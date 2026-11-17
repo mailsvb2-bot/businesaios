@@ -11,7 +11,7 @@ from application.business_flows import owner_panels as op_
 from application.business_flows import promotions as pm
 from application.business_flows import sales as sl
 from application.business_flows.projection import flow_payloads, flow_rows
-from application.organization.registry import OrganizationRegistry
+from application.organization.registry import OrganizationRegistry, business_organization
 from contracts.organization import OrganizationStatus
 from runtime.messaging_policy_alert_subscriptions.settings_key import SETTING_KEY
 from runtime.messaging_policy_alert_subscriptions.settings_value_builder import canonical_alert_subscriptions_value
@@ -816,15 +816,7 @@ def organization_card(*, registry: OrganizationRegistry, tenant_id: str, busines
                       user_id: str, operation: str, arg: str, decision_id: str) -> tuple[str, dict]:
     if operation not in {"organization_show", "organization_create", "organization_name", "organization_type"}:
         raise ValueError("unsupported_organization_operation")
-    active = [
-        item for item in registry.list_for_business(tenant_id=tenant_id, business_id=business_id)
-        if item.status is OrganizationStatus.ACTIVE
-    ]
-    preferred = next((item for item in active if item.organization_id == business_id), None)
-    if preferred is None:
-        if len(active) > 1:
-            raise ValueError("multiple_organizations_require_explicit_selection")
-        preferred = active[0] if active else None
+    preferred = business_organization(registry, tenant_id=tenant_id, business_id=business_id)
     if operation != "organization_show" and not arg:
         raise ValueError("organization_value_required")
     identity = {"tenant_id": tenant_id, "business_id": business_id}

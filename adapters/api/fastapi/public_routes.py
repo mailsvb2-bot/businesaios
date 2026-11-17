@@ -209,6 +209,7 @@ def register_public_api_routes(
         router=router, enforce_public_security=enforce_public_security,
         auth_bundle=auth_bundle, tenant_registry=tenant_registry,
         event_landing_registry=event_landing_registry, organization_registry=organization_registry,
+        workspace_event_store=event_store,
     )
     if auth_bundle is not None:
         if business_discovery_workspace is not None:

@@ -4,6 +4,7 @@ from fastapi import HTTPException, Request, Response, status
 
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
 from application.public_site.cta_intake import CTALandingIntakeService, public_integration_marketplace
+from config.env_flags import env_bool
 from entrypoints.api.request_context import RequestContext
 from tenancy.tenant_registry import ensure_tenant_record
 
@@ -49,6 +50,13 @@ def _canonical_name_write(registry, *, tenant_id: str, business_id: str,
 
 
 _OWNER_RESUME_COOKIE = 'businessaios_owner_resume'
+
+
+def unified_settings_enabled() -> bool:
+    return env_bool('BAI_UNIFIED_ORGANIZATION_SETTINGS_ENABLED', False)  # default OFF
+
+
+
 _OWNER_RESUME_TTL_SECONDS = 86400
 _OWNER_ACCOUNT_COOKIE = 'businessaios_owner_account'
 _OWNER_ACCOUNT_TTL_SECONDS = 86400
@@ -128,8 +136,39 @@ def _refresh_owner_account_cookie_if_needed(*, response: Response, request: Requ
     _set_owner_account_cookie(response=response, request=request, raw_key=refreshed)
 
 
-def register_public_site_routes(*, router, enforce_public_security, auth_bundle=None, tenant_registry=None,
-                                event_landing_registry=None, organization_registry=None) -> None:
+def _organization_payload(registry, *, tenant_id: str, business_id: str) -> dict:
+    """P1-25: the Organization card of this business from the one registry Telegram uses."""
+    from application.organization.registry import business_organization
+
+    org = business_organization(registry, tenant_id=tenant_id, business_id=business_id)
+    card = None if org is None else {'organization_id': org.organization_id, 'name': org.name, 'organization_type': org.organization_type,
+                                     'status': org.status.value, 'updated_at_ms': org.updated_at_ms}
+    return {'business_id': business_id, 'organization': card, 'projection_source': 'application.organization.registry'}
+
+
+def _owner_settings_extras(event_store, *, tenant_id: str, business_id: str) -> dict:
+    """P1-26: canonical owner parameters shown next to the profile (read side only)."""
+    from application.business_flows import admin as ad
+    from application.business_flows.projection import flow_payloads
+    from core.admin.roles_read_model import team_perms_snapshot, team_roles_snapshot
+    from runtime.boot.settings.messaging_settings_gateway import build_messaging_settings_gateway
+    from runtime.messaging_policy_alert_subscriptions.settings_key import SETTING_KEY
+    from runtime.messaging_policy_alert_subscriptions.settings_value_builder import canonical_alert_subscriptions_value
+
+    operational = ad.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type='business_admin@v1')).settings
+    raw = build_messaging_settings_gateway(event_store=event_store).get_value(tenant_id=tenant_id, key=SETTING_KEY)
+    alerts = [{'recipient_user_id': row['recipient_user_id'], 'channel': row['channel'], 'enabled': bool(row['enabled']), 'min_level': row['min_level']}
+              for row in canonical_alert_subscriptions_value(raw, tenant_id=tenant_id)
+              if not row['business_id'] or row['business_id'] == business_id]
+    roles, perms = team_roles_snapshot(event_store, tenant_id=tenant_id), team_perms_snapshot(event_store, tenant_id=tenant_id)
+    return {'operational_settings': dict(sorted(operational.items())), 'notifications': alerts,
+            'permissions': {'members': len(set(roles) | set(perms)), 'source': 'admin_role_set/admin_perm_set'},
+            'changed_via': {'operational_settings': 'telegram:business_admin@v1', 'notifications': 'telegram:cp:settings:notifications',
+                            'permissions': 'web:/business-workspace/team', 'linked_channels': 'web:/business-workspace/providers'}}
+
+
+def register_public_site_routes(*, router, enforce_public_security, auth_bundle=None, tenant_registry=None, event_landing_registry=None,
+                                organization_registry=None, workspace_event_store=None) -> None:
     service = CTALandingIntakeService()
 
     def secure(request: Request, route: str, body: dict) -> None:
@@ -148,11 +187,50 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
             if canonical_organization_name_enabled():
                 if organization_registry is None:
                     raise HTTPException(status_code=503, detail="organization_owner_unavailable")
-                return _canonical_name_read(organization_registry, tenant_id=tenant_id,
-                                            business_id=business_id, settings=settings)
-            return settings
+                settings = _canonical_name_read(organization_registry, tenant_id=tenant_id,
+                                                business_id=business_id, settings=settings)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail='business_settings_not_found') from exc
+        if unified_settings_enabled():
+            if organization_registry is not None:
+                try:
+                    settings = {**settings, **_organization_payload(organization_registry, tenant_id=tenant_id, business_id=business_id)}
+                except ValueError:
+                    settings = {**settings, 'organization': None, 'organization_error': 'multiple_organizations_require_explicit_selection'}
+            if workspace_event_store is not None:
+                settings = {**settings, **_owner_settings_extras(workspace_event_store, tenant_id=tenant_id, business_id=business_id)}
+        return settings
+
+    @router.post('/business-workspace/organization', tags=['business-workspace'])
+    async def save_owner_organization(http_request: Request) -> dict:
+        """P1-25/26: organization requisites through the single OrganizationRegistry writer."""
+        principal, tenant_id, business_id = business_owner_scope( request=http_request, auth_bundle=auth_bundle,
+        required_scope='provider_control_plane', )
+        if not unified_settings_enabled() or organization_registry is None:
+            raise HTTPException(status_code=404, detail='organization_settings_disabled')
+        body = await json_body(http_request)
+        if not set(body) <= {'name', 'organization_type', 'expected_updated_at_ms'} or not str(body.get('name') or '').strip():
+            raise HTTPException(status_code=422, detail='organization_fields_invalid')
+        key = str(http_request.headers.get('x-idempotency-key') or '').strip()
+        if not key or len(key) > 200:
+            raise HTTPException(status_code=422, detail='organization_idempotency_key_required')
+        actor = str(getattr(principal, 'actor_id', None) or getattr(principal, 'subject', '') or '')
+        meta = {'actor_id': actor}  # source is visible in the 'web-org:' idempotency key
+        identity = {'tenant_id': tenant_id, 'business_id': business_id, 'idempotency_key': f'web-org:{key}', 'event_metadata': meta}
+        name, kind = str(body['name']).strip(), (str(body.get('organization_type') or '').strip() or None)
+        from application.organization.registry import business_organization
+        try:
+            current = business_organization(organization_registry, tenant_id=tenant_id, business_id=business_id)
+            expected = body.get('expected_updated_at_ms')
+            if current is not None and expected is not None and int(expected) != current.updated_at_ms:
+                raise HTTPException(status_code=409, detail='organization_stale_revision')
+            if current is None:
+                organization_registry.create(organization_id=business_id, name=name, organization_type=kind, **identity)
+            else:
+                organization_registry.update(organization_id=current.organization_id, name=name, organization_type=kind, **identity)
+            return _organization_payload(organization_registry, tenant_id=tenant_id, business_id=business_id)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)[:120]) from exc
 
     @router.post('/business-workspace/settings', tags=['business-workspace'])
     async def save_owner_business_settings(http_request: Request) -> dict:
