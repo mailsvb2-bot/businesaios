@@ -51,6 +51,11 @@ def load_admin_metrics(event_store: Any, *, tenant_id: str) -> dict[str, Any]:
         except Exception:
             out["latency"] = {"top_slowest": [], "window_days": 7, "samples": 0}
         try:
+            from core.admin.roles_read_model import team_roles_snapshot
+            out["team_roles"] = team_roles_snapshot(event_store, tenant_id=str(tenant_id))
+        except Exception:
+            out["team_roles"] = {}
+        try:
             out["pricing_requests"] = pricing_change_requests(event_store, tenant_id=str(tenant_id), limit=20)
         except Exception:
             out["pricing_requests"] = []
