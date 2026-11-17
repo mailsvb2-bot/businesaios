@@ -46,13 +46,17 @@ def handle_pricing(ctx: TelegramCtx, *, pm) -> ProposedAction | None:
     if ctx.callback_data == "admin:tariffs:history":
         if not ctx.is_admin:
             return pm(text="Доступ запрещён.", reply_markup=kb_back_main())
-        txt = (
-            "🧾 История тарифов\n\n"
-            "В этом production-kernel история берётся из event-store (tariff_selected/payment_*).\n"
-            "Для просмотра: открой events.sqlite и отфильтруй event_type.\n\n"
-            "Следующий шаг (если нужно): сделать read-model 'tariff_changes' и показывать последние N событий."
-        )
-        return pm(text=txt, reply_markup=kb_staff_menu())
+        from core.admin.read_models.pricing import render_pricing_history
+
+        # Read model of governed pricing facts placed into WorldState (admin_metrics.pricing_history),
+        # filtered to exactly this product/business.
+        scope = policy_scope(ctx)
+        rows = (ctx.admin_metrics or {}).get("pricing_history") if isinstance(ctx.admin_metrics, dict) else None
+        rows = [r for r in (rows or []) if isinstance(r, dict)
+                and str(r.get("product_id") or scope.product_id) == scope.product_id]
+        if not scope.has_product:
+            return pm(text="🧾 История тарифов\n\n" + _UNSCOPED_CATALOG_TEXT, reply_markup=kb_staff_menu())
+        return pm(text=render_pricing_history(rows), reply_markup=kb_staff_menu())
 
     if ctx.callback_data == "admin:pricing:menu":
         if not ctx.is_admin:

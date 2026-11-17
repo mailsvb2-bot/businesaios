@@ -161,6 +161,13 @@ class ProviderAdminRouteHandlers:
                 # action pipeline (DecisionCore + approvals + executor).
                 'change_actions': {'role': 'admin_set_role@v1', 'permission': 'admin_set_perm@v1'},
                 'change_endpoint': '/actions/execute', 'approval_required': True}
+    def get_tariff_history(self, *, tenant_id: str, business_id: str) -> dict[str, Any]:
+        """P1-29: governed tariff changes of this business (versions, approvals, authors), read-only."""
+        from core.admin.read_models.pricing import pricing_change_history
+
+        rows = pricing_change_history(self.customer_event_store, tenant_id=tenant_id, business_id=business_id, limit=50)
+        return {'tenant_id': tenant_id, 'business_id': business_id, 'changes': rows,
+                'source': 'admin_pricing_change_requested/applied/rejected'}
     def get_communications(self, *, tenant_id: str, business_id: str) -> dict[str, Any]:
         """P1-22: web communications center over existing message/provider owners (read-only)."""
         from application.business_autonomy.provider_catalog import MESSAGING_GUARDED_WRITE_PROVIDER_KEYS

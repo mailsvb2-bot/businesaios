@@ -56,6 +56,11 @@ def load_admin_metrics(event_store: Any, *, tenant_id: str) -> dict[str, Any]:
         except Exception:
             out["team_roles"] = {}
         try:
+            from core.admin.read_models.pricing import pricing_change_history
+            out["pricing_history"] = pricing_change_history(event_store, tenant_id=str(tenant_id), limit=50)
+        except Exception:
+            out["pricing_history"] = []
+        try:
             out["pricing_requests"] = pricing_change_requests(event_store, tenant_id=str(tenant_id), limit=20)
         except Exception:
             out["pricing_requests"] = []

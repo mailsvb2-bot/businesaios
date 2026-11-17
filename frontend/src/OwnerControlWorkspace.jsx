@@ -77,10 +77,32 @@ function TeamSection({ baseApi, headers, getJson, postJson }) {
   );
 }
 
+const CHANGE_STATUS = { applied: "применено", rejected: "отклонено", pending: "ждёт подтверждения" };
+
+function TariffHistorySection({ baseApi, headers, getJson }) {
+  const [view, error, reload] = useGatedView(`${baseApi}/business-workspace/tariff-history`, headers, getJson);
+  if (!view && !error) return null;
+  return (
+    <section className="panel" aria-labelledby="tariff-history-title">
+      <div className="panel-title-row"><div><p className="eyebrow">Тарифы</p><h2 id="tariff-history-title">История тарифов</h2></div>
+        <button type="button" className="ghost" onClick={reload}>Обновить</button></div>
+      {error ? <p role="alert" className="error-box inline-error">{error}</p> : null}
+      {view && view.changes.length ? (
+        <table><thead><tr><th>Тариф</th><th>Цена</th><th>Статус</th><th>Автор</th><th>Решение</th><th>Версия</th></tr></thead>
+          <tbody>{view.changes.map((r) => (
+            <tr key={r.request_id}><td>#{r.plan_id}</td><td>{r.old_price != null ? `${r.old_price} → ` : "→ "}{r.new_price} ₽</td>
+              <td>{CHANGE_STATUS[r.status] || r.status}</td><td>{r.requested_by || "—"}</td><td>{r.decided_by || "—"}</td><td>{r.version || "—"}</td></tr>))}
+          </tbody></table>
+      ) : view ? <p className="muted-text">Изменений цен пока не было.</p> : null}
+    </section>
+  );
+}
+
 export function OwnerControlWorkspace({ baseApi, headers, getJson, postJson }) {
   return (
     <>
       <TeamSection baseApi={baseApi} headers={headers} getJson={getJson} postJson={postJson} />
+      <TariffHistorySection baseApi={baseApi} headers={headers} getJson={getJson} />
     </>
   );
 }

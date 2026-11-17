@@ -88,6 +88,13 @@ def register_business_workspace_provider_routes(*, router: APIRouter, auth_bundl
         if not env_bool('BAI_WEB_TEAM_ROLES_ENABLED', False):  # default OFF
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='team_roles_disabled')
         return handlers.get_team(tenant_id=tenant_id, actor_id=str(getattr(principal, 'actor_id', None) or getattr(principal, 'subject', '') or ''))
+    @router.get('/business-workspace/tariff-history', tags=['business-workspace'])
+    async def tariff_history(request: Request) -> dict[str, Any]:
+        from config.env_flags import env_bool
+        _, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
+        if not env_bool('BAI_WEB_TARIFF_HISTORY_ENABLED', False):  # default OFF
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='tariff_history_disabled')
+        return handlers.get_tariff_history(tenant_id=tenant_id, business_id=business_id)
     @router.post('/business-workspace/providers', tags=['business-workspace'])
     async def provider_action(request: Request) -> dict[str, Any]:
         principal, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
