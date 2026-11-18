@@ -14,7 +14,7 @@ from contracts.customer import CustomerNotFound, CustomerStatus
 CANON_PHASE18_COMMERCIAL_OWNER_API = True
 
 
-def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, customers=None, scene_agent=None):
+def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, customers=None, scene_agent=None, event_store=None):
     def scope(request):
         _, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         return tenant, business
@@ -55,6 +55,24 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 "draft_only": True, "generation_submitted": False,
                 "campaign_launched": False, "spend_authorized": False,
                 "creatives": [asdict(item) for item in variants]}
+
+    @router.get("/business-workspace/commercial/advertising/creatives/library", tags=["business-workspace"])
+    async def ad_creative_library(request: Request):
+        """P2-46: read-only library of generated visuals and creative trials (default OFF)."""
+        from application.business_flows import creative_winner
+        from application.business_flows.projection import business_payloads, flow_payloads
+        from config.env_flags import env_bool, env_str
+
+        if not env_bool("BAI_AD_CREATIVE_LIBRARY_ENABLED", False) or event_store is None:
+            raise HTTPException(status_code=404, detail="ad_creative_library_disabled")
+        tenant, business = scope(request)
+        legacy = env_str("BAI_SALES_LEGACY_BUSINESS_ID", "")
+
+        def facts(event_type):
+            return business_payloads(flow_payloads(event_store, tenant_id=tenant, event_type=event_type),
+                                     business_id=business, legacy_business_id=legacy)
+        return {"tenant_id": tenant, "business_id": business,
+                **creative_winner.library(visual_facts=facts("event_series@v1"), trial_facts=facts("business_admin@v1"))}
 
     @router.get("/business-workspace/commercial/leads", tags=["business-workspace"])
     async def list_commercial_leads(request: Request):

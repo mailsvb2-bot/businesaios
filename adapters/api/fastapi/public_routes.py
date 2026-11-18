@@ -403,6 +403,7 @@ def register_public_api_routes(
                 context_reader=commercial_context, settlement=commercial_settlement,
                 provider_handlers=provider_handlers, customers=canonical_customers,
                 scene_agent=getattr(dependency_container, "marketing_llm_agent", lambda: None)(),
+                event_store=event_store,
                 partner_registry=PartnerRegistry(
                     event_store=event_store,
                     idempotency_store=dependency_container.api_idempotency_store,

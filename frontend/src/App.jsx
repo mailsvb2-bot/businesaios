@@ -1680,7 +1680,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       </div>
 
       <div className="route-group" data-route="ads" style={routeStyle("ads")}>
-      <AdvertisingStudioWorkspace key={`ads:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} postJson={postJson} />
+      <AdvertisingStudioWorkspace key={`ads:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} postJson={postJson} getJson={getJson} />
 
       <AcquisitionPlanner enabled={Boolean(apiKey)} onEvaluate={(payload) => postJson(acquisitionUrl, payload, authHeaders)}
         onLaunch={(payload) => postJson(acquisitionUrl + "/launch", payload, authHeaders)} />
