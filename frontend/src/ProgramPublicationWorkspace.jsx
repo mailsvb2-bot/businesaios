@@ -20,6 +20,17 @@ const lessonPayload = (item) => {
   return LESSON_MATERIALS && materials.length ? { ...base, materials } : base;
 };
 
+// P2-43: learner -> lesson -> send -> check result; approval IDs stay server-side (default OFF).
+const SIMPLE_LESSON_SEND = String(import.meta.env.VITE_BAI_SIMPLE_LESSON_SEND || "").trim().toLowerCase() === "true";
+const lessonSendable = (lesson) => ["text", "link"].includes(lesson.content_kind) && (lesson.materials || []).every((row) => ["text", "link"].includes(row.content_kind));
+const RESULT_COPY = {
+  provider_accepted: "Провайдер принял сообщение. Доставка адресату провайдером не подтверждена.",
+  awaiting_owner_approval: "Ждёт вашего подтверждения в Центре действий.",
+  awaiting_provider_evidence: "Отправка выполняется. Повторять нельзя — проверьте позже.",
+  provider_not_confirmed: "Провайдер не подтвердил отправку. Результата доставки нет.",
+  approval_not_granted: "Подтверждение не дано или отозвано. Нужна новая отправка."
+};
+
 const PROVIDER_FOR_CHANNEL = { telegram: "telegram_bot", vk: "vk_messaging", max: "max_messaging", email: "email_connector", whatsapp: "whatsapp_cloud" };
 
 function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProviders, suggestedApprovalIds, onPrepareLessonSend, onRefreshCustomers, getJson, postJson }) {
@@ -34,6 +45,7 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
   const [providerOutcomes, setProviderOutcomes] = useState({});
   const [reconcileStatus, setReconcileStatus] = useState({});
   const [preparedNotice, setPreparedNotice] = useState("");
+  const [simple, setSimple] = useState({ enrollmentId: "", lessonPosition: "" });
   const [error, setError] = useState("");
   const endpoint = url + "/" + encodeURIComponent(program.id) + "/enrollments";
   const headers = { "X-API-Key": apiKey };
@@ -172,7 +184,36 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
       {preparedNotice ? <p role="status">{preparedNotice}</p> : null}
       <p className="muted-text">Зачислено: {enrollments.length}. Для отправки урока используйте Центр действий:
         подготовка не означает согласие владельца, принятие провайдером или доставку клиенту.</p>
-      {enrollments.map((enrollment) => {
+      {SIMPLE_LESSON_SEND && enrollments.length ? (() => {
+        const enrollment = enrollments.find((item) => item.id === simple.enrollmentId) || enrollments[0];
+        const lesson = program.lessons.find((item) => item.position === Number(simple.lessonPosition)) || program.lessons[0];
+        const channels = routesFor(enrollment.customer_id);
+        const key = enrollment.id + ":" + lesson.position;
+        const channel = channels.includes(deliveryChoice[key]) ? deliveryChoice[key] : (channels[0] || "");
+        const approvalId = String(Object.prototype.hasOwnProperty.call(approvalIds, key) ? approvalIds[key] : (suggestedApprovalIds[key] || "")).trim();
+        const proven = (providerOutcomes[enrollment.id] || []).some((item) => item.lesson_position === lesson.position && item.status === "provider_accepted");
+        const nameOf = (item) => activeCustomers.find((customer) => customer.customer_id === item.customer_id)?.display_name || item.customer_id;
+        return (
+          <div className="simple-lesson-send recovery-box" aria-label="Отправка урока">
+            <ol className="simple-steps">
+              <li><label>1. Ученик<select value={enrollment.id} disabled={busy} onChange={(event) => setSimple((current) => ({ ...current, enrollmentId: event.target.value }))}>{enrollments.map((item) => <option key={item.id} value={item.id}>{nameOf(item)}</option>)}</select></label></li>
+              <li><label>2. Урок<select value={lesson.position} disabled={busy} onChange={(event) => setSimple((current) => ({ ...current, lessonPosition: event.target.value }))}>{program.lessons.map((item) => <option key={item.position} value={item.position}>{item.position}. {item.title}</option>)}</select></label>
+                {channels.length > 1 ? <label>Канал<select value={channel} disabled={busy} onChange={(event) => setDeliveryChoice((current) => ({ ...current, [key]: event.target.value }))}>{channels.map((item) => <option key={item} value={item}>{item}</option>)}</select></label> : null}</li>
+              <li><button type="button" className="primary small" disabled={busy || !apiKey || proven || !channel || !lessonSendable(lesson)} onClick={() => prepareLesson(enrollment, lesson, channel)}>3. Отправить на подтверждение</button>
+                {!lessonSendable(lesson) ? <small>Для этого материала нет канонического медиамаршрута — отправка заблокирована.</small> : !channel ? <small>У ученика нет подключённого канала с подтверждением владельца.</small> : null}</li>
+              <li><button type="button" className="ghost small" disabled={busy || !apiKey || !approvalId} onClick={() => reconcileLesson(enrollment, lesson, channel, approvalId)}>4. Проверить результат</button>
+                <span role="status">{proven ? RESULT_COPY.provider_accepted : reconcileStatus[key] ? RESULT_COPY[reconcileStatus[key]] : approvalId ? "Можно проверить результат." : "Сначала подтвердите отправку в Центре действий."}</span></li>
+            </ol>
+            <small>Подтверждение владельца, проверка получателя и сверка с провайдером выполняются сервером как раньше.</small>
+          </div>
+        );
+      })() : null}
+      {SIMPLE_LESSON_SEND && enrollments.length ? <details className="technical-inline"><summary>Подробный режим (технические идентификаторы)</summary>{renderDetailed()}</details> : renderDetailed()}
+    </div>
+  );
+
+  function renderDetailed() {
+    return enrollments.map((enrollment) => {
         const channels = routesFor(enrollment.customer_id);
         const label = activeCustomers.find((customer) =>
           customer.customer_id === enrollment.customer_id)?.display_name || enrollment.customer_id;
@@ -183,7 +224,7 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
             {program.lessons.map((lesson) => {
               const key = enrollment.id + ":" + lesson.position;
               const channel = channels.includes(deliveryChoice[key]) ? deliveryChoice[key] : (channels[0] || "");
-              const supported = ["text", "link"].includes(lesson.content_kind);
+              const supported = lessonSendable(lesson);
               const proven = (providerOutcomes[enrollment.id] || []).find((item) =>
                 item.lesson_position === lesson.position && item.status === "provider_accepted"
               );
@@ -230,9 +271,8 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
             })}
           </div>
         );
-      })}
-    </div>
-  );
+      });
+  }
 }
 
 /** Phase 18: atomic course publication; actual lesson delivery is not enabled. */
