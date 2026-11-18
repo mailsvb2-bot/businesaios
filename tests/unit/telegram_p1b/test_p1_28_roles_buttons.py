@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from core.policies.telegram.handlers.admin.roles_perms import ROLE_SESSION_KEY, handle_roles_perms, handle_roles_session
 from core.policies.telegram.helpers import ProposedAction
-from tests.unit.telegram_p1a._support import decide, make_ctx
+from tests.unit.telegram_p1a._support import make_ctx, validate_proposal_binding as decide
 
 TEAM = {"team_roles": {"42": ["operator"], "77": []}}
 

@@ -165,11 +165,20 @@ def handle_admin_user_card(payload, effects, env, *, event_store):
     return _card_outcome(delivery=delivery, ok=True, card=card)
 
 
-def render_admin_analytics(*, event_store, tenant_id: str, route: str, now_ms: int | None = None) -> str:
+def render_admin_analytics(*, event_store, tenant_id: str, route: str, now_ms: int | None = None,
+                           business_id: str = "") -> str:
     if route not in ADMIN_ANALYTICS_ROUTES:
         raise ValueError("unsupported_admin_analytics_route")
     if not tenant_id or tenant_id == "unknown":
         raise ValueError("admin_analytics_tenant_required")
+
+    if route == "admin:kpi":  # P1-30: ClientPlatform owner KPIs (business facts scoped to this business)
+        from core.admin.read_models.traffic import business_kpi_summary
+
+        k = business_kpi_summary(event_store, tenant_id=tenant_id, business_id=str(business_id or ""), now_ms=now_ms)
+        return ("📊 Показатели бизнеса (30 дней)\n\n" f"🧲 Лиды: {k['leads']}\n" f"💬 Обращения клиентов: {k['inquiries']}\n"
+                f"🧾 Сделки и заказы: {k['orders']}\n" f"💳 Оплаты: {k['payments']}\n"
+                f"💸 Расходы (записи): {k['expenses']}\n" f"🤖 Действия ИИ: {k['ai_actions']}")
 
     if route == "admin:segments":
         s = read_model.segments_summary(event_store, tenant_id=tenant_id, days=30, now_ms=now_ms)

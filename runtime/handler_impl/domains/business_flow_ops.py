@@ -485,7 +485,8 @@ def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: i
                 body, effects, env, text="Доступ к аналитике запрещён.",
                 event_type=None, event_payload=None, ok=False, reason="forbidden",
             )
-        text = render_admin_analytics(event_store=event_store, tenant_id=tenant_id, route=route, now_ms=now)
+        text = render_admin_analytics(event_store=event_store, tenant_id=tenant_id, route=route, now_ms=now,
+                                      business_id=str(body.get("business_id") or ""))
         return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None)
 
     sales_scope = str(body.get("business_id") or "").strip() or None

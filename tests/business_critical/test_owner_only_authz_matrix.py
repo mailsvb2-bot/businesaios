@@ -19,6 +19,7 @@ class _State:
     tenant_id = "t1"
     product = {"product_id": "organization_platform", "domain": "organization_platform"}
     economy: dict = {}
+    meta = {"operator_flags": {"audio_course_admin": True}}  # /demo_stats is audio-course scoped (P1-30)
 
 
 def _ctx(cmd: str, *, is_admin: bool, full_access: bool = False, metrics: dict | None = None) -> TelegramCtx:
