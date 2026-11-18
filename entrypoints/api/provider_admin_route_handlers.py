@@ -160,6 +160,13 @@ class ProviderAdminRouteHandlers:
         rows = pricing_change_history(self.customer_event_store, tenant_id=tenant_id, business_id=business_id, limit=50)
         return {'tenant_id': tenant_id, 'business_id': business_id, 'changes': rows,
                 'source': 'admin_pricing_change_requested/applied/rejected'}
+    def get_ai_budget(self, *, tenant_id: str) -> dict[str, Any]:
+        """P1-32: AI token spend vs caps (tenant-wide budget owner core.llm.budget), read-only."""
+        from core.admin.read_models.analytics_dashboard import ai_budget_overview
+
+        if self.customer_event_store is None:
+            return {'tenant_id': tenant_id, 'available': False, 'periods': []}
+        return ai_budget_overview(self.customer_event_store, tenant_id=tenant_id)
     def get_communications(self, *, tenant_id: str, business_id: str) -> dict[str, Any]:
         """P1-22: web communications center over existing message/provider owners (read-only)."""
         from application.business_autonomy.provider_catalog import MESSAGING_GUARDED_WRITE_PROVIDER_KEYS
