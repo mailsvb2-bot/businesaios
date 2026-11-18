@@ -47,6 +47,9 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
   const [deliveryChoice, setDeliveryChoice] = useState({});
   const [approvalIds, setApprovalIds] = useState({});
   const [providerOutcomes, setProviderOutcomes] = useState({});
+  // P3-44: canonical "lesson completed" facts + the server-issued owner action (flag on the server, default OFF).
+  const [completions, setCompletions] = useState({});
+  const [completionAction, setCompletionAction] = useState(null);
   const [reconcileStatus, setReconcileStatus] = useState({});
   const [preparedNotice, setPreparedNotice] = useState("");
   const [simple, setSimple] = useState({ enrollmentId: "", lessonPosition: "" });
@@ -64,6 +67,10 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
         const response = await getJson(endpoint + "/" + encodeURIComponent(enrollment.id) +
           "/provider-outcomes", headers);
         if (!Array.isArray(response?.outcomes)) throw new Error("Некорректные подтверждения провайдера.");
+        if (Array.isArray(response.completions)) {
+          if (active) setCompletions((current) => ({ ...current, [enrollment.id]: response.completions }));
+          if (active && response.completion_action?.endpoint === "/actions/execute") setCompletionAction(response.completion_action);
+        }
         return [enrollment.id, response.outcomes];
       })).then((rows) => {
         if (active) setProviderOutcomes(Object.fromEntries(rows));
@@ -124,6 +131,28 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
       setPreparedNotice("Урок подготовлен в Центре действий. Отправки и подтверждения доставки пока нет.");
     } catch (reason) {
       setError("Не удалось подготовить урок: " + (reason.message || "ошибка сети"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const markCompleted = async (enrollment, lesson) => {
+    if (!completionAction || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const key = "lesson-complete-" + enrollment.id + "-" + lesson.position;
+      const outcome = await postJson(url.replace(/\/business-workspace\/programs\/?$/, "") + completionAction.endpoint, {
+        action_type: completionAction.action_type,
+        payload: { tenant_id: completionAction.tenant_id, user_id: completionAction.actor_id, business_id: completionAction.business_id,
+          channel: "web", op: completionAction.op,
+          arg: JSON.stringify({ program_id: program.id, enrollment_id: enrollment.id, lesson_position: lesson.position }) }
+      }, { ...headers, "X-Idempotency-Key": key, "X-Action-ID": key });
+      if (!(outcome?.ok === true || String(outcome?.status || "").toLowerCase() === "ok")) throw new Error(outcome?.reason || "отказ");
+      const verified = await getJson(endpoint + "/" + encodeURIComponent(enrollment.id) + "/provider-outcomes", headers);
+      if (Array.isArray(verified?.completions)) setCompletions((current) => ({ ...current, [enrollment.id]: verified.completions }));
+    } catch (reason) {
+      setError("Прохождение не записано: " + (reason.message || "ошибка сети"));
     } finally {
       setBusy(false);
     }
@@ -195,17 +224,20 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
           <tbody>{enrollments.map((enrollment) => {
             const outcomes = providerOutcomes[enrollment.id] || [];
             const accepted = new Set(outcomes.filter((item) => item.status === "provider_accepted").map((item) => item.lesson_position));
+            const completed = new Set((completions[enrollment.id] || []).filter((item) => item.status === "completed").map((item) => item.lesson_position));
             const name = activeCustomers.find((customer) => customer.customer_id === enrollment.customer_id)?.display_name || enrollment.customer_id;
             return <tr key={enrollment.id}>
               <td>{name}</td>
               <td>{enrollment.enrolled_at_ms ? new Date(Number(enrollment.enrolled_at_ms)).toLocaleDateString("ru-RU") : "—"}</td>
-              {program.lessons.map((lesson) => <td key={lesson.position}>{accepted.has(lesson.position) ? "✓ принято провайдером" : "—"}</td>)}
-              <td>{accepted.size} из {program.lessons.length}</td>
+              {program.lessons.map((lesson) => <td key={lesson.position}>{completed.has(lesson.position) ? "✓ пройден"
+                : accepted.has(lesson.position) ? <>✓ принято провайдером{completionAction ? <button type="button" className="ghost small" disabled={busy}
+                  onClick={() => markCompleted(enrollment, lesson)}>Отметить пройденным</button> : null}</> : "—"}</td>)}
+              <td>{accepted.size} из {program.lessons.length}{completionAction ? ` · пройдено ${completed.size}` : ""}</td>
             </tr>;
           })}</tbody>
         </table>
       ) : null}
-      {LEARNER_PROGRESS && enrollments.length ? <p className="muted-text">«Принято провайдером» — подтверждённая отправка. Доставка адресату и прохождение урока не подтверждаются: канонического события о прохождении нет, поэтому оно не показывается.</p> : null}
+      {LEARNER_PROGRESS && enrollments.length ? <p className="muted-text">«Принято провайдером» — подтверждённая отправка. {completionAction ? "«Пройден» — каноническое событие прохождения, записанное по вашему решению через Центр действий." : "Доставка адресату и прохождение урока не подтверждаются: канонического события о прохождении нет, поэтому оно не показывается."}</p> : null}
       {SIMPLE_LESSON_SEND && enrollments.length ? (() => {
         const enrollment = enrollments.find((item) => item.id === simple.enrollmentId) || enrollments[0];
         const lesson = program.lessons.find((item) => item.position === Number(simple.lessonPosition)) || program.lessons[0];

@@ -133,6 +133,38 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None):
         text, ch = ap.publish_decision(ap.by_ref(drafts, arg), st.approvals, production_ready=ready)
         return done(text, ch)
     return done(ap.list_text(drafts, st.approvals))
+
+
+def _program_lesson_complete(body, env, *, event_store, idempotency_path, arg):
+    """P3-44: canonical "lesson completed" after DecisionCore; the program registry is the only owner."""
+    import json
+    import time
+    from pathlib import Path
+
+    from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
+    from config.env_flags import env_bool
+    from reliability.idempotency_store import JsonlIdempotencyStore
+    from runtime.handler_impl.core.payloads import required_str
+
+    tenant_id, actor = required_str(body, "tenant_id"), required_str(body, "user_id")
+    business_id = str(body.get("business_id") or "").strip()
+    if not env_bool("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", False):  # default OFF
+        return {"ok": False, "status": "rejected", "reason": "program_lesson_completion_disabled"}
+    if not business_id or not idempotency_path:
+        return {"ok": False, "status": "rejected", "reason": "business_scope_required"}
+    try:
+        data = json.loads(arg)
+        programs = ProgramPublicationRegistry(event_store=event_store, idempotency_store=JsonlIdempotencyStore(
+            Path(idempotency_path).with_name("program-completion-idempotency.jsonl")))
+        row = programs.record_lesson_completion(
+            tenant_id=tenant_id, business_id=business_id, program_id=str(data["program_id"]),
+            enrollment_id=str(data["enrollment_id"]), lesson_position=data["lesson_position"], attested_by=actor,
+            decision_id=str(env.decision.decision_id), recorded_at_ms=int(time.time() * 1000))
+    except (KeyError, TypeError, ValueError, RuntimeError) as exc:
+        return {"ok": False, "status": "rejected", "reason": str(exc)[:120] or "program_lesson_completion_rejected"}
+    return {"ok": True, "status": "ok", "completion": row}
+
+
 def _creatives_text(arg):
     """/ad_creatives [bookings|won] ; variant:job:bps:leads:bookings:won ; ... -> one bounded advisory step."""
     from application.business_flows import yandex_growth as yg

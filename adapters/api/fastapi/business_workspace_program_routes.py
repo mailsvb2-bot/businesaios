@@ -133,14 +133,31 @@ def register_business_workspace_program_routes(
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             raise
 
+    @router.get("/business-workspace/programs/lesson-completions/summary", tags=["business-workspace"])
+    async def lesson_completion_summary(request: Request):
+        from config.env_flags import env_bool
+        if not env_bool("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", False):  # P3-44, default OFF
+            raise HTTPException(status_code=404, detail="program_lesson_completion_disabled")
+        tenant_id, business_id, _ = scope(request)
+        return programs.lesson_completion_summary(tenant_id=tenant_id, business_id=business_id)
+
     @router.get("/business-workspace/programs/{program_id}/enrollments/{enrollment_id}/provider-outcomes", tags=["business-workspace"])
     async def lesson_provider_outcomes(program_id: str, enrollment_id: str, request: Request):
-        tenant_id, business_id, _ = scope(request)
+        tenant_id, business_id, actor_id = scope(request)
         try:
-            return {"outcomes": programs.list_lesson_provider_outcomes(
+            response = {"outcomes": programs.list_lesson_provider_outcomes(
                 tenant_id=tenant_id, business_id=business_id,
                 program_id=program_id, enrollment_id=enrollment_id,
             )}
+            from config.env_flags import env_bool
+            if env_bool("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", False):  # P3-44, default OFF
+                response["completions"] = programs.list_lesson_completions(
+                    tenant_id=tenant_id, business_id=business_id, program_id=program_id, enrollment_id=enrollment_id)
+                # Marking completion is an owner action: /actions/execute -> DecisionCore -> executor op.
+                response["completion_action"] = {"endpoint": "/actions/execute", "action_type": "business_admin@v1",
+                                                 "op": "program_lesson_complete", "tenant_id": tenant_id,
+                                                 "business_id": business_id, "actor_id": actor_id}
+            return response
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
 

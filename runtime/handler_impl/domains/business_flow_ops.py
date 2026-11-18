@@ -26,6 +26,7 @@ from runtime.handler_impl.domains.business_catalog_ops import (
     PANEL_OPS,
     PROMO_OPS,
     XP_OPS,
+    _program_lesson_complete,
     _retention,
     _revenue_text,
     _sales_ai,
@@ -559,6 +560,8 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         except (RuntimeError, ValueError):
             text, markup = "🔔 Настройки не сохранены. Попробуйте ещё раз.", None
         return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, reply_markup=markup)
+    if op == "program_lesson_complete":
+        return _program_lesson_complete(body, env, event_store=event_store, idempotency_path=organization_idempotency_path, arg=arg)
     if op in XP_OPS:
         try:
             facts_ = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")

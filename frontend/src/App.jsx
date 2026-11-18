@@ -30,6 +30,8 @@ const ROUTED_NAVIGATION = String(import.meta.env.VITE_BAI_ROUTED_NAVIGATION || "
 const NEXT_STEP_WORKFLOW = String(import.meta.env.VITE_BAI_NEXT_STEP_WORKFLOW || "").trim().toLowerCase() === "true";
 // P2-38: owner start dashboard on Главная (default OFF).
 const OWNER_START_DASHBOARD = String(import.meta.env.VITE_BAI_OWNER_START_DASHBOARD || "").trim().toLowerCase() === "true";
+const CONFIRMED_AD_SPEND = import.meta.env.VITE_BAI_CONFIRMED_AD_SPEND === "true";
+const LESSON_COMPLETION = import.meta.env.VITE_BAI_PROGRAM_LESSON_COMPLETION === "true";
 // P2-40: prefill process observations from confirmed events (server flag BAI_PROCESS_AUTO_OBSERVATIONS_ENABLED too).
 const PROCESS_AUTO_OBSERVATIONS = String(import.meta.env.VITE_BAI_PROCESS_AUTO_OBSERVATIONS || "").trim().toLowerCase() === "true";
 export const WORKSPACE_ROUTES = Object.freeze([
@@ -1080,9 +1082,18 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const loadProcessSuggestions = useCallback(() => getJson(`${processObservationsUrl}/suggestions`, authHeaders), [authHeaders, processObservationsUrl]);
   const loadOwnerStart = useCallback(async () => {
     if (!apiKey) return { analytics: null, aiBudget: null };
-    const [analytics, aiBudget] = await Promise.allSettled([getJson(analyticsUrl, authHeaders), getJson(`${baseApi}/business-workspace/ai-budget`, authHeaders)]);
-    return { analytics: analytics.status === "fulfilled" ? analytics.value?.payload || null : null, aiBudget: aiBudget.status === "fulfilled" ? aiBudget.value : null };
+    const [analytics, aiBudget, adSpend, lessons] = await Promise.allSettled([getJson(analyticsUrl, authHeaders), getJson(`${baseApi}/business-workspace/ai-budget`, authHeaders),
+      // P3-38/44: confirmed ad spend (cabinet readouts) and canonical lesson completions (default OFF)
+      CONFIRMED_AD_SPEND ? getJson(`${baseApi}/business-workspace/commercial/ad-spend/confirmed`, authHeaders) : Promise.resolve(null),
+      LESSON_COMPLETION ? getJson(`${baseApi}/business-workspace/programs/lesson-completions/summary`, authHeaders) : Promise.resolve(null)]);
+    const value = (row) => (row.status === "fulfilled" ? row.value : null);
+    return { analytics: value(analytics)?.payload || null, aiBudget: value(aiBudget), adSpend: value(adSpend), lessons: value(lessons) };
   }, [apiKey, analyticsUrl, authHeaders, baseApi]);
+  const syncAdSpend = useCallback(async (action) => {
+    const key = `ad-spend-sync-${Date.now()}`;
+    return postJson(actionExecuteUrl, { action_type: action.action_type, payload: { tenant_id: action.tenant_id, user_id: action.actor_id,
+      business_id: action.business_id, channel: "web", op: action.op, arg: "" } }, { ...authHeaders, "X-Idempotency-Key": key, "X-Action-ID": key });
+  }, [actionExecuteUrl, authHeaders]);
   const openWorkflow = (handoff) => {
     if (!handoff?.surfaceId) return;
     setActiveWorkflow(handoff);
@@ -1243,7 +1254,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       {activeWorkflow ? <div className={`workflow-handoff readiness-${activeWorkflow.readiness?.state || "ready"}`} role="status"><strong>Открыт сценарий: {activeWorkflow.title}</strong><span>{activeWorkflow.readiness?.label}</span>{["needs_connection", "needs_send_path", "needs_crm"].includes(activeWorkflow.readiness?.state) ? <button type="button" className="ghost small" onClick={() => revealSection("connections-panel")}>Перейти к подключениям</button> : null}<button type="button" className="ghost small" onClick={() => setActiveWorkflow(null)}>Закрыть</button></div> : null}
 
       <div className="route-group" data-route="home" style={routeStyle("home")}>
-      {OWNER_START_DASHBOARD ? <OwnerStartDashboard key={`owner-start-${data.business_id}`} enabled={Boolean(apiKey)} onLoad={loadOwnerStart}
+      {OWNER_START_DASHBOARD ? <OwnerStartDashboard key={`owner-start-${data.business_id}`} enabled={Boolean(apiKey)} onLoad={loadOwnerStart} onSyncAdSpend={syncAdSpend}
         inquiries={communications ? communications.counts.inbound : null} pendingApprovals={pendingApprovals.length}
         channelErrors={communications ? communications.counts.failed : null}
         channelsNeedingAction={operationProviders.filter((row) => row.connected && !row.can_request_write).length}

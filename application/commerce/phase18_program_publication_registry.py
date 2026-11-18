@@ -30,6 +30,8 @@ _ENROLL_SOURCE = "phase18_program_enrollment_registry"
 _DELIVERY_SOURCE = "phase18_program_lesson_provider_observation"
 _PROVIDER_ACCEPTED = "program.lesson_provider_accepted"
 _ENROLLED = "program.enrollment_created"
+_COMPLETION_SOURCE = "phase18_program_lesson_completion"
+_COMPLETED = "program.lesson_completed"  # P3-44: the one canonical "lesson completed" fact
 _LESSON_MESSAGE_CHANNELS = {"telegram": "telegram_bot", "vk": "vk_messaging", "max": "max_messaging", "email": "email_connector", "whatsapp": "whatsapp_cloud"}
 _KEY = re.compile(r"^[A-Za-z0-9:_-]{1,128}$")
 _CONTENT_KINDS = frozenset({
@@ -124,6 +126,11 @@ class ProgramPublicationRegistry:
             event_store=event_store, idempotency_store=idempotency_store,
             namespace="phase18_program_enrollment", source=_ENROLL_SOURCE,
             id_prefix="program-enrollment",
+        )
+        self._completion_writer = EventFactLifecycleWriter(
+            event_store=event_store, idempotency_store=idempotency_store,
+            namespace="phase18_program_lesson_completion", source=_COMPLETION_SOURCE,
+            id_prefix="program-lesson-completion",
         )
         self._delivery_writer = EventFactLifecycleWriter(
             event_store=event_store, idempotency_store=idempotency_store,
@@ -665,6 +672,64 @@ class ProgramPublicationRegistry:
                 raise RuntimeError("program_lesson_already_provider_accepted") from exc
             raise
         return row
+
+    def list_lesson_completions(self, *, tenant_id: str, business_id: str, program_id: str, enrollment_id: str) -> list[dict[str, object]]:
+        self.get_enrollment(tenant_id=tenant_id, business_id=business_id, program_id=program_id, enrollment_id=enrollment_id)
+        rows = []
+        for event in self._events.iter_events(tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE):
+            fact = event.get("payload") or {}
+            if (event.get("source") == _COMPLETION_SOURCE and fact.get("fact_type") == _COMPLETED
+                    and fact.get("business_id") == business_id and fact.get("entity_id") == enrollment_id
+                    and (fact.get("payload") or {}).get("program_id") == program_id):
+                rows.append(dict(fact["payload"]))
+        return sorted(rows, key=lambda row: int(row["lesson_position"]))
+
+    def lesson_completion_summary(self, *, tenant_id: str, business_id: str) -> dict[str, object]:
+        rows = [dict(fact["payload"]) for event in self._events.iter_events(
+                    tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
+                if event.get("source") == _COMPLETION_SOURCE and (fact := event.get("payload") or {}).get("fact_type") == _COMPLETED
+                and fact.get("business_id") == business_id]
+        return {"lessons_completed": len(rows), "learners": len({row["enrollment_id"] for row in rows}),
+                "last_completed_at_ms": max((int(row["recorded_at_ms"]) for row in rows), default=None)}
+
+    def record_lesson_completion(
+        self, *, tenant_id: str, business_id: str, program_id: str, enrollment_id: str,
+        lesson_position: int, attested_by: str, decision_id: str, recorded_at_ms: int,
+    ) -> dict[str, object]:
+        """P3-44: canonical completion. Called only by the executor op after DecisionCore; requires
+        a provider-accepted send of that lesson first. One completion per enrollment and lesson."""
+        enrollment = self.get_enrollment(tenant_id=tenant_id, business_id=business_id,
+                                         program_id=program_id, enrollment_id=enrollment_id)
+        if type(lesson_position) is not int or not 1 <= lesson_position <= len(enrollment["progress"]):
+            raise ValueError("program_lesson_position_invalid")
+        decision_id = _required(decision_id, "decision_id")
+        attested_by = _required(attested_by, "attested_by")
+        if not any(row["lesson_position"] == lesson_position for row in self.list_lesson_provider_outcomes(
+                tenant_id=tenant_id, business_id=business_id, program_id=program_id, enrollment_id=enrollment_id)):
+            raise RuntimeError("program_lesson_not_provider_accepted")
+        for row in self.list_lesson_completions(tenant_id=tenant_id, business_id=business_id,
+                                                program_id=program_id, enrollment_id=enrollment_id):
+            if row["lesson_position"] == lesson_position:
+                return row
+        row = {"tenant_id": tenant_id, "business_id": business_id, "program_id": program_id,
+               "enrollment_id": enrollment_id, "customer_id": enrollment["customer_id"],
+               "lesson_position": lesson_position, "status": "completed",
+               "completion_source": "owner_confirmed", "attested_by": attested_by,
+               "decision_id": decision_id, "recorded_at_ms": int(recorded_at_ms)}
+        try:
+            self._completion_writer.append_transition_once(
+                tenant_id=tenant_id, business_id=business_id, entity_id=enrollment_id,
+                expected_state_token=f"lesson:{lesson_position}:completion_unconfirmed",
+                operation="lesson_completed",
+                idempotency_key=hash_scope_seed("phase18_program_lesson_completion", tenant_id, business_id,
+                                                enrollment_id, str(lesson_position)),
+                fact_type=_COMPLETED, payload=row, occurred_at_ms=int(recorded_at_ms),
+                event_metadata={"decision_id": decision_id})
+        except RuntimeError as exc:
+            if not str(exc).startswith("ontology transition rejected: "):
+                raise
+        return next(r for r in self.list_lesson_completions(tenant_id=tenant_id, business_id=business_id,
+                    program_id=program_id, enrollment_id=enrollment_id) if r["lesson_position"] == lesson_position)
 
     def lesson_send_plan(
         self, *, tenant_id: str, business_id: str, program_id: str,

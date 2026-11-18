@@ -265,14 +265,15 @@ export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunG
 // communications journal, purchase events from Business Analytics (amount only under the strict
 // minor-unit contract), AI token spend from the single budget owner, open approvals and channel
 // failures. Unknown values are shown as unknown, never as zero. Presentation only: no execution.
-export function OwnerStartDashboard({ enabled, onLoad, inquiries, pendingApprovals, channelErrors, channelsNeedingAction, onOpenStep }) {
+export function OwnerStartDashboard({ enabled, onLoad, inquiries, pendingApprovals, channelErrors, channelsNeedingAction, onOpenStep, onSyncAdSpend }) {
   const [facts, setFacts] = useState({ analytics: null, aiBudget: null });
+  const [syncNote, setSyncNote] = useState("");
   const [loading, setLoading] = useState(Boolean(enabled));
   useEffect(() => {
     let cancelled = false;
     if (!enabled || !onLoad) { setLoading(false); return undefined; }
     setLoading(true);
-    Promise.resolve(onLoad()).then((next) => { if (!cancelled) setFacts({ analytics: next?.analytics || null, aiBudget: next?.aiBudget || null }); })
+    Promise.resolve(onLoad()).then((next) => { if (!cancelled) setFacts({ analytics: next?.analytics || null, aiBudget: next?.aiBudget || null, adSpend: next?.adSpend || null, lessons: next?.lessons || null }); })
       .catch(() => { if (!cancelled) setFacts({ analytics: null, aiBudget: null }); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
@@ -285,6 +286,18 @@ export function OwnerStartDashboard({ enabled, onLoad, inquiries, pendingApprova
   const amountReady = Number.isSafeInteger(successCount) && successCount > 0 && meta.revenue_money_status === "verified_minor_units" && currency && Number.isSafeInteger(Number(meta.revenue_minor_total));
   const today = Array.isArray(facts.aiBudget?.periods) ? facts.aiBudget.periods.find((row) => row.period === "day") : null;
   const nextStep = buildIntelligenceNextSteps(business.diagnosis?.reasons || [])[0] || null;
+  // P3-38: ad spend only from cabinet readouts recorded by the executor; owner-entered numbers are never shown here.
+  const adSpend = facts.adSpend?.status === "confirmed" ? facts.adSpend : null;
+  const adSpendText = adSpend ? Object.entries(adSpend.totals_minor || {}).map(([cur, minor]) => moneyFromMinor(Number(minor), cur)).join(" + ") : "";
+  const syncAdSpend = async () => {
+    if (!onSyncAdSpend || !facts.adSpend?.sync_action) return;
+    try {
+      const outcome = await onSyncAdSpend(facts.adSpend.sync_action);
+      setSyncNote(outcome?.ok === true || String(outcome?.status || "").toLowerCase() === "ok" ? "Запрос к кабинету выполнен. Обновите сводку." : "Кабинет не ответил подтверждёнными данными.");
+    } catch {
+      setSyncNote("Не удалось запросить кабинет.");
+    }
+  };
   const known = (value) => (value === null || value === undefined || !Number.isFinite(Number(value)) ? "—" : metric(value));
   return (
     <section className="panel owner-start-panel" aria-labelledby="owner-start-title">
@@ -293,6 +306,12 @@ export function OwnerStartDashboard({ enabled, onLoad, inquiries, pendingApprova
         <article><small>Новые обращения</small><strong>{known(inquiries)}</strong><span>{inquiries === null || inquiries === undefined ? "центр сообщений выключен или недоступен" : "входящие из журнала сообщений"}</span></article>
         <article><small>Продажи</small><strong>{known(revenue.purchase_success_count)}</strong><span>{amountReady ? moneyFromMinor(Number(meta.revenue_minor_total), currency) : "сумма только при строгих minor units"}</span></article>
         <article><small>Расходы</small><strong>{today && Number.isFinite(Number(today.spent_tokens)) ? `${metric(today.spent_tokens)} ток.` : "—"}</strong><span>{today ? "ИИ сегодня; рекламный расход без подтверждённого источника не показываем" : "нет подтверждённого источника расходов"}</span></article>
+        {facts.adSpend ? <article><small>Реклама (из кабинета)</small><strong>{adSpend ? adSpendText : "—"}</strong>
+          <span>{adSpend ? `${adSpend.date_from} — ${adSpend.date_to}, кампаний: ${adSpend.campaigns}` : "нет подтверждённых данных кабинета"}</span>
+          {facts.adSpend.sync_action ? <button type="button" className="ghost small" onClick={syncAdSpend}>Обновить из кабинета</button> : null}
+          {syncNote ? <span role="status">{syncNote}</span> : null}</article> : null}
+        {facts.lessons ? <article><small>Пройдено уроков</small><strong>{known(facts.lessons.lessons_completed)}</strong>
+          <span>учеников: {known(facts.lessons.learners)} · по каноническим событиям</span></article> : null}
         <article><small>Ждут подтверждения</small><strong>{known(pendingApprovals)}</strong><span>решения владельца</span></article>
         <article><small>Ошибки каналов</small><strong>{known(channelErrors)}</strong><span>{channelsNeedingAction ? `требуют действия: ${channelsNeedingAction}` : "по ответам провайдеров"}</span></article>
       </div>

@@ -72,6 +72,23 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         return {"tenant_id": tenant, "business_id": business,
                 **creative_winner.library(visual_facts=facts("event_series@v1"), trial_facts=facts("business_admin@v1"))}
 
+    @router.get("/business-workspace/commercial/ad-spend/confirmed", tags=["business-workspace"])
+    async def confirmed_ad_spend(request: Request):
+        """P3-38: ad spend only from provider readouts recorded by the executor (never owner-entered numbers)."""
+        from application.business_flows import ad_spend_guard as sg
+        from application.business_flows import event_series as es
+        from application.business_flows.projection import flow_payloads
+        from config.env_flags import env_bool
+
+        if not env_bool("BAI_CONFIRMED_AD_SPEND_ENABLED", False) or event_store is None:  # default OFF
+            raise HTTPException(status_code=404, detail="confirmed_ad_spend_disabled")
+        principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
+        spend = sg.confirmed_spend(es.expand(flow_payloads(event_store, tenant_id=tenant, event_type="event_series@v1")), business_id=business)
+        return {"tenant_id": tenant, "business_id": business, **spend,
+                "sync_action": {"endpoint": "/actions/execute", "action_type": "event_series@v1", "op": "spend_sync",
+                                "tenant_id": tenant, "business_id": business,
+                                "actor_id": str(getattr(principal, "actor_id", "") or getattr(principal, "subject", "") or "")}}
+
     @router.get("/business-workspace/commercial/leads", tags=["business-workspace"])
     async def list_commercial_leads(request: Request):
         from config.env_flags import env_bool
