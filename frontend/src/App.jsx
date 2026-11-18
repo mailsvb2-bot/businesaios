@@ -29,6 +29,8 @@ const ROUTED_NAVIGATION = String(import.meta.env.VITE_BAI_ROUTED_NAVIGATION || "
 const NEXT_STEP_WORKFLOW = String(import.meta.env.VITE_BAI_NEXT_STEP_WORKFLOW || "").trim().toLowerCase() === "true";
 // P2-38: owner start dashboard on Главная (default OFF).
 const OWNER_START_DASHBOARD = String(import.meta.env.VITE_BAI_OWNER_START_DASHBOARD || "").trim().toLowerCase() === "true";
+// P2-40: prefill process observations from confirmed events (server flag BAI_PROCESS_AUTO_OBSERVATIONS_ENABLED too).
+const PROCESS_AUTO_OBSERVATIONS = String(import.meta.env.VITE_BAI_PROCESS_AUTO_OBSERVATIONS || "").trim().toLowerCase() === "true";
 export const WORKSPACE_ROUTES = Object.freeze([
   { id: "home", label: "Главная" },
   { id: "customers", label: "Клиенты" },
@@ -1063,6 +1065,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     sendReady: readyOperationProviders.length > 0,
     crmReady: Boolean(salesSources?.canonical_source || hubspotCanRefreshSales)
   };
+  const loadProcessSuggestions = useCallback(() => getJson(`${processObservationsUrl}/suggestions`, authHeaders), [authHeaders, processObservationsUrl]);
   const loadOwnerStart = useCallback(async () => {
     if (!apiKey) return { analytics: null, aiBudget: null };
     const [analytics, aiBudget] = await Promise.allSettled([getJson(analyticsUrl, authHeaders), getJson(`${baseApi}/business-workspace/ai-budget`, authHeaders)]);
@@ -1324,6 +1327,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         onRunBlueprintDecision={runProcessBlueprintDecision}
         onPrepareAction={prepareDecisionAction}
         onMeasure={measureProcessBlueprint}
+        onLoadSuggestions={PROCESS_AUTO_OBSERVATIONS ? loadProcessSuggestions : undefined}
       />
 
       <section className="panel capabilities-panel" aria-labelledby="business-capabilities-title">
