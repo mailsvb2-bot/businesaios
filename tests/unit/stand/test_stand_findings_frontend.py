@@ -20,3 +20,4 @@ def test_quick_mode_fractional_daily_budget_is_rounded_up_not_rejected():
               " console.log(JSON.stringify({ quick: quick.daily_budget, exact: exact.daily_budget, bad })); })")
     out = json.loads(subprocess.run(["node", "--input-type=module", "-e", script], check=True, capture_output=True, text=True).stdout)
     assert out == {"quick": 34, "exact": 100, "bad": "TypeError"}
+
