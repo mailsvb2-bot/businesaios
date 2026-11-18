@@ -239,11 +239,9 @@ def member_businesses(event_store, *, tenant_id: str, actor: str) -> dict[str, s
     """Active Organizations of the tenant this actor may work in (P5-5 role bindings over admin_role_set;
     tenant owners keep all). The one access list for every business-scoped gate (sales, bookings)."""
     from application.organization.registry import active_businesses
-    from core.admin.roles_read_model import allowed_businesses
-    from runtime.platform.config.env_flags import env_csv
+    from core.admin.roles_read_model import allowed_businesses, platform_admin
 
-    platform_admin = bool(actor) and actor in set(env_csv("ADMIN_USER_IDS")) | set(env_csv("ADMIN_IDS"))
-    return allowed_businesses(event_store, tenant_id=tenant_id, user_id=actor, is_platform_admin=platform_admin,
+    return allowed_businesses(event_store, tenant_id=tenant_id, user_id=actor, is_platform_admin=platform_admin(actor),
                               active=dict(active_businesses(event_store, tenant_id=tenant_id)))
 
 

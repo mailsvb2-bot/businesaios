@@ -59,6 +59,27 @@ def role_bindings(event_store: Any, *, tenant_id: str, user_id: str) -> dict[str
     return out
 
 
+def is_tenant_owner(event_store: Any, *, tenant_id: str, user_id: str, is_platform_admin: bool) -> bool:
+    """P5-6: tenant-level views (legacy sales quarantine) are for tenant owners only: platform admin, a
+    tenant-wide owner/admin grant, or the pre-RBAC owner identity (no role grants at all). Any staff grant
+    without a tenant-wide owner/admin role is not an owner. Flag off -> unchanged (True)."""
+    if not business_role_bindings_enabled() or is_platform_admin:
+        return True
+    bindings = role_bindings(event_store, tenant_id=tenant_id, user_id=user_id)
+    granted = _role_grants(event_store, tenant_id=tenant_id).get(str(user_id), {})
+    return bool(bindings.get("", set()) & TENANT_OWNER_ROLES) or not granted
+
+
+def platform_admin(user_id: str) -> bool:
+    from config.env_flags import env_csv
+
+    return bool(user_id) and str(user_id) in set(env_csv("ADMIN_USER_IDS")) | set(env_csv("ADMIN_IDS"))
+
+
+def tenant_owner(event_store: Any, *, tenant_id: str, user_id: str) -> bool:
+    return is_tenant_owner(event_store, tenant_id=tenant_id, user_id=user_id, is_platform_admin=platform_admin(user_id))
+
+
 def allowed_businesses(event_store: Any, *, tenant_id: str, user_id: str, is_platform_admin: bool,
                        active: dict[str, str]) -> dict[str, str]:
     """P5-5 membership over the one RBAC source (admin_role_set), no second registry.

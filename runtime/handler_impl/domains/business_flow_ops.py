@@ -845,20 +845,16 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
     from config.env_flags import env_bool
 
     if op == "legacy_attribute":
-        from application.business_flows.projection import (
-            LEGACY_ATTRIBUTED,
-            legacy_attribution,
-            legacy_quarantine,
-            legacy_quarantine_enabled,
-        )
-        from application.business_flows.projection import (
-            flow_payloads as sales_payloads,
-        )
+        from application.business_flows.projection import LEGACY_ATTRIBUTED, legacy_attribution, legacy_quarantine, legacy_quarantine_enabled
+        from application.business_flows.projection import flow_payloads as sales_payloads
         from application.organization.registry import active_businesses
+        from core.admin.roles_read_model import tenant_owner
 
         if not legacy_quarantine_enabled() or not business_id:
             return send_tracked(body, effects, env, text="Миграция лидов отключена или бизнес не выбран.",
                                 event_type=None, event_payload=None)
+        if not tenant_owner(event_store, tenant_id=tenant_id, user_id=str(body.get("user_id") or "")):  # P5-6
+            return send_tracked(body, effects, env, text="Миграцию лидов выполняет только владелец аккаунта.", event_type=None, event_payload=None)
         if business_id not in active_businesses(event_store, tenant_id=tenant_id):
             return send_tracked(body, effects, env, text="Недоступный бизнес.",
                                 event_type=None, event_payload=None)
