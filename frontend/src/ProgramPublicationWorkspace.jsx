@@ -31,6 +31,9 @@ const RESULT_COPY = {
   approval_not_granted: "Подтверждение не дано или отозвано. Нужна новая отправка."
 };
 
+// P2-44: learners and progress from existing enrollments + provider outcomes only (default OFF).
+const LEARNER_PROGRESS = String(import.meta.env.VITE_BAI_PROGRAM_LEARNER_PROGRESS || "").trim().toLowerCase() === "true";
+
 const PROVIDER_FOR_CHANNEL = { telegram: "telegram_bot", vk: "vk_messaging", max: "max_messaging", email: "email_connector", whatsapp: "whatsapp_cloud" };
 
 function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProviders, suggestedApprovalIds, onPrepareLessonSend, onRefreshCustomers, getJson, postJson }) {
@@ -184,6 +187,24 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
       {preparedNotice ? <p role="status">{preparedNotice}</p> : null}
       <p className="muted-text">Зачислено: {enrollments.length}. Для отправки урока используйте Центр действий:
         подготовка не означает согласие владельца, принятие провайдером или доставку клиенту.</p>
+      {LEARNER_PROGRESS && enrollments.length ? (
+        <table className="learner-progress" aria-label="Ученики и прогресс">
+          <caption>Ученики и прогресс</caption>
+          <thead><tr><th>Ученик</th><th>Зачислен</th>{program.lessons.map((lesson) => <th key={lesson.position} title={lesson.title}>Урок {lesson.position}</th>)}<th>Отправлено</th></tr></thead>
+          <tbody>{enrollments.map((enrollment) => {
+            const outcomes = providerOutcomes[enrollment.id] || [];
+            const accepted = new Set(outcomes.filter((item) => item.status === "provider_accepted").map((item) => item.lesson_position));
+            const name = activeCustomers.find((customer) => customer.customer_id === enrollment.customer_id)?.display_name || enrollment.customer_id;
+            return <tr key={enrollment.id}>
+              <td>{name}</td>
+              <td>{enrollment.enrolled_at_ms ? new Date(Number(enrollment.enrolled_at_ms)).toLocaleDateString("ru-RU") : "—"}</td>
+              {program.lessons.map((lesson) => <td key={lesson.position}>{accepted.has(lesson.position) ? "✓ принято провайдером" : "—"}</td>)}
+              <td>{accepted.size} из {program.lessons.length}</td>
+            </tr>;
+          })}</tbody>
+        </table>
+      ) : null}
+      {LEARNER_PROGRESS && enrollments.length ? <p className="muted-text">«Принято провайдером» — подтверждённая отправка. Доставка адресату и прохождение урока не подтверждаются: канонического события о прохождении нет, поэтому оно не показывается.</p> : null}
       {SIMPLE_LESSON_SEND && enrollments.length ? (() => {
         const enrollment = enrollments.find((item) => item.id === simple.enrollmentId) || enrollments[0];
         const lesson = program.lessons.find((item) => item.position === Number(simple.lessonPosition)) || program.lessons[0];
