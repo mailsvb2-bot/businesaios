@@ -199,6 +199,7 @@ def register_public_api_routes(
                 event_store=event_store,
                 idempotency_store=dependency_container.api_idempotency_store,
                 lead_registry=_EventLeadRegistry(event_store=event_store, idempotency_store=dependency_container.api_idempotency_store),
+                pii_vault=getattr(dependency_container, 'secret_vault', None),  # P3-45: contact only with reminder consent
             )
     organization_registry = None
     if event_store is not None and dependency_container is not None:

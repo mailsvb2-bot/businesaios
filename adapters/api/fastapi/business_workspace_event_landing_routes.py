@@ -63,6 +63,26 @@ def register_business_workspace_event_landing_routes(*, router: APIRouter, auth_
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    @router.get('/business-workspace/event-landings/{event_id}/registrations/{registration_id}/reminder-plan', tags=['business-workspace'])
+    async def event_reminder_plan(event_id: str, registration_id: str, request: Request):
+        # P3-45: owner review only; the send itself is /actions/execute -> approval -> executor.
+        _, tenant_id, business_id = scope(request)
+        try:
+            return event_landing_registry.reminder_plan(tenant_id=tenant_id, business_id=business_id, event_id=event_id, registration_id=registration_id)
+        except PermissionError as exc:
+            raise HTTPException(status_code=404 if 'disabled' in str(exc) else 409, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail='event_landing_not_found') from exc
+
+    @router.post('/business-workspace/event-landings/{event_id}/registrations/{registration_id}/reminder-consent/revoke', tags=['business-workspace'])
+    async def event_reminder_revoke(event_id: str, registration_id: str, request: Request):
+        _, tenant_id, business_id = scope(request)
+        try:
+            return event_landing_registry.revoke_reminder_consent(tenant_id=tenant_id, business_id=business_id, event_id=event_id,
+                                                                  registration_id=registration_id, by='owner')
+        except PermissionError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     @router.post('/business-workspace/event-landings/{event_id}', tags=['business-workspace'])
     async def mutate_event_landing(event_id: str, request: Request):
         principal,tenant_id,business_id=scope(request)

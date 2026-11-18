@@ -81,6 +81,7 @@ function publicLink(tenantId, businessId, eventId) {
 
 // P2-45: registrations linked to inquiries, payment, reminders and attendance (default OFF).
 const REGISTRATION_LINKS_ENABLED = import.meta.env.VITE_BAI_EVENT_REGISTRATION_LINKS === "true";
+const REMINDER_REASONS = { contact_not_stored: "Недоступны: контакт не хранится", consent_revoked: "Согласие отозвано, контакт удалён", retention_expired: "Срок хранения истёк, контакт удалён" };
 const ATTENDANCE_LABELS = { attended: "Пришёл", no_show: "Не пришёл", unknown: "Не отмечено" };
 
 export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, getJson, postJson }) {
@@ -267,6 +268,45 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
     }
   };
 
+  // P3-45: a reminder only for participants who explicitly consented; the send is an owner action through
+  // /actions/execute -> approval -> executor (the page itself never sends).
+  const prepareReminder = async (registrationId) => {
+    if (!REGISTRATION_LINKS_ENABLED || !apiKey || busy) return;
+    setBusy("reminder");
+    setError("");
+    try {
+      const plan = await getJson(endpoint + "/registrations/" + encodeURIComponent(registrationId) + "/reminder-plan", headers);
+      if (plan.action_type !== "send_message@v1" || plan.execution_allowed !== false || plan.next_boundary !== "/actions/execute") {
+        throw new Error("Неподтверждённый план напоминания.");
+      }
+      const actionId = "event-reminder-" + currentId + "-" + registrationId.slice(-16);
+      await postJson(apiBase.replace(/\/$/, "") + "/actions/execute", {
+        action_type: "send_message@v1",
+        payload: { business_id: businessId, provider_key: plan.provider_key, user_id: plan.recipient, text: plan.text,
+          subject: plan.subject, channel: plan.channel, kind: "owner_manual" }
+      }, { ...headers, "X-Idempotency-Key": actionId, "X-Action-ID": actionId });
+      setNotice("Напоминание подготовлено и ждёт вашего подтверждения в разделе согласований.");
+    } catch (reason) {
+      setError("Не удалось подготовить напоминание: " + (reason.message || "ошибка сети"));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const revokeReminder = async (registrationId) => {
+    if (!REGISTRATION_LINKS_ENABLED || !apiKey || busy) return;
+    setBusy("reminder");
+    try {
+      await postJson(endpoint + "/registrations/" + encodeURIComponent(registrationId) + "/reminder-consent/revoke", {}, headers);
+      const links = await getJson(endpoint + "/registrations/links", headers);
+      setRegistrationLinks(Array.isArray(links.registrations) ? links.registrations : null);
+    } catch (reason) {
+      setError("Не удалось отозвать согласие: " + (reason.message || "ошибка сети"));
+    } finally {
+      setBusy("");
+    }
+  };
+
   const adjustFaq = (index, key, value) => {
     setEditor((old) => ({
       ...old,
@@ -350,7 +390,10 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
             <td>{row.registration_id.slice(-8)}</td>
             <td>{row.inquiry.lead_id ? "Создано обращение" : "Без обращения"}</td>
             <td>{row.payment.status === "not_requested" ? "Не запрашивалась" : row.payment.status}</td>
-            <td>{row.reminders.allowed ? "Разрешены" : "Недоступны: контакт не хранится"}</td>
+            <td>{row.reminders.allowed ? <>Разрешены (согласие участника)
+                <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => prepareReminder(row.registration_id)}>Подготовить напоминание</button>
+                <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => revokeReminder(row.registration_id)}>Удалить контакт</button>
+              </> : (REMINDER_REASONS[row.reminders.reason] || "Недоступны: контакт не хранится")}</td>
             <td>{ATTENDANCE_LABELS[row.attendance.outcome] || row.attendance.outcome}
               {row.attendance.outcome === "unknown" ? <>
                 <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => markAttendance(row.registration_id, "attended")}>Пришёл</button>

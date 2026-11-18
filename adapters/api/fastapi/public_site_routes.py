@@ -305,7 +305,11 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
         published = state.public_content()
         if published is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='event_landing_not_published')
-        return {'ok': True, 'event_id': event_id, 'revision': state.published_revision, 'content': published.to_payload()}
+        extra = {}
+        from application.public_site.event_landing_registry import REMINDER_CONSENT_TEXT, REMINDER_CONSENT_VERSION, EventLandingRegistry
+        if EventLandingRegistry.reminder_consent_enabled():  # P3-45: the page ASKS; storing needs an explicit yes
+            extra = {'reminder_consent': {'version': REMINDER_CONSENT_VERSION, 'text': REMINDER_CONSENT_TEXT}}
+        return {'ok': True, 'event_id': event_id, 'revision': state.published_revision, 'content': published.to_payload(), **extra}
 
     @router.post('/public-site/events/{tenant_id}/{business_id}/{event_id}/registrations', tags=['public-site'])
     async def public_event_registration(tenant_id: str, business_id: str, event_id: str, http_request: Request) -> dict:
@@ -315,16 +319,35 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
         if event_landing_registry is None:
             raise HTTPException(status_code=404, detail='event_landing_not_found')
         body = await json_body(http_request)
-        if set(body) != {'email', 'consent'}:
+        if set(body) not in ({'email', 'consent'}, {'email', 'consent', 'reminder_consent', 'reminder_consent_version'}):
             raise HTTPException(status_code=422, detail='registration_fields_invalid')
         key = str(http_request.headers.get('x-idempotency-key') or '').strip()
         try:
             return event_landing_registry.register( tenant_id=tenant_id, business_id=business_id, event_id=event_id, email=body['email'],
-        consent=body['consent'], idempotency_key=key, )
+        consent=body['consent'], idempotency_key=key, reminder_consent=body.get('reminder_consent') is True,
+        reminder_consent_version=str(body.get('reminder_consent_version') or ''))
         except KeyError as exc:
             raise HTTPException(status_code=404, detail='event_landing_not_found') from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post('/public-site/events/{tenant_id}/{business_id}/{event_id}/reminder-consent/revoke', tags=['public-site'])
+    async def public_event_reminder_revoke(tenant_id: str, business_id: str, event_id: str, http_request: Request) -> dict:
+        # P3-45: the participant withdraws reminder consent; the stored contact is deleted.
+        secure(http_request, '/public-site/events/{tenant_id}/{business_id}/{event_id}',
+               {'tenant_id': tenant_id, 'business_id': business_id, 'event_id': event_id})
+        from application.public_site.event_landing_registry import EventLandingRegistry
+        if event_landing_registry is None or not EventLandingRegistry.reminder_consent_enabled():
+            raise HTTPException(status_code=404, detail='event_reminder_consent_disabled')
+        body = await json_body(http_request)
+        if set(body) != {'email'}:
+            raise HTTPException(status_code=422, detail='revoke_fields_invalid')
+        try:
+            rid = event_landing_registry.registration_for_email(tenant_id=tenant_id, business_id=business_id, event_id=event_id, email=str(body['email']))
+            event_landing_registry.revoke_reminder_consent(tenant_id=tenant_id, business_id=business_id, event_id=event_id, registration_id=rid, by='participant')
+        except KeyError:
+            pass  # same answer for unknown addresses: no registration oracle
+        return {'ok': True, 'status': 'revoked_if_present'}
 
     @router.get('/public-site/integrations', tags=['public-site'])
     async def public_site_integrations(http_request: Request) -> dict:

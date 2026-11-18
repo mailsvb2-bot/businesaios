@@ -14,9 +14,14 @@ from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
 _CREATED="event_landing.created"; _DRAFT="event_landing.draft_saved"; _PUBLISHED="event_landing.published"; _UNPUBLISHED="event_landing.unpublished"
 _FACTS=frozenset({_CREATED,_DRAFT,_PUBLISHED,_UNPUBLISHED})
 _SOURCE="event_landing_registry"
+REMINDER_CONSENT_GRANTED="event_landing.reminder_consent_granted"; REMINDER_CONSENT_REVOKED="event_landing.reminder_consent_revoked"
+REMINDER_CONSENT_VERSION="2026-11-event-reminder-v1"
+REMINDER_CONSENT_TEXT=("Сохраните мой e-mail, чтобы присылать напоминания об этом мероприятии. "
+                       "Согласие можно отозвать в любой момент; после отзыва или окончания срока хранения адрес удаляется.")
 class EventLandingRegistry:
-    def __init__(self, *, event_store: Any, idempotency_store, lead_registry: Any = None) -> None:
+    def __init__(self, *, event_store: Any, idempotency_store, lead_registry: Any = None, pii_vault: Any = None) -> None:
         self._events=event_store
+        self._vault=pii_vault  # P3-45: encrypted PII vault (the one CustomerRegistry uses); contact only with consent
         self._leads=lead_registry  # P2-45: canonical inquiry owner (LeadRegistry), optional
         self._writer=EventFactLifecycleWriter(event_store=event_store,idempotency_store=idempotency_store,namespace="event_landing",source=_SOURCE,id_prefix="event-landing")
     def _history(self, *, tenant_id: str, business_id: str, event_id: str) -> list[dict[str, object]]:
@@ -156,7 +161,8 @@ class EventLandingRegistry:
                                                    business_id=business_id, event_id=event_id))
 
     def register(self, *, tenant_id: str, business_id: str, event_id: str,
-                 email: str, consent: bool, idempotency_key: str) -> dict[str, object]:
+                 email: str, consent: bool, idempotency_key: str,
+                 reminder_consent: bool = False, reminder_consent_version: str = "") -> dict[str, object]:
         """Scoped consent receipt; no plaintext contact is stored or outbound sent."""
         from application.business_flows.public_events import CONSENT_VERSION
         if not self.get(tenant_id=tenant_id, business_id=business_id, event_id=event_id).is_published:
@@ -193,8 +199,12 @@ class EventLandingRegistry:
             except RuntimeError as exc:
                 if not str(exc).startswith("ontology transition rejected:") or not already_registered():
                     raise
+        reminders = False
+        if reminder_consent is True:
+            reminders = self._grant_reminder_consent(tenant_id=tenant_id, business_id=business_id, event_id=event_id,
+                                                     registration_id=entity_id, email=normalized, version=reminder_consent_version)
         return {"ok": True, "status": "received", "registration_id": entity_id, "delivery_enabled": False,
-                "payment_status": "not_requested"}
+                "payment_status": "not_requested", "reminder_contact_stored": reminders}
 
     # P2-45: registrations linked to canonical inquiries, payments, allowed reminders and attendance.
     @staticmethod
@@ -234,6 +244,123 @@ class EventLandingRegistry:
                                             fact_type="event_landing.attendance", payload=row, occurred_at_ms=self._now())
         return row
 
+    # P3-45: explicit, versioned, revocable consent to keep the contact for reminders, with retention.
+    @staticmethod
+    def reminder_consent_enabled() -> bool:
+        from config.env_flags import env_bool
+        return env_bool("BAI_EVENT_REMINDER_CONSENT_ENABLED", False)  # default OFF
+
+    def _contact_ref(self, *, tenant_id: str, business_id: str, registration_id: str):
+        from security.secret_contract import SecretRef
+        return SecretRef(tenant_id=tenant_id, connector_id="event_reminder_contact", scope=business_id, secret_name=registration_id)
+
+    def _consent_history(self, *, tenant_id: str, business_id: str, registration_id: str) -> list[dict[str, object]]:
+        rows = []
+        for event in self._events.iter_events(tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE, after_append_seq=0):
+            fact = dict(event.get("payload") or {})
+            if (event.get("source") == _SOURCE and fact.get("business_id") == business_id
+                    and fact.get("fact_type") in {REMINDER_CONSENT_GRANTED, REMINDER_CONSENT_REVOKED}
+                    and (fact.get("payload") or {}).get("registration_id") == registration_id):
+                rows.append({**dict(fact["payload"]), "fact_type": fact["fact_type"]})
+        return rows
+
+    def reminder_consent(self, *, tenant_id: str, business_id: str, registration_id: str, now_ms: int | None = None) -> dict[str, object]:
+        history = self._consent_history(tenant_id=tenant_id, business_id=business_id, registration_id=registration_id)
+        last = history[-1] if history else None
+        if last is None or last["fact_type"] != REMINDER_CONSENT_GRANTED:
+            return {"status": "revoked" if last else "not_given", "allowed": False}
+        if int(now_ms if now_ms is not None else self._now()) >= int(last["retention_until_ms"]):
+            return {"status": "expired", "allowed": False, "retention_until_ms": last["retention_until_ms"]}
+        return {"status": "granted", "allowed": True, "consent_version": last["consent_version"],
+                "granted_at_ms": last["granted_at_ms"], "retention_until_ms": last["retention_until_ms"]}
+
+    def _append_consent(self, *, tenant_id, business_id, registration_id, fact_type, payload) -> None:
+        seq = len(self._consent_history(tenant_id=tenant_id, business_id=business_id, registration_id=registration_id))
+        self._writer.append_transition_once(tenant_id=tenant_id, business_id=business_id, entity_id=registration_id,
+                                            expected_state_token=f"reminder_consent:{seq}", operation=fact_type.rsplit(".", 1)[-1],
+                                            idempotency_key=f"{fact_type}:{registration_id}:{seq}", fact_type=fact_type,
+                                            payload=payload, occurred_at_ms=self._now())
+
+    def _grant_reminder_consent(self, *, tenant_id, business_id, event_id, registration_id, email, version) -> bool:
+        if not self.reminder_consent_enabled() or self._vault is None:
+            return False  # without the feature the contact is never stored: fingerprint only
+        if version != REMINDER_CONSENT_VERSION:
+            raise ValueError("reminder_consent_version_outdated")
+        if self.reminder_consent(tenant_id=tenant_id, business_id=business_id, registration_id=registration_id)["allowed"]:
+            return True
+        from datetime import UTC, datetime, timedelta
+
+        from config.env_flags import env_str
+        from security.secret_contract import SecretRecord, SecretSource
+        days = max(1, min(365, int(env_str("BAI_EVENT_REMINDER_RETENTION_DAYS", "90") or 90)))
+        now = self._now()
+        until = now + days * 86_400_000
+        self._vault.put(SecretRecord(ref=self._contact_ref(tenant_id=tenant_id, business_id=business_id, registration_id=registration_id),
+                                     ciphertext=b"pending", source=SecretSource.VAULT,
+                                     expires_at=datetime.fromtimestamp(until / 1000, UTC) + timedelta(seconds=0),
+                                     metadata={"kind": "event_reminder_contact", "business_id": business_id, "consent_version": version}),
+                        plaintext=email.encode("utf-8"))
+        self._append_consent(tenant_id=tenant_id, business_id=business_id, registration_id=registration_id,
+                             fact_type=REMINDER_CONSENT_GRANTED,
+                             payload={"event_id": event_id, "registration_id": registration_id, "consent_version": version,
+                                      "text_sha256": hashlib.sha256(REMINDER_CONSENT_TEXT.encode()).hexdigest(),
+                                      "granted_at_ms": now, "retention_until_ms": until, "channel": "email"})
+        return True
+
+    def _drop_contact(self, *, tenant_id, business_id, registration_id) -> None:
+        from security.secret_contract import SecretRecord, SecretSource
+        ref = self._contact_ref(tenant_id=tenant_id, business_id=business_id, registration_id=registration_id)
+        try:
+            self._vault.get_record(ref)
+        except KeyError:
+            return
+        # Overwrite the ciphertext with a tombstone first, then deactivate (same delete path as CustomerRegistry).
+        self._vault.put(SecretRecord(ref=ref, ciphertext=b"pending", source=SecretSource.VAULT, metadata={"kind": "event_reminder_contact", "state": "erased"}),
+                        plaintext=b"erased")
+        self._vault.delete(ref)
+
+    def revoke_reminder_consent(self, *, tenant_id: str, business_id: str, event_id: str, registration_id: str, by: str) -> dict[str, object]:
+        """Participant or owner withdraws consent: the stored contact is deleted at once."""
+        if not self.reminder_consent_enabled() or self._vault is None:
+            raise PermissionError("event_reminder_consent_disabled")
+        state = self.reminder_consent(tenant_id=tenant_id, business_id=business_id, registration_id=registration_id)
+        self._drop_contact(tenant_id=tenant_id, business_id=business_id, registration_id=registration_id)
+        if state["status"] in {"granted", "expired"}:
+            self._append_consent(tenant_id=tenant_id, business_id=business_id, registration_id=registration_id,
+                                 fact_type=REMINDER_CONSENT_REVOKED,
+                                 payload={"event_id": event_id, "registration_id": registration_id, "revoked_by": by,
+                                          "reason": "retention_expired" if state["status"] == "expired" else "withdrawn"})
+        return {"registration_id": registration_id, "status": "revoked", "contact_deleted": True}
+
+    def registration_for_email(self, *, tenant_id: str, business_id: str, event_id: str, email: str) -> str:
+        pepper = os.getenv("API_CONTROL_PLANE_API_KEY_PEPPER", "").strip()
+        material = "\0".join((tenant_id, business_id, event_id, str(email or "").strip().casefold())).encode()
+        fingerprint = hmac.new(pepper.encode(), material, hashlib.sha256).hexdigest()
+        if not any(r.get("email_fingerprint") == fingerprint for r in self._registration_facts(tenant_id=tenant_id, business_id=business_id, event_id=event_id)):
+            raise KeyError("event_registration_not_found")
+        return f"registration:{fingerprint}"
+
+    def reminder_plan(self, *, tenant_id: str, business_id: str, event_id: str, registration_id: str) -> dict[str, object]:
+        """A reminder for owner review; sending goes through /actions/execute -> approval -> executor."""
+        if not self.reminder_consent_enabled() or self._vault is None:
+            raise PermissionError("event_reminder_consent_disabled")
+        state = self.get(tenant_id=tenant_id, business_id=business_id, event_id=event_id)
+        consent = self.reminder_consent(tenant_id=tenant_id, business_id=business_id, registration_id=registration_id)
+        if consent["status"] == "expired":
+            self.revoke_reminder_consent(tenant_id=tenant_id, business_id=business_id, event_id=event_id,
+                                         registration_id=registration_id, by="retention")
+        if not consent["allowed"]:
+            raise PermissionError(f"reminder_not_allowed:{consent['status']}")
+        recipient = self._vault.get(self._contact_ref(tenant_id=tenant_id, business_id=business_id, registration_id=registration_id)).decode("utf-8")
+        content = state.public_content() or state.draft
+        title = str(getattr(content, "hero_title", "") or "мероприятие")
+        return {"event_id": event_id, "registration_id": registration_id, "recipient": recipient, "channel": "email",
+                "provider_key": "email_connector", "subject": f"Напоминание: {title}",
+                "text": f"Напоминаем о мероприятии «{title}». Вы получили это письмо, потому что согласились на напоминания. "
+                        "Отказаться можно на странице мероприятия.",
+                "action_type": "send_message@v1", "execution_allowed": False,
+                "status": "requires_owner_review_and_approval", "next_boundary": "/actions/execute"}
+
     def _attendance(self, *, tenant_id: str, business_id: str, event_id: str) -> dict[str, dict[str, object]]:
         out: dict[str, dict[str, object]] = {}
         for event in self._events.iter_events(tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE):
@@ -257,10 +384,18 @@ class EventLandingRegistry:
                          "inquiry": {"lead_id": fact["lead_id"], "status": "linked"} if fact.get("lead_id") else {"lead_id": None, "status": "not_linked"},
                          # Events have no price contract in main: no payment is requested or invented.
                          "payment": {"status": "not_requested"},
-                         # Consent exists, but no plaintext contact is stored by design, so no reminder can be sent.
-                         "reminders": {"allowed": False, "reason": "contact_not_stored", "consent_version": str(fact.get("consent_version") or "")},
+                         # P3-45: reminders only with explicit reminder consent within retention; else fingerprint only.
+                         "reminders": self._reminder_row(tenant_id, business_id, rid, str(fact.get("consent_version") or "")),
                          "attendance": {"outcome": outcome["outcome"] if outcome else "unknown", "source": outcome.get("source") if outcome else None}}
         return sorted(rows.values(), key=lambda r: str(r["registration_id"]))
+
+    def _reminder_row(self, tenant_id: str, business_id: str, rid: str, version: str) -> dict[str, object]:
+        if not self.reminder_consent_enabled() or self._vault is None:
+            return {"allowed": False, "reason": "contact_not_stored", "consent_version": version}
+        c = self.reminder_consent(tenant_id=tenant_id, business_id=business_id, registration_id=rid)
+        return {"allowed": c["allowed"], "reason": {"granted": "consent_given", "not_given": "contact_not_stored",
+                                                    "revoked": "consent_revoked", "expired": "retention_expired"}[c["status"]],
+                "consent_version": c.get("consent_version") or version, "retention_until_ms": c.get("retention_until_ms")}
 
 def event_landing_payload(state: EventLandingState) -> dict[str,object]:
     return {"event_id":state.event_id,"revision":state.revision,"status":state.status.value,"draft_source":state.draft_source,"has_unpublished_changes":state.has_unpublished_changes,"draft":state.draft.to_payload(),"published":None if state.public_content() is None else state.public_content().to_payload(),"published_revision":state.published_revision}
