@@ -8,6 +8,18 @@ const KINDS = [
   ["task", "Задание"], ["mixed", "Смешанный материал"]
 ];
 
+// P2-42: Программа -> Уроки -> Материалы урока (several videos/attachments per lesson). Default OFF:
+// the server also refuses "materials" unless BAI_PROGRAM_LESSON_MATERIALS_ENABLED is on. No audio here.
+const LESSON_MATERIALS = String(import.meta.env.VITE_BAI_PROGRAM_LESSON_MATERIALS || "").trim().toLowerCase() === "true";
+const MATERIAL_KINDS = KINDS.filter(([kind]) => kind !== "audio");
+const newMaterial = () => ({ editor_id: crypto.randomUUID(), title: "", content_kind: "video", content_ref: "" });
+const lessonPayload = (item) => {
+  const base = { title: item.title.trim(), content_kind: item.content_kind, content_ref: item.content_ref.trim() };
+  const materials = (item.materials || []).filter((row) => row.title.trim() || row.content_ref.trim())
+    .map((row) => ({ title: row.title.trim(), content_kind: row.content_kind, content_ref: row.content_ref.trim() }));
+  return LESSON_MATERIALS && materials.length ? { ...base, materials } : base;
+};
+
 const PROVIDER_FOR_CHANNEL = { telegram: "telegram_bot", vk: "vk_messaging", max: "max_messaging", email: "email_connector", whatsapp: "whatsapp_cloud" };
 
 function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProviders, suggestedApprovalIds, onPrepareLessonSend, onRefreshCustomers, getJson, postJson }) {
@@ -266,6 +278,19 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
     )));
   };
 
+  const changeMaterial = (lessonIndex, materialIndex, field, value) => {
+    pending.current = null;
+    draftPending.current = null;
+    setLessons((current) => current.map((item, position) => {
+      if (position !== lessonIndex) return item;
+      const materials = [...(item.materials || [])];
+      if (field === "add") materials.push(newMaterial());
+      else if (field === null) materials.splice(materialIndex, 1);
+      else materials[materialIndex] = { ...materials[materialIndex], [field]: value };
+      return { ...item, materials };
+    }));
+  };
+
   const publish = async (event) => {
     event.preventDefault();
     if (!apiKey || busy || !title.trim() || lessons.some((item) => (
@@ -273,10 +298,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
     ))) return;
     const payload = {
       title: title.trim(),
-      lessons: lessons.map((item) => ({
-        title: item.title.trim(), content_kind: item.content_kind,
-        content_ref: item.content_ref.trim(),
-      })),
+      lessons: lessons.map(lessonPayload),
       ...(!editingDraft ? { access_mode: accessMode } : {}),
     };
     const signature = JSON.stringify(payload);
@@ -351,8 +373,9 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
     if (busy || !draft || draft.status !== "draft") return;
     const restoredLessons = (draft.lessons || []).map((item) => ({
       editor_id: crypto.randomUUID(), title: item.title, content_kind: item.content_kind, content_ref: item.content_ref,
+      materials: (item.materials || []).map((row) => ({ editor_id: crypto.randomUUID(), title: row.title, content_kind: row.content_kind, content_ref: row.content_ref })),
     }));
-    const normalized = { title: draft.title, lessons: restoredLessons };
+    const normalized = { title: draft.title, lessons: restoredLessons.map(lessonPayload) };
     setTitle(draft.title);
     setLessons(restoredLessons.length ? restoredLessons : [newLesson()]);
     setEditingDraft({ id: draft.id, revision: draft.revision, signature: JSON.stringify(normalized) });
@@ -364,10 +387,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
 
   const saveDraft = async () => {
     if (!apiKey || busy || !title.trim()) return;
-    const raw = lessons.map((item) => ({
-      title: item.title.trim(), content_kind: item.content_kind,
-      content_ref: item.content_ref.trim(),
-    }));
+    const raw = lessons.map(lessonPayload);
     const selected = raw.filter((item) => item.title || item.content_ref);
     if (selected.some((item) => !item.title || !item.content_ref)) {
       setError("Укажите и название, и материал каждого добавленного урока.");
@@ -515,6 +535,18 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
               <input type="text" maxLength={2048} value={item.content_ref}
                 onChange={(event) => changeLesson(index, "content_ref", event.target.value)} />
             </label>
+            {LESSON_MATERIALS ? <div className="lesson-materials">
+              <h4>Материалы урока ({(item.materials || []).length} из 10)</h4>
+              {(item.materials || []).map((material, materialIndex) => (
+                <div className="lesson-material-row" key={material.editor_id}>
+                  <label>Название<input type="text" maxLength={200} value={material.title} onChange={(event) => changeMaterial(index, materialIndex, "title", event.target.value)} /></label>
+                  <label>Тип<select value={material.content_kind} onChange={(event) => changeMaterial(index, materialIndex, "content_kind", event.target.value)}>{MATERIAL_KINDS.map(([kind, name]) => <option key={kind} value={kind}>{name}</option>)}</select></label>
+                  <label>Ссылка HTTPS или идентификатор<input type="text" maxLength={2048} value={material.content_ref} onChange={(event) => changeMaterial(index, materialIndex, "content_ref", event.target.value)} /></label>
+                  <button type="button" className="ghost small" onClick={() => changeMaterial(index, materialIndex, null)}>Убрать материал</button>
+                </div>
+              ))}
+              {(item.materials || []).length < 10 ? <button type="button" className="ghost small" onClick={() => changeMaterial(index, -1, "add")}>Добавить видео или вложение</button> : null}
+            </div> : null}
             {lessons.length > 1 ? (
               <button type="button" className="ghost" onClick={() => {
                 pending.current = null;
@@ -565,7 +597,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
               · Доступ: {item.access_mode === "paid" ? "платный" : "бесплатный"}</p>
             <small>{item.id}</small>
             <ol>{item.lessons.map((lesson) => (
-              <li key={lesson.position}>{lesson.title} · {lesson.content_kind}</li>
+              <li key={lesson.position}>{lesson.title} · {lesson.content_kind}{lesson.materials?.length ? <ul className="lesson-material-list">{lesson.materials.map((material) => <li key={material.position}>{material.title} · {material.content_kind}</li>)}</ul> : null}</li>
             ))}</ol>
             {item.access_mode === "paid" ? (
               <p className="muted-text">Ручное зачисление и отправка платной программы
