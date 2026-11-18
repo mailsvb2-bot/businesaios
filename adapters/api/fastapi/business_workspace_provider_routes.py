@@ -102,6 +102,13 @@ def register_business_workspace_provider_routes(*, router: APIRouter, auth_bundl
         if not env_bool('BAI_WEB_AI_BUDGET_ENABLED', False):  # default OFF
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='ai_budget_disabled')
         return handlers.get_ai_budget(tenant_id=tenant_id)
+    @router.get('/business-workspace/recovery', tags=['business-workspace'])
+    async def recovery(request: Request) -> dict[str, Any]:
+        from config.env_flags import env_bool
+        _, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
+        if not env_bool('BAI_WEB_RECOVERY_ENABLED', False):  # default OFF
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='recovery_disabled')
+        return handlers.get_recovery(tenant_id=tenant_id, business_id=business_id)
     @router.post('/business-workspace/providers', tags=['business-workspace'])
     async def provider_action(request: Request) -> dict[str, Any]:
         principal, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)

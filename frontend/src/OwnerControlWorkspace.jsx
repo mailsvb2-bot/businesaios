@@ -177,6 +177,45 @@ function DecisionInboxSection({ baseApi, headers, getJson, postJson, businessId 
   );
 }
 
+const RECOVERY_TITLE = {
+  uncertain: ["Результат не подтверждён", "Провайдер не дал однозначного ответа. Не отправляйте повторно вслепую."],
+  terminally_rejected: ["Окончательно отклонено", "Провайдер отказал. Повтор не поможет: исправьте подключение или условия."],
+  cancelled: ["Отменено", "Действие отменено и не выполнялось."],
+  recovered: ["Восстановлено", "Выполнено после повторных попыток."],
+};
+const RECOVERY_ACTION = {
+  check_provider: "проверить в кабинете провайдера",
+  resume_saved_approval: "возобновить сохранённое подтверждение в разделе «Действия»",
+  prepare_new_action: "подготовить новое действие",
+  fix_connection: "исправить подключение канала",
+};
+
+function RecoverySection({ baseApi, headers, getJson }) {
+  const [view, error, reload] = useGatedView(`${baseApi}/business-workspace/recovery`, headers, getJson);
+  if (!view && !error) return null;
+  const order = ["uncertain", "terminally_rejected", "cancelled", "recovered"];
+  const total = view ? order.reduce((n, k) => n + ((view.groups || {})[k] || []).length, 0) : 0;
+  return (
+    <section className="panel" aria-labelledby="recovery-title">
+      <div className="panel-title-row"><div><p className="eyebrow">Надёжность</p><h2 id="recovery-title">Восстановление действий</h2></div>
+        <button type="button" className="ghost" onClick={reload}>Обновить</button></div>
+      {error ? <p role="alert" className="error-box inline-error">{error}</p> : null}
+      {view && (view.unavailable_providers || []).length ? <p role="alert" className="error-box inline-error">Нет данных по каналам: {view.unavailable_providers.join(", ")}</p> : null}
+      {view && total ? order.filter((k) => ((view.groups || {})[k] || []).length).map((k) => (
+        <div key={k}>
+          <h3>{RECOVERY_TITLE[k][0]} · {view.groups[k].length}</h3>
+          <p className="muted-text">{RECOVERY_TITLE[k][1]}</p>
+          <table><thead><tr><th>Канал</th><th>Операция</th><th>Статус</th><th>Попыток</th><th>Когда</th><th>Что можно сделать</th></tr></thead>
+            <tbody>{view.groups[k].map((r, i) => (
+              <tr key={`${r.job_id || i}`}><td>{r.provider_key}</td><td>{r.operation || "—"}</td><td>{r.status || "—"}{r.error ? ` (${r.error})` : ""}</td>
+                <td>{r.attempts ?? "—"}</td><td>{r.at || "—"}</td><td>{(r.allowed_actions || []).map((a) => RECOVERY_ACTION[a] || a).join("; ") || "ничего не требуется"}</td></tr>))}
+            </tbody></table>
+        </div>)) : view ? <p className="muted-text">Нет действий, требующих восстановления.</p> : null}
+      {view ? <small className="helper-text">Очередь входящих Telegram с ошибками (dead-letter) видит и возвращает в работу только оператор платформы.</small> : null}
+    </section>
+  );
+}
+
 export function OwnerControlWorkspace({ baseApi, headers, getJson, postJson, businessId }) {
   return (
     <>
@@ -184,6 +223,7 @@ export function OwnerControlWorkspace({ baseApi, headers, getJson, postJson, bus
       <TeamSection baseApi={baseApi} headers={headers} getJson={getJson} postJson={postJson} />
       <TariffHistorySection baseApi={baseApi} headers={headers} getJson={getJson} />
       <AiBudgetSection baseApi={baseApi} headers={headers} getJson={getJson} />
+      <RecoverySection baseApi={baseApi} headers={headers} getJson={getJson} />
     </>
   );
 }

@@ -91,6 +91,29 @@ def register_control_plane_routes(*, router: APIRouter, auth_bundle, authz_bundl
         if not env_bool('BAI_WEB_DECISION_INBOX_ENABLED', False):  # default OFF
             raise HTTPException(status_code=404, detail='decision_inbox_disabled')
         return owner_decision_inbox(approval_handlers.list_open(tenant_id=tenant_id, subject_type='action_execution'), business_id=business_id)
+    @router.get('/control-plane/recovery/telegram-dead-letter')
+    async def control_plane_telegram_dead_letter(request: Request, limit: int = 20) -> dict[str, Any]:
+        """P1-36 / P0-12: Telegram ingress dead-letter (per bot token) - platform operators only, read-only."""
+        from config.env_flags import env_bool
+
+        request_context, principal = authorize_request(request=request, auth_bundle=auth_bundle)
+        require_platform_scope(principal)
+        action_name = 'api.control_plane.recovery.telegram_dead_letter'
+        RoutePermissionGuard(permission=Permission.MANAGE_TENANT_POLICY, action_name=action_name).enforce(principal=principal, request_context=request_context, authz=authz_bundle)
+        enforce_control_plane_security(principal=principal, request_context=request_context, action_name=action_name, tenant_id=principal.tenant_id, resource_id='telegram-dead-letter')
+        if not env_bool('BAI_WEB_RECOVERY_ENABLED', False):  # default OFF
+            raise HTTPException(status_code=404, detail='recovery_disabled')
+        from runtime.boot.env import resolve_telegram_bot_token
+
+        token = str(resolve_telegram_bot_token() or '').strip()
+        if not token:
+            return {'configured': False, 'counts': {}, 'dead_letters': []}
+        from runtime.platform.telegram_inbox import TelegramInbox
+
+        inbox = TelegramInbox(token)
+        return {'configured': True, 'counts': inbox.backlog_counts(), 'dead_letters': inbox.dead_letters(limit=limit),
+                # Requeue stays an explicit operator tool (TelegramInbox.requeue_dead_letter), never a web button.
+                'requeue': 'operator_tool_only'}
     @router.post('/control-plane/approvals/submit')
     async def control_plane_submit_approval(request: Request) -> dict[str, Any]:
         request_context, principal = authorize_request(request=request, auth_bundle=auth_bundle)

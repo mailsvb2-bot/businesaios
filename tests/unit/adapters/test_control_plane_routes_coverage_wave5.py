@@ -216,6 +216,9 @@ def _build_router(monkeypatch: pytest.MonkeyPatch, *, deny_security: bool = Fals
 async def test_control_plane_registered_routes_execute_with_fake_bundles(monkeypatch: pytest.MonkeyPatch) -> None:
     router, security_guard = _build_router(monkeypatch)
     monkeypatch.setenv("BAI_WEB_DECISION_INBOX_ENABLED", "1")  # P1-35 route is default-OFF (404)
+    monkeypatch.setenv("BAI_WEB_RECOVERY_ENABLED", "1")  # P1-36 route is default-OFF (404)
+    import runtime.boot.env as boot_env
+    monkeypatch.setattr(boot_env, "resolve_telegram_bot_token", lambda: "")  # no inbox DB in this test
 
     routes = [route for route in router.routes if hasattr(route, "endpoint")]
     assert len(routes) >= 30
