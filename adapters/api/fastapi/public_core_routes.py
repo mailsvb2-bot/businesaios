@@ -91,6 +91,11 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=getattr(exc, 'status_code', 409), detail=str(getattr(exc, 'code', exc))) from exc
+        # Stand finding: a business-bound owner key could submit another business's business_id within the tenant.
+        principal_business = str(request_context.metadata.get('authenticated_business_id') or '').strip()
+        claimed_business = str((request.payload or {}).get('business_id') or '').strip()
+        if principal_business and claimed_business and claimed_business != principal_business:
+            raise HTTPException(status_code=403, detail='api_business_scope_violation')
         idempotency_key = http_request.headers.get('x-idempotency-key') or http_request.headers.get('idempotency-key')
         action_id = http_request.headers.get('x-action-id') or http_request.headers.get('action-id')
         return handlers.execute_action(
