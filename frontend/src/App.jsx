@@ -11,6 +11,8 @@ import { ProgramPublicationWorkspace } from "./ProgramPublicationWorkspace.jsx";
 import { CommercialSalesWorkspace } from "./CommercialSalesWorkspace.jsx";
 import { DiscoverBuildMeasurePanel } from "./DiscoverBuildMeasurePanel.jsx";
 import { openNextStepWorkflow } from "./intelligenceNextSteps.js";
+// P5: Yandex returns the owner to the project redirect (default /oauth/yandex-direct/callback) -> open «Реклама».
+const DIRECT_OAUTH_RETURN = typeof window !== "undefined" && /\/oauth\/yandex-direct\/callback\/?$/.test(window.location.pathname);
 
 // P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
 const PUBLIC_BRAND = "ClientPlatform";
@@ -390,7 +392,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const ownerSession = data.owner_session || {};
   const apiKey = ownerSession.api_key || "";
   const baseApi = apiBase.replace(/\/$/, "");
-  const [activeRoute, setActiveRoute] = useState(() => ROUTED_NAVIGATION ? routeFromHash(window.location.hash) : "home");
+  const [activeRoute, setActiveRoute] = useState(() => ROUTED_NAVIGATION ? (DIRECT_OAUTH_RETURN ? "ads" : routeFromHash(window.location.hash)) : "home");
   useEffect(() => {
     if (!ROUTED_NAVIGATION) return undefined;
     const onHash = () => setActiveRoute(routeFromHash(window.location.hash));

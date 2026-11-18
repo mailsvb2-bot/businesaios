@@ -34,6 +34,21 @@ def _direct(tenant_id: str):
     return direct
 
 
+def _direct_redirect_uri() -> str:
+    """The project's existing advertising OAuth redirect (ad_spend_guard: BAI_AD_OAUTH_REDIRECT_URI or
+    https://BAI_DOMAIN/oauth/yandex-direct/callback); the client id/secret stay YANDEX_DIRECT_CLIENT_ID /
+    YANDEX_DIRECT_CLIENT_SECRET_REF read by connector_wiring. Must match the redirect registered in the Yandex app."""
+    from application.business_flows.ad_spend_guard import redirect_uri
+
+    try:
+        uri = redirect_uri()
+    except RuntimeError:
+        uri = ''
+    if not uri.startswith('https://'):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail='direct_redirect_uri_not_configured')
+    return uri
+
+
 def direct_cabinet_view(payloads: list[dict[str, Any]], *, business_id: str) -> dict[str, Any]:
     """Latest cabinet read-back of this business (recorded by the executor) + per-draft target/creative/status."""
     from application.business_flows import ad_proposals as ap
@@ -69,14 +84,11 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
 
     @router.post('/business-workspace/ads/yandex-direct/connect', tags=['business-workspace'])
     async def direct_connect(request: Request) -> dict[str, Any]:
-        from config.env_flags import env_str
         from runtime.ads.connector_wiring import start_yandex_direct_oauth
 
         _, tenant_id, business_id = business_owner_scope(request=request, auth_bundle=auth_bundle)
         _direct(tenant_id)
-        redirect_uri = env_str('YANDEX_DIRECT_REDIRECT_URI', '')
-        if not redirect_uri.startswith('https://'):
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail='direct_redirect_uri_not_configured')
+        redirect_uri = _direct_redirect_uri()
         try:
             return {'authorize_url': start_yandex_direct_oauth(tenant_id=tenant_id, redirect_uri=redirect_uri), 'business_id': business_id}
         except PermissionError as exc:
@@ -85,7 +97,6 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
     @router.post('/business-workspace/ads/yandex-direct/connect/complete', tags=['business-workspace'])
     async def direct_connect_complete(request: Request) -> dict[str, Any]:
         """Owner returns from Yandex OAuth: bind the token to THIS business (verified scope, never the provider)."""
-        from config.env_flags import env_str
         from runtime.ads.connector_wiring import complete_yandex_direct_oauth, direct_connection_key
 
         _, tenant_id, business_id = business_owner_scope(request=request, auth_bundle=auth_bundle)
@@ -97,7 +108,7 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
             direct_connection_key(business_id=business_id, account_id=str(body['account_id']))
             return await complete_yandex_direct_oauth(
                 tenant_id=tenant_id, state=str(body['state']), code=str(body['code']), account_id=str(body['account_id']),
-                redirect_uri=env_str('YANDEX_DIRECT_REDIRECT_URI', ''), http=direct.oauth_http, vault=direct.oauth_vault,
+                redirect_uri=_direct_redirect_uri(), http=direct.oauth_http, vault=direct.oauth_vault,
                 token_store=direct.tokens, oauth_store=direct.oauth_store, business_id=business_id)
         except PermissionError as exc:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc

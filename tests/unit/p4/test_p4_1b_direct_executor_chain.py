@@ -223,6 +223,7 @@ def test_web_routes_bind_to_the_current_business(client, direct, monkeypatch):
             return SimpleNamespace(access_token="new-token", refresh_token=None, expires_in=10)
     monkeypatch.setattr(cw, "YandexOAuthExchanger", Fake)
     monkeypatch.setenv("YANDEX_DIRECT_CLIENT_ID", "cid")
+    monkeypatch.setenv("BAI_DOMAIN", "ws.example")
     monkeypatch.setenv("YANDEX_DIRECT_CLIENT_SECRET_REF", "ref")
     monkeypatch.setenv("ref", "secret")
     from interfaces.ads.oauth_state import build_state
