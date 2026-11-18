@@ -95,13 +95,20 @@ class LeadRegistry:
                 event_metadata=event_metadata,
             )
             return current
+        return self._append_update(current, "update", idempotency_key, payload, when, event_metadata)
+
+    def _append_update(
+        self, current: Lead, operation: str, idempotency_key: str, payload: dict[str, object], when: int,
+        event_metadata: dict[str, object] | None,
+    ) -> Lead:
+        """The one lead.updated transition writer shared by update() and record_work()."""
         self._writer.append_transition_once(
-            tenant_id=tenant_id, business_id=business_id, entity_id=lead_id,
-            expected_state_token=self._state_token(current), operation="update",
+            tenant_id=current.tenant_id, business_id=current.business_id, entity_id=current.lead_id,
+            expected_state_token=self._state_token(current), operation=operation,
             idempotency_key=idempotency_key, fact_type=LEAD_UPDATED, payload=payload,
             occurred_at_ms=when, event_metadata=event_metadata,
         )
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
+        return self._projector.get(tenant_id=current.tenant_id, business_id=current.business_id, lead_id=current.lead_id)
 
     def record_work(
         self, *, tenant_id: str, business_id: str, lead_id: str, idempotency_key: str, actor_id: str,
@@ -135,13 +142,8 @@ class LeadRegistry:
         if not payload:
             raise ValueError("lead work change is empty")
         when = max(current.updated_at_ms + 1, self._time(occurred_at_ms))  # always advances the state token
-        self._writer.append_transition_once(
-            tenant_id=tenant_id, business_id=business_id, entity_id=lead_id,
-            expected_state_token=self._state_token(current), operation="work",
-            idempotency_key=idempotency_key, fact_type=LEAD_UPDATED, payload=payload,
-            occurred_at_ms=when, event_metadata={"actor_id": str(actor_id), **dict(event_metadata or {})},
-        )
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
+        meta = {"actor_id": str(actor_id), **dict(event_metadata or {})}
+        return self._append_update(current, "work", idempotency_key, payload, when, meta)
 
     def notes(self, *, tenant_id: str, business_id: str, lead_id: str, limit: int = 20) -> list[dict[str, object]]:
         return self._projector.notes(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id, limit=limit)
@@ -175,4 +177,48 @@ class LeadRegistry:
         return self._projector.list_for_business(tenant_id=tenant_id, business_id=business_id)
 
 
-__all__ = ["CANON_LEAD_LIFECYCLE_OWNER", "LeadRegistry"]
+CRM_LEAD_OPS = frozenset({"crm_take", "crm_assign", "crm_note", "crm_stage", "crm_next"})
+CRM_LEAD_STAGES = frozenset({"new", "contacted", "qualified", "offer_presented", "won", "lost", "do_not_contact"})
+
+
+def parse_lead_work(op: str, arg: str, *, actor: str, members: set[str]) -> tuple[str, dict[str, Any]]:
+    """D1: validate a crm_* op argument (JSON with lead_id) into record_work() keyword arguments.
+
+    Pure: raises ValueError(reason) on bad input; the executor op is the only caller.
+    """
+    import json
+
+    try:
+        data = json.loads(arg or "{}")
+    except ValueError:
+        data = None
+    lead_id = str(data.get("lead_id") or "").strip() if isinstance(data, dict) else ""
+    if op not in CRM_LEAD_OPS or not lead_id:
+        raise ValueError("lead_work_arg_invalid")
+    change: dict[str, Any] = {}
+    if op == "crm_take":
+        change["assignee"] = actor
+    elif op == "crm_assign":
+        who = str(data.get("assignee") or "").strip()
+        if who and who not in members:
+            raise ValueError("assignee_not_member")
+        change.update(assignee=who) if who else change.update(clear_assignee=True)
+    elif op == "crm_note":
+        change["note"] = str(data.get("note") or "")
+    elif op == "crm_stage":
+        stage = str(data.get("stage") or "").strip()
+        if stage not in CRM_LEAD_STAGES:
+            raise ValueError("lead_stage_unknown")
+        change["status"] = stage
+    else:
+        at = data.get("next_contact_at_ms")
+        if at in (None, ""):
+            change["clear_next_contact"] = True
+        elif isinstance(at, int) and not isinstance(at, bool) and at > 0:
+            change["next_contact_at_ms"] = at
+        else:
+            raise ValueError("next_contact_invalid")
+    return lead_id, change
+
+
+__all__ = ["CANON_LEAD_LIFECYCLE_OWNER", "CRM_LEAD_OPS", "LeadRegistry", "parse_lead_work"]
