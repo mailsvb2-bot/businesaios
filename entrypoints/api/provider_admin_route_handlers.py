@@ -145,18 +145,10 @@ class ProviderAdminRouteHandlers:
         return {'available': True, 'leads': leads, 'source': 'sales_pipeline@v1'}
     def get_team(self, *, tenant_id: str, actor_id: str) -> dict[str, Any]:
         """P1-27: staff cards from the event-sourced RBAC (admin_role_set / admin_perm_set), read-only."""
-        from core.admin.roles_read_model import team_perms_snapshot, team_roles_snapshot
-        from core.users.roles import GRANTABLE_ROLES, PERMISSIONS, effective_role, permissions_for
+        from core.admin.roles_read_model import team_cards
 
-        store = self.customer_event_store
-        roles = team_roles_snapshot(store, tenant_id=tenant_id) if store is not None else {}
-        perms = team_perms_snapshot(store, tenant_id=tenant_id) if store is not None else {}
-        staff = [{'user_id': uid, 'roles': list(roles.get(uid, ())), 'extra_permissions': list(perms.get(uid, ())),
-                  'effective_role': effective_role(is_platform_admin=False, roles=roles.get(uid, ())),
-                  'permissions': sorted(permissions_for(is_platform_admin=False, roles=roles.get(uid, ())) | set(perms.get(uid, ())))}
-                 for uid in sorted(set(roles) | set(perms))]
-        return {'tenant_id': tenant_id, 'actor_id': actor_id, 'staff': staff,
-                'grantable_roles': sorted(GRANTABLE_ROLES - {'marketing'}), 'permissions': sorted(PERMISSIONS),
+        view = team_cards(self.customer_event_store, tenant_id=tenant_id)
+        return {'tenant_id': tenant_id, 'actor_id': actor_id, **view,
                 # Changes are never written here: they go through the canonical
                 # action pipeline (DecisionCore + approvals + executor).
                 'change_actions': {'role': 'admin_set_role@v1', 'permission': 'admin_set_perm@v1'},

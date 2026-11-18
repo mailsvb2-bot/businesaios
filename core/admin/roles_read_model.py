@@ -82,3 +82,16 @@ def team_perms_snapshot(event_store: Any, *, tenant_id: str = "default") -> dict
     for uid, m in by_user.items():
         out[uid] = sorted([r for r, on in m.items() if on])
     return out
+
+
+def team_cards(event_store: Any, *, tenant_id: str) -> dict[str, Any]:
+    """P1-27: staff cards (roles, extra permissions, effective permissions) for the web, read-only."""
+    from core.users.roles import GRANTABLE_ROLES, PERMISSIONS, effective_role, permissions_for
+
+    roles = team_roles_snapshot(event_store, tenant_id=tenant_id) if event_store is not None else {}
+    perms = team_perms_snapshot(event_store, tenant_id=tenant_id) if event_store is not None else {}
+    staff = [{"user_id": uid, "roles": list(roles.get(uid, ())), "extra_permissions": list(perms.get(uid, ())),
+              "effective_role": effective_role(is_platform_admin=False, roles=roles.get(uid, ())),
+              "permissions": sorted(permissions_for(is_platform_admin=False, roles=roles.get(uid, ())) | set(perms.get(uid, ())))}
+             for uid in sorted(set(roles) | set(perms))]
+    return {"staff": staff, "grantable_roles": sorted(GRANTABLE_ROLES - {"marketing"}), "permissions": sorted(PERMISSIONS)}
