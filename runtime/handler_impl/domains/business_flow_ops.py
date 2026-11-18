@@ -819,13 +819,94 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
     return done("🗂 Сообщения серии\n\n" + "\n".join(es.previews(st)))
 
 
-def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | None = None):
+CRM_LEAD_OPS = frozenset({"crm_take", "crm_assign", "crm_note", "crm_stage", "crm_next"})
+CRM_LEAD_STAGES = frozenset({"new", "contacted", "qualified", "offer_presented", "won", "lost", "do_not_contact"})
+
+
+def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op, arg):
+    """D1: canonical LeadRegistry work (take/assign/note/stage/next contact) after DecisionCore.
+
+    LeadRegistry is the single source of truth; this executor op is its only caller.
+    Default-OFF (BAI_LEAD_WORK_ENABLED). Web callers (channel=web) get a structured result,
+    Telegram callers a short reply.
+    """
+    import json
+    from pathlib import Path
+
+    from application.lead.registry import LeadRegistry
+    from config.env_flags import env_bool
+    from core.admin import roles_read_model as rr
+    from reliability.idempotency_store import JsonlIdempotencyStore
+
+    tenant_id, actor = required_str(body, "tenant_id"), required_str(body, "user_id")
+    business_id = str(body.get("business_id") or "").strip()
+    web = str(body.get("channel") or "") == "web"
+
+    def result(ok, reason="", lead=None):
+        if web:
+            return {"ok": bool(ok), "status": "ok" if ok else "rejected", "reason": reason, "lead": lead or {}}
+        text = "✅ Лид обновлён" if ok else f"⚠️ Не получилось: {reason}"
+        return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, ok=bool(ok), reason=reason)
+
+    if not env_bool("BAI_LEAD_WORK_ENABLED", False):
+        return result(False, "lead_work_disabled")
+    if not business_id or not lead_idempotency_path:
+        return result(False, "business_scope_required")
+    try:
+        data = json.loads(arg or "{}")
+        if not isinstance(data, dict):
+            raise ValueError
+        lead_id = str(data.get("lead_id") or "").strip()
+        if not lead_id:
+            raise ValueError
+    except ValueError:
+        return result(False, "lead_work_arg_invalid")
+    change: dict[str, Any] = {}
+    if op == "crm_take":
+        change["assignee"] = actor
+    elif op == "crm_assign":
+        who = str(data.get("assignee") or "").strip()
+        members = set(rr.team_roles_snapshot(event_store, tenant_id=tenant_id)) | {actor}
+        if who and who not in members:
+            return result(False, "assignee_not_member")
+        change.update(assignee=who) if who else change.update(clear_assignee=True)
+    elif op == "crm_note":
+        change["note"] = str(data.get("note") or "")
+    elif op == "crm_stage":
+        stage = str(data.get("stage") or "").strip()
+        if stage not in CRM_LEAD_STAGES:
+            return result(False, "lead_stage_unknown")
+        change["status"] = stage
+    elif op == "crm_next":
+        at = data.get("next_contact_at_ms")
+        if at in (None, ""):
+            change["clear_next_contact"] = True
+        elif isinstance(at, int) and at > 0:
+            change["next_contact_at_ms"] = at
+        else:
+            return result(False, "next_contact_invalid")
+    registry = LeadRegistry(event_store=event_store, idempotency_store=JsonlIdempotencyStore(Path(lead_idempotency_path)))
+    try:
+        lead = registry.record_work(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id, actor_id=actor,
+                                    idempotency_key=f"lead-work:{env.decision.decision_id}",
+                                    event_metadata={"decision_id": str(env.decision.decision_id)}, **change)
+    except LookupError:
+        return result(False, "lead_not_found")
+    except (ValueError, RuntimeError) as exc:
+        return result(False, str(exc)[:120] or "lead_work_rejected")
+    return result(True, lead={"lead_id": lead.lead_id, "sales_stage": lead.status, "assignee": lead.assignee,
+                              "next_contact_at_ms": lead.next_contact_at_ms, "updated_at_ms": lead.updated_at_ms})
+
+
+def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | None = None, lead_idempotency_path=None):
     """Owner sales pipeline (sales_pipeline@v1): leads, stages, next actions, notes, handoff."""
     from application.business_flows import sales as sl
 
     body = require_mapping(payload or {})
     tenant_id = required_str(body, "tenant_id")
     op, arg, now = str(body.get("op") or "list"), str(body.get("arg") or "").strip(), now_ms or _now_ms()
+    if op in CRM_LEAD_OPS:
+        return _crm_lead_work(body, effects, env, event_store=event_store, lead_idempotency_path=lead_idempotency_path, op=op, arg=arg)
     business_id = str(body.get("business_id") or "").strip() or None
     from config.env_flags import env_bool
 

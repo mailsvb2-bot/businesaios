@@ -58,9 +58,13 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     @router.get("/business-workspace/commercial/leads", tags=["business-workspace"])
     async def list_commercial_leads(request: Request):
-        tenant, business = scope(request)
+        from config.env_flags import env_bool
+
+        principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         leads = purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
-        return {"leads": [
+        work = env_bool("BAI_LEAD_WORK_ENABLED", False)  # D1, default OFF
+        notes = getattr(purchases.leads, "notes", None) if work else None
+        payload = {"leads": [
             {
                 "lead_id": lead.lead_id,
                 "customer_id": lead.customer_id,
@@ -70,10 +74,19 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 "sales_stage": lead.status,
                 "lifecycle_status": lead.lifecycle_status.value,
                 "updated_at_ms": lead.updated_at_ms,
+                **({"assignee": lead.assignee, "next_contact_at_ms": lead.next_contact_at_ms,
+                    "notes": notes(tenant_id=tenant, business_id=business, lead_id=lead.lead_id, limit=5) if callable(notes) else []} if work else {}),
             }
             for lead in leads
             if lead.customer_id and lead.conversation_id and lead.channel
         ]}
+        if work:
+            # Changes go through DecisionCore + executor (sales_pipeline@v1 crm_* ops) into LeadRegistry.
+            payload["work"] = {"endpoint": "/actions/execute", "action_type": "sales_pipeline@v1", "tenant_id": tenant,
+                               "business_id": business, "actor_id": str(getattr(principal, "actor_id", "") or getattr(principal, "subject", "") or ""),
+                               "ops": ["crm_take", "crm_assign", "crm_note", "crm_stage", "crm_next"],
+                               "stages": ["new", "contacted", "qualified", "offer_presented", "won", "lost", "do_not_contact"]}
+        return payload
 
     @router.get("/business-workspace/commercial/ad-cabinet", tags=["business-workspace"])
     async def read_ad_cabinet(request: Request):

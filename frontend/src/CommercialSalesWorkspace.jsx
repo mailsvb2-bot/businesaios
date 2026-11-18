@@ -32,6 +32,68 @@ const isSafeCheckoutUrl = (url) => {
   }
 };
 
+const STAGE_TITLE = { new: "новый", contacted: "связались", qualified: "квалифицирован", offer_presented: "предложение отправлено",
+  won: "сделка", lost: "отказ", do_not_contact: "не беспокоить" };
+
+function workKey() {
+  const nonce = new Uint8Array(16);
+  crypto.getRandomValues(nonce);
+  return "lead-work-" + Array.from(nonce, (v) => v.toString(16).padStart(2, "0")).join("");
+}
+
+/** D1: lead work through DecisionCore + executor (sales_pipeline@v1 crm_* ops) into LeadRegistry. */
+function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone }) {
+  const [assignee, setAssignee] = useState("");
+  const [note, setNote] = useState("");
+  const [stage, setStage] = useState(lead.sales_stage || "new");
+  const [nextAt, setNextAt] = useState("");
+  const [status, setStatus] = useState("");
+  const pending = useRef(null);
+  const sending = useRef(false);
+  const run = async (op, data) => {
+    if (sending.current) return;
+    sending.current = true;
+    const signature = JSON.stringify([op, lead.lead_id, data]);
+    if (!pending.current || pending.current.signature !== signature) pending.current = { signature, key: workKey() };
+    try {
+      const outcome = await postJson(apiBase.replace(/\/$/, "") + work.endpoint, {
+        action_type: work.action_type,
+        payload: { tenant_id: work.tenant_id, user_id: work.actor_id, business_id: work.business_id, channel: "web", op,
+          arg: JSON.stringify({ lead_id: lead.lead_id, ...data }) },
+      }, { ...auth, "X-Idempotency-Key": pending.current.key, "X-Action-ID": pending.current.key });
+      const ok = String(outcome?.status || "").toLowerCase() === "ok" || outcome?.ok === true;
+      setStatus(ok ? "Сохранено." : `Не сохранено: ${outcome?.reason || outcome?.status || "отказ"}`);
+      pending.current = null;
+      if (ok) onDone();
+    } catch (reason) {
+      setStatus("Результат неизвестен: " + (reason?.message || "ошибка сети") + ". Повтор использует тот же ключ.");
+    } finally { sending.current = false; }
+  };
+  return (
+    <div className="recovery-box" aria-label="Работа с лидом">
+      <p>Ответственный: {lead.assignee || "не назначен"} · Следующий контакт: {lead.next_contact_at_ms ? new Date(lead.next_contact_at_ms).toLocaleString("ru-RU") : "не задан"}</p>
+      <button type="button" className="primary" onClick={() => void run("crm_take", {})}>Взять в работу</button>
+      <form onSubmit={(e) => { e.preventDefault(); void run("crm_assign", { assignee: assignee.trim() }); }}>
+        <label>Назначить (ID сотрудника, пусто — снять)<input value={assignee} onChange={(e) => setAssignee(e.target.value)} /></label>
+        <button type="submit" className="ghost">Назначить</button>
+      </form>
+      <form onSubmit={(e) => { e.preventDefault(); if (note.trim()) void run("crm_note", { note: note.trim() }).then(() => setNote("")); }}>
+        <label>Заметка<textarea value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} /></label>
+        <button type="submit" className="ghost">Сохранить заметку</button>
+      </form>
+      <label>Этап<select value={stage} onChange={(e) => setStage(e.target.value)}>
+        {work.stages.map((s) => <option key={s} value={s}>{STAGE_TITLE[s] || s}</option>)}</select></label>
+      <button type="button" className="ghost" onClick={() => void run("crm_stage", { stage })}>Сменить этап</button>
+      <form onSubmit={(e) => { e.preventDefault(); void run("crm_next", { next_contact_at_ms: nextAt ? new Date(nextAt).getTime() : null }); }}>
+        <label>Следующий контакт<input type="datetime-local" value={nextAt} onChange={(e) => setNextAt(e.target.value)} /></label>
+        <button type="submit" className="ghost">{nextAt ? "Запланировать" : "Снять"}</button>
+      </form>
+      {(lead.notes || []).length ? <ul>{lead.notes.map((n, i) => <li key={i}><small>{new Date(n.at_ms).toLocaleString("ru-RU")} · {n.by || "—"}:</small> {n.text}</li>)}</ul> : null}
+      {status ? <p role="status">{status}</p> : null}
+    </div>
+  );
+}
+
 /** Owner-side read/write journey; every money and delivery statement comes from canonical server owners. */
 export function CommercialSalesWorkspace({
   apiBase, apiKey, tenantId, businessId, getJson, postJson
@@ -40,6 +102,7 @@ export function CommercialSalesWorkspace({
   const auth = useMemo(() => headersFor(apiKey), [apiKey]);
   const [orders, setOrders] = useState([]);
   const [leads, setLeads] = useState([]);
+  const [leadWork, setLeadWork] = useState(null);
   const [programs, setPrograms] = useState([]);
   const [selectedLead, setSelectedLead] = useState("");
   const [selectedProgram, setSelectedProgram] = useState("");
@@ -86,6 +149,7 @@ export function CommercialSalesWorkspace({
       }
       setOrders(data.orders);
       setLeads(leadResponse.leads);
+      setLeadWork(leadResponse.work && Array.isArray(leadResponse.work.stages) ? leadResponse.work : null);
       setPrograms(programResponse.programs.filter((item) =>
         item?.id && item.status === "active" && item.access_mode === "paid"));
       setLoaded(true);
@@ -398,6 +462,10 @@ export function CommercialSalesWorkspace({
                 {" "}{lead.lifecycle_status === "archived" ? "закрыт" : "активен"}
               </button>
               <small> Клиент: {lead.customer_id} · Диалог: {lead.conversation_id}</small>
+              {leadWork && lead.lifecycle_status === "active" && focusedLead === lead.lead_id ? (
+                <LeadWorkControls lead={lead} work={leadWork} apiBase={apiBase} auth={auth} postJson={postJson}
+                  onDone={() => void refresh()} />
+              ) : null}
               {focusedLead === lead.lead_id && leadContextError ? (
                 <div className="error-box inline-error" role="alert">{leadContextError}</div>
               ) : null}

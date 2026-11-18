@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 
 from runtime.handlers import ActionHandlerRegistry
 from runtime.handlers.conference_join import handle_run_conference_join_plan
@@ -85,7 +86,11 @@ def register_ops_handlers(*, handlers: ActionHandlerRegistry, event_store, setti
     )
     handlers.register(
         "sales_pipeline@v1",
-        lambda payload, effects, env: handle_sales_pipeline(payload, effects, env, event_store=event_store),
+        lambda payload, effects, env: handle_sales_pipeline(
+            payload, effects, env, event_store=event_store,
+            # D1: canonical LeadRegistry work keeps its own idempotency journal next to the organization one.
+            lead_idempotency_path=str(Path(organization_idempotency_path).with_name("lead-idempotency.jsonl")) if organization_idempotency_path else None,
+        ),
     )
     handlers.register(
         "bookings@v1",

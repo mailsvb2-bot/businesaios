@@ -75,6 +75,8 @@ class LeadProjector:
                     raise LeadHistoryInvariantViolation("commercial lead binding cannot be rewritten")
                 lead = replace(
                     lead, source=next_source, status=update.get("status", lead.status),
+                    assignee=update.get("assignee", lead.assignee) or None,
+                    next_contact_at_ms=update.get("next_contact_at_ms", lead.next_contact_at_ms),
                     updated_at_ms=max(lead.updated_at_ms, when),
                 )
             elif row["fact_type"] == LEAD_ARCHIVED:
@@ -83,6 +85,13 @@ class LeadProjector:
                     updated_at_ms=max(lead.updated_at_ms, when), archived_at_ms=when,
                 )
         return lead
+
+    def notes(self, *, tenant_id: str, business_id: str, lead_id: str, limit: int = 20) -> list[dict[str, object]]:
+        """D1: owner/staff notes recorded on lead.updated facts (newest first)."""
+        rows = [{"text": str(row["payload"]["note"]), "at_ms": int(row["event_time_ms"]), "by": row["payload"].get("note_by")}
+                for row in self._facts(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
+                if row["fact_type"] == LEAD_UPDATED and row["payload"].get("note")]
+        return rows[::-1][: max(1, int(limit))]
 
     def list_for_business(self, *, tenant_id: str, business_id: str) -> tuple[Lead, ...]:
         ids = sorted({str(row["entity_id"]) for row in self._facts(tenant_id=tenant_id, business_id=business_id)})

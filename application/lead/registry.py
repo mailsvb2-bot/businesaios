@@ -103,6 +103,49 @@ class LeadRegistry:
         )
         return self._projector.get(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
 
+    def record_work(
+        self, *, tenant_id: str, business_id: str, lead_id: str, idempotency_key: str, actor_id: str,
+        assignee: str | None = None, clear_assignee: bool = False, note: str | None = None,
+        status: str | None = None, next_contact_at_ms: int | None = None, clear_next_contact: bool = False,
+        occurred_at_ms: int | None = None, event_metadata: dict[str, object] | None = None,
+    ) -> Lead:
+        """D1: take/assign, note, stage and next contact as one lead.updated fact (single writer).
+
+        Called only from the executor (sales_pipeline@v1 crm_* ops) after DecisionCore.
+        """
+        current = self._projector.get(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
+        if current.lifecycle_status is LeadLifecycleStatus.ARCHIVED:
+            raise ValueError("archived lead cannot be updated")
+        payload: dict[str, object] = {}
+        if clear_assignee:
+            payload["assignee"] = ""
+        elif assignee is not None:
+            payload["assignee"] = Lead(lead_id=lead_id, tenant_id=tenant_id, business_id=business_id, assignee=assignee).assignee or ""
+        if status is not None:
+            payload["status"] = Lead(lead_id=lead_id, tenant_id=tenant_id, business_id=business_id, status=status).status
+        if clear_next_contact:
+            payload["next_contact_at_ms"] = None
+        elif next_contact_at_ms is not None:
+            if int(next_contact_at_ms) < 0:
+                raise ValueError("invalid next_contact_at_ms")
+            payload["next_contact_at_ms"] = int(next_contact_at_ms)
+        text = " ".join(str(note or "").split())[:500]
+        if text:
+            payload.update(note=text, note_by=str(actor_id)[:120])
+        if not payload:
+            raise ValueError("lead work change is empty")
+        when = max(current.updated_at_ms + 1, self._time(occurred_at_ms))  # always advances the state token
+        self._writer.append_transition_once(
+            tenant_id=tenant_id, business_id=business_id, entity_id=lead_id,
+            expected_state_token=self._state_token(current), operation="work",
+            idempotency_key=idempotency_key, fact_type=LEAD_UPDATED, payload=payload,
+            occurred_at_ms=when, event_metadata={"actor_id": str(actor_id), **dict(event_metadata or {})},
+        )
+        return self._projector.get(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
+
+    def notes(self, *, tenant_id: str, business_id: str, lead_id: str, limit: int = 20) -> list[dict[str, object]]:
+        return self._projector.notes(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id, limit=limit)
+
     def archive(
         self, *, tenant_id: str, business_id: str, lead_id: str, idempotency_key: str,
         occurred_at_ms: int | None = None,
