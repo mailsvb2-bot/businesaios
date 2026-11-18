@@ -98,5 +98,6 @@ def test_route_is_default_off(monkeypatch, flag, code):
 def test_app_hides_the_section_when_off_and_sends_nothing():
     app = (Path(__file__).resolve().parents[3] / "frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
     assert "business-workspace/communications" in app and "setCommunications(null); // feature off" in app
-    section = app[app.index('communications-panel'):app.index('business-sales-title')]
+    start = app.index('communications-panel')  # P2-37's route map names section ids earlier in the file
+    section = app[start:app.index('business-sales-title', start)]
     assert "postJson" not in section and "Отсюда ничего не отправляется" in section

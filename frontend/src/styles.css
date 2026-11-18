@@ -431,3 +431,8 @@ button:disabled { cursor: not-allowed; opacity: .46; transform: none !important;
 
 .decision-result-evidence { display: grid; gap: .35rem; padding: .9rem 1rem; border: 1px solid var(--border-subtle); border-radius: 14px; margin-top: .9rem; }
 .decision-result-evidence span { color: var(--text-muted); font-size: .9rem; overflow-wrap: anywhere; }
+
+/* P2-37: routable owner navigation (only rendered with VITE_BAI_ROUTED_NAVIGATION=true) */
+.workspace-nav { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 24px; background: #fff; border-bottom: 1px solid #e3e8f0; position: sticky; top: 0; z-index: 5; }
+.workspace-nav a { padding: 8px 14px; border-radius: 999px; color: #334155; text-decoration: none; font-weight: 600; }
+.workspace-nav a.active, .workspace-nav a:hover { background: #e8f0ff; color: #1d4ed8; }

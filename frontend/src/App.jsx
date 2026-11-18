@@ -21,6 +21,37 @@ const INTEGRATION_STATUS_LABELS = {
 };
 const INTEGRATION_KIND_LABELS = { data_source: "Источник", messaging: "Мессенджер", ads: "Реклама" };
 
+// P2-37: routable owner navigation. Default OFF: without VITE_BAI_ROUTED_NAVIGATION=true the
+// workspace stays one long page exactly as before. The same components are reused in both modes.
+const ROUTED_NAVIGATION = String(import.meta.env.VITE_BAI_ROUTED_NAVIGATION || "").trim().toLowerCase() === "true";
+export const WORKSPACE_ROUTES = Object.freeze([
+  { id: "home", label: "Главная" },
+  { id: "customers", label: "Клиенты" },
+  { id: "sales", label: "Продажи" },
+  { id: "ai", label: "ИИ" },
+  { id: "ads", label: "Реклама" },
+  { id: "finance", label: "Финансы" },
+  { id: "settings", label: "Настройки" }
+]);
+const SECTION_ROUTE = Object.freeze({
+  "owner-start-title": "home",
+  "business-customers-title": "customers",
+  "business-communications-title": "customers",
+  "business-sales-title": "sales",
+  "business-operations-title": "sales",
+  "business-intelligence-title": "ai",
+  "business-capabilities-title": "ai",
+  "acquisition-planner-title": "ads",
+  "connections-panel": "settings"
+});
+export function routeFromHash(hash) {
+  const id = String(hash || "").replace(/^#\/?/, "").split(/[/?]/)[0];
+  return WORKSPACE_ROUTES.some((route) => route.id === id) ? id : "home";
+}
+export function routeForSection(sectionId) {
+  return SECTION_ROUTE[String(sectionId || "")] || "";
+}
+
 const GOALS = [
   { value: "growth", title: "Больше клиентов", text: "Найти потери в воронке и точки роста продаж." },
   { value: "retention", title: "Возвращать клиентов", text: "Находить клиентов, которых стоит реактивировать." },
@@ -340,6 +371,24 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const ownerSession = data.owner_session || {};
   const apiKey = ownerSession.api_key || "";
   const baseApi = apiBase.replace(/\/$/, "");
+  const [activeRoute, setActiveRoute] = useState(() => ROUTED_NAVIGATION ? routeFromHash(window.location.hash) : "home");
+  useEffect(() => {
+    if (!ROUTED_NAVIGATION) return undefined;
+    const onHash = () => setActiveRoute(routeFromHash(window.location.hash));
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  const routeStyle = (routeId) => ({ display: ROUTED_NAVIGATION && activeRoute !== routeId ? "none" : "contents" });
+  const revealSection = (sectionId) => {
+    const target = String(sectionId || "").trim();
+    if (!target) return;
+    const routeId = ROUTED_NAVIGATION ? routeForSection(target) : "";
+    if (routeId && routeId !== activeRoute) {
+      setActiveRoute(routeId);
+      try { window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#/${routeId}`); } catch { /* history unavailable */ }
+    }
+    requestAnimationFrame(() => document.getElementById(target)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
   const workspaceUrl = `${baseApi}/business-workspace/providers`;
   const actionExecuteUrl = `${baseApi}/actions/execute`;
   const approvalsUrl = `${baseApi}/control-plane/approvals/open?business_id=${encodeURIComponent(data.business_id)}`;
@@ -617,7 +666,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const prepareForCustomer = (identity) => {
     if (operationQueueStale) {
       setOperationError("Сначала обновите очередь подтверждений. Неразрешённый запрос сохраняет прежний idempotency key и черновик нельзя менять до сверки.");
-      document.getElementById("business-operations-title")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      revealSection("business-operations-title");
       return;
     }
     const provider = readyIdentityProvider(identity);
@@ -630,7 +679,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     setOperationSubject("");
     setOperationDraftKey(crypto.randomUUID());
     setOperationError("");
-    document.getElementById("business-operations-title")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    revealSection("business-operations-title");
   };
 
   const runOperation = async (name, url, payload, headers = authHeaders) => {
@@ -982,7 +1031,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     setExternalRef("");
     setSecrets({});
     setEditingAccessKey("");
-    requestAnimationFrame(() => document.getElementById("connections-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    revealSection("connections-panel");
   };
 
   const loadBusinessIntelligence = useCallback(async () => {
@@ -1001,11 +1050,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     };
   }, [apiKey, analyticsUrl, authHeaders, data.business_id, data.tenant_id, memoryRecentUrl, memorySummaryUrl]);
 
-  const openWorkspaceSection = useCallback((sectionId) => {
-    const target = String(sectionId || "").trim();
-    if (!target) return;
-    requestAnimationFrame(() => document.getElementById(target)?.scrollIntoView({ behavior: "smooth", block: "start" }));
-  }, []);
+  const openWorkspaceSection = (sectionId) => revealSection(sectionId);
 
   const loadBusinessDiscovery = useCallback(async () => {
     if (!apiKey) throw new Error("owner_session_required");
@@ -1088,7 +1133,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     setOperationOrigin(draft);
     setOperationDraftKey(crypto.randomUUID());
     setOperationError(recipient ? "" : "Черновик DecisionCore перенесён. Перед подготовкой выберите клиента или укажите получателя — " + PUBLIC_BRAND + " не подставляет неизвестный адресат.");
-    document.getElementById("business-operations-title")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    revealSection("business-operations-title");
     return draft;
   }, [apiKey, authHeaders, decisionDraftUrl, operationQueueStale, readyOperationProviders, selectedCustomer]);
 
@@ -1129,7 +1174,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       recipient: plan.recipient, text: plan.text, actionId,
     });
     setOperationError("Это только проверяемый черновик урока. Проверьте получателя, текст и одобрите действие отдельно. Доставка ещё не подтверждена.");
-    document.getElementById("business-operations-title")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    revealSection("business-operations-title");
     return plan;
   };
 
@@ -1157,7 +1202,9 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
           <button className="ghost small add-business-button" aria-label="Добавить бизнес" onClick={onRestart}><span className="add-business-full">Добавить бизнес</span><span className="add-business-short">Добавить</span></button>
         </div>
       </header>
+      {ROUTED_NAVIGATION ? <nav className="workspace-nav" aria-label="Разделы кабинета">{WORKSPACE_ROUTES.map((route) => <a key={route.id} href={`#/${route.id}`} className={activeRoute === route.id ? "active" : ""} aria-current={activeRoute === route.id ? "page" : undefined} onClick={() => setActiveRoute(route.id)}>{route.label}</a>)}</nav> : null}
 
+      <div className="route-group" data-route="home" style={routeStyle("home")}>
       <section className="workspace-hero">
         <div>
           <p className="eyebrow">Кабинет бизнеса</p>
@@ -1216,7 +1263,9 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         </div>
         <div className="truth-note">{liveEvidence ? "Результат подтверждён реальным чтением данных из подключённого источника." : "До первого чтения здесь нет финансовых обещаний или выдуманных выводов. Сначала факты — потом рекомендации."}</div>
       </section>
+      </div>
 
+      <div className="route-group" data-route="ai" style={routeStyle("ai")}>
       <BusinessIntelligencePanel
         key={data.business_id}
         enabled={Boolean(apiKey)}
@@ -1269,7 +1318,9 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
           {item.userState.provider?.customer_selectable ? <button type="button" className="ghost small" onClick={() => openCapabilityProvider(item.userState.provider.provider_key)}>Открыть настройку</button> : <small className="helper-text">{PUBLIC_BRAND} не показывает кнопку действия, пока для неё нет честного пользовательского пути.</small>}
         </article>)}</div></details> : null}
       </section>
+      </div>
 
+      <div className="route-group" data-route="settings" style={routeStyle("settings")}>
       <section className="workspace-grid">
         <article className="panel primary-panel" id="connections-panel">
           <div className="panel-title-row"><div><p className="eyebrow">Шаг к результату</p><h2>Подключите источник данных</h2></div><span className="privacy-badge">Только чтение</span></div>
@@ -1334,7 +1385,9 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
           </div>
         </article>
       </section>
+      </div>
 
+      <div className="route-group" data-route="customers" style={routeStyle("customers")}>
       {communications ? (
         <section className="panel communications-panel" aria-labelledby="business-communications-title">
           <div className="panel-title-row">
@@ -1364,7 +1417,9 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
           </div>
         </section>
       ) : null}
+      </div>
 
+      <div className="route-group" data-route="sales" style={routeStyle("sales")}>
       <section className="panel sales-panel" aria-labelledby="business-sales-title">
         <div className="panel-title-row">
           <div><p className="eyebrow">Центр продаж</p><h2 id="business-sales-title">Продажи</h2></div>
@@ -1424,7 +1479,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
             </div>
             <div className="navigation-row sales-actions">
               <button type="button" className="primary" disabled={salesBusy || Boolean(workspaceBusy) || !hubspotCanRefreshSales} onClick={refreshSalesCenter}>{salesBusy ? "Обновляем CRM…" : hubspotLastEvidence ? "Обновить данные продаж" : "Получить данные по продажам"}</button>
-              <button type="button" className="ghost" onClick={() => document.getElementById("business-customers-title")?.scrollIntoView({ behavior: "smooth", block: "start" })}>Открыть клиентов</button>
+              <button type="button" className="ghost" onClick={() => revealSection("business-customers-title")}>Открыть клиентов</button>
             </div>
             {!hubspotCanRefreshSales ? <small className="sales-note">HubSpot подключён, но текущий контур подключения не подтверждает обе безопасные операции чтения. Sales Center остаётся в режиме просмотра без выдуманных результатов.</small> : <small className="sales-note">Кнопка выполняет только чтение HubSpot. Создание задач, изменение контактов и другие CRM-записи отсюда не запускаются.</small>}
             <div className="sales-activity">
@@ -1438,7 +1493,9 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
           </>
         )}
       </section>
+      </div>
 
+      <div className="route-group" data-route="customers" style={routeStyle("customers")}>
       <section className="panel customers-panel" aria-labelledby="business-customers-title">
         <div className="panel-title-row">
           <div><p className="eyebrow">Клиенты</p><h2 id="business-customers-title">Клиенты и история контактов</h2></div>
@@ -1487,7 +1544,9 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
           </div>
         ) : <p className="empty-state">Клиенты появятся здесь после входящих событий из подключённых каналов.</p>}
       </section>
+      </div>
 
+      <div className="route-group" data-route="sales" style={routeStyle("sales")}>
       <section className="panel operations-panel" aria-labelledby="business-operations-title">
         <div className="panel-title-row">
           <div><p className="eyebrow">Контроль внешних действий</p><h2 id="business-operations-title">Центр действий</h2></div>
@@ -1540,7 +1599,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
           </div>
           <div className="operations-form">
             <div className="action-column-heading"><div><span className="step-kicker">2 · Подготовить</span><h3>Новое сообщение</h3></div></div>
-            {operationOrigin ? <div className="decision-draft-origin" role="status"><strong>Черновик из DecisionCore</strong><span>Источник проверен по серверному ledger: run {operationOrigin.run_id}. Это только основа черновика — текст, канал и получателя нужно проверить перед созданием approval.</span>{!operationRecipient ? <button type="button" className="ghost small" onClick={() => document.getElementById("business-customers-title")?.scrollIntoView({ behavior: "smooth", block: "start" })}>Выбрать клиента</button> : null}</div> : null}
+            {operationOrigin ? <div className="decision-draft-origin" role="status"><strong>Черновик из DecisionCore</strong><span>Источник проверен по серверному ledger: run {operationOrigin.run_id}. Это только основа черновика — текст, канал и получателя нужно проверить перед созданием approval.</span>{!operationRecipient ? <button type="button" className="ghost small" onClick={() => revealSection("business-customers-title")}>Выбрать клиента</button> : null}</div> : null}
             {readyOperationProviders.length ? (
               <>
                 <label>Канал<select aria-label="Канал для действия" disabled={operationQueueStale} value={activeOperationProvider?.provider_key || ""} onChange={(event) => { setOperationProviderKey(event.target.value); setOperationRecipient(""); setOperationSubject(""); setOperationWhatsappOptIn(false); setOperationWhatsappWindow(false); setOperationDraftKey(crypto.randomUUID()); }}>{readyOperationProviders.map((item) => <option value={item.provider_key} key={item.provider_key}>{item.title}</option>)}</select></label>
@@ -1559,16 +1618,24 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       </section>
 
       <EventLandingWorkspace key={`${data.tenant_id}:${data.business_id}`} apiBase={baseApi} tenantId={data.tenant_id} businessId={data.business_id} apiKey={apiKey} getJson={getJson} postJson={postJson} />
+      </div>
 
+      <div className="route-group" data-route="settings" style={routeStyle("settings")}>
       <BusinessSettingsWorkspace key={`settings:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} getJson={getJson} postJson={postJson} onSaved={(value) => { setBusinessName(value.business_name); onBusinessRenamed?.(data.business_id, value.business_name); }} />
       {apiKey ? <OwnerControlWorkspace baseApi={baseApi} headers={authHeaders} getJson={getJson} postJson={postJson} businessId={data.business_id} /> : null}
+      </div>
 
+      <div className="route-group" data-route="customers" style={routeStyle("customers")}>
        <SupportCasesWorkspace key={`support:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} getJson={getJson} postJson={postJson} />
+      </div>
 
+      <div className="route-group" data-route="finance" style={routeStyle("finance")}>
       <CommercialSalesWorkspace key={"commercial:" + data.tenant_id + ":" + data.business_id}
         apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id}
         businessId={data.business_id} getJson={getJson} postJson={postJson} />
+      </div>
 
+      <div className="route-group" data-route="sales" style={routeStyle("sales")}>
       <ProgramPublicationWorkspace key={`programs:${data.tenant_id}:${data.business_id}`}
         apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id}
         businessId={data.business_id} getJson={getJson} postJson={postJson}
@@ -1576,18 +1643,23 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         sendableProviders={readyOperationProviders.map((provider) => provider.provider_key)}
         onPrepareLessonSend={prepareProgramLesson}
         suggestedApprovalIds={programApprovalIds} />
+      </div>
 
+      <div className="route-group" data-route="ads" style={routeStyle("ads")}>
       <AdvertisingStudioWorkspace key={`ads:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} postJson={postJson} />
 
       <AcquisitionPlanner enabled={Boolean(apiKey)} onEvaluate={(payload) => postJson(acquisitionUrl, payload, authHeaders)}
         onLaunch={(payload) => postJson(acquisitionUrl + "/launch", payload, authHeaders)} />
+      </div>
 
+      <div className="route-group" data-route="settings" style={routeStyle("settings")}>
       <section className="panel business-card">
         <div><p className="eyebrow">Профиль</p><h2>{businessName || "Бизнес"}</h2></div>
         <div className="business-meta">{profile.industry ? <span>{profile.industry}</span> : null}{profile.city ? <span>{profile.city}</span> : null}{profile.website ? <a href={profile.website} target="_blank" rel="noreferrer">{profile.website}</a> : null}</div>
       </section>
 
       <details className="diagnostics"><summary>Техническая информация</summary><pre>{JSON.stringify({ intake_id: data.intake_id, tenant_id: data.tenant_id, business_id: data.business_id, status: data.onboarding_status, owner_session_expires_at: ownerSession.expires_at || null, live_sync_evidence: liveEvidence || null }, null, 2)}</pre></details>
+      </div>
     </main>
   );
 }

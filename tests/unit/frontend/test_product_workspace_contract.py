@@ -233,7 +233,7 @@ def test_owner_operational_cockpit_never_writes_directly_from_browser() -> None:
     assert "Это только создаёт действие для проверки. Нажатие этой кнопки само по себе ничего внешнему получателю не отправляет." in app
     styles = _read("styles.css")
     assert all(selector in styles for selector in (".action-summary", ".action-attention", ".action-column-heading", ".approval-card-head"))
-    assert 'document.getElementById("business-operations-title")?.scrollIntoView' in app
+    assert 'revealSection("business-operations-title")' in app
     assert 'setOperationRecipient(""); setOperationSubject("");' in app
     assert 'setOperationRecipient(String(identity.external_subject || ""));' in app and 'setOperationSubject("");' in app
     assert "Подтверждение сохранено, но внешнее выполнение не подтверждено." in app
