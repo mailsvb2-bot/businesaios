@@ -66,6 +66,14 @@ class SqliteAdsTokenStore(AdsTokenStore):
         data = json.loads(row[0])
         return OAuthToken(**data)
 
+    def list_account_ids(self, *, tenant_id: str, platform: str) -> list[str]:
+        """Account keys stored for a tenant/platform (never token material)."""
+        self.ensure_schema()
+        with self._lock, sqlite3.connect(self._path) as conn:
+            rows = conn.execute("SELECT account_id FROM ads_oauth_tokens WHERE tenant_id=? AND platform=? ORDER BY account_id;",
+                                (tenant_id, platform)).fetchall()
+        return [str(r[0]) for r in rows]
+
     def delete(self, *, tenant_id: str, platform: str, account_id: str) -> None:
         self.ensure_schema()
         with self._lock, sqlite3.connect(self._path) as conn:

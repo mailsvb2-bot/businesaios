@@ -225,7 +225,9 @@ async def submit_reviewed_ad_publication(
         if isawaitable(evidence):
             evidence = await evidence
         if not isinstance(evidence, dict) or evidence.get("verified") is not True:
-            return blocked("provider_publication_unconfirmed")
+            # the ad exists under this reservation; later read-back (not a new write) settles it
+            return {**blocked("provider_publication_unconfirmed"), "provider_object_id": receipt["object_id"],
+                    "provider_status": str((evidence or {}).get("status") or "unknown") if isinstance(evidence, dict) else "unknown"}
         if evidence.get("object_id") != receipt["object_id"]:
             return blocked("provider_identity_mismatch")
         return {

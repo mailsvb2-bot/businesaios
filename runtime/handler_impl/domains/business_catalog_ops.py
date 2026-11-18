@@ -100,7 +100,9 @@ def _catalog(done, op, arg, facts_, now=None):
         ch = cg.confirm_profile_details(c)
         return done("✅ Детали профиля подтверждены." if ch else "Уже подтверждено.", ch)
     return done(cg.offerings_text(c))
-def _ads(body, done, st, op, arg, facts_, sl_replay=None):
+
+
+def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None):
     """Governed ad proposals: drafts, exact-cap consent via approvals, publish gated by connector truth."""
     from application.business_flows import ad_proposals as ap
     from interfaces.ads.registry import CONNECTORS
@@ -127,6 +129,13 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None):
         return done(_creatives_text(arg))
     if op.startswith("ad_trial"):
         return done(*_trials(op, arg, facts_))
+    from runtime.ads.connector_wiring import per_connection_readiness_enabled
+
+    if (op in {"ad_targets", "ad_target", "ad_creative", "ad_status", "ad_publish"} and per_connection_readiness_enabled()
+            and effects is not None):  # P4-1: Direct per-connection path in this same executor op
+        from runtime.handler_impl.domains.admin_ops import _direct_ad_op
+
+        return done(*_direct_ad_op(body, effects, env, drafts, st.approvals, op, arg))
     if op == "ad_publish":
         truth = CONNECTORS["yandex_direct"]
         ready = bool(truth["production_ready"]) and bool(truth["requires_human_approval"])

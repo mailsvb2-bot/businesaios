@@ -415,7 +415,7 @@ def register_public_api_routes(
                 router=router, auth_bundle=auth_bundle,
                 event_landing_registry=event_landing_registry,
             )
-        register_business_workspace_acquisition_routes(router=router, auth_bundle=auth_bundle)
+        register_business_workspace_acquisition_routes(router=router, auth_bundle=auth_bundle, event_store=event_store)
         if owner_action_draft_projector is not None:
             register_business_workspace_decision_routes(
                 router=router,

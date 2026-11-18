@@ -1715,7 +1715,11 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
 
       <AcquisitionPlanner enabled={Boolean(apiKey)} onEvaluate={(payload) => postJson(acquisitionUrl, payload, authHeaders)}
         onLaunch={(payload) => postJson(`${acquisitionUrl}/launch`, payload, authHeaders)}
-        onExecute={(body, key) => postJson(actionExecuteUrl, body, { ...authHeaders, "X-Idempotency-Key": key, "X-Action-ID": key })} />
+        onExecute={(body, key) => postJson(actionExecuteUrl, body, { ...authHeaders, "X-Idempotency-Key": key, "X-Action-ID": key })}
+        direct={{ load: () => getJson(`${baseApi}/business-workspace/ads/yandex-direct`, authHeaders),
+          connect: () => postJson(`${baseApi}/business-workspace/ads/yandex-direct/connect`, {}, authHeaders),
+          complete: (body) => postJson(`${baseApi}/business-workspace/ads/yandex-direct/connect/complete`, body, authHeaders),
+          stage: (body) => postJson(`${baseApi}/business-workspace/ads/yandex-direct/creative`, body, authHeaders) }} />
       </div>
 
       <div className="route-group" data-route="settings" style={routeStyle("settings")}>

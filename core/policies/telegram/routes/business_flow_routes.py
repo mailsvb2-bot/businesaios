@@ -178,6 +178,10 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
     "/ad_trial_view": ("business_admin@v1", "ad_trial_view", True),
     "/ad_trial_apply": ("business_admin@v1", "ad_trial_apply", True),
     "/ad_publish": ("business_admin@v1", "ad_publish", True),
+    "/ad_targets": ("business_admin@v1", "ad_targets", True),  # P4-1: cabinet campaigns / ad groups (read)
+    "/ad_target": ("business_admin@v1", "ad_target", True),
+    "/ad_creative": ("business_admin@v1", "ad_creative", True),
+    "/ad_status": ("business_admin@v1", "ad_status", True),
     "/xp": ("business_admin@v1", "xp_list", True),
     "/xp_add": ("business_admin@v1", "xp_add", True),
     "/xp_activate": ("business_admin@v1", "xp_activate", True),
@@ -250,7 +254,9 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if owner_only and not has_permission(ctx, "business_manage"):
         return None
     cap = 2400 if op in {"message_in", "send"} else (1200 if op in {"event_schedule", "quote", "ai_draft"} else 200)
-    scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" else {}
+    # P4-1b: Direct ops run against one business-bound cabinet connection: same trusted scope as sales.
+    direct = op in {"ad_targets", "ad_target", "ad_creative", "ad_status", "ad_publish"}
+    scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or direct else {}
     partner_source = ({"channel": str(session.get("channel") or "telegram"),
                        "source_message_key": str(session.get("transport_message_id") or session.get("telegram_update_id") or "")[:120],
                        "source_chat_id": str(session.get("messaging_chat_id") or session.get("telegram_chat_id") or session.get("chat_id") or "")[:120]}

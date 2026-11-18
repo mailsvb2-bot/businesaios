@@ -35,8 +35,8 @@ VIDEO_PROVIDER_ALLOW = frozenset({"", "yandexart_motion"})  # Russian providers 
 AD_PROVIDER_ENV = "BAI_AD_SPEND_PROVIDER_ENABLED"  # provider reads (budget snapshot): off by default
 AD_MUTATIONS_ENV = "BAI_AD_SPEND_MUTATIONS_ENABLED"  # launch / suspend / budget changes: off by default
 AD_CEILING_ENV = "BAI_AD_SPEND_CEILING_MINOR"  # absolute per-authorization ceiling; unset = no spend (fail closed)
-AD_READ_ACTIONS = frozenset({"read_budget", "minimum_weekly", "list_campaigns"})
-AD_MUTATING_ACTIONS = frozenset({"configure_budget", "moderate_ad", "suspend_ad"})
+AD_READ_ACTIONS = frozenset({"read_budget", "minimum_weekly", "list_campaigns", "list_ad_groups", "ad_status"})  # P4-1/2: read-only
+AD_MUTATING_ACTIONS = frozenset({"configure_budget", "moderate_ad", "suspend_ad", "upload_image", "publish_ad"})  # P4-1: image upload, governed publish
 
 
 class MarketingEffectsMixin:
@@ -151,6 +151,10 @@ class MarketingEffectsMixin:
                 self.event_log.emit(event_type="ad_provider_refused", source="runtime_effects", user_id=user, decision_id=decision, correlation_id=correlation, payload={**base, "reason": "spend_ceiling"})
                 return {"ok": False, "status": "refused", "error": "AD_SPEND_CEILING", "action": name}
         transport = getattr(self, "ad_provider_transport", None)
+        if not callable(transport):  # P4-1: the Direct transport registered by build_ads_runtime (flag-gated)
+            from runtime.ads.connector_wiring import registered_ad_provider_transport
+
+            transport = registered_ad_provider_transport(tenant)
         if not callable(transport):
             self.event_log.emit(event_type="ad_provider_unconfigured", source="runtime_effects", user_id=user, decision_id=decision, correlation_id=correlation, payload=base)
             return {"ok": False, "status": "unconfigured", "error": "AD_PROVIDER_TRANSPORT_NOT_CONFIGURED", "action": name}

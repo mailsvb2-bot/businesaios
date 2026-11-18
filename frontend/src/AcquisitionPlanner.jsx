@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ACQUISITION_ADVANCED_FIELDS,
   ACQUISITION_DEFAULTS,
@@ -33,10 +33,101 @@ const LAUNCH_CHECKS = {
 // P3-47: real launch — ad draft -> owner approves the exact weekly cap -> executor publishes (default OFF).
 // Every step is a business_admin@v1 op through /actions/execute; the server refuses unless the ad cabinet is verified.
 const PROMOTION_APPLY_ENABLED = import.meta.env.VITE_BAI_PROMOTION_APPLY === "true";
-const APPLY_STEPS = { ad_draft: "Черновик объявления", request_exact_cap_approval: "Запрос согласия на точный лимит",
+// P4-1: Yandex Direct cabinet of the CURRENT business — OAuth, campaign/ad group read back by the executor,
+// verified image; publication only via the executor (business_admin@v1) and the canonical ads gateway.
+const DIRECT_CONNECTION_ENABLED = import.meta.env.VITE_BAI_DIRECT_CONNECTION === "true";
+const APPLY_STEPS = { select_target: "Кампания и группа (проверено кабинетом)", verified_creative: "Изображение (загружено и проверено)",
+  ad_draft: "Черновик объявления", request_exact_cap_approval: "Запрос согласия на точный лимит",
   owner_approves_exact_cap: "Ваше подтверждение лимита", executor_publish: "Публикация исполнителем" };
 
-export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute }) {
+function readFileBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || "").split(",")[1] || "");
+    reader.onerror = () => reject(new Error("file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function oauthReturn() {
+  try {
+    const q = new URLSearchParams(window.location.search);
+    return q.get("code") && q.get("state") ? { code: q.get("code"), state: q.get("state") } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function DirectCabinet({ direct, onExecute, onSelect }) {
+  const [view, setView] = useState(null);
+  const [note, setNote] = useState("");
+  const [login, setLogin] = useState("");
+  const [target, setTarget] = useState({ account_id: "", campaign_id: "", ad_group_id: "" });
+  const [creative, setCreative] = useState(null);
+  const pending = oauthReturn();
+  const reload = async () => {
+    try { setView(await direct.load()); } catch { setNote("Кабинет Директа недоступен."); }
+  };
+  useEffect(() => { if (DIRECT_CONNECTION_ENABLED && direct) reload(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!DIRECT_CONNECTION_ENABLED || !direct) return null;
+  const run = async (op, arg) => {
+    if (!view?.action) return;
+    const key = `direct-${op}-${arg}`;
+    const outcome = await onExecute({ action_type: view.action.action_type, payload: { tenant_id: view.action.tenant_id, user_id: view.action.actor_id,
+      business_id: view.action.business_id, channel: "web", op, arg } }, key);
+    setNote(String(outcome?.text || outcome?.reason || outcome?.status || ""));
+    await reload();
+  };
+  const connect = async () => {
+    try { const out = await direct.connect(); if (out?.authorize_url) window.location.assign(out.authorize_url); } catch { setNote("Подключение не начато: проверьте настройки OAuth."); }
+  };
+  const complete = async () => {
+    try { await direct.complete({ ...pending, account_id: login.trim() }); setNote("Кабинет подключён к этому бизнесу."); await reload(); }
+    catch { setNote("Не удалось завершить подключение кабинета."); }
+  };
+  const upload = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const staged = await direct.stage({ content_type: file.type, image_b64: await readFileBase64(file) });
+      setCreative(staged);
+      onSelect?.({ target, creative: staged });
+    } catch { setNote("Изображение не принято (PNG/JPEG/GIF до 10 МБ)."); }
+  };
+  const pick = (next) => { setTarget(next); onSelect?.({ target: next, creative }); };
+  const groups = view?.ad_groups?.[`${target.account_id}|${target.campaign_id}`] || [];
+  const connected = (view?.connections || []).filter((row) => row.connected);
+  return (
+    <div className="planner-direct" aria-label="Кабинет Яндекс Директа">
+      <h4>Кабинет Яндекс Директа этого бизнеса</h4>
+      {note ? <p role="status">{note}</p> : null}
+      {pending ? <div><label>Логин кабинета<input value={login} onChange={(e) => setLogin(e.target.value)} /></label>
+        <button type="button" className="primary" disabled={!login.trim()} onClick={complete}>Завершить подключение</button></div> : null}
+      {connected.length ? <p>Подключено: {connected.map((row) => row.account_id).join(", ")}. Публикация — только после проверки прав этого подключения.</p>
+        : <button type="button" className="ghost" onClick={connect}>Подключить кабинет</button>}
+      {connected.length ? <div>
+        <button type="button" className="ghost" onClick={() => run("ad_targets", "")}>Загрузить кампании из кабинета</button>
+        <select value={`${target.account_id}|${target.campaign_id}`} onChange={(e) => { const [account_id, campaign_id] = e.target.value.split("|"); pick({ account_id, campaign_id, ad_group_id: "" }); }}>
+          <option value="|">Кампания…</option>
+          {(view?.campaigns || []).map((row) => <option key={`${row.account_id}|${row.campaign_id}`} value={`${row.account_id}|${row.campaign_id}`}>{row.name} ({row.state}/{row.status})</option>)}
+        </select>
+        {target.campaign_id ? <button type="button" className="ghost" onClick={() => run("ad_targets", `${target.account_id} | ${target.campaign_id}`)}>Загрузить группы</button> : null}
+        <select value={target.ad_group_id} onChange={(e) => pick({ ...target, ad_group_id: e.target.value })}>
+          <option value="">Группа…</option>
+          {groups.map((row) => <option key={row.ad_group_id} value={row.ad_group_id}>{row.name} ({row.status})</option>)}
+        </select>
+        <label>Изображение объявления<input type="file" accept="image/png,image/jpeg,image/gif" onChange={upload} /></label>
+        {creative ? <span>Изображение подготовлено ({Math.round(creative.size_bytes / 1024)} КБ); загрузка в кабинет — шагом исполнителя.</span> : null}
+      </div> : null}
+      {(view?.drafts || []).filter((row) => row.publication).map((row) => <p key={row.draft_id}>«{row.title}»: {row.publication.status === "verified"
+        ? `опубликовано, подтверждено кабинетом (ID ${row.publication.provider_object_id})` : `статус ${row.publication.status}`}
+        {row.publication.status === "pending" ? <button type="button" className="ghost small" onClick={() => run("ad_status", row.draft_id)}>Проверить в кабинете</button> : null}</p>)}
+    </div>
+  );
+}
+
+export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, direct }) {
+  const [directChoice, setDirectChoice] = useState(null);
   const [launch, setLaunch] = useState(null);
   const [adForm, setAdForm] = useState({ title: "", text: "", url: "https://" });
   const [applyPlan, setApplyPlan] = useState(null);
@@ -107,7 +198,8 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute })
     setBusy(true);
     setError("");
     try {
-      const plan = await onLaunch({ plan_input: lastPayload, mode: "apply", provider: launch.provider, ad: adForm });
+      const directFields = DIRECT_CONNECTION_ENABLED && directChoice ? { target: directChoice.target, creative: directChoice.creative } : {};
+      const plan = await onLaunch({ plan_input: lastPayload, mode: "apply", provider: launch.provider, ad: adForm, ...directFields });
       if (plan.mode !== "apply" || plan.execution_allowed !== false || plan.next_boundary !== "/actions/execute"
           || plan.action_type !== "business_admin@v1" || !Array.isArray(plan.operations)) throw new Error("unsafe");
       setApplyPlan(plan);
@@ -152,6 +244,7 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute })
         </div>
         {!enabled ? <div className="planner-session-note">Расчёт временно недоступен, пока защищённый вход в кабинет не восстановлен. Используйте «Повторить защищённый вход» в блоке подключений выше.</div> : null}
         {error ? <div className="planner-error" role="alert">{error}</div> : null}
+        {enabled ? <DirectCabinet direct={direct} onExecute={onExecute} onSelect={setDirectChoice} /> : null}
         <div className="planner-form planner-primary-form">{renderFields(ACQUISITION_PRIMARY_FIELDS, form, update, !enabled || busy, valid)}</div>
         <button type="button" className="ghost planner-advanced-toggle" onClick={() => setShowAdvanced((value) => !value)} disabled={!enabled || busy} aria-expanded={showAdvanced}>
           {showAdvanced ? "Скрыть дополнительные параметры" : "Уточнить расчёт вручную"}

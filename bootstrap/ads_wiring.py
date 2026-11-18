@@ -99,7 +99,25 @@ def build_ads_runtime(*, tenant_paths: TenantPaths, event_store: Any, event_log:
         circuit_breaker=breaker,
     )
 
-    return AdsRuntime(read=AdsReadService(registry=read_registry), write_gateway=write_gateway)
+    read_service = AdsReadService(registry=read_registry)
+    direct = None
+    from runtime.ads.connector_wiring import per_connection_readiness_enabled
+
+    if per_connection_readiness_enabled():
+        # P4-1: sealed Direct transport (EffectsHTTPClient + the same TokenStore) behind the flag; publication goes
+        # through this write_gateway only, the global production_ready stays False.
+        from interfaces.ads.effects_http_client import EffectsFormHTTPClient
+        from interfaces.ads.yandex_direct_governed_execution import YandexDirectReadConnector
+        from reliability.idempotency_store import JsonlIdempotencyStore
+        from runtime.ads.connector_wiring import DirectAdProviderTransport, register_ad_provider_transport
+
+        direct = DirectAdProviderTransport(
+            read_service=read_service, gateway=write_gateway, tokens=tokens, http=http, oauth_http=EffectsFormHTTPClient(), oauth_vault=vault,
+            idempotency_store=JsonlIdempotencyStore(tenant_paths.db_path("ads_publication_idempotency").with_suffix(".jsonl")),
+            staging_dir=tenant_paths.db_path("ads_creative_staging").with_suffix(""))
+        read_registry.register(YandexDirectReadConnector(transport_for=direct.transport_for))
+        register_ad_provider_transport(tenant_paths.tenant_id, direct)
+    return AdsRuntime(read=read_service, write_gateway=write_gateway)
 
 
 def build_ads_metrics_ingress(*, ads_runtime: AdsRuntime, event_store: Any) -> AdsMetricsIngress:

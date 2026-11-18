@@ -671,6 +671,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
                 lambda: sl.replay(flow_payloads(event_store, tenant_id=tenant_id,
                                                business_id=str(body.get("business_id") or "").strip() or None,
                                                event_type="sales_pipeline@v1")),
+                effects=effects, env=env,
             )
         if op == "audit":
             facts_ = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")

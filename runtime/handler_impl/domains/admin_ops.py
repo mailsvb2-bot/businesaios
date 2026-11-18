@@ -249,3 +249,76 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
         return result(False, str(exc)[:120] or "lead_work_rejected")
     return result(True, lead={"lead_id": lead.lead_id, "sales_stage": lead.status, "assignee": lead.assignee,
                               "next_contact_at_ms": lead.next_contact_at_ms, "updated_at_ms": lead.updated_at_ms})
+
+
+DIRECT_OPS = frozenset({"ad_targets", "ad_target", "ad_creative", "ad_status"})
+
+
+def _direct_ad_op(body, effects, env, drafts, approvals, op, arg):
+    """P4-1: Yandex Direct steps of business_admin@v1 (after DecisionCore, in the executor). Reads go through
+    AdsReadService, the image upload and the publish through the executor ad provider -> the same AdsWriteGateway.
+    Returns (owner text, one business_admin fact or None). Flag BAI_ADS_PER_CONNECTION_READINESS_ENABLED."""
+    from application.business_flows import ad_proposals as ap
+    from application.business_flows.projection import stable_id
+
+    business = str(body.get("business_id") or "").strip()
+    if not business:
+        return "Выберите бизнес: кабинет Директа привязан к конкретному бизнесу.", None
+
+    def act(action, params, key=""):
+        return dict(effects.ad_provider_action(
+            decision_id=str(env.decision.decision_id), correlation_id=str(env.decision.correlation_id),
+            tenant_id=str(body["tenant_id"]), user_id=str(body["user_id"]), action=action,
+            params={"business_id": business, **params}, idempotency_key=key) or {})
+
+    def read(action, params, key=""):
+        out = act(action, params, key)
+        if out.get("status") == "dry_run":
+            raise LookupError("провайдер рекламы в режиме без сети (BAI_AD_SPEND_PROVIDER_ENABLED выключен)")
+        if not out.get("ok") or not (out.get("result") or {}).get("ok"):
+            raise LookupError(f"нет доступа к кабинету: {(out.get('result') or {}).get('error') or out.get('error') or out.get('status')}")
+        return dict(out["result"])
+
+    try:
+        if op == "ad_targets":  # "" -> campaigns ; "account | campaign_id" -> its ad groups
+            parts = [x.strip() for x in arg.split("|")] if arg.strip() else []
+            if not parts:
+                rows = read("list_campaigns", {})["campaigns"]
+                return ("🗂 Кампании кабинета:\n" + "\n".join(f"• {r['account_id']} | {r['campaign_id']} — {r['name']} ({r['state']}/{r['status']})"
+                                                         for r in rows) + "\nГруппы: /ad_targets логин | ID кампании",
+                        {"step": "ad_cabinet_campaigns", "business_id": business, "campaigns": rows})
+            if len(parts) != 2 or not parts[1].isdecimal():
+                raise ValueError("формат: /ad_targets логин | ID кампании")
+            groups = read("list_ad_groups", {"account_id": parts[0], "campaign_id": parts[1]})["ad_groups"]
+            return ("🗂 Группы кампании:\n" + "\n".join(f"• {g['ad_group_id']} — {g['name']} ({g['status']})" for g in groups)
+                    + "\nВыбрать: /ad_target N | логин | ID кампании | ID группы",
+                    {"step": "ad_cabinet_groups", "business_id": business, "account_id": parts[0], "campaign_id": parts[1], "ad_groups": groups})
+        if op == "ad_target":
+            parts = [x.strip() for x in arg.split("|")]
+            groups = read("list_ad_groups", {"account_id": parts[1], "campaign_id": parts[2]})["ad_groups"] if len(parts) == 4 and parts[2].isdecimal() else []
+            return "🎯 Кампания и группа выбраны и подтверждены кабинетом.", ap.target_fact(drafts, arg, groups)
+        if op == "ad_creative":  # N | sha256 | content_type (staged by the owner's upload)
+            ref, sha, ctype = ([x.strip() for x in arg.split("|")] + ["", ""])[:3]
+            d = ap.by_ref(drafts, ref)
+            if d.target is None:
+                raise ValueError("сначала выберите кампанию и группу: /ad_target")
+            res = read("upload_image", {"account_id": d.target["account_id"], "sha256": sha}, key=f"adimg:{sha}")
+            return "🖼 Изображение загружено в кабинет и подтверждено чтением.", ap.creative_fact(d, res, ctype)
+        d = ap.by_ref(drafts, arg)
+        key = stable_id("adpub", d.draft_id, d.approval_id)
+        if op == "ad_publish":
+            text, ch = ap.publish_decision(d, approvals, production_ready=True)  # per-connection readiness: gateway
+            if not ch or ch.get("step") != "ad_publish_authorized":
+                return text, ch
+            text, pub = ap.publication_outcome(act("publish_ad", ap.publication_params(d, approvals, business_id=business), key))
+            if pub["status"] in {"verified", "pending"}:  # the ad exists under this reservation
+                return text, {**ch, "publication": pub}
+            return text, {"step": "ad_publication_checked", "draft_id": d.draft_id, "publication": pub}
+        oid = str((d.publication or {}).get("provider_object_id") or "")
+        if not oid:
+            return "Объявление ещё не создано в кабинете.", None
+        res = dict(act("ad_status", {**ap.publication_params(d, approvals, business_id=business), "object_id": oid}, key).get("result") or {})
+        pub = {"status": "verified" if res.get("verified") else str(res.get("status") or res.get("error") or "pending")[:40], "provider_object_id": oid}
+        return f"📡 Статус в кабинете: {pub['status']}.", {"step": "ad_publication_checked", "draft_id": d.draft_id, "publication": pub}
+    except (ValueError, LookupError, KeyError) as exc:
+        return f"⚠️ {exc}", None

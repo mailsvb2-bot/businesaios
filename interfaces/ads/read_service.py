@@ -54,6 +54,14 @@ class AdsReadService:
         c = self._registry.get(platform)
         return await c.list_campaigns(tenant_id=tenant_id, account_id=account_id)
 
+    async def list_ad_groups(self, *, tenant_id: str, platform: AdsPlatform, account_id: str, campaign_id: int) -> list[dict]:
+        """P4-1: ad groups of one campaign (read-only; only connectors that support it)."""
+        c = self._registry.get(platform)
+        reader = getattr(c, "list_ad_groups", None)
+        if not callable(reader):
+            raise NotImplementedError("ad_groups_not_supported")
+        return await reader(tenant_id=tenant_id, account_id=account_id, campaign_id=campaign_id)
+
     async def fetch_metrics(
         self,
         *,
