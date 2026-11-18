@@ -178,6 +178,15 @@ function credentialInputType(field) {
   return new Set(["config", "url", "username", "oauth_client"]).has(String(field?.secret_kind || "").toLowerCase()) ? "text" : "password";
 }
 
+// P3: recipient IDs the webhook runtime checks (mirrors WEBHOOK_RECIPIENT_SECRET_NAMES; parity is tested).
+const WEBHOOK_RECIPIENT_FIELDS = {
+  generic_website: ["site_domain"], whatsapp_cloud: ["phone_number_id"], instagram_messaging: ["ig_user_id"],
+  messenger_messaging: ["page_id"], slack_messaging: ["team_id", "api_app_id"], discord_messaging: ["application_id"],
+  line_messaging: ["bot_user_id"], kakaotalk_messaging: ["bot_id"], wechat_messaging: ["to_user_name"],
+  max_messaging: ["bot_id"], vk_messaging: ["group_id"]
+};
+const isWebhookRecipientField = (provider, field) => (WEBHOOK_RECIPIENT_FIELDS[String(provider?.provider_key || "")] || []).includes(field?.secret_name);
+
 function credentialLabel(provider, field) {
   const key = String(provider?.provider_key || "").toLowerCase();
   if (field?.secret_name === "webhook_secret" && key === "slack_messaging") return "Slack Signing Secret";
@@ -420,6 +429,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const [webChatDelivery, setWebChatDelivery] = useState(null);
   const [catalog, setCatalog] = useState([]);
   const [capabilities, setCapabilities] = useState([]);
+  const [recipientChecklist, setRecipientChecklist] = useState([]);
   const [activeKey, setActiveKey] = useState("");
   const [externalRef, setExternalRef] = useState("");
   const [secrets, setSecrets] = useState({});
@@ -466,6 +476,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     const rows = Array.isArray(payload.providers) ? payload.providers : [];
     setCatalog(rows);
     setWebChatDelivery(payload.web_chat_delivery && typeof payload.web_chat_delivery === "object" ? payload.web_chat_delivery : null);
+    setRecipientChecklist(Array.isArray(payload.webhook_recipient_checklist) ? payload.webhook_recipient_checklist : []);
     setIntegrationStatuses(UNIFIED_INTEGRATION_STATUS && Array.isArray(payload.integration_statuses) ? payload.integration_statuses : []);
     setCapabilities(Array.isArray(payload.capabilities) ? payload.capabilities : []);
     setActiveKey((current) => {
@@ -1256,6 +1267,14 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         <article className="summary-card"><span className="summary-icon">◇</span><div><small>Режим</small><strong>{data.user_functionality?.autonomy_mode_label || "Советник"}</strong></div></article>
       </section>
       {webChatDelivery && webChatDelivery.delivery_enabled === false ? <p role="status" className="error-box inline-error" data-mode={webChatDelivery.mode}>{webChatDelivery.label}</p> : null}
+      {recipientChecklist.some((row) => !row.webhooks_accepted) ? <section className="panel webhook-recipient-checklist" aria-labelledby="webhook-recipient-title">
+        <h2 id="webhook-recipient-title">Заполните ID получателя</h2>
+        <p className="muted-text">Входящие сообщения принимаются только для вашего аккаунта. Пока ID не указан, события этого канала отклоняются.</p>
+        <ul>{recipientChecklist.filter((row) => !row.webhooks_accepted).map((row) => <li key={row.provider_key}>
+          {catalog.find((item) => item.provider_key === row.provider_key)?.title || row.provider_key}: {row.fields.filter((item) => !item.configured).map((item) => item.label).join(", ")}
+          {" "}<button type="button" className="ghost small" onClick={() => setActiveKey(row.provider_key)}>Указать</button>
+        </li>)}</ul>
+      </section> : null}
       {UNIFIED_INTEGRATION_STATUS && integrationStatuses.length ? <section className="panel unified-integration-status" aria-labelledby="unified-integration-status-title">
         <h2 id="unified-integration-status-title">Статус подключений</h2>
         <p className="muted-text">Статус мессенджера подтверждается отдельными фактами отправки, получения квитанции, повтора и восстановления.</p>
@@ -1390,7 +1409,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
                     <label className="full">{identityCopy.label}<input value={externalRef} onChange={(event) => setExternalRef(event.target.value)} placeholder={identityCopy.placeholder} /><small className="input-help">Это идентификатор именно вашего кабинета или проекта — не внутренний ID {PUBLIC_BRAND}.</small></label>
                     {webhookUrl ? <label className="full">Webhook URL<input className="readonly-value" type="text" readOnly value={webhookUrl} onFocus={(event) => event.target.select()} /><small className="input-help">Скопируйте этот адрес в настройки входящих событий провайдера. Адрес не содержит секретов.</small></label> : null}
                     {(activeProvider.secret_fields || []).map((field) => (
-                      <label className={field.multiline ? "full" : ""} key={field.secret_name}><span className="field-label-row"><span>{credentialLabel(activeProvider, field)}</span>{!field.required ? <small>Необязательно</small> : null}</span>{field.multiline ? <textarea value={secrets[field.secret_name] || ""} onChange={(event) => setSecrets((previous) => ({ ...previous, [field.secret_name]: event.target.value }))} placeholder={field.placeholder || ""} /> : <input type={credentialInputType(field)} autoComplete="off" value={secrets[field.secret_name] || ""} onChange={(event) => setSecrets((previous) => ({ ...previous, [field.secret_name]: event.target.value }))} placeholder={field.placeholder || ""} />}{credentialInputType(field) === "text" ? <small className="input-help">Обычная настройка, не пароль. Значение передаётся только на защищённый сервер {PUBLIC_BRAND}.</small> : null}</label>
+                      <label className={field.multiline ? "full" : ""} key={field.secret_name}><span className="field-label-row"><span>{credentialLabel(activeProvider, field)}</span>{isWebhookRecipientField(activeProvider, field) ? <small className="recipient-required">Нужно для приёма входящих сообщений</small> : !field.required ? <small>Необязательно</small> : null}</span>{field.multiline ? <textarea value={secrets[field.secret_name] || ""} onChange={(event) => setSecrets((previous) => ({ ...previous, [field.secret_name]: event.target.value }))} placeholder={field.placeholder || ""} /> : <input type={credentialInputType(field)} autoComplete="off" value={secrets[field.secret_name] || ""} onChange={(event) => setSecrets((previous) => ({ ...previous, [field.secret_name]: event.target.value }))} placeholder={field.placeholder || ""} />}{credentialInputType(field) === "text" ? <small className="input-help">Обычная настройка, не пароль. Значение передаётся только на защищённый сервер {PUBLIC_BRAND}.</small> : null}</label>
                     ))}
                     <button type="button" className="primary" disabled={Boolean(workspaceBusy)} onClick={activateProvider}>{workspaceBusy === "activate" || workspaceBusy === "update_access" ? "Сохраняем доступ…" : activeProvider.connected ? "Обновить доступ" : "Подключить для чтения"}</button>
                     {activeProvider.connected ? <button type="button" className="ghost" disabled={Boolean(workspaceBusy)} onClick={() => { setEditingAccessKey(""); setExternalRef(""); setSecrets({}); }}>Отмена</button> : null}
