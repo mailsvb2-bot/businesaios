@@ -628,7 +628,7 @@ def spend_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
     raise ValueError("unknown op")
 
 
-def _landing(body, effects, env, facts, slots, arg, done):
+def _landing(body, effects, env, facts, slots, arg, done, *, tz):
     """/landing Название [| раздел | текст | theme x | publish | reset | ai] over event_series@v1 facts."""
     from application.business_flows import admin as ad
     from application.business_flows import bookings as bk
@@ -642,7 +642,7 @@ def _landing(body, effects, env, facts, slots, arg, done):
     prices = ad.replay(facts("business_admin@v1")).prices
     price = ad.money(*prices[title]) if title in prices else ""
     ordered = sorted(slots.values(), key=lambda x: x.starts_at_ms)
-    kw = {"price": price, "fmt_slot": bk.fmt}
+    kw = {"price": price, "fmt_slot": lambda s: bk.fmt(s, tz)}
     if not cmd:
         return done(el.preview(title, ld, ordered, **kw) + "\n\nПравить: /landing Название | about | текст")
     if cmd == "publish":

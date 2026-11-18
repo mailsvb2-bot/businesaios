@@ -61,6 +61,7 @@ class OrganizationProjector:
             business_id=str(business_id),
             name=payload.get("name"),
             organization_type=payload.get("organization_type"),
+            timezone_name=payload.get("timezone_name"),
             created_at_ms=created["event_time_ms"],
             updated_at_ms=created["event_time_ms"],
         )
@@ -73,6 +74,7 @@ class OrganizationProjector:
                     organization,
                     name=update.get("name", organization.name),
                     organization_type=update.get("organization_type", organization.organization_type),
+                    timezone_name=update.get("timezone_name", organization.timezone_name),
                     updated_at_ms=max(organization.updated_at_ms, row["event_time_ms"]),
                 )
             elif row["fact_type"] == ORGANIZATION_ARCHIVED:

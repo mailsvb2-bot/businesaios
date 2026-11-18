@@ -14,9 +14,10 @@ from typing import Any
 from application.business_flows import bot_provisioning as botprov
 from application.business_flows import native_channels as nc
 from application.business_flows.projection import flow_payloads, flow_rows
+from application.organization.registry import business_timezone
 from runtime.handler_impl.core.payloads import require_mapping, required_str
 from runtime.handler_impl.domains import business_catalog_ops as catalog_ops
-from runtime.handler_impl.domains.admin_ops import _card_outcome, _crm_lead_work, render_admin_analytics
+from runtime.handler_impl.domains.admin_ops import _card_outcome, _ads, _crm_lead_work, _tz_scope, render_admin_analytics
 from runtime.handler_impl.domains.business_catalog_ops import (
     CATALOG_OPS,
     CHANNEL_OPS,
@@ -97,26 +98,27 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     slots = bk.replay(facts)
     open_slots = bk.upcoming(slots, now_ms=now, status="open")
     mine = bk.upcoming(slots, now_ms=now, customer_id=user_id)
+    tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))  # P5-3
     if op == "dispatch":
-        return _dispatch_reminders(body, effects, env, bk, slots, facts, now)
+        return _dispatch_reminders(body, effects, env, bk, slots, facts, now, tz)
     def done(text, change=None):
         return send_tracked( body, effects, env, text=text, event_type="bookings@v1" if change else None, event_payload=change, )
 
     if op in PROMO_OPS | CHANNEL_OPS | PANEL_OPS | EVENT_OPS:
         try:
             if op in PROMO_OPS:
-                return catalog_ops._promotions( done, bk, op, arg, now, slots, facts, user_id=user_id, tenant_id=tenant_id, event_store=event_store, )
+                return catalog_ops._promotions( done, bk, op, arg, now, slots, facts, user_id=user_id, tenant_id=tenant_id, event_store=event_store, tz=tz, )
             if op in CHANNEL_OPS:
                 return catalog_ops._event_channels( done, bk, op, arg, now, slots, facts,
-                    user_id=user_id, platform=str(body.get("platform") or "telegram"),
+                    user_id=user_id, platform=str(body.get("platform") or "telegram"), tz=tz,
                 )
             if op in PANEL_OPS:
-                return catalog_ops._panels( lambda text, _ch: done(text), bk, op, arg, now, slots, facts, tenant_id=tenant_id, event_store=event_store,
+                return catalog_ops._panels( lambda text, _ch: done(text), bk, op, arg, now, slots, facts, tenant_id=tenant_id, event_store=event_store, business_id=str(body.get("business_id") or ""), tz=tz,
                 )
             return catalog_ops._events( done, lambda text, uid: send_tracked(
                     body, effects, env, text=text, event_type=None, event_payload=None, to_user_id=uid,
                 ),
-                bk, op, arg, now, slots, tenant_id=tenant_id, event_store=event_store,
+                bk, op, arg, now, slots, tenant_id=tenant_id, event_store=event_store, tz=tz,
             )
         except ValueError as exc:
             marker = "📣" if op in PROMO_OPS else "🔗" if op in CHANNEL_OPS else "📅"
@@ -125,17 +127,17 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     chosen = pick[int(arg) - 1] if arg.isdigit() and 0 < int(arg) <= len(pick) else None
     try:
         if op == "add_slot":
-            change = _slot_with_offering(bk, arg, now, tenant_id=tenant_id, event_store=event_store)
-            text = f"📅 Слот открыт: {bk.fmt(bk.replay([change])[change['slot_id']])}"
+            change = _slot_with_offering(bk, arg, now, tenant_id=tenant_id, event_store=event_store, tz=tz)
+            text = f"📅 Слот открыт: {bk.fmt(bk.replay([change])[change['slot_id']], tz)}"
         elif op == "book":
             change = bk.book(slots, chosen, customer_id=user_id, now_ms=now)
-            text = f"✅ Вы записаны: {bk.fmt(chosen)}\nНапомню {', '.join(l for _, l in bk.REMINDER_OFFSETS_MIN)} до начала."
+            text = f"✅ Вы записаны: {bk.fmt(chosen, tz)}\nНапомню {', '.join(l for _, l in bk.REMINDER_OFFSETS_MIN)} до начала."
         elif op == "cancel":
             change = bk.cancel(chosen, customer_id=user_id, now_ms=now)
-            text = f"❎ Запись отменена: {bk.fmt(chosen)}"
+            text = f"❎ Запись отменена: {bk.fmt(chosen, tz)}"
         elif op in ("home", "home_owner"):
             change = None
-            nxt = f"Ближайшая запись: {bk.fmt(mine[0])}" if mine else "Записей пока нет."
+            nxt = f"Ближайшая запись: {bk.fmt(mine[0], tz)}" if mine else "Записей пока нет."
             text = ( f"🏠 Личный кабинет\n\n{nxt}\nСвободных слотов: {len(open_slots)}\n\n"
                 "/slots — расписание · /book N — записаться\n/my_bookings — мои записи · /cancel_booking N — отменить\n"
                 "/export_data — мои данные · /delete_my_data — удалить данные"
@@ -146,23 +148,23 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
             change = None
             rows = mine if op == "mine" else open_slots
             head = "🗓 Мои записи" if op == "mine" else "📅 Свободные слоты (записаться: /book N)"
-            text = head + "\n\n" + ("\n".join(f"{i}. {bk.fmt(s)}" for i, s in enumerate(rows, 1)) or "Пока пусто.")
+            text = head + "\n\n" + ("\n".join(f"{i}. {bk.fmt(s, tz)}" for i, s in enumerate(rows, 1)) or "Пока пусто.")
     except ValueError as exc:
         return send_tracked(body, effects, env, text=f"📅 Не получилось: {exc}", event_type=None, event_payload=None)
     due = [d for d in bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts)) if d[0].customer_id == user_id]
     if due and change is None:
         slot, minutes, label = due[0]
-        text = f"⏰ Напоминание ({label}): {bk.fmt(slot)}\n\n" + text
+        text = f"⏰ Напоминание ({label}): {bk.fmt(slot, tz)}\n\n" + text
         change = {"step": "reminder_sent", "slot_id": slot.slot_id, "minutes": minutes, "revision": slot.revision}
     return done(text, change)
 
 
-def _dispatch_reminders(body, effects, env, bk, slots, facts, now):
+def _dispatch_reminders(body, effects, env, bk, slots, facts, now, tz):
     """Push every due 24h/3h/15m reminder to its participant; each delivery records its own idempotent fact."""
     due = bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts))
     delivered = 0
     for slot, minutes, label in due:
-        rtext = channel_reminder_copies(effects, env, body, facts, bk, slot, minutes, label)
+        rtext = channel_reminder_copies(effects, env, body, facts, bk, slot, minutes, label, tz)
         out = send_tracked( body, effects, env, text=rtext, event_type="bookings@v1", event_payload={ "step": "reminder_sent",
                 "slot_id": slot.slot_id,
                 "minutes": minutes,
@@ -384,7 +386,7 @@ def _cat_replay(rows):
     return ct.replay(rows)
 
 
-def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=None):
+def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=None, *, tz):
     """Owner cockpit screens (cpm:*) over the same projections; buttons re-enter this action."""
     # Keep this single import statement: each module is used only by the cockpit
     # projection, which has one canonical owner. Do not introduce ten imports.
@@ -398,7 +400,7 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
 
     snap = cp.Snapshot( slots=future, partners=list(pt.replay(facts("partners@v1")).values()), steps=steps,
         bots=list(botprov.replay(facts("bot_provisioning@v1")).values()),
-        fmt_slot=bk.fmt,
+        fmt_slot=partial(bk.fmt, tz=tz),
         admin=ad.replay(facts("business_admin@v1")),
         series=es.replay(facts("event_series@v1")),
         all_slots=sorted(bk.replay(facts("bookings@v1")).values(), key=lambda x: x.starts_at_ms),
@@ -408,6 +410,7 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
         sales_rows=timed("sales_pipeline@v1") if timed else [],
         team=team or {},
         catalog=_cat_replay(facts("business_admin@v1")),
+        timezone_name=tz,
         viewer_id=_viewer_id(body),
         connections=nc.messenger_connections(facts("business_admin@v1")),
     )
@@ -433,7 +436,7 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
             screen, prefix = cp.Parsed("payments", ("0",)), note + "\n\n"
             event_type = "business_admin@v1" if change else None
         elif parsed.action in cb.MUTATIONS:
-            change = cb.mutation(parsed.args, snap.admin, now_ms=now)
+            change = cb.mutation(parsed.args, snap.admin, now_ms=now, tz=tz)
             if change["slot_id"] in bk.replay(facts("bookings@v1")):
                 return send_tracked( body, effects, env, text="Это время уже добавлено.", event_type=None, event_payload=None )
             screen = cp.Parsed("bookings", ("0",))
@@ -442,7 +445,7 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
         return send_tracked( body, effects, env, text=f"⚠️ Не получилось: {exc}", event_type=None, event_payload=None )
     text, rows = cp.render(screen, after, is_owner=True)
     if parsed.action in cb.MUTATIONS:
-        text = cb.result_text(change) + "\n\nДобавить ещё: кнопка ниже."
+        text = cb.result_text(change, tz) + "\n\nДобавить ещё: кнопка ниже."
     return send_tracked( body, effects, env, text=prefix + text, event_type=event_type, event_payload=change, reply_markup=cp.markup(rows),
     )
 
@@ -499,6 +502,7 @@ def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: i
     slots = bk.replay(facts("bookings@v1"))
     future = bk.upcoming(slots, now_ms=now)
     booked = [s for s in future if s.status == "booked"]
+    tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))  # P5-3
     steps, _ = ld.replay(facts("offer_ladder@v1"))
     if str(body.get("op") or "") == "cockpit":
         from core.users.roles import cockpit_permission
@@ -518,6 +522,7 @@ def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: i
         return _cockpit( body, effects, env, future, steps, facts, now, team,
             timed=lambda et: flow_rows(event_store, tenant_id=tenant_id, event_type=et,
                                       business_id=sales_scope if et == "sales_pipeline@v1" else None),
+            tz=tz,
         )
     if str(body.get("op") or "") in ("outcomes", "trace", "economics", "journey"):
         text = _revenue_text(str(body.get("op")), str(body.get("arg") or "").strip(), now, event_store, tenant_id)
@@ -525,7 +530,7 @@ def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: i
     deletions = len(facts("privacy_deleted@v1"))
     bots = {p.get("username") for p in facts("bot_provisioning@v1") if p.get("username")}
     text = ( "📊 Операционная сводка\n\n" f"Слоты впереди: {len(future)} (занято {len(booked)}, свободно {len(future) - len(booked)})\n"
-        + (f"Ближайшая встреча: {bk.fmt(booked[0])}\n" if booked else "")
+        + (f"Ближайшая встреча: {bk.fmt(booked[0], tz)}\n" if booked else "")
         + f"Партнёров в базе: {len(pt.replay(facts('partners@v1')))}\n"
         f"Ступеней лестницы предложений: {len(steps)}\n"
         f"Подключаемых ботов: {len(bots)}\n"
@@ -647,9 +652,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
                 parts = [x.strip() for x in arg.split("|")]
                 amount = ad.parse_money(parts[2])[0] if len(parts) > 2 and parts[2] else 0
                 channel = parts[1] if len(parts) > 1 else ""
-                from application.business_flows import catalog as cg
-
-                tz = cg.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")).timezone
+                tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))
                 verdict, why = apol.check( pols, parts[0], channel=channel, amount_minor=amount, now_ms=now, timezone_name=tz )
                 label = {"allow": "✅ Разрешено", "needs_approval": "🧾 Нужно подтверждение", "deny": "⛔ Запрещено"}[ verdict ]
                 ch = None
@@ -661,36 +664,36 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
             return done(apol.render(pols, now_ms=now))
         if op in CATALOG_OPS:
             facts_ = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
-            return catalog_ops._catalog(done, op, arg, facts_, now_ms or _now_ms())
+            return catalog_ops._catalog(done, op, arg, facts_, now_ms or _now_ms(), **_tz_scope(body, event_store, organization_idempotency_path, env))
         if op in COMMERCE_OPS:
             return catalog_ops._commerce(done, body, st, op, arg, tenant_id=tenant_id, event_store=event_store)
         if op.startswith("ad_"):
             from application.business_flows import sales as sl
 
-            return catalog_ops._ads( body, done, st, op, arg, flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"),
+            return _ads( body, done, st, op, arg, flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"),
                 lambda: sl.replay(flow_payloads(event_store, tenant_id=tenant_id,
                                                business_id=str(body.get("business_id") or "").strip() or None,
-                                               event_type="sales_pipeline@v1")),
-                effects=effects, env=env,
+                                               event_type="sales_pipeline@v1")), effects=effects, env=env,
             )
         if op == "audit":
             facts_ = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
             return done( "🧾 Журнал действий владельца\n" + "\n".join(ad.audit_lines(facts_, limit=int(arg) if arg.isdigit() else 20)) )
         if op.startswith("post"):
-            from application.business_flows import publications as pb
+            from application.business_flows import bookings as bk, publications as pb
 
             pubs, now = ( pb.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")), now_ms or _now_ms(), )
+            tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))
             if op == "posts":
                 due = pb.due(pubs, now_ms=now)
-                return done( "🗓 Календарь публикаций\n" + "\n".join(pb.calendar_lines(pubs))
+                return done( "🗓 Календарь публикаций\n" + "\n".join(pb.calendar_lines(pubs, tz=tz))
                     + (f"\n⏰ Пора опубликовать: {len(due)}" if due else "")
                 )
             if op == "post_add":
                 ch = pb.draft(pubs, arg, now_ms=now)
                 return done("📝 Черновик сохранён" if ch else "📝 Такой черновик уже есть", ch)
             if op == "post_schedule":
-                ch = pb.schedule(pubs, arg, now_ms=now)
-                return done( "🗓 Запланировано на " + pb.fmt_ts(ch["at_ms"]) + " МСК (опубликуете вы сами — напомню в /posts)", ch )
+                ch = pb.schedule(pubs, arg, now_ms=now, tz=tz)
+                return done(f"🗓 Запланировано на {pb.fmt_ts(ch['at_ms'], tz)} {bk.zone_label(tz)} (опубликуете вы сами — напомню в /posts)", ch)
             ch = pb.transition(pubs, op.removeprefix("post_"), arg, now_ms=now)
             return done( { "post_unschedule": "↩️ Снято с расписания", "post_publish": "✅ Отмечено как опубликованное",
                     "post_retire": "🗄 В архиве",
@@ -727,6 +730,7 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
         return flow_payloads(event_store, tenant_id=tenant_id, event_type=event_type)
 
     st, slots = es.replay(facts("event_series@v1")), bk.replay(facts("bookings@v1"))
+    tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))  # P5-3
 
     def done(text, change=None):
         return send_tracked( body, effects, env, text=text, event_type="event_series@v1" if change else None, event_payload=change )
@@ -737,7 +741,7 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
         if op in MEDIA_OPS:
             return media_op(op, arg, body=body, effects=effects, env=env, facts=facts, done=done, now_ms=now)
         if op == "landing":
-            return _landing(body, effects, env, facts, slots, arg, done)
+            return _landing(body, effects, env, facts, slots, arg, done, tz=tz)
         if op == "visual_publish":
             return _visual_publish(body, facts, arg, done)
         if op == "visual":
@@ -758,7 +762,7 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
         if op == "attendance":
             past = sorted( (s for s in slots.values() if s.status == "booked" and s.starts_at_ms <= now), key=lambda s: -s.starts_at_ms, )
             if not arg:
-                rows = [ f"{i}. {bk.fmt(s)} — {st.attendance.get((s.slot_id, s.customer_id), 'не отмечено')}"
+                rows = [ f"{i}. {bk.fmt(s, tz)} — {st.attendance.get((s.slot_id, s.customer_id), 'не отмечено')}"
                     for i, s in enumerate(past[:10], 1)
                 ]
                 return done( "🧾 Прошедшие встречи (/attendance N attended|no_show)\n" + ("\n".join(rows) or "Пока нет.") )
@@ -769,14 +773,14 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
             from application.business_flows import event_wizard as wz
 
             ch = wz.draft(user_id, arg)
-            text, rows, _ = wz.step(ch["title"], "", now_ms=now)
+            text, rows, _ = wz.step(ch["title"], "", now_ms=now, tz=tz)
             return send_tracked( body, effects, env, text=text, event_type="event_series@v1", event_payload=ch, reply_markup=_markup(rows),
             )
         if op == "wizard":
             from application.business_flows import event_wizard as wz
 
             title = wz.draft_title(facts("event_series@v1"), user_id)
-            text, rows, result = wz.step(title, arg, now_ms=now)
+            text, rows, result = wz.step(title, arg, now_ms=now, tz=tz)
             if result is None:
                 return send_tracked( body, effects, env, text=text, event_type=None, event_payload=None, reply_markup=_markup(rows), )
             if result["warmup"]:
@@ -785,7 +789,7 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
             done("📌 Формат: " + wz.MODES[result["mode"]["mode"]], result["mode"])
             sent = None
             for slot in result["slots"]:
-                message = ("✅ Слот открыт: " + bk.fmt(bk.Slot(slot["slot_id"], slot["title"], slot["starts_at_ms"], slot["duration_min"]))
+                message = ("✅ Слот открыт: " + bk.fmt(bk.Slot(slot["slot_id"], slot["title"], slot["starts_at_ms"], slot["duration_min"]), tz)
                            + f", {slot['duration_min']} мин")
                 sent = send_tracked( body, effects, env, text=message, event_type="bookings@v1", event_payload=slot, )
             hint = "ссылку на комнату (https://…)" if result["mode"]["mode"] == "on" else "адрес площадки"
@@ -926,7 +930,7 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
 
             return out if sf.confirmed_delivery_enabled() else (out or {}).get("ok", True)
 
-        return catalog_ops._followups(done, push, st, op, arg, now, tenant_id=tenant_id, event_store=event_store)
+        return catalog_ops._followups(done, push, st, op, arg, now, tenant_id=tenant_id, event_store=event_store, business_id=str(body.get("business_id") or ""))
     try:
         if op == "add":
             ch = sl.add_lead(arg)
@@ -946,7 +950,7 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
             if rest.strip() == "-":  # donor clear_sales_next_action
                 ch = sl.clear_next(st, ref)
                 return done("⏰ Следующий шаг снят" if ch else "ℹ️ Следующего шага не было", ch)
-            ch = sl.set_next(st, arg, now_ms=now)
+            ch = sl.set_next(st, arg, now_ms=now, tz=business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or "")))
             return done("⏰ Следующий шаг записан", ch)
         if op == "assign":
             from core.admin import roles_read_model as rr

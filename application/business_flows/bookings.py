@@ -272,6 +272,11 @@ def sent_reminders(payloads: list[dict[str, Any]]) -> set[tuple[str, int]]:
     }
 
 
+def zone_label(tz: str) -> str:
+    """Short zone label for owner texts (МСК for Europe/Moscow, otherwise the IANA name)."""
+    return "МСК" if tz == "Europe/Moscow" else str(tz)
+
+
 def fmt(slot: Slot, tz: str = "Europe/Moscow") -> str:
     when = datetime.fromtimestamp(slot.starts_at_ms / 1000, ZoneInfo(tz)).strftime("%d.%m %H:%M")
     day = f" · день {slot.position}/{slot.session_count}" if slot.session_count > 1 else ""

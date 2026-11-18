@@ -56,6 +56,25 @@ def unified_settings_enabled() -> bool:
     return env_bool('BAI_UNIFIED_ORGANIZATION_SETTINGS_ENABLED', False)  # default OFF
 
 
+# P5-3: with BAI_BUSINESS_TIMEZONE_CANONICAL_ENABLED the timezone moves to the Organization (its one owner);
+# onboarding keeps its recorded value only as history/migration input and is never written for timezone.
+TIMEZONE_SOURCE = 'application.organization.registry.business_timezone'
+
+
+def _canonical_timezone(registry, event_store, service, *, tenant_id: str, business_id: str) -> dict:
+    from application.organization.registry import business_timezone, migrate_business_timezone
+
+    migrate_business_timezone(registry, event_store, tenant_id=tenant_id, business_id=business_id,
+                              intake=service.business_settings_migration_input(tenant_id=tenant_id, business_id=business_id))
+    return {'timezone_name': business_timezone(event_store, tenant_id=tenant_id, business_id=business_id), 'timezone_source': TIMEZONE_SOURCE}
+
+
+def _tz_canonical(registry, event_store) -> bool:
+    from application.organization.registry import business_timezone_canonical
+
+    return business_timezone_canonical() and registry is not None and event_store is not None
+
+
 
 _OWNER_RESUME_TTL_SECONDS = 86400
 _OWNER_ACCOUNT_COOKIE = 'businessaios_owner_account'
@@ -189,6 +208,9 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
                     raise HTTPException(status_code=503, detail="organization_owner_unavailable")
                 settings = _canonical_name_read(organization_registry, tenant_id=tenant_id,
                                                 business_id=business_id, settings=settings)
+            if _tz_canonical(organization_registry, workspace_event_store):
+                settings = {**settings, **_canonical_timezone(organization_registry, workspace_event_store, service,
+                                                              tenant_id=tenant_id, business_id=business_id)}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail='business_settings_not_found') from exc
         if unified_settings_enabled():
@@ -247,8 +269,18 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
         key = str(http_request.headers.get('x-idempotency-key') or '').strip()
         if not key or len(key) > 200:
             raise HTTPException(status_code=422, detail='business_settings_idempotency_key_required')
+        actor = str(getattr(principal, "actor_id", None) or getattr(principal, "subject", "") or "")
+        tz_owner = _tz_canonical(organization_registry, workspace_event_store)
         try:
-            actor = str(getattr(principal, "actor_id", None) or getattr(principal, "subject", "") or "")
+            body_tz, intake_tz = body["timezone_name"], body["timezone_name"]
+            if tz_owner:  # P5-3: validate first, keep the onboarding value (no dual write), write the Organization after
+                from contracts.organization import _timezone
+
+                try:
+                    body_tz = _timezone(body_tz) or ""
+                except ValueError as exc:
+                    raise ValueError("business_settings_timezone_invalid") from exc
+                intake_tz = str(service.read_business_settings(tenant_id=tenant_id, business_id=business_id)["timezone_name"])
             if canonical:
                 from application.organization.registry import business_organization
 
@@ -266,7 +298,7 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
                 # Organization update. Retrying the SAME key resumes the latter.
                 saved = service.update_business_settings(
                     tenant_id=tenant_id, business_id=business_id, business_name=None,
-                    activity_description=body["activity_description"], timezone_name=body["timezone_name"],
+                    activity_description=body["activity_description"], timezone_name=intake_tz,
                     expected_revision=body["expected_revision"], idempotency_key=key, actor_id=actor,
                 )
                 updated = _canonical_name_write(
@@ -274,14 +306,23 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
                     original_name=str(original["business_name"] or "").strip(), requested_name=new_name,
                     key=key, actor=actor,
                 )
-                return {**saved, "business_name": updated.name, "name_source": "application.organization.registry",
-                        "organization_updated_at_ms": updated.updated_at_ms}
-            return service.update_business_settings(
-                tenant_id=tenant_id, business_id=business_id,
-                business_name=body["business_name"], activity_description=body["activity_description"],
-                timezone_name=body["timezone_name"], expected_revision=body["expected_revision"],
-                idempotency_key=key, actor_id=actor,
-            )
+                saved = {**saved, "business_name": updated.name, "name_source": "application.organization.registry",
+                         "organization_updated_at_ms": updated.updated_at_ms}
+            else:
+                saved = service.update_business_settings(
+                    tenant_id=tenant_id, business_id=business_id,
+                    business_name=body["business_name"], activity_description=body["activity_description"],
+                    timezone_name=intake_tz, expected_revision=body["expected_revision"],
+                    idempotency_key=key, actor_id=actor,
+                )
+            if tz_owner and body_tz:
+                from application.organization.registry import set_business_timezone
+
+                set_business_timezone(organization_registry, tenant_id=tenant_id, business_id=business_id, timezone_name=body_tz,
+                                      idempotency_key=f"web-settings-tz:{key}", event_metadata={"actor_id": actor})
+                saved = {**saved, **_canonical_timezone(organization_registry, workspace_event_store, service,
+                                                        tenant_id=tenant_id, business_id=business_id)}
+            return saved
         except KeyError as exc:
             raise HTTPException(status_code=404, detail='business_settings_not_found') from exc
         except ValueError as exc:

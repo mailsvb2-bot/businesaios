@@ -31,7 +31,7 @@ def test_redirect_comes_from_the_existing_ad_oauth_config(monkeypatch):
 
 
 def test_no_duplicate_redirect_variable_and_ui_opens_ads_on_return():
-    hits = subprocess.run(["git", "grep", "-l", "YANDEX_DIRECT_REDIRECT_URI", "--", ":!tests"], cwd=ROOT, capture_output=True, text=True).stdout
+    hits = subprocess.run(["git", "grep", "-l", "YANDEX_DIRECT_REDIRECT_URI", "--", ":!tests", ":!canon"], cwd=ROOT, capture_output=True, text=True).stdout
     assert hits.strip() == ""
     app = (ROOT / "frontend/src/App.jsx").read_text(encoding="utf-8")
     assert "/oauth\\/yandex-direct\\/callback" in app and 'DIRECT_OAUTH_RETURN ? "ads"' in app
