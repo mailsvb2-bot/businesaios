@@ -76,6 +76,32 @@ def _tz_canonical(registry, event_store) -> bool:
 
 
 
+def _org_name(registry, *, tenant_id: str, business_id: str, fallback) -> dict:
+    """P5-4: a business name shown on public/owner pages is read from OrganizationRegistry. The onboarding
+    snapshot is only a read-only fallback for a business without an Organization yet (no write on read)."""
+    from application.organization.registry import business_organization
+
+    org = business_organization(registry, tenant_id=tenant_id, business_id=business_id) if tenant_id and business_id else None
+    if org is None or not org.name:
+        return {'name': fallback, 'name_source': 'cta_intake'}
+    return {'name': org.name, 'name_source': 'application.organization.registry'}
+
+
+def _org_named(registry, payload: dict) -> dict:
+    """Overlay registry names on a CTA/owner payload (business_profile + owner_businesses); identity unchanged."""
+    if not canonical_organization_name_enabled() or registry is None or not payload.get('ok', True):
+        return payload
+    out = dict(payload)
+    if isinstance(out.get('business_profile'), dict) and out.get('business_id'):
+        hit = _org_name(registry, tenant_id=str(out.get('tenant_id') or ''), business_id=str(out['business_id']), fallback=out['business_profile'].get('name'))
+        out['business_profile'] = {**out['business_profile'], **hit}
+    for key in ('owner_businesses', 'businesses'):
+        if isinstance(out.get(key), list):
+            out[key] = [{**row, **_org_name(registry, tenant_id=str(row.get('tenant_id') or ''), business_id=str(row.get('business_id') or ''),
+                                            fallback=row.get('name'))} for row in out[key]]
+    return out
+
+
 _OWNER_RESUME_TTL_SECONDS = 86400
 _OWNER_ACCOUNT_COOKIE = 'businessaios_owner_account'
 _OWNER_ACCOUNT_TTL_SECONDS = 86400
@@ -127,6 +153,11 @@ def _owner_session_payload(record, raw_key: str, *, tenant_id: str, business_id:
 
 def _owner_display_name(value) -> str | None:
     return str((getattr(value, 'business_profile', None) or {}).get('name') or '').strip() or None
+
+
+def _display_name(value, registry=None) -> str | None:
+    return _org_named(registry, {'tenant_id': value.tenant_id, 'business_id': value.business_id,
+                                 'business_profile': {'name': _owner_display_name(value)}})['business_profile']['name']
 
 
 def _set_cookie(*, response: Response, request: Request, key: str, raw_key: str, max_age: int) -> None:
@@ -413,7 +444,7 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
         if account is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail='owner_account_session_required')
         owner_account_id, _ = account
-        return {'ok': True, 'businesses': list(service.list_owner_businesses(owner_account_id=owner_account_id))}
+        return _org_named(organization_registry, {'ok': True, 'businesses': list(service.list_owner_businesses(owner_account_id=owner_account_id))})
 
     @router.post('/public-site/cta/start', tags=['public-site'])
     async def public_site_cta_start(http_request: Request, response: Response) -> dict:
@@ -429,7 +460,7 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
         result = service.submit(payload=payload, owner_account_id=account_id, owner_subject=owner_subject)
         owner_session, owner_businesses = None, ()
         if tenant_registry is not None and policy is not None:
-            display_name = _owner_display_name(result)
+            display_name = _display_name(result, organization_registry)
             ensure_tenant_record(tenant_registry, result.tenant_id, display_name=display_name or result.tenant_id)
             record, raw_key = policy.issue_owner_session( tenant_id=result.tenant_id, business_id=result.business_id,
         subject=result.user_id, display_name=display_name, )
@@ -446,19 +477,19 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
             response.headers['Cache-Control'] = 'no-store'
             owner_session = _owner_session_payload(record, raw_key, tenant_id=result.tenant_id, business_id=result.business_id)
             owner_businesses = service.list_owner_businesses(owner_account_id=result.owner_account_id)
-        return _cta_submit_response(result, owner_session, owner_businesses)
+        return _org_named(organization_registry, _cta_submit_response(result, owner_session, owner_businesses))
 
     @router.get('/public-site/cta/{intake_id}', tags=['public-site'])
     async def public_site_cta_status(http_request: Request, response: Response, intake_id: str) -> dict:
         secure(http_request, '/public-site/cta/{intake_id}', {'intake_id': intake_id})
         status_payload, owner_session, owner_businesses, policy = service.get_status(intake_id=intake_id), None, (), api_key_policy()
         if not status_payload.found or policy is None:
-            return _cta_status_response(status_payload, owner_session, owner_businesses)
+            return _org_named(organization_registry, _cta_status_response(status_payload, owner_session, owner_businesses))
 
         account_key, account = _owner_account_identity(request=http_request, policy=policy)
         resumed = None
         if account is not None and account == (status_payload.owner_account_id, status_payload.user_id):
-            display_name = _owner_display_name(status_payload)
+            display_name = _display_name(status_payload, organization_registry)
             resumed = policy.resume_owner_account_business( resume_key=account_key, owner_account_id=status_payload.owner_account_id, subject=status_payload.user_id,
         tenant_id=status_payload.tenant_id, business_id=status_payload.business_id, display_name=display_name, )
             _refresh_owner_account_cookie_if_needed( response=response, request=http_request, policy=policy, raw_key=account_key, owner_account_id=status_payload.owner_account_id,
@@ -471,7 +502,7 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
         business_id=status_payload.business_id, )
                 if resumed is not None:
                     _, raw_account_key = policy.issue_owner_account_session( tenant_id=status_payload.tenant_id, owner_account_id=status_payload.owner_account_id, subject=status_payload.user_id,
-        display_name=_owner_display_name(status_payload), ttl_seconds=_OWNER_ACCOUNT_TTL_SECONDS, )
+        display_name=_display_name(status_payload, organization_registry), ttl_seconds=_OWNER_ACCOUNT_TTL_SECONDS, )
                     _set_owner_account_cookie(response=response, request=http_request, raw_key=raw_account_key)
                     owner_businesses = service.list_owner_businesses(owner_account_id=status_payload.owner_account_id)
                 else:
@@ -481,4 +512,4 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
             record, raw_key = resumed
             response.headers['Cache-Control'] = 'no-store'
             owner_session = _owner_session_payload(record, raw_key, tenant_id=status_payload.tenant_id, business_id=status_payload.business_id)
-        return _cta_status_response(status_payload, owner_session, owner_businesses)
+        return _org_named(organization_registry, _cta_status_response(status_payload, owner_session, owner_businesses))
