@@ -32,9 +32,34 @@ def _card_outcome(*, delivery: Any, ok: bool, card: dict[str, Any] | None = None
     }
 
 
-def handle_admin_set_role(payload, effects, env):
+def _role_business_scope(payload, *, event_store) -> tuple[dict[str, str], dict[str, Any] | None]:
+    """P5-5: optional business_id binds the role to ONE active Organization of the tenant (canonical list).
+    Admin stays tenant-wide; flag off -> business-scoped grants are rejected (pre-P5 contract)."""
+    from application.organization.registry import active_businesses
+    from core.admin.roles_read_model import business_role_bindings_enabled
+
+    business = str(payload.get("business_id") or "").strip()
+    if not business:
+        return {}, None
+    reject = lambda reason: ({}, {"ok": False, "status": "rejected", "reason": reason})  # noqa: E731
+    if not business_role_bindings_enabled():
+        return reject("business_role_bindings_disabled")
+    if str(payload.get("role") or "").strip().lower() == "admin":
+        return reject("admin_role_is_tenant_wide")
+    if event_store is None or business not in dict(active_businesses(event_store, tenant_id=required_str(payload, "tenant_id"))):
+        return reject("business_not_active_organization")
+    return {"business_id": business}, None
+
+
+def handle_admin_set_role(payload, effects, env, *, event_store=None):
     payload = require_mapping(payload)
-    return effects.admin_set_role( decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+    scope, rejected = _role_business_scope(payload, event_store=event_store)
+    if rejected:
+        return rejected
+    return effects.admin_set_role(
+        **scope,
+        decision_id=env.decision.decision_id,
+        correlation_id=env.decision.correlation_id,
         tenant_id=required_str(payload, "tenant_id"),
         admin_id=required_str(payload, "admin_id"),
         target_user_id=required_str(payload, "target_user_id"),
@@ -208,6 +233,18 @@ def render_admin_analytics(*, event_store, tenant_id: str, route: str, now_ms: i
         ratio = 100 if key == "tariffs_viewed" else rates.get(key, 0)
         lines.append(f"{label}: {counts.get(key, 0)} ({ratio}%)")
     return "\n".join(lines)
+
+
+def member_businesses(event_store, *, tenant_id: str, actor: str) -> dict[str, str]:
+    """Active Organizations of the tenant this actor may work in (P5-5 role bindings over admin_role_set;
+    tenant owners keep all). The one access list for every business-scoped gate (sales, bookings)."""
+    from application.organization.registry import active_businesses
+    from core.admin.roles_read_model import allowed_businesses
+    from runtime.platform.config.env_flags import env_csv
+
+    platform_admin = bool(actor) and actor in set(env_csv("ADMIN_USER_IDS")) | set(env_csv("ADMIN_IDS"))
+    return allowed_businesses(event_store, tenant_id=tenant_id, user_id=actor, is_platform_admin=platform_admin,
+                              active=dict(active_businesses(event_store, tenant_id=tenant_id)))
 
 
 def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op, arg, send):

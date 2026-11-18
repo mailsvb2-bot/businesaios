@@ -17,7 +17,7 @@ from application.business_flows.projection import flow_payloads, flow_rows
 from application.organization.registry import business_timezone
 from runtime.handler_impl.core.payloads import require_mapping, required_str
 from runtime.handler_impl.domains import business_catalog_ops as catalog_ops
-from runtime.handler_impl.domains.admin_ops import _card_outcome, _ads, _crm_lead_work, _tz_scope, render_admin_analytics
+from runtime.handler_impl.domains.admin_ops import _card_outcome, _ads, _crm_lead_work, _tz_scope, member_businesses, render_admin_analytics
 from runtime.handler_impl.domains.business_catalog_ops import (
     CATALOG_OPS,
     CHANNEL_OPS,
@@ -883,7 +883,7 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
     if env_bool("BAI_SALES_BUSINESS_SCOPE_REQUIRED", False):
         from application.organization.registry import active_businesses
 
-        choices = active_businesses(event_store, tenant_id=tenant_id)
+        choices = active_businesses(event_store, tenant_id=tenant_id) if op == "inbound" else member_businesses(event_store, tenant_id=tenant_id, actor=str(body.get("user_id") or ""))  # P5-5
         def pick(message: str):
             buttons = [[{"text": f"🏢 {name}"[:60], "callback_data": f"sales:biz:{bid}"}]
                        for bid, name in list(choices.items())[:20]]

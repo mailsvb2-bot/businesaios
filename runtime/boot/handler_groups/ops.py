@@ -53,7 +53,7 @@ def register_ops_handlers(*, handlers: ActionHandlerRegistry, event_store, setti
     handlers.register("send_weather@v1", handle_send_weather)
     handlers.register("set_user_setting@v1", handle_set_user_setting)
     handlers.register("log_mood@v1", handle_log_mood)
-    handlers.register("admin_set_role@v1", handle_admin_set_role)
+    handlers.register("admin_set_role@v1", lambda payload, effects, env: handle_admin_set_role(payload, effects, env, event_store=event_store))
     handlers.register("admin_set_perm@v1", handle_admin_set_perm)
     handlers.register("set_marketing_copy@v1", handle_set_marketing_copy)
     handlers.register(

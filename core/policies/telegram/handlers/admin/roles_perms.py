@@ -143,7 +143,7 @@ def handle_roles_perms(ctx: TelegramCtx, *, user_id: str, pm) -> ProposedAction 
     parts = (ctx.args or "").split()
     if len(parts) < 2:
         return pm(
-            text="Формат: /role_add <user_id> <role> (или /perm_add <user_id> <perm>)",
+            text="Формат: /role_add <user_id> <role> [business_id] (или /perm_add <user_id> <perm>)",
             reply_markup=kb_staff_menu(),
         )
 
@@ -152,13 +152,14 @@ def handle_roles_perms(ctx: TelegramCtx, *, user_id: str, pm) -> ProposedAction 
     if not target.isdigit() or not item:
         return pm(text="Некорректные параметры.", reply_markup=kb_staff_menu())
 
-    if ctx.cmd.startswith("/role_") and str(item).lower() not in GRANTABLE_ROLES:
+    enabled = ctx.cmd in {"/role_add", "/perm_add"}
+    if ctx.cmd.startswith("/role_") and parts[1].strip().lower() not in GRANTABLE_ROLES:
         return pm(text="Неизвестная роль: допустимо owner, operator, marketer, admin.",
                   reply_markup=kb_staff_menu())
     if ctx.cmd.startswith("/role_"):
-        item = item.lower()
-    enabled = ctx.cmd in {"/role_add", "/perm_add"}
-    if ctx.cmd.startswith("/role_"):
+        # P5-5: optional business_id binds the role to one business; the executor checks it is an
+        # active Organization of this tenant (never trusted from text alone).
+        item, business = parts[1].strip().lower(), (parts[2].strip() if len(parts) > 2 else "")
         return propose(
             "admin_set_role@v1",
             {
@@ -166,7 +167,8 @@ def handle_roles_perms(ctx: TelegramCtx, *, user_id: str, pm) -> ProposedAction 
                 "target_user_id": str(target),
                 "role": str(item),
                 "enabled": bool(enabled),
-                "notify_text": f"✅ Роль {'добавлена' if enabled else 'удалена'}: {item} для {target}",
+                **({"business_id": business} if business else {}),
+                "notify_text": f"✅ Роль {'добавлена' if enabled else 'удалена'}: {item} для {target}" + (f" (бизнес {business})" if business else ""),
                 "notify_reply_markup": kb_staff_menu(),
                 "callback_query_id": ctx.callback_query_id,
             },
