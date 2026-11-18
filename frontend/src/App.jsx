@@ -1703,7 +1703,8 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       <AdvertisingStudioWorkspace key={`ads:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} postJson={postJson} getJson={getJson} />
 
       <AcquisitionPlanner enabled={Boolean(apiKey)} onEvaluate={(payload) => postJson(acquisitionUrl, payload, authHeaders)}
-        onLaunch={(payload) => postJson(acquisitionUrl + "/launch", payload, authHeaders)} />
+        onLaunch={(payload) => postJson(`${acquisitionUrl}/launch`, payload, authHeaders)}
+        onExecute={(body, key) => postJson(actionExecuteUrl, body, { ...authHeaders, "X-Idempotency-Key": key, "X-Action-ID": key })} />
       </div>
 
       <div className="route-group" data-route="settings" style={routeStyle("settings")}>

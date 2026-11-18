@@ -30,8 +30,17 @@ const LAUNCH_CHECKS = {
   provider_production_ready: "Боевой доступ проверен"
 };
 
-export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch }) {
+// P3-47: real launch — ad draft -> owner approves the exact weekly cap -> executor publishes (default OFF).
+// Every step is a business_admin@v1 op through /actions/execute; the server refuses unless the ad cabinet is verified.
+const PROMOTION_APPLY_ENABLED = import.meta.env.VITE_BAI_PROMOTION_APPLY === "true";
+const APPLY_STEPS = { ad_draft: "Черновик объявления", request_exact_cap_approval: "Запрос согласия на точный лимит",
+  owner_approves_exact_cap: "Ваше подтверждение лимита", executor_publish: "Публикация исполнителем" };
+
+export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute }) {
   const [launch, setLaunch] = useState(null);
+  const [adForm, setAdForm] = useState({ title: "", text: "", url: "https://" });
+  const [applyPlan, setApplyPlan] = useState(null);
+  const [applyDone, setApplyDone] = useState({});
   const [lastPayload, setLastPayload] = useState(null);
   const [form, setForm] = useState(ACQUISITION_DEFAULTS);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -45,6 +54,7 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch }) {
     setResult(null);
     setLaunch(null);
     setLastPayload(null);
+    setApplyPlan(null);
     setError("");
   };
 
@@ -92,6 +102,41 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch }) {
     }
   };
 
+  const prepareApply = async () => {
+    if (!PROMOTION_APPLY_ENABLED || !onLaunch || !lastPayload || busy || !launch?.apply_possible) return;
+    setBusy(true);
+    setError("");
+    try {
+      const plan = await onLaunch({ plan_input: lastPayload, mode: "apply", provider: launch.provider, ad: adForm });
+      if (plan.mode !== "apply" || plan.execution_allowed !== false || plan.next_boundary !== "/actions/execute"
+          || plan.action_type !== "business_admin@v1" || !Array.isArray(plan.operations)) throw new Error("unsafe");
+      setApplyPlan(plan);
+      setApplyDone({});
+    } catch {
+      setError("Запуск не подготовлен: сервер отказал (кабинет не проверен или данные объявления неверны).");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runApplyStep = async (operation) => {
+    if (!applyPlan || !onExecute || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const key = "promotion-" + applyPlan.draft_id + "-" + operation.op;
+      const outcome = await onExecute({ action_type: applyPlan.action_type, payload: { tenant_id: applyPlan.tenant_id,
+        user_id: applyPlan.actor_id, business_id: applyPlan.business_id, channel: "web", op: operation.op, arg: operation.arg } }, key);
+      const ok = String(outcome?.status || "").toLowerCase() === "ok" || outcome?.ok === true;
+      if (!ok) throw new Error(outcome?.reason || outcome?.status || "отказ");
+      setApplyDone((old) => ({ ...old, [operation.step]: true }));
+    } catch (reason) {
+      setError("Шаг не выполнен: " + (reason?.message || "ошибка сети") + ". Повтор использует тот же ключ.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const plan = result?.plan || null;
   const economics = result?.economics || null;
   return (
@@ -131,8 +176,24 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch }) {
             {launch ? <div role="status">
               <p>Пробная проверка без расходов. Недельный предел: {fmt(launch.weekly_cap_minor / 100)} ₽.</p>
               <ul>{launch.checks.map((item) => <li key={item.check}>{item.passed ? "✓" : "✗"} {LAUNCH_CHECKS[item.check] || item.check}</li>)}</ul>
-              <p>{launch.apply_possible ? "Технические проверки пройдены. Для реального запуска требуется отдельное согласование владельца."
-                : "Запуск пока невозможен: устраните отмеченные ограничения."}</p>
+              <p>{launch.apply_possible ? "Проверки пройдены. Запуск возможен только после вашего подтверждения точного лимита в разделе согласований."
+                : "Запуск пока невозможен: исправьте пункты, отмеченные ✗."}</p>
+              {PROMOTION_APPLY_ENABLED && launch.apply_possible ? <div className="planner-apply">
+                <label>Заголовок объявления<input maxLength={56} value={adForm.title} onChange={(e) => setAdForm((o) => ({ ...o, title: e.target.value }))} /></label>
+                <label>Текст объявления<input maxLength={81} value={adForm.text} onChange={(e) => setAdForm((o) => ({ ...o, text: e.target.value }))} /></label>
+                <label>Ссылка<input maxLength={500} value={adForm.url} onChange={(e) => setAdForm((o) => ({ ...o, url: e.target.value }))} /></label>
+                <button type="button" className="primary" disabled={busy || !adForm.title.trim() || !adForm.text.trim()} onClick={prepareApply}>Подготовить запуск</button>
+              </div> : null}
+              {applyPlan ? <ol className="planner-apply-steps">
+                {applyPlan.operations.map((operation, index) => {
+                  const ready = applyPlan.operations.slice(0, index).every((prev) => applyDone[prev.step]);
+                  return <li key={operation.step}>{APPLY_STEPS[operation.step] || operation.step}
+                    {operation.step === "owner_approves_exact_cap" ? ` — «${applyPlan.approval_title}»` : ""}
+                    {applyDone[operation.step] ? " ✓" : <button type="button" className="ghost" disabled={busy || !ready}
+                      onClick={() => runApplyStep(operation)}>{operation.step === "owner_approves_exact_cap" ? `Подтверждаю лимит ${fmt(applyPlan.weekly_cap_minor / 100)} ₽/нед` : "Выполнить"}</button>}</li>;
+                })}
+              </ol> : null}
+              {applyPlan ? <p>Объявление считается опубликованным только после подтверждения рекламным кабинетом.</p> : null}
             </div> : null}
           </div> : null}
           <p className="planner-disclaimer">Источник цифр в этом блоке — введённые вами предположения. Это не подтверждённые показатели бизнеса и не обещание результата.</p>

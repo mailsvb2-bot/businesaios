@@ -43,6 +43,8 @@ def replay(payloads: list[dict[str, Any]]) -> dict[str, AdDraft]:
             d.weekly_cap_minor, d.currency = int(p["weekly_cap_minor"]), p["currency"]
         elif step == "ad_publish_blocked" and did in out:
             out[did].status = "blocked"
+        elif step == "ad_publish_authorized" and did in out:
+            out[did].status = "publish_authorized"
         elif step == "ad_copy_edited" and did in out:
             out[did].title, out[did].text = p["title"], p["text"]
     return out
@@ -156,10 +158,26 @@ def publish_decision(
             if d.status != "blocked"
             else None,
         )
-    raise PermissionError("live_ad_publication_not_wired")  # deliberate: live path needs a reviewed gateway binding
+    from shared.env_access import env_bool
+
+    if not env_bool("BAI_PROMOTION_APPLY_ENABLED", False):  # P3-47, default OFF
+        raise PermissionError("live_ad_publication_not_wired")  # deliberate: live path needs a reviewed gateway binding
+    if d.status == "publish_authorized":
+        return "Публикация уже передана исполнителю.", None
+    # P3-47: executor-side handoff to the canonical reviewed gateway
+    # (bootstrap.ads_write_gateway.submit_reviewed_ad_publication): owner approval proof, durable
+    # reservation, provider add + authoritative read-back. Published only after that read-back.
+    return (
+        "✅ Одобренный лимит подтверждён. Публикация передана исполнителю; объявление считается "
+        "опубликованным только после подтверждения рекламным кабинетом.",
+        {"step": "ad_publish_authorized", "draft_id": d.draft_id, "approval_id": d.approval_id,
+         "weekly_cap_minor": d.weekly_cap_minor, "currency": d.currency, "provider": "yandex_direct",
+         "gateway": "bootstrap.ads_write_gateway.submit_reviewed_ad_publication"},
+    )
 
 
-STATUS = {"draft": "черновик", "awaiting_approval": "ждёт согласия", "blocked": "одобрено, публикация заблокирована"}
+STATUS = {"draft": "черновик", "awaiting_approval": "ждёт согласия", "blocked": "одобрено, публикация заблокирована",
+          "publish_authorized": "передано исполнителю, ждёт подтверждения кабинета"}
 
 
 def list_text(drafts: dict[str, AdDraft], approvals: dict[str, ad.Approval]) -> str:
