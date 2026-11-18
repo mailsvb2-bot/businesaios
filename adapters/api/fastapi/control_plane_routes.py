@@ -76,6 +76,21 @@ def register_control_plane_routes(*, router: APIRouter, auth_bundle, authz_bundl
         record_metadata = dict(record.get('metadata') or {}) if isinstance(record, dict) else {}
         record_business_id = str(dict(record_metadata.get('approval_resume_context') or {}).get('business_id') or record_metadata.get('business_id') or '').strip()
         return {**payload, **({'lookup': record if isinstance(record, dict) and str(record.get('tenant_id') or '') == str(tenant_id) and (not business_id or record_business_id == str(business_id).strip()) else None} if str(approval_id or '').strip() else {})}
+    @router.get('/control-plane/approvals/owner-inbox')
+    async def control_plane_owner_decision_inbox(request: Request, business_id: str = '') -> dict[str, Any]:
+        """P1-35: «Требуют моего решения» - open approvals as owner cards; decisions use /approvals/{id}/decide."""
+        from config.env_flags import env_bool
+        from entrypoints.api.approval_route_support import owner_decision_inbox
+
+        request_context, principal = authorize_request(request=request, auth_bundle=auth_bundle)
+        tenant_id = tenant_guard.enforce(principal=principal, request_context=request_context, body=None)
+        business_id = str(dict(getattr(principal, 'metadata', {}) or {}).get('business_id') or business_id).strip()
+        action_name = 'api.control_plane.approvals.owner_inbox'
+        RoutePermissionGuard(permission=Permission.VIEW_APPROVALS, action_name=action_name).enforce(principal=principal, request_context=request_context, authz=authz_bundle)
+        enforce_control_plane_security(principal=principal, request_context=request_context, action_name=action_name, tenant_id=tenant_id, resource_id=f'approval-owner-inbox:{tenant_id}:{business_id or "all"}')
+        if not env_bool('BAI_WEB_DECISION_INBOX_ENABLED', False):  # default OFF
+            raise HTTPException(status_code=404, detail='decision_inbox_disabled')
+        return owner_decision_inbox(approval_handlers.list_open(tenant_id=tenant_id, subject_type='action_execution'), business_id=business_id)
     @router.post('/control-plane/approvals/submit')
     async def control_plane_submit_approval(request: Request) -> dict[str, Any]:
         request_context, principal = authorize_request(request=request, auth_bundle=auth_bundle)

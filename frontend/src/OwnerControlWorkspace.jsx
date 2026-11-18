@@ -129,9 +129,58 @@ function AiBudgetSection({ baseApi, headers, getJson }) {
   );
 }
 
-export function OwnerControlWorkspace({ baseApi, headers, getJson, postJson }) {
+const RISK_TITLE = { high: "высокий", medium: "средний", low: "низкий", unknown: "не оценён" };
+const CATEGORY_TITLE = { outbound: "Сообщение клиенту", publication: "Публикация", budget_change: "Изменение бюджета", strategic_change: "Изменение стратегии", rollback: "Откат", execution: "Действие", internal_write: "Внутреннее изменение", safe_read: "Чтение" };
+const when = (iso) => (iso ? new Date(iso).toLocaleString("ru-RU") : "без срока");
+
+function DecisionInboxSection({ baseApi, headers, getJson, postJson, businessId }) {
+  const url = `${baseApi}/control-plane/approvals/owner-inbox?business_id=${encodeURIComponent(businessId || "")}`;
+  const [view, error, reload] = useGatedView(url, headers, getJson);
+  const [result, setResult] = useState({});
+  const busy = useRef("");
+  if (!view && !error) return null;
+  const decide = async (card, approve) => {
+    if (busy.current) return;
+    busy.current = card.approval_id;
+    const rationale = `${approve ? "Владелец подтвердил" : "Владелец отклонил"} в разделе «Требуют моего решения». [owner-correlation:${newKey("inbox")}]`;
+    try {
+      const res = await postJson(`${baseApi}/control-plane/approvals/${encodeURIComponent(card.approval_id)}/decide`, { outcome: approve ? "approve" : "reject", rationale }, headers);
+      const status = res?.status || res?.record?.status || "принято";
+      setResult((prev) => ({ ...prev, [card.approval_id]: `${approve ? "Подтверждено" : "Отклонено"}: ${status}` }));
+    } catch (reason) {
+      setResult((prev) => ({ ...prev, [card.approval_id]: `Не удалось: ${reason.message}` }));
+    } finally {
+      busy.current = "";
+      reload();
+    }
+  };
+  return (
+    <section className="panel" aria-labelledby="decision-inbox-title">
+      <div className="panel-title-row"><div><p className="eyebrow">Подтверждения</p><h2 id="decision-inbox-title">Требуют моего решения</h2></div>
+        <button type="button" className="ghost" onClick={reload}>Обновить</button></div>
+      {error ? <p role="alert" className="error-box inline-error">{error}</p> : null}
+      {view && view.cards.length ? view.cards.map((card) => (
+        <article className="approval-card" key={card.approval_id}>
+          <div className="approval-card-head"><div><strong>{CATEGORY_TITLE[card.category] || card.action_name}</strong>
+            <small>Получатель: {card.recipient || "—"}{card.provider_key ? ` · канал ${card.provider_key}` : ""}</small></div>
+            <span>Риск: {RISK_TITLE[card.risk] || card.risk}{card.dual_control ? " · нужны два подтверждения" : ""}</span></div>
+          <p>{card.reason || card.action_name}</p>
+          <small className="helper-text">Стоимость: {card.cost_minor ? `${(card.cost_minor / 100).toLocaleString("ru-RU")} ₽` : "без затрат"} · Срок решения: {when(card.expires_at)} · Действие: {card.action_name}</small>
+          {card.is_message_send
+            ? <small className="helper-text">Сообщение подтверждается в разделе «Действия» выше — там же возобновляется сохранённая отправка.</small>
+            : <div className="navigation-row"><button type="button" className="ghost" onClick={() => decide(card, false)}>Отменить</button>
+                <button type="button" className="primary" onClick={() => decide(card, true)}>Подтвердить</button></div>}
+          {result[card.approval_id] ? <p role="status">{result[card.approval_id]}</p> : null}
+        </article>)) : view ? <p className="muted-text">Сейчас ничего не ждёт вашего решения.</p> : null}
+      {Object.keys(result).length && view && !view.cards.length ? <ul>{Object.values(result).map((r, i) => <li key={i}>{r}</li>)}</ul> : null}
+    </section>
+  );
+}
+
+export function OwnerControlWorkspace({ baseApi, headers, getJson, postJson, businessId }) {
   return (
     <>
+      <DecisionInboxSection baseApi={baseApi} headers={headers} getJson={getJson} postJson={postJson} businessId={businessId} />
       <TeamSection baseApi={baseApi} headers={headers} getJson={getJson} postJson={postJson} />
       <TariffHistorySection baseApi={baseApi} headers={headers} getJson={getJson} />
       <AiBudgetSection baseApi={baseApi} headers={headers} getJson={getJson} />

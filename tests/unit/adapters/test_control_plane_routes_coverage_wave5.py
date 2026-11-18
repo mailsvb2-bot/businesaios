@@ -215,6 +215,7 @@ def _build_router(monkeypatch: pytest.MonkeyPatch, *, deny_security: bool = Fals
 @pytest.mark.asyncio
 async def test_control_plane_registered_routes_execute_with_fake_bundles(monkeypatch: pytest.MonkeyPatch) -> None:
     router, security_guard = _build_router(monkeypatch)
+    monkeypatch.setenv("BAI_WEB_DECISION_INBOX_ENABLED", "1")  # P1-35 route is default-OFF (404)
 
     routes = [route for route in router.routes if hasattr(route, "endpoint")]
     assert len(routes) >= 30
