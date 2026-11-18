@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import "./BusinessIntelligencePanel.css";
-import { buildIntelligenceNextSteps } from "./intelligenceNextSteps.js";
+import { buildIntelligenceNextSteps, nextStepReadiness, openNextStepWorkflow } from "./intelligenceNextSteps.js";
 
 const PUBLIC_BRAND = import.meta.env.VITE_BAI_PUBLIC_BRAND_CLIENTPLATFORM === "true" ? "ClientPlatform" : "BusinessAIOS";
 const AD_CABINET_REFRESH_ENABLED = import.meta.env.VITE_BAI_AD_CABINET_REFRESH === "true";
@@ -66,7 +66,7 @@ function PatternList({ title, items, empty }) {
   return <div className="intelligence-list"><strong>{title}</strong>{items?.length ? <ul>{items.slice(0, 5).map((item) => <li key={String(item)}>{humanText(item)}</li>)}</ul> : <small>{empty}</small>}</div>;
 }
 
-export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunGoal, onPrepareAction, onOpenSurface, onLoadAdCabinet, onSyncAdCabinet }) {
+export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunGoal, onPrepareAction, onOpenSurface, onLoadAdCabinet, onSyncAdCabinet, onOpenWorkflow, readinessFacts }) {
   const [snapshot, setSnapshot] = useState({ analytics: null, memory: null, recentRuns: [], errors: [] });
   const [loading, setLoading] = useState(Boolean(enabled));
   const [loadError, setLoadError] = useState("");
@@ -215,7 +215,8 @@ export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunG
         <p className="muted-text">Шаги появляются только из текущих диагнозов Analytics. Нажатие «Разобрать» передаёт цель существующему DecisionCore в режиме советника; оно не отправляет сообщения, не меняет рекламу и не тратит деньги.</p>
         <div className="next-step-grid">{nextSteps.map((step) => <div className="next-step-card" key={step.reason}>
           <div><small>Почему сейчас</small><strong>{step.title}</strong><p>{step.why}</p></div>
-          <div className="next-step-actions"><button type="button" className="primary small" disabled={!enabled || goalBusy} onClick={() => runGoal(step.goal)}>{goalBusy && goal === step.goal ? "Разбираем…" : "Разобрать с DecisionCore"}</button><button type="button" className="ghost small" disabled={!onOpenSurface} onClick={() => onOpenSurface?.(step.surfaceId)}>{step.surfaceLabel}</button></div>
+          <div className="next-step-actions"><button type="button" className="primary small" disabled={!enabled || goalBusy} onClick={() => runGoal(step.goal)}>{goalBusy && goal === step.goal ? "Разбираем…" : "Разобрать с DecisionCore"}</button><button type="button" className="ghost small" disabled={!onOpenWorkflow && !onOpenSurface} onClick={() => (onOpenWorkflow ? openNextStepWorkflow(step, readinessFacts || {}, onOpenWorkflow) : onOpenSurface?.(step.surfaceId))}>{step.surfaceLabel}</button></div>
+          {onOpenWorkflow ? <span className={`status-pill readiness-${nextStepReadiness(step, readinessFacts || {}).state}`}>{nextStepReadiness(step, readinessFacts || {}).label}</span> : null}
         </div>)}</div>
       </article> : null}
 

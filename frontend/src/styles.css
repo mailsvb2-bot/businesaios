@@ -436,3 +436,9 @@ button:disabled { cursor: not-allowed; opacity: .46; transform: none !important;
 .workspace-nav { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 24px; background: #fff; border-bottom: 1px solid #e3e8f0; position: sticky; top: 0; z-index: 5; }
 .workspace-nav a { padding: 8px 14px; border-radius: 999px; color: #334155; text-decoration: none; font-weight: 600; }
 .workspace-nav a.active, .workspace-nav a:hover { background: #e8f0ff; color: #1d4ed8; }
+/* P2-39: next-step workflow handoff with readiness */
+.workflow-handoff { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 24px 0; padding: 10px 14px; border-radius: 12px; background: #eef6ff; border: 1px solid #c7dcff; }
+.workflow-handoff.readiness-needs_connection, .workflow-handoff.readiness-needs_send_path, .workflow-handoff.readiness-needs_crm { background: #fff7e6; border-color: #f5d48a; }
+.status-pill.readiness-ready { background: #e7f8ee; color: #136c3a; }
+.status-pill.readiness-analysis_only { background: #eef2f7; color: #334155; }
+.status-pill.readiness-needs_connection, .status-pill.readiness-needs_send_path, .status-pill.readiness-needs_crm { background: #fff3d6; color: #8a5a00; }

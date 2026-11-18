@@ -24,6 +24,8 @@ const INTEGRATION_KIND_LABELS = { data_source: "Источник", messaging: "�
 // P2-37: routable owner navigation. Default OFF: without VITE_BAI_ROUTED_NAVIGATION=true the
 // workspace stays one long page exactly as before. The same components are reused in both modes.
 const ROUTED_NAVIGATION = String(import.meta.env.VITE_BAI_ROUTED_NAVIGATION || "").trim().toLowerCase() === "true";
+// P2-39: next steps open their workflow with readiness (default OFF: old scroll-only behaviour).
+const NEXT_STEP_WORKFLOW = String(import.meta.env.VITE_BAI_NEXT_STEP_WORKFLOW || "").trim().toLowerCase() === "true";
 export const WORKSPACE_ROUTES = Object.freeze([
   { id: "home", label: "Главная" },
   { id: "customers", label: "Клиенты" },
@@ -1051,6 +1053,18 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   }, [apiKey, analyticsUrl, authHeaders, data.business_id, data.tenant_id, memoryRecentUrl, memorySummaryUrl]);
 
   const openWorkspaceSection = (sectionId) => revealSection(sectionId);
+  // P2-39: next steps hand off to the canonical workflow with its readiness state (no execution here).
+  const [activeWorkflow, setActiveWorkflow] = useState(null);
+  const readinessFacts = {
+    readConfirmed: Boolean(liveEvidence),
+    sendReady: readyOperationProviders.length > 0,
+    crmReady: Boolean(salesSources?.canonical_source || hubspotCanRefreshSales)
+  };
+  const openWorkflow = (handoff) => {
+    if (!handoff?.surfaceId) return;
+    setActiveWorkflow(handoff);
+    revealSection(handoff.surfaceId);
+  };
 
   const loadBusinessDiscovery = useCallback(async () => {
     if (!apiKey) throw new Error("owner_session_required");
@@ -1203,6 +1217,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         </div>
       </header>
       {ROUTED_NAVIGATION ? <nav className="workspace-nav" aria-label="Разделы кабинета">{WORKSPACE_ROUTES.map((route) => <a key={route.id} href={`#/${route.id}`} className={activeRoute === route.id ? "active" : ""} aria-current={activeRoute === route.id ? "page" : undefined} onClick={() => setActiveRoute(route.id)}>{route.label}</a>)}</nav> : null}
+      {activeWorkflow ? <div className={`workflow-handoff readiness-${activeWorkflow.readiness?.state || "ready"}`} role="status"><strong>Открыт сценарий: {activeWorkflow.title}</strong><span>{activeWorkflow.readiness?.label}</span>{["needs_connection", "needs_send_path", "needs_crm"].includes(activeWorkflow.readiness?.state) ? <button type="button" className="ghost small" onClick={() => revealSection("connections-panel")}>Перейти к подключениям</button> : null}<button type="button" className="ghost small" onClick={() => setActiveWorkflow(null)}>Закрыть</button></div> : null}
 
       <div className="route-group" data-route="home" style={routeStyle("home")}>
       <section className="workspace-hero">
@@ -1283,6 +1298,8 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
             }
           }, { ...authHeaders, "X-Idempotency-Key": key, "X-Action-ID": key });
         }}
+        onOpenWorkflow={NEXT_STEP_WORKFLOW ? openWorkflow : undefined}
+        readinessFacts={readinessFacts}
       />
 
       <DiscoverBuildMeasurePanel
