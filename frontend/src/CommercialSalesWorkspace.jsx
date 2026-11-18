@@ -4,6 +4,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 const PUBLIC_BRAND = "ClientPlatform";
 const commercialPath = "/business-workspace/commercial";
 const ORDER_PAYMENT_STORY = import.meta.env.VITE_BAI_ORDER_PAYMENT_STORY === "true";
+// P3-49: invoices vs PSP-confirmed facts via the canonical billing reconciler (default OFF).
+const COMMERCIAL_RECONCILIATION = import.meta.env.VITE_BAI_COMMERCIAL_RECONCILIATION === "true";
+const DRIFT_LABELS = {
+  commercial_paid_without_psp_proof: "Счёт отмечен оплаченным без подтверждения платёжной системы",
+  commercial_psp_proof_without_full_payment: "Подтверждение платёжной системы есть, а счёт не оплачен полностью",
+  commercial_paid_vs_psp_verified: "Итог: оплачено по счетам ≠ подтверждено платёжной системой",
+  commercial_mixed_currency: "Разные валюты в сверке"
+};
 const STORY_STEPS = {
   inquiry: "Обращение", order_created: "Заказ", invoice_issued: "Счёт выставлен", checkout_opened: "Ссылка на оплату",
   payment_received: "Платёж поступил", paid_in_full: "Оплачено полностью", provider_verified: "Подтверждено платёжной системой"
@@ -102,6 +110,7 @@ export function CommercialSalesWorkspace({
   const endpoint = apiBase.replace(/\/$/, "") + commercialPath;
   const auth = useMemo(() => headersFor(apiKey), [apiKey]);
   const [orders, setOrders] = useState([]);
+  const [reconciliation, setReconciliation] = useState(null);
   const [leads, setLeads] = useState([]);
   const [leadWork, setLeadWork] = useState(null);
   const [programs, setPrograms] = useState([]);
@@ -489,6 +498,19 @@ export function CommercialSalesWorkspace({
         <p className="empty-state">Подтверждённых коммерческих заказов пока нет.</p> : null}
       {orders.length ? (
         <>
+          {COMMERCIAL_RECONCILIATION ? <div className="commercial-reconciliation">
+            <button type="button" className="ghost" disabled={busy} onClick={async () => {
+              try {
+                const report = await getJson(endpoint + "/reconciliation", auth);
+                setReconciliation(Array.isArray(report?.drifts) ? report : null);
+              } catch (reason) {
+                setReconciliation({ error: reason.message || "ошибка сети", drifts: [] });
+              }
+            }}>Сверить счета с платёжной системой</button>
+            {reconciliation ? (reconciliation.error ? <p role="alert">Сверка не выполнена: {reconciliation.error}</p>
+              : reconciliation.clean ? <p role="status">Расхождений нет. Проверено счетов: {reconciliation.invoices_checked}.</p>
+              : <ul role="status">{reconciliation.drifts.map((d, i) => <li key={d.drift_key + (d.invoice_id || i)}>{DRIFT_LABELS[d.drift_key] || d.drift_key}: {money(Math.abs(d.delta_minor), orders[0]?.currency || "RUB")}</li>)}</ul>) : null}
+          </div> : null}
           <h3>Сохранённые заказы</h3>
           <p className="muted-text">Заказов: {orders.length}. Это не количество оплаченных продаж.</p>
           <ul>{orders.map((order) => (

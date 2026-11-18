@@ -506,6 +506,31 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 result.append(_order_status(purchases, tenant, business, order.order_id, checkout=checkout))
         return {"orders": result}
 
+    @router.get("/business-workspace/commercial/reconciliation", tags=["business-workspace"])
+    async def commercial_reconciliation(request: Request):
+        """P3-49: business invoices vs PSP-confirmed facts through the canonical billing reconciler."""
+        from billing.reconciliation_service import BillingReconciliationService
+        from config.env_flags import env_bool
+
+        if not env_bool("BAI_COMMERCIAL_RECONCILIATION_ENABLED", False):  # default OFF
+            raise HTTPException(status_code=404, detail="commercial_reconciliation_disabled")
+        tenant, business = scope(request)
+        invoices, verified = [], []
+        for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business):
+            if order.order_kind != "commercial_program":
+                continue
+            row = _order_status(purchases, tenant, business, order.order_id, checkout=checkout)
+            invoices.append(purchases.invoices.get(tenant_id=tenant, business_id=business, invoice_id=row["invoice_id"]))
+            if row["provider_verified"]:
+                verified.append(row["invoice_id"])
+        report = BillingReconciliationService().reconcile_commercial(
+            tenant_id=tenant, business_id=business, invoices=invoices, psp_verified_invoice_ids=verified)
+        return {"tenant_id": tenant, "business_id": business, "clean": report.is_clean, "invoices_checked": len(invoices),
+                "psp_verified": len(verified), "ledger_source": "billing.invoice_registry",
+                "drifts": [{"drift_key": d.drift_key, "expected_minor": d.expected_minor, "observed_minor": d.observed_minor,
+                            "delta_minor": d.delta_minor, "severity": d.severity, "invoice_id": d.details.get("invoice_id")}
+                           for d in report.drifts]}
+
     @router.get("/business-workspace/commercial/orders/{order_id}", tags=["business-workspace"])
     async def get_order(order_id: str, request: Request):
         tenant, business = scope(request)

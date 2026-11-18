@@ -28,7 +28,7 @@ class ReconciliationReport:
 
 
 class BillingReconciliationService:
-    def __init__(self, *, ledger_store: LedgerStoreContract, metrics: TenantMetricsRegistry | None = None) -> None:
+    def __init__(self, *, ledger_store: LedgerStoreContract | None = None, metrics: TenantMetricsRegistry | None = None) -> None:
         self._ledger_store = ledger_store
         self._metrics = metrics
 
@@ -44,6 +44,8 @@ class BillingReconciliationService:
         chargebacks: Iterable[ChargebackRecord] = (),
     ) -> ReconciliationReport:
         tid = require_tenant_id(tenant_id)
+        if self._ledger_store is None:
+            raise ValueError('platform billing reconciliation requires a ledger_store')
         drifts: list[ReconciliationDrift] = []
         invoice_total = 0
         usage_total = 0
@@ -157,6 +159,59 @@ class BillingReconciliationService:
                 metric_name='billing_reconciliation_drift_count',
                 value=float(len(report.drifts)),
             )
+        return report
+
+    def reconcile_commercial(
+        self,
+        *,
+        tenant_id: str,
+        business_id: str,
+        invoices: Iterable[CommercialInvoiceEnvelope],
+        psp_verified_invoice_ids: Iterable[str],
+    ) -> ReconciliationReport:
+        """P3-49: business-order invoices against PSP-confirmed settlement facts.
+
+        No second ledger: the commercial invoice registry is the only money record and the
+        observed side is its PSP-verified settlement proof (has_verified_commercial_settlement).
+        A paid invoice without that proof, or proof on an invoice that is not paid in full, drifts.
+        """
+        tid = require_tenant_id(tenant_id)
+        verified = {str(item) for item in psp_verified_invoice_ids}
+        drifts: list[ReconciliationDrift] = []
+        claimed_total = verified_total = 0
+        currencies: set[str] = set()
+
+        def drift(key: str, expected: int, observed: int, **details: object) -> None:
+            item = ReconciliationDrift(tenant_id=tid, drift_key=key, expected_minor=int(expected), observed_minor=int(observed),
+                                       delta_minor=int(observed) - int(expected), severity='high' if abs(int(observed) - int(expected)) >= 1000 else 'medium',
+                                       details={'owner': 'billing.reconciliation_service', 'source': 'billing.invoice_registry',
+                                                'business_id': business_id, **details})
+            item.validate()
+            drifts.append(item)
+
+        for invoice in invoices:
+            invoice.validate()
+            if invoice.tenant_id != tid or invoice.business_id != business_id or invoice.status.value in {'void', 'credited'}:
+                continue
+            paid = invoice.status.value == 'paid'
+            is_verified = invoice.invoice_id in verified
+            if paid or is_verified:
+                currencies.add(str(invoice.currency).strip().upper())
+            if paid:
+                claimed_total += int(invoice.paid_minor)
+            if is_verified:
+                verified_total += int(invoice.total_minor)
+            if paid and not is_verified:
+                drift('commercial_paid_without_psp_proof', int(invoice.paid_minor), 0, invoice_id=invoice.invoice_id)
+            elif is_verified and not (paid and invoice.paid_minor == invoice.total_minor):
+                drift('commercial_psp_proof_without_full_payment', int(invoice.paid_minor), int(invoice.total_minor), invoice_id=invoice.invoice_id)
+        if len(currencies) > 1:
+            drift('commercial_mixed_currency', claimed_total, verified_total, currencies=sorted(currencies))
+        if claimed_total != verified_total:
+            drift('commercial_paid_vs_psp_verified', claimed_total, verified_total)
+        report = ReconciliationReport(tenant_id=tid, drifts=tuple(drifts))
+        if self._metrics is not None:
+            self._metrics.set_gauge(tenant_id=tid, metric_name='commercial_reconciliation_drift_count', value=float(len(report.drifts)))
         return report
 
 
