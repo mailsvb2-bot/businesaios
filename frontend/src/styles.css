@@ -442,3 +442,5 @@ button:disabled { cursor: not-allowed; opacity: .46; transform: none !important;
 .status-pill.readiness-ready { background: #e7f8ee; color: #136c3a; }
 .status-pill.readiness-analysis_only { background: #eef2f7; color: #334155; }
 .status-pill.readiness-needs_connection, .status-pill.readiness-needs_send_path, .status-pill.readiness-needs_crm { background: #fff3d6; color: #8a5a00; }
+/* P2-38: owner start dashboard */
+.owner-start-next { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; padding: 12px; border-radius: 12px; background: #f1f5ff; }

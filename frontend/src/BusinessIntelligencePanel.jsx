@@ -259,3 +259,43 @@ export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunG
     </section>
   );
 }
+
+// P2-38: owner start dashboard. Only facts the workspace already proved: inbound messages from the
+// communications journal, purchase events from Business Analytics (amount only under the strict
+// minor-unit contract), AI token spend from the single budget owner, open approvals and channel
+// failures. Unknown values are shown as unknown, never as zero. Presentation only: no execution.
+export function OwnerStartDashboard({ enabled, onLoad, inquiries, pendingApprovals, channelErrors, channelsNeedingAction, onOpenStep }) {
+  const [facts, setFacts] = useState({ analytics: null, aiBudget: null });
+  const [loading, setLoading] = useState(Boolean(enabled));
+  useEffect(() => {
+    let cancelled = false;
+    if (!enabled || !onLoad) { setLoading(false); return undefined; }
+    setLoading(true);
+    Promise.resolve(onLoad()).then((next) => { if (!cancelled) setFacts({ analytics: next?.analytics || null, aiBudget: next?.aiBudget || null }); })
+      .catch(() => { if (!cancelled) setFacts({ analytics: null, aiBudget: null }); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [enabled, onLoad]);
+  const business = facts.analytics?.business || {};
+  const revenue = business.revenue || {};
+  const meta = business.metadata || {};
+  const currency = String(meta.revenue_currency || "").trim().toUpperCase();
+  const successCount = Number(revenue.purchase_success_count);
+  const amountReady = Number.isSafeInteger(successCount) && successCount > 0 && meta.revenue_money_status === "verified_minor_units" && currency && Number.isSafeInteger(Number(meta.revenue_minor_total));
+  const today = Array.isArray(facts.aiBudget?.periods) ? facts.aiBudget.periods.find((row) => row.period === "day") : null;
+  const nextStep = buildIntelligenceNextSteps(business.diagnosis?.reasons || [])[0] || null;
+  const known = (value) => (value === null || value === undefined || !Number.isFinite(Number(value)) ? "—" : metric(value));
+  return (
+    <section className="panel owner-start-panel" aria-labelledby="owner-start-title">
+      <div className="panel-title-row"><div><p className="eyebrow">Главная</p><h2 id="owner-start-title">Сводка владельца</h2></div><span className="privacy-badge">{loading ? "Обновляем…" : "Только подтверждённые факты"}</span></div>
+      <div className="sales-metrics owner-start-metrics">
+        <article><small>Новые обращения</small><strong>{known(inquiries)}</strong><span>{inquiries === null || inquiries === undefined ? "центр сообщений выключен или недоступен" : "входящие из журнала сообщений"}</span></article>
+        <article><small>Продажи</small><strong>{known(revenue.purchase_success_count)}</strong><span>{amountReady ? moneyFromMinor(Number(meta.revenue_minor_total), currency) : "сумма только при строгих minor units"}</span></article>
+        <article><small>Расходы</small><strong>{today && Number.isFinite(Number(today.spent_tokens)) ? `${metric(today.spent_tokens)} ток.` : "—"}</strong><span>{today ? "ИИ сегодня; рекламный расход без подтверждённого источника не показываем" : "нет подтверждённого источника расходов"}</span></article>
+        <article><small>Ждут подтверждения</small><strong>{known(pendingApprovals)}</strong><span>решения владельца</span></article>
+        <article><small>Ошибки каналов</small><strong>{known(channelErrors)}</strong><span>{channelsNeedingAction ? `требуют действия: ${channelsNeedingAction}` : "по ответам провайдеров"}</span></article>
+      </div>
+      <div className="owner-start-next" role="status"><strong>Следующее действие</strong>{nextStep ? <><span>{nextStep.title}. {nextStep.why}</span><button type="button" className="primary small" disabled={!onOpenStep} onClick={() => onOpenStep?.(nextStep)}>{nextStep.surfaceLabel}</button></> : <span>По текущим фактам срочных действий нет. Рекомендации появятся только из диагнозов аналитики.</span>}</div>
+    </section>
+  );
+}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AcquisitionPlanner } from "./AcquisitionPlanner.jsx";
 import { AdvertisingStudioWorkspace } from "./AdvertisingStudioWorkspace.jsx";
-import { BusinessIntelligencePanel } from "./BusinessIntelligencePanel.jsx";
+import { BusinessIntelligencePanel, OwnerStartDashboard } from "./BusinessIntelligencePanel.jsx";
 import { BusinessDiscoveryPanel } from "./BusinessDiscoveryPanel.jsx";
 import { EventLandingWorkspace } from "./EventLandingWorkspace.jsx";
 import { BusinessSettingsWorkspace } from "./BusinessSettingsWorkspace.jsx";
@@ -10,6 +10,7 @@ import { SupportCasesWorkspace } from "./SupportCasesWorkspace.jsx";
 import { ProgramPublicationWorkspace } from "./ProgramPublicationWorkspace.jsx";
 import { CommercialSalesWorkspace } from "./CommercialSalesWorkspace.jsx";
 import { DiscoverBuildMeasurePanel } from "./DiscoverBuildMeasurePanel.jsx";
+import { openNextStepWorkflow } from "./intelligenceNextSteps.js";
 
 const PUBLIC_BRAND = import.meta.env.VITE_BAI_PUBLIC_BRAND_CLIENTPLATFORM === "true" ? "ClientPlatform" : "BusinessAIOS";
 const DEFAULT_API = import.meta.env.VITE_API_BASE || "https://api.businessaios.ru";
@@ -26,6 +27,8 @@ const INTEGRATION_KIND_LABELS = { data_source: "Источник", messaging: "�
 const ROUTED_NAVIGATION = String(import.meta.env.VITE_BAI_ROUTED_NAVIGATION || "").trim().toLowerCase() === "true";
 // P2-39: next steps open their workflow with readiness (default OFF: old scroll-only behaviour).
 const NEXT_STEP_WORKFLOW = String(import.meta.env.VITE_BAI_NEXT_STEP_WORKFLOW || "").trim().toLowerCase() === "true";
+// P2-38: owner start dashboard on Главная (default OFF).
+const OWNER_START_DASHBOARD = String(import.meta.env.VITE_BAI_OWNER_START_DASHBOARD || "").trim().toLowerCase() === "true";
 export const WORKSPACE_ROUTES = Object.freeze([
   { id: "home", label: "Главная" },
   { id: "customers", label: "Клиенты" },
@@ -1060,6 +1063,11 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     sendReady: readyOperationProviders.length > 0,
     crmReady: Boolean(salesSources?.canonical_source || hubspotCanRefreshSales)
   };
+  const loadOwnerStart = useCallback(async () => {
+    if (!apiKey) return { analytics: null, aiBudget: null };
+    const [analytics, aiBudget] = await Promise.allSettled([getJson(analyticsUrl, authHeaders), getJson(`${baseApi}/business-workspace/ai-budget`, authHeaders)]);
+    return { analytics: analytics.status === "fulfilled" ? analytics.value?.payload || null : null, aiBudget: aiBudget.status === "fulfilled" ? aiBudget.value : null };
+  }, [apiKey, analyticsUrl, authHeaders, baseApi]);
   const openWorkflow = (handoff) => {
     if (!handoff?.surfaceId) return;
     setActiveWorkflow(handoff);
@@ -1220,6 +1228,11 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       {activeWorkflow ? <div className={`workflow-handoff readiness-${activeWorkflow.readiness?.state || "ready"}`} role="status"><strong>Открыт сценарий: {activeWorkflow.title}</strong><span>{activeWorkflow.readiness?.label}</span>{["needs_connection", "needs_send_path", "needs_crm"].includes(activeWorkflow.readiness?.state) ? <button type="button" className="ghost small" onClick={() => revealSection("connections-panel")}>Перейти к подключениям</button> : null}<button type="button" className="ghost small" onClick={() => setActiveWorkflow(null)}>Закрыть</button></div> : null}
 
       <div className="route-group" data-route="home" style={routeStyle("home")}>
+      {OWNER_START_DASHBOARD ? <OwnerStartDashboard key={`owner-start-${data.business_id}`} enabled={Boolean(apiKey)} onLoad={loadOwnerStart}
+        inquiries={communications ? communications.counts.inbound : null} pendingApprovals={pendingApprovals.length}
+        channelErrors={communications ? communications.counts.failed : null}
+        channelsNeedingAction={operationProviders.filter((row) => row.connected && !row.can_request_write).length}
+        onOpenStep={(step) => (NEXT_STEP_WORKFLOW ? openNextStepWorkflow(step, readinessFacts, openWorkflow) : openWorkspaceSection(step.surfaceId))} /> : null}
       <section className="workspace-hero">
         <div>
           <p className="eyebrow">Кабинет бизнеса</p>
