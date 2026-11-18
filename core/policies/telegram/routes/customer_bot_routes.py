@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.policies.telegram.context import TelegramCtx
+from core.policies.telegram.context import TelegramCtx, trusted_sales_business_scope
 from core.policies.telegram.helpers import ProposedAction, propose, propose_message
 from core.policies.telegram.routes.business_flow_routes import BUSINESS_FLOW_COMMANDS
 
@@ -59,9 +59,9 @@ def handle_customer_bot(ctx: TelegramCtx, *, user_id: str) -> ProposedAction:
         return propose_message(user_id=user_id, text=text, callback_query_id=ctx.callback_query_id)
 
     if cmd == "/start" and args.startswith("cpa_"):
-        return propose("bookings@v1", {"user_id": user_id, "op": "promo_open", "arg": args[:64]})
+        return propose("bookings@v1", {"user_id": user_id, "op": "promo_open", "arg": args[:64], **trusted_sales_business_scope(ctx, owner=False)})
     if cmd == "/start" and args.startswith("ecv_"):
-        return propose("bookings@v1", {"user_id": user_id, "op": "channel_verify", "arg": args[:200]})
+        return propose("bookings@v1", {"user_id": user_id, "op": "channel_verify", "arg": args[:200], **trusted_sales_business_scope(ctx, owner=False)})
     route = BUSINESS_FLOW_COMMANDS.get(cmd)
     if route is not None:
         action, op, owner_only = route
@@ -78,7 +78,9 @@ def handle_customer_bot(ctx: TelegramCtx, *, user_id: str) -> ProposedAction:
                                                          session.get("chat_id") or "")[:120],
                                    "source_message_key": str(session.get("transport_message_id") or
                                                              session.get("telegram_update_id") or "")[:120]})
-        return propose(action, {"user_id": user_id, "op": op, "arg": args[:200]})
+        # P5-7: the customer bot's verified route pins the business (never stored owner selection)
+        scope = trusted_sales_business_scope(ctx, owner=False) if action == "bookings@v1" else {}
+        return propose(action, {"user_id": user_id, "op": op, "arg": args[:200], **scope})
     return pm(customer_menu_text(bot))
 
 

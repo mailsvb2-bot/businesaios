@@ -13,11 +13,11 @@ from typing import Any
 
 from application.business_flows import bot_provisioning as botprov
 from application.business_flows import native_channels as nc
-from application.business_flows.projection import flow_payloads, flow_rows
+from application.business_flows.projection import bookings_facts, flow_payloads, flow_rows, scoped_flow_events
 from application.organization.registry import business_timezone
 from runtime.handler_impl.core.payloads import require_mapping, required_str
 from runtime.handler_impl.domains import business_catalog_ops as catalog_ops
-from runtime.handler_impl.domains.admin_ops import _card_outcome, _ads, _crm_lead_work, _tz_scope, member_businesses, render_admin_analytics
+from runtime.handler_impl.domains.admin_ops import _card_outcome, _ads, _bookings_business_gate, _bookings_quarantine_note, _crm_lead_work, _tz_scope, member_businesses, render_admin_analytics
 from runtime.handler_impl.domains.business_catalog_ops import (
     CATALOG_OPS,
     CHANNEL_OPS,
@@ -58,12 +58,9 @@ def send_tracked( body, effects, env, *, text: str, event_type: str | None, even
     cbq = body.pop("callback_query_id", None) if isinstance(body, dict) else None
     if tracked is not None:
         tracked.update(tenant_id=tenant_id, user_id=user_id)
-        if event_type == "sales_pipeline@v1":
-            # Business-scoped facts are required for multi-business web views.
-            # Legacy tenant-wide facts never silently migrate into another business.
-            business_id = str(body.get("business_id") or "").strip()
-            if business_id:
-                tracked["business_id"] = business_id
+        # Business-scoped facts for multi-business views (sales; bookings with P5-7); legacy facts never migrate silently.
+        if event_type in scoped_flow_events() and str(body.get("business_id") or "").strip():
+            tracked["business_id"] = str(body["business_id"]).strip()
     delivery = effects.send_message( decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id, tenant_id=tenant_id,
         user_id=user_id,
         text=text,
@@ -94,7 +91,10 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     body = require_mapping(payload or {})
     tenant_id, user_id = required_str(body, "tenant_id"), required_str(body, "user_id")
     op, arg, now = str(body.get("op") or "list"), str(body.get("arg") or "").strip(), now_ms or _now_ms()
-    facts = flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1")
+    if gate := _bookings_business_gate(body, effects, env, event_store=event_store, op=op, send=partial(send_tracked, body, effects, env, event_type=None, event_payload=None)):
+        return gate
+    raw = flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1")
+    facts = bookings_facts(raw, business_id=str(body.get("business_id") or ""))  # P5-7: one business; legacy quarantined
     slots = bk.replay(facts)
     open_slots = bk.upcoming(slots, now_ms=now, status="open")
     mine = bk.upcoming(slots, now_ms=now, customer_id=user_id)
@@ -143,6 +143,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
                 "/export_data — мои данные · /delete_my_data — удалить данные"
             )
             if op == "home_owner":
+                text += _bookings_quarantine_note(raw, facts is raw, tenant_id=tenant_id, actor=user_id, event_store=event_store)
                 text += catalog_ops._owner_journey(bk, slots, tenant_id=tenant_id, event_store=event_store)
         else:
             change = None
@@ -779,6 +780,8 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
         if op == "wizard":
             from application.business_flows import event_wizard as wz
 
+            if gate := _bookings_business_gate(body, effects, env, event_store=event_store, op=op, send=partial(send_tracked, body, effects, env, event_type=None, event_payload=None)):
+                return gate  # P5-7: the wizard writes bookings slots -> same trusted business scope
             title = wz.draft_title(facts("event_series@v1"), user_id)
             text, rows, result = wz.step(title, arg, now_ms=now, tz=tz)
             if result is None:

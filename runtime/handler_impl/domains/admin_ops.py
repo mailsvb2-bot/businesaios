@@ -422,3 +422,54 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None
         text, ch = ap.publish_decision(ap.by_ref(drafts, arg), st.approvals, production_ready=ready)
         return done(text, ch)
     return done(ap.list_text(drafts, st.approvals))
+
+
+# --- P5-7: bookings@v1 in one trusted business (same stored selection key as main's sales gate). ---
+SALES_BUSINESS_KEY = "sales:business"  # executor-written selection (main's handle_sales_pipeline uses the same key)
+BOOKING_CUSTOMER_OPS = frozenset({"list", "book", "mine", "cancel", "home", "link_channels", "channel_verify", "promo_open", "promo_book"})
+
+
+def _pick_business(send, allowed: dict[str, str], text: str, reason: str):
+    """Ambiguous scope -> buttons with the allowed businesses (main's sales:biz:<id> selection callback)."""
+    rows = [[{"text": f"🏢 {name}"[:60], "callback_data": f"sales:biz:{bid}"[:64]}] for bid, name in list(allowed.items())[:20]]
+    return send(text=text if rows else "Нет подключённых бизнесов: создайте бизнес в веб-кабинете.", ok=False,
+                reason=reason if rows else "no_active_business", reply_markup={"inline_keyboard": rows} if rows else None)
+
+
+def _bookings_business_gate(body, effects, env, *, event_store, op, send):
+    """P5-7: bookings@v1 runs in one trusted business. Owner ops: verified ingress or the executor-stored
+    selection, checked against member_businesses (P5-5); customer ops: verified ingress only, or the tenant's
+    single business. Ambiguous -> ask to pick; never the tenant-wide schedule. Flag off -> None (unchanged)."""
+    from application.business_flows.projection import bookings_business_scope_required
+    from application.organization.registry import active_businesses
+
+    if not bookings_business_scope_required():
+        return None
+    tenant_id, actor = required_str(body, "tenant_id"), required_str(body, "user_id")
+    business = str(body.get("business_id") or "").strip()
+    if op in BOOKING_CUSTOMER_OPS:
+        active = dict(active_businesses(event_store, tenant_id=tenant_id))
+        if not business and len(active) == 1:
+            business = body["business_id"] = next(iter(active))
+        if business in active:
+            return None
+        names = ", ".join(list(active.values())[:10]) or "нет"
+        return send(text=f"Выберите бизнес: откройте запись по ссылке или в боте нужного бизнеса ({names}).", ok=False,
+                    reason="business_selection_required" if not business else "business_not_allowed")
+    allowed = member_businesses(event_store, tenant_id=tenant_id, actor=actor)
+    if not business and len(allowed) == 1:  # unambiguous: select it and continue
+        business = body["business_id"] = next(iter(allowed))
+        effects.set_user_setting(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+                                 tenant_id=tenant_id, user_id=actor, key=SALES_BUSINESS_KEY, value={"business_id": business})
+    if not business:
+        return _pick_business(send, allowed, "Выберите бизнес для раздела «Записи»:", "business_selection_required")
+    return None if business in allowed else _pick_business(send, allowed, "⚠️ Нет доступа к этому бизнесу. Выберите:", "business_not_allowed")
+
+
+def _bookings_quarantine_note(raw, unscoped: bool, *, tenant_id, actor, event_store) -> str:
+    """P5-7: legacy bookings without a business are hidden from every business; only tenant owners see the count."""
+    from application.business_flows.projection import bookings_quarantine
+    from core.admin.roles_read_model import tenant_owner
+
+    legacy = [] if unscoped else bookings_quarantine(raw)
+    return f"\n🗄 Старых слотов без бизнеса в карантине: {len(legacy)}" if legacy and tenant_owner(event_store, tenant_id=tenant_id, user_id=actor) else ""
