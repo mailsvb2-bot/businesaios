@@ -36,6 +36,33 @@ def register_business_workspace_event_landing_routes(*, router: APIRouter, auth_
         receipts = registrations(request, event_id, 'list_registration_receipts')
         return {'event_id': event_id, 'registrations': receipts, 'total': len(receipts)}
 
+    @router.get('/business-workspace/event-landings/{event_id}/registrations/links', tags=['business-workspace'])
+    async def get_event_registration_links(event_id: str, request: Request):
+        if not EventLandingRegistry._links_enabled():  # P2-45, default OFF
+            raise HTTPException(status_code=404, detail='event_registration_links_disabled')
+        rows = registrations(request, event_id, 'registration_links')
+        return {'event_id': event_id, 'registrations': rows, 'total': len(rows)}
+
+    @router.post('/business-workspace/event-landings/{event_id}/registrations/{registration_id}/attendance', tags=['business-workspace'])
+    async def record_event_attendance(event_id: str, registration_id: str, request: Request):
+        if not EventLandingRegistry._links_enabled():
+            raise HTTPException(status_code=404, detail='event_registration_links_disabled')
+        principal, tenant_id, business_id = scope(request)
+        body = await json_body(request)
+        if set(body) != {'outcome', 'idempotency_key'}:
+            raise HTTPException(status_code=422, detail='attendance_fields_invalid')
+        actor = str(getattr(principal, 'actor_id', None) or getattr(principal, 'subject', '') or 'owner')
+        try:
+            return event_landing_registry.record_attendance(tenant_id=tenant_id, business_id=business_id, event_id=event_id,
+                                                            registration_id=registration_id, outcome=str(body['outcome']),
+                                                            idempotency_key=str(body['idempotency_key']), actor_id=actor)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc).strip("'")) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     @router.post('/business-workspace/event-landings/{event_id}', tags=['business-workspace'])
     async def mutate_event_landing(event_id: str, request: Request):
         principal,tenant_id,business_id=scope(request)

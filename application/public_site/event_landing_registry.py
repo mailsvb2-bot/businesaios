@@ -15,8 +15,9 @@ _CREATED="event_landing.created"; _DRAFT="event_landing.draft_saved"; _PUBLISHED
 _FACTS=frozenset({_CREATED,_DRAFT,_PUBLISHED,_UNPUBLISHED})
 _SOURCE="event_landing_registry"
 class EventLandingRegistry:
-    def __init__(self, *, event_store: Any, idempotency_store) -> None:
+    def __init__(self, *, event_store: Any, idempotency_store, lead_registry: Any = None) -> None:
         self._events=event_store
+        self._leads=lead_registry  # P2-45: canonical inquiry owner (LeadRegistry), optional
         self._writer=EventFactLifecycleWriter(event_store=event_store,idempotency_store=idempotency_store,namespace="event_landing",source=_SOURCE,id_prefix="event-landing")
     def _history(self, *, tenant_id: str, business_id: str, event_id: str) -> list[dict[str, object]]:
         # The canonical stores expose durable append_seq when this cursor is
@@ -179,6 +180,10 @@ class EventLandingRegistry:
         if not already_registered():
             payload = {"event_id": event_id, "email_fingerprint": identifier,
                        "consent_version": CONSENT_VERSION, "registration_id": entity_id}
+            lead_id = self._link_inquiry(tenant_id=tenant_id, business_id=business_id, event_id=event_id,
+                                         registration_id=entity_id, idempotency_key=idempotency_key)
+            if lead_id:
+                payload["lead_id"] = lead_id
             try:
                 self._writer.append_transition_once(
                     tenant_id=tenant_id, business_id=business_id, entity_id=entity_id,
@@ -190,6 +195,72 @@ class EventLandingRegistry:
                     raise
         return {"ok": True, "status": "received", "registration_id": entity_id, "delivery_enabled": False,
                 "payment_status": "not_requested"}
+
+    # P2-45: registrations linked to canonical inquiries, payments, allowed reminders and attendance.
+    @staticmethod
+    def _links_enabled() -> bool:
+        from config.env_flags import env_bool
+        return env_bool("BAI_EVENT_REGISTRATION_LINKS_ENABLED", False)  # default OFF
+
+    def _link_inquiry(self, *, tenant_id: str, business_id: str, event_id: str, registration_id: str, idempotency_key: str) -> str:
+        """A registration opens one canonical inquiry (lead) without any plaintext contact."""
+        if self._leads is None or not self._links_enabled():
+            return ""
+        lead_id = "lead-" + hashlib.sha256(f"{tenant_id}\0{business_id}\0{registration_id}".encode()).hexdigest()[:24]
+        self._leads.create(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id,
+                           idempotency_key=f"event-registration-lead:{registration_id}", source="event_registration")
+        return lead_id
+
+    def record_attendance(self, *, tenant_id: str, business_id: str, event_id: str, registration_id: str,
+                          outcome: str, idempotency_key: str, actor_id: str) -> dict[str, object]:
+        """Owner-asserted attendance outcome; one per registration (first outcome wins)."""
+        if not self._links_enabled():
+            raise PermissionError("event_registration_links_disabled")
+        if outcome not in {"attended", "no_show"}:
+            raise ValueError("event_attendance_outcome_invalid")
+        if not idempotency_key or len(idempotency_key) > 200:
+            raise ValueError("attendance_idempotency_key_required")
+        known = {row.get("registration_id") for row in self._registration_facts(tenant_id=tenant_id, business_id=business_id, event_id=event_id)}
+        if registration_id not in known:
+            raise KeyError("event_registration_not_found")
+        prior = self._attendance(tenant_id=tenant_id, business_id=business_id, event_id=event_id).get(registration_id)
+        if prior is not None:
+            if prior["outcome"] != outcome:
+                raise RuntimeError("event_attendance_already_recorded")
+            return prior
+        row = {"event_id": event_id, "registration_id": registration_id, "outcome": outcome, "source": "owner_asserted", "actor_id": actor_id}
+        self._writer.append_transition_once(tenant_id=tenant_id, business_id=business_id, entity_id=registration_id,
+                                            expected_state_token="attendance:unmarked", operation="attendance", idempotency_key=idempotency_key,
+                                            fact_type="event_landing.attendance", payload=row, occurred_at_ms=self._now())
+        return row
+
+    def _attendance(self, *, tenant_id: str, business_id: str, event_id: str) -> dict[str, dict[str, object]]:
+        out: dict[str, dict[str, object]] = {}
+        for event in self._events.iter_events(tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE):
+            fact = dict(event.get("payload") or {})
+            row = dict(fact.get("payload") or {})
+            if event.get("source") == _SOURCE and fact.get("business_id") == business_id and fact.get("fact_type") == "event_landing.attendance" and row.get("event_id") == event_id:
+                out.setdefault(str(row.get("registration_id")), row)
+        return out
+
+    def registration_links(self, *, tenant_id: str, business_id: str, event_id: str) -> list[dict[str, object]]:
+        """Owner view; never exposes the contact fingerprint."""
+        self.get(tenant_id=tenant_id, business_id=business_id, event_id=event_id)
+        attendance = self._attendance(tenant_id=tenant_id, business_id=business_id, event_id=event_id)
+        rows: dict[str, dict[str, object]] = {}
+        for fact in self._registration_facts(tenant_id=tenant_id, business_id=business_id, event_id=event_id):
+            rid = str(fact.get("registration_id") or "")
+            if not rid or rid in rows:
+                continue
+            outcome = attendance.get(rid)
+            rows[rid] = {"registration_id": rid, "consent_version": str(fact.get("consent_version") or ""),
+                         "inquiry": {"lead_id": fact["lead_id"], "status": "linked"} if fact.get("lead_id") else {"lead_id": None, "status": "not_linked"},
+                         # Events have no price contract in main: no payment is requested or invented.
+                         "payment": {"status": "not_requested"},
+                         # Consent exists, but no plaintext contact is stored by design, so no reminder can be sent.
+                         "reminders": {"allowed": False, "reason": "contact_not_stored", "consent_version": str(fact.get("consent_version") or "")},
+                         "attendance": {"outcome": outcome["outcome"] if outcome else "unknown", "source": outcome.get("source") if outcome else None}}
+        return sorted(rows.values(), key=lambda r: str(r["registration_id"]))
 
 def event_landing_payload(state: EventLandingState) -> dict[str,object]:
     return {"event_id":state.event_id,"revision":state.revision,"status":state.status.value,"draft_source":state.draft_source,"has_unpublished_changes":state.has_unpublished_changes,"draft":state.draft.to_payload(),"published":None if state.public_content() is None else state.public_content().to_payload(),"published_revision":state.published_revision}

@@ -194,9 +194,11 @@ def register_public_api_routes(
     if dependency_container is not None and getattr(dependency_container, 'api_idempotency_store', None) is not None:
         event_store = dependency_container.canonical_business_event_store()
         if event_store is not None:
+            from application.lead.registry import LeadRegistry as _EventLeadRegistry  # P2-45 canonical inquiry owner
             event_landing_registry = EventLandingRegistry(
                 event_store=event_store,
                 idempotency_store=dependency_container.api_idempotency_store,
+                lead_registry=_EventLeadRegistry(event_store=event_store, idempotency_store=dependency_container.api_idempotency_store),
             )
     organization_registry = None
     if event_store is not None and dependency_container is not None:
