@@ -21,3 +21,9 @@ def test_quick_mode_fractional_daily_budget_is_rounded_up_not_rejected():
     out = json.loads(subprocess.run(["node", "--input-type=module", "-e", script], check=True, capture_output=True, text=True).stdout)
     assert out == {"quick": 34, "exact": 100, "bad": "TypeError"}
 
+
+def test_direct_cabinet_explains_missing_transport_and_hides_connect():
+    planner = (MODEL.parent / "AcquisitionPlanner.jsx").read_text(encoding="utf-8")
+    assert 'reason?.message === "direct_connection_disabled"' in planner
+    assert "не зарегистрирован транспорт исполнителя" in planner
+    assert ': unavailable ? null : <button type="button" className="ghost" onClick={connect}>Подключить кабинет</button>}' in planner

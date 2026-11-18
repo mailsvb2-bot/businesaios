@@ -65,8 +65,16 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
   const [target, setTarget] = useState({ account_id: "", campaign_id: "", ad_group_id: "" });
   const [creative, setCreative] = useState(null);
   const pending = oauthReturn();
+  const [unavailable, setUnavailable] = useState(false);
   const reload = async () => {
-    try { setView(await direct.load()); } catch { setNote("Кабинет Директа недоступен."); }
+    try { setView(await direct.load()); setUnavailable(false); } catch (reason) {
+      // Stand finding: say WHY (no executor transport registered for this business) instead of a bare "недоступен"
+      // followed by a «Подключить кабинет» button that can only fail with an OAuth hint.
+      setUnavailable(true);
+      setNote(reason?.message === "direct_connection_disabled"
+        ? "Подключение Директа на сервере не настроено: для этого бизнеса не зарегистрирован транспорт исполнителя. Подключить кабинет и публиковать сейчас нельзя."
+        : `Кабинет Директа недоступен${reason?.httpStatus ? ` (ошибка ${reason.httpStatus})` : ""}.`);
+    }
   };
   useEffect(() => { if (DIRECT_CONNECTION_ENABLED && direct) reload(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   if (!DIRECT_CONNECTION_ENABLED || !direct) return null;
@@ -104,7 +112,7 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
       {pending ? <div><label>Логин кабинета<input value={login} onChange={(e) => setLogin(e.target.value)} /></label>
         <button type="button" className="primary" disabled={!login.trim()} onClick={complete}>Завершить подключение</button></div> : null}
       {connected.length ? <p>Подключено: {connected.map((row) => row.account_id).join(", ")}. Публикация — только после проверки прав этого подключения.</p>
-        : <button type="button" className="ghost" onClick={connect}>Подключить кабинет</button>}
+        : unavailable ? null : <button type="button" className="ghost" onClick={connect}>Подключить кабинет</button>}
       {connected.length ? <div>
         <button type="button" className="ghost" onClick={() => run("ad_targets", "")}>Загрузить кампании из кабинета</button>
         <select value={`${target.account_id}|${target.campaign_id}`} onChange={(e) => { const [account_id, campaign_id] = e.target.value.split("|"); pick({ account_id, campaign_id, ad_group_id: "" }); }}>
