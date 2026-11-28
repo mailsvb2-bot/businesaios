@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from core.safety.controls.action_budget.models import is_budget_free_text_message, is_budget_free_read_projection, is_budget_free_local_management, is_routine_reply
+from core.safety.controls.action_budget.models import free_budget_class
 from datetime import UTC, datetime
 from typing import Any
 
@@ -38,18 +38,9 @@ class OperationalBudgetAccountant:
         if bool(impact.requires_human_approval) and not bool(ctx.payload.get("human_approved")):
             approval_required_without_human = 1
 
-        # Replies to the requesting user's own update are paced by inbound traffic;
-        # counting them would silently cut every chat off after the hourly budget.
-        user_reply = (str((impact.dimensions or {}).get("interaction") or "") == "user_reply"
-                      or is_budget_free_text_message(ctx.action_name, ctx.payload))
-        free_management = str(ctx.payload.get("tenant_id") or "") == str(ctx.tenant_id) and any(
-            predicate(ctx.action_name, ctx.payload) for predicate in (is_budget_free_text_message, is_routine_reply,
-                is_budget_free_read_projection, is_budget_free_local_management))
-        user_reply = user_reply or free_management
-        normalized_execution_id = None
-        if ctx.execution_id is not None:
-            text = str(ctx.execution_id).strip()
-            normalized_execution_id = text or None
+        free_management = str(ctx.payload.get("tenant_id") or "") == str(ctx.tenant_id) and bool(free_budget_class(ctx.action_name, ctx.payload))
+        user_reply = free_management or (impact.dimensions or {}).get("interaction") == "user_reply"
+        normalized_execution_id = str(ctx.execution_id).strip() or None if ctx.execution_id is not None else None
 
         return BudgetAccountingEnvelope(
             tenant_id=str(ctx.tenant_id),

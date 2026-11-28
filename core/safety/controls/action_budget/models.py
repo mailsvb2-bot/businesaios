@@ -244,3 +244,11 @@ def _free_management(action: str, payload: Mapping[str, Any], *, local_write: bo
         "amount", "estimated_cost", "charge_amount", "requested_budget", "budget_delta", "autonomous", "campaign_id", "broadcast"))):
         return False
     return _zero_cost(payload)
+
+
+def free_budget_class(action: str, payload: Mapping[str, Any], *, include_reply: bool = True) -> str | None:
+    for predicate, category in ((is_budget_free_text_message, "text_delivery"), (is_routine_reply, "user_reply"),
+                                (is_budget_free_read_projection, "read_projection"), (is_budget_free_local_management, "local_management")):
+        if (include_reply or category != "user_reply") and predicate(action, payload):
+            return category
+    return None
