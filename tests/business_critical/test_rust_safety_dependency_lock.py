@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from packaging.requirements import Requirement
+
 from tests._infra.tracked_files import DELIVERY_SCAN_EXCLUDED_DIRS, tracked_files
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -106,9 +108,15 @@ def test_release_lock_has_platform_specific_windows_dependencies() -> None:
     uvloop_lines = [line for line in lines if line.startswith("uvloop==")]
     tzdata_lines = [line for line in lines if line.startswith("tzdata==")]
     assert len(uvloop_lines) == 1
-    assert 'sys_platform != "win32"' in uvloop_lines[0]
+    uvloop = Requirement(uvloop_lines[0].rstrip(" \\")).marker
+    assert uvloop is not None
+    assert not uvloop.evaluate({"sys_platform": "win32", "platform_python_implementation": "CPython"})
+    assert uvloop.evaluate({"sys_platform": "linux", "platform_python_implementation": "CPython"})
     assert len(tzdata_lines) == 1
-    assert 'sys_platform == "win32"' in tzdata_lines[0]
+    tzdata = Requirement(tzdata_lines[0].rstrip(" \\")).marker
+    assert tzdata is not None
+    assert tzdata.evaluate({"sys_platform": "win32"})
+    assert not tzdata.evaluate({"sys_platform": "linux"})
     tzdata_index = lines.index(tzdata_lines[0])
     tzdata_block = "\n".join(lines[tzdata_index:tzdata_index + 4])
     assert "--hash=sha256:0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec" in tzdata_block
