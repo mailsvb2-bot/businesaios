@@ -33,7 +33,7 @@ def test_admin_route_handlers_expose_ultra_platform_admin_surfaces() -> None:
     assert passport['file_path'] == 'application/admin/platform_control_center_service.py'
     assert drilldown['block'] == 'application'
     assert 'trend_rows' in maturity
-    assert run['status'] == 'prepared'
+    assert run['status'] == 'manual_review_required'
     assert widgets['polling']['enabled'] is True
     assert 'visual_conflict_map' in conflicts
     assert layout['layout']['mode'] == 'drag_drop_dashboard'

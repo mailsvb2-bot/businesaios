@@ -47,3 +47,24 @@ def test_snapshot_and_maturity_surfaces_do_not_claim_unwired_proof(tmp_path):
     assert trends["maturity_trend_rows"][0]["maturity"] is None
     assert risk_diff["snapshot_available"] is False
     assert "unavailable" in risk_diff["summary"]
+
+
+def test_real_source_findings_reach_admin_and_never_emit_fake_patch(tmp_path):
+    import pytest
+
+    block = tmp_path / "engine"
+    block.mkdir()
+    source = block / "owner.py"
+    source.write_text("x = 1\n" * 710, encoding="utf-8")
+    service = PlatformControlCenterService.for_repo(tmp_path)
+    overview = service.build_overview(tenant_id="t", business_id="b")
+    assert overview["graphs"]["source"] == "representative_scan"
+    assert overview["risk_rows"][0]["file_path"] == "engine/owner.py"
+    assert overview["risk_rows"][0]["risk_type"] == "god_module_pressure"
+    assert overview["remediation_rows"][0]["file_path"] == "engine/owner.py"
+    assert overview["patch_suggestions"][0]["patch_code"] is None
+    assert service.build_remediation_run(file_path="engine/owner.py", risk_type="god_module_pressure")["status"] == "manual_review_required"
+    with pytest.raises(ValueError):
+        service.build_file_passport(file_path="../outside.py")
+    source.write_text("x = 1\n", encoding="utf-8")
+    assert service.build_risk_registry()["count"] == 0
