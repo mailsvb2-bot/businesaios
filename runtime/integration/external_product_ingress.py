@@ -8,6 +8,7 @@ handler re-verifies and records the receipt fact (DecisionCore stays the single 
 from __future__ import annotations
 
 import time
+import hashlib
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -70,12 +71,23 @@ def ingest(*, core, executor, event_store, tenant_id: str, owner_user_id: str, c
     if connector is None:
         return 403, "external_product_connector_inactive"
     try:
-        xp.parse_event(raw_body)
+        event = xp.parse_event(raw_body)
     except (ValueError, UnicodeError):
         return 422, "external_product_schema_invalid"
     state = world_state(tenant_id=tenant_id, owner_user_id=owner_user_id, connector_id=cid, raw_body=raw_body,
                         headers=headers, now_ms=now, business_id=connector.business_id)  # fmt: skip
     execute_runtime_decision(issuer=core, executor=executor, state=state)
+    # Dispatch is not evidence of persistence. Read back through the same XP
+    # projection and require the exact connector, event and signed body.
+    stored = xp.replay(
+        flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"),
+        business_id=connector.business_id,
+    )
+    receipt = stored.receipts.get(xp.stable_id("xpr", f"{cid}:{event['external_event_id']}"))
+    if receipt is None:
+        return 503, "external_product_receipt_unconfirmed"
+    if receipt.get("payload_fingerprint") != hashlib.sha256(raw_body).hexdigest():
+        return 409, "external_product_receipt_conflict"
     return 202, "accepted"
 
 
