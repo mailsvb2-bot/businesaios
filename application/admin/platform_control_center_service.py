@@ -165,6 +165,14 @@ class PlatformControlCenterService:
 
     def build_remediation_run(self, *, file_path: str, risk_type: str = '') -> dict[str, Any]:
         workflow = self.build_remediation_workflow(file_path=file_path, risk_type=risk_type)
+        target = (self.repo_root / file_path).resolve()
+        if target.is_relative_to(self.repo_root) and target.suffix == '.py' and target.is_file():
+            from hashlib import sha256
+            from scripts.ci.repository_sources import read_python_source
+
+            source = read_python_source(target)
+            workflow['source_sha256'] = sha256(source.encode('utf-8')).hexdigest()
+            workflow['source_path'] = target.relative_to(self.repo_root).as_posix()
         return {**workflow, 'status': 'manual_review_required', 'patch_code': None,
                 'reason': 'No verified repository diff or tests; refuse pretend patch execution.',
                 'next_step': 'inspect file, prepare real diff, run targeted tests, then full gate'}
