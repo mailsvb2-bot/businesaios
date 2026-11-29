@@ -14,4 +14,3 @@ createRoot(document.getElementById("root")).render(
     {supportConsole ? <SupportOperatorConsole apiBase={apiBase} /> : publicEvent ? <PublicEventLanding apiBase={apiBase} identity={publicEvent} /> : <App />}
   </React.StrictMode>
 );
-
