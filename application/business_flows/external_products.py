@@ -409,7 +409,8 @@ def timeline_rows(st: State, *, customer_id: str) -> list[dict[str, Any]]:
             continue
         obs = row["observation"]
         connector = st.connectors.get(row["connector_id"])
-        if connector is None:
+        if (connector is None or connector.status != "active"
+                or connector.bindings.get(row.get("customer_ref") or "") != customer_id):
             continue
         out.append({
             "connector_name": connector.display_name,
