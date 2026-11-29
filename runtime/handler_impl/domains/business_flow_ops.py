@@ -722,6 +722,7 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
     from application.business_flows import admin as ad
     from application.business_flows import bookings as bk
     from application.business_flows import event_series as es
+    from application.business_flows import event_wizard as wz
 
     body = require_mapping(payload or {})
     tenant_id, user_id = required_str(body, "tenant_id"), required_str(body, "user_id")
@@ -771,15 +772,11 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
             slot = past[int(n) - 1] if n.isdigit() and 0 < int(n) <= len(past) else None
             return done("🧾 Отмечено: " + status.strip(), es.mark_attendance(slot, status.strip(), now_ms=now))
         if op == "wizard_start":
-            from application.business_flows import event_wizard as wz
-
             ch = wz.draft(user_id, arg)
             text, rows, _ = wz.step(ch["title"], "", now_ms=now, tz=tz)
             return send_tracked( body, effects, env, text=text, event_type="event_series@v1", event_payload=ch, reply_markup=_markup(rows),
             )
         if op == "wizard":
-            from application.business_flows import event_wizard as wz
-
             if gate := _bookings_business_gate(body, effects, env, event_store=event_store, op=op, send=partial(send_tracked, body, effects, env, event_type=None, event_payload=None)):
                 return gate  # P5-7: the wizard writes bookings slots -> same trusted business scope
             title = wz.draft_title(facts("event_series@v1"), user_id)
@@ -806,8 +803,6 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
             st2 = es.replay([*facts("event_series@v1"), ch])
             return done(es.followup_status(st2), ch)
         if op == "place":
-            from application.business_flows import event_wizard as wz
-
             title, _, value = arg.partition("|")
             known = wz.places(facts("event_series@v1")).get(" ".join(title.split()).casefold()[:120], {})
             mode = known.get("mode") or ("on" if value.strip().startswith("https://") else "off")
