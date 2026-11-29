@@ -168,6 +168,7 @@ class PlatformControlCenterService:
         target = (self.repo_root / file_path).resolve()
         if target.is_relative_to(self.repo_root) and target.suffix == '.py' and target.is_file():
             from hashlib import sha256
+
             from scripts.ci.repository_sources import read_python_source
 
             source = read_python_source(target)
