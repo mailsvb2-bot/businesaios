@@ -314,15 +314,9 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
       setAccessMode("free");
       setLessons([newLesson()]);
       setNotice("Программа сохранена и опубликована в каталоге " + PUBLIC_BRAND + ". Номер: " + published.id);
-      try {
-        const [refreshed, remaining] = await Promise.all([
-          getJson(url, headers), getJson(draftUrl, headers)
-        ]);
-        if (Array.isArray(refreshed?.programs)) setPrograms(refreshed.programs);
-        if (Array.isArray(remaining?.drafts)) setDrafts(remaining.drafts);
-      } catch {
-        // A failed refresh cannot undo a server-acknowledged publication.
-      }
+      // The validated publication receipt is authoritative. Refresh is an explicit
+      // catalog action; do not keep the editor locked or overwrite newer drafts
+      // with a second, potentially stale read after successful publication.
     } catch (reason) {
       setError("Публикация не подтверждена: " + (reason.message || "ошибка сети") +
         ". Повтор прежней операции использует тот же ключ.");
@@ -355,7 +349,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
     const normalized = { title: draft.title, lessons: restoredLessons };
     setTitle(draft.title);
     setLessons(restoredLessons.length ? restoredLessons : [newLesson()]);
-    setEditingDraft({ id: draft.id, revision: draft.revision, signature: JSON.stringify(normalized) });
+    setEditingDraft({ id: draft.id, revision: draft.revision, signature: JSON.stringify({ title: normalized.title, lessons: normalized.lessons.map(({ title, content_kind, content_ref }) => ({ title, content_kind, content_ref })) }) });
     pending.current = null;
     draftPending.current = null;
     setError("");
