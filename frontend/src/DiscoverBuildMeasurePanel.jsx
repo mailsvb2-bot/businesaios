@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import "./DiscoverBuildMeasurePanel.css";
 
-const PUBLIC_BRAND = import.meta.env.VITE_BAI_PUBLIC_BRAND_CLIENTPLATFORM === "true" ? "ClientPlatform" : "BusinessAIOS";
+// P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
+const PUBLIC_BRAND = "ClientPlatform";
 function money(value) {
   if (!value || !Number.isSafeInteger(Number(value.amount_minor)) || !value.currency) return "—";
   try {

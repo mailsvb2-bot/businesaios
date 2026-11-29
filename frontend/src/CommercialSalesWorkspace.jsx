@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-const PUBLIC_BRAND = import.meta.env.VITE_BAI_PUBLIC_BRAND_CLIENTPLATFORM === "true" ? "ClientPlatform" : "BusinessAIOS";
+// P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
+const PUBLIC_BRAND = "ClientPlatform";
 const commercialPath = "/business-workspace/commercial";
 const ORDER_PAYMENT_STORY = import.meta.env.VITE_BAI_ORDER_PAYMENT_STORY === "true";
 const STORY_STEPS = {

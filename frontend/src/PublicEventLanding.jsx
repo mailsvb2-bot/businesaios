@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import "./EventLandingWorkspace.css";
 
-const PUBLIC_BRAND = import.meta.env.VITE_BAI_PUBLIC_BRAND_CLIENTPLATFORM === "true" ? "ClientPlatform" : "BusinessAIOS";
+// P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
+const PUBLIC_BRAND = "ClientPlatform";
 function SafeList({ items }) {
   return Array.isArray(items) && items.length
     ? <ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul>

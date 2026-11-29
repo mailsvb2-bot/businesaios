@@ -15,4 +15,3 @@ createRoot(document.getElementById("root")).render(
   </React.StrictMode>
 );
 
-if (import.meta.env.VITE_BAI_PUBLIC_BRAND_CLIENTPLATFORM === "true") document.title = "ClientPlatform";

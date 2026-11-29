@@ -12,7 +12,8 @@ import { CommercialSalesWorkspace } from "./CommercialSalesWorkspace.jsx";
 import { DiscoverBuildMeasurePanel } from "./DiscoverBuildMeasurePanel.jsx";
 import { openNextStepWorkflow } from "./intelligenceNextSteps.js";
 
-const PUBLIC_BRAND = import.meta.env.VITE_BAI_PUBLIC_BRAND_CLIENTPLATFORM === "true" ? "ClientPlatform" : "BusinessAIOS";
+// P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
+const PUBLIC_BRAND = "ClientPlatform";
 const DEFAULT_API = import.meta.env.VITE_API_BASE || "https://api.businessaios.ru";
 const UNIFIED_INTEGRATION_STATUS = String(import.meta.env.VITE_BAI_UNIFIED_INTEGRATION_STATUS || "").trim().toLowerCase() === "true";
 const INTEGRATION_STATUS_LABELS = {

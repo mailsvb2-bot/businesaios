@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import "./BusinessIntelligencePanel.css";
 import { buildIntelligenceNextSteps, nextStepReadiness, openNextStepWorkflow } from "./intelligenceNextSteps.js";
 
-const PUBLIC_BRAND = import.meta.env.VITE_BAI_PUBLIC_BRAND_CLIENTPLATFORM === "true" ? "ClientPlatform" : "BusinessAIOS";
+// P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
+const PUBLIC_BRAND = "ClientPlatform";
 const AD_CABINET_REFRESH_ENABLED = import.meta.env.VITE_BAI_AD_CABINET_REFRESH === "true";
 const REASON_COPY = {
   low_offer_ctr: "Мало переходов после показа предложения",

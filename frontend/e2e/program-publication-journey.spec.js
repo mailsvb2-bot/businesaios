@@ -23,7 +23,7 @@ test("owner creates and publishes a multi-lesson program through the canonical c
   const registration = page.waitForResponse((response) =>
     response.url().includes("/api/public-site/cta/start") &&
     response.request().method() === "POST");
-  await page.getByRole("button", { name: /Создать мой BusinessAIOS/ }).click();
+  await page.getByRole("button", { name: /Создать мой ClientPlatform/ }).click();
   const result = await registration;
   expect(result.status()).toBe(200);
   const account = await result.json();
@@ -69,7 +69,7 @@ test("owner creates and publishes a multi-lesson program through the canonical c
   const draftTitle = "Черновик программы " + suffix;
   await panel.getByLabel("Название программы").fill(draftTitle);
   await panel.getByRole("button", { name: "Сохранить черновик" }).click();
-  await expect(panel.getByText(/Черновик сохранён в BusinessAIOS/)).toBeVisible();
+  await expect(panel.getByText(/Черновик сохранён в ClientPlatform/)).toBeVisible();
   await panel.getByRole("button", { name: "Новая программа" }).click();
   await expect(panel.getByText(draftTitle)).toBeVisible();
   await panel.getByRole("button", { name: "Обновить каталог" }).click();
@@ -79,7 +79,7 @@ test("owner creates and publishes a multi-lesson program through the canonical c
   await panel.getByLabel("Ссылка HTTPS или идентификатор сохранённого материала")
     .fill("https://example.org/saved-lesson");
   await panel.getByRole("button", { name: "Сохранить черновик" }).click();
-  await expect(panel.getByText(/Черновик сохранён в BusinessAIOS/)).toBeVisible();
+  await expect(panel.getByText(/Черновик сохранён в ClientPlatform/)).toBeVisible();
   await panel.getByRole("button", { name: "Опубликовать черновик" }).click();
   await expect(panel.getByText(/Программа сохранена и опубликована/)).toBeVisible();
   const finalReceipt = await page.request.get(apiPath, {
