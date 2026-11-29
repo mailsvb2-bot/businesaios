@@ -210,7 +210,8 @@ def test_signed_uiii_jws_enters_existing_decision_path_only_when_bound(flow, mon
         owner_user_id="owner", connector_id=cid, context=context,
         verified_keys=keys, now_ms=int(PROOF_NOW.timestamp() * 1000),
     )
-    assert ingress.ingest_uiii_proof(compact_jws=sign(signed_payload), **kwargs) == (202, "accepted")
+    # Dispatch without a durable receipt must remain retryable, not successful.
+    assert ingress.ingest_uiii_proof(compact_jws=sign(signed_payload), **kwargs) == (503, "external_product_receipt_unconfirmed")
     assert len(captured) == 1 and captured[0].session["xp_business_id"] == "business-1"
     assert ingress.ingest_uiii_proof(
         compact_jws=sign(signed_payload), **{**kwargs, "context": replace(context, business_id="foreign")}
