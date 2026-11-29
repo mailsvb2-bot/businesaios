@@ -60,17 +60,15 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
     async def ad_creative_library(request: Request):
         """P2-46: read-only library of generated visuals and creative trials (default OFF)."""
         from application.business_flows import creative_winner
-        from application.business_flows.projection import business_payloads, flow_payloads
-        from config.env_flags import env_bool, env_str
+        from application.business_flows.projection import flow_payloads
+        from config.env_flags import env_bool
 
         if not env_bool("BAI_AD_CREATIVE_LIBRARY_ENABLED", False) or event_store is None:
             raise HTTPException(status_code=404, detail="ad_creative_library_disabled")
         tenant, business = scope(request)
-        legacy = env_str("BAI_SALES_LEGACY_BUSINESS_ID", "")
 
-        def facts(event_type):
-            return business_payloads(flow_payloads(event_store, tenant_id=tenant, event_type=event_type),
-                                     business_id=business, legacy_business_id=legacy)
+        def facts(event_type):  # main's rule: facts without business_id stay out of business projections
+            return flow_payloads(event_store, tenant_id=tenant, event_type=event_type, business_id=business)
         return {"tenant_id": tenant, "business_id": business,
                 **creative_winner.library(visual_facts=facts("event_series@v1"), trial_facts=facts("business_admin@v1"))}
 
