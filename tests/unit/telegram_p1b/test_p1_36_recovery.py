@@ -39,7 +39,8 @@ class Handlers(ProviderAdminRouteHandlers):
                          {"job_id": "j3", "state": "dead_letter", "attempts": 6}, {"job_id": "j4", "state": "succeeded", "attempts": 1}]}
 
     def list_provider_sync_history(self, **_):
-        ok = {"accepted": True, "status": "live_executed", "parsed_response": {"resource_id": "m1"}}
+        # main: a message id proves acceptance only; recovered/done needs verified delivery evidence
+        ok = {"accepted": True, "status": "live_executed", "parsed_response": {"resource_id": "m1", "delivery_state": "delivered"}}
         return {"history": [{**ok, "queue_job_id": "j1", "operation": "message_send"}, {**ok, "queue_job_id": "j4"},
                             {"queue_job_id": "j5", "status": "provider_rejected", "accepted": False, "error": {"category": "terminal_rejection"}}]}
 

@@ -208,3 +208,44 @@ def render_admin_analytics(*, event_store, tenant_id: str, route: str, now_ms: i
         ratio = 100 if key == "tariffs_viewed" else rates.get(key, 0)
         lines.append(f"{label}: {counts.get(key, 0)} ({ratio}%)")
     return "\n".join(lines)
+
+
+def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op, arg, send):
+    """D1: canonical LeadRegistry work (take/assign/note/stage/next contact) after DecisionCore.
+
+    Default-OFF (BAI_LEAD_WORK_ENABLED); this executor op is the registry's only caller.
+    Web callers (channel=web) get a structured result, Telegram callers a short reply.
+    """
+    from pathlib import Path
+
+    from application.lead.registry import LeadRegistry, parse_lead_work
+    from config.env_flags import env_bool
+    from core.admin import roles_read_model as rr
+    from reliability.idempotency_store import JsonlIdempotencyStore
+
+    tenant_id, actor = required_str(body, "tenant_id"), required_str(body, "user_id")
+    business_id = str(body.get("business_id") or "").strip()
+
+    def result(ok, reason="", lead=None):
+        if str(body.get("channel") or "") == "web":
+            return {"ok": bool(ok), "status": "ok" if ok else "rejected", "reason": reason, "lead": lead or {}}
+        text = "✅ Лид обновлён" if ok else f"⚠️ Не получилось: {reason}"
+        return send(body, effects, env, text=text, event_type=None, event_payload=None, ok=bool(ok), reason=reason)
+
+    if not env_bool("BAI_LEAD_WORK_ENABLED", False):
+        return result(False, "lead_work_disabled")
+    if not business_id or not lead_idempotency_path:
+        return result(False, "business_scope_required")
+    members = set(rr.team_roles_snapshot(event_store, tenant_id=tenant_id)) | {actor}
+    try:
+        lead_id, change = parse_lead_work(op, arg, actor=actor, members=members)
+        registry = LeadRegistry(event_store=event_store, idempotency_store=JsonlIdempotencyStore(Path(lead_idempotency_path)))
+        lead = registry.record_work(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id, actor_id=actor,
+                                    idempotency_key=f"lead-work:{env.decision.decision_id}",
+                                    event_metadata={"decision_id": str(env.decision.decision_id)}, **change)
+    except LookupError:
+        return result(False, "lead_not_found")
+    except (ValueError, RuntimeError) as exc:
+        return result(False, str(exc)[:120] or "lead_work_rejected")
+    return result(True, lead={"lead_id": lead.lead_id, "sales_stage": lead.status, "assignee": lead.assignee,
+                              "next_contact_at_ms": lead.next_contact_at_ms, "updated_at_ms": lead.updated_at_ms})

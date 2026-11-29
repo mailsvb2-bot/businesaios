@@ -33,14 +33,16 @@ def ai_budget_overview(event_store: Any, *, tenant_id: str, caps: Any = None, no
                            'period_caps_supported': callable(getattr(caps, 'periods', None))}
     reserved = 0
     try:
-        pending = (event_store.get_setting(tenant_id=tenant, key=f'llm:pending:v1:{day_key_utc()}') or {}).get('pending') or {}
+        # Main's budget owner keeps multi-period holds in llm:pending:v2 and day-only holds in llm:pending:v1:<day>.
+        pending = dict((event_store.get_setting(tenant_id=tenant, key=f'llm:pending:v1:{day_key_utc()}') or {}).get('pending') or {})
+        pending.update((event_store.get_setting(tenant_id=tenant, key='llm:pending:v2') or {}).get('pending') or {})
         reserved = sum(max(0, int(row.get('tokens') or 0)) for row in pending.values() if isinstance(row, dict))
     except Exception:  # noqa: BLE001 - an unreadable pending set is shown, never guessed
         out['available'] = False
     out['reserved_tokens'] = reserved
     for period, tenant_cap, user_cap in periods:
         try:
-            spent = budget._sum(tenant_id=tenant, user_id='', period=period)[0] if period != 'day' else budget._sum(tenant_id=tenant, user_id='')[0]
+            spent = budget._sum(tenant_id=tenant, user_id='', period=period)[0]
         except Exception:  # noqa: BLE001 - corrupt/unavailable spend: show "unknown", fail closed in the owner
             spent, out['available'] = None, False
         remaining = None if spent is None else max(0, int(tenant_cap) - int(spent) - reserved)

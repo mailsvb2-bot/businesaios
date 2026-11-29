@@ -14,6 +14,11 @@ from core.policies.telegram.handlers.admin.pricing_support import (
 from core.policies.telegram.helpers import ProposedAction, propose
 from core.ux.telegram_keyboards import kb_back_main, kb_staff_menu
 
+_UNSCOPED_CATALOG_TEXT = (
+    "Каталог тарифов не привязан к продукту этого бизнеса.\n"
+    "Оператору: задайте PRODUCT_ID и BUSINESS_ID для бота и каталог data/plan_catalogs/<tenant>/<product>.json."
+)
+
 
 def handle_pricing(ctx: TelegramCtx, *, pm) -> ProposedAction | None:
     if ctx.callback_data == "admin:ai:prices":

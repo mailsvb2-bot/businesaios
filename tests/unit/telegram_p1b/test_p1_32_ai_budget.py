@@ -35,6 +35,9 @@ class Store:
 
 
 def _ev(kind, user="u1", tenant="t1", **payload):
+    if kind == "llm_completed" and type(payload.get("total_tokens")) is int:  # main's budget owner validates completions
+        payload = {"request_id": f"r-{user}-{payload['total_tokens']}", "provider": "yandexgpt", "model": "yandexgpt-lite",
+                   "prompt_tokens": 0, "completion_tokens": payload["total_tokens"], **payload}
     return {"tenant_id": tenant, "event_type": kind, "user_id": user, "ts_iso": "2026-11-18T10:00:00Z", "payload": payload}
 
 
@@ -45,7 +48,7 @@ def test_daily_caps_spend_reservations_errors_without_period_caps():
                   pending={"pending": {"r1": {"user_id": "u1", "tokens": 500}}})
     view = ai_budget_overview(store, tenant_id="t1", caps=BudgetCaps(), now_ms=NOW)
     day = view["periods"][0]
-    assert len(view["periods"]) == 1 and day["period"] == "day"  # no week/month caps on this branch: handled
+    assert day["period"] == "day"  # week/month rows appear only when configured in main's policy
     assert day["spent_tokens"] == 4000 and day["tenant_cap"] == 250_000 and day["user_cap"] == 12_000
     assert view["reserved_tokens"] == 500 and day["remaining_tokens"] == 250_000 - 4500
     assert view["calls_today"] == 2 and view["errors_today"]["llm_failed"] == 1 and view["errors_today"]["llm_budget_blocked"] == 1
