@@ -90,3 +90,23 @@ def test_empty_expiry_reap_does_not_take_sqlite_writer_lock(tmp_path):
             writer.rollback()
     finally:
         store.close()
+
+
+def test_unclaimable_job_does_not_take_sqlite_writer_lock(tmp_path):
+    db_path = tmp_path / 'jobs.sqlite3'
+    store = SqlitePersistentJobStore(path=db_path)
+    try:
+        JobDispatcher(store=store).dispatch(JobDispatchRequest(
+            tenant_id='tenant-a', job_id='done', queue_name='ops', job_type='demo',
+            payload={}, dedupe_key='done',
+        ))
+        claimed = store.claim(tenant_id='tenant-a', job_id='done', owner_id='owner')
+        assert claimed is not None
+        store.mark_succeeded(tenant_id='tenant-a', job_id='done', owner_id='owner',
+                             fencing_token=claimed.lease.fencing_token)
+        with sqlite3.connect(db_path, timeout=0.1) as writer:
+            writer.execute('BEGIN IMMEDIATE;')
+            assert store.claim(tenant_id='tenant-a', job_id='done', owner_id='other') is None
+            writer.rollback()
+    finally:
+        store.close()
