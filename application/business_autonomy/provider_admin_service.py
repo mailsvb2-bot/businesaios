@@ -491,8 +491,10 @@ class ProviderAdminService:
             raise ValueError('no matching provider secret fields supplied')
         refreshed = self.reconnect_provider(tenant_id=normalized_tenant, business_id=normalized_business, provider_key=provider.provider_key, requested_by=requested_by, probe_mode='dry_run', activate_runtime=provider.domain == 'platform_infra')
         metadata = {**dict(refreshed.metadata or {}), 'secret_lifecycle': {'last_action': 'rotated', 'requested_by': str(requested_by).strip() or 'admin_console', 'updated_fields': tuple(sorted(updated_fields))}}
+        # Stand finding: a field first supplied by rotation (e.g. the P3 recipient ID) is bound from now on too.
+        bound = tuple(sorted({*refreshed.secret_fields_bound, *(f"{provider.connector_id}.{name}" for name in updated_fields)}))
         status = ProviderActivationStatus(
-            tenant_id=refreshed.tenant_id, business_id=refreshed.business_id, provider_key=refreshed.provider_key, connected=refreshed.connected, connector_id=refreshed.connector_id, title=refreshed.title, channel_kind=refreshed.channel_kind, secret_fields_bound=refreshed.secret_fields_bound, last_updated_utc=refreshed.last_updated_utc, governance_enabled=refreshed.governance_enabled, persistent_surfaces=refreshed.persistent_surfaces, onboarding_ready=refreshed.onboarding_ready, metadata=metadata,
+            tenant_id=refreshed.tenant_id, business_id=refreshed.business_id, provider_key=refreshed.provider_key, connected=refreshed.connected, connector_id=refreshed.connector_id, title=refreshed.title, channel_kind=refreshed.channel_kind, secret_fields_bound=bound, last_updated_utc=refreshed.last_updated_utc, governance_enabled=refreshed.governance_enabled, persistent_surfaces=refreshed.persistent_surfaces, onboarding_ready=refreshed.onboarding_ready, metadata=metadata,
         )
         return self.activation_store.put(status)
     def trigger_provider_sync(self, *, tenant_id: str, business_id: str, provider_key: str, operation: str, mode: str = 'dry_run', payload: Mapping[str, Any] | None = None) -> dict[str, Any]:

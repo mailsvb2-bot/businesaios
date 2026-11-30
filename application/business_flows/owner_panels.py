@@ -82,10 +82,10 @@ def _promo_link(slot: Any, camps: dict[str, Any], channel: str | None = None) ->
     return ""
 
 
-def announcement(slot: Any, slots: dict[str, Any], camps: dict[str, Any], *, description: str = "") -> str:
+def announcement(slot: Any, slots: dict[str, Any], camps: dict[str, Any], *, description: str = "", tz: str = "Europe/Moscow") -> str:
     """Donor ``_event_announcement_message`` (safe template only; the AI variant is not ported)."""
     text = safe_template(
-        title=slot.title, description=description, schedule=schedule_lines(slot, series_of(slot, slots))
+        title=slot.title, description=description, schedule=schedule_lines(slot, series_of(slot, slots), tz)
     )
     ads = _promo_link(slot, camps) or "ещё не создана — /promote N <канал>"
     return (

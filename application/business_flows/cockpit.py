@@ -74,7 +74,8 @@ class Snapshot:
     money_text: Any = None  # admin.render_summary
     sales: Any = None  # sales.State
     sales_rows: list[Any] = field(default_factory=list)  # [(timestamp_ms, sales_pipeline payload)]
-    catalog: Any = None  # catalog.Catalog (offerings + business timezone)
+    catalog: Any = None  # catalog.Catalog (offerings)
+    timezone_name: str = "Europe/Moscow"  # P5-3: business_timezone() of this business (set by the handler)
     viewer_id: int = 0  # Telegram user id of the staff member viewing the cockpit
     connections: list[Any] = field(default_factory=list)  # messenger_switching connection rows
     team: dict = field(
@@ -164,8 +165,7 @@ def metric(metrics: list[tuple[str, str, int]], key: str, title: str, value: int
 
 
 def today_metrics(s: Snapshot) -> list[tuple[str, str, int]]:
-    tz = getattr(s.catalog, "timezone", None) or "Europe/Moscow"
-    _, lo, hi = business_window(tz, s.now_ms)
+    _, lo, hi = business_window(s.timezone_name, s.now_ms)
     today = [x for x in (s.all_slots or s.slots) if lo <= getattr(x, "starts_at_ms", -1) < hi]
     out: list[tuple[str, str, int]] = []
     metric(out, "open_slots_today", "Свободных окон сегодня", sum(x.status == "open" for x in today))
@@ -231,7 +231,7 @@ def _screen(parsed: Parsed, s: Snapshot) -> tuple[str, list[list[tuple[str, str]
     if a in _cs.PARENTS:
         return _cs.screen(a, parsed.args, s.sales, now_ms=s.now_ms)
     if a in _cb.PARENTS:
-        return _cb.screen(a, parsed.args, s.admin, now_ms=s.now_ms)
+        return _cb.screen(a, parsed.args, s.admin, now_ms=s.now_ms, tz=s.timezone_name)
     if a == "growth-now":
         from application.business_flows import growth_cockpit as gc
 
@@ -356,14 +356,14 @@ def team_screen(a: str, args: tuple[str, ...], team: dict) -> tuple[str, list[li
     return "👥 Команда\n\n" + "\n".join(lines) + foot, [*buttons, *nav]
 
 
-def calendar_management(cat: Any) -> str:
+def calendar_management(cat: Any, tz: str = "Europe/Moscow") -> str:
     """Donor build_cockpit_calendar_management: business timezone + bookable offerings (sorted)."""
     if cat is None:
         return ""
     from application.business_flows import catalog as _cat
 
     offers = _cat.booking_offerings(cat)
-    lines = [f"Часовой пояс: {cat.timezone}"]
+    lines = [f"Часовой пояс: {tz}"]
     lines += [f"#{i} {o.title}" for i, o in enumerate(offers, 1)] or ["Услуг для записи нет: /offering_add"]
     return "\n".join(lines) + "\nОкно: /add_slot #N ...\n\n"
 
@@ -396,7 +396,7 @@ def _extra_screen(a: str, parsed: Parsed, s: Snapshot) -> tuple[str, list[list[t
             f"Ждут Вашего решения: {len(pending)} (/approvals)"
         ), []
     if a == "calendar":
-        head = "🗓 Календарь\n\n" + calendar_management(s.catalog)
+        head = "🗓 Календарь\n\n" + calendar_management(s.catalog, s.timezone_name)
         if not s.slots:
             return head + "Впереди ничего нет. Новая встреча: /new_event Название", []
         days: dict[str, list[str]] = {}

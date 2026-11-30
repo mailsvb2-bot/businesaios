@@ -194,9 +194,12 @@ def register_public_api_routes(
     if dependency_container is not None and getattr(dependency_container, 'api_idempotency_store', None) is not None:
         event_store = dependency_container.canonical_business_event_store()
         if event_store is not None:
+            from application.lead.registry import LeadRegistry as _EventLeadRegistry  # P2-45 canonical inquiry owner
             event_landing_registry = EventLandingRegistry(
                 event_store=event_store,
                 idempotency_store=dependency_container.api_idempotency_store,
+                lead_registry=_EventLeadRegistry(event_store=event_store, idempotency_store=dependency_container.api_idempotency_store),
+                pii_vault=getattr(dependency_container, 'secret_vault', None),  # P3-45: contact only with reminder consent
             )
     organization_registry = None
     if event_store is not None and dependency_container is not None:
@@ -209,6 +212,7 @@ def register_public_api_routes(
         router=router, enforce_public_security=enforce_public_security,
         auth_bundle=auth_bundle, tenant_registry=tenant_registry,
         event_landing_registry=event_landing_registry, organization_registry=organization_registry,
+        workspace_event_store=event_store,
     )
     if auth_bundle is not None:
         if business_discovery_workspace is not None:
@@ -400,6 +404,7 @@ def register_public_api_routes(
                 context_reader=commercial_context, settlement=commercial_settlement,
                 provider_handlers=provider_handlers, customers=canonical_customers,
                 scene_agent=getattr(dependency_container, "marketing_llm_agent", lambda: None)(),
+                event_store=event_store,
                 partner_registry=PartnerRegistry(
                     event_store=event_store,
                     idempotency_store=dependency_container.api_idempotency_store,
@@ -410,7 +415,7 @@ def register_public_api_routes(
                 router=router, auth_bundle=auth_bundle,
                 event_landing_registry=event_landing_registry,
             )
-        register_business_workspace_acquisition_routes(router=router, auth_bundle=auth_bundle)
+        register_business_workspace_acquisition_routes(router=router, auth_bundle=auth_bundle, event_store=event_store)
         if owner_action_draft_projector is not None:
             register_business_workspace_decision_routes(
                 router=router,

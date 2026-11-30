@@ -48,6 +48,9 @@ class Lead:
     created_at_ms: int = 0
     updated_at_ms: int = 0
     archived_at_ms: int | None = None
+    # D1: who works the lead (team member id) and the planned next contact; no PII.
+    assignee: str | None = None
+    next_contact_at_ms: int | None = None
 
     def __post_init__(self) -> None:
         for field_name in ("lead_id", "tenant_id", "business_id"):
@@ -60,6 +63,11 @@ class Lead:
             (self.customer_id, self.conversation_id, self.channel)
         ):
             raise ValueError("commercial lead must bind customer, conversation and channel together")
+        object.__setattr__(self, "assignee", _optional(self.assignee, "assignee", 120))
+        if self.next_contact_at_ms is not None:
+            if int(self.next_contact_at_ms) < 0:
+                raise ValueError("invalid next_contact_at_ms")
+            object.__setattr__(self, "next_contact_at_ms", int(self.next_contact_at_ms))
         object.__setattr__(self, "lifecycle_status", LeadLifecycleStatus(self.lifecycle_status))
         created, updated = int(self.created_at_ms), int(self.updated_at_ms)
         if created < 0 or updated < created:

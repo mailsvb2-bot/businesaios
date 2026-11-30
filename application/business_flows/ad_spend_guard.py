@@ -675,6 +675,39 @@ def prepare_authorization(provider: AdProviderPort, bundle: Mapping[str, str], *
                   "expires_at": exp.isoformat(), "snapshot": _snap_dict(snap), "at": t.isoformat()}
 
 
+SPEND_OBSERVED = "ad_spend_observed"  # P3-38: provider-read spend; the only confirmed ad-spend source
+OBSERVABLE = frozenset({"launching", "active", "stopping", "stopped"})
+
+
+def observe_spend(auth: Authorization, readout: BudgetReadout, *, decision_id: str, now: datetime | str | None = None) -> dict[str, Any]:
+    """Executor-side: today's spend read from the ad cabinet for an owner-consented campaign."""
+    if (readout.external_campaign_id != auth.external_campaign_id or readout.currency != auth.currency
+            or readout.external_account_id != auth.consent.external_account_id):
+        raise SpendInvariantViolation("provider_readout_scope_mismatch")
+    if type(readout.spent_today_minor) is not int or readout.spent_today_minor < 0 or not readout.report_date:
+        raise ProviderReadError("provider_readout_invalid")
+    return {"step": SPEND_OBSERVED, "source": "provider_read_budget", "authorization_id": auth.authorization_id,
+            "business_id": auth.business_id, "external_campaign_id": auth.external_campaign_id,
+            "report_date": readout.report_date, "spent_minor": readout.spent_today_minor, "currency": auth.currency,
+            "decision_id": str(decision_id), "at": ts(now).isoformat()}
+
+
+def confirmed_spend(payloads: Iterable[dict[str, Any]], *, business_id: str) -> dict[str, Any]:
+    """Latest provider reading per campaign and report day. Owner-entered /ad_stats is never counted."""
+    last: dict[tuple[str, str], dict[str, Any]] = {}
+    for p in payloads:
+        if p.get("step") == SPEND_OBSERVED and p.get("business_id") == business_id:
+            last[(str(p["external_campaign_id"]), str(p["report_date"]))] = p
+    if not last:
+        return {"status": "no_confirmed_source"}
+    totals: dict[str, int] = {}
+    for p in last.values():
+        totals[p["currency"]] = totals.get(p["currency"], 0) + int(p["spent_minor"])
+    days = sorted(day for _, day in last)
+    return {"status": "confirmed", "source": "provider_read_budget", "totals_minor": totals, "date_from": days[0],
+            "date_to": days[-1], "campaigns": len({c for c, _ in last}), "observed_at": max(str(p["at"]) for p in last.values())}
+
+
 def authorizations_replay(payloads: Iterable[dict[str, Any]]) -> dict[str, Authorization]:
     out: dict[str, Authorization] = {}
     for p in payloads:

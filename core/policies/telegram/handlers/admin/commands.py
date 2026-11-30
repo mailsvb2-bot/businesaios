@@ -6,7 +6,7 @@ All irreversible actions must still go through propose(...) and Runtime.
 
 from __future__ import annotations
 
-from core.policies.telegram.context import TelegramCtx
+from core.policies.telegram.context import TelegramCtx, operator_flag
 from core.policies.telegram.helpers import ProposedAction
 from core.ux.telegram_keyboards import kb_back_main, kb_staff_menu
 
@@ -24,12 +24,14 @@ def handle_admin_commands(ctx: TelegramCtx, *, pm) -> ProposedAction | None:
     if not ctx.is_admin:
         return pm(text="Недоступно.", reply_markup=kb_back_main())
 
+    audio = operator_flag(ctx, "audio_course_admin")
     if ctx.cmd == "/admin":
         return pm(
             text=(
                 "🛠 Админ\n\n"
                 "Доступные команды:\n"
-                "• /demo_stats — сводка\n"
+                + ("• /demo_stats — сводка аудио-курса\n" if audio else "")
+                + "• Показатели бизнеса — кнопка «📊 Показатели бизнеса» в панели\n"
                 "• /funnel — воронка (уникальные пользователи)\n"
                 "• /retention — базовая статистика удержания\n"
                 "• /latency — скорость кнопок\n"
@@ -40,7 +42,11 @@ def handle_admin_commands(ctx: TelegramCtx, *, pm) -> ProposedAction | None:
         )
 
     if ctx.cmd == "/demo_stats":
-        ds = (ctx.admin_metrics.get("demo_summary") or {}) if isinstance(ctx.admin_metrics, dict) else {}
+        if not audio:
+            from core.policies.telegram.handlers.admin.analytics import AUDIO_COURSE_ONLY_TEXT
+            return pm(text=AUDIO_COURSE_ONLY_TEXT, reply_markup=kb_staff_menu())
+        metrics = ctx.admin_metrics if isinstance(ctx.admin_metrics, dict) else {}
+        ds = metrics.get("demo_summary") or metrics.get("demo") or {}
         sent_work = int(ds.get("sent_work") or 0)
         sent_home = int(ds.get("sent_home") or 0)
         users = int(ds.get("users") or 0)
@@ -62,7 +68,7 @@ def handle_admin_commands(ctx: TelegramCtx, *, pm) -> ProposedAction | None:
             f"Оплата: создано — {int(f.get('payment_created') or 0)}\n"
             f"Оплата: успешно — {int(f.get('payment_succeeded') or 0)}\n"
             f"Доступ: выдан — {int(f.get('access_granted') or 0)}\n"
-            f"Отправок контента: {int(f.get('audio_sent') or 0)}\n"
+            + (f"Отправок контента: {int(f.get('audio_sent') or 0)}\n" if audio else "")
         )
         return pm(text=txt, reply_markup=kb_staff_menu())
 

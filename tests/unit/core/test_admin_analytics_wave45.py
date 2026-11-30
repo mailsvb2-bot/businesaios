@@ -23,6 +23,9 @@ def ctx(**overrides):
         "moods": [],
         "cmd": None,
         "args": "",
+        # These cases render the audio-course screens, which exist only in that
+        # product scope (P1-30); ClientPlatform behaviour: tests/unit/telegram_p1b.
+        "state": SimpleNamespace(meta={"operator_flags": {"audio_course_admin": True}}),
     }
     values.update(overrides)
     return SimpleNamespace(**values)

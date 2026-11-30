@@ -3,10 +3,21 @@ from __future__ import annotations
 from dataclasses import replace
 
 from contracts.action_budget import ADMIN_ANALYTICS_ROUTES
-from core.policies.telegram.context import TelegramCtx
+from core.policies.telegram.context import TelegramCtx, operator_flag
 from core.policies.telegram.handlers.admin.analytics_helpers import deny_if_not_admin, staff_reply
 from core.policies.telegram.helpers import ProposedAction, propose
 from core.ux.telegram_keyboards import kb_back_main, kb_staff_menu
+
+
+# Audio-course screens (morning/evening sends, user states) belong only to the
+# audio-course product scope; ClientPlatform never shows them.
+_AUDIO_COURSE_CALLBACKS = frozenset({"admin:demo:brief", "admin:demo:full", "admin:state:last"})
+AUDIO_COURSE_ONLY_TEXT = ("Эти метрики относятся к аудио-курсу и в ClientPlatform не показываются.\n"
+                          "Показатели бизнеса: «📊 Показатели бизнеса».")
+
+
+def audio_course_scope(ctx) -> bool:
+    return operator_flag(ctx, "audio_course_admin")
 
 
 def handle_analytics(ctx: TelegramCtx, *, user_id: str, pm) -> ProposedAction | None:
@@ -18,11 +29,15 @@ def handle_analytics(ctx: TelegramCtx, *, user_id: str, pm) -> ProposedAction | 
             {"user_id": user_id, "op": "admin_analytics", "arg": ctx.callback_data,
              **({"callback_query_id": ctx.callback_query_id} if ctx.callback_query_id else {})},
         )
+    if ctx.callback_data in _AUDIO_COURSE_CALLBACKS and not audio_course_scope(ctx):
+        denied = deny_if_not_admin(ctx.is_admin, pm=pm)
+        return denied if denied is not None else staff_reply(pm=pm, text=AUDIO_COURSE_ONLY_TEXT)
     if ctx.callback_data in {"admin:demo:brief", "admin:demo:full"}:
         denied = deny_if_not_admin(ctx.is_admin, pm=pm)
         if denied is not None:
             return denied
-        ds = (ctx.admin_metrics.get("demo_summary") or {}) if isinstance(ctx.admin_metrics, dict) else {}
+        metrics = ctx.admin_metrics if isinstance(ctx.admin_metrics, dict) else {}
+        ds = metrics.get("demo_summary") or metrics.get("demo") or {}  # the read model stores it as "demo"
         sent_work = int(ds.get("sent_work") or 0)
         sent_home = int(ds.get("sent_home") or 0)
         users = int(ds.get("users") or 0)
@@ -66,9 +81,9 @@ def handle_analytics(ctx: TelegramCtx, *, user_id: str, pm) -> ProposedAction | 
             f"Оплата: создано — {int(f.get('payment_created') or 0)}\n"
             f"Оплата: успешно — {int(f.get('payment_succeeded') or 0)}\n"
             f"Доступ: выдан — {int(f.get('access_granted') or 0)}\n"
-            f"Отправок контента: {int(f.get('audio_sent') or 0)}\n"
+            + (f"Отправок контента: {int(f.get('audio_sent') or 0)}\n" if audio_course_scope(ctx) else "")
         )
-        return pm(text=txt, reply_markup=kb_staff_menu())
+        return pm(text=txt, reply_markup=kb_staff_menu(audio_course=audio_course_scope(ctx)))
 
     if ctx.callback_data == "admin:latency":
         if not ctx.is_admin:

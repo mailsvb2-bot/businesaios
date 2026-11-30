@@ -56,6 +56,11 @@ class CanonicalProcessWorkspace:
             "occurred_at": item.occurred_at.isoformat(), "source": item.source, "trust_weight": item.trust_weight,
         }
 
+    def suggest_observations(self, *, tenant_id: str, business_id: str) -> dict[str, object]:
+        suggest = getattr(self.evidence_source, "suggest_observations", None)
+        rows = suggest(tenant_id=tenant_id, business_id=business_id) if callable(suggest) else []
+        return {"business_id": business_id, "suggestions": rows, "status": "ok" if rows else "no_confirmed_events", "writes": "owner_confirms_each"}
+
     def discover(self, *, tenant_id: str, business_id: str) -> dict[str, object]:
         observations = self.evidence_source.load_process_observations(tenant_id=tenant_id, business_id=business_id)
         if not observations:

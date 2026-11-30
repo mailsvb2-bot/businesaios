@@ -517,7 +517,7 @@ def test_all_canonical_action_handler_refs_bind_real_owner_functions():
     assert SPECS["execute_plan@v1"].handler_ref.endswith("ActionHandlerRegistry.dispatch")
 
 
-def test_all_76_visible_telegram_callbacks_are_owned_by_real_handlers(monkeypatch):
+def test_visible_telegram_callbacks_in_both_product_scopes_are_owned_by_real_handlers(monkeypatch):
     from dataclasses import replace
 
     from core.policies.telegram.unified_policy import UnifiedTelegramPolicyV3
@@ -529,9 +529,17 @@ def test_all_76_visible_telegram_callbacks_are_owned_by_real_handlers(monkeypatc
     )
 
     monkeypatch.setattr(lp, "_configured_telegram_tenant_id", lambda: "tenant-one")
-    callbacks = _callbacks()
-    assert len(callbacks) == 76
-    for callback in callbacks:
+    from core.ux.keyboards.admin import kb_staff_menu
+
+    callbacks = set(_callbacks())
+    audio_callbacks = {button["callback_data"] for row in kb_staff_menu(audio_course=True)["inline_keyboard"]
+                       for button in row}
+    # ClientPlatform replaces three audio-only entries with one business KPI.
+    assert len(callbacks) == 74
+    assert "admin:kpi" in callbacks
+    assert audio_callbacks - callbacks == {"admin:demo:brief", "admin:demo:full", "admin:state:last"}
+    assert len(callbacks | audio_callbacks) == 77
+    for callback in sorted(callbacks | audio_callbacks):
         state = _verified_owner_state(_owner_update(callback))
         state = replace(state, user={**state.user, "roles": ["admin"]})
         proposal = UnifiedTelegramPolicyV3(admin_user_ids=("4001",)).propose(state)

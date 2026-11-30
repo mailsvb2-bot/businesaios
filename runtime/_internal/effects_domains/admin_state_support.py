@@ -59,6 +59,7 @@ def emit_toggle_event(
     field_name: str,
     field_value: str,
     enabled: bool,
+    business_id: str = "",
 ) -> dict[str, Any]:
     payload = {
         "tenant_id": str(tenant_id),
@@ -66,6 +67,8 @@ def emit_toggle_event(
         str(field_name): str(field_value),
         "enabled": bool(enabled),
     }
+    if business_id:  # P5-5: role bound to one business (admin_set_role@v1 business_id)
+        payload["business_id"] = str(business_id)
     event_log.emit(
         event_type=event_type,
         source="admin_state",
@@ -183,6 +186,7 @@ def perform_admin_toggle(
     channel: str,
     channel_policy: dict[str, Any] | None,
     event_log: Any,
+    scope_business_id: str = "",
 ) -> dict[str, Any]:
     tenant = assert_event_log_tenant(
         event_log,
@@ -209,6 +213,7 @@ def perform_admin_toggle(
         field_name=str(field_name),
         field_value=str(field_value),
         enabled=bool(enabled),
+        business_id=scope_business_id,
     )
     notification = send_optional_notification(
         owner,
@@ -224,6 +229,7 @@ def perform_admin_toggle(
         event_log=event_log,
     )
     external_ref = f"{event_type}:{tenant}:{decision_id}:{target_user_id}:{field_value}:{int(bool(enabled))}"
+    external_ref += f":{scope_business_id}" if scope_business_id else ""
     return {
         "ok": True,
         "status": "verified",

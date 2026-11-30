@@ -5,7 +5,29 @@ const empty = {
   campaign_goal: "", kind: "image", formats: ["square", "story"],
 };
 
-export function AdvertisingStudioWorkspace({ apiBase, apiKey, postJson }) {
+// P2-46: creative library over generated visuals and creative trials (default OFF).
+const CREATIVE_LIBRARY_ENABLED = import.meta.env.VITE_BAI_AD_CREATIVE_LIBRARY === "true";
+const TRIAL_STATUS = {
+  ready: "Есть победитель, ждёт проверки", insufficient_data: "Данных пока мало", no_clear_winner: "Явного победителя нет",
+  not_running: "Тест остановлен", attribution_not_ready: "Нет атрибуции заявок", exploration_floor_reached: "Распределение уже на пределе",
+  invalid_evidence: "Данные теста некорректны",
+};
+
+export function AdvertisingStudioWorkspace({ apiBase, apiKey, postJson, getJson }) {
+  const [library, setLibrary] = useState(null);
+  const loadLibrary = async () => {
+    if (!CREATIVE_LIBRARY_ENABLED || !apiKey || !getJson || busy) return;
+    setError("");
+    try {
+      const response = await getJson(apiBase.replace(/\/$/, "") + "/business-workspace/commercial/advertising/creatives/library", { "X-API-Key": apiKey });
+      if (response.spend_authorized !== false || !Array.isArray(response.visuals) || !Array.isArray(response.trials)) {
+        throw new Error("Сервер не подтвердил режим только чтения");
+      }
+      setLibrary(response);
+    } catch (reason) {
+      setError("Не удалось загрузить библиотеку креативов: " + reason.message);
+    }
+  };
   const [brief, setBrief] = useState(empty);
   const [drafts, setDrafts] = useState([]);
   const [error, setError] = useState("");
@@ -59,6 +81,16 @@ export function AdvertisingStudioWorkspace({ apiBase, apiKey, postJson }) {
           <p>{item.prompt}</p>
           <small>Код варианта: {item.creative_id}. Не отправлено генератору, не опубликовано.</small>
         </article>)}
+      </div> : null}
+      {CREATIVE_LIBRARY_ENABLED ? <div className="creative-library">
+        <h3>Библиотека креативов</h3>
+        <button type="button" className="ghost" disabled={!apiKey || busy} onClick={loadLibrary}>Показать библиотеку</button>
+        {library ? <>
+          <p className="muted-text">Созданные изображения: {library.visuals.length}. Тесты креативов: {library.trials.length}. Победителя применяет владелец после проверки; бюджеты не меняются.</p>
+          <ul>{library.visuals.map((item) => <li key={item.creative_key}>{item.title_key} · {item.style || "без стиля"} · {item.format || "формат не указан"}</li>)}</ul>
+          <ul>{library.trials.map((trial) => <li key={trial.trial_id}>Тест {trial.trial_id.slice(0, 8)}: {TRIAL_STATUS[trial.status] || trial.status}
+            {trial.winner_variant_id ? ` · лидирует ${trial.winner_variant_id}` : ""}{trial.applied_winner ? ` · применён ${trial.applied_winner}` : ""}</li>)}</ul>
+        </> : null}
       </div> : null}
     </section>
   );

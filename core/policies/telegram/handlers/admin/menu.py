@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from core.policies.telegram.context import TelegramCtx
+from core.policies.telegram.context import TelegramCtx, operator_flag
 from core.policies.telegram.helpers import ProposedAction
 from core.ux.callbacks import CB_ADMIN_MENU
 from core.ux.telegram_keyboards import kb_back_main, kb_staff_menu
@@ -15,8 +15,8 @@ def handle_admin_menu(ctx: TelegramCtx, *, pm) -> ProposedAction | None:
         text=(
             "🛠 Админ\n\n"
             "Выбери раздел.\n"
-            "Подсказка: можно пользоваться и командами: /admin /demo_stats /funnel /retention"
+            "Подсказка: можно пользоваться и командами: /admin /funnel /retention"
         ),
-        reply_markup=kb_staff_menu(),
+        reply_markup=kb_staff_menu(audio_course=operator_flag(ctx, "audio_course_admin")),
         track_event_type="admin_panel_opened",
     )

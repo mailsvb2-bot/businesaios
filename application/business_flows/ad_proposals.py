@@ -29,6 +29,9 @@ class AdDraft:
     approval_id: str = ""
     weekly_cap_minor: int = 0
     currency: str = "RUB"
+    target: dict[str, str] | None = None  # P4-1: verified account/campaign/ad group of this business
+    creative: dict[str, Any] | None = None  # P4-1: image uploaded to the cabinet and read back
+    publication: dict[str, Any] | None = None  # P4-1: actual cabinet status after the executor publish
 
 
 def replay(payloads: list[dict[str, Any]]) -> dict[str, AdDraft]:
@@ -43,6 +46,15 @@ def replay(payloads: list[dict[str, Any]]) -> dict[str, AdDraft]:
             d.weekly_cap_minor, d.currency = int(p["weekly_cap_minor"]), p["currency"]
         elif step == "ad_publish_blocked" and did in out:
             out[did].status = "blocked"
+        elif step == "ad_publish_authorized" and did in out:
+            out[did].status = "publish_authorized"
+            out[did].publication = p.get("publication") or out[did].publication
+        elif step == "ad_target_selected" and did in out:
+            out[did].target = {k: str(p[k]) for k in ("account_id", "campaign_id", "ad_group_id")}
+        elif step == "ad_creative_verified" and did in out:
+            out[did].creative = {k: p[k] for k in ("asset_id", "sha256", "size_bytes", "content_type", "image_hash", "account_id")}
+        elif step == "ad_publication_checked" and did in out:
+            out[did].publication = p["publication"]
         elif step == "ad_copy_edited" and did in out:
             out[did].title, out[did].text = p["title"], p["text"]
     return out
@@ -156,10 +168,94 @@ def publish_decision(
             if d.status != "blocked"
             else None,
         )
-    raise PermissionError("live_ad_publication_not_wired")  # deliberate: live path needs a reviewed gateway binding
+    from shared.env_access import env_bool
+
+    if not env_bool("BAI_PROMOTION_APPLY_ENABLED", False):  # P3-47, default OFF
+        raise PermissionError("live_ad_publication_not_wired")  # deliberate: live path needs a reviewed gateway binding
+    if d.status == "publish_authorized":
+        return "Публикация уже передана исполнителю.", None
+    # P3-47: executor-side handoff to the canonical reviewed gateway
+    # (bootstrap.ads_write_gateway.submit_reviewed_ad_publication): owner approval proof, durable
+    # reservation, provider add + authoritative read-back. Published only after that read-back.
+    return (
+        "✅ Одобренный лимит подтверждён. Публикация передана исполнителю; объявление считается "
+        "опубликованным только после подтверждения рекламным кабинетом.",
+        {"step": "ad_publish_authorized", "draft_id": d.draft_id, "approval_id": d.approval_id,
+         "weekly_cap_minor": d.weekly_cap_minor, "currency": d.currency, "provider": "yandex_direct",
+         "gateway": "bootstrap.ads_write_gateway.submit_reviewed_ad_publication"},
+    )
 
 
-STATUS = {"draft": "черновик", "awaiting_approval": "ждёт согласия", "blocked": "одобрено, публикация заблокирована"}
+def approval_verifier(approvals: dict[str, ad.Approval], d: AdDraft):
+    """P4-1: owner-approval proof for the reviewed gateway: the approved exact-cap approval of THIS draft and
+    an unchanged copy (title/text/url). Returns ``True`` only; anything else fails closed."""
+    from application.business_flows.automation_policy import authorize
+
+    def verify(*, approval_reference: str, payload: dict[str, Any], **_: Any) -> bool:
+        if approval_reference != d.approval_id or not isinstance(payload, dict):
+            return False
+        if (payload.get("name"), payload.get("text"), payload.get("href")) != (d.title, d.text, d.url):
+            return False
+        try:
+            authorize(approvals, d.approval_id, title=approval_title(d.title, d.weekly_cap_minor, d.currency),
+                      amount_minor=d.weekly_cap_minor)
+        except PermissionError:
+            return False
+        return True
+
+    return verify
+
+
+def target_fact(drafts: dict[str, AdDraft], arg: str, groups: list[dict[str, Any]]) -> dict[str, Any]:
+    """``N | account | campaign_id | ad_group_id`` -> selection fact, only if the cabinet read-back lists that
+    group under that campaign (IDs come from the owner's cabinet, never invented)."""
+    parts = [x.strip() for x in str(arg or "").split("|")]
+    if len(parts) != 4 or not all(parts) or not parts[2].isdecimal() or not parts[3].isdecimal():
+        raise ValueError("формат: /ad_target N | логин кабинета | ID кампании | ID группы")
+    d = by_ref(drafts, parts[0])
+    if not any(str(g.get("ad_group_id")) == parts[3] and str(g.get("campaign_id")) == parts[2] for g in groups):
+        raise ValueError("группа не найдена в этой кампании кабинета")
+    return {"step": "ad_target_selected", "draft_id": d.draft_id, "account_id": parts[1], "campaign_id": parts[2], "ad_group_id": parts[3]}
+
+
+def creative_fact(d: AdDraft, readback: dict[str, Any], content_type: str) -> dict[str, Any]:
+    if d.target is None:
+        raise ValueError("сначала выберите кампанию и группу: /ad_target")
+    return {"step": "ad_creative_verified", "draft_id": d.draft_id, "account_id": d.target["account_id"],
+            "asset_id": stable_id("adasset", d.draft_id, str(readback["sha256"])), "sha256": str(readback["sha256"]),
+            "size_bytes": int(readback["size_bytes"]), "content_type": content_type, "image_hash": str(readback["image_hash"])}
+
+
+def publication_params(d: AdDraft, approvals: dict[str, ad.Approval], *, business_id: str) -> dict[str, Any]:
+    """Executor params for the governed Direct publish; the approval snapshot comes from the canonical projection."""
+    if d.target is None or d.creative is None or d.creative.get("account_id") != d.target["account_id"]:
+        raise ValueError("сначала выберите кампанию и группу (/ad_target) и загрузите изображение (/ad_creative)")
+    ap_ = approvals[d.approval_id]
+    return {"business_id": business_id, **d.target, "publication_job_id": d.draft_id, "approval_reference": d.approval_id,
+            "title": d.title, "text": d.text, "url": d.url, "image_hash": d.creative["image_hash"],
+            "asset": {k: d.creative[k] for k in ("asset_id", "sha256", "size_bytes", "content_type")},
+            "approval": {"status": ap_.status, "title": ap_.title, "amount_minor": int(ap_.amount_minor)},
+            "draft": {"weekly_cap_minor": d.weekly_cap_minor, "currency": d.currency}}
+
+
+def publication_outcome(out: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Executor effect result -> (owner text, publication record). Published only on cabinet read-back."""
+    res = dict(out.get("result") or {})
+    if out.get("status") == "dry_run":
+        return "🔒 Провайдер рекламы в режиме без сети: публикация не выполнялась.", {"status": "dry_run"}
+    if res.get("status") == "verified":
+        oid = str(res.get("provider_object_id"))
+        return f"✅ Объявление опубликовано и подтверждено кабинетом (ID {oid}).", {"status": "verified", "provider_object_id": oid}
+    reason = str(res.get("reason") or res.get("error") or out.get("error") or "provider_error")[:60]
+    oid = str(res.get("provider_object_id") or "")
+    if reason == "provider_publication_unconfirmed" and oid:
+        return (f"⏳ Объявление создано (ID {oid}), кабинет ещё не подтвердил показ (статус {res.get('provider_status')}). "
+                "Проверить: /ad_status N", {"status": "pending", "provider_object_id": oid, "reason": reason})
+    return f"⛔ Публикация не выполнена: {reason}. Деньги не тратятся.", {"status": "blocked", "reason": reason}
+
+
+STATUS = {"draft": "черновик", "awaiting_approval": "ждёт согласия", "blocked": "одобрено, публикация заблокирована",
+          "publish_authorized": "передано исполнителю, ждёт подтверждения кабинета"}
 
 
 def list_text(drafts: dict[str, AdDraft], approvals: dict[str, ad.Approval]) -> str:

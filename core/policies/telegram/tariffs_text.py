@@ -3,15 +3,16 @@ from __future__ import annotations
 from typing import Any
 
 
+_SCOPE_TITLES = {"monthly": "Ежемесячно", "month": "Ежемесячно", "yearly": "Ежегодно", "year": "Ежегодно",
+                 "once": "Разово", "one_time": "Разово"}
+
+
 def scope_hint(scope: str) -> str:
+    """Billing period of a ClientPlatform plan; audio-course rhythms are not a tariff scope here."""
     s = (scope or "").strip().lower()
-    if s == "morning":
-        return "Утро"
-    if s == "evening":
-        return "Вечер"
-    if s == "both":
-        return "Утро+Вечер"
-    return s or "Тариф"
+    if s in {"morning", "evening", "both"}:
+        return ""
+    return _SCOPE_TITLES.get(s, "")
 
 
 def build_plan_confirmation_text(plan: dict[str, Any]) -> str:
@@ -40,9 +41,10 @@ def build_plan_confirmation_text(plan: dict[str, Any]) -> str:
     if days:
         lines.append(f"Длительность: {days} дней")
         lines.append("")
-    lines.append("Расписание:")
-    lines.append(schedule if schedule else "По выбранному ритму (утро/вечер).")
-    lines.append("")
+    if schedule:
+        lines.append("Расписание:")
+        lines.append(schedule)
+        lines.append("")
     lines.append("Условия:")
     lines.append(terms if terms else "Оплата разовая. Доступ выдаётся автоматически после успешной оплаты.")
     lines.append("")

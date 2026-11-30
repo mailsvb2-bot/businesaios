@@ -14,7 +14,7 @@ from contracts.customer import CustomerNotFound, CustomerStatus
 CANON_PHASE18_COMMERCIAL_OWNER_API = True
 
 
-def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, customers=None, scene_agent=None):
+def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, customers=None, scene_agent=None, event_store=None):
     def scope(request):
         _, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         return tenant, business
@@ -56,11 +56,48 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 "campaign_launched": False, "spend_authorized": False,
                 "creatives": [asdict(item) for item in variants]}
 
+    @router.get("/business-workspace/commercial/advertising/creatives/library", tags=["business-workspace"])
+    async def ad_creative_library(request: Request):
+        """P2-46: read-only library of generated visuals and creative trials (default OFF)."""
+        from application.business_flows import creative_winner
+        from application.business_flows.projection import flow_payloads
+        from config.env_flags import env_bool
+
+        if not env_bool("BAI_AD_CREATIVE_LIBRARY_ENABLED", False) or event_store is None:
+            raise HTTPException(status_code=404, detail="ad_creative_library_disabled")
+        tenant, business = scope(request)
+
+        def facts(event_type):  # main's rule: facts without business_id stay out of business projections
+            return flow_payloads(event_store, tenant_id=tenant, event_type=event_type, business_id=business)
+        return {"tenant_id": tenant, "business_id": business,
+                **creative_winner.library(visual_facts=facts("event_series@v1"), trial_facts=facts("business_admin@v1"))}
+
+    @router.get("/business-workspace/commercial/ad-spend/confirmed", tags=["business-workspace"])
+    async def confirmed_ad_spend(request: Request):
+        """P3-38: ad spend only from provider readouts recorded by the executor (never owner-entered numbers)."""
+        from application.business_flows import ad_spend_guard as sg
+        from application.business_flows import event_series as es
+        from application.business_flows.projection import flow_payloads
+        from config.env_flags import env_bool
+
+        if not env_bool("BAI_CONFIRMED_AD_SPEND_ENABLED", False) or event_store is None:  # default OFF
+            raise HTTPException(status_code=404, detail="confirmed_ad_spend_disabled")
+        principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
+        spend = sg.confirmed_spend(es.expand(flow_payloads(event_store, tenant_id=tenant, event_type="event_series@v1")), business_id=business)
+        return {"tenant_id": tenant, "business_id": business, **spend,
+                "sync_action": {"endpoint": "/actions/execute", "action_type": "event_series@v1", "op": "spend_sync",
+                                "tenant_id": tenant, "business_id": business,
+                                "actor_id": str(getattr(principal, "actor_id", "") or getattr(principal, "subject", "") or "")}}
+
     @router.get("/business-workspace/commercial/leads", tags=["business-workspace"])
     async def list_commercial_leads(request: Request):
-        tenant, business = scope(request)
+        from config.env_flags import env_bool
+
+        principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         leads = purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
-        return {"leads": [
+        work = env_bool("BAI_LEAD_WORK_ENABLED", False)  # D1, default OFF
+        notes = getattr(purchases.leads, "notes", None) if work else None
+        payload = {"leads": [
             {
                 "lead_id": lead.lead_id,
                 "customer_id": lead.customer_id,
@@ -70,10 +107,19 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 "sales_stage": lead.status,
                 "lifecycle_status": lead.lifecycle_status.value,
                 "updated_at_ms": lead.updated_at_ms,
+                **({"assignee": lead.assignee, "next_contact_at_ms": lead.next_contact_at_ms,
+                    "notes": notes(tenant_id=tenant, business_id=business, lead_id=lead.lead_id, limit=5) if callable(notes) else []} if work else {}),
             }
             for lead in leads
             if lead.customer_id and lead.conversation_id and lead.channel
         ]}
+        if work:
+            # Changes go through DecisionCore + executor (sales_pipeline@v1 crm_* ops) into LeadRegistry.
+            payload["work"] = {"endpoint": "/actions/execute", "action_type": "sales_pipeline@v1", "tenant_id": tenant,
+                               "business_id": business, "actor_id": str(getattr(principal, "actor_id", "") or getattr(principal, "subject", "") or ""),
+                               "ops": ["crm_take", "crm_assign", "crm_note", "crm_stage", "crm_next"],
+                               "stages": ["new", "contacted", "qualified", "offer_presented", "won", "lost", "do_not_contact"]}
+        return payload
 
     @router.get("/business-workspace/commercial/ad-cabinet", tags=["business-workspace"])
     async def read_ad_cabinet(request: Request):
@@ -476,6 +522,31 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             if order.order_kind == "commercial_program":
                 result.append(_order_status(purchases, tenant, business, order.order_id, checkout=checkout))
         return {"orders": result}
+
+    @router.get("/business-workspace/commercial/reconciliation", tags=["business-workspace"])
+    async def commercial_reconciliation(request: Request):
+        """P3-49: business invoices vs PSP-confirmed facts through the canonical billing reconciler."""
+        from billing.reconciliation_service import BillingReconciliationService
+        from config.env_flags import env_bool
+
+        if not env_bool("BAI_COMMERCIAL_RECONCILIATION_ENABLED", False):  # default OFF
+            raise HTTPException(status_code=404, detail="commercial_reconciliation_disabled")
+        tenant, business = scope(request)
+        invoices, verified = [], []
+        for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business):
+            if order.order_kind != "commercial_program":
+                continue
+            row = _order_status(purchases, tenant, business, order.order_id, checkout=checkout)
+            invoices.append(purchases.invoices.get(tenant_id=tenant, business_id=business, invoice_id=row["invoice_id"]))
+            if row["provider_verified"]:
+                verified.append(row["invoice_id"])
+        report = BillingReconciliationService().reconcile_commercial(
+            tenant_id=tenant, business_id=business, invoices=invoices, psp_verified_invoice_ids=verified)
+        return {"tenant_id": tenant, "business_id": business, "clean": report.is_clean, "invoices_checked": len(invoices),
+                "psp_verified": len(verified), "ledger_source": "billing.invoice_registry",
+                "drifts": [{"drift_key": d.drift_key, "expected_minor": d.expected_minor, "observed_minor": d.observed_minor,
+                            "delta_minor": d.delta_minor, "severity": d.severity, "invoice_id": d.details.get("invoice_id")}
+                           for d in report.drifts]}
 
     @router.get("/business-workspace/commercial/orders/{order_id}", tags=["business-workspace"])
     async def get_order(order_id: str, request: Request):

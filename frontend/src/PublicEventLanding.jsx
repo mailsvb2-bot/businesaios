@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import "./EventLandingWorkspace.css";
 
-const PUBLIC_BRAND = import.meta.env.VITE_BAI_PUBLIC_BRAND_CLIENTPLATFORM === "true" ? "ClientPlatform" : "BusinessAIOS";
+// P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
+const PUBLIC_BRAND = "ClientPlatform";
 function SafeList({ items }) {
   return Array.isArray(items) && items.length
     ? <ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul>
@@ -49,6 +50,10 @@ export function PublicEventLanding({ apiBase, identity }) {
   const [receipt, setReceipt] = useState("");
   const [registrationError, setRegistrationError] = useState("");
   const [registering, setRegistering] = useState(false);
+  // P3-45: the server offers the versioned reminder-consent text only when the feature is on; unchecked by default.
+  const [reminderOffer, setReminderOffer] = useState(null);
+  const [reminderConsent, setReminderConsent] = useState(false);
+  const [revokeStatus, setRevokeStatus] = useState("");
   const pendingRegistration = useRef(null);
   const registrationEndpoint = apiBase.replace(/\/$/, "") + "/public-site/events/"
     + encodeURIComponent(identity.tenantId) + "/" + encodeURIComponent(identity.businessId)
@@ -66,18 +71,34 @@ export function PublicEventLanding({ apiBase, identity }) {
       const response = await fetch(registrationEndpoint, {
         method: "POST", credentials: "omit", cache: "no-store",
         headers: { "Content-Type": "application/json", "X-Idempotency-Key": pendingRegistration.current.key },
-        body: JSON.stringify({ email: normalizedEmail, consent: true })
+        body: JSON.stringify(reminderOffer
+          ? { email: normalizedEmail, consent: true, reminder_consent: reminderConsent, reminder_consent_version: reminderOffer.version }
+          : { email: normalizedEmail, consent: true })
       });
       const data = await response.json();
       if (!response.ok || !data.ok || data.delivery_enabled !== false || data.payment_status !== "not_requested") {
         throw new Error("Сервер не подтвердил заявку.");
       }
-      setReceipt("Заявка на участие получена.");
+      setReceipt(data.reminder_contact_stored ? "Заявка получена. Пришлём напоминание на этот e-mail." : "Заявка на участие получена.");
       pendingRegistration.current = null;
     } catch (error) {
       setRegistrationError(error.message || "Не удалось отправить заявку. Попробуйте снова.");
     } finally {
       setRegistering(false);
+    }
+  };
+
+  const revokeReminders = async () => {
+    try {
+      const response = await fetch(registrationEndpoint.replace(/\/registrations$/, "/reminder-consent/revoke"), {
+        method: "POST", credentials: "omit", cache: "no-store", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: String(email).trim().toLowerCase() })
+      });
+      if (!response.ok) throw new Error();
+      setRevokeStatus("Согласие отозвано, адрес удалён.");
+      setReminderConsent(false);
+    } catch {
+      setRevokeStatus("Не удалось отозвать согласие. Попробуйте снова.");
     }
   };
 
@@ -93,6 +114,7 @@ export function PublicEventLanding({ apiBase, identity }) {
         if (!response.ok) throw new Error(response.status === 404 ? "Страница ещё не опубликована или недоступна." : "Страница временно недоступна.");
         const payload = await response.json();
         if (!payload.ok || !payload.content) throw new Error("Публикация не подтверждена сервером.");
+        if (active) setReminderOffer(payload.reminder_consent && payload.reminder_consent.version ? payload.reminder_consent : null);
         return payload.content;
       })
       .then((content) => { if (active) setState({ loading: false, content, error: "" }); })
@@ -117,11 +139,15 @@ export function PublicEventLanding({ apiBase, identity }) {
           </label>
           <label><input type="checkbox" required checked={consent} disabled={registering || Boolean(receipt)}
             onChange={(event) => setConsent(event.target.checked)} /> Согласен на регистрацию заявки на это мероприятие</label>
+          {reminderOffer ? <label><input type="checkbox" checked={reminderConsent} disabled={registering || Boolean(receipt)}
+            onChange={(event) => setReminderConsent(event.target.checked)} /> {reminderOffer.text}</label> : null}
           <button type="submit" disabled={!consent || registering || Boolean(receipt)}>
             {registering ? "Отправляем…" : "Оставить заявку"}
           </button>
           {receipt ? <p role="status">{receipt} Напоминания и оплата здесь пока не подключены.</p> : null}
           {registrationError ? <p role="alert">{registrationError}</p> : null}
+          {reminderOffer ? <p><button type="button" disabled={!email} onClick={revokeReminders}>Отозвать согласие на напоминания</button>
+            {revokeStatus ? <span role="status"> {revokeStatus}</span> : null}</p> : null}
         </form>
       </> : null}
       <p className="event-public-footer">Данные страницы получены из опубликованной версии мероприятия.</p>

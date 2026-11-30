@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import "./BusinessIntelligencePanel.css";
-import { buildIntelligenceNextSteps } from "./intelligenceNextSteps.js";
+import { buildIntelligenceNextSteps, nextStepReadiness, openNextStepWorkflow } from "./intelligenceNextSteps.js";
 
-const PUBLIC_BRAND = import.meta.env.VITE_BAI_PUBLIC_BRAND_CLIENTPLATFORM === "true" ? "ClientPlatform" : "BusinessAIOS";
+// P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
+const PUBLIC_BRAND = "ClientPlatform";
 const AD_CABINET_REFRESH_ENABLED = import.meta.env.VITE_BAI_AD_CABINET_REFRESH === "true";
 const REASON_COPY = {
   low_offer_ctr: "Мало переходов после показа предложения",
@@ -66,7 +67,7 @@ function PatternList({ title, items, empty }) {
   return <div className="intelligence-list"><strong>{title}</strong>{items?.length ? <ul>{items.slice(0, 5).map((item) => <li key={String(item)}>{humanText(item)}</li>)}</ul> : <small>{empty}</small>}</div>;
 }
 
-export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunGoal, onPrepareAction, onOpenSurface, onLoadAdCabinet, onSyncAdCabinet }) {
+export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunGoal, onPrepareAction, onOpenSurface, onLoadAdCabinet, onSyncAdCabinet, onOpenWorkflow, readinessFacts }) {
   const [snapshot, setSnapshot] = useState({ analytics: null, memory: null, recentRuns: [], errors: [] });
   const [loading, setLoading] = useState(Boolean(enabled));
   const [loadError, setLoadError] = useState("");
@@ -215,7 +216,8 @@ export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunG
         <p className="muted-text">Шаги появляются только из текущих диагнозов Analytics. Нажатие «Разобрать» передаёт цель существующему DecisionCore в режиме советника; оно не отправляет сообщения, не меняет рекламу и не тратит деньги.</p>
         <div className="next-step-grid">{nextSteps.map((step) => <div className="next-step-card" key={step.reason}>
           <div><small>Почему сейчас</small><strong>{step.title}</strong><p>{step.why}</p></div>
-          <div className="next-step-actions"><button type="button" className="primary small" disabled={!enabled || goalBusy} onClick={() => runGoal(step.goal)}>{goalBusy && goal === step.goal ? "Разбираем…" : "Разобрать с DecisionCore"}</button><button type="button" className="ghost small" disabled={!onOpenSurface} onClick={() => onOpenSurface?.(step.surfaceId)}>{step.surfaceLabel}</button></div>
+          <div className="next-step-actions"><button type="button" className="primary small" disabled={!enabled || goalBusy} onClick={() => runGoal(step.goal)}>{goalBusy && goal === step.goal ? "Разбираем…" : "Разобрать с DecisionCore"}</button><button type="button" className="ghost small" disabled={!onOpenWorkflow && !onOpenSurface} onClick={() => (onOpenWorkflow ? openNextStepWorkflow(step, readinessFacts || {}, onOpenWorkflow) : onOpenSurface?.(step.surfaceId))}>{step.surfaceLabel}</button></div>
+          {onOpenWorkflow ? <span className={`status-pill readiness-${nextStepReadiness(step, readinessFacts || {}).state}`}>{nextStepReadiness(step, readinessFacts || {}).label}</span> : null}
         </div>)}</div>
       </article> : null}
 
@@ -255,6 +257,65 @@ export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunG
         {goalError ? <div className="error-box inline-error" role="alert">{goalError}</div> : null}
         {outcome ? <div className={`goal-outcome ${outcome.kind}`} role="status"><strong>{outcome.title}</strong><p>{outcome.text}</p>{goalStep?.action ? <small>Следующий шаг: {humanText(goalStep.action)}</small> : null}{handoffEligible ? <div className="goal-handoff"><button type="button" className="primary small" disabled={handoffBusy || !onPrepareAction} onClick={prepareGoalAction}>{handoffBusy ? "Проверяем решение…" : "Передать как черновик в Центр действий"}</button><small>{PUBLIC_BRAND} сначала сверит run/decision/action с серверным ledger. Отправки и approval на этом шаге нет.</small></div> : null}{handoffError ? <div className="error-box inline-error" role="alert">{handoffError}</div> : null}<details><summary>Техническое доказательство решения</summary><pre>{JSON.stringify(goalResult, null, 2)}</pre></details></div> : null}
       </article>
+    </section>
+  );
+}
+
+// P2-38: owner start dashboard. Only facts the workspace already proved: inbound messages from the
+// communications journal, purchase events from Business Analytics (amount only under the strict
+// minor-unit contract), AI token spend from the single budget owner, open approvals and channel
+// failures. Unknown values are shown as unknown, never as zero. Presentation only: no execution.
+export function OwnerStartDashboard({ enabled, onLoad, inquiries, pendingApprovals, channelErrors, channelsNeedingAction, onOpenStep, onSyncAdSpend }) {
+  const [facts, setFacts] = useState({ analytics: null, aiBudget: null });
+  const [syncNote, setSyncNote] = useState("");
+  const [loading, setLoading] = useState(Boolean(enabled));
+  useEffect(() => {
+    let cancelled = false;
+    if (!enabled || !onLoad) { setLoading(false); return undefined; }
+    setLoading(true);
+    Promise.resolve(onLoad()).then((next) => { if (!cancelled) setFacts({ analytics: next?.analytics || null, aiBudget: next?.aiBudget || null, adSpend: next?.adSpend || null, lessons: next?.lessons || null }); })
+      .catch(() => { if (!cancelled) setFacts({ analytics: null, aiBudget: null }); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [enabled, onLoad]);
+  const business = facts.analytics?.business || {};
+  const revenue = business.revenue || {};
+  const meta = business.metadata || {};
+  const currency = String(meta.revenue_currency || "").trim().toUpperCase();
+  const successCount = Number(revenue.purchase_success_count);
+  const amountReady = Number.isSafeInteger(successCount) && successCount > 0 && meta.revenue_money_status === "verified_minor_units" && currency && Number.isSafeInteger(Number(meta.revenue_minor_total));
+  const today = Array.isArray(facts.aiBudget?.periods) ? facts.aiBudget.periods.find((row) => row.period === "day") : null;
+  const nextStep = buildIntelligenceNextSteps(business.diagnosis?.reasons || [])[0] || null;
+  // P3-38: ad spend only from cabinet readouts recorded by the executor; owner-entered numbers are never shown here.
+  const adSpend = facts.adSpend?.status === "confirmed" ? facts.adSpend : null;
+  const adSpendText = adSpend ? Object.entries(adSpend.totals_minor || {}).map(([cur, minor]) => moneyFromMinor(Number(minor), cur)).join(" + ") : "";
+  const syncAdSpend = async () => {
+    if (!onSyncAdSpend || !facts.adSpend?.sync_action) return;
+    try {
+      const outcome = await onSyncAdSpend(facts.adSpend.sync_action);
+      setSyncNote(outcome?.ok === true || String(outcome?.status || "").toLowerCase() === "ok" ? "Запрос к кабинету выполнен. Обновите сводку." : "Кабинет не ответил подтверждёнными данными.");
+    } catch {
+      setSyncNote("Не удалось запросить кабинет.");
+    }
+  };
+  const known = (value) => (value === null || value === undefined || !Number.isFinite(Number(value)) ? "—" : metric(value));
+  return (
+    <section className="panel owner-start-panel" aria-labelledby="owner-start-title">
+      <div className="panel-title-row"><div><p className="eyebrow">Главная</p><h2 id="owner-start-title">Сводка владельца</h2></div><span className="privacy-badge">{loading ? "Обновляем…" : "Только подтверждённые факты"}</span></div>
+      <div className="sales-metrics owner-start-metrics">
+        <article><small>Новые обращения</small><strong>{known(inquiries)}</strong><span>{inquiries === null || inquiries === undefined ? "центр сообщений выключен или недоступен" : "входящие из журнала сообщений"}</span></article>
+        <article><small>Продажи</small><strong>{known(revenue.purchase_success_count)}</strong><span>{amountReady ? moneyFromMinor(Number(meta.revenue_minor_total), currency) : "сумма только при строгих minor units"}</span></article>
+        <article><small>Расходы</small><strong>{today && Number.isFinite(Number(today.spent_tokens)) ? `${metric(today.spent_tokens)} ток.` : "—"}</strong><span>{today ? "ИИ сегодня; рекламный расход без подтверждённого источника не показываем" : "нет подтверждённого источника расходов"}</span></article>
+        {facts.adSpend ? <article><small>Реклама (из кабинета)</small><strong>{adSpend ? adSpendText : "—"}</strong>
+          <span>{adSpend ? `${adSpend.date_from} — ${adSpend.date_to}, кампаний: ${adSpend.campaigns}` : "нет подтверждённых данных кабинета"}</span>
+          {facts.adSpend.sync_action ? <button type="button" className="ghost small" onClick={syncAdSpend}>Обновить из кабинета</button> : null}
+          {syncNote ? <span role="status">{syncNote}</span> : null}</article> : null}
+        {facts.lessons ? <article><small>Пройдено уроков</small><strong>{known(facts.lessons.lessons_completed)}</strong>
+          <span>учеников: {known(facts.lessons.learners)} · по каноническим событиям</span></article> : null}
+        <article><small>Ждут подтверждения</small><strong>{known(pendingApprovals)}</strong><span>решения владельца</span></article>
+        <article><small>Ошибки каналов</small><strong>{known(channelErrors)}</strong><span>{channelsNeedingAction ? `требуют действия: ${channelsNeedingAction}` : "по ответам провайдеров"}</span></article>
+      </div>
+      <div className="owner-start-next" role="status"><strong>Следующее действие</strong>{nextStep ? <><span>{nextStep.title}. {nextStep.why}</span><button type="button" className="primary small" disabled={!onOpenStep} onClick={() => onOpenStep?.(nextStep)}>{nextStep.surfaceLabel}</button></> : <span>По текущим фактам срочных действий нет. Рекомендации появятся только из диагнозов аналитики.</span>}</div>
     </section>
   );
 }

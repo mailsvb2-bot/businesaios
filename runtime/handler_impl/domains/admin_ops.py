@@ -32,9 +32,34 @@ def _card_outcome(*, delivery: Any, ok: bool, card: dict[str, Any] | None = None
     }
 
 
-def handle_admin_set_role(payload, effects, env):
+def _role_business_scope(payload, *, event_store) -> tuple[dict[str, str], dict[str, Any] | None]:
+    """P5-5: optional business_id binds the role to ONE active Organization of the tenant (canonical list).
+    Admin stays tenant-wide; flag off -> business-scoped grants are rejected (pre-P5 contract)."""
+    from application.organization.registry import active_businesses
+    from core.admin.roles_read_model import business_role_bindings_enabled
+
+    business = str(payload.get("business_id") or "").strip()
+    if not business:
+        return {}, None
+    reject = lambda reason: ({}, {"ok": False, "status": "rejected", "reason": reason})  # noqa: E731
+    if not business_role_bindings_enabled():
+        return reject("business_role_bindings_disabled")
+    if str(payload.get("role") or "").strip().lower() == "admin":
+        return reject("admin_role_is_tenant_wide")
+    if event_store is None or business not in dict(active_businesses(event_store, tenant_id=required_str(payload, "tenant_id"))):
+        return reject("business_not_active_organization")
+    return {"business_id": business}, None
+
+
+def handle_admin_set_role(payload, effects, env, *, event_store=None):
     payload = require_mapping(payload)
-    return effects.admin_set_role( decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+    scope, rejected = _role_business_scope(payload, event_store=event_store)
+    if rejected:
+        return rejected
+    return effects.admin_set_role(
+        **scope,
+        decision_id=env.decision.decision_id,
+        correlation_id=env.decision.correlation_id,
         tenant_id=required_str(payload, "tenant_id"),
         admin_id=required_str(payload, "admin_id"),
         target_user_id=required_str(payload, "target_user_id"),
@@ -165,11 +190,20 @@ def handle_admin_user_card(payload, effects, env, *, event_store):
     return _card_outcome(delivery=delivery, ok=True, card=card)
 
 
-def render_admin_analytics(*, event_store, tenant_id: str, route: str, now_ms: int | None = None) -> str:
+def render_admin_analytics(*, event_store, tenant_id: str, route: str, now_ms: int | None = None,
+                           business_id: str = "") -> str:
     if route not in ADMIN_ANALYTICS_ROUTES:
         raise ValueError("unsupported_admin_analytics_route")
     if not tenant_id or tenant_id == "unknown":
         raise ValueError("admin_analytics_tenant_required")
+
+    if route == "admin:kpi":  # P1-30: ClientPlatform owner KPIs (business facts scoped to this business)
+        from core.admin.read_models.traffic import business_kpi_summary
+
+        k = business_kpi_summary(event_store, tenant_id=tenant_id, business_id=str(business_id or ""), now_ms=now_ms)
+        return ("📊 Показатели бизнеса (30 дней)\n\n" f"🧲 Лиды: {k['leads']}\n" f"💬 Обращения клиентов: {k['inquiries']}\n"
+                f"🧾 Сделки и заказы: {k['orders']}\n" f"💳 Оплаты: {k['payments']}\n"
+                f"💸 Расходы (записи): {k['expenses']}\n" f"🤖 Действия ИИ: {k['ai_actions']}")
 
     if route == "admin:segments":
         s = read_model.segments_summary(event_store, tenant_id=tenant_id, days=30, now_ms=now_ms)
@@ -199,3 +233,243 @@ def render_admin_analytics(*, event_store, tenant_id: str, route: str, now_ms: i
         ratio = 100 if key == "tariffs_viewed" else rates.get(key, 0)
         lines.append(f"{label}: {counts.get(key, 0)} ({ratio}%)")
     return "\n".join(lines)
+
+
+def member_businesses(event_store, *, tenant_id: str, actor: str) -> dict[str, str]:
+    """Active Organizations of the tenant this actor may work in (P5-5 role bindings over admin_role_set;
+    tenant owners keep all). The one access list for every business-scoped gate (sales, bookings)."""
+    from application.organization.registry import active_businesses
+    from core.admin.roles_read_model import allowed_businesses, platform_admin
+
+    return allowed_businesses(event_store, tenant_id=tenant_id, user_id=actor, is_platform_admin=platform_admin(actor),
+                              active=dict(active_businesses(event_store, tenant_id=tenant_id)))
+
+
+def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op, arg, send):
+    """D1: canonical LeadRegistry work (take/assign/note/stage/next contact) after DecisionCore.
+
+    Default-OFF (BAI_LEAD_WORK_ENABLED); this executor op is the registry's only caller.
+    Web callers (channel=web) get a structured result, Telegram callers a short reply.
+    """
+    from pathlib import Path
+
+    from application.lead.registry import LeadRegistry, parse_lead_work
+    from config.env_flags import env_bool
+    from core.admin import roles_read_model as rr
+    from reliability.idempotency_store import JsonlIdempotencyStore
+
+    tenant_id, actor = required_str(body, "tenant_id"), required_str(body, "user_id")
+    business_id = str(body.get("business_id") or "").strip()
+
+    def result(ok, reason="", lead=None):
+        if str(body.get("channel") or "") == "web":
+            return {"ok": bool(ok), "status": "ok" if ok else "rejected", "reason": reason, "lead": lead or {}}
+        text = "✅ Лид обновлён" if ok else f"⚠️ Не получилось: {reason}"
+        return send(body, effects, env, text=text, event_type=None, event_payload=None, ok=bool(ok), reason=reason)
+
+    if not env_bool("BAI_LEAD_WORK_ENABLED", False):
+        return result(False, "lead_work_disabled")
+    if not business_id or not lead_idempotency_path:
+        return result(False, "business_scope_required")
+    members = set(rr.team_roles_snapshot(event_store, tenant_id=tenant_id)) | {actor}
+    try:
+        lead_id, change = parse_lead_work(op, arg, actor=actor, members=members)
+        registry = LeadRegistry(event_store=event_store, idempotency_store=JsonlIdempotencyStore(Path(lead_idempotency_path)))
+        lead = registry.record_work(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id, actor_id=actor,
+                                    idempotency_key=f"lead-work:{env.decision.decision_id}",
+                                    event_metadata={"decision_id": str(env.decision.decision_id)}, **change)
+    except LookupError:
+        return result(False, "lead_not_found")
+    except (ValueError, RuntimeError) as exc:
+        return result(False, str(exc)[:120] or "lead_work_rejected")
+    return result(True, lead={"lead_id": lead.lead_id, "sales_stage": lead.status, "assignee": lead.assignee,
+                              "next_contact_at_ms": lead.next_contact_at_ms, "updated_at_ms": lead.updated_at_ms})
+
+
+DIRECT_OPS = frozenset({"ad_targets", "ad_target", "ad_creative", "ad_status"})
+
+
+def _direct_ad_op(body, effects, env, drafts, approvals, op, arg):
+    """P4-1: Yandex Direct steps of business_admin@v1 (after DecisionCore, in the executor). Reads go through
+    AdsReadService, the image upload and the publish through the executor ad provider -> the same AdsWriteGateway.
+    Returns (owner text, one business_admin fact or None). Flag BAI_ADS_PER_CONNECTION_READINESS_ENABLED."""
+    from application.business_flows import ad_proposals as ap
+    from application.business_flows.projection import stable_id
+
+    business = str(body.get("business_id") or "").strip()
+    if not business:
+        return "Выберите бизнес: кабинет Директа привязан к конкретному бизнесу.", None
+
+    def act(action, params, key=""):
+        return dict(effects.ad_provider_action(
+            decision_id=str(env.decision.decision_id), correlation_id=str(env.decision.correlation_id),
+            tenant_id=str(body["tenant_id"]), user_id=str(body["user_id"]), action=action,
+            params={"business_id": business, **params}, idempotency_key=key) or {})
+
+    def read(action, params, key=""):
+        out = act(action, params, key)
+        if out.get("status") == "dry_run":
+            raise LookupError("провайдер рекламы в режиме без сети (BAI_AD_SPEND_PROVIDER_ENABLED выключен)")
+        if not out.get("ok") or not (out.get("result") or {}).get("ok"):
+            raise LookupError(f"нет доступа к кабинету: {(out.get('result') or {}).get('error') or out.get('error') or out.get('status')}")
+        return dict(out["result"])
+
+    try:
+        if op == "ad_targets":  # "" -> campaigns ; "account | campaign_id" -> its ad groups
+            parts = [x.strip() for x in arg.split("|")] if arg.strip() else []
+            if not parts:
+                rows = read("list_campaigns", {})["campaigns"]
+                return ("🗂 Кампании кабинета:\n" + "\n".join(f"• {r['account_id']} | {r['campaign_id']} — {r['name']} ({r['state']}/{r['status']})"
+                                                         for r in rows) + "\nГруппы: /ad_targets логин | ID кампании",
+                        {"step": "ad_cabinet_campaigns", "business_id": business, "campaigns": rows})
+            if len(parts) != 2 or not parts[1].isdecimal():
+                raise ValueError("формат: /ad_targets логин | ID кампании")
+            groups = read("list_ad_groups", {"account_id": parts[0], "campaign_id": parts[1]})["ad_groups"]
+            return ("🗂 Группы кампании:\n" + "\n".join(f"• {g['ad_group_id']} — {g['name']} ({g['status']})" for g in groups)
+                    + "\nВыбрать: /ad_target N | логин | ID кампании | ID группы",
+                    {"step": "ad_cabinet_groups", "business_id": business, "account_id": parts[0], "campaign_id": parts[1], "ad_groups": groups})
+        if op == "ad_target":
+            parts = [x.strip() for x in arg.split("|")]
+            groups = read("list_ad_groups", {"account_id": parts[1], "campaign_id": parts[2]})["ad_groups"] if len(parts) == 4 and parts[2].isdecimal() else []
+            return "🎯 Кампания и группа выбраны и подтверждены кабинетом.", ap.target_fact(drafts, arg, groups)
+        if op == "ad_creative":  # N | sha256 | content_type (staged by the owner's upload)
+            ref, sha, ctype = ([x.strip() for x in arg.split("|")] + ["", ""])[:3]
+            d = ap.by_ref(drafts, ref)
+            if d.target is None:
+                raise ValueError("сначала выберите кампанию и группу: /ad_target")
+            res = read("upload_image", {"account_id": d.target["account_id"], "sha256": sha}, key=f"adimg:{sha}")
+            return "🖼 Изображение загружено в кабинет и подтверждено чтением.", ap.creative_fact(d, res, ctype)
+        d = ap.by_ref(drafts, arg)
+        key = stable_id("adpub", d.draft_id, d.approval_id)
+        if op == "ad_publish":
+            text, ch = ap.publish_decision(d, approvals, production_ready=True)  # per-connection readiness: gateway
+            if not ch or ch.get("step") != "ad_publish_authorized":
+                return text, ch
+            text, pub = ap.publication_outcome(act("publish_ad", ap.publication_params(d, approvals, business_id=business), key))
+            if pub["status"] in {"verified", "pending"}:  # the ad exists under this reservation
+                return text, {**ch, "publication": pub}
+            return text, {"step": "ad_publication_checked", "draft_id": d.draft_id, "publication": pub}
+        oid = str((d.publication or {}).get("provider_object_id") or "")
+        if not oid:
+            return "Объявление ещё не создано в кабинете.", None
+        res = dict(act("ad_status", {**ap.publication_params(d, approvals, business_id=business), "object_id": oid}, key).get("result") or {})
+        pub = {"status": "verified" if res.get("verified") else str(res.get("status") or res.get("error") or "pending")[:40], "provider_object_id": oid}
+        return f"📡 Статус в кабинете: {pub['status']}.", {"step": "ad_publication_checked", "draft_id": d.draft_id, "publication": pub}
+    except (ValueError, LookupError, KeyError) as exc:
+        return f"⚠️ {exc}", None
+
+
+def _tz_scope(body, event_store, idempotency_path, env):
+    """P5-3: business_timezone() and, when canonical, the ONE timezone writer (Organization)."""
+    from application.organization import registry as orgr
+
+    tenant_id, business_id = str(body["tenant_id"]), str(body.get("business_id") or "").strip()
+    tz = orgr.business_timezone(event_store, tenant_id=tenant_id, business_id=business_id)
+    if not orgr.business_timezone_canonical():
+        return {"tz": tz}
+
+    def write(value):
+        if not business_id or not idempotency_path:
+            raise ValueError("выберите бизнес: часовой пояс хранится в карточке организации")
+        from pathlib import Path
+        from reliability.idempotency_store import JsonlIdempotencyStore
+
+        reg = orgr.OrganizationRegistry(event_store=event_store, idempotency_store=JsonlIdempotencyStore(Path(idempotency_path)))
+        orgr.migrate_business_timezone(reg, event_store, tenant_id=tenant_id, business_id=business_id)  # one-time
+        orgr.set_business_timezone(reg, tenant_id=tenant_id, business_id=business_id, timezone_name=value,
+                                   idempotency_key=f"tg-tz:{env.decision.decision_id}",
+                                   event_metadata={"actor_id": str(body.get("user_id") or ""), "decision_id": str(env.decision.decision_id)})
+    return {"tz": tz, "tz_write": write}
+
+
+def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None):
+    """Governed ad proposals (moved from business_catalog_ops next to _direct_ad_op, line cap): drafts, exact-cap consent via approvals, publish gated by connector truth."""
+    from application.business_flows import ad_proposals as ap
+    from interfaces.ads.registry import CONNECTORS
+    from runtime.platform.config.env_flags import env_str
+    from runtime.handler_impl.domains.business_catalog_ops import _creatives_text, _trials
+    drafts = ap.replay(facts_)
+    if op == "ad_draft":
+        ch = ap.draft(arg)
+        return done(
+            "📝 Черновик рекламы сохранён. Дальше: /ad_consent N | 5000 RUB", None if ch["draft_id"] in drafts else ch
+        )
+    if op == "ad_consent":
+        floor = int(env_str("BUSINESAIOS_AD_MIN_WEEKLY_MINOR", "30000") or 30000)
+        ch = ap.consent(drafts, arg, min_weekly_minor=floor)
+        return done("🧾 Запрошено согласие владельца на кап. Решение: /approvals → /approve N", ch)
+    if op == "ad_edit":
+        ch = ap.edit_copy(drafts, arg)
+        return done("✏️ Текст рекламы обновлён." if ch else "Без изменений.", ch)
+    if op in {"ad_stats", "ad_report"}:
+        from application.business_flows import ad_analytics as aa
+        if op == "ad_stats":
+            return done("📈 Статистика записана. /ad_report", aa.record(drafts, arg))
+        leads = list(sl_replay().leads.values())
+        return done(aa.report(drafts, aa.replay(facts_), leads))
+    if op == "ad_creatives":  # advisory only: never changes provider budget/allocation
+        return done(_creatives_text(arg))
+    if op.startswith("ad_trial"):
+        return done(*_trials(op, arg, facts_))
+    from runtime.ads.connector_wiring import per_connection_readiness_enabled
+
+    if (op in {"ad_targets", "ad_target", "ad_creative", "ad_status", "ad_publish"} and per_connection_readiness_enabled()
+            and effects is not None):  # P4-1: Direct per-connection path in this same executor op
+        return done(*_direct_ad_op(body, effects, env, drafts, st.approvals, op, arg))
+    if op == "ad_publish":
+        truth = CONNECTORS["yandex_direct"]
+        ready = bool(truth["production_ready"]) and bool(truth["requires_human_approval"])
+        text, ch = ap.publish_decision(ap.by_ref(drafts, arg), st.approvals, production_ready=ready)
+        return done(text, ch)
+    return done(ap.list_text(drafts, st.approvals))
+
+
+# --- P5-7: bookings@v1 in one trusted business (same stored selection key as main's sales gate). ---
+SALES_BUSINESS_KEY = "sales:business"  # executor-written selection (main's handle_sales_pipeline uses the same key)
+BOOKING_CUSTOMER_OPS = frozenset({"list", "book", "mine", "cancel", "home", "link_channels", "channel_verify", "promo_open", "promo_book"})
+
+
+def _pick_business(send, allowed: dict[str, str], text: str, reason: str):
+    """Ambiguous scope -> buttons with the allowed businesses (main's sales:biz:<id> selection callback)."""
+    rows = [[{"text": f"🏢 {name}"[:60], "callback_data": f"sales:biz:{bid}"[:64]}] for bid, name in list(allowed.items())[:20]]
+    return send(text=text if rows else "Нет подключённых бизнесов: создайте бизнес в веб-кабинете.", ok=False,
+                reason=reason if rows else "no_active_business", reply_markup={"inline_keyboard": rows} if rows else None)
+
+
+def _bookings_business_gate(body, effects, env, *, event_store, op, send):
+    """P5-7: bookings@v1 runs in one trusted business. Owner ops: verified ingress or the executor-stored
+    selection, checked against member_businesses (P5-5); customer ops: verified ingress only, or the tenant's
+    single business. Ambiguous -> ask to pick; never the tenant-wide schedule. Flag off -> None (unchanged)."""
+    from application.business_flows.projection import bookings_business_scope_required
+    from application.organization.registry import active_businesses
+
+    if not bookings_business_scope_required():
+        return None
+    tenant_id, actor = required_str(body, "tenant_id"), required_str(body, "user_id")
+    business = str(body.get("business_id") or "").strip()
+    if op in BOOKING_CUSTOMER_OPS:
+        active = dict(active_businesses(event_store, tenant_id=tenant_id))
+        if not business and len(active) == 1:
+            business = body["business_id"] = next(iter(active))
+        if business in active:
+            return None
+        names = ", ".join(list(active.values())[:10]) or "нет"
+        return send(text=f"Выберите бизнес: откройте запись по ссылке или в боте нужного бизнеса ({names}).", ok=False,
+                    reason="business_selection_required" if not business else "business_not_allowed")
+    allowed = member_businesses(event_store, tenant_id=tenant_id, actor=actor)
+    if not business and len(allowed) == 1:  # unambiguous: select it and continue
+        business = body["business_id"] = next(iter(allowed))
+        effects.set_user_setting(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+                                 tenant_id=tenant_id, user_id=actor, key=SALES_BUSINESS_KEY, value={"business_id": business})
+    if not business:
+        return _pick_business(send, allowed, "Выберите бизнес для раздела «Записи»:", "business_selection_required")
+    return None if business in allowed else _pick_business(send, allowed, "⚠️ Нет доступа к этому бизнесу. Выберите:", "business_not_allowed")
+
+
+def _bookings_quarantine_note(raw, unscoped: bool, *, tenant_id, actor, event_store) -> str:
+    """P5-7: legacy bookings without a business are hidden from every business; only tenant owners see the count."""
+    from application.business_flows.projection import bookings_quarantine
+    from core.admin.roles_read_model import tenant_owner
+
+    legacy = [] if unscoped else bookings_quarantine(raw)
+    return f"\n🗄 Старых слотов без бизнеса в карантине: {len(legacy)}" if legacy and tenant_owner(event_store, tenant_id=tenant_id, user_id=actor) else ""

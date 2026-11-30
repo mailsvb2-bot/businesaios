@@ -35,7 +35,7 @@ class ProviderWebhookReplayGuard:
             tenant_id=tenant_id,
             namespace='provider_webhook',
             operation=provider.provider_key,
-            key=normalized_event,
+            key=_scoped_event_key(tenant_id, business_id, provider.provider_key, normalized_event),
             semantic_scope={
                 'tenant_id': str(tenant_id),
                 'business_id': str(business_id),
@@ -85,7 +85,7 @@ class ProviderWebhookReplayGuard:
             tenant_id=tenant_id,
             namespace='provider_webhook',
             operation=provider.provider_key,
-            key=str(event_key).strip(),
+            key=_scoped_event_key(tenant_id, business_id, provider.provider_key, str(event_key).strip()),
             semantic_scope={
                 'tenant_id': str(tenant_id),
                 'business_id': str(business_id),
@@ -102,6 +102,12 @@ class ProviderWebhookReplayGuard:
             result_digest=str(result_digest or '').strip() or None,
             metadata_patch={'provider_key': provider.provider_key, 'business_id': str(business_id)},
         )
+
+
+def _scoped_event_key(tenant_id: str, business_id: str, provider_key: str, event_key: str) -> str:
+    # The production store keeps records under the raw key (key_prefix='__raw_scoped_key__'), so the key itself
+    # must carry tenant+business: provider event ids (e.g. Telegram update_id) repeat across businesses.
+    return f"{str(tenant_id).strip()}:{str(business_id).strip()}:{provider_key}:{event_key}"
 
 
 __all__ = ['CANON_PROVIDER_WEBHOOK_REPLAY_GUARD', 'ProviderWebhookReplayGuard']
