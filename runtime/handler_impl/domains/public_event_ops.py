@@ -489,18 +489,41 @@ def spend_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
         return [{**f, "reason": reason} if f["step"] == "ad_spend_stop_queued" else f for f in out]
 
     if op == "spend_sync":
-        if not sg.cabinet_refresh_enabled():
+        # One read-only executor op: main's P4-2 cabinet refresh (campaigns + statuses + sync time or access
+        # error) and P3-38 confirmed spend readouts per active authorization. Both default OFF.
+        from config.env_flags import env_bool
+
+        confirmed = env_bool("BAI_CONFIRMED_AD_SPEND_ENABLED", False)
+        if not sg.cabinet_refresh_enabled() and not confirmed:
             return put("Чтение рекламного кабинета выключено.", [])
         if not str(body.get("business_id") or "").strip():
             return put("Выберите бизнес для чтения рекламного кабинета.", [])
-        try:
-            rows = provider.list_campaigns()
-            fact = sg.cabinet_fact(business_id=business_id, at=now, rows=rows)
-            return put(f"🔄 Кабинет обновлён: кампаний {len(rows)}.", [fact])
-        except (sg.ProviderReadError, sg.SpendInvariantViolation) as exc:
-            code = str(getattr(exc, "code", "") or exc)[:60]
-            fact = sg.cabinet_fact(business_id=business_id, at=now, reason=code)
-            return put("⛔ Не удалось обновить рекламный кабинет.", [fact])
+        out, lines = [], []
+        if sg.cabinet_refresh_enabled():
+            try:
+                rows = provider.list_campaigns()
+                out.append(sg.cabinet_fact(business_id=business_id, at=now, rows=rows))
+                lines.append(f"🔄 Кабинет обновлён: кампаний {len(rows)}.")
+            except (sg.ProviderReadError, sg.SpendInvariantViolation) as exc:
+                code = str(getattr(exc, "code", "") or exc)[:60]
+                out.append(sg.cabinet_fact(business_id=business_id, at=now, reason=code))
+                lines.append("⛔ Не удалось обновить рекламный кабинет.")
+        if confirmed:  # P3-38: confirmed ad spend = cabinet readout via the executor provider
+            tz, seen, failed = sg.report_timezone(), [], set()
+            day = sg.provider_report_date(now, tz)
+            for base in auths.values():
+                auth = sg.with_status(payloads, base)
+                if auth.status not in sg.OBSERVABLE:
+                    continue
+                try:
+                    readout = provider.read_budget("executor", campaign_id=auth.external_campaign_id, report_date=day, now=now)
+                    seen.append(sg.observe_spend(auth, readout, decision_id=str(env.decision.decision_id), now=now))
+                except (sg.ProviderReadError, sg.SpendInvariantViolation) as exc:
+                    failed.add(str(getattr(exc, "code", "") or exc)[:60])
+            lines.append((f"📊 Расход из кабинета записан по кампаниям: {len(seen)}." if seen else "ℹ️ Подтверждённых данных из кабинета нет.")
+                         + (" Не прочитано: " + ", ".join(sorted(failed)) if failed else ""))
+            out += seen
+        return put("\n".join(lines), out)
     if op == "spend_status":
         rows = sg.consent_view(payloads, auths.values())
         return put("💳 Разрешения на рекламу:\n" + ("\n".join(
@@ -605,7 +628,7 @@ def spend_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
     raise ValueError("unknown op")
 
 
-def _landing(body, effects, env, facts, slots, arg, done):
+def _landing(body, effects, env, facts, slots, arg, done, *, tz):
     """/landing Название [| раздел | текст | theme x | publish | reset | ai] over event_series@v1 facts."""
     from application.business_flows import admin as ad
     from application.business_flows import bookings as bk
@@ -619,7 +642,7 @@ def _landing(body, effects, env, facts, slots, arg, done):
     prices = ad.replay(facts("business_admin@v1")).prices
     price = ad.money(*prices[title]) if title in prices else ""
     ordered = sorted(slots.values(), key=lambda x: x.starts_at_ms)
-    kw = {"price": price, "fmt_slot": bk.fmt}
+    kw = {"price": price, "fmt_slot": lambda s: bk.fmt(s, tz)}
     if not cmd:
         return done(el.preview(title, ld, ordered, **kw) + "\n\nПравить: /landing Название | about | текст")
     if cmd == "publish":

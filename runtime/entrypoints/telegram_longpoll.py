@@ -180,6 +180,8 @@ def _world_state_from_update(
             "telegram_checkout": bool(env_bool("TELEGRAM_CHECKOUT_ENABLED", False)),
             "autopilot_execute": bool(env_bool("TELEGRAM_AUTOPILOT_EXECUTE_ENABLED", False)),
             "ads_apply_live": bool(env_bool("TELEGRAM_ADS_APPLY_LIVE_ENABLED", False)),
+            # P1-30: audio-course admin screens only for a bot deployed for that product.
+            "audio_course_admin": bool(env_bool("BAI_AUDIO_COURSE_ADMIN_ENABLED", False)),
         }
     if managed is not None:  # Bot API managed_bot update: the creator is the acting user, no chat text
         uid = managed["user_id"]

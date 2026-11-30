@@ -150,3 +150,37 @@ def giftshare_summary(event_store: Any, *, tenant_id: str = "default", days: int
     if shares or gifts:
         return {"share_clicked": int(shares), "gift_sent": int(gifts)}
     return {"share_clicked": 0, "gift_sent": 0}
+
+
+def business_kpi_summary(event_store: Any, *, tenant_id: str, business_id: str = "", days: int = 30,
+                         now_ms: int | None = None) -> dict[str, int]:
+    """P1-30: ClientPlatform owner KPIs - leads, payments, orders, expenses, inquiries, AI actions.
+
+    Business facts are counted for this business only; payments and AI calls
+    are tenant streams. No audio-course metrics here.
+    """
+    from application.deal.registry import DEAL_CREATED
+    from application.expense import EXPENSE_RECORDED
+    from application.lead.facts import LEAD_CREATED
+    from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
+    from core.telemetry.event_types import LLM_COMPLETED
+
+    # Fact vocabulary stays with its single owners (Lead/Deal registries).
+    kpi_facts = {LEAD_CREATED: "leads", DEAL_CREATED: "orders", EXPENSE_RECORDED: "expenses"}
+
+    end = resolve_now_ms(now_ms=now_ms)
+    start = window_start_ms(now_ms=end, days=days)
+    out = {"leads": 0, "payments": 0, "orders": 0, "expenses": 0, "inquiries": 0, "ai_actions": 0}
+    for ev in iter_events_window(event_store, tenant_id=str(tenant_id), start_ms=start, end_ms=end,
+                                 event_type=BUSINESS_FACT_EVENT_TYPE):
+        env = ev.get("payload") or {}
+        if business_id and str(env.get("business_id") or "") != business_id:
+            continue
+        fact = str(env.get("fact_type") or "")
+        if fact in kpi_facts:
+            out[kpi_facts[fact]] += 1
+        elif fact == "message.recorded" and str((env.get("payload") or {}).get("direction") or "") == "inbound":
+            out["inquiries"] += 1
+    out["payments"] = safe_count_events_window(event_store, tenant_id=str(tenant_id), event_type="payment_captured", start_ms=start, end_ms=end)
+    out["ai_actions"] = safe_count_events_window(event_store, tenant_id=str(tenant_id), event_type=LLM_COMPLETED, start_ms=start, end_ms=end)
+    return out

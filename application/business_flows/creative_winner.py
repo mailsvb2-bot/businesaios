@@ -75,4 +75,34 @@ def apply(trial: dict[str, Any], *, expected_revision: int, expected_fingerprint
             "allocations": [[str(j), int(b)] for j, b in rec["allocations"]], "fingerprint": pv["fingerprint"]}
 
 
-__all__ = ["CANON_CREATIVE_WINNER", "CreativeWinnerApplyError", "apply", "fingerprint", "preview"]
+def library(*, visual_facts: list[dict[str, Any]], trial_facts: list[dict[str, Any]]) -> dict[str, Any]:
+    """P2-46: read-only creative library over the existing canonical facts.
+
+    Generated visuals (``visual_creatives`` replay) and creative trials with their recomputed winner
+    preview. Never exposes local file paths, never applies a winner (apply stays the reviewed CAS
+    path with the fingerprint) and never touches provider budgets.
+    """
+    from application.business_flows import creative_trials as ct
+    from application.business_flows import visual_creatives as vc
+
+    visuals = [{"creative_key": str(g.get("payload_key") or ""), "title_key": str(g.get("key") or ""),
+                "style": str(g.get("style") or ""), "format": str(g.get("fmt") or ""), "size_bytes": int(g.get("size") or 0),
+                "status": "generated"} for g in vc.replay(visual_facts).generated.values()]
+    trials = []
+    for trial in ct.replay(trial_facts).values():
+        try:
+            pv = preview(trial)
+        except (KeyError, TypeError, ValueError):
+            trials.append({"trial_id": trial["trial_id"], "status": "invalid_evidence"})
+            continue
+        rec = pv["recommendation"]
+        trials.append({"trial_id": pv["trial_id"], "revision": pv["revision"], "date_from": pv["date_from"], "date_to": pv["date_to"],
+                       "status": str(rec["status"]), "winner_variant_id": rec.get("winner_variant_id") or None,
+                       "fingerprint": pv["fingerprint"], "variants": [str(a.get("variant_id")) for a in trial.get("arms") or []],
+                       "applied_winner": trial.get("winner_variant_id") or None})
+    visuals.sort(key=lambda v: v["creative_key"])
+    trials.sort(key=lambda t: t["trial_id"])
+    return {"visuals": visuals, "trials": trials, "apply_requires_review": True, "spend_authorized": False}
+
+
+__all__ = ["CANON_CREATIVE_WINNER", "CreativeWinnerApplyError", "apply", "fingerprint", "library", "preview"]

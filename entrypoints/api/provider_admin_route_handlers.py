@@ -143,6 +143,64 @@ class ProviderAdminRouteHandlers:
             return {'available': False, 'leads': []}
         leads = cockpit_sales.customer_sales_view(st, list(customer.get('identities') or []), now_ms=int(time.time() * 1000))
         return {'available': True, 'leads': leads, 'source': 'sales_pipeline@v1'}
+    def get_team(self, *, tenant_id: str, actor_id: str) -> dict[str, Any]:
+        """P1-27: staff cards from the event-sourced RBAC (admin_role_set / admin_perm_set), read-only."""
+        from core.admin.roles_read_model import team_cards
+
+        view = team_cards(self.customer_event_store, tenant_id=tenant_id)
+        return {'tenant_id': tenant_id, 'actor_id': actor_id, **view,
+                # Changes are never written here: they go through the canonical
+                # action pipeline (DecisionCore + approvals + executor).
+                'change_actions': {'role': 'admin_set_role@v1', 'permission': 'admin_set_perm@v1'},
+                'change_endpoint': '/actions/execute', 'approval_required': True}
+    def get_tariff_history(self, *, tenant_id: str, business_id: str) -> dict[str, Any]:
+        """P1-29: governed tariff changes of this business (versions, approvals, authors), read-only."""
+        from core.admin.read_models.pricing import pricing_change_history
+
+        rows = pricing_change_history(self.customer_event_store, tenant_id=tenant_id, business_id=business_id, limit=50)
+        return {'tenant_id': tenant_id, 'business_id': business_id, 'changes': rows,
+                'source': 'admin_pricing_change_requested/applied/rejected'}
+    def get_ai_budget(self, *, tenant_id: str) -> dict[str, Any]:
+        """P1-32: AI token spend vs caps (tenant-wide budget owner core.llm.budget), read-only."""
+        from core.admin.read_models.analytics_dashboard import ai_budget_overview
+
+        if self.customer_event_store is None:
+            return {'tenant_id': tenant_id, 'available': False, 'periods': []}
+        return ai_budget_overview(self.customer_event_store, tenant_id=tenant_id)
+    def get_recovery(self, *, tenant_id: str, business_id: str, limit: int = 50) -> dict[str, Any]:
+        """P1-36: provider actions that need recovery attention for this business, read-only."""
+        from application.business_autonomy.provider_delivery_truth import provider_approval_completion_truth
+        from reliability.recovery_orchestrator import RECOVERY_ALLOWED_ACTIONS, classify_provider_recovery
+
+        groups: dict[str, list[dict[str, Any]]] = {name: [] for name in RECOVERY_ALLOWED_ACTIONS}
+        errors: list[str] = []
+        connected = [str(row.get('provider_key') or '') for row in self.list_provider_catalog(tenant_id=tenant_id, business_id=business_id).get('providers', ()) if row.get('connected')]
+        for provider_key in sorted(filter(None, connected)):
+            try:
+                jobs = {str(job.get('job_id') or ''): job for job in self.list_provider_queue_jobs(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key, limit=limit).get('jobs', ())}
+                history = list(self.list_provider_sync_history(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key, limit=limit).get('history', ()))
+            except Exception:  # noqa: BLE001 - one broken provider must not hide the others
+                errors.append(provider_key)
+                continue
+            seen: set[str] = set()
+            for row in history:
+                job_id = str(row.get('queue_job_id') or '')
+                seen.add(job_id)
+                job = jobs.get(job_id)
+                kind = classify_provider_recovery(job=job, truth=provider_approval_completion_truth(provider_key=provider_key, result=row))
+                if kind:
+                    groups[kind].append({'provider_key': provider_key, 'job_id': job_id or None, 'operation': row.get('operation'), 'status': row.get('status'),
+                                         'attempts': (job or {}).get('attempts'), 'at': row.get('recorded_at') or row.get('completed_at') or row.get('created_at'),
+                                         'error': str(dict(row.get('error') or {}).get('category') or ''), 'allowed_actions': list(RECOVERY_ALLOWED_ACTIONS[kind])})
+            for job_id, job in jobs.items():
+                if job_id in seen or not (kind := classify_provider_recovery(job=job)):
+                    continue
+                groups[kind].append({'provider_key': provider_key, 'job_id': job_id, 'operation': dict(job.get('payload') or {}).get('operation'), 'status': job.get('state'),
+                                     'attempts': job.get('attempts'), 'at': job.get('run_at'), 'error': '', 'allowed_actions': list(RECOVERY_ALLOWED_ACTIONS[kind])})
+        return {'tenant_id': tenant_id, 'business_id': business_id, 'groups': groups, 'counts': {k: len(v) for k, v in groups.items()},
+                'unavailable_providers': errors,
+                # Telegram ingress dead-letter is per bot token (platform-level): operators only.
+                'telegram_dead_letter': {'visible': False, 'reason': 'platform_only', 'endpoint': '/control-plane/recovery/telegram-dead-letter'}}
     def get_communications(self, *, tenant_id: str, business_id: str) -> dict[str, Any]:
         """P1-22: web communications center over existing message/provider owners (read-only)."""
         from application.business_autonomy.provider_catalog import MESSAGING_GUARDED_WRITE_PROVIDER_KEYS

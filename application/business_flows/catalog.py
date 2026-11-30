@@ -377,9 +377,9 @@ def profile_review_text(c: Catalog) -> str:
     )
 
 
-def profile_text(c: Catalog) -> str:
+def profile_text(c: Catalog, tz: str) -> str:
     return (
-        f"🏢 Профиль бизнеса\nДеятельность: {c.activity or 'не описана'}\nЧасовой пояс: {c.timezone}\n"
+        f"🏢 Профиль бизнеса\nДеятельность: {c.activity or 'не описана'}\nЧасовой пояс: {tz}\n"
         f"Направлений: {len(active_directions(c))} · предложений: {len(active_offerings(c))}\n"
         + "".join(f"{x}\n" for x in profile_review_lines(c.details))
         + ("✅ Детали подтверждены\n" if c.details_confirmed else "⏳ Детали не подтверждены\n" if c.details else "")

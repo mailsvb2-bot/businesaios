@@ -63,13 +63,13 @@ class Route:
     business: tuple[tuple[str, Any], ...] = ()  # non-secret per-business policy context (see business_context)
 
 
-def business_context(catalog: Any) -> tuple[tuple[str, Any], ...]:
+def business_context(catalog: Any, tz: str) -> tuple[tuple[str, Any], ...]:
     """Public business facts the customer-bot policy may show: activity, live offerings, timezone."""
     offerings = tuple(
         o.title[:80] for o in sorted(catalog.offerings.values(), key=lambda o: o.offering_id) if not o.archived
     )[:5]
     return (("activity", str(catalog.activity or "")[:300]), ("offerings", offerings),
-            ("timezone", str(catalog.timezone or "Europe/Moscow")))  # fmt: skip
+            ("timezone", str(tz)))  # fmt: skip  (P5-3: business_timezone())
 
 
 def with_business(routes: list[Route], context: tuple[tuple[str, Any], ...]) -> list[Route]:

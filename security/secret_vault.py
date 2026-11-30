@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import secrets
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import replace
 from datetime import datetime
@@ -471,6 +472,9 @@ class InMemorySecretVault(SecretVault):
         return _xor_payload(payload, key)
 
 
+_FILE_VAULT_LOCK = threading.RLock()
+
+
 class FileSecretVault(InMemorySecretVault):
     def __init__(
         self,
@@ -485,7 +489,28 @@ class FileSecretVault(InMemorySecretVault):
             path=self._root_dir / "key_provider.json"
         )
         super().__init__(policy=policy, key_provider=resolved_key_provider)
+        self._disk_signature: tuple[int, int, int] | None = None
         self._load_records()
+
+    # Several FileSecretVault instances share one file in a process (bootstrap, API dependencies, CRM projection):
+    # re-read when the file changed, so a record written by another instance is visible and never lost by a stale flush.
+    def _sync_from_disk(self) -> None:
+        try:
+            st = self._store_path().stat()
+        except FileNotFoundError:
+            return
+        if (st.st_mtime_ns, st.st_size, st.st_ino) != self._disk_signature:
+            self._load_records()
+
+    def get_record(self, ref: SecretRef) -> SecretRecord:
+        with _FILE_VAULT_LOCK:
+            self._sync_from_disk()
+            return super().get_record(ref)
+
+    def list_records(self) -> tuple[SecretRecord, ...]:
+        with _FILE_VAULT_LOCK:
+            self._sync_from_disk()
+            return super().list_records()
 
     def put(
         self,
@@ -493,14 +518,18 @@ class FileSecretVault(InMemorySecretVault):
         *,
         plaintext: bytes,
     ) -> SecretRecord:
-        stored = super().put(record, plaintext=plaintext)
-        self._flush()
-        return stored
+        with _FILE_VAULT_LOCK:
+            self._sync_from_disk()
+            stored = super().put(record, plaintext=plaintext)
+            self._flush()
+            return stored
 
     def deactivate(self, ref: SecretRef) -> SecretRecord:
-        stored = super().deactivate(ref)
-        self._flush()
-        return stored
+        with _FILE_VAULT_LOCK:
+            self._sync_from_disk()
+            stored = super().deactivate(ref)
+            self._flush()
+            return stored
 
     def delete(self, ref: SecretRef) -> SecretRecord:
         return self.deactivate(ref)
@@ -534,6 +563,8 @@ class FileSecretVault(InMemorySecretVault):
             os.chmod(path, 0o600)
         except OSError:
             pass
+        st = path.stat()
+        self._disk_signature = (st.st_mtime_ns, st.st_size, st.st_ino)
 
     def _load_records(self) -> None:
         path = self._store_path()
@@ -560,6 +591,8 @@ class FileSecretVault(InMemorySecretVault):
                 raise RuntimeError("secret vault record must be an object")
             record = _deserialize_secret_record(item)
             self._records[record.ref.key()] = record
+        st = path.stat()
+        self._disk_signature = (st.st_mtime_ns, st.st_size, st.st_ino)
 
 
 class SqliteSecretVault(SecretVault):

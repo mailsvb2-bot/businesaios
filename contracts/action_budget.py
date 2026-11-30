@@ -12,5 +12,5 @@ class ActionBudget:
 
 # Closed read-only routes exempted from action-budget consumption.
 ADMIN_ANALYTICS_ROUTES = frozenset({
-    "admin:segments", "admin:ab", "admin:giftshare", "admin:funnel2",
+    "admin:segments", "admin:ab", "admin:giftshare", "admin:funnel2", "admin:kpi",
 })

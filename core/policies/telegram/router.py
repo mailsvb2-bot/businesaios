@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from core.policies.telegram.context import TelegramCtx, policy_scope, scoped_active_plans
 from core.policies.telegram.handlers.admin_handlers import handle_admin
+from core.policies.telegram.handlers.admin.roles_perms import handle_roles_session
 from core.policies.telegram.handlers.admin_pricing import handle_admin_pricing_session
 from core.policies.telegram.handlers.ads_apply import handle_ads_apply
 from core.policies.telegram.handlers.ads_apply_flow import handle_ads_apply_flow
@@ -51,6 +52,7 @@ def handle(ctx: TelegramCtx, *, default_price_rub: int, bot_username: str = "", 
         lambda: handle_growth_strategy(ctx, user_id=user_id),
         lambda: handle_sales_buttons(ctx, user_id=str(user_id)),
         lambda: handle_gift(ctx, user_id=user_id, bot_username=bot_username, gift_ttl_sec=gift_ttl_sec, pm=pm),
+        lambda: handle_roles_session(ctx, user_id=str(user_id), pm=pm),
         lambda: handle_admin_pricing_session(ctx, user_id=user_id, pm=lambda text, reply_markup=None, track_event_type=None, track_payload=None: pm(text=text, reply_markup=reply_markup, track_event_type=track_event_type, track_payload=track_payload)),
     ):
         out = handler()

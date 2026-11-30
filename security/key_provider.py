@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 import tempfile
+import threading
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -243,9 +244,13 @@ class InMemoryKeyProvider:
         return tuple(records)
 
 
+_FILE_KEY_LOCK = threading.RLock()
+
+
 class FileKeyProvider(InMemoryKeyProvider):
     def __init__(self, path: str | Path | None = None, records: Iterable[KeyMaterialRecord] | None = None) -> None:
         self._path = Path(path) if path is not None else key_provider_store_path()
+        self._disk_signature: tuple[int, int, int] | None = None
         super().__init__(records=None)
         self._load()
         for record in records or ():
@@ -255,19 +260,60 @@ class FileKeyProvider(InMemoryKeyProvider):
     def path(self) -> Path:
         return self._path
 
+    # Several instances share one file in a process: re-read when it changed, so a key issued by another instance is
+    # found (not re-issued with new bytes under the same key_id, which made its secrets undecryptable) and never lost.
+    def _sync_from_disk(self) -> None:
+        try:
+            st = self._path.stat()
+        except FileNotFoundError:
+            return
+        if (st.st_mtime_ns, st.st_size, st.st_ino) != self._disk_signature:
+            self._load()
+
+    def get(self, key_id: str) -> KeyMaterialRecord:
+        with _FILE_KEY_LOCK:
+            self._sync_from_disk()
+            return super().get(key_id)
+
+    def get_active_for(self, **kwargs) -> KeyMaterialRecord:
+        with _FILE_KEY_LOCK:
+            self._sync_from_disk()
+            return super().get_active_for(**kwargs)
+
+    def list_for_purpose(self, purpose: KeyPurpose) -> tuple[KeyMaterialRecord, ...]:
+        with _FILE_KEY_LOCK:
+            self._sync_from_disk()
+            return super().list_for_purpose(purpose)
+
+    def issue_key(self, *, key_id: str, purpose: KeyPurpose, tenant_id: str | None = None,
+                  connector_id: str | None = None, expires_in_seconds: int | None = None) -> KeyMaterialRecord:
+        with _FILE_KEY_LOCK:
+            self._sync_from_disk()
+            existing = self._records.get(str(key_id))
+            if existing is not None and existing.is_usable(at=utc_now()):
+                if (existing.purpose, existing.tenant_id, existing.connector_id) != (purpose, tenant_id, connector_id):
+                    raise ValueError(f"key_id already issued for another scope: {key_id}")
+                return existing
+            return super().issue_key(key_id=key_id, purpose=purpose, tenant_id=tenant_id,
+                                     connector_id=connector_id, expires_in_seconds=expires_in_seconds)
+
     def register(self, record: KeyMaterialRecord) -> None:
-        super().register(record)
-        self._flush()
+        with _FILE_KEY_LOCK:
+            self._sync_from_disk()
+            super().register(record)
+            self._flush()
 
     def revoke(self, key_id: str) -> KeyMaterialRecord:
-        updated = super().revoke(key_id)
-        self._flush()
-        return updated
+        with _FILE_KEY_LOCK:
+            updated = super().revoke(key_id)
+            self._flush()
+            return updated
 
     def compromise(self, key_id: str) -> KeyMaterialRecord:
-        updated = super().compromise(key_id)
-        self._flush()
-        return updated
+        with _FILE_KEY_LOCK:
+            updated = super().compromise(key_id)
+            self._flush()
+            return updated
 
     def rotate(
         self,
@@ -276,17 +322,20 @@ class FileKeyProvider(InMemoryKeyProvider):
         new_key_id: str,
         expires_in_seconds: int | None = None,
     ) -> KeyMaterialRecord:
-        updated = super().rotate(
-            current_key_id=current_key_id,
-            new_key_id=new_key_id,
-            expires_in_seconds=expires_in_seconds,
-        )
-        self._flush()
-        return updated
+        with _FILE_KEY_LOCK:
+            updated = super().rotate(
+                current_key_id=current_key_id,
+                new_key_id=new_key_id,
+                expires_in_seconds=expires_in_seconds,
+            )
+            self._flush()
+            return updated
 
     def _load(self) -> None:
         if not self._path.exists():
             return
+        st = self._path.stat()
+        self._disk_signature = (st.st_mtime_ns, st.st_size, st.st_ino)
         try:
             payload = json.loads(self._path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -307,6 +356,8 @@ class FileKeyProvider(InMemoryKeyProvider):
             os.chmod(self._path, 0o600)
         except OSError:
             pass
+        st = self._path.stat()
+        self._disk_signature = (st.st_mtime_ns, st.st_size, st.st_ino)
 
 
 def _production_environment() -> bool:

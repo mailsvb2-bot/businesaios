@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from application.business_flows import bookings as bk
 
 CANON_COCKPIT_BOOKING = True
-TZ = ZoneInfo("Europe/Moscow")
+DEFAULT_TZ = "Europe/Moscow"  # P5-3: callers pass business_timezone(); default only for pure tests
 MAX_MONTHS = 6  # donor MAX_CALENDAR_MONTHS
 MONTH_PAGE = 4
 TIME_PAGE = 8
@@ -45,12 +45,12 @@ def _offering(admin: Any, raw: str) -> tuple[int, str]:
     return int(raw), items[int(raw)]
 
 
-def _today(now_ms: int) -> date:
-    return datetime.fromtimestamp(now_ms / 1000, TZ).date()
+def _today(now_ms: int, tz: str) -> date:
+    return datetime.fromtimestamp(now_ms / 1000, ZoneInfo(tz)).date()
 
 
-def _months(now_ms: int) -> list[tuple[int, int]]:
-    d = _today(now_ms)
+def _months(now_ms: int, tz: str) -> list[tuple[int, int]]:
+    d = _today(now_ms, tz)
     y, m, out = d.year, d.month, []
     for _ in range(MAX_MONTHS + 1):
         out.append((y, m))
@@ -58,22 +58,22 @@ def _months(now_ms: int) -> list[tuple[int, int]]:
     return out
 
 
-def _date(raw: str, now_ms: int) -> date:
+def _date(raw: str, now_ms: int, tz: str) -> date:
     """Donor parse_calendar_date: today .. +MAX_MONTHS, otherwise stale."""
     try:
         d = datetime.strptime(raw, "%Y%m%d").date()
     except ValueError as exc:
         raise ValueError("bad date") from exc
-    last_y, last_m = _months(now_ms)[-1]
-    if d < _today(now_ms) or (d.year, d.month) > (last_y, last_m):
+    last_y, last_m = _months(now_ms, tz)[-1]
+    if d < _today(now_ms, tz) or (d.year, d.month) > (last_y, last_m):
         raise ValueError("date outside window")
     return d
 
 
-def _stamp(raw: str, now_ms: int) -> tuple[date, str]:
+def _stamp(raw: str, now_ms: int, tz: str) -> tuple[date, str]:
     if len(raw) != 12 or not raw.isdigit() or f"{raw[8:10]}:{raw[10:]}" not in START_TIMES:
         raise ValueError("bad time")
-    return _date(raw[:8], now_ms), f"{raw[8:10]}:{raw[10:]}"
+    return _date(raw[:8], now_ms, tz), f"{raw[8:10]}:{raw[10:]}"
 
 
 def _page(args: tuple[str, ...], i: int) -> int:
@@ -88,7 +88,7 @@ def _nav(prev: str | None, nxt: str | None) -> Rows:
     return [row] if row else []
 
 
-def screen(action: str, args: tuple[str, ...], admin: Any, *, now_ms: int) -> tuple[str, Rows]:
+def screen(action: str, args: tuple[str, ...], admin: Any, *, now_ms: int, tz: str = DEFAULT_TZ) -> tuple[str, Rows]:
     if action == "bk-open":
         items = offerings(admin)[:8]
         return "🕒 Добавить свободное время\n\nВыберите услугу.", [
@@ -96,7 +96,7 @@ def screen(action: str, args: tuple[str, ...], admin: Any, *, now_ms: int) -> tu
         ]
     oi, title = _offering(admin, args[0] if args else "")
     if action == "bk-months":
-        months, page = _months(now_ms), _page(args, 1)
+        months, page = _months(now_ms, tz), _page(args, 1)
         start = page * MONTH_PAGE
         if start >= len(months):
             raise ValueError("month page")
@@ -111,12 +111,12 @@ def screen(action: str, args: tuple[str, ...], admin: Any, *, now_ms: int) -> tu
         return f"📅 {title}\n\nВыберите месяц.", rows
     if action == "bk-dates":
         raw = args[1] if len(args) > 1 else ""
-        if len(raw) != 6 or not raw.isdigit() or (int(raw[:4]), int(raw[4:])) not in _months(now_ms):
+        if len(raw) != 6 or not raw.isdigit() or (int(raw[:4]), int(raw[4:])) not in _months(now_ms, tz):
             raise ValueError("bad month")
         y, m = int(raw[:4]), int(raw[4:])
         d, days = date(y, m, 1), []
         while d.month == m:
-            if d >= _today(now_ms):
+            if d >= _today(now_ms, tz):
                 days.append(d)
             d += timedelta(days=1)
         rows: Rows = [
@@ -126,7 +126,7 @@ def screen(action: str, args: tuple[str, ...], admin: Any, *, now_ms: int) -> tu
         return f"📅 {title} · {MONTHS_RU[m - 1]} {y}\n\nВыберите дату.", rows
     if action == "bk-times":
         raw = args[1] if len(args) > 1 else ""
-        d = _date(raw[:8], now_ms)
+        d = _date(raw[:8], now_ms, tz)
         page = int(raw[9:]) if raw[8:9] == "p" and raw[9:].isdigit() else 0
         start = page * TIME_PAGE
         if start >= len(START_TIMES):
@@ -139,30 +139,30 @@ def screen(action: str, args: tuple[str, ...], admin: Any, *, now_ms: int) -> tu
             f"cpm:bk-times:{oi}:{d:%Y%m%d}p{page - 1}" if page else None,
             f"cpm:bk-times:{oi}:{d:%Y%m%d}p{page + 1}" if start + TIME_PAGE < len(START_TIMES) else None,
         )
-        return f"🕒 {title} · {d:%d.%m.%Y}\n\nВыберите время начала (МСК).", [r for r in rows if r]
+        return f"🕒 {title} · {d:%d.%m.%Y}\n\nВыберите время начала ({bk.zone_label(tz)}).", [r for r in rows if r]
     if action == "bk-dur":
         raw = args[1] if len(args) > 1 else ""
-        d, t = _stamp(raw, now_ms)
+        d, t = _stamp(raw, now_ms, tz)
         return f"⏱ {d:%d.%m.%Y} {t} · {title}\n\nВыберите длительность.", [
             [(label, f"cpm:bk-new:{oi}-{raw}:{minutes}")] for minutes, label in DURATIONS.items()
         ]
     raise ValueError(action)
 
 
-def mutation(args: tuple[str, ...], admin: Any, *, now_ms: int) -> dict[str, Any]:
+def mutation(args: tuple[str, ...], admin: Any, *, now_ms: int, tz: str = DEFAULT_TZ) -> dict[str, Any]:
     """Donor _booking_create_from_selection -> the /add_slot fact via bookings.parse_slot."""
     if len(args) != 2 or "-" not in args[0] or not args[1].isdigit() or int(args[1]) not in DURATIONS:
         raise ValueError("booking selection")
     raw_oi, raw = args[0].split("-", 1)
     _, title = _offering(admin, raw_oi)
-    d, t = _stamp(raw, now_ms)
-    return bk.parse_slot(f"{d:%Y-%m-%d} {t} {args[1]} {title}", now_ms=now_ms)
+    d, t = _stamp(raw, now_ms, tz)
+    return bk.parse_slot(f"{d:%Y-%m-%d} {t} {args[1]} {title}", now_ms=now_ms, tz=tz)
 
 
-def result_text(change: dict[str, Any]) -> str:
+def result_text(change: dict[str, Any], tz: str = DEFAULT_TZ) -> str:
     """Donor _booking_open_create_message confirmation."""
     slot = bk.Slot(change["slot_id"], change["title"], change["starts_at_ms"], change["duration_min"])
-    return f"✅ Свободное время добавлено: {bk.fmt(slot)}"
+    return f"✅ Свободное время добавлено: {bk.fmt(slot, tz)}"
 
 
 __all__ = ["CANON_COCKPIT_BOOKING", "MUTATIONS", "PARENTS", "mutation", "offerings", "result_text", "screen"]

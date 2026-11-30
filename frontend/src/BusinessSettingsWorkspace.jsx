@@ -11,6 +11,78 @@ const TIMEZONES = [
   ["UTC", "UTC"],
 ];
 
+const LEVELS = { info: "все", warn: "важные", critical: "критичные" };
+
+// P1-25/26: requisites live in the one OrganizationRegistry shared with Telegram.
+function OrganizationCard({ settings, apiBase, apiKey, postJson, onSaved }) {
+  const card = settings.organization || null;
+  const [orgName, setOrgName] = useState(card?.name || "");
+  const [orgType, setOrgType] = useState(card?.organization_type || "");
+  const [state, setState] = useState("");
+  const key = useRef(null);
+  const sending = useRef(false);
+  useEffect(() => { setOrgName(card?.name || ""); setOrgType(card?.organization_type || ""); }, [card?.updated_at_ms]);
+  const save = async (event) => {
+    event.preventDefault();
+    if (sending.current || !orgName.trim()) return;
+    sending.current = true;
+    setState("Сохраняем…");
+    const payload = { name: orgName.trim(), organization_type: orgType.trim() };
+    if (card) payload.expected_updated_at_ms = card.updated_at_ms;
+    const signature = JSON.stringify(payload);
+    if (!key.current || key.current.signature !== signature) {
+      const nonce = new Uint8Array(16);
+      crypto.getRandomValues(nonce);
+      key.current = { signature, value: "org-" + Array.from(nonce, (v) => v.toString(16).padStart(2, "0")).join("") };
+    }
+    try {
+      const result = await postJson(apiBase.replace(/\/$/, "") + "/business-workspace/organization", payload,
+        { "X-API-Key": apiKey, "X-Idempotency-Key": key.current.value });
+      key.current = null;
+      setState("Реквизиты сохранены в реестре организации.");
+      onSaved?.(result);
+    } catch (reason) {
+      setState(reason.httpStatus === 409 ? "Карточку изменили (например, в Telegram). Обновите данные." : "Не сохранено: " + reason.message);
+    } finally { sending.current = false; }
+  };
+  return (
+    <form onSubmit={save} aria-label="Реквизиты организации">
+      <h3>Организация (общая с Telegram)</h3>
+      {settings.organization_error ? <p role="alert" className="error-box inline-error">Найдено несколько карточек организации — выберите основную в Telegram.</p> : null}
+      <p className="muted-text">ID бизнеса: {settings.business_id}{card ? ` · статус: ${card.status}` : " · карточка ещё не создана"}</p>
+      <label>Название организации
+        <input value={orgName} maxLength={300} onChange={(e) => { setOrgName(e.target.value); key.current = null; }} required />
+      </label>
+      <label>Тип организации
+        <input value={orgType} maxLength={100} onChange={(e) => { setOrgType(e.target.value); key.current = null; }} />
+      </label>
+      <button type="submit" className="primary" onClick={save} disabled={!orgName.trim()}>Сохранить реквизиты</button>
+      {state ? <p role="status">{state}</p> : null}
+    </form>
+  );
+}
+
+function CanonicalParameters({ settings }) {
+  const ops = Object.entries(settings.operational_settings || {});
+  const alerts = settings.notifications || [];
+  return (
+    <div className="canonical-parameters">
+      <h3>Уведомления</h3>
+      {alerts.length ? <ul>{alerts.map((row) => <li key={row.recipient_user_id + row.channel}>
+        {row.channel} {row.recipient_user_id}: {row.enabled ? "включены" : "выключены"}, {LEVELS[row.min_level] || row.min_level}</li>)}</ul>
+        : <p className="muted-text">Получатели служебных оповещений не настроены.</p>}
+      <p className="muted-text">Меняются в Telegram: Настройки → Уведомления (подтверждённое действие).</p>
+      <h3>Доступы</h3>
+      <p className="muted-text">Сотрудников с ролями или доступами: {settings.permissions?.members ?? 0}. Управление — в разделе «Команда и роли».</p>
+      <h3>Подключённые каналы</h3>
+      <p className="muted-text">Статус каналов и подключение — в разделе «Интеграции» этого кабинета.</p>
+      <h3>Операционные настройки</h3>
+      {ops.length ? <ul>{ops.map(([k, v]) => <li key={k}><code>{k}</code> = {v}</li>)}</ul>
+        : <p className="muted-text">Операционных настроек пока нет.</p>}
+    </div>
+  );
+}
+
 export function BusinessSettingsWorkspace({ apiBase, apiKey, getJson, postJson, onSaved }) {
   const [settings, setSettings] = useState(null);
   const [name, setName] = useState("");
@@ -162,6 +234,12 @@ export function BusinessSettingsWorkspace({ apiBase, apiKey, getJson, postJson, 
           </button>
         </form>
       )}
+      {settings && settings.projection_source ? (
+        <>
+          <OrganizationCard settings={settings} apiBase={apiBase} apiKey={apiKey} postJson={postJson} onSaved={() => refresh()} />
+          <CanonicalParameters settings={settings} />
+        </>
+      ) : null}
     </section>
   );
 }

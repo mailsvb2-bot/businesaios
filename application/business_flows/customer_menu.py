@@ -110,7 +110,8 @@ def unavailable() -> Screen:
     return Screen("Это время уже недоступно. Показываю актуальные варианты.", ((_b("📅 Открыть свободное время", "cpi:slots:0"),), _MENU_ROW))
 
 
-def resolve(action: str, args: tuple[str, ...], slots: dict[str, bk.Slot], *, customer_id: str, now_ms: int) -> tuple[Screen, list[dict[str, Any]]]:
+def resolve(action: str, args: tuple[str, ...], slots: dict[str, bk.Slot], *, customer_id: str, now_ms: int,
+            tz: str = "Europe/Moscow") -> tuple[Screen, list[dict[str, Any]]]:
     if action == "menu":
         return menu(), []
     if action == "slots":
@@ -118,7 +119,7 @@ def resolve(action: str, args: tuple[str, ...], slots: dict[str, bk.Slot], *, cu
         if page is None:
             return stale(), []
         try:
-            return slots_screen(slots, page=page, now_ms=now_ms), []
+            return slots_screen(slots, page=page, now_ms=now_ms, tz=tz), []
         except IndexError:
             return stale(), []
     if action == "book" and len(args) == 1:
@@ -126,12 +127,12 @@ def resolve(action: str, args: tuple[str, ...], slots: dict[str, bk.Slot], *, cu
             fact = bk.book(slots, slots.get(args[0]), customer_id=customer_id, now_ms=now_ms)
         except ValueError:
             return unavailable(), []
-        return booked_screen(slots[args[0]]), [fact]
+        return booked_screen(slots[args[0]], tz), [fact]
     return stale(), []
 
 
 def respond(*, identity: dict[str, Any], route: dict[str, Any], raw_text: object, provider_event_id: str,
-            slots: dict[str, bk.Slot], now_ms: int, linked: bool = False) -> dict[str, Any] | None:
+            slots: dict[str, bk.Slot], now_ms: int, linked: bool = False, tz: str = "Europe/Moscow") -> dict[str, Any] | None:
     """``customer_screen`` fact (+ booking facts) or None when the input is not a menu command."""
     if identity.get("status") != "active":
         raise ValueError("native customer interaction requires an active identity")
@@ -146,7 +147,7 @@ def respond(*, identity: dict[str, Any], route: dict[str, Any], raw_text: object
     if not eid or len(eid) > 160:
         raise ValueError("provider_event_id must be 1..160 characters")
     cid = str(identity["customer_id"])
-    screen, facts = (menu(linked=True), []) if linked else resolve(*parsed, slots, customer_id=cid, now_ms=now_ms)
+    screen, facts = (menu(linked=True), []) if linked else resolve(*parsed, slots, customer_id=cid, now_ms=now_ms, tz=tz)
     return {
         "step": "customer_screen", "business_id": route["business_id"], "connection_id": route.get("connection_id"),
         "customer_id": cid, "platform": route["platform"], "text": screen.text,

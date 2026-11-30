@@ -41,3 +41,6 @@
   padding: 9px 10px;
   background: var(--surface, #fff);
 }
+/* P2-40: drafts from confirmed events */
+.dbm-suggestions { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 12px; }
+.dbm-suggestion-list { display: flex; flex-wrap: wrap; gap: 6px; }

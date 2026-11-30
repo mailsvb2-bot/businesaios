@@ -178,6 +178,10 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
     "/ad_trial_view": ("business_admin@v1", "ad_trial_view", True),
     "/ad_trial_apply": ("business_admin@v1", "ad_trial_apply", True),
     "/ad_publish": ("business_admin@v1", "ad_publish", True),
+    "/ad_targets": ("business_admin@v1", "ad_targets", True),  # P4-1: cabinet campaigns / ad groups (read)
+    "/ad_target": ("business_admin@v1", "ad_target", True),
+    "/ad_creative": ("business_admin@v1", "ad_creative", True),
+    "/ad_status": ("business_admin@v1", "ad_status", True),
     "/xp": ("business_admin@v1", "xp_list", True),
     "/xp_add": ("business_admin@v1", "xp_add", True),
     "/xp_activate": ("business_admin@v1", "xp_activate", True),
@@ -227,7 +231,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if data.startswith("cpm:") and has_permission(ctx, cockpit_permission(data)):
         return propose("business_ops_summary@v1", {"user_id": user_id, "op": "cockpit", "arg": data[:120], **ack})
     if data.startswith("cpe:") and has_permission(ctx, "operations"):
-        return propose("event_series@v1", {"user_id": user_id, "op": "wizard", "arg": data[:64], **ack})
+        return propose("event_series@v1", {"user_id": user_id, "op": "wizard", "arg": data[:64], **ack, **trusted_sales_business_scope(ctx)})
     args = str(ctx.args or "").strip()
     if ctx.cmd == "/customers" and has_permission(ctx, "customers"):  # donor search_customers: id-fragment search screen
         q = re.sub(r"[^0-9A-Za-z_-]", "", args)[:40]
@@ -236,9 +240,9 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
             {"user_id": user_id, "op": "cockpit", "arg": f"cpm:customers:{q}" if q else "cpm:customers"},
         )
     if ctx.cmd == "/start" and args.startswith("cpa_"):  # promotion deep link -> verified opened touch
-        return propose("bookings@v1", {"user_id": user_id, "op": "promo_open", "arg": args[:64]})
+        return propose("bookings@v1", {"user_id": user_id, "op": "promo_open", "arg": args[:64], **trusted_sales_business_scope(ctx, owner=False)})
     if ctx.cmd == "/start" and args.startswith("ecv_"):  # booking messenger verification link
-        return propose("bookings@v1", {"user_id": user_id, "op": "channel_verify", "arg": args[:200]})
+        return propose("bookings@v1", {"user_id": user_id, "op": "channel_verify", "arg": args[:200], **trusted_sales_business_scope(ctx, owner=False)})
     if ctx.cmd == "/delete_my_data" and session.get("channel") not in (None, "", "telegram"):
         return None  # External identities require verified account linkage before erasure.
     route = BUSINESS_FLOW_COMMANDS.get(str(ctx.cmd or ""))
@@ -250,7 +254,11 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if owner_only and not has_permission(ctx, "business_manage"):
         return None
     cap = 2400 if op in {"message_in", "send"} else (1200 if op in {"event_schedule", "quote", "ai_draft"} else 200)
-    scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" else {}
+    # P4-1b: Direct ops run against one business-bound cabinet connection: same trusted scope as sales.
+    direct = op in {"ad_targets", "ad_target", "ad_creative", "ad_status", "ad_publish"}
+    scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or direct else {}
+    if action == "bookings@v1":  # P5-7: owner ops may use the stored selection; customer ops verified ingress only
+        scope = trusted_sales_business_scope(ctx, owner=owner_only or op == "home_owner")
     partner_source = ({"channel": str(session.get("channel") or "telegram"),
                        "source_message_key": str(session.get("transport_message_id") or session.get("telegram_update_id") or "")[:120],
                        "source_chat_id": str(session.get("messaging_chat_id") or session.get("telegram_chat_id") or session.get("chat_id") or "")[:120]}

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ACQUISITION_ADVANCED_FIELDS,
   ACQUISITION_DEFAULTS,
@@ -10,7 +10,8 @@ import {
 } from "./acquisitionPlannerModel.js";
 import "./AcquisitionPlanner.css";
 
-const PUBLIC_BRAND = import.meta.env.VITE_BAI_PUBLIC_BRAND_CLIENTPLATFORM === "true" ? "ClientPlatform" : "BusinessAIOS";
+// P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
+const PUBLIC_BRAND = "ClientPlatform";
 function renderFields(fields, form, update, disabled, valid) {
   return fields.map(([key, label, hint, min, max, step]) => (
     <label key={key}>
@@ -29,8 +30,116 @@ const LAUNCH_CHECKS = {
   provider_production_ready: "Боевой доступ проверен"
 };
 
-export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch }) {
+// P3-47: real launch — ad draft -> owner approves the exact weekly cap -> executor publishes (default OFF).
+// Every step is a business_admin@v1 op through /actions/execute; the server refuses unless the ad cabinet is verified.
+const PROMOTION_APPLY_ENABLED = import.meta.env.VITE_BAI_PROMOTION_APPLY === "true";
+// P4-1: Yandex Direct cabinet of the CURRENT business — OAuth, campaign/ad group read back by the executor,
+// verified image; publication only via the executor (business_admin@v1) and the canonical ads gateway.
+const DIRECT_CONNECTION_ENABLED = import.meta.env.VITE_BAI_DIRECT_CONNECTION === "true";
+const APPLY_STEPS = { select_target: "Кампания и группа (проверено кабинетом)", verified_creative: "Изображение (загружено и проверено)",
+  ad_draft: "Черновик объявления", request_exact_cap_approval: "Запрос согласия на точный лимит",
+  owner_approves_exact_cap: "Ваше подтверждение лимита", executor_publish: "Публикация исполнителем" };
+
+function readFileBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || "").split(",")[1] || "");
+    reader.onerror = () => reject(new Error("file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function oauthReturn() {
+  try {
+    const q = new URLSearchParams(window.location.search);
+    return q.get("code") && q.get("state") ? { code: q.get("code"), state: q.get("state") } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function DirectCabinet({ direct, onExecute, onSelect }) {
+  const [view, setView] = useState(null);
+  const [note, setNote] = useState("");
+  const [login, setLogin] = useState("");
+  const [target, setTarget] = useState({ account_id: "", campaign_id: "", ad_group_id: "" });
+  const [creative, setCreative] = useState(null);
+  const pending = oauthReturn();
+  const [unavailable, setUnavailable] = useState(false);
+  const reload = async () => {
+    try { setView(await direct.load()); setUnavailable(false); } catch (reason) {
+      // Stand finding: say WHY (no executor transport registered for this business) instead of a bare "недоступен"
+      // followed by a «Подключить кабинет» button that can only fail with an OAuth hint.
+      setUnavailable(true);
+      setNote(reason?.message === "direct_connection_disabled"
+        ? "Подключение Директа на сервере не настроено: для этого бизнеса не зарегистрирован транспорт исполнителя. Подключить кабинет и публиковать сейчас нельзя."
+        : `Кабинет Директа недоступен${reason?.httpStatus ? ` (ошибка ${reason.httpStatus})` : ""}.`);
+    }
+  };
+  useEffect(() => { if (DIRECT_CONNECTION_ENABLED && direct) reload(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!DIRECT_CONNECTION_ENABLED || !direct) return null;
+  const run = async (op, arg) => {
+    if (!view?.action) return;
+    const key = `direct-${op}-${arg}`;
+    const outcome = await onExecute({ action_type: view.action.action_type, payload: { tenant_id: view.action.tenant_id, user_id: view.action.actor_id,
+      business_id: view.action.business_id, channel: "web", op, arg } }, key);
+    setNote(String(outcome?.text || outcome?.reason || outcome?.status || ""));
+    await reload();
+  };
+  const connect = async () => {
+    try { const out = await direct.connect(); if (out?.authorize_url) window.location.assign(out.authorize_url); } catch { setNote("Подключение не начато: проверьте настройки OAuth."); }
+  };
+  const complete = async () => {
+    try { await direct.complete({ ...pending, account_id: login.trim() }); setNote("Кабинет подключён к этому бизнесу."); await reload(); }
+    catch { setNote("Не удалось завершить подключение кабинета."); }
+  };
+  const upload = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const staged = await direct.stage({ content_type: file.type, image_b64: await readFileBase64(file) });
+      setCreative(staged);
+      onSelect?.({ target, creative: staged });
+    } catch { setNote("Изображение не принято (PNG/JPEG/GIF до 10 МБ)."); }
+  };
+  const pick = (next) => { setTarget(next); onSelect?.({ target: next, creative }); };
+  const groups = view?.ad_groups?.[`${target.account_id}|${target.campaign_id}`] || [];
+  const connected = (view?.connections || []).filter((row) => row.connected);
+  return (
+    <div className="planner-direct" aria-label="Кабинет Яндекс Директа">
+      <h4>Кабинет Яндекс Директа этого бизнеса</h4>
+      {note ? <p role="status">{note}</p> : null}
+      {pending ? <div><label>Логин кабинета<input value={login} onChange={(e) => setLogin(e.target.value)} /></label>
+        <button type="button" className="primary" disabled={!login.trim()} onClick={complete}>Завершить подключение</button></div> : null}
+      {connected.length ? <p>Подключено: {connected.map((row) => row.account_id).join(", ")}. Публикация — только после проверки прав этого подключения.</p>
+        : unavailable ? null : <button type="button" className="ghost" onClick={connect}>Подключить кабинет</button>}
+      {connected.length ? <div>
+        <button type="button" className="ghost" onClick={() => run("ad_targets", "")}>Загрузить кампании из кабинета</button>
+        <select value={`${target.account_id}|${target.campaign_id}`} onChange={(e) => { const [account_id, campaign_id] = e.target.value.split("|"); pick({ account_id, campaign_id, ad_group_id: "" }); }}>
+          <option value="|">Кампания…</option>
+          {(view?.campaigns || []).map((row) => <option key={`${row.account_id}|${row.campaign_id}`} value={`${row.account_id}|${row.campaign_id}`}>{row.name} ({row.state}/{row.status})</option>)}
+        </select>
+        {target.campaign_id ? <button type="button" className="ghost" onClick={() => run("ad_targets", `${target.account_id} | ${target.campaign_id}`)}>Загрузить группы</button> : null}
+        <select value={target.ad_group_id} onChange={(e) => pick({ ...target, ad_group_id: e.target.value })}>
+          <option value="">Группа…</option>
+          {groups.map((row) => <option key={row.ad_group_id} value={row.ad_group_id}>{row.name} ({row.status})</option>)}
+        </select>
+        <label>Изображение объявления<input type="file" accept="image/png,image/jpeg,image/gif" onChange={upload} /></label>
+        {creative ? <span>Изображение подготовлено ({Math.round(creative.size_bytes / 1024)} КБ); загрузка в кабинет — шагом исполнителя.</span> : null}
+      </div> : null}
+      {(view?.drafts || []).filter((row) => row.publication).map((row) => <p key={row.draft_id}>«{row.title}»: {row.publication.status === "verified"
+        ? `опубликовано, подтверждено кабинетом (ID ${row.publication.provider_object_id})` : `статус ${row.publication.status}`}
+        {row.publication.status === "pending" ? <button type="button" className="ghost small" onClick={() => run("ad_status", row.draft_id)}>Проверить в кабинете</button> : null}</p>)}
+    </div>
+  );
+}
+
+export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, direct }) {
+  const [directChoice, setDirectChoice] = useState(null);
   const [launch, setLaunch] = useState(null);
+  const [adForm, setAdForm] = useState({ title: "", text: "", url: "https://" });
+  const [applyPlan, setApplyPlan] = useState(null);
+  const [applyDone, setApplyDone] = useState({});
   const [lastPayload, setLastPayload] = useState(null);
   const [form, setForm] = useState(ACQUISITION_DEFAULTS);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -44,6 +153,7 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch }) {
     setResult(null);
     setLaunch(null);
     setLastPayload(null);
+    setApplyPlan(null);
     setError("");
   };
 
@@ -91,6 +201,42 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch }) {
     }
   };
 
+  const prepareApply = async () => {
+    if (!PROMOTION_APPLY_ENABLED || !onLaunch || !lastPayload || busy || !launch?.apply_possible) return;
+    setBusy(true);
+    setError("");
+    try {
+      const directFields = DIRECT_CONNECTION_ENABLED && directChoice ? { target: directChoice.target, creative: directChoice.creative } : {};
+      const plan = await onLaunch({ plan_input: lastPayload, mode: "apply", provider: launch.provider, ad: adForm, ...directFields });
+      if (plan.mode !== "apply" || plan.execution_allowed !== false || plan.next_boundary !== "/actions/execute"
+          || plan.action_type !== "business_admin@v1" || !Array.isArray(plan.operations)) throw new Error("unsafe");
+      setApplyPlan(plan);
+      setApplyDone({});
+    } catch {
+      setError("Запуск не подготовлен: сервер отказал (кабинет не проверен или данные объявления неверны).");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runApplyStep = async (operation) => {
+    if (!applyPlan || !onExecute || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const key = "promotion-" + applyPlan.draft_id + "-" + operation.op;
+      const outcome = await onExecute({ action_type: applyPlan.action_type, payload: { tenant_id: applyPlan.tenant_id,
+        user_id: applyPlan.actor_id, business_id: applyPlan.business_id, channel: "web", op: operation.op, arg: operation.arg } }, key);
+      const ok = String(outcome?.status || "").toLowerCase() === "ok" || outcome?.ok === true;
+      if (!ok) throw new Error(outcome?.reason || outcome?.status || "отказ");
+      setApplyDone((old) => ({ ...old, [operation.step]: true }));
+    } catch (reason) {
+      setError("Шаг не выполнен: " + (reason?.message || "ошибка сети") + ". Повтор использует тот же ключ.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const plan = result?.plan || null;
   const economics = result?.economics || null;
   return (
@@ -106,6 +252,7 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch }) {
         </div>
         {!enabled ? <div className="planner-session-note">Расчёт временно недоступен, пока защищённый вход в кабинет не восстановлен. Используйте «Повторить защищённый вход» в блоке подключений выше.</div> : null}
         {error ? <div className="planner-error" role="alert">{error}</div> : null}
+        {enabled ? <DirectCabinet direct={direct} onExecute={onExecute} onSelect={setDirectChoice} /> : null}
         <div className="planner-form planner-primary-form">{renderFields(ACQUISITION_PRIMARY_FIELDS, form, update, !enabled || busy, valid)}</div>
         <button type="button" className="ghost planner-advanced-toggle" onClick={() => setShowAdvanced((value) => !value)} disabled={!enabled || busy} aria-expanded={showAdvanced}>
           {showAdvanced ? "Скрыть дополнительные параметры" : "Уточнить расчёт вручную"}
@@ -130,8 +277,24 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch }) {
             {launch ? <div role="status">
               <p>Пробная проверка без расходов. Недельный предел: {fmt(launch.weekly_cap_minor / 100)} ₽.</p>
               <ul>{launch.checks.map((item) => <li key={item.check}>{item.passed ? "✓" : "✗"} {LAUNCH_CHECKS[item.check] || item.check}</li>)}</ul>
-              <p>{launch.apply_possible ? "Технические проверки пройдены. Для реального запуска требуется отдельное согласование владельца."
-                : "Запуск пока невозможен: устраните отмеченные ограничения."}</p>
+              <p>{launch.apply_possible ? "Проверки пройдены. Запуск возможен только после вашего подтверждения точного лимита в разделе согласований."
+                : "Запуск пока невозможен: исправьте пункты, отмеченные ✗."}</p>
+              {PROMOTION_APPLY_ENABLED && launch.apply_possible ? <div className="planner-apply">
+                <label>Заголовок объявления<input maxLength={56} value={adForm.title} onChange={(e) => setAdForm((o) => ({ ...o, title: e.target.value }))} /></label>
+                <label>Текст объявления<input maxLength={81} value={adForm.text} onChange={(e) => setAdForm((o) => ({ ...o, text: e.target.value }))} /></label>
+                <label>Ссылка<input maxLength={500} value={adForm.url} onChange={(e) => setAdForm((o) => ({ ...o, url: e.target.value }))} /></label>
+                <button type="button" className="primary" disabled={busy || !adForm.title.trim() || !adForm.text.trim()} onClick={prepareApply}>Подготовить запуск</button>
+              </div> : null}
+              {applyPlan ? <ol className="planner-apply-steps">
+                {applyPlan.operations.map((operation, index) => {
+                  const ready = applyPlan.operations.slice(0, index).every((prev) => applyDone[prev.step]);
+                  return <li key={operation.step}>{APPLY_STEPS[operation.step] || operation.step}
+                    {operation.step === "owner_approves_exact_cap" ? ` — «${applyPlan.approval_title}»` : ""}
+                    {applyDone[operation.step] ? " ✓" : <button type="button" className="ghost" disabled={busy || !ready}
+                      onClick={() => runApplyStep(operation)}>{operation.step === "owner_approves_exact_cap" ? `Подтверждаю лимит ${fmt(applyPlan.weekly_cap_minor / 100)} ₽/нед` : "Выполнить"}</button>}</li>;
+                })}
+              </ol> : null}
+              {applyPlan ? <p>Объявление считается опубликованным только после подтверждения рекламным кабинетом.</p> : null}
             </div> : null}
           </div> : null}
           <p className="planner-disclaimer">Источник цифр в этом блоке — введённые вами предположения. Это не подтверждённые показатели бизнеса и не обещание результата.</p>

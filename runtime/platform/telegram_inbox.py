@@ -154,6 +154,14 @@ class TelegramInbox:
         counts.update({str(status): int(count) for status, count in rows if status in counts})
         return counts
 
+    def dead_letters(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        """Read-only operator view of dead-lettered updates (no message payloads)."""
+        with self._db() as db:
+            rows = db.execute("""SELECT update_id,attempts,last_error FROM telegram_ingress_inbox
+                                 WHERE bot_scope=? AND status='dead_letter' ORDER BY update_id DESC LIMIT ?""",
+                              (self.scope, max(1, min(int(limit), 100)))).fetchall()
+        return [{"update_id": int(u), "attempts": int(a), "last_error": str(e or "")} for u, a, e in rows]
+
     def requeue_dead_letter(self, update_id: int) -> bool:
         with self._db() as db:
             result = db.execute("""UPDATE telegram_ingress_inbox

@@ -1,12 +1,39 @@
 import { useEffect, useRef, useState } from "react";
 
-const PUBLIC_BRAND = import.meta.env.VITE_BAI_PUBLIC_BRAND_CLIENTPLATFORM === "true" ? "ClientPlatform" : "BusinessAIOS";
+// P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
+const PUBLIC_BRAND = "ClientPlatform";
 const newLesson = () => ({ editor_id: crypto.randomUUID(), title: "", content_kind: "link", content_ref: "" });
 const KINDS = [
   ["link", "Ссылка"], ["text", "Текстовый материал"], ["audio", "Аудио"],
   ["video", "Видео"], ["document", "Документ"], ["image", "Изображение"],
   ["task", "Задание"], ["mixed", "Смешанный материал"]
 ];
+
+// P2-42: Программа -> Уроки -> Материалы урока (several videos/attachments per lesson). Default OFF:
+// the server also refuses "materials" unless BAI_PROGRAM_LESSON_MATERIALS_ENABLED is on. No audio here.
+const LESSON_MATERIALS = String(import.meta.env.VITE_BAI_PROGRAM_LESSON_MATERIALS || "").trim().toLowerCase() === "true";
+const MATERIAL_KINDS = KINDS.filter(([kind]) => kind !== "audio");
+const newMaterial = () => ({ editor_id: crypto.randomUUID(), title: "", content_kind: "video", content_ref: "" });
+const lessonPayload = (item) => {
+  const base = { title: item.title.trim(), content_kind: item.content_kind, content_ref: item.content_ref.trim() };
+  const materials = (item.materials || []).filter((row) => row.title.trim() || row.content_ref.trim())
+    .map((row) => ({ title: row.title.trim(), content_kind: row.content_kind, content_ref: row.content_ref.trim() }));
+  return LESSON_MATERIALS && materials.length ? { ...base, materials } : base;
+};
+
+// P2-43: learner -> lesson -> send -> check result; approval IDs stay server-side (default OFF).
+const SIMPLE_LESSON_SEND = String(import.meta.env.VITE_BAI_SIMPLE_LESSON_SEND || "").trim().toLowerCase() === "true";
+const lessonSendable = (lesson) => ["text", "link"].includes(lesson.content_kind) && (lesson.materials || []).every((row) => ["text", "link"].includes(row.content_kind));
+const RESULT_COPY = {
+  provider_accepted: "Провайдер принял сообщение. Доставка адресату провайдером не подтверждена.",
+  awaiting_owner_approval: "Ждёт вашего подтверждения в Центре действий.",
+  awaiting_provider_evidence: "Отправка выполняется. Повторять нельзя — проверьте позже.",
+  provider_not_confirmed: "Провайдер не подтвердил отправку. Результата доставки нет.",
+  approval_not_granted: "Подтверждение не дано или отозвано. Нужна новая отправка."
+};
+
+// P2-44: learners and progress from existing enrollments + provider outcomes only (default OFF).
+const LEARNER_PROGRESS = String(import.meta.env.VITE_BAI_PROGRAM_LEARNER_PROGRESS || "").trim().toLowerCase() === "true";
 
 const PROVIDER_FOR_CHANNEL = { telegram: "telegram_bot", vk: "vk_messaging", max: "max_messaging", email: "email_connector", whatsapp: "whatsapp_cloud" };
 
@@ -20,8 +47,12 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
   const [deliveryChoice, setDeliveryChoice] = useState({});
   const [approvalIds, setApprovalIds] = useState({});
   const [providerOutcomes, setProviderOutcomes] = useState({});
+  // P3-44: canonical "lesson completed" facts + the server-issued owner action (flag on the server, default OFF).
+  const [completions, setCompletions] = useState({});
+  const [completionAction, setCompletionAction] = useState(null);
   const [reconcileStatus, setReconcileStatus] = useState({});
   const [preparedNotice, setPreparedNotice] = useState("");
+  const [simple, setSimple] = useState({ enrollmentId: "", lessonPosition: "" });
   const [error, setError] = useState("");
   const endpoint = url + "/" + encodeURIComponent(program.id) + "/enrollments";
   const headers = { "X-API-Key": apiKey };
@@ -36,6 +67,10 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
         const response = await getJson(endpoint + "/" + encodeURIComponent(enrollment.id) +
           "/provider-outcomes", headers);
         if (!Array.isArray(response?.outcomes)) throw new Error("Некорректные подтверждения провайдера.");
+        if (Array.isArray(response.completions)) {
+          if (active) setCompletions((current) => ({ ...current, [enrollment.id]: response.completions }));
+          if (active && response.completion_action?.endpoint === "/actions/execute") setCompletionAction(response.completion_action);
+        }
         return [enrollment.id, response.outcomes];
       })).then((rows) => {
         if (active) setProviderOutcomes(Object.fromEntries(rows));
@@ -101,6 +136,28 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
     }
   };
 
+  const markCompleted = async (enrollment, lesson) => {
+    if (!completionAction || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const key = "lesson-complete-" + enrollment.id + "-" + lesson.position;
+      const outcome = await postJson(url.replace(/\/business-workspace\/programs\/?$/, "") + completionAction.endpoint, {
+        action_type: completionAction.action_type,
+        payload: { tenant_id: completionAction.tenant_id, user_id: completionAction.actor_id, business_id: completionAction.business_id,
+          channel: "web", op: completionAction.op,
+          arg: JSON.stringify({ program_id: program.id, enrollment_id: enrollment.id, lesson_position: lesson.position }) }
+      }, { ...headers, "X-Idempotency-Key": key, "X-Action-ID": key });
+      if (!(outcome?.ok === true || String(outcome?.status || "").toLowerCase() === "ok")) throw new Error(outcome?.reason || "отказ");
+      const verified = await getJson(endpoint + "/" + encodeURIComponent(enrollment.id) + "/provider-outcomes", headers);
+      if (Array.isArray(verified?.completions)) setCompletions((current) => ({ ...current, [enrollment.id]: verified.completions }));
+    } catch (reason) {
+      setError("Прохождение не записано: " + (reason.message || "ошибка сети"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const reconcileLesson = async (enrollment, lesson, channel, approvalId) => {
     if (!approvalId || busy) return;
     setBusy(true);
@@ -160,7 +217,57 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
       {preparedNotice ? <p role="status">{preparedNotice}</p> : null}
       <p className="muted-text">Зачислено: {enrollments.length}. Для отправки урока используйте Центр действий:
         подготовка не означает согласие владельца, принятие провайдером или доставку клиенту.</p>
-      {enrollments.map((enrollment) => {
+      {LEARNER_PROGRESS && enrollments.length ? (
+        <table className="learner-progress" aria-label="Ученики и прогресс">
+          <caption>Ученики и прогресс</caption>
+          <thead><tr><th>Ученик</th><th>Зачислен</th>{program.lessons.map((lesson) => <th key={lesson.position} title={lesson.title}>Урок {lesson.position}</th>)}<th>Отправлено</th></tr></thead>
+          <tbody>{enrollments.map((enrollment) => {
+            const outcomes = providerOutcomes[enrollment.id] || [];
+            const accepted = new Set(outcomes.filter((item) => item.status === "provider_accepted").map((item) => item.lesson_position));
+            const completed = new Set((completions[enrollment.id] || []).filter((item) => item.status === "completed").map((item) => item.lesson_position));
+            const name = activeCustomers.find((customer) => customer.customer_id === enrollment.customer_id)?.display_name || enrollment.customer_id;
+            return <tr key={enrollment.id}>
+              <td>{name}</td>
+              <td>{enrollment.enrolled_at_ms ? new Date(Number(enrollment.enrolled_at_ms)).toLocaleDateString("ru-RU") : "—"}</td>
+              {program.lessons.map((lesson) => <td key={lesson.position}>{completed.has(lesson.position) ? "✓ пройден"
+                : accepted.has(lesson.position) ? <>✓ принято провайдером{completionAction ? <button type="button" className="ghost small" disabled={busy}
+                  onClick={() => markCompleted(enrollment, lesson)}>Отметить пройденным</button> : null}</> : "—"}</td>)}
+              <td>{accepted.size} из {program.lessons.length}{completionAction ? ` · пройдено ${completed.size}` : ""}</td>
+            </tr>;
+          })}</tbody>
+        </table>
+      ) : null}
+      {LEARNER_PROGRESS && enrollments.length ? <p className="muted-text">«Принято провайдером» — подтверждённая отправка. {completionAction ? "«Пройден» — каноническое событие прохождения, записанное по вашему решению через Центр действий." : "Доставка адресату и прохождение урока не подтверждаются: канонического события о прохождении нет, поэтому оно не показывается."}</p> : null}
+      {SIMPLE_LESSON_SEND && enrollments.length ? (() => {
+        const enrollment = enrollments.find((item) => item.id === simple.enrollmentId) || enrollments[0];
+        const lesson = program.lessons.find((item) => item.position === Number(simple.lessonPosition)) || program.lessons[0];
+        const channels = routesFor(enrollment.customer_id);
+        const key = enrollment.id + ":" + lesson.position;
+        const channel = channels.includes(deliveryChoice[key]) ? deliveryChoice[key] : (channels[0] || "");
+        const approvalId = String(Object.prototype.hasOwnProperty.call(approvalIds, key) ? approvalIds[key] : (suggestedApprovalIds[key] || "")).trim();
+        const proven = (providerOutcomes[enrollment.id] || []).some((item) => item.lesson_position === lesson.position && item.status === "provider_accepted");
+        const nameOf = (item) => activeCustomers.find((customer) => customer.customer_id === item.customer_id)?.display_name || item.customer_id;
+        return (
+          <div className="simple-lesson-send recovery-box" aria-label="Отправка урока">
+            <ol className="simple-steps">
+              <li><label>1. Ученик<select value={enrollment.id} disabled={busy} onChange={(event) => setSimple((current) => ({ ...current, enrollmentId: event.target.value }))}>{enrollments.map((item) => <option key={item.id} value={item.id}>{nameOf(item)}</option>)}</select></label></li>
+              <li><label>2. Урок<select value={lesson.position} disabled={busy} onChange={(event) => setSimple((current) => ({ ...current, lessonPosition: event.target.value }))}>{program.lessons.map((item) => <option key={item.position} value={item.position}>{item.position}. {item.title}</option>)}</select></label>
+                {channels.length > 1 ? <label>Канал<select value={channel} disabled={busy} onChange={(event) => setDeliveryChoice((current) => ({ ...current, [key]: event.target.value }))}>{channels.map((item) => <option key={item} value={item}>{item}</option>)}</select></label> : null}</li>
+              <li><button type="button" className="primary small" disabled={busy || !apiKey || proven || !channel || !lessonSendable(lesson)} onClick={() => prepareLesson(enrollment, lesson, channel)}>3. Отправить на подтверждение</button>
+                {!lessonSendable(lesson) ? <small>Для этого материала нет канонического медиамаршрута — отправка заблокирована.</small> : !channel ? <small>У ученика нет подключённого канала с подтверждением владельца.</small> : null}</li>
+              <li><button type="button" className="ghost small" disabled={busy || !apiKey || !approvalId} onClick={() => reconcileLesson(enrollment, lesson, channel, approvalId)}>4. Проверить результат</button>
+                <span role="status">{proven ? RESULT_COPY.provider_accepted : reconcileStatus[key] ? RESULT_COPY[reconcileStatus[key]] : approvalId ? "Можно проверить результат." : "Сначала подтвердите отправку в Центре действий."}</span></li>
+            </ol>
+            <small>Подтверждение владельца, проверка получателя и сверка с провайдером выполняются сервером как раньше.</small>
+          </div>
+        );
+      })() : null}
+      {SIMPLE_LESSON_SEND && enrollments.length ? <details className="technical-inline"><summary>Подробный режим (технические идентификаторы)</summary>{renderDetailed()}</details> : renderDetailed()}
+    </div>
+  );
+
+  function renderDetailed() {
+    return enrollments.map((enrollment) => {
         const channels = routesFor(enrollment.customer_id);
         const label = activeCustomers.find((customer) =>
           customer.customer_id === enrollment.customer_id)?.display_name || enrollment.customer_id;
@@ -171,7 +278,7 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
             {program.lessons.map((lesson) => {
               const key = enrollment.id + ":" + lesson.position;
               const channel = channels.includes(deliveryChoice[key]) ? deliveryChoice[key] : (channels[0] || "");
-              const supported = ["text", "link"].includes(lesson.content_kind);
+              const supported = lessonSendable(lesson);
               const proven = (providerOutcomes[enrollment.id] || []).find((item) =>
                 item.lesson_position === lesson.position && item.status === "provider_accepted"
               );
@@ -218,9 +325,8 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
             })}
           </div>
         );
-      })}
-    </div>
-  );
+      });
+  }
 }
 
 /** Phase 18: atomic course publication; actual lesson delivery is not enabled. */
@@ -266,6 +372,19 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
     )));
   };
 
+  const changeMaterial = (lessonIndex, materialIndex, field, value) => {
+    pending.current = null;
+    draftPending.current = null;
+    setLessons((current) => current.map((item, position) => {
+      if (position !== lessonIndex) return item;
+      const materials = [...(item.materials || [])];
+      if (field === "add") materials.push(newMaterial());
+      else if (field === null) materials.splice(materialIndex, 1);
+      else materials[materialIndex] = { ...materials[materialIndex], [field]: value };
+      return { ...item, materials };
+    }));
+  };
+
   const publish = async (event) => {
     event.preventDefault();
     if (!apiKey || busy || !title.trim() || lessons.some((item) => (
@@ -273,10 +392,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
     ))) return;
     const payload = {
       title: title.trim(),
-      lessons: lessons.map((item) => ({
-        title: item.title.trim(), content_kind: item.content_kind,
-        content_ref: item.content_ref.trim(),
-      })),
+      lessons: lessons.map(lessonPayload),
       ...(!editingDraft ? { access_mode: accessMode } : {}),
     };
     const signature = JSON.stringify(payload);
@@ -345,8 +461,9 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
     if (busy || !draft || draft.status !== "draft") return;
     const restoredLessons = (draft.lessons || []).map((item) => ({
       editor_id: crypto.randomUUID(), title: item.title, content_kind: item.content_kind, content_ref: item.content_ref,
+      materials: (item.materials || []).map((row) => ({ editor_id: crypto.randomUUID(), title: row.title, content_kind: row.content_kind, content_ref: row.content_ref })),
     }));
-    const normalized = { title: draft.title, lessons: restoredLessons };
+    const normalized = { title: draft.title, lessons: restoredLessons.map(lessonPayload) };
     setTitle(draft.title);
     setLessons(restoredLessons.length ? restoredLessons : [newLesson()]);
     setEditingDraft({ id: draft.id, revision: draft.revision, signature: JSON.stringify({ title: normalized.title, lessons: normalized.lessons.map(({ title, content_kind, content_ref }) => ({ title, content_kind, content_ref })) }) });
@@ -358,10 +475,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
 
   const saveDraft = async () => {
     if (!apiKey || busy || !title.trim()) return;
-    const raw = lessons.map((item) => ({
-      title: item.title.trim(), content_kind: item.content_kind,
-      content_ref: item.content_ref.trim(),
-    }));
+    const raw = lessons.map(lessonPayload);
     const selected = raw.filter((item) => item.title || item.content_ref);
     if (selected.some((item) => !item.title || !item.content_ref)) {
       setError("Укажите и название, и материал каждого добавленного урока.");
@@ -509,6 +623,18 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
               <input type="text" maxLength={2048} value={item.content_ref}
                 onChange={(event) => changeLesson(index, "content_ref", event.target.value)} />
             </label>
+            {LESSON_MATERIALS ? <div className="lesson-materials">
+              <h4>Материалы урока ({(item.materials || []).length} из 10)</h4>
+              {(item.materials || []).map((material, materialIndex) => (
+                <div className="lesson-material-row" key={material.editor_id}>
+                  <label>Название<input type="text" maxLength={200} value={material.title} onChange={(event) => changeMaterial(index, materialIndex, "title", event.target.value)} /></label>
+                  <label>Тип<select value={material.content_kind} onChange={(event) => changeMaterial(index, materialIndex, "content_kind", event.target.value)}>{MATERIAL_KINDS.map(([kind, name]) => <option key={kind} value={kind}>{name}</option>)}</select></label>
+                  <label>Ссылка HTTPS или идентификатор<input type="text" maxLength={2048} value={material.content_ref} onChange={(event) => changeMaterial(index, materialIndex, "content_ref", event.target.value)} /></label>
+                  <button type="button" className="ghost small" onClick={() => changeMaterial(index, materialIndex, null)}>Убрать материал</button>
+                </div>
+              ))}
+              {(item.materials || []).length < 10 ? <button type="button" className="ghost small" onClick={() => changeMaterial(index, -1, "add")}>Добавить видео или вложение</button> : null}
+            </div> : null}
             {lessons.length > 1 ? (
               <button type="button" className="ghost" onClick={() => {
                 pending.current = null;
@@ -559,7 +685,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
               · Доступ: {item.access_mode === "paid" ? "платный" : "бесплатный"}</p>
             <small>{item.id}</small>
             <ol>{item.lessons.map((lesson) => (
-              <li key={lesson.position}>{lesson.title} · {lesson.content_kind}</li>
+              <li key={lesson.position}>{lesson.title} · {lesson.content_kind}{lesson.materials?.length ? <ul className="lesson-material-list">{lesson.materials.map((material) => <li key={material.position}>{material.title} · {material.content_kind}</li>)}</ul> : null}</li>
             ))}</ol>
             {item.access_mode === "paid" ? (
               <p className="muted-text">Ручное зачисление и отправка платной программы

@@ -30,6 +30,8 @@ _ENROLL_SOURCE = "phase18_program_enrollment_registry"
 _DELIVERY_SOURCE = "phase18_program_lesson_provider_observation"
 _PROVIDER_ACCEPTED = "program.lesson_provider_accepted"
 _ENROLLED = "program.enrollment_created"
+_COMPLETION_SOURCE = "phase18_program_lesson_completion"
+_COMPLETED = "program.lesson_completed"  # P3-44: the one canonical "lesson completed" fact
 _LESSON_MESSAGE_CHANNELS = {"telegram": "telegram_bot", "vk": "vk_messaging", "max": "max_messaging", "email": "email_connector", "whatsapp": "whatsapp_cloud"}
 _KEY = re.compile(r"^[A-Za-z0-9:_-]{1,128}$")
 _CONTENT_KINDS = frozenset({
@@ -46,28 +48,62 @@ def _required(value: object, field: str, *, maximum: int = 200) -> str:
     return result
 
 
-def _lessons(value: object, *, allow_empty: bool = False) -> list[dict[str, object]]:
+def _materials_enabled() -> bool:
+    from config.env_flags import env_bool
+
+    return env_bool("BAI_PROGRAM_LESSON_MATERIALS_ENABLED", False)  # P2-42, default OFF
+
+
+def _content(kind_value: object, ref_value: object, *, allow_audio: bool = True) -> tuple[str, str]:
+    kind = _required(kind_value, "content_kind", maximum=16).lower()
+    if kind not in _CONTENT_KINDS or (kind == "audio" and not allow_audio):
+        raise ValueError("program_content_kind_invalid")
+    ref = _required(ref_value, "content_ref", maximum=2048)
+    if kind == "link":
+        parsed = urlsplit(ref)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+            raise ValueError("program_link_https_required")
+    return kind, ref
+
+
+def _materials(value: object) -> list[dict[str, object]]:
+    """P2-42: several videos/attachments per lesson (Программа -> Уроки -> Материалы урока).
+
+    Same validation as the lesson's main material; audio is not added here (audio courses are excluded).
+    """
+    if not isinstance(value, list) or not 1 <= len(value) <= 10:
+        raise ValueError("program_lesson_materials_count_invalid")
+    rows = []
+    for index, row in enumerate(value, 1):
+        if not isinstance(row, dict) or set(row) - {"position", "title", "content_kind", "content_ref"} or not {"title", "content_kind", "content_ref"} <= set(row):
+            raise ValueError("program_lesson_material_fields_invalid")
+        if "position" in row and (type(row["position"]) is not int or row["position"] != index):
+            raise ValueError("program_lesson_material_position_invalid")
+        kind, ref = _content(row["content_kind"], row["content_ref"], allow_audio=False)
+        rows.append({"position": index, "title": _required(row["title"], "material_title"), "content_kind": kind, "content_ref": ref})
+    return rows
+
+
+def _lessons(value: object, *, allow_empty: bool = False, allow_materials: bool = True) -> list[dict[str, object]]:
+    """Readers always accept stored materials; writers pass allow_materials=_materials_enabled()."""
     if not isinstance(value, list) or not (0 if allow_empty else 1) <= len(value) <= 100:
         raise ValueError("program_lessons_count_invalid")
     rows = []
     for index, row in enumerate(value, 1):
-        if not isinstance(row, dict) or set(row) not in (
+        base = set(row) - {"materials"} if isinstance(row, dict) else set()
+        if not isinstance(row, dict) or base not in (
             {"title", "content_kind", "content_ref"},
             {"position", "title", "content_kind", "content_ref"},
-        ):
+        ) or ("materials" in row and not allow_materials):
             raise ValueError("program_lesson_fields_invalid")
         if "position" in row and (type(row["position"]) is not int or row["position"] != index):
             raise ValueError("program_lesson_position_invalid")
         title = _required(row["title"], "lesson_title")
-        kind = _required(row["content_kind"], "content_kind", maximum=16).lower()
-        if kind not in _CONTENT_KINDS:
-            raise ValueError("program_content_kind_invalid")
-        ref = _required(row["content_ref"], "content_ref", maximum=2048)
-        if kind == "link":
-            parsed = urlsplit(ref)
-            if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
-                raise ValueError("program_link_https_required")
-        rows.append({"position": index, "title": title, "content_kind": kind, "content_ref": ref})
+        kind, ref = _content(row["content_kind"], row["content_ref"])
+        lesson: dict[str, object] = {"position": index, "title": title, "content_kind": kind, "content_ref": ref}
+        if "materials" in row:
+            lesson["materials"] = _materials(row["materials"])
+        rows.append(lesson)
     return rows
 
 
@@ -90,6 +126,11 @@ class ProgramPublicationRegistry:
             event_store=event_store, idempotency_store=idempotency_store,
             namespace="phase18_program_enrollment", source=_ENROLL_SOURCE,
             id_prefix="program-enrollment",
+        )
+        self._completion_writer = EventFactLifecycleWriter(
+            event_store=event_store, idempotency_store=idempotency_store,
+            namespace="phase18_program_lesson_completion", source=_COMPLETION_SOURCE,
+            id_prefix="program-lesson-completion",
         )
         self._delivery_writer = EventFactLifecycleWriter(
             event_store=event_store, idempotency_store=idempotency_store,
@@ -221,7 +262,7 @@ class ProgramPublicationRegistry:
                                              _required(business_id, "business_id"),
                                              _required(actor_id, "actor_id"))
         title = _required(title, "title")
-        lessons = _lessons(lessons, allow_empty=True)
+        lessons = _lessons(lessons, allow_empty=True, allow_materials=_materials_enabled())
         if not isinstance(idempotency_key, str) or not _KEY.fullmatch(idempotency_key):
             raise ValueError("program_idempotency_key_invalid")
         draft_id = str(uuid5(NAMESPACE_URL,
@@ -295,7 +336,7 @@ class ProgramPublicationRegistry:
         if action == "save":
             payload = {"expected_revision": expected_revision,
                        "title": _required(title, "title"),
-                       "lessons": _lessons(lessons, allow_empty=True)}
+                       "lessons": _lessons(lessons, allow_empty=True, allow_materials=_materials_enabled())}
         else:
             if title is not None or lessons is not None:
                 raise ValueError("program_draft_action_fields_invalid")
@@ -343,7 +384,7 @@ class ProgramPublicationRegistry:
         title = _required(title, "title")
         if not isinstance(idempotency_key, str) or not _KEY.fullmatch(idempotency_key):
             raise ValueError("program_idempotency_key_invalid")
-        items = _lessons(lessons)
+        items = _lessons(lessons, allow_materials=_materials_enabled())
         program_id = str(uuid5(
             NAMESPACE_URL,
             f"businessaios:phase18:program:{tenant_id}:{business_id}:{actor_id}:{idempotency_key}",
@@ -632,6 +673,64 @@ class ProgramPublicationRegistry:
             raise
         return row
 
+    def list_lesson_completions(self, *, tenant_id: str, business_id: str, program_id: str, enrollment_id: str) -> list[dict[str, object]]:
+        self.get_enrollment(tenant_id=tenant_id, business_id=business_id, program_id=program_id, enrollment_id=enrollment_id)
+        rows = []
+        for event in self._events.iter_events(tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE):
+            fact = event.get("payload") or {}
+            if (event.get("source") == _COMPLETION_SOURCE and fact.get("fact_type") == _COMPLETED
+                    and fact.get("business_id") == business_id and fact.get("entity_id") == enrollment_id
+                    and (fact.get("payload") or {}).get("program_id") == program_id):
+                rows.append(dict(fact["payload"]))
+        return sorted(rows, key=lambda row: int(row["lesson_position"]))
+
+    def lesson_completion_summary(self, *, tenant_id: str, business_id: str) -> dict[str, object]:
+        rows = [dict(fact["payload"]) for event in self._events.iter_events(
+                    tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
+                if event.get("source") == _COMPLETION_SOURCE and (fact := event.get("payload") or {}).get("fact_type") == _COMPLETED
+                and fact.get("business_id") == business_id]
+        return {"lessons_completed": len(rows), "learners": len({row["enrollment_id"] for row in rows}),
+                "last_completed_at_ms": max((int(row["recorded_at_ms"]) for row in rows), default=None)}
+
+    def record_lesson_completion(
+        self, *, tenant_id: str, business_id: str, program_id: str, enrollment_id: str,
+        lesson_position: int, attested_by: str, decision_id: str, recorded_at_ms: int,
+    ) -> dict[str, object]:
+        """P3-44: canonical completion. Called only by the executor op after DecisionCore; requires
+        a provider-accepted send of that lesson first. One completion per enrollment and lesson."""
+        enrollment = self.get_enrollment(tenant_id=tenant_id, business_id=business_id,
+                                         program_id=program_id, enrollment_id=enrollment_id)
+        if type(lesson_position) is not int or not 1 <= lesson_position <= len(enrollment["progress"]):
+            raise ValueError("program_lesson_position_invalid")
+        decision_id = _required(decision_id, "decision_id")
+        attested_by = _required(attested_by, "attested_by")
+        if not any(row["lesson_position"] == lesson_position for row in self.list_lesson_provider_outcomes(
+                tenant_id=tenant_id, business_id=business_id, program_id=program_id, enrollment_id=enrollment_id)):
+            raise RuntimeError("program_lesson_not_provider_accepted")
+        for row in self.list_lesson_completions(tenant_id=tenant_id, business_id=business_id,
+                                                program_id=program_id, enrollment_id=enrollment_id):
+            if row["lesson_position"] == lesson_position:
+                return row
+        row = {"tenant_id": tenant_id, "business_id": business_id, "program_id": program_id,
+               "enrollment_id": enrollment_id, "customer_id": enrollment["customer_id"],
+               "lesson_position": lesson_position, "status": "completed",
+               "completion_source": "owner_confirmed", "attested_by": attested_by,
+               "decision_id": decision_id, "recorded_at_ms": int(recorded_at_ms)}
+        try:
+            self._completion_writer.append_transition_once(
+                tenant_id=tenant_id, business_id=business_id, entity_id=enrollment_id,
+                expected_state_token=f"lesson:{lesson_position}:completion_unconfirmed",
+                operation="lesson_completed",
+                idempotency_key=hash_scope_seed("phase18_program_lesson_completion", tenant_id, business_id,
+                                                enrollment_id, str(lesson_position)),
+                fact_type=_COMPLETED, payload=row, occurred_at_ms=int(recorded_at_ms),
+                event_metadata={"decision_id": decision_id})
+        except RuntimeError as exc:
+            if not str(exc).startswith("ontology transition rejected: "):
+                raise
+        return next(r for r in self.list_lesson_completions(tenant_id=tenant_id, business_id=business_id,
+                    program_id=program_id, enrollment_id=enrollment_id) if r["lesson_position"] == lesson_position)
+
     def lesson_send_plan(
         self, *, tenant_id: str, business_id: str, program_id: str,
         enrollment_id: str, lesson_position: int, channel: str,
@@ -684,7 +783,8 @@ class ProgramPublicationRegistry:
         if len(matches) != 1:
             raise KeyError("program_lesson_not_found")
         lesson = matches[0]
-        if lesson["content_kind"] not in {"text", "link"}:
+        materials = list(lesson.get("materials") or [])
+        if lesson["content_kind"] not in {"text", "link"} or any(item["content_kind"] not in {"text", "link"} for item in materials):
             raise RuntimeError("program_lesson_media_delivery_not_connected")
         # The exact approved message is the immutable correlation carrier.
         # Even two identical lessons for one recipient must never share an
@@ -698,7 +798,8 @@ class ProgramPublicationRegistry:
             f'Программа: {program["title"]}\n'
             f'Урок {lesson_position}: {lesson["title"]}\n'
             f'{lesson["content_ref"]}\n'
-            f'Код материала: {lesson_marker}'
+            + "".join(f'{item["title"]}: {item["content_ref"]}\n' for item in materials)
+            + f'Код материала: {lesson_marker}'
         )
         if len(message) > 3072:
             raise ValueError("program_lesson_message_too_long")

@@ -11,8 +11,7 @@ from application.business_flows import owner_panels as op_
 from application.business_flows import promotions as pm
 from application.business_flows import sales as sl
 from application.business_flows.projection import flow_payloads, flow_rows
-from application.organization.registry import OrganizationRegistry
-from contracts.organization import OrganizationStatus
+from application.organization.registry import OrganizationRegistry, business_organization, business_timezone
 from runtime.messaging_policy_alert_subscriptions.settings_key import SETTING_KEY
 from runtime.messaging_policy_alert_subscriptions.settings_value_builder import canonical_alert_subscriptions_value
 from runtime.platform.config.env_flags import env_str
@@ -43,8 +42,12 @@ CATALOG_OPS = frozenset(
     }
 )
 COMMERCE_OPS = frozenset({"commerce", "commerce_check", "commerce_expand"})
-def _catalog(done, op, arg, facts_, now=None):
-    """Directions / offerings / formats; archive keeps history (catalog.py)."""
+
+
+def _catalog(done, op, arg, facts_, now=None, *, tz, tz_write=None):
+    """Directions / offerings / formats; archive keeps history (catalog.py). ``tz`` = business_timezone();
+    with ``tz_write`` (P5-3 canonical) the profile timezone goes to its one owner (Organization) only."""
+
     c = cg.replay(facts_)
     if op == "offering_process":
         return done(cg.process_text(cg.offering_process(c, arg)))
@@ -90,9 +93,13 @@ def _catalog(done, op, arg, facts_, now=None):
     if op == "formats":
         return done(cg.formats_text(c))
     if op == "profile_set":
-        return done("✅ Профиль обновлён.", cg.save_profile(c, arg))
+        activity, _, new_tz = arg.partition("|")
+        if tz_write is None or not new_tz.strip():
+            return done("✅ Профиль обновлён.", cg.save_profile(c, arg if tz_write is None else activity))
+        tz_write(new_tz.strip())  # validated by the Organization contract; no timezone in the profile fact
+        return done(f"✅ Профиль обновлён. Часовой пояс: {new_tz.strip()}", cg.save_profile(c, activity) if activity.strip() else None)
     if op == "profile":
-        return done(cg.profile_text(c))
+        return done(cg.profile_text(c, tz))
     if op == "profile_details":
         ch = cg.save_profile_details(c, arg)
         return done(cg.profile_review_text(cg.replay([*facts_, ch]) if ch else c), ch)
@@ -100,39 +107,38 @@ def _catalog(done, op, arg, facts_, now=None):
         ch = cg.confirm_profile_details(c)
         return done("✅ Детали профиля подтверждены." if ch else "Уже подтверждено.", ch)
     return done(cg.offerings_text(c))
-def _ads(body, done, st, op, arg, facts_, sl_replay=None):
-    """Governed ad proposals: drafts, exact-cap consent via approvals, publish gated by connector truth."""
-    from application.business_flows import ad_proposals as ap
-    from interfaces.ads.registry import CONNECTORS
-    drafts = ap.replay(facts_)
-    if op == "ad_draft":
-        ch = ap.draft(arg)
-        return done(
-            "📝 Черновик рекламы сохранён. Дальше: /ad_consent N | 5000 RUB", None if ch["draft_id"] in drafts else ch
-        )
-    if op == "ad_consent":
-        floor = int(env_str("BUSINESAIOS_AD_MIN_WEEKLY_MINOR", "30000") or 30000)
-        ch = ap.consent(drafts, arg, min_weekly_minor=floor)
-        return done("🧾 Запрошено согласие владельца на кап. Решение: /approvals → /approve N", ch)
-    if op == "ad_edit":
-        ch = ap.edit_copy(drafts, arg)
-        return done("✏️ Текст рекламы обновлён." if ch else "Без изменений.", ch)
-    if op in {"ad_stats", "ad_report"}:
-        from application.business_flows import ad_analytics as aa
-        if op == "ad_stats":
-            return done("📈 Статистика записана. /ad_report", aa.record(drafts, arg))
-        leads = list(sl_replay().leads.values())
-        return done(aa.report(drafts, aa.replay(facts_), leads))
-    if op == "ad_creatives":  # advisory only: never changes provider budget/allocation
-        return done(_creatives_text(arg))
-    if op.startswith("ad_trial"):
-        return done(*_trials(op, arg, facts_))
-    if op == "ad_publish":
-        truth = CONNECTORS["yandex_direct"]
-        ready = bool(truth["production_ready"]) and bool(truth["requires_human_approval"])
-        text, ch = ap.publish_decision(ap.by_ref(drafts, arg), st.approvals, production_ready=ready)
-        return done(text, ch)
-    return done(ap.list_text(drafts, st.approvals))
+
+
+def _program_lesson_complete(body, env, *, event_store, idempotency_path, arg):
+    """P3-44: canonical "lesson completed" after DecisionCore; the program registry is the only owner."""
+    import json
+    import time
+    from pathlib import Path
+
+    from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
+    from config.env_flags import env_bool
+    from reliability.idempotency_store import JsonlIdempotencyStore
+    from runtime.handler_impl.core.payloads import required_str
+
+    tenant_id, actor = required_str(body, "tenant_id"), required_str(body, "user_id")
+    business_id = str(body.get("business_id") or "").strip()
+    if not env_bool("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", False):  # default OFF
+        return {"ok": False, "status": "rejected", "reason": "program_lesson_completion_disabled"}
+    if not business_id or not idempotency_path:
+        return {"ok": False, "status": "rejected", "reason": "business_scope_required"}
+    try:
+        data = json.loads(arg)
+        programs = ProgramPublicationRegistry(event_store=event_store, idempotency_store=JsonlIdempotencyStore(
+            Path(idempotency_path).with_name("program-completion-idempotency.jsonl")))
+        row = programs.record_lesson_completion(
+            tenant_id=tenant_id, business_id=business_id, program_id=str(data["program_id"]),
+            enrollment_id=str(data["enrollment_id"]), lesson_position=data["lesson_position"], attested_by=actor,
+            decision_id=str(env.decision.decision_id), recorded_at_ms=int(time.time() * 1000))
+    except (KeyError, TypeError, ValueError, RuntimeError) as exc:
+        return {"ok": False, "status": "rejected", "reason": str(exc)[:120] or "program_lesson_completion_rejected"}
+    return {"ok": True, "status": "ok", "completion": row}
+
+
 def _creatives_text(arg):
     """/ad_creatives [bookings|won] ; variant:job:bps:leads:bookings:won ; ... -> one bounded advisory step."""
     from application.business_flows import yandex_growth as yg
@@ -174,11 +180,11 @@ def _retention(done, st, op, arg, now, *, tenant_id, event_store):
     )
 
 
-def _slot_with_offering(bk, arg, now, *, tenant_id, event_store):
-    """/add_slot in the business timezone; ``#N`` binds the slot to catalog offering N."""
+def _slot_with_offering(bk, arg, now, *, tenant_id, event_store, tz):
+    """/add_slot in the business timezone (business_timezone()); ``#N`` binds the slot to catalog offering N."""
 
     c = cg.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
-    change = bk.parse_slot(arg, now_ms=now, tz=c.timezone)
+    change = bk.parse_slot(arg, now_ms=now, tz=tz)
     title, offering_id = cg.resolve_slot_title(c, change["title"])
     if offering_id:
         change = {**change, "title": title, "offering_id": offering_id}
@@ -213,12 +219,12 @@ def _sales_inbound(done, body, env, *, tenant_id, event_store):
 FOLLOWUP_OPS = frozenset({"followup", "followup_plan", "followup_cancel", "optout", "followup_dispatch"})
 
 
-def _followups(done, push, st, op, arg, now, *, tenant_id, event_store):
+def _followups(done, push, st, op, arg, now, *, tenant_id, event_store, business_id=""):
     """Per-lead follow-ups (sales_followups.py); delivery only via ``push`` to the lead's Telegram id."""
     from application.business_flows import automation_policy as ap
     from application.business_flows import sales_followups as sf
 
-    tz = cg.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")).timezone
+    tz = business_timezone(event_store, tenant_id=tenant_id, business_id=business_id)
     try:
         if op == "followup":
             lead = sl.pick(st, arg)
@@ -269,7 +275,7 @@ def _destination(camp, *, tenant_id, event_store):
     return pm.acquisition_destination(camp, base_url=env_str("PUBLIC_BASE_URL", ""), bots=bots, connections=conns)
 
 
-def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, event_store):
+def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, event_store, tz):
     """Slot promotions (donor ``promotions``): owner creates/refreshes, customer opens/books with attribution."""
     import secrets
 
@@ -278,7 +284,7 @@ def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, eve
     c = cg.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
 
     def line(slot_id: str) -> str:
-        return bk.fmt(slots[slot_id], c.timezone) if slot_id in slots else "слот удалён"
+        return bk.fmt(slots[slot_id], tz) if slot_id in slots else "слот удалён"
 
     if op == "promotions":
         return done(pm.stats_text(camps, line), None)
@@ -304,7 +310,7 @@ def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, eve
             c.activity,
             off.title if off else slot.title,
             off.description if off else "",
-            bk.fmt(slot, c.timezone),
+            bk.fmt(slot, tz),
             slot.duration_min,
         )
         ch = pm.save(
@@ -337,10 +343,9 @@ def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, eve
 EVENT_OPS = frozenset({"add_sessions", "edit_slot", "event_schedule", "reschedule_slot", "schedule"})
 
 
-def _events(done, push, bk, op, arg, now, slots, *, tenant_id, event_store):
+def _events(done, push, bk, op, arg, now, slots, *, tenant_id, event_store, tz):
     """Owner event editing over sessions (donor events + event_notifications reschedule)."""
 
-    tz = cg.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")).timezone
     live = [s for s in bk.upcoming(slots, now_ms=now) if s.status != "closed"]
     if op == "schedule":
         rows = [
@@ -386,7 +391,7 @@ def _events(done, push, bk, op, arg, now, slots, *, tenant_id, event_store):
 CHANNEL_OPS = frozenset({"link_channels", "channel_verify"})
 
 
-def _event_channels(done, bk, op, arg, now, slots, facts, *, user_id, platform="telegram"):
+def _event_channels(done, bk, op, arg, now, slots, facts, *, user_id, platform="telegram", tz):
     """Booking messenger verification (donor event_registration_channels)."""
 
     if op == "channel_verify":
@@ -396,7 +401,7 @@ def _event_channels(done, bk, op, arg, now, slots, facts, *, user_id, platform="
         slot = slots[ch["slot_id"]]
         extra = "\nСогласие на рекламные сообщения записано." if ch["marketing_consent"] else ""
         return done(
-            f"✅ {platform}: аккаунт подтверждён для записи {bk.fmt(slot)}.\nНапоминания придут сюда.{extra}", ch
+            f"✅ {platform}: аккаунт подтверждён для записи {bk.fmt(slot, tz)}.\nНапоминания придут сюда.{extra}", ch
         )
     n, _, rest = arg.partition(" ")
     mine = bk.upcoming(slots, now_ms=now, customer_id=user_id)
@@ -435,7 +440,7 @@ def _panels(done, *a, **kw):
         return done(f"📊 Не получилось: {exc}", None)
 
 
-def _panel(done, bk, op, arg, now, slots, facts, *, tenant_id, event_store):
+def _panel(done, bk, op, arg, now, slots, facts, *, tenant_id, event_store, business_id="", tz):
     from runtime.ads.connector_wiring import ad_connections_enabled, yandex_direct_configured
 
     ready = ad_connections_enabled() and yandex_direct_configured()
@@ -456,7 +461,7 @@ def _panel(done, bk, op, arg, now, slots, facts, *, tenant_id, event_store):
         raise ValueError("укажите номер из /schedule")
     slot, camps = live[int(n) - 1], pm.replay(facts)
     if op == "announce":
-        return done(op_.announcement(slot, slots, camps, description=rest), None)
+        return done(op_.announcement(slot, slots, camps, description=rest, tz=tz), None)
     return done(op_.promotion_text(op_.promotion_snapshot(slot, slots, camps)), None)
 
 
@@ -527,13 +532,13 @@ def _external_products(done, op, arg, facts_, *, tenant_id, body, now_ms, vault=
     return done(f"accepted:{rid}" if fact else f"duplicate:{rid}", fact)
 
 
-def channel_reminder_copies(effects, env, body, facts, bk, slot, minutes, label) -> str:
+def channel_reminder_copies(effects, env, body, facts, bk, slot, minutes, label, tz) -> str:
     """Mirror a due reminder to the participant's verified VK/MAX identities via the existing
     native provider queue; returns the reminder text (channel vk/max -> _NativeProviderQueueAdapter; MAX paced by ProviderPacingCoordinator)."""
     import hashlib
 
 
-    text = f"⏰ Напоминание ({label}): {bk.fmt(slot)}\n" + en.reminder_text(slot, minutes)
+    text = f"⏰ Напоминание ({label}): {bk.fmt(slot, tz)}\n" + en.reminder_text(slot, minutes, tz=tz)
     tenant_id = str(body.get("tenant_id") or "")
     business_id = str(body.get("business_id") or tenant_id)
     for (sid, cid, plat), subject in sorted(ec.channels(facts).items()):
@@ -816,15 +821,7 @@ def organization_card(*, registry: OrganizationRegistry, tenant_id: str, busines
                       user_id: str, operation: str, arg: str, decision_id: str) -> tuple[str, dict]:
     if operation not in {"organization_show", "organization_create", "organization_name", "organization_type"}:
         raise ValueError("unsupported_organization_operation")
-    active = [
-        item for item in registry.list_for_business(tenant_id=tenant_id, business_id=business_id)
-        if item.status is OrganizationStatus.ACTIVE
-    ]
-    preferred = next((item for item in active if item.organization_id == business_id), None)
-    if preferred is None:
-        if len(active) > 1:
-            raise ValueError("multiple_organizations_require_explicit_selection")
-        preferred = active[0] if active else None
+    preferred = business_organization(registry, tenant_id=tenant_id, business_id=business_id)
     if operation != "organization_show" and not arg:
         raise ValueError("organization_value_required")
     identity = {"tenant_id": tenant_id, "business_id": business_id}

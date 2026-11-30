@@ -222,8 +222,48 @@ class RecoveryOrchestrator:
         )
 
 
+# P1-36: owner-facing recovery classes. Pure read-only classification; it never retries,
+# resends or cancels anything. "Allowed actions" are safe next steps the owner may take
+# through existing owners (approvals resume, provider reconnect, a new governed action).
+RECOVERY_ALLOWED_ACTIONS: dict[str, tuple[str, ...]] = {
+    "uncertain": ("check_provider", "resume_saved_approval"),  # never a blind resend
+    "cancelled": ("prepare_new_action",),
+    "recovered": (),
+    "terminally_rejected": ("fix_connection", "prepare_new_action"),
+}
+
+
+def classify_provider_recovery(
+    *,
+    job: Mapping[str, Any] | None = None,
+    truth: tuple[bool, bool, bool] | None = None,
+) -> str | None:
+    """Classify one provider queue job and/or its sync-history truth (delivered, ambiguous, terminal).
+
+    Returns None for ordinary first-attempt success or plain not-yet-started work.
+    """
+    state = str((job or {}).get("state") or "").strip()
+    attempts = int((job or {}).get("attempts") or 0)
+    if truth is not None:
+        delivered, ambiguous, terminal = truth
+        if delivered:
+            return "recovered" if attempts > 1 else None
+        if terminal:
+            return "terminally_rejected"
+        return "uncertain" if ambiguous or state else None
+    if state == "cancelled":
+        return "cancelled"
+    if state in {"dead_letter", "failed", "succeeded"}:
+        return "uncertain"  # finished without provider history: outcome unknown, do not resend blindly
+    if state in {"pending", "claimed"} and attempts > 0:
+        return "uncertain"
+    return None
+
+
 __all__ = [
     "CANON_RECOVERY_ORCHESTRATOR",
+    "RECOVERY_ALLOWED_ACTIONS",
+    "classify_provider_recovery",
     "RecoveryOrchestrator",
     "RecoveryPlan",
     "TransportRecoveryResult",

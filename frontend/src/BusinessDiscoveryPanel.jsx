@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import "./BusinessDiscoveryPanel.css";
 
-const PUBLIC_BRAND = import.meta.env.VITE_BAI_PUBLIC_BRAND_CLIENTPLATFORM === "true" ? "ClientPlatform" : "BusinessAIOS";
+// P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
+const PUBLIC_BRAND = "ClientPlatform";
 const FIELD_COPY = {
   "identity.display_name": { title: "Название бизнеса в профиле", help: "Как владелец называет этот бизнес для работы внутри " + PUBLIC_BRAND + "." },
   "identity.website": { title: "Сайт или публичная страница", help: "Основной адрес, по которому можно проверить публичную информацию о бизнесе." },
