@@ -203,11 +203,9 @@ class SqliteJobStore:
         owner = _require_owner_id(owner_id)
         moment = normalize_now(now)
         expiry = moment + timedelta(seconds=DEFAULT_QUEUE_STORE_POLICY.normalize_claim_lease_seconds(lease_seconds))
-        claimed = None
-        with self._lock, self._connect() as db:
-            current = self._fetch_job(db, tenant_id=tid, job_id=jid)
-            if current is None or not current.is_claimable(now=moment):
-                return None
+        candidate = self.get(tenant_id=tid, job_id=jid)
+        if candidate is None or not candidate.is_claimable(now=moment):
+            return None
         with self._lock, self._tx() as db:
             current = self._fetch_job(db, tenant_id=tid, job_id=jid)
             if current is None or not current.is_claimable(now=moment):
