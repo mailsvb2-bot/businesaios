@@ -35,7 +35,7 @@ from core.strategic_horizon.engine import (
     UserDynamics,
 )
 from governance.economic.action_economics_model import ActionEconomicsIntent
-from core.safety.controls.action_budget.models import is_budget_free_text_message, is_budget_free_read_projection
+from core.safety.controls.action_budget.models import free_budget_class
 from governance.economic_layer_env import is_strict_mode
 from governance.economic import EconomicPolicyConfig, EconomicPolicyEngine, EconomicPolicyVerdict
 
@@ -124,14 +124,9 @@ class EconomicAutonomyLayer:
         explicit_cost = self._read_field(raw_decision, "cost", None)
         action = str(self._read_field(raw_decision, "action", ""))
         payload = self._read_field(raw_decision, "payload", {})
-        text_only = is_budget_free_text_message(action, payload)
-        read_only = is_budget_free_read_projection(action, payload)
-        if (text_only or read_only) and (explicit_cost is None or (
-            type(explicit_cost) in (int, float) and explicit_cost == 0)):
-            return EconomicLayerVerdict(
-                allow=True, survival=survival_verdict,
-                metadata={"budget_class": "text_delivery" if text_only else "read_projection", "estimated_spend": 0},
-            )
+        category = free_budget_class(action, payload, include_reply=False)
+        if category and (explicit_cost is None or (type(explicit_cost) in (int, float) and explicit_cost == 0)):
+            return EconomicLayerVerdict(allow=True, survival=survival_verdict, metadata={"budget_class": category, "estimated_spend": 0})
 
         capital_state = self._coerce_capital_state(self._read_field(world_state, "capital", None))
         horizon_state = self._coerce_horizon_state(world_state, self._read_field(world_state, "horizon_state", None))

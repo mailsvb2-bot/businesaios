@@ -8,9 +8,7 @@ from ..control_result import ControlDecision, ControlStatus
 from .ledger import ActionBudgetLedger
 from .models import (
     ActionBudget,
-    is_budget_free_read_projection,
-    is_budget_free_text_message,
-    is_routine_reply,
+    free_budget_class,
     telegram_action_fingerprint,
     verified_telegram_idempotency_key,
 )
@@ -46,15 +44,8 @@ class ActionBudgetGuard:
                     "action_budget_replay_already_accounted" if same_action else "action_budget_idempotency_conflict",
                     {"idempotent_replay": same_action},
                 )
-        if str(payload.get("tenant_id") or "") == str(ctx.tenant_id):
-            for predicate, reason, budget_class in (
-                (is_budget_free_text_message, "text_delivery_budget_not_applicable", "text_delivery"),
-                (is_routine_reply, "user_reply_budget_not_applicable", "user_reply"),
-                (is_budget_free_read_projection, "read_projection_budget_not_applicable", "read_projection"),
-            ):
-                if predicate(ctx.action, payload):
-                    return ControlDecision(self.control_name, ControlStatus.ALLOW,
-                                           reason, {"budget_class": budget_class})
+        if str(payload.get("tenant_id") or "") == str(ctx.tenant_id) and (category := free_budget_class(ctx.action, payload)):
+            return ControlDecision(self.control_name, ControlStatus.ALLOW, f"{category}_budget_not_applicable", {"budget_class": category})
         current_cost, current_actions = self._ledger.snapshot(ctx.tenant_id)
         spec = self._catalog.resolve(ctx.action)
         default_cost = float(getattr(spec, "default_estimated_cost", 0.0) or 0.0)
