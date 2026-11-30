@@ -79,7 +79,6 @@ class SqliteJobStore:
     _require_queue_name = staticmethod(_require_queue_name)
     _reschedule_claimed_job_sqlite = staticmethod(reschedule_claimed_job_sqlite)
 
-
     def close(self) -> None:
         with self._lock:
             if self._closed:
@@ -235,7 +234,7 @@ class SqliteJobStore:
             )
             claimed = self._fetch_job(db, tenant_id=tid, job_id=jid)
             assert claimed is not None
-        return claimed
+            return claimed
 
     def get_active_claim(self, *, tenant_id: str, job_id: str, owner_id: str | None = None, fencing_token: int | None = None, now: datetime | None = None) -> JobRecord | None:
         self._ensure_open()
