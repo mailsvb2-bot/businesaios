@@ -18,11 +18,12 @@ test("owner can quote, create and recover a canonical sale without inventing pay
   const registration = page.waitForResponse((response) =>
     response.url().includes("/api/public-site/cta/start") &&
     response.request().method() === "POST");
-  await page.getByRole("button", { name: /Создать мой ClientPlatform/ }).click();
-  const result = await registration;
-  expect(result.status()).toBe(200);
-  const owner = await result.json();
-  expect(owner.owner_session?.api_key).toBeTruthy();
+  const ownerReady = registration.then(async (result) => {
+    expect(result.status()).toBe(200);
+    const owner = await result.json();
+    expect(owner.owner_session?.api_key).toBeTruthy();
+    return owner;
+  });
 
   const lead = {
     lead_id: "lead-fixture", customer_id: "customer-fixture", conversation_id: "conversation-fixture",
@@ -30,7 +31,7 @@ test("owner can quote, create and recover a canonical sale without inventing pay
   };
   const program = {
     id: "paid-fixture", title: "Опубликованная программа", status: "active", access_mode: "paid",
-    tenant_id: owner.tenant_id, business_id: owner.business_id, lessons: [
+    lessons: [
       { position: 1, title: "Урок", content_kind: "text", content_ref: "Материал" }
     ]
   };
@@ -50,11 +51,13 @@ test("owner can quote, create and recover a canonical sale without inventing pay
     status, contentType: "application/json", body: JSON.stringify(body)
   });
 
-  await page.route("**/api/business-workspace/programs", (route) => {
+  await page.route("**/api/business-workspace/programs", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    return json(route, { programs: [program] });
+    const owner = await ownerReady;
+    return json(route, { programs: [{ ...program, tenant_id: owner.tenant_id, business_id: owner.business_id }] });
   });
   await page.route("**/api/business-workspace/commercial/**", async (route) => {
+    const owner = await ownerReady;
     const req = route.request();
     if (req.headers()["x-api-key"] === owner.owner_session.api_key) capturedAuthorization++;
     const path = new URL(req.url()).pathname;
@@ -117,7 +120,10 @@ test("owner can quote, create and recover a canonical sale without inventing pay
     }
     return json(route, { detail: "fixture_unhandled_route" }, 404);
   });
+  await page.getByRole("button", { name: /Создать мой ClientPlatform/ }).click();
+  await ownerReady;
   const panel = page.getByRole("region", { name: "Заказы и платежи" });
+  await expect(panel.getByLabel("Обращение клиента").locator("option", { hasText: lead.customer_id })).toHaveCount(1);
   await panel.getByRole("button", { name: "Обновить" }).click();
   const submit = panel.getByRole("button", { name: "Создать заказ и счёт" });
   await expect(submit).toBeDisabled();
