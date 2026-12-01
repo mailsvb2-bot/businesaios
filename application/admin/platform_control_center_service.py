@@ -156,12 +156,15 @@ class PlatformControlCenterService:
         return {'tenant_id': tenant_id, 'saved': True, 'layout': normalized, 'layout_rows': tuple(normalized.get('widgets') or ()), 'runtime_mode': PLATFORM_ADMIN_RUNTIME_MODE}
 
     def build_remediation_workflow(self, *, file_path: str, risk_type: str = '') -> dict[str, Any]:
+        target = (self.repo_root / file_path).resolve()
+        if not target.is_relative_to(self.repo_root) or target.suffix != '.py':
+            raise ValueError('repository Python source required')
         workflow = RemediationWorkflowAssembler(self.repo_root).build_remediation_workflow(
-            file_path=file_path,
+            file_path=target.relative_to(self.repo_root).as_posix(),
             risk_rows=self.build_risk_registry()['risk_rows'],
             risk_type=risk_type,
         )
-        return {**workflow, 'patch_code': None}
+        return {**workflow, 'patch_code': None, 'next_action': 'manual_review_required'}
 
     def build_remediation_run(self, *, file_path: str, risk_type: str = '') -> dict[str, Any]:
         workflow = self.build_remediation_workflow(file_path=file_path, risk_type=risk_type)
