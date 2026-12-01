@@ -342,6 +342,8 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
   const [notice, setNotice] = useState("");
   const pending = useRef(null);
   const draftPending = useRef(null);
+  // Invalidate catalog reads that started before a confirmed mutation or a newer read.
+  const catalogGeneration = useRef(0);
   const url = apiBase.replace(/\/$/, "") + "/business-workspace/programs";
   const draftUrl = apiBase.replace(/\/$/, "") + "/business-workspace/program-drafts";
   const headers = apiKey ? { "X-API-Key": apiKey } : {};
@@ -349,9 +351,10 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
   useEffect(() => {
     let active = true;
     if (!apiKey) return () => { active = false; };
+    const generation = ++catalogGeneration.current;
     Promise.all([getJson(url, headers), getJson(draftUrl, headers)])
       .then(([result, saved]) => {
-        if (!active) return;
+        if (!active || generation !== catalogGeneration.current) return;
         if (!Array.isArray(result?.programs) || !Array.isArray(saved?.drafts)) {
           throw new Error("Некорректный список программ.");
         }
@@ -359,7 +362,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
         setDrafts(saved.drafts);
       })
       .catch((reason) => {
-        if (active) setError("Не удалось загрузить программы: " + (reason.message || "ошибка сети"));
+        if (active && generation === catalogGeneration.current) setError("Не удалось загрузить программы: " + (reason.message || "ошибка сети"));
       });
     return () => { active = false; };
   }, [url, draftUrl, apiKey, getJson]);
@@ -421,6 +424,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
           published.lessons.length !== payload.lessons.length || !published.id) {
         throw new Error("Сервер не подтвердил публикацию; повтор сохранит номер операции.");
       }
+      ++catalogGeneration.current;
       pending.current = null;
       draftPending.current = null;
       setEditingDraft(null);
@@ -507,6 +511,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
           !Number.isInteger(saved?.revision) || saved.revision < 1 || !saved.id) {
         throw new Error("Сервер не подтвердил сохранение черновика.");
       }
+      ++catalogGeneration.current;
       const refreshedSignature = JSON.stringify(payload);
       setEditingDraft({ id: saved.id, revision: saved.revision, signature: refreshedSignature });
       setDrafts((existing) => [saved, ...existing.filter((item) => item.id !== saved.id)]);
@@ -537,6 +542,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
       if (archived?.id !== draft.id || archived?.status !== "archived") {
         throw new Error("Архивирование не подтверждено сервером.");
       }
+      ++catalogGeneration.current;
       draftPending.current = null;
       setDrafts((existing) => existing.filter((item) => item.id !== archived.id));
       // A server-acknowledged archive must close the editor even while this
@@ -554,15 +560,17 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
     if (busy || !apiKey) return;
     setBusy("refresh");
     setError("");
+    const generation = ++catalogGeneration.current;
     try {
       const [result, saved] = await Promise.all([getJson(url, headers), getJson(draftUrl, headers)]);
+      if (generation !== catalogGeneration.current) return;
       if (!Array.isArray(result?.programs) || !Array.isArray(saved?.drafts)) {
         throw new Error("Некорректный список программ.");
       }
       setPrograms(result.programs);
       setDrafts(saved.drafts);
     } catch (reason) {
-      setError("Не удалось обновить программы: " + (reason.message || "ошибка сети"));
+      if (generation === catalogGeneration.current) setError("Не удалось обновить программы: " + (reason.message || "ошибка сети"));
     } finally {
       setBusy("");
     }
