@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import ast
+import json
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +24,48 @@ CANON_PLATFORM_CONTROL_CENTER_REMEDIATION_WORKFLOW_ASSEMBLER = True
 @dataclass(frozen=True)
 class RemediationWorkflowAssembler:
     repo_root: Path
+
+    def engineering_evidence(self) -> dict[str, Any]:
+        """Project bounded local operator evidence; never execute or expose a patch."""
+        unavailable = {"status": "unavailable", "applied_to_source": False}
+        directory = self.repo_root / "artifacts/ci/ruff_debt_reduction"
+        try:
+            if not directory.resolve().is_relative_to(self.repo_root.resolve()):
+                return unavailable
+            def read(name: str, limit: int) -> bytes:
+                path = directory / name
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError("invalid artifact")
+                with path.open("rb") as stream:
+                    data = stream.read(limit + 1)
+                if len(data) > limit:
+                    raise ValueError("artifact too large")
+                return data
+
+            evidence = json.loads(read("verified_evidence.json", 16384))
+            patch = read("verified.patch", 4 * 1024 * 1024)
+            base = read("verified_base.txt", 128).decode().strip()
+            if (
+                evidence.get("schema") != "engineering_repair.v1"
+                or evidence.get("status") != "verified_candidate"
+                or evidence.get("gate") != "full"
+                or type(evidence.get("gate_returncode")) is not int
+                or evidence["gate_returncode"] != 0
+                or evidence.get("applied_to_source") is not False
+                or not re.fullmatch(r"[0-9a-f]{40,64}", base)
+                or base != evidence.get("base_sha")
+                or not patch.startswith(b"diff --git ")
+                or sha256(patch).hexdigest() != evidence.get("patch_sha256")
+                or type(evidence.get("before")) is not int
+                or type(evidence.get("after")) is not int
+                or not 0 <= evidence["after"] < evidence["before"]
+            ):
+                return unavailable
+            return {key: evidence[key] for key in (
+                "status", "base_sha", "patch_sha256", "gate", "before", "after", "applied_to_source"
+            )} | {"provenance": "local_operator_artifact", "current_head_verified": False}
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            return unavailable
 
     def file_meta(self, file_path: str) -> dict[str, Any]:
         target = self.repo_root / file_path

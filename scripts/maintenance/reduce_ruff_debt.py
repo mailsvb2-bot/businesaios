@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -225,6 +226,7 @@ def _run_reduction(args, root: Path, artifacts: Path) -> int:
     if args.apply_safe_fixes:
         (artifacts / "verified.patch").unlink(missing_ok=True)
         (artifacts / "verified_base.txt").unlink(missing_ok=True)
+        (artifacts / "verified_evidence.json").unlink(missing_ok=True)
     before_items = ruff_json_report(root=root, targets=targets, output_path=artifacts / "ruff_before.json")
     before = summarize(before_items)
 
@@ -234,6 +236,11 @@ def _run_reduction(args, root: Path, artifacts: Path) -> int:
     after_items = ruff_json_report(root=root, targets=targets, output_path=artifacts / "ruff_after.json")
     after = summarize(after_items)
 
+    candidate_patch = None
+    if args.apply_safe_fixes:
+        candidate_patch = run_command(["git", "diff", "--binary", "HEAD", "--"], cwd=root)
+        if candidate_patch.returncode or not candidate_patch.stdout.strip():
+            raise RuntimeError("repair_diff_missing")
     gate_result = None
     if not args.skip_gate:
         gate_result = run_gate(root=root, gate=str(args.gate), strict_ruff=bool(args.strict_gate_ruff), artifact_root=artifacts)
@@ -265,13 +272,20 @@ def _run_reduction(args, root: Path, artifacts: Path) -> int:
         raise RuntimeError("repair_verification_failed_rollback")
     if args.apply_safe_fixes:
         patch = run_command(["git", "diff", "--binary", "HEAD", "--"], cwd=root)
-        if patch.returncode or not patch.stdout.strip():
+        if patch.returncode or not patch.stdout.strip() or patch.stdout != candidate_patch.stdout:
             raise RuntimeError("repair_diff_missing")
         base = run_command(["git", "rev-parse", "HEAD"], cwd=root)
         if base.returncode:
             raise RuntimeError("repair_head_unavailable")
         write_text(artifacts / "verified_base.txt", base.stdout.strip() + "\n")
         write_text(artifacts / "verified.patch", patch.stdout)
+        write_text(artifacts / "verified_evidence.json", json.dumps({
+            "schema": "engineering_repair.v1", "base_sha": base.stdout.strip(),
+            "patch_sha256": sha256(patch.stdout.encode("utf-8")).hexdigest(),
+            "gate": "full", "gate_returncode": gate_result.returncode,
+            "before": before["total"], "after": after["total"],
+            "status": "verified_candidate", "applied_to_source": False,
+        }, sort_keys=True) + "\n")
     if args.require_clean and int(after["total"]) != 0:
         return 2
     if gate_result is not None and gate_result.returncode != 0:

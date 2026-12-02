@@ -68,3 +68,34 @@ def test_real_source_findings_reach_admin_and_never_emit_fake_patch(tmp_path):
         service.build_file_passport(file_path="../outside.py")
     source.write_text("x = 1\n", encoding="utf-8")
     assert service.build_risk_registry()["count"] == 0
+
+
+def test_engineering_evidence_rejects_tampering(tmp_path):
+    import hashlib
+    import json
+
+    from application.admin.platform_control_center.remediation_workflow_assembler import RemediationWorkflowAssembler
+
+    assembler = RemediationWorkflowAssembler(tmp_path)
+    assert assembler.engineering_evidence()["status"] == "unavailable"
+    root = tmp_path / "artifacts/ci/ruff_debt_reduction"
+    root.mkdir(parents=True)
+    patch = b"diff --git a/a.py b/a.py\n"
+    base = "a" * 40
+    (root / "verified.patch").write_bytes(patch)
+    (root / "verified_base.txt").write_text(base)
+    (root / "verified_evidence.json").write_text(json.dumps({
+        "schema": "engineering_repair.v1", "status": "verified_candidate",
+        "base_sha": base, "patch_sha256": hashlib.sha256(patch).hexdigest(),
+        "gate": "full", "gate_returncode": 0, "before": 3, "after": 1,
+        "applied_to_source": False,
+    }))
+    result = assembler.engineering_evidence()
+    assert result["status"] == "verified_candidate"
+    assert result["applied_to_source"] is False
+    assert result["current_head_verified"] is False
+    assert "patch" not in result
+    assert PlatformControlCenterService.for_repo(tmp_path).build_overview(
+        tenant_id="t", business_id="b")["engineering_evidence"] == result
+    (root / "verified.patch").write_bytes(patch + b"tampered")
+    assert assembler.engineering_evidence()["status"] == "unavailable"
