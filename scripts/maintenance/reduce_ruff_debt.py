@@ -3,8 +3,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Iterable, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -97,7 +99,7 @@ def ruff_json_report(*, root: Path, targets: Sequence[str], output_path: Path) -
 
 
 def apply_safe_ruff_fixes(*, root: Path, targets: Sequence[str], artifact_root: Path) -> CommandResult:
-    result = run_command([sys.executable, "-m", "ruff", "check", *targets, "--fix"], cwd=root)
+    result = run_command([sys.executable, "-m", "ruff", "check", *targets, "--fix", "--no-unsafe-fixes", "--extend-ignore", "F401"], cwd=root)
     write_text(artifact_root / "safe_fix.stdout.txt", result.stdout)
     write_text(artifact_root / "safe_fix.stderr.txt", result.stderr)
     if result.returncode not in {0, 1}:
@@ -134,12 +136,15 @@ def summarize(findings: Iterable[dict[str, Any]]) -> dict[str, Any]:
 
 
 def run_gate(*, root: Path, gate: str, strict_ruff: bool, artifact_root: Path) -> CommandResult:
-    env_prefix = "BAIOS_REQUIRE_FULL_RUFF=1 " if strict_ruff else ""
-    result = run_command([sys.executable, "-m", "scripts.ci.cli", "--gate", gate], cwd=root)
+    from scripts.ci.subprocess_io import run_command as ci_run_command
+
+    argv = (sys.executable, "-m", "scripts.ci.cli", "--gate", gate)
+    outcome = ci_run_command(argv, cwd=root, timeout=7200,
+                             env={"PYTHONPATH": str(root), **({"BAIOS_REQUIRE_FULL_RUFF": "1"} if strict_ruff else {})},
+                             echo_output=False)
+    result = CommandResult(argv, outcome.returncode, outcome.stdout, outcome.stderr)
     write_text(artifact_root / f"gate_{gate}.stdout.txt", result.stdout)
     write_text(artifact_root / f"gate_{gate}.stderr.txt", result.stderr)
-    if strict_ruff:
-        write_text(artifact_root / f"gate_{gate}.command.txt", f"{env_prefix}{' '.join(result.argv)}\n")
     return result
 
 
@@ -175,7 +180,7 @@ def markdown_summary(*, before: dict[str, Any], after: dict[str, Any], gate: Com
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Controlled safe Ruff debt reduction runner.")
-    parser.add_argument("--apply-safe-fixes", action="store_true", help="Apply Ruff safe fixes only. Unsafe fixes are never enabled.")
+    parser.add_argument("--apply-safe-fixes", action="store_true", help="Generate a verified patch in an isolated checkout; unsafe fixes are never enabled.")
     parser.add_argument("--gate", default="business-critical", help="CI gate to run after reporting/fixing.")
     parser.add_argument("--skip-gate", action="store_true", help="Do not run a CI gate after debt reporting/fixing.")
     parser.add_argument("--strict-gate-ruff", action="store_true", help="Document that the post-fix gate should be interpreted as strict-Ruff work.")
@@ -183,12 +188,43 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+@contextmanager
+def verified_fix_transaction(root: Path, enabled: bool):
+    """Run candidate code in a disposable checkout, never mutate the source tree."""
+    if not enabled:
+        yield root
+        return
+    status = run_command(["git", "status", "--porcelain", "--untracked-files=all"], cwd=root)
+    if status.returncode or status.stdout.strip():
+        raise RuntimeError("repair_requires_clean_checkout")
+    with tempfile.TemporaryDirectory(prefix="bai-repair-") as directory:
+        candidate = Path(directory) / "candidate"
+        added = run_command(["git", "worktree", "add", "--detach", str(candidate), "HEAD"], cwd=root)
+        if added.returncode:
+            raise RuntimeError("repair_checkout_failed")
+        try:
+            yield candidate
+        finally:
+            removed = run_command(["git", "worktree", "remove", "--force", str(candidate)], cwd=root)
+            if removed.returncode:
+                raise RuntimeError("repair_cleanup_failed")
+
+
 def main() -> int:
     args = build_parser().parse_args()
     root = repo_root()
-    artifacts = artifact_dir(root)
+    if args.apply_safe_fixes and (args.skip_gate or args.gate != "full"):
+        raise SystemExit("automatic fixes require --gate full")
+    with verified_fix_transaction(root, args.apply_safe_fixes) as candidate:
+        return _run_reduction(args, candidate, artifact_dir(root))
+
+
+def _run_reduction(args, root: Path, artifacts: Path) -> int:
     targets = quality_targets(root)
 
+    if args.apply_safe_fixes:
+        (artifacts / "verified.patch").unlink(missing_ok=True)
+        (artifacts / "verified_base.txt").unlink(missing_ok=True)
     before_items = ruff_json_report(root=root, targets=targets, output_path=artifacts / "ruff_before.json")
     before = summarize(before_items)
 
@@ -221,6 +257,21 @@ def main() -> int:
 
     print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
 
+    if args.apply_safe_fixes and (
+        gate_result is None or gate_result.returncode != 0
+        or after["total"] >= before["total"]
+        or (args.require_clean and after["total"] != 0)
+    ):
+        raise RuntimeError("repair_verification_failed_rollback")
+    if args.apply_safe_fixes:
+        patch = run_command(["git", "diff", "--binary", "HEAD", "--"], cwd=root)
+        if patch.returncode or not patch.stdout.strip():
+            raise RuntimeError("repair_diff_missing")
+        base = run_command(["git", "rev-parse", "HEAD"], cwd=root)
+        if base.returncode:
+            raise RuntimeError("repair_head_unavailable")
+        write_text(artifacts / "verified_base.txt", base.stdout.strip() + "\n")
+        write_text(artifacts / "verified.patch", patch.stdout)
     if args.require_clean and int(after["total"]) != 0:
         return 2
     if gate_result is not None and gate_result.returncode != 0:
