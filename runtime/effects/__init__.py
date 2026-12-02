@@ -113,6 +113,17 @@ def http_post(*, url: str, headers: dict, data: dict | None = None, timeout_s: i
     return _effects_impl().http_post(url=url, headers=headers, data=data, timeout_s=timeout_s)
 
 
+def http_post_form(*, url: str, headers: dict, data: dict | None = None, timeout_s: int = 30):
+    """Sealed x-www-form-urlencoded POST (OAuth token exchange); same network gate as http_get."""
+    transport = _http_transport_module()
+    if transport.runtime_network_mode() != "enabled":
+        raise RuntimeError("network_disabled_in_this_runtime")
+    result = transport.sync_request(method="POST", url=url, body=encode_form_body(data),
+                                    headers={**dict(headers or {}), "Content-Type": "application/x-www-form-urlencoded"},
+                                    timeout_s=float(timeout_s or 30))
+    return transport.HTTPResponse(status=int(result.status or 0), json=result.json, text=result.text)
+
+
 def http_json(method: str, url: str, payload: dict | None = None, *, headers: dict | None = None, params: dict | None = None, timeout_s: int = 30):
     """Public facade for JSON HTTP calls routed through the sealed effects impl."""
 
@@ -185,6 +196,7 @@ __all__ = [
     "telegram_method_url",
     "http_get",
     "http_post",
+    "http_post_form",
     "http_json",
     "url_with_params",
     "encode_form_body",

@@ -81,6 +81,17 @@ def register_business_workspace_process_routes(
         request_idempotency.complete(lease=lease, payload=result)
         return result
 
+    @router.get("/business-workspace/process-observations/suggestions", tags=["business-workspace"])
+    async def process_observation_suggestions(request: Request) -> dict:
+        from config.env_flags import env_bool
+
+        _, tenant_id, business_id = business_owner_scope(
+            request=request, auth_bundle=auth_bundle, required_scope="provider_control_plane"
+        )
+        if not env_bool("BAI_PROCESS_AUTO_OBSERVATIONS_ENABLED", False):  # P2-40, default OFF
+            raise HTTPException(status_code=404, detail="process_observation_suggestions_disabled")
+        return workspace.suggest_observations(tenant_id=tenant_id, business_id=business_id)
+
     @router.get("/business-workspace/process-opportunities", tags=["business-workspace"])
     async def process_opportunities(request: Request) -> dict:
         _, tenant_id, business_id = business_owner_scope(

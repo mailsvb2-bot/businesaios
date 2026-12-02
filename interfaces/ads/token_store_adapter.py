@@ -39,6 +39,12 @@ class AsyncTokenStoreAdapter:
             "scope": res.scope,
         }
 
+    async def list_account_ids(self, *, tenant_id: str, platform: Any) -> list[str]:
+        lister = getattr(self._sync, "list_account_ids", None)
+        if not callable(lister):
+            return []
+        return await asyncio.to_thread(lister, tenant_id=tenant_id, platform=str(getattr(platform, "value", platform)))
+
     async def delete(self, *, tenant_id: str, platform: Any, account_id: str) -> None:
         await asyncio.to_thread(self._sync.delete, tenant_id=tenant_id, platform=str(getattr(platform, "value", platform)), account_id=account_id)
 

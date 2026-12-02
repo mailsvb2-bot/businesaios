@@ -147,8 +147,11 @@ def build_customer_bot_gateway(
         live = gw.active_routes(botprov.replay(payloads), tenant_id=tenant_id)
         if not live:
             return live
-        admin = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
-        return gw.with_business(live, gw.business_context(cg.replay(admin)))
+        from application.organization.registry import business_timezone
+
+        catalog = cg.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
+        tz = business_timezone(event_store, tenant_id=tenant_id, business_id="")  # tenant-level customer bot
+        return gw.with_business(live, gw.business_context(catalog, tz))
 
     def resolve(route: gw.Route) -> str:
         return str(mbc.resolve(route.credential_ref, tenant_id=route.tenant_id, vault=vault) or "").strip()

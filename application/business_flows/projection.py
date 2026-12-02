@@ -94,6 +94,32 @@ def flow_rows(
     return [(int(ev.get("timestamp_ms") or 0), dict(ev["payload"])) for ev in rows if isinstance(ev.get("payload"), dict)]
 
 
+
+def bookings_business_scope_required() -> bool:
+    from config.env_flags import env_bool
+    return env_bool("BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", False)  # P5-7, default OFF: pre-P5 tenant-wide bookings
+
+
+def scoped_flow_events() -> tuple[str, ...]:
+    """Flow facts the executor tags with the trusted business_id (D2 sales; P5-7 bookings when on)."""
+    return ("sales_pipeline@v1", "bookings@v1") if bookings_business_scope_required() else ("sales_pipeline@v1",)
+
+
+def bookings_facts(payloads: list[dict[str, Any]], *, business_id: str) -> list[dict[str, Any]]:
+    """P5-7: bookings@v1 facts of ONE business (same strict rule as flow_payloads(business_id=...): unscoped
+    legacy facts are never shown to a business). Flag off -> unchanged tenant-wide list."""
+    if not bookings_business_scope_required():
+        return payloads
+    wanted = str(business_id or "").strip()
+    return [p for p in payloads if wanted and isinstance(p, dict) and str(p.get("business_id") or "").strip() == wanted]
+
+
+def bookings_quarantine(payloads: list[dict[str, Any]]) -> list[str]:
+    """Slot ids whose bookings facts carry no business (pre-P5 legacy) — tenant-owner count only."""
+    return sorted({str(p.get("slot_id") or "") for p in payloads
+                   if isinstance(p, dict) and not str(p.get("business_id") or "").strip()} - {""})
+
+
 def flow_payloads(
     event_store: Any,
     *,

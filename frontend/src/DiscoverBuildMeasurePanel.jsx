@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import "./DiscoverBuildMeasurePanel.css";
 
-const PUBLIC_BRAND = import.meta.env.VITE_BAI_PUBLIC_BRAND_CLIENTPLATFORM === "true" ? "ClientPlatform" : "BusinessAIOS";
+// P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
+const PUBLIC_BRAND = "ClientPlatform";
 function money(value) {
   if (!value || !Number.isSafeInteger(Number(value.amount_minor)) || !value.currency) return "—";
   try {
@@ -21,7 +22,12 @@ function percent(value) {
   return Number.isFinite(number) ? `${(number * 100).toLocaleString("ru-RU", { maximumFractionDigits: 1 })}%` : "—";
 }
 
-export function DiscoverBuildMeasurePanel({ enabled, onRecordObservation, onDiscover, onBuild, onMeasure, onRunBlueprintDecision, onPrepareAction }) {
+const SUGGESTION_LABELS = {
+  lead_intake: "Обработка новых обращений", deal_followup: "Ведение сделок", order_processing: "Обработка заказов",
+  support_case_handling: "Обращения в поддержку", customer_message_reply: "Ответы на сообщения клиентов"
+};
+
+export function DiscoverBuildMeasurePanel({ enabled, onRecordObservation, onDiscover, onBuild, onMeasure, onRunBlueprintDecision, onPrepareAction, onLoadSuggestions }) {
   const [snapshot, setSnapshot] = useState(null);
   const [selected, setSelected] = useState(null);
   const [blueprint, setBlueprint] = useState(null);
@@ -37,6 +43,26 @@ export function DiscoverBuildMeasurePanel({ enabled, onRecordObservation, onDisc
     process_key: "", occurred_at: "", manual_minutes: "", actor_cost_per_hour: "",
     direct_loss: "", revenue_at_risk: "", currency: "RUB", automation_fit: "0.7", operational_risk: "0.3",
   });
+
+  // P2-40: drafts from confirmed CRM/order/operation facts; the owner still confirms and submits each one.
+  const [suggestions, setSuggestions] = useState(null);
+  async function loadSuggestions() {
+    if (!enabled || !onLoadSuggestions) return;
+    setBusy("suggest"); setError("");
+    try {
+      const result = await onLoadSuggestions();
+      setSuggestions(Array.isArray(result?.suggestions) ? result.suggestions : []);
+    } catch {
+      setSuggestions(null);
+      setError("Подтверждённые события сейчас недоступны. Факт можно ввести вручную.");
+    } finally { setBusy(""); }
+  }
+  function applySuggestion(item) {
+    const last = item?.last_occurred_at ? new Date(item.last_occurred_at) : null;
+    const local = last && !Number.isNaN(last.getTime()) ? new Date(last.getTime() - last.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+    setObservation((current) => ({ ...current, process_key: String(item?.process_key || ""), occurred_at: local }));
+    setStatusText(`Черновик заполнен из подтверждённых событий (${item?.occurrences || 0} за 30 дней). Проверьте время и затраты и сохраните факт сами.`);
+  }
 
   const opportunities = Array.isArray(snapshot?.opportunities) ? snapshot.opportunities : [];
   const selectedOpportunity = useMemo(
@@ -182,6 +208,11 @@ export function DiscoverBuildMeasurePanel({ enabled, onRecordObservation, onDisc
       <details className="dbm-evidence-entry">
         <summary>Добавить реальный факт о повторяющемся процессе</summary>
         <p>Введите одно фактическое выполнение процесса. {PUBLIC_BRAND} выдаст evidence ID на сервере; браузер не задаёт доверие, tenant или business.</p>
+        {onLoadSuggestions ? <div className="dbm-suggestions">
+          <button type="button" className="ghost small" disabled={!enabled || Boolean(busy)} onClick={loadSuggestions}>{busy === "suggest" ? "Ищем события…" : "Заполнить из подтверждённых данных"}</button>
+          {suggestions && !suggestions.length ? <small>Подтверждённых событий CRM, заказов и операций за 30 дней нет — введите факт вручную.</small> : null}
+          {suggestions?.length ? <div className="dbm-suggestion-list">{suggestions.map((item) => <button type="button" className="ghost small" key={item.process_key} onClick={() => applySuggestion(item)}>{SUGGESTION_LABELS[item.process_key] || item.process_key} · {item.occurrences}</button>)}</div> : null}
+        </div> : null}
         <div className="dbm-form-grid">
           <label><span>Процесс</span><input value={observation.process_key} onChange={(e) => setObservation({ ...observation, process_key: e.target.value })} placeholder="например, follow_up_клиента" /></label>
           <label><span>Когда произошло</span><input type="datetime-local" value={observation.occurred_at} onChange={(e) => setObservation({ ...observation, occurred_at: e.target.value })} /></label>

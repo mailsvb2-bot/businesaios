@@ -210,11 +210,11 @@
     "children": []
   },
   {
-    "title": "Click getByRole('button', { name: /Создать мой BusinessAIOS/ })",
+    "title": "Click getByRole('button', { name: /Создать мой ClientPlatform/ })",
     "location": [
       "onboarding-workspace.spec.js",
       90,
-      72
+      74
     ],
     "children": []
   },
@@ -1011,11 +1011,11 @@
     "children": []
   },
   {
-    "title": "Click getByRole('button', { name: /Создать мой BusinessAIOS/ })",
+    "title": "Click getByRole('button', { name: /Создать мой ClientPlatform/ })",
     "location": [
       "onboarding-workspace.spec.js",
       205,
-      72
+      74
     ],
     "children": []
   },

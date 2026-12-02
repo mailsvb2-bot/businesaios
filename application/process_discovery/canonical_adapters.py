@@ -27,6 +27,16 @@ from .ports import BlueprintLedger, TrustedMeasurementSource, TrustedProcessEvid
 PROCESS_OBSERVATION_EVENT = "business.process.observation.v1"
 PROCESS_BLUEPRINT_EVENT = "business.process.blueprint.v1"
 PROCESS_DECISION_BINDING_EVENT = "business.process.decision_binding.v1"
+# P2-40: confirmed canonical facts that prefill owner observations (owner still confirms each one).
+# Lead/deal fact names come from their single vocabulary owners (tests/arch *_ownership).
+_SUGGESTION_SOURCES_OTHER = {"order.created": "order_processing", "support_case.created": "support_case_handling",
+                             "message.recorded": "customer_message_reply"}
+
+
+def _suggestion_sources() -> dict[str, str]:
+    from application.deal.registry import DEAL_CREATED
+    from application.lead.facts import LEAD_CREATED
+    return {LEAD_CREATED: "lead_intake", DEAL_CREATED: "deal_followup", **_SUGGESTION_SOURCES_OTHER}
 
 
 def _dt(value: object) -> datetime:
@@ -216,6 +226,38 @@ class CanonicalProcessEvidenceStore(TrustedProcessEvidenceSource):
             return item
         self.event_store.append(tenant_id=tenant_id, user_id=user_id, event_type=PROCESS_OBSERVATION_EVENT, payload=_observation_payload(item))
         return item
+
+    def suggest_observations(self, *, tenant_id: str, business_id: str, window_days: int = 30, now: datetime | None = None) -> list[dict[str, Any]]:
+        """P2-40: read-only drafts from confirmed CRM/order/operation facts of this business.
+
+        Nothing is recorded here: the owner reviews a draft, adds minutes/cost, and submits it
+        through record_owner_observation (manual input stays the fallback and the only writer).
+        """
+        from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
+
+        iter_events = getattr(self.event_store, "iter_events", None)
+        if not callable(iter_events):
+            return []
+        since_ms = int(((now or datetime.now(UTC)) - timedelta(days=max(1, int(window_days)))).timestamp() * 1000)
+        found: dict[str, dict[str, Any]] = {}
+        sources = _suggestion_sources()
+        for row in iter_events(tenant_id=tenant_id, event_type=BUSINESS_FACT_EVENT_TYPE, start_ms=since_ms, limit=None):
+            envelope = dict(row.get("payload") or {})
+            process_key = sources.get(str(envelope.get("fact_type") or ""))
+            if not process_key or str(envelope.get("business_id") or "") != business_id:
+                continue
+            if process_key == "customer_message_reply" and str((envelope.get("payload") or {}).get("direction") or "") != "inbound":
+                continue
+            at_ms = int(envelope.get("event_time_ms") or row.get("timestamp_ms") or 0)
+            if at_ms and at_ms < since_ms:
+                continue
+            item = found.setdefault(process_key, {"process_key": process_key, "occurrences": 0, "last_occurred_at": None,
+                                                   "source_fact_type": str(envelope.get("fact_type")), "source": "confirmed_events"})
+            item["occurrences"] += 1
+            if at_ms:
+                stamp = datetime.fromtimestamp(at_ms / 1000, tz=UTC).isoformat()
+                item["last_occurred_at"] = max(item["last_occurred_at"] or stamp, stamp)
+        return sorted(found.values(), key=lambda item: (-item["occurrences"], item["process_key"]))
 
     def load_process_observations(self, *, tenant_id: str, business_id: str) -> Sequence[ProcessObservation]:
         iter_events = getattr(self.event_store, "iter_events", None)

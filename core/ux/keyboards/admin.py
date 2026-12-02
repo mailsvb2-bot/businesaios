@@ -9,11 +9,15 @@ from core.ux.callbacks import CB_MENU_MAIN
 from .common import mk
 
 
-def kb_staff_menu() -> dict[str, Any]:
+def kb_staff_menu(*, audio_course: bool = False) -> dict[str, Any]:
+    """Staff panel. ClientPlatform shows business KPIs; the audio-course screens
+    (morning/evening sends, user states) appear only in that product scope."""
+    head = ([[{"text": "📊 Сводка (кратко)", "callback_data": "admin:demo:brief"}],
+             [{"text": "📈 Сводка (подробно)", "callback_data": "admin:demo:full"}]] if audio_course
+            else [[{"text": "📊 Показатели бизнеса", "callback_data": "admin:kpi"}]])
+    tail = [[{"text": "🧾 Мои состояния (10)", "callback_data": "admin:state:last"}]] if audio_course else []
     return mk(
-        [
-            [{"text": "📊 Сводка (кратко)", "callback_data": "admin:demo:brief"}],
-            [{"text": "📈 Сводка (подробно)", "callback_data": "admin:demo:full"}],
+        head + [
             [{"text": "👥 Пользователи сегодня", "callback_data": "admin:users:today"}],
             [{"text": "🔎 Карточка пользователя", "callback_data": "admin:user:card"}],
             [{"text": "🧠 Поведение", "callback_data": "admin:behavior"}],
@@ -33,7 +37,7 @@ def kb_staff_menu() -> dict[str, Any]:
             [{"text": "🎁 Подарки и рекомендации", "callback_data": "admin:giftshare"}],
             [{"text": "🧲 Воронка 2.0", "callback_data": "admin:funnel2"}],
             [{"text": "🧩 Удержание", "callback_data": "admin:retention"}],
-            [{"text": "🧾 Мои состояния (10)", "callback_data": "admin:state:last"}],
+        ] + tail + [
             [{"text": "⬅️ Назад", "callback_data": CB_MENU_MAIN}],
         ]
     )

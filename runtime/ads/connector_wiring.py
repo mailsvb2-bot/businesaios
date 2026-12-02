@@ -275,3 +275,194 @@ async def list_ad_connections(*, tenant_id: str, account_ids: list[str], token_s
             }
         )
     return rows
+
+
+# --- P4-1b: executor publication over main's per-connection readiness (820a8584) ---------------------
+async def execute_direct_publication(*, gateway: Any, binding: Any, asset: Any, verify_approval: Any,
+                                     idempotency_store: Any, token_store: Any, send: Any, read: Any) -> dict[str, Any]:
+    """Executor step after DecisionCore + owner approval: readiness -> AdsWriteGateway -> Ads.add -> Ads.get.
+
+    The same canonical gateway (guardrails, breaker, audit) performs the write through a connector bound to
+    this one publication; ``verified`` only after the authoritative provider read-back."""
+    from bootstrap.ads_write_gateway import ReviewedAdPublication, submit_reviewed_ad_publication
+    from interfaces.ads.yandex_direct_governed_execution import GovernedYandexDirectConnector
+    from reliability.idempotency_contract import IdempotencyResolution
+    from reliability.idempotency_scope import build_idempotency_key
+
+    connector = GovernedYandexDirectConnector(binding=binding, send=send, read=read)
+
+    async def readiness(*, tenant_id, business_id, platform, account_id):
+        return await direct_connection_readiness(
+            tenant_id=tenant_id, business_id=business_id, account_id=account_id, campaign_id=binding.campaign_id,
+            ad_group_id=binding.ad_group_id, token_store=token_store, read=read,
+            writes_enabled=bool(getattr(gateway, "writes_enabled", False)))
+
+    def reserve(*, tenant_id, business_id, publication_job_id, execution_reference):
+        key = build_idempotency_key(tenant_id=tenant_id, namespace="ads_publication", operation="yandex_direct_ad_add",
+                                    key=execution_reference, semantic_scope={"business_id": business_id,
+                                                                             "publication_job_id": publication_job_id})
+        decision = idempotency_store.reserve(key=key, owner_id=execution_reference)
+        return "claimed" if decision.resolution is IdempotencyResolution.ACCEPTED else "already_reserved"
+
+    request = ReviewedAdPublication(
+        tenant_id=binding.tenant_id, business_id=binding.business_id, publication_job_id=binding.publication_job_id,
+        platform="yandex_direct", account_id=binding.account_id, object_type="ad",
+        payload={"name": binding.title, "text": binding.description, "href": binding.destination_url, "image": binding.image_hash},
+        asset=asset, approval_reference=binding.approval_reference, execution_reference=binding.execution_reference)
+    return await submit_reviewed_ad_publication(
+        gateway=gateway, request=request, verify_approval=verify_approval, reserve_execution=reserve,
+        verify_provider=connector.verify_created_ad, connection_readiness=readiness, connector=connector)
+
+
+# --- P4-1: the executor's Yandex Direct ad-provider transport (registered by build_ads_runtime, flag-gated) ----
+CREATIVE_CONTENT_TYPES = {"image/png": b"\x89PNG", "image/jpeg": b"\xff\xd8\xff", "image/gif": b"GIF8"}
+CREATIVE_MAX_BYTES = 10_000_000  # Direct image limit
+_AD_PROVIDER_TRANSPORTS: dict[str, Any] = {}
+
+
+def register_ad_provider_transport(tenant_id: str, transport: Any) -> None:
+    _AD_PROVIDER_TRANSPORTS[str(tenant_id)] = transport
+
+
+def registered_ad_provider_transport(tenant_id: str) -> Any:
+    """The one executor transport for this tenant (None when the per-connection flag is off)."""
+    return _AD_PROVIDER_TRANSPORTS.get(str(tenant_id)) if per_connection_readiness_enabled() else None
+
+
+def _run(coro: Any) -> Any:
+    import asyncio
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as pool:  # called from inside a running loop: isolate the coroutine
+        return pool.submit(asyncio.run, coro).result()
+
+
+class DirectAdProviderTransport:
+    """``RuntimeEffects.ad_provider_action`` transport for Yandex Direct; called only by the executor.
+
+    Reads go through AdsReadService (YandexDirectReadConnector), publication through the same AdsWriteGateway
+    (execute_direct_publication), tokens from the single ads TokenStore. Never returns token material."""
+
+    def __init__(self, *, read_service: Any, gateway: Any, tokens: Any, http: Any, idempotency_store: Any,
+                 staging_dir: Any, oauth_http: Any = None, oauth_vault: Any = None) -> None:
+        from pathlib import Path
+
+        self.read, self.gateway, self.tokens, self.http = read_service, gateway, tokens, http
+        self.idempotency_store, self.staging_dir, self.oauth_http = idempotency_store, Path(staging_dir), oauth_http
+        self.oauth_vault = oauth_vault  # built by bootstrap (the sanctioned vault instantiator)
+        self.oauth_store = InMemoryOAuthStateStore()  # process-local single-use OAuth states
+
+    def transport_for(self, *, tenant_id: str, business_id: str) -> Any:
+        from interfaces.ads.yandex_direct_governed_execution import DirectSealedTransport
+
+        return DirectSealedTransport(http=self.http, tokens=self.tokens, tenant_id=tenant_id, business_id=business_id,
+                                     connection_key=direct_connection_key)
+
+    async def business_accounts(self, *, tenant_id: str, business_id: str) -> list[str]:
+        keys = await self.tokens.list_account_ids(tenant_id=tenant_id, platform=AdsPlatform.YANDEX_DIRECT)
+        return [k.split("::", 1)[1] for k in keys if k.startswith(f"{business_id}::")]
+
+    def _staged(self, tenant_id: str, business_id: str, sha256: str) -> Any:
+        if len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256):
+            raise ValueError("creative_sha256_invalid")
+        return self.staging_dir / hashlib.sha256(f"{tenant_id}\0{business_id}".encode()).hexdigest()[:32] / sha256
+
+    def stage_creative(self, *, tenant_id: str, business_id: str, data: bytes, content_type: str) -> dict[str, Any]:
+        """Content-addressed staging of the owner's image (no provider call); the executor uploads it later."""
+        magic = CREATIVE_CONTENT_TYPES.get(content_type)
+        if magic is None or not isinstance(data, bytes) or not 0 < len(data) <= CREATIVE_MAX_BYTES or not data.startswith(magic):
+            raise ValueError("creative_image_invalid")
+        sha = hashlib.sha256(data).hexdigest()
+        path = self._staged(tenant_id, business_id, sha)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            path.write_bytes(data)
+        return {"sha256": sha, "size_bytes": len(data), "content_type": content_type}
+
+    def __call__(self, *, action: str, params: dict[str, Any], idempotency_key: str, tenant_id: str) -> dict[str, Any]:
+        try:
+            return _run(self._dispatch(action, dict(params), str(idempotency_key or ""), str(tenant_id)))
+        except PermissionError as exc:
+            return {"ok": False, "status": "refused", "error": str(exc)[:60] or "direct_permission"}
+        except Exception as exc:  # provider/readout failures are reported, never raised into the executor
+            return {"ok": False, "status": "failed", "error": str(exc)[:60] or type(exc).__name__}
+
+    def _binding(self, tenant_id: str, p: dict[str, Any], key: str) -> Any:
+        from interfaces.ads.yandex_direct_governed_execution import DirectPublicationBinding
+
+        return DirectPublicationBinding(
+            tenant_id=tenant_id, business_id=p["business_id"], account_id=p["account_id"],
+            publication_job_id=p["publication_job_id"], execution_reference=key, approval_reference=p["approval_reference"],
+            campaign_id=int(p["campaign_id"]), ad_group_id=int(p["ad_group_id"]), image_hash=p["image_hash"],
+            title=p["title"], description=p["text"], destination_url=p["url"])
+
+    def _asset(self, tenant_id: str, p: dict[str, Any]) -> Any:
+        from contracts.ad_publication_asset import AdAssetKind, AdAssetSource, AdAssetState, AdPublicationAssetEvidence
+
+        a = p["asset"]
+        return AdPublicationAssetEvidence(
+            tenant_id=tenant_id, business_id=p["business_id"], publication_job_id=p["publication_job_id"], asset_id=a["asset_id"],
+            kind=AdAssetKind.IMAGE, source=AdAssetSource.UPLOAD, content_type=a["content_type"], sha256=a["sha256"],
+            size_bytes=int(a["size_bytes"]), state=AdAssetState.READY, provider_image_hash=p["image_hash"])
+
+    async def _dispatch(self, action: str, p: dict[str, Any], key: str, tenant_id: str) -> dict[str, Any]:
+        from interfaces.ads import yandex_direct_governed_execution as yd
+
+        business_id = str(p.get("business_id") or "")
+        if not business_id:
+            raise PermissionError("business_scope_required")
+        if action == "list_campaigns":
+            accounts = [str(p["account_id"])] if p.get("account_id") else await self.business_accounts(tenant_id=tenant_id, business_id=business_id)
+            if not accounts:
+                raise PermissionError("direct_connection_missing")
+            rows = []
+            for acc in accounts:
+                for c in await self.read.list_campaigns(tenant_id=tenant_id, platform=AdsPlatform.YANDEX_DIRECT,
+                                                        account_id=direct_connection_key(business_id=business_id, account_id=acc)):
+                    rows.append({"campaign_id": c.ref.object_id, "name": c.name, "state": str(c.raw.get("State") or ""),
+                                 "status": str(c.raw.get("Status") or ""), "account_id": acc})
+            return {"ok": True, "status": "done", "campaigns": rows}
+        if action == "list_ad_groups":
+            groups = await self.read.list_ad_groups(tenant_id=tenant_id, platform=AdsPlatform.YANDEX_DIRECT, campaign_id=int(p["campaign_id"]),
+                                                    account_id=direct_connection_key(business_id=business_id, account_id=str(p["account_id"])))
+            return {"ok": True, "status": "done", "ad_groups": groups}
+        if action == "upload_image":
+            import base64
+
+            path = self._staged(tenant_id, business_id, str(p["sha256"]))
+            data = path.read_bytes()
+            if hashlib.sha256(data).hexdigest() != p["sha256"]:
+                raise PermissionError("creative_staging_tampered")
+            t = self.transport_for(tenant_id=tenant_id, business_id=business_id)
+            image_hash = yd.parse_adimages_add(await t.call(account_id=str(p["account_id"]), service="adimages", request=yd.prepare_adimages_add(
+                image_b64=base64.b64encode(data).decode("ascii"), name=f"bai-{p['sha256'][:16]}")))
+            yd.verify_adimages_get(await t.read(account_id=str(p["account_id"]), service="adimages",
+                                                request=yd.prepare_adimages_get(image_hash)), image_hash=image_hash)
+            return {"ok": True, "status": "verified", "image_hash": image_hash, "sha256": p["sha256"], "size_bytes": len(data)}
+        if action in {"publish_ad", "ad_status"}:
+            from types import SimpleNamespace
+
+            from application.business_flows.ad_proposals import AdDraft, approval_verifier
+
+            if not key:
+                raise PermissionError("execution_reference_required")
+            binding, asset = self._binding(tenant_id, p, key), self._asset(tenant_id, p)
+            t = self.transport_for(tenant_id=tenant_id, business_id=business_id)
+            if action == "ad_status":  # read-back only, never a new write
+                proof = await yd.GovernedYandexDirectConnector(binding=binding, send=t.send, read=t.read).verify_created_ad(
+                    tenant_id=tenant_id, business_id=business_id, platform="yandex_direct", account_id=binding.account_id,
+                    publication_job_id=binding.publication_job_id, object_id=str(p["object_id"]), asset=asset)
+                return {"ok": proof.get("verified") is True, **proof}
+            ap_, d_ = p["approval"], p["draft"]
+            draft = AdDraft(draft_id=binding.publication_job_id, title=binding.title, text=binding.description, url=binding.destination_url,
+                            approval_id=binding.approval_reference, weekly_cap_minor=int(d_["weekly_cap_minor"]), currency=str(d_["currency"]))
+            verify = approval_verifier({binding.approval_reference: SimpleNamespace(**ap_)}, draft)
+            out = await execute_direct_publication(gateway=self.gateway, binding=binding, asset=asset, verify_approval=verify,
+                                                   idempotency_store=self.idempotency_store, token_store=self.tokens, send=t.send, read=t.read)
+            return {**out, "ok": out.get("status") == "verified"}
+        raise ValueError("direct_action_unsupported")

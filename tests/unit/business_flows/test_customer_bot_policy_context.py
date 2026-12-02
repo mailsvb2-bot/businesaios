@@ -20,7 +20,7 @@ CAT = cg.replay([
     {"step": "offering_archived", "offering_id": "o2"},
 ])  # fmt: skip
 ROUTE = gw.with_business([gw.Route("biz-7", "r1", "777", "yoga_bot", "vault:managed_bot.biz-7.r1", "5001")],
-                         gw.business_context(CAT))[0]  # fmt: skip
+                         gw.business_context(CAT, "Europe/Moscow"))[0]  # fmt: skip
 
 
 def _state(text, user=42, monkeypatch=None):
@@ -38,7 +38,7 @@ def test_source_literal_matches_application():
 
 
 def test_business_context_public_and_live_only():
-    ctx = dict(gw.business_context(CAT))
+    ctx = dict(gw.business_context(CAT, "Europe/Moscow"))
     assert ctx["activity"] == "Студия йоги у метро" and ctx["offerings"] == ("Утренняя йога",)
     assert "vault" not in repr(ctx)
 

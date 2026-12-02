@@ -2,7 +2,8 @@ import { useRef, useState } from "react";
 import { EventLandingPreview } from "./PublicEventLanding.jsx";
 import "./EventLandingWorkspace.css";
 
-const PUBLIC_BRAND = import.meta.env.VITE_BAI_PUBLIC_BRAND_CLIENTPLATFORM === "true" ? "ClientPlatform" : "BusinessAIOS";
+// P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
+const PUBLIC_BRAND = "ClientPlatform";
 const START_CONTENT = {
   eyebrow: "Онлайн-мероприятие",
   hero_title: "",
@@ -78,6 +79,11 @@ function publicLink(tenantId, businessId, eventId) {
   return url.toString();
 }
 
+// P2-45: registrations linked to inquiries, payment, reminders and attendance (default OFF).
+const REGISTRATION_LINKS_ENABLED = import.meta.env.VITE_BAI_EVENT_REGISTRATION_LINKS === "true";
+const REMINDER_REASONS = { contact_not_stored: "Недоступны: контакт не хранится", consent_revoked: "Согласие отозвано, контакт удалён", retention_expired: "Срок хранения истёк, контакт удалён" };
+const ATTENDANCE_LABELS = { attended: "Пришёл", no_show: "Не пришёл", unknown: "Не отмечено" };
+
 export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, getJson, postJson }) {
   const [eventId, setEventId] = useState("");
   const [snapshot, setSnapshot] = useState(null);
@@ -87,6 +93,7 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [registrationSummary, setRegistrationSummary] = useState(null);
+  const [registrationLinks, setRegistrationLinks] = useState(null);
   const [pages, setPages] = useState(null);
   const pending = useRef(null);
   const currentId = eventId.trim();
@@ -102,6 +109,7 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
     setEventId(value);
     setSnapshot(null);
     setRegistrationSummary(null);
+    setRegistrationLinks(null);
     setEditor(asEditor());
     setDirty(false);
     setError("");
@@ -130,6 +138,7 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
       setEventId(requestedId);
       setSnapshot(result);
       setRegistrationSummary(null);
+      setRegistrationLinks(null);
       setEditor(asEditor(result.draft));
       setDirty(false);
       pending.current = null;
@@ -205,6 +214,7 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
       }
       setSnapshot(result);
       setRegistrationSummary(null);
+      setRegistrationLinks(null);
       setEditor(asEditor(result.draft));
       setDirty(false);
       pending.current = null;
@@ -231,8 +241,67 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
         throw new Error("Неподтверждённая статистика.");
       }
       setRegistrationSummary(result);
+      if (REGISTRATION_LINKS_ENABLED) {
+        const links = await getJson(endpoint + "/registrations/links", headers);
+        setRegistrationLinks(links.event_id === currentId && Array.isArray(links.registrations) ? links.registrations : null);
+      }
     } catch (reason) {
       setError("Не удалось загрузить регистрации: " + (reason.message || "ошибка сети"));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const markAttendance = async (registrationId, outcome) => {
+    if (!REGISTRATION_LINKS_ENABLED || !apiKey || busy) return;
+    setBusy("attendance");
+    setError("");
+    try {
+      await postJson(endpoint + "/registrations/" + encodeURIComponent(registrationId) + "/attendance",
+        { outcome, idempotency_key: "attendance-" + registrationId + "-" + outcome }, headers);
+      const links = await getJson(endpoint + "/registrations/links", headers);
+      setRegistrationLinks(Array.isArray(links.registrations) ? links.registrations : null);
+    } catch (reason) {
+      setError("Не удалось отметить посещение: " + (reason.message || "ошибка сети"));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  // P3-45: a reminder only for participants who explicitly consented; the send is an owner action through
+  // /actions/execute -> approval -> executor (the page itself never sends).
+  const prepareReminder = async (registrationId) => {
+    if (!REGISTRATION_LINKS_ENABLED || !apiKey || busy) return;
+    setBusy("reminder");
+    setError("");
+    try {
+      const plan = await getJson(endpoint + "/registrations/" + encodeURIComponent(registrationId) + "/reminder-plan", headers);
+      if (plan.action_type !== "send_message@v1" || plan.execution_allowed !== false || plan.next_boundary !== "/actions/execute") {
+        throw new Error("Неподтверждённый план напоминания.");
+      }
+      const actionId = "event-reminder-" + currentId + "-" + registrationId.slice(-16);
+      await postJson(apiBase.replace(/\/$/, "") + "/actions/execute", {
+        action_type: "send_message@v1",
+        payload: { business_id: businessId, provider_key: plan.provider_key, user_id: plan.recipient, text: plan.text,
+          subject: plan.subject, channel: plan.channel, kind: "owner_manual" }
+      }, { ...headers, "X-Idempotency-Key": actionId, "X-Action-ID": actionId });
+      setNotice("Напоминание подготовлено и ждёт вашего подтверждения в разделе согласований.");
+    } catch (reason) {
+      setError("Не удалось подготовить напоминание: " + (reason.message || "ошибка сети"));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const revokeReminder = async (registrationId) => {
+    if (!REGISTRATION_LINKS_ENABLED || !apiKey || busy) return;
+    setBusy("reminder");
+    try {
+      await postJson(endpoint + "/registrations/" + encodeURIComponent(registrationId) + "/reminder-consent/revoke", {}, headers);
+      const links = await getJson(endpoint + "/registrations/links", headers);
+      setRegistrationLinks(Array.isArray(links.registrations) ? links.registrations : null);
+    } catch (reason) {
+      setError("Не удалось отозвать согласие: " + (reason.message || "ошибка сети"));
     } finally {
       setBusy("");
     }
@@ -315,6 +384,23 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
         </button>
         {registrationSummary ? <p role="status">Заявок на участие: {registrationSummary.registrations}.
           Доставка уведомлений и оплаты не подтверждены.</p> : null}
+        {REGISTRATION_LINKS_ENABLED && registrationLinks ? <table className="event-registration-links">
+          <thead><tr><th>Заявка</th><th>Обращение</th><th>Оплата</th><th>Напоминания</th><th>Посещение</th></tr></thead>
+          <tbody>{registrationLinks.map((row) => <tr key={row.registration_id}>
+            <td>{row.registration_id.slice(-8)}</td>
+            <td>{row.inquiry.lead_id ? "Создано обращение" : "Без обращения"}</td>
+            <td>{row.payment.status === "not_requested" ? "Не запрашивалась" : row.payment.status}</td>
+            <td>{row.reminders.allowed ? <>Разрешены (согласие участника)
+                <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => prepareReminder(row.registration_id)}>Подготовить напоминание</button>
+                <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => revokeReminder(row.registration_id)}>Удалить контакт</button>
+              </> : (REMINDER_REASONS[row.reminders.reason] || "Недоступны: контакт не хранится")}</td>
+            <td>{ATTENDANCE_LABELS[row.attendance.outcome] || row.attendance.outcome}
+              {row.attendance.outcome === "unknown" ? <>
+                <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => markAttendance(row.registration_id, "attended")}>Пришёл</button>
+                <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => markAttendance(row.registration_id, "no_show")}>Не пришёл</button>
+              </> : null}</td>
+          </tr>)}</tbody>
+        </table> : null}
       </div> : null}
       <details className="event-landing-preview" open={false}>
         <summary>Предпросмотр текущих полей (не публичная публикация)</summary>

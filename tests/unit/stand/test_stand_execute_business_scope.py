@@ -1,0 +1,52 @@
+"""Stand finding: a business-bound owner key could submit another business's business_id to /actions/execute."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from fastapi import APIRouter, FastAPI
+from fastapi.testclient import TestClient
+
+from adapters.api.fastapi.public_core_routes import register_public_core_routes
+from entrypoints.api.action_models import ExecuteActionResponse
+from entrypoints.api.request_context import RequestContext
+
+
+def _client(principal_business: str):
+    calls = []
+
+    def enforce(*, route_path, request_context, body=None, http_request=None):
+        meta = {"authenticated_principal": True, **({"authenticated_business_id": principal_business} if principal_business else {})}
+        return RequestContext(tenant_id="t1", actor_id="owner", subject="owner").with_metadata(**meta)
+
+    def execute_action(request, **_):
+        calls.append(dict(request.payload))
+        return ExecuteActionResponse(status="accepted", action_type=request.action_type)
+
+    router = APIRouter()
+    register_public_core_routes(router=router, health_handler=None, handlers=SimpleNamespace(execute_action=execute_action),
+                                headless_handlers=None, governance_handlers=None, business_memory_handlers=None,
+                                governance_advanced_handlers=None, enforce_public_security=enforce)
+    app = FastAPI()
+    app.include_router(router)
+    return TestClient(app), calls
+
+
+def _post(client, business_id=None):
+    payload = {"tenant_id": "t1", "op": "crm_take", **({"business_id": business_id} if business_id else {})}
+    return client.post("/actions/execute", json={"action_type": "sales_pipeline@v1", "payload": payload})
+
+
+def test_foreign_business_id_is_refused_before_any_execution():
+    client, calls = _client("biz-a")
+    denied = _post(client, "biz-b")
+    assert denied.status_code == 403 and denied.json()["detail"] == "api_business_scope_violation"
+    assert calls == []
+
+
+def test_own_or_absent_business_id_and_unbound_principals_pass_through():
+    client, calls = _client("biz-a")
+    assert _post(client, "biz-a").status_code == 200
+    assert _post(client).status_code == 200
+    service, service_calls = _client("")
+    assert _post(service, "biz-b").status_code == 200  # principals without a bound business keep tenant-level rules
+    assert len(calls) == 2 and len(service_calls) == 1

@@ -254,4 +254,30 @@ def webhook_recipient_binding_strict() -> bool:
     return env_bool('BAI_WEBHOOK_RECIPIENT_BINDING_STRICT', False)
 
 
-__all__ = ['CANON_PROVIDER_WEBHOOK_RUNTIME', 'ProviderWebhookRuntime', 'RAW_SIGNATURE_FIRST_PROVIDER_KEYS', 'webhook_recipient_binding_strict']
+# P3: the recipient IDs the checks above read; shown to the owner as a fill-in checklist.
+WEBHOOK_RECIPIENT_SECRET_NAMES = {
+    'generic_website': ('site_domain',), 'whatsapp_cloud': ('phone_number_id',), 'instagram_messaging': ('ig_user_id',),
+    'messenger_messaging': ('page_id',), 'slack_messaging': ('team_id', 'api_app_id'), 'discord_messaging': ('application_id',),
+    'line_messaging': ('bot_user_id',), 'kakaotalk_messaging': ('bot_id',), 'wechat_messaging': ('to_user_name',),
+    'max_messaging': ('bot_id',), 'vk_messaging': ('group_id',),
+}
+
+
+def webhook_recipient_checklist(provider_rows) -> list[dict]:
+    """Which recipient IDs each connected messaging connection still lacks (values are never echoed)."""
+    out = []
+    for row in provider_rows:
+        key = str(row.get('provider_key') or '')
+        names = WEBHOOK_RECIPIENT_SECRET_NAMES.get(key)
+        if not names or not row.get('connected'):
+            continue
+        fields = {str(f.get('secret_name')): f for f in row.get('secret_fields') or []}
+        bound = set(row.get('bound_secret_fields') or [])
+        items = [{'secret_name': n, 'label': str((fields.get(n) or {}).get('label') or n),
+                  'configured': str((fields.get(n) or {}).get('field_key') or n) in bound} for n in names]
+        out.append({'provider_key': key, 'fields': items, 'webhooks_accepted': all(i['configured'] for i in items)})
+    return out
+
+
+__all__ = ['CANON_PROVIDER_WEBHOOK_RUNTIME', 'ProviderWebhookRuntime', 'RAW_SIGNATURE_FIRST_PROVIDER_KEYS',
+           'WEBHOOK_RECIPIENT_SECRET_NAMES', 'webhook_recipient_binding_strict', 'webhook_recipient_checklist']

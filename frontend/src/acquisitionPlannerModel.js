@@ -38,7 +38,11 @@ export function isAcquisitionFormValid(form, fields = ACQUISITION_FIELDS) {
   });
 }
 
-export function acquisitionPayload(form) {
+export function acquisitionPayload(rawForm) {
+  // Quick mode derives the daily budget as total / days (e.g. 1000 / 30 = 33.33); the field step is whole rubles,
+  // so round it up to the next ruble (the total stays reachable within the target days) instead of rejecting the plan.
+  const daily = Number(rawForm?.daily_budget);
+  const form = Number.isFinite(daily) && daily > 0 ? { ...rawForm, daily_budget: Math.ceil(daily - 1e-9) } : rawForm;
   if (!isAcquisitionFormValid(form)) throw new TypeError("invalid acquisition assumptions");
   return {
     target_customers: Number(form.target_customers),

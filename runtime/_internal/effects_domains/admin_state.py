@@ -125,6 +125,7 @@ class AdminStateEffectsMixin:
         callback_query_id: str | None = None,
         channel: str = "telegram",
         channel_policy: dict[str, Any] | None = None,
+        business_id: str | None = None,
     ) -> Any:
         assert_called_from_executor()
         return perform_admin_toggle(
@@ -143,6 +144,7 @@ class AdminStateEffectsMixin:
             channel=channel,
             channel_policy=channel_policy,
             event_log=self.event_log,
+            scope_business_id=str(business_id or ""),
         )
 
     def admin_set_perm(

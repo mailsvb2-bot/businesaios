@@ -53,6 +53,7 @@ class EffectsAdminPort(Protocol):
         callback_query_id: Optional[str] = None,
         channel: str = "telegram",
         channel_policy: Optional[Dict[str, Any]] = None,
+        business_id: Optional[str] = None,
     ) -> Any: ...
 
     def admin_set_perm(

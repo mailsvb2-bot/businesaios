@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 
 /** Owner support inbox. All state comes from the authenticated canonical API. */
-const PUBLIC_BRAND = import.meta.env.VITE_BAI_PUBLIC_BRAND_CLIENTPLATFORM === "true" ? "ClientPlatform" : "BusinessAIOS";
+// P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
+const PUBLIC_BRAND = "ClientPlatform";
 export function SupportCasesWorkspace({ apiBase, apiKey, getJson, postJson }) {
   const [cases, setCases] = useState([]);
   const [category, setCategory] = useState("technical");

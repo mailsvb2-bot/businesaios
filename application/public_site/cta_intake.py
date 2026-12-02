@@ -330,6 +330,17 @@ class CTALandingIntakeService:
         )
         return _settings_payload(row)
 
+    def business_settings_migration_input(self, *, tenant_id: str, business_id: str) -> dict[str, object]:
+        """P5-3: the raw latest settings snapshot (explicit timezone + time) for the one-time timezone migration."""
+        tenant, business = str(tenant_id or "").strip(), str(business_id or "").strip()
+        if not tenant or not business or not self._storage_path.exists():
+            return {}
+        try:
+            row = _latest_business_row(self._storage_path.read_text(encoding="utf-8").splitlines(), tenant_id=tenant, business_id=business)
+        except KeyError:
+            return {}
+        return {key: row.get(key) for key in ("business_settings", "settings_updated_at", "created_at")}
+
     def update_business_settings(
         self, *, tenant_id: str, business_id: str,
         business_name: str | None, activity_description: str, timezone_name: str,
