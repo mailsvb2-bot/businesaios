@@ -378,10 +378,11 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
   const changeMaterial = (lessonIndex, materialIndex, field, value) => {
     pending.current = null;
     draftPending.current = null;
+    const newRow = field === "add" ? newMaterial() : null;
     setLessons((current) => current.map((item, position) => {
       if (position !== lessonIndex) return item;
       const materials = [...(item.materials || [])];
-      if (field === "add") materials.push(newMaterial());
+      if (field === "add") { if (materials.length < 10) materials.push(newRow); }
       else if (field === null) materials.splice(materialIndex, 1);
       else materials[materialIndex] = { ...materials[materialIndex], [field]: value };
       return { ...item, materials };
@@ -470,7 +471,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
     const normalized = { title: draft.title, lessons: restoredLessons.map(lessonPayload) };
     setTitle(draft.title);
     setLessons(restoredLessons.length ? restoredLessons : [newLesson()]);
-    setEditingDraft({ id: draft.id, revision: draft.revision, signature: JSON.stringify({ title: normalized.title, lessons: normalized.lessons.map(({ title, content_kind, content_ref }) => ({ title, content_kind, content_ref })) }) });
+    setEditingDraft({ id: draft.id, revision: draft.revision, signature: JSON.stringify(normalized) });
     pending.current = null;
     draftPending.current = null;
     setError("");
@@ -656,7 +657,8 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
           <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => {
             pending.current = null;
             draftPending.current = null;
-            setLessons((current) => [...current, newLesson()]);
+            const lesson = newLesson();
+            setLessons((current) => current.length < 100 ? [...current, lesson] : current);
           }}>Добавить урок</button>
         ) : null}
         <button type="button" className="ghost" onClick={saveDraft}
