@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from core.policies.telegram.context import TelegramCtx, policy_scope, scoped_active_plans
-from core.policies.telegram.handlers.admin_handlers import handle_admin
 from core.policies.telegram.handlers.admin.roles_perms import handle_roles_session
+from core.policies.telegram.handlers.admin_handlers import handle_admin
 from core.policies.telegram.handlers.admin_pricing import handle_admin_pricing_session
 from core.policies.telegram.handlers.ads_apply import handle_ads_apply
 from core.policies.telegram.handlers.ads_apply_flow import handle_ads_apply_flow
@@ -34,7 +34,6 @@ def handle(ctx: TelegramCtx, *, default_price_rub: int, bot_username: str = "", 
         return handle_customer_bot(ctx, user_id=str(user_id))
     user_role = effective_role(is_platform_admin=bool(ctx.is_admin), roles=ctx.roles)
     scope = policy_scope(ctx)
-    legacy_prices = build_legacy_prices(default_price_rub=default_price_rub, tenant_id=scope.tenant_id, product_id=scope.product_id if scope.has_product else '')
 
     def pm(*, text: str, reply_markup: dict | None = None, track_event_type: str | None = None, track_payload: dict | None = None) -> ProposedAction:
         return propose_message(user_id=user_id, text=text, reply_markup=reply_markup, callback_query_id=ctx.callback_query_id, track_event_type=track_event_type, track_payload=track_payload)
@@ -42,6 +41,16 @@ def handle(ctx: TelegramCtx, *, default_price_rub: int, bot_username: str = "", 
     denied = _rbac_denial(ctx)
     if denied is not None:
         return pm(text=denied, reply_markup=kb_back_main())
+
+    def main_menu() -> ProposedAction:
+        variant = choose_marketing_variant(user_id=str(user_id), step_key="menu_main", seed=str(ctx.marketing_seed or "1"), bandit=(ctx.marketing_bandit or {}).get("menu_main"))
+        msg = menu_text(role=user_role, is_admin=ctx.is_admin)
+        return pm(text=msg, reply_markup=kb_main(is_admin=ctx.is_admin, role=user_role), track_event_type="marketing_copy_chosen", track_payload={"step_key": "menu_main", "variant": variant})
+
+    if (ctx.cmd in {"/start", "/menu"} and not str(ctx.args or "").strip()) or ctx.callback_data in {CB_MENU_MAIN, "menu_main"}:
+        return main_menu()
+
+    legacy_prices = build_legacy_prices(default_price_rub=default_price_rub, tenant_id=scope.tenant_id, product_id=scope.product_id if scope.has_product else '')
 
     for handler in (
         lambda: handle_offer_outcome(ctx, user_id=user_id, default_price_rub=default_price_rub),
@@ -67,10 +76,9 @@ def handle(ctx: TelegramCtx, *, default_price_rub: int, bot_username: str = "", 
     if ctx.cmd == "/start" and str(ctx.args or "").strip().startswith(("cpa_", "ecv_")):
         from core.policies.telegram.routes.business_flow_routes import handle_business_flow_routes
         return handle_business_flow_routes(ctx, user_id=str(user_id))
+
     if ctx.cmd in {"/start", "/menu"} or ctx.callback_data in {CB_MENU_MAIN, "menu_main"}:
-        variant = choose_marketing_variant(user_id=str(user_id), step_key="menu_main", seed=str(ctx.marketing_seed or "1"), bandit=(ctx.marketing_bandit or {}).get("menu_main"))
-        msg = menu_text(role=user_role, is_admin=ctx.is_admin)
-        return pm(text=msg, reply_markup=kb_main(is_admin=ctx.is_admin, role=user_role), track_event_type="marketing_copy_chosen", track_payload={"step_key": "menu_main", "variant": variant})
+        return main_menu()
 
     if ctx.callback_data == "full":
         if ctx.full_access:
