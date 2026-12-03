@@ -9,6 +9,10 @@ CANON_MIGRATION_BEFORE_START = True
 
 def main() -> int:
     storage = resolve_storage_config()
+    if storage.backend == "postgres":
+        from runtime.platform.postgres_migration_runner import apply_postgres_migrations
+
+        apply_postgres_migrations(storage.postgres_dsn)
     with ExitStack() as stack:
         event_store, ledger, snapshot_store, decision_archive, outbox, payment_outbox = build_durable_stores(
             stack,

@@ -46,11 +46,14 @@ def apply_postgres_migrations(dsn: str, *, base: Path | None = None) -> tuple[Po
         raise RuntimeError("postgres_migrations_missing")
     results: list[PostgresMigrationResult] = []
     with PostgresPort(dsn, application_name="businesaios-postgres-migrations") as port:
+        port.execute("SELECT pg_advisory_xact_lock(hashtext(%s));", ("businesaios-schema-migrations",))
         _ensure_schema_migrations(port)
-        applied = _applied_file_migrations(port)
         for path in files:
             file_id = path.stem
+            port.execute("SELECT pg_advisory_xact_lock(hashtext(%s));", ("businesaios-schema-migrations",))
+            applied = _applied_file_migrations(port)
             if file_id in applied:
+                port.commit()
                 results.append(PostgresMigrationResult(migration_file=path.name, applied=False))
                 continue
             port.execute(path.read_text(encoding="utf-8"))
@@ -59,7 +62,6 @@ def apply_postgres_migrations(dsn: str, *, base: Path | None = None) -> tuple[Po
                 (file_id,),
             )
             port.commit()
-            applied.add(file_id)
             results.append(PostgresMigrationResult(migration_file=path.name, applied=True))
     return tuple(results)
 

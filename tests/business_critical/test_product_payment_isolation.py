@@ -121,3 +121,16 @@ def test_payment_cache_key_includes_product_scope() -> None:
         product_id="hr-pro",
         user_id="user-1",
     ) == {"status": "none", "product_id": "hr-pro"}
+
+
+def test_payment_projection_reads_only_payment_events():
+    class StrictStore(FakeEventStore):
+        def iter_events(self, *, event_type=None, **kwargs):
+            assert event_type in {"payment_created", "payment_succeeded", "payment_failed", "payment_captured"}
+            return super().iter_events(event_type=event_type, **kwargs)
+
+    store = StrictStore([
+        _payment_event(event_type="payment_succeeded", product_id="crm-pro", status="succeeded", timestamp_ms=100),
+        _payment_event(event_type="payment_failed", product_id="hr-pro", status="failed", timestamp_ms=200),
+    ])
+    assert latest_payment_status(event_store=store, tenant_id="business-a", user_id="user-1", product_id="crm-pro")["status"] == "succeeded"
