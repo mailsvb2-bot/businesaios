@@ -10,7 +10,7 @@ from runtime.platform.config.feature_flags import FeatureFlags
 
 
 def load_user_bundle(*, event_store: Any, tenant_id: str, user_id: str, event_warning: Any,
-                     product_id: str | None = None, include_dashboard: bool = True) -> dict[str, Any]:
+                     product_id: str | None = None, include_dashboard: bool = True, menu_only: bool = False) -> dict[str, Any]:
     try:
         from core.entitlements.read_model import compute_entitlements
         entitlements = compute_entitlements(event_store=event_store, tenant_id=str(tenant_id), user_id=str(user_id),
@@ -26,15 +26,23 @@ def load_user_bundle(*, event_store: Any, tenant_id: str, user_id: str, event_wa
         payments = {"status": "unknown", "reason": "read_error"}
 
     realtime_state = {}
-    if FeatureFlags.CONTINUOUS_STATE:
+    if not menu_only and FeatureFlags.CONTINUOUS_STATE:
         try:
             if hasattr(event_store, "get_user_state"):
                 realtime_state = event_store.get_user_state(tenant_id=tenant_id, user_id=str(user_id))
         except Exception:
             realtime_state = {}
 
-    pricing_suggestions = load_pricing_suggestions(event_store, tenant_id=str(tenant_id), product_id=product_id)
-    settings, city, tariff, moods = load_user_profile(event_store, tenant_id=str(tenant_id), user_id=str(user_id))
+    if menu_only:
+        from core.users.read_model import user_settings
+        try:
+            settings = user_settings(event_store, tenant_id=str(tenant_id), user_id=str(user_id))
+        except Exception:
+            settings = {}
+        pricing_suggestions, city, tariff, moods = {}, "", None, []
+    else:
+        pricing_suggestions = load_pricing_suggestions(event_store, tenant_id=str(tenant_id), product_id=product_id)
+        settings, city, tariff, moods = load_user_profile(event_store, tenant_id=str(tenant_id), user_id=str(user_id))
 
     try:
         from core.admin.roles_read_model import perms_for_user, roles_for_user
@@ -45,7 +53,7 @@ def load_user_bundle(*, event_store: Any, tenant_id: str, user_id: str, event_wa
 
     try:
         from core.admin.marketing_read_model import marketing_variants
-        marketing_variants_payload = marketing_variants(event_store, tenant_id=str(tenant_id))
+        marketing_variants_payload = {} if menu_only else marketing_variants(event_store, tenant_id=str(tenant_id))
     except Exception:
         marketing_variants_payload = {}
 
@@ -55,7 +63,7 @@ def load_user_bundle(*, event_store: Any, tenant_id: str, user_id: str, event_wa
             "b": {"alpha": 1.0, "beta": 1.0},
         }
     }
-    if FeatureFlags.MARKETING_BANDIT:
+    if not menu_only and FeatureFlags.MARKETING_BANDIT:
         try:
             from core.admin.marketing_bandit_read_model import marketing_bandit_stats
             marketing_bandit = marketing_bandit_stats(event_store, tenant_id=str(tenant_id), step_key="tariffs_viewed", window_days=30)
@@ -127,7 +135,7 @@ def hydrate_world_state_user(state: Any, *, event_store: Any) -> Any:
         bundle = load_user_bundle(
             event_store=event_store, tenant_id=tenant_id, user_id=user_id,
             event_warning=lambda reason, error: None, product_id=product_id or None,
-            include_dashboard=not menu_only,
+            include_dashboard=not menu_only, menu_only=menu_only,
         )
     except Exception:
         return state
