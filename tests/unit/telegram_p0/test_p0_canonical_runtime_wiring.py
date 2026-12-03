@@ -171,3 +171,45 @@ def test_start_menu_does_not_query_expensive_autopilot_or_growth_read_models(mon
     assert bundle["behavior"] == {}
     assert isinstance(bundle["roles"], list)
     assert isinstance(bundle["perms"], list)
+
+
+@pytest.mark.parametrize("command, callback", [("/start", ""), ("/menu", ""), (None, "menu:main")])
+def test_plain_menu_never_enters_unrelated_business_handlers(monkeypatch, command, callback):
+    from core.policies.telegram import router
+    from tests.unit.telegram_p1a._support import make_ctx
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unrelated handler or catalog read on main menu")
+
+    for name in ("build_legacy_prices", "handle_autopilot", "handle_gift",
+                 "handle_ads_apply_flow", "handle_admin_pricing_session", "handle_sales_buttons"):
+        monkeypatch.setattr(router, name, unexpected)
+    ctx = make_ctx(cmd=command, text=command or "", callback_data=callback,
+                   callback_query_id="cb" if callback else None, roles=["owner"],
+                   settings={"profit_sprint:onboarding": {"active": True}})
+    result = router.handle(ctx, default_price_rub=100)
+    assert result.action == "send_message@v1"
+    assert result.payload["reply_markup"]["inline_keyboard"]
+    assert result.payload["track_payload"]["step_key"] == "menu_main"
+    if callback:
+        assert result.payload["callback_query_id"] == "cb"
+
+
+def test_plain_menu_skips_unrelated_profile_and_pricing_reads(monkeypatch):
+    from core.admin import marketing_bandit_read_model, marketing_read_model, roles_read_model
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unrelated projection on main menu")
+
+    monkeypatch.setattr(user_bundle, "load_user_profile", unexpected)
+    monkeypatch.setattr(user_bundle, "load_pricing_suggestions", unexpected)
+    monkeypatch.setattr(marketing_read_model, "marketing_variants", unexpected)
+    monkeypatch.setattr(marketing_bandit_read_model, "marketing_bandit_stats", unexpected)
+    monkeypatch.setattr(roles_read_model, "roles_for_user", lambda *a, **k: {"operator"})
+    monkeypatch.setattr(roles_read_model, "perms_for_user", lambda *a, **k: {"operations"})
+    bundle = user_bundle.load_user_bundle(event_store=object(), tenant_id="tenant-test", user_id="4001",
+                                         product_id="prod-a", event_warning=lambda **k: None,
+                                         include_dashboard=False, menu_only=True)
+    assert bundle["roles"] == ["operator"]
+    assert bundle["perms"] == ["operations"]
+    assert bundle["pricing_suggestions"] == {}
