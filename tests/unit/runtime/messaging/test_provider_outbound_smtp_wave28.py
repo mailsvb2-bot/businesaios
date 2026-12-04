@@ -238,3 +238,28 @@ def test_live_smtp_foreign_tenant_cannot_read_credentials_or_send(monkeypatch):
     assert out["_response_ok"] is False
     assert calls == []
 
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.2", "169.254.169.254", "::1", "fc00::1", "::ffff:8.8.8.8", "224.0.0.1"])
+def test_explicit_smtp_blocks_nonpublic_dns_before_socket(monkeypatch, address):
+    monkeypatch.setattr(sender.socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", (address, 587))])
+    monkeypatch.setattr(sender.socket, "socket", lambda *a: pytest.fail("must not connect"))
+    with pytest.raises(sender.SmtpExplicitError, match="smtp_destination_not_public"):
+        sender._public_smtp_socket("customer.example", 587, 2)
+
+
+def test_explicit_smtp_pins_numeric_destination_and_rejects_mixed_dns(monkeypatch):
+    address = (sender.socket.AF_INET, sender.socket.SOCK_STREAM, 6, "", ("8.8.8.8", 587))
+    calls = []
+    class Socket:
+        def settimeout(self, value): calls.append(("timeout", value))
+        def connect(self, value): calls.append(("connect", value))
+    monkeypatch.setattr(sender.socket, "getaddrinfo", lambda *a, **k: [address])
+    monkeypatch.setattr(sender.socket, "socket", lambda *a: Socket())
+    sender._public_smtp_socket("customer.example", 587, 2)
+    assert calls == [("timeout", 2), ("connect", ("8.8.8.8", 587))]
+    monkeypatch.setattr(sender.socket, "getaddrinfo", lambda *a, **k: [address, (2, 1, 6, "", ("10.0.0.1", 587))])
+    with pytest.raises(sender.SmtpExplicitError, match="smtp_destination_not_public"):
+        sender._public_smtp_socket("customer.example", 587, 2)
+    with pytest.raises(sender.SmtpExplicitError, match="smtp_port_not_allowed"):
+        sender._public_smtp_socket("customer.example", 22, 2)
