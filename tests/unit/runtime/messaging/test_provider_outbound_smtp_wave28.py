@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 import runtime._internal.effects_clients.provider_outbound_sender as sender
+from runtime._internal import _effects_impl
 from tests.unit.runtime.messaging._provider_outbound_transport_support_wave28 import (
     _SMTP,
     _cfg,
@@ -242,23 +243,23 @@ def test_live_smtp_foreign_tenant_cannot_read_credentials_or_send(monkeypatch):
 
 @pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.2", "169.254.169.254", "::1", "fc00::1", "::ffff:8.8.8.8", "224.0.0.1"])
 def test_explicit_smtp_blocks_nonpublic_dns_before_socket(monkeypatch, address):
-    monkeypatch.setattr(sender.socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", (address, 587))])
-    monkeypatch.setattr(sender.socket, "socket", lambda *a: pytest.fail("must not connect"))
+    monkeypatch.setattr(_effects_impl.socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", (address, 587))])
+    monkeypatch.setattr(_effects_impl.socket, "socket", lambda *a: pytest.fail("must not connect"))
     with pytest.raises(sender.SmtpExplicitError, match="smtp_destination_not_public"):
         sender._public_smtp_socket("customer.example", 587, 2)
 
 
 def test_explicit_smtp_pins_numeric_destination_and_rejects_mixed_dns(monkeypatch):
-    address = (sender.socket.AF_INET, sender.socket.SOCK_STREAM, 6, "", ("8.8.8.8", 587))
+    address = (_effects_impl.socket.AF_INET, _effects_impl.socket.SOCK_STREAM, 6, "", ("8.8.8.8", 587))
     calls = []
     class Socket:
         def settimeout(self, value): calls.append(("timeout", value))
         def connect(self, value): calls.append(("connect", value))
-    monkeypatch.setattr(sender.socket, "getaddrinfo", lambda *a, **k: [address])
-    monkeypatch.setattr(sender.socket, "socket", lambda *a: Socket())
+    monkeypatch.setattr(_effects_impl.socket, "getaddrinfo", lambda *a, **k: [address])
+    monkeypatch.setattr(_effects_impl.socket, "socket", lambda *a: Socket())
     sender._public_smtp_socket("customer.example", 587, 2)
     assert calls == [("timeout", 2), ("connect", ("8.8.8.8", 587))]
-    monkeypatch.setattr(sender.socket, "getaddrinfo", lambda *a, **k: [address, (2, 1, 6, "", ("10.0.0.1", 587))])
+    monkeypatch.setattr(_effects_impl.socket, "getaddrinfo", lambda *a, **k: [address, (2, 1, 6, "", ("10.0.0.1", 587))])
     with pytest.raises(sender.SmtpExplicitError, match="smtp_destination_not_public"):
         sender._public_smtp_socket("customer.example", 587, 2)
     with pytest.raises(sender.SmtpExplicitError, match="smtp_port_not_allowed"):
