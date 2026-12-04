@@ -58,28 +58,15 @@ def write_text(path: Path, text: str) -> None:
 
 def load_ruff_json(result: CommandResult) -> list[dict[str, Any]]:
     raw = result.stdout.strip()
-    if not raw:
-        if result.returncode == 0:
-            return []
-        raise RuntimeError(
-            "ruff_json_output_missing\n"
-            f"command={' '.join(result.argv)}\n"
-            f"returncode={result.returncode}\n"
-            f"stderr={result.stderr.strip()}"
-        )
+    if not raw and result.returncode == 0:
+        return []
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise RuntimeError(
-            "ruff_json_output_parse_failed\n"
-            f"command={' '.join(result.argv)}\n"
-            f"returncode={result.returncode}\n"
-            f"stderr={result.stderr.strip()}\n"
-            f"error={exc}"
-        ) from exc
-    if not isinstance(parsed, list):
-        raise RuntimeError("ruff_json_output_not_list")
-    return [item for item in parsed if isinstance(item, dict)]
+        raise RuntimeError(f"ruff_json_output_invalid: {result.returncode}: {result.stderr.strip()}") from exc
+    if not isinstance(parsed, list) or not all(isinstance(item, dict) for item in parsed):
+        raise RuntimeError("ruff_json_output_not_list_of_findings")
+    return parsed
 
 
 def ruff_json_report(*, root: Path, targets: Sequence[str], output_path: Path) -> list[dict[str, Any]]:
