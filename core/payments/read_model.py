@@ -106,13 +106,15 @@ def latest_payment_status(
                 if latest is not None:
                     candidates.append(latest)
 
-        for event in event_store.iter_events(
-            tenant_id=tenant,
-            start_ms=0,
-            end_ms=None,
-            event_type=None,
-            user_id=uid,
-        ):
+        from itertools import chain
+
+        events = chain.from_iterable(
+            event_store.iter_events(
+                tenant_id=tenant, start_ms=0, end_ms=None,
+                event_type=kind, user_id=uid,
+            ) for kind in event_types
+        )
+        for event in sorted(events, key=lambda e: (int(e.get("timestamp_ms") or 0), str(e.get("event_id") or ""))):
             event_type = str(event.get("event_type") or event.get("type") or "")
             if event_type not in event_types:
                 continue
