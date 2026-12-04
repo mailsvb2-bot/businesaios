@@ -54,7 +54,8 @@ const SECTION_ROUTE = Object.freeze({
   "business-intelligence-title": "ai",
   "business-capabilities-title": "ai",
   "acquisition-planner-title": "ads",
-  "connections-panel": "settings"
+  "connections-panel": "settings",
+  "connection-flow": "settings"
 });
 export function routeFromHash(hash) {
   const id = String(hash || "").replace(/^#\/?/, "").split(/[/?]/)[0];
@@ -1054,7 +1055,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     setExternalRef("");
     setSecrets({});
     setEditingAccessKey("");
-    revealSection("connections-panel");
+    revealSection(apiKey ? "connection-flow" : "connections-panel");
   };
 
   const loadBusinessIntelligence = useCallback(async () => {
@@ -1285,7 +1286,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         <p className="muted-text">Входящие сообщения принимаются только для вашего аккаунта. Пока ID не указан, события этого канала отклоняются.</p>
         <ul>{recipientChecklist.filter((row) => !row.webhooks_accepted).map((row) => <li key={row.provider_key}>
           {catalog.find((item) => item.provider_key === row.provider_key)?.title || row.provider_key}: {row.fields.filter((item) => !item.configured).map((item) => item.label).join(", ")}
-          {" "}<button type="button" className="ghost small" onClick={() => setActiveKey(row.provider_key)}>Указать</button>
+          {" "}<button type="button" className="ghost small" onClick={() => openCapabilityProvider(row.provider_key)}>Указать</button>
         </li>)}</ul>
       </section> : null}
       {UNIFIED_INTEGRATION_STATUS && integrationStatuses.length ? <section className="panel unified-integration-status" aria-labelledby="unified-integration-status-title">
@@ -1399,7 +1400,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
 
           <div className="connection-list">
             {providers.length ? providers.map((item) => (
-              <button type="button" className={`connection-row ${activeProvider?.provider_key === item.provider_key ? "selected" : ""}`} aria-current={activeProvider?.provider_key === item.provider_key ? "true" : undefined} onClick={() => { setActiveKey(item.provider_key); setExternalRef(""); setSecrets({}); setEditingAccessKey(""); }} key={item.provider_key} disabled={!item.customer_selectable}>
+              <button type="button" className={`connection-row ${activeProvider?.provider_key === item.provider_key ? "selected" : ""}`} aria-current={activeProvider?.provider_key === item.provider_key ? "true" : undefined} onClick={() => openCapabilityProvider(item.provider_key)} key={item.provider_key} disabled={!item.customer_selectable}>
                 <div className="provider-logo">{providerInitial(item.title)}</div>
                 <div className="connection-copy"><strong>{item.title}</strong><span>{liveEvidenceByProvider.has(item.provider_key) ? "Данные получены" : item.connected ? "Доступ сохранён · данные ещё не получены" : item.customer_selectable ? "Можно подключить" : "Пока не доступно"}</span></div>
                 <span className={`dot ${item.connected ? "green" : item.customer_selectable ? "orange" : "gray"}`} />
@@ -1408,7 +1409,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
           </div>
 
           {activeProvider && apiKey ? (
-            <div className="connection-flow">
+            <div className="connection-flow" id="connection-flow" style={{ scrollMarginTop: "24px" }}>
               <div className="connection-steps" aria-label="Этапы подключения">
                 <span className="done">1. Источник выбран</span>
                 <span className={activeProvider.connected ? "done" : "active"}>2. Доступ</span>
