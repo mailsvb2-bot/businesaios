@@ -120,13 +120,6 @@ test(canonicalScenario.title, async ({ page }, testInfo) => {
   await expect(page.getByRole("heading", { name: businessName, level: 1 })).toBeVisible();
   await expect(page.getByText("Только чтение", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: new RegExp(providerTitle) })).toBeVisible();
-  const telegramRow = page.locator("#connections-panel button.connection-row").filter({ hasText: "Telegram Bot" });
-  await expect(telegramRow).toBeEnabled();
-  await telegramRow.click();
-  const connectionFlow = page.locator("#connection-flow");
-  await expect(connectionFlow.getByRole("heading", { name: "Telegram Bot", exact: true })).toBeInViewport();
-  await expect(telegramRow).toHaveAttribute("aria-current", "true");
-  await expect(connectionFlow.getByRole("button", { name: "Подключить для чтения" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Первый полезный результат" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Где бизнес теряет время и деньги" })).toBeVisible();
   await page.getByText("Добавить реальный факт о повторяющемся процессе").click();
@@ -281,4 +274,11 @@ test("owner can create a protected workspace without selecting any integration",
   expect(payload?.write_actions_enabled).toBe(false);
   await expect(page.getByRole("heading", { name: identity.businessName, level: 1 })).toBeVisible();
   await expect(page.getByText(/Следующий шаг: подключить выбранный источник/)).toBeVisible();
+  const telegramRow = page.locator("#connections-panel button.connection-row").filter({ hasText: "Telegram Bot" });
+  await expect(telegramRow).toBeEnabled();
+  await telegramRow.click();
+  const connectionFlow = page.locator("#connection-flow");
+  await expect(connectionFlow.getByRole("heading", { name: "Telegram Bot", exact: true })).toBeInViewport();
+  await expect(telegramRow).toHaveAttribute("aria-current", "true");
+  await expect(connectionFlow.getByRole("button", { name: "Подключить для чтения" })).toBeVisible();
 });

@@ -38,14 +38,14 @@
       "title": "onboarding creates a read-only OWNER workspace without persisting the API key",
       "file": "onboarding-workspace.spec.js",
       "detail_step_sha256": "8d6789a4b0d9d30fcc28c8577045cdc3731613c1296bae8c59ce437d8db6f8b1",
-      "source_sha256": "e058b2b2a374b8879857a413dea6b000e651fdb361ad60a43d5c6905427d6052"
+      "source_sha256": "3e10803fab762fcd7f2fb13cc9bd28a058e00d15cb5642363cd359e63d2ec326"
     },
     {
       "id": "onboarding_owner_no_provider",
       "title": "owner can create a protected workspace without selecting any integration",
       "file": "onboarding-workspace.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "e058b2b2a374b8879857a413dea6b000e651fdb361ad60a43d5c6905427d6052"
+      "source_sha256": "3e10803fab762fcd7f2fb13cc9bd28a058e00d15cb5642363cd359e63d2ec326"
     },
     {
       "id": "event_landing_owner_publication",
