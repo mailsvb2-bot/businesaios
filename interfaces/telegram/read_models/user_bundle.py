@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import time
 from contextlib import suppress
 from typing import Any
 
@@ -11,6 +13,12 @@ from runtime.platform.config.feature_flags import FeatureFlags
 
 def load_user_bundle(*, event_store: Any, tenant_id: str, user_id: str, event_warning: Any,
                      product_id: str | None = None, include_dashboard: bool = True, menu_only: bool = False) -> dict[str, Any]:
+    started = time.monotonic()
+    stage_ms = {}
+    def mark(name: str) -> None:
+        now = time.monotonic()
+        stage_ms[name] = int((now - started) * 1000) - sum(stage_ms.values())
+
     try:
         from core.entitlements.read_model import compute_entitlements
         entitlements = compute_entitlements(event_store=event_store, tenant_id=str(tenant_id), user_id=str(user_id),
@@ -18,6 +26,7 @@ def load_user_bundle(*, event_store: Any, tenant_id: str, user_id: str, event_wa
     except Exception:
         entitlements = {"full_access": False, "reason": "read_error"}
 
+    mark("entitlements")
     try:
         from core.payments.read_model import latest_payment_status
         payments = latest_payment_status(event_store=event_store, tenant_id=str(tenant_id), user_id=str(user_id),
@@ -25,6 +34,7 @@ def load_user_bundle(*, event_store: Any, tenant_id: str, user_id: str, event_wa
     except Exception:
         payments = {"status": "unknown", "reason": "read_error"}
 
+    mark("payments")
     realtime_state = {}
     if not menu_only and FeatureFlags.CONTINUOUS_STATE:
         try:
@@ -44,6 +54,7 @@ def load_user_bundle(*, event_store: Any, tenant_id: str, user_id: str, event_wa
         pricing_suggestions = load_pricing_suggestions(event_store, tenant_id=str(tenant_id), product_id=product_id)
         settings, city, tariff, moods = load_user_profile(event_store, tenant_id=str(tenant_id), user_id=str(user_id))
 
+    mark("profile")
     try:
         from core.admin.roles_read_model import perms_for_user, roles_for_user
         roles = sorted(list(roles_for_user(event_store, tenant_id=str(tenant_id), user_id=str(user_id))))
@@ -51,6 +62,7 @@ def load_user_bundle(*, event_store: Any, tenant_id: str, user_id: str, event_wa
     except Exception:
         roles, perms = [], []
 
+    mark("rbac")
     try:
         from core.admin.marketing_read_model import marketing_variants
         marketing_variants_payload = {} if menu_only else marketing_variants(event_store, tenant_id=str(tenant_id))
@@ -70,6 +82,7 @@ def load_user_bundle(*, event_store: Any, tenant_id: str, user_id: str, event_wa
         except Exception as exc:
             event_warning(reason="marketing_bandit_stats_failed", error=exc.__class__.__name__)
 
+    mark("marketing")
     behavior, autopilot_dashboard = {}, {}
     if include_dashboard:
         with suppress(Exception):
@@ -90,6 +103,9 @@ def load_user_bundle(*, event_store: Any, tenant_id: str, user_id: str, event_wa
         except Exception as exc:
             event_warning(reason="ai_director_growth_kpi_unavailable", error=type(exc).__name__)
 
+    mark("dashboard")
+    if sum(stage_ms.values()) >= 500:
+        logging.getLogger(__name__).warning("telegram hydration stages menu_only=%s stage_ms=%s", menu_only, stage_ms)
     return {
         "entitlements": entitlements,
         "payments": payments,
