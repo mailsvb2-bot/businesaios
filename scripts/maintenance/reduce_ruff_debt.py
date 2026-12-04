@@ -149,6 +149,32 @@ def run_gate(*, root: Path, gate: str, strict_ruff: bool, artifact_root: Path) -
     return result
 
 
+def diagnostic_counts(root: Path, findings: Iterable[dict[str, Any]]) -> Counter:
+    """Identify diagnostics by repository-relative file and rule, not aggregate totals."""
+    counts: Counter = Counter()
+    for item in findings:
+        filename = Path(str(item["filename"]))
+        path = (root / filename).resolve()
+        if not path.is_relative_to(root.resolve()):
+            raise RuntimeError("repair_diagnostic_outside_checkout")
+        counts[(path.relative_to(root.resolve()).as_posix(), str(item["code"]))] += 1
+    return counts
+
+
+def verify_diagnostic_reduction(root: Path, before_items, after_items) -> list[dict[str, Any]]:
+    before = diagnostic_counts(root, before_items)
+    after = diagnostic_counts(root, after_items)
+    if after - before:
+        raise RuntimeError("repair_new_diagnostics_rollback")
+    removed = before - after
+    if not removed:
+        raise RuntimeError("repair_no_diagnostic_reduction")
+    return [
+        {"file": file, "rule": rule, "before": before[(file, rule)], "after": after[(file, rule)]}
+        for file, rule in sorted(removed)
+    ]
+
+
 def markdown_summary(*, before: dict[str, Any], after: dict[str, Any], gate: CommandResult | None) -> str:
     lines = [
         "# Ruff debt reduction report",
@@ -237,7 +263,9 @@ def _run_reduction(args, root: Path, artifacts: Path) -> int:
     after = summarize(after_items)
 
     candidate_patch = None
+    resolved_diagnostics = []
     if args.apply_safe_fixes:
+        resolved_diagnostics = verify_diagnostic_reduction(root, before_items, after_items)
         candidate_patch = run_command(["git", "diff", "--binary", "HEAD", "--"], cwd=root)
         if candidate_patch.returncode or not candidate_patch.stdout.strip():
             raise RuntimeError("repair_diff_missing")
@@ -271,6 +299,9 @@ def _run_reduction(args, root: Path, artifacts: Path) -> int:
     ):
         raise RuntimeError("repair_verification_failed_rollback")
     if args.apply_safe_fixes:
+        final_items = ruff_json_report(root=root, targets=targets, output_path=artifacts / "ruff_verified.json")
+        if diagnostic_counts(root, final_items) != diagnostic_counts(root, after_items):
+            raise RuntimeError("repair_post_gate_diagnostics_changed")
         patch = run_command(["git", "diff", "--binary", "HEAD", "--"], cwd=root)
         if patch.returncode or not patch.stdout.strip() or patch.stdout != candidate_patch.stdout:
             raise RuntimeError("repair_diff_missing")
@@ -284,6 +315,7 @@ def _run_reduction(args, root: Path, artifacts: Path) -> int:
             "patch_sha256": sha256(patch.stdout.encode("utf-8")).hexdigest(),
             "gate": "full", "gate_returncode": gate_result.returncode,
             "before": before["total"], "after": after["total"],
+            "resolved_diagnostics": resolved_diagnostics,
             "status": "verified_candidate", "applied_to_source": False,
         }, sort_keys=True) + "\n")
     if args.require_clean and int(after["total"]) != 0:
