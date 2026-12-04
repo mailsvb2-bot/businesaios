@@ -367,12 +367,12 @@ class PostgresEventStore:
               ) = %s"""
             params.append(str(product_id))
         row = self._db.fetchone(
-            f"SELECT {BASE_COLUMNS} FROM unnest(%s::text[]) AS kinds(kind) "
+            f"SELECT {BASE_COLUMNS} FROM unnest(%s::text[]) WITH ORDINALITY AS kinds(kind, priority) "
             f"CROSS JOIN LATERAL (SELECT {BASE_COLUMNS} FROM events "
             "WHERE tenant_id = %s AND user_id = %s AND event_type = kinds.kind "
             f"AND timestamp_ms >= 0 {product_filter} "
             f"ORDER BY timestamp_ms DESC, event_id {tie_order} LIMIT 1) AS candidate "
-            f"ORDER BY timestamp_ms DESC, event_id {tie_order} LIMIT 1;",
+            f"ORDER BY timestamp_ms DESC, {'priority, ' if product_id is None else ''}event_id {tie_order} LIMIT 1;",
             tuple(params),
         )
         return _row_to_event(tuple(row)) if row else None
