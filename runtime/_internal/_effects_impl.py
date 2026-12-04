@@ -13,6 +13,8 @@ PAYMENTS NOTE:
 from __future__ import annotations
 
 import hmac as _hmac
+import ipaddress
+import socket
 
 from dataclasses import dataclass
 from typing import Any
@@ -59,6 +61,35 @@ from .http_transport import (
 
 CANON_RUNTIME_OBSERVABILITY_OWNER = _CANON_RUNTIME_TELEMETRY_OWNER
 CANON_EFFECTS_PUBLIC_FACADE_BACKED_BY_INTERNAL_IMPL = True
+
+
+class PublicSmtpDestinationError(ValueError):
+    """Rejected SMTP destination before any connection."""
+
+
+def _public_smtp_socket(host: str, port: int, timeout: float, source_address=None):
+    """Resolve once and connect only to a validated numeric destination."""
+    if port not in {465, 587, 2525}:
+        raise PublicSmtpDestinationError("smtp_port_not_allowed")
+    addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
+    if not addresses or any(
+        not ipaddress.ip_address(row[4][0]).is_global
+        or ipaddress.ip_address(row[4][0]).is_multicast
+        or getattr(ipaddress.ip_address(row[4][0]), "ipv4_mapped", None) is not None
+        for row in addresses
+    ):
+        raise PublicSmtpDestinationError("smtp_destination_not_public")
+    family, kind, proto, _, address = addresses[0]
+    sock = socket.socket(family, kind, proto)
+    try:
+        sock.settimeout(timeout)
+        if source_address:
+            sock.bind(source_address)
+        sock.connect(address)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
 
 
 def _telegram_api_base() -> str:

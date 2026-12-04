@@ -417,14 +417,16 @@ def test_smtp_socket_rejects_nonpublic_dns_before_connect(monkeypatch, address) 
 
     family = socket.AF_INET6 if ":" in address else socket.AF_INET
     endpoint = (address, 587, 0, 0) if family == socket.AF_INET6 else (address, 587)
-    monkeypatch.setattr(sender.socket, "getaddrinfo", lambda *args, **kwargs: [
+    from runtime._internal import _effects_impl
+
+    monkeypatch.setattr(_effects_impl.socket, "getaddrinfo", lambda *args, **kwargs: [
         (family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", endpoint),
     ])
 
     def forbidden_socket(*args, **kwargs):
         pytest.fail("SMTP must reject nonpublic destinations before opening a socket")
 
-    monkeypatch.setattr(sender.socket, "socket", forbidden_socket)
+    monkeypatch.setattr(_effects_impl.socket, "socket", forbidden_socket)
     with pytest.raises(sender.SmtpExplicitError) as exc:
         sender._public_smtp_socket("smtp.example.test", 587, 5.0)
     assert exc.value.code == "smtp_destination_not_public"

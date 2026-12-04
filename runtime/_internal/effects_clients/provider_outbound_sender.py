@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
 import smtplib
-import socket
 import ssl
 from collections.abc import Mapping
 from contextlib import suppress
@@ -448,28 +446,12 @@ class SmtpExplicitError(RuntimeError):
 
 
 def _public_smtp_socket(host: str, port: int, timeout: float, source_address=None):
-    """Resolve once and connect only to a validated numeric destination."""
-    if port not in {465, 587, 2525}:
-        raise SmtpExplicitError("smtp_port_not_allowed", delivery_state="not_attempted")
-    addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
-    if not addresses or any(
-        not ipaddress.ip_address(row[4][0]).is_global
-        or ipaddress.ip_address(row[4][0]).is_multicast
-        or getattr(ipaddress.ip_address(row[4][0]), "ipv4_mapped", None) is not None
-        for row in addresses
-    ):
-        raise SmtpExplicitError("smtp_destination_not_public", delivery_state="not_attempted")
-    family, kind, proto, _, address = addresses[0]
-    sock = socket.socket(family, kind, proto)
+    from .._effects_impl import PublicSmtpDestinationError, _public_smtp_socket as connect
+
     try:
-        sock.settimeout(timeout)
-        if source_address:
-            sock.bind(source_address)
-        sock.connect(address)
-        return sock
-    except BaseException:
-        sock.close()
-        raise
+        return connect(host, port, timeout, source_address)
+    except PublicSmtpDestinationError as exc:
+        raise SmtpExplicitError(str(exc), delivery_state="not_attempted") from exc
 
 
 class _PublicSMTP(smtplib.SMTP):
