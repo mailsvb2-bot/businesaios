@@ -391,9 +391,13 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
 
   const publish = async (event) => {
     event.preventDefault();
-    if (!apiKey || busy || !title.trim() || lessons.some((item) => (
+    if (busy) return;
+    if (!apiKey || !title.trim() || lessons.some((item) => (
       !item.title.trim() || !item.content_ref.trim()
-    ))) return;
+    ))) {
+      setError("Для публикации необходимо подключение к бизнесу, название программы и заполненные уроки.");
+      return;
+    }
     const payload = {
       title: title.trim(),
       lessons: lessons.map(lessonPayload),
@@ -665,7 +669,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
           disabled={!apiKey || Boolean(busy) || !title.trim()}> 
           {busy === "save-draft" ? "Сохраняем черновик…" : "Сохранить черновик"}
         </button>
-        <button type="submit" className="primary"
+        <button type="button" className="primary" onClick={publish}
           disabled={!apiKey || Boolean(busy) || !title.trim() ||
             lessons.some((item) => !item.title.trim() || !item.content_ref.trim())}>
           {busy === "publish" ? "Сохраняем…" : editingDraft ? "Опубликовать черновик" : "Опубликовать программу"}
