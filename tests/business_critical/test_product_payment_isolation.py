@@ -194,3 +194,45 @@ def test_postgres_payment_lookup_is_one_parameterized_statement():
     assert "tenant_id = %s AND user_id = %s" in sql
     assert "LIMIT 1" in sql
     assert params == (["payment_created", "payment_failed"], "business-a", "user-1", "crm-pro")
+
+
+def test_live_postgres_payment_lookup_scope_and_latency():
+    import json
+    import os
+    from time import perf_counter
+    from uuid import uuid4
+
+    from runtime.platform.event_store.postgres_event_store import PostgresEventStore
+
+    dsn = os.getenv("DATABASE_URL") or os.getenv("POSTGRES_DSN")
+    if not dsn or os.getenv("POSTGRES_LIVE_PROOF_REQUIRED", "").lower() not in {"1", "true", "yes", "required", "enabled"}:
+        pytest.skip("isolated PostgreSQL release proof required")
+    tenant = "payment-proof-" + uuid4().hex
+    with PostgresEventStore(dsn, enabled=True) as store:
+        port = store._db
+        try:
+            port.execute(
+                """INSERT INTO events
+                   (event_id, tenant_id, user_id, source, event_type, timestamp_ms, decision_id, correlation_id, payload_json)
+                   SELECT %s || n::text, %s, 'user-1', 'payment-proof',
+                          'payment_succeeded', n, '', '',
+                          json_build_object('status', 'succeeded', 'metadata',
+                              json_build_object('product_id', CASE WHEN n = 1 THEN 'wanted' ELSE 'other' END))::text
+                   FROM generate_series(1, 2000) AS n""",
+                (tenant, tenant),
+            )
+            # All test writes remain in the adapter's transaction and are rolled back.
+            start = perf_counter()
+            result = latest_payment_status(event_store=store, tenant_id=tenant, user_id="user-1", product_id="wanted")
+            indexed_ms = (perf_counter() - start) * 1000
+            assert result["status"] == "succeeded"
+            assert result["product_id"] == "wanted"
+            start = perf_counter()
+            history = list(store.iter_events(tenant_id=tenant, user_id="user-1", event_type="payment_succeeded"))
+            legacy_ms = (perf_counter() - start) * 1000
+            assert len(history) == 2000
+            assert latest_payment_status(event_store=store, tenant_id=tenant, user_id="other-user", product_id="wanted")["status"] == "none"
+            assert latest_payment_status(event_store=store, tenant_id=tenant, user_id="user-1", product_id="absent")["status"] == "none"
+            print(json.dumps({"payment_lookup_ms": indexed_ms, "history_read_ms": legacy_ms, "history_rows": len(history)}))
+        finally:
+            port.rollback()
