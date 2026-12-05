@@ -13,6 +13,9 @@ PAYMENTS NOTE:
 from __future__ import annotations
 
 import hmac as _hmac
+import ipaddress
+import json
+import socket
 
 from dataclasses import dataclass
 from typing import Any
@@ -41,24 +44,43 @@ from .http_transport import (
     HttpTransport,
     build_http_transport,
 )
-from .http_transport import (
-    form_urlencode as _form_body_encoder,
-)
-from .http_transport import (
-    runtime_network_mode as _runtime_network_mode,
-)
-from .http_transport import (
-    sync_get as _sync_get,
-)
-from .http_transport import (
-    sync_post_json as _sync_post_json,
-)
-from .http_transport import (
-    url_with_params as _url_with_params,
-)
+from .http_transport import form_urlencode as _form_body_encoder
+from .http_transport import runtime_network_mode as _runtime_network_mode
+from .http_transport import sync_get as _sync_get
+from .http_transport import sync_post_json as _sync_post_json
+from .http_transport import url_with_params as _url_with_params
 
 CANON_RUNTIME_OBSERVABILITY_OWNER = _CANON_RUNTIME_TELEMETRY_OWNER
 CANON_EFFECTS_PUBLIC_FACADE_BACKED_BY_INTERNAL_IMPL = True
+
+
+class PublicSmtpDestinationError(ValueError):
+    """Rejected SMTP destination before any connection."""
+
+
+def _public_smtp_socket(host: str, port: int, timeout: float, source_address=None):
+    """Resolve once and connect only to a validated numeric destination."""
+    if port not in {465, 587, 2525}:
+        raise PublicSmtpDestinationError("smtp_port_not_allowed")
+    addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
+    if not addresses or any(
+        not ipaddress.ip_address(row[4][0]).is_global
+        or ipaddress.ip_address(row[4][0]).is_multicast
+        or getattr(ipaddress.ip_address(row[4][0]), "ipv4_mapped", None) is not None
+        for row in addresses
+    ):
+        raise PublicSmtpDestinationError("smtp_destination_not_public")
+    family, kind, proto, _, address = addresses[0]
+    sock = socket.socket(family, kind, proto)
+    try:
+        sock.settimeout(timeout)
+        if source_address:
+            sock.bind(source_address)
+        sock.connect(address)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
 
 
 def _telegram_api_base() -> str:
@@ -128,6 +150,43 @@ def http_json(
     raise ValueError(f"unsupported_json_http_method:{normalized_method}")
 
 
+def _send_health_json(handler: Any, status_code: int, body: dict[str, Any]) -> None:
+    raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    handler.send_response(status_code)
+    handler.send_header("content-type", "application/json")
+    handler.send_header("content-length", str(len(raw)))
+    handler.end_headers()
+    handler.wfile.write(raw)
+
+
+def _send_health_snapshot(handler: Any, snapshot: Any, *, webhook: bool = False) -> None:
+    collect = getattr(snapshot, "collect", None)
+    if not callable(collect):
+        if webhook:
+            handler._send_json(200, {"ok": True, "name": "telegram-webhook"})
+        else:
+            handler._send_json(500, {"ok": False, "code": "invalid_health_snapshot"})
+        return
+    try:
+        payload = collect()
+    except Exception as exc:
+        handler._send_json(500, {"ok": False, "code": "health_snapshot_failed", "error": type(exc).__name__})
+        return
+    if not isinstance(payload, dict):
+        payload = {"payload": payload}
+    payload.setdefault("ok", True)
+    handler._send_json(200, payload)
+
+
+def _start_http_server(host: str, port: int, handler: Any) -> Any:
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    server = ThreadingHTTPServer((str(host), int(port)), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
 def start_health_server_in_thread(*, snapshot: Any, host: str, port: int) -> Any:
     """Start a tiny sealed HTTP health endpoint.
 
@@ -135,44 +194,21 @@ def start_health_server_in_thread(*, snapshot: Any, host: str, port: int) -> Any
     real integration and therefore belongs in this private effects implementation.
     """
 
-    import json
-    import threading
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from http.server import BaseHTTPRequestHandler
 
     class _Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args: Any) -> None:  # pragma: no cover - quiet health server
             return
 
-        def _send_json(self, status_code: int, body: dict[str, Any]) -> None:
-            raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
-            self.send_response(status_code)
-            self.send_header("content-type", "application/json")
-            self.send_header("content-length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+        _send_json = _send_health_json
 
         def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
             if self.path.split("?", 1)[0] not in {"/health", "/healthz", "/readyz"}:
                 self._send_json(404, {"ok": False, "code": "not_found"})
                 return
-            collect = getattr(snapshot, "collect", None)
-            if not callable(collect):
-                self._send_json(500, {"ok": False, "code": "invalid_health_snapshot"})
-                return
-            try:
-                payload = collect()
-            except Exception as exc:
-                self._send_json(500, {"ok": False, "code": "health_snapshot_failed", "error": type(exc).__name__})
-                return
-            if not isinstance(payload, dict):
-                payload = {"payload": payload}
-            payload.setdefault("ok", True)
-            self._send_json(200, payload)
+            _send_health_snapshot(self, snapshot)
 
-    server = ThreadingHTTPServer((str(host), int(port)), _Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return server
+    return _start_http_server(host, port, _Handler)
 
 
 def start_telegram_webhook_server_in_thread(
@@ -190,9 +226,7 @@ def start_telegram_webhook_server_in_thread(
     for converting it into WorldState -> DecisionCore -> RuntimeExecutor.
     """
 
-    import json
-    import threading
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from http.server import BaseHTTPRequestHandler
 
     normalized_path = str(path or "/telegram-webhook/").strip() or "/telegram-webhook/"
     expected_secret = str(secret_token or "").strip()
@@ -201,31 +235,13 @@ def start_telegram_webhook_server_in_thread(
         def log_message(self, *_args: Any) -> None:  # pragma: no cover - quiet webhook server
             return
 
-        def _send_json(self, status_code: int, body: dict[str, Any]) -> None:
-            raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
-            self.send_response(status_code)
-            self.send_header("content-type", "application/json")
-            self.send_header("content-length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+        _send_json = _send_health_json
 
         def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
             if self.path.split("?", 1)[0] not in {"/health", "/healthz", "/readyz"}:
                 self._send_json(404, {"ok": False, "code": "not_found"})
                 return
-            collect = getattr(snapshot, "collect", None)
-            if not callable(collect):
-                self._send_json(200, {"ok": True, "name": "telegram-webhook"})
-                return
-            try:
-                payload = collect()
-            except Exception as exc:
-                self._send_json(500, {"ok": False, "code": "health_snapshot_failed", "error": type(exc).__name__})
-                return
-            if not isinstance(payload, dict):
-                payload = {"payload": payload}
-            payload.setdefault("ok", True)
-            self._send_json(200, payload)
+            _send_health_snapshot(self, snapshot, webhook=True)
 
         def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
             if self.path.split("?", 1)[0] != normalized_path:
@@ -253,10 +269,7 @@ def start_telegram_webhook_server_in_thread(
                 return
             self._send_json(200, {"ok": True})
 
-    server = ThreadingHTTPServer((str(host), int(port)), _Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return server
+    return _start_http_server(host, port, _Handler)
 
 
 

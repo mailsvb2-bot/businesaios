@@ -445,17 +445,42 @@ class SmtpExplicitError(RuntimeError):
         self.retryable = bool(retryable)
 
 
+def _public_smtp_socket(host: str, port: int, timeout: float, source_address=None):
+    from .._effects_impl import PublicSmtpDestinationError, _public_smtp_socket as connect
+
+    try:
+        return connect(host, port, timeout, source_address)
+    except PublicSmtpDestinationError as exc:
+        raise SmtpExplicitError(str(exc), delivery_state="not_attempted") from exc
+
+
+class _PublicSMTP(smtplib.SMTP):
+    def _get_socket(self, host, port, timeout):
+        return _public_smtp_socket(host, port, timeout, self.source_address)
+
+
+class _PublicSMTP_SSL(smtplib.SMTP_SSL):
+    def _get_socket(self, host, port, timeout):
+        sock = _public_smtp_socket(host, port, timeout, self.source_address)
+        try:
+            return self.context.wrap_socket(sock, server_hostname=self._host)
+        except BaseException:
+            sock.close()
+            raise
+
+
 def _smtp_connect_explicit(
     *, host: str, port: int, security: str, username: str, password: str, timeout_s: float,
 ):
     if bool(username) != bool(password):
         raise SmtpExplicitError("smtp_credentials_incomplete", delivery_state="not_attempted")
+    client = None
     try:
         tls_context = ssl.create_default_context()
         if security == "ssl":
-            client = smtplib.SMTP_SSL(host, port, timeout=timeout_s, context=tls_context)
+            client = _PublicSMTP_SSL(host, port, timeout=timeout_s, context=tls_context)
         else:
-            client = smtplib.SMTP(host, port, timeout=timeout_s)
+            client = _PublicSMTP(host, port, timeout=timeout_s)
             client.ehlo()
             client.starttls(context=tls_context)
             client.ehlo()
@@ -463,10 +488,16 @@ def _smtp_connect_explicit(
             client.login(username, password)
         return client
     except smtplib.SMTPAuthenticationError as exc:
+        if client is not None:
+            client.close()
         raise SmtpExplicitError("smtp_authentication_failed", delivery_state="rejected") from exc
     except SmtpExplicitError:
+        if client is not None:
+            client.close()
         raise
     except (OSError, smtplib.SMTPException) as exc:
+        if client is not None:
+            client.close()
         raise SmtpExplicitError(
             "smtp_pre_send_transport_failure", delivery_state="not_attempted", retryable=True
         ) from exc
