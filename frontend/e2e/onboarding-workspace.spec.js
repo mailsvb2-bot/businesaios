@@ -274,4 +274,11 @@ test("owner can create a protected workspace without selecting any integration",
   expect(payload?.write_actions_enabled).toBe(false);
   await expect(page.getByRole("heading", { name: identity.businessName, level: 1 })).toBeVisible();
   await expect(page.getByText(/Следующий шаг: подключить выбранный источник/)).toBeVisible();
+  const telegramRow = page.locator("#connections-panel button.connection-row").filter({ hasText: "Telegram Bot" });
+  await expect(telegramRow).toBeEnabled();
+  await telegramRow.click();
+  const connectionFlow = page.locator("#connection-flow");
+  await expect(connectionFlow.getByRole("heading", { name: "Telegram Bot", exact: true })).toBeInViewport();
+  await expect(telegramRow).toHaveAttribute("aria-current", "true");
+  await expect(connectionFlow.getByRole("button", { name: "Подключить для чтения" })).toBeVisible();
 });
