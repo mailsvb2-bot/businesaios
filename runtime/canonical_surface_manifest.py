@@ -82,6 +82,7 @@ ALLOWED_EFFECT_DOMAIN_ENTRYPOINTS: tuple[str, ...] = (
 )
 
 ALLOWED_NETWORK_PRIMITIVE_IMPORTERS: tuple[str, ...] = (
+    "runtime/_internal/_effects_impl.py",
     "runtime/_internal/http_transport.py",
     "runtime/_internal/effects_clients/provider_outbound_sender.py",
     "runtime/_internal/market_intelligence/http_transport.py",

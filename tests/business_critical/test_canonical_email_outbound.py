@@ -123,8 +123,8 @@ def test_email_live_probe_and_send_use_sealed_smtp_owner(monkeypatch, tmp_path) 
     import runtime._internal.effects_clients.provider_outbound_sender as sender
 
     _SMTP.instances.clear()
-    monkeypatch.setattr(sender.smtplib, "SMTP", _SMTP)
-    monkeypatch.setattr(sender.smtplib, "SMTP_SSL", _SMTP)
+    monkeypatch.setattr(sender, "_PublicSMTP", _SMTP)
+    monkeypatch.setattr(sender, "_PublicSMTP_SSL", _SMTP)
     provider, vault = _configured_vault()
     probe = ProviderLiveProbeRuntime(vault).run(provider=provider, tenant_id="tenant-a", business_id="biz-a", mode="live")
     assert probe.status == "probe_live_ok" and probe.ok is True
@@ -152,8 +152,8 @@ def test_email_smtp_tls_verifies_certificate_and_hostname(monkeypatch) -> None:
     import runtime._internal.effects_clients.provider_outbound_sender as sender
 
     _SMTP.instances.clear()
-    monkeypatch.setattr(sender.smtplib, "SMTP", _SMTP)
-    monkeypatch.setattr(sender.smtplib, "SMTP_SSL", _SMTP)
+    monkeypatch.setattr(sender, "_PublicSMTP", _SMTP)
+    monkeypatch.setattr(sender, "_PublicSMTP_SSL", _SMTP)
     starttls_client = sender._smtp_connect_explicit(
         host="smtp.example.test", port=587, security="starttls", username="", password="", timeout_s=5.0,
     )
@@ -173,8 +173,8 @@ def test_email_smtp_tls_verifies_certificate_and_hostname(monkeypatch) -> None:
 def test_email_send_after_smtp_boundary_is_ambiguous_and_not_retryable(monkeypatch) -> None:
     import runtime._internal.effects_clients.provider_outbound_sender as sender
 
-    monkeypatch.setattr(sender.smtplib, "SMTP", _AmbiguousSMTP)
-    monkeypatch.setattr(sender.smtplib, "SMTP_SSL", _AmbiguousSMTP)
+    monkeypatch.setattr(sender, "_PublicSMTP", _AmbiguousSMTP)
+    monkeypatch.setattr(sender, "_PublicSMTP_SSL", _AmbiguousSMTP)
     provider, vault = _configured_vault()
     transport = build_provider_vendor_transports(vault, bind_live_network=True)["email_connector"]
     result = transport.execute(
@@ -407,3 +407,28 @@ def test_email_pending_retry_stops_cross_channel_fallback() -> None:
     assert meta["mode"] == "in_progress"
     assert meta["job_id"] == "job-retry"
     assert meta["policy"]["terminal_reason"] == "in_progress"
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.1", "169.254.169.254", "::1", "224.0.0.1"])
+def test_smtp_socket_rejects_nonpublic_dns_before_connect(monkeypatch, address) -> None:
+    import socket
+
+    import runtime._internal.effects_clients.provider_outbound_sender as sender
+
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    endpoint = (address, 587, 0, 0) if family == socket.AF_INET6 else (address, 587)
+    from runtime._internal import _effects_impl
+
+    monkeypatch.setattr(_effects_impl.socket, "getaddrinfo", lambda *args, **kwargs: [
+        (family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", endpoint),
+    ])
+
+    def forbidden_socket(*args, **kwargs):
+        pytest.fail("SMTP must reject nonpublic destinations before opening a socket")
+
+    monkeypatch.setattr(_effects_impl.socket, "socket", forbidden_socket)
+    with pytest.raises(sender.SmtpExplicitError) as exc:
+        sender._public_smtp_socket("smtp.example.test", 587, 5.0)
+    assert exc.value.code == "smtp_destination_not_public"
+    assert exc.value.delivery_state == "not_attempted"
+    assert exc.value.retryable is False
