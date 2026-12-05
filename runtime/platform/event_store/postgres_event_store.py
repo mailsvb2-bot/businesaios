@@ -347,6 +347,35 @@ class PostgresEventStore:
             limit=1,
         )
         return events[0] if events else None
+    def latest_product_event(
+        self, *, tenant_id: str, user_id: str,
+        event_types: Iterable[str], product_id: str | None,
+    ) -> dict[str, Any] | None:
+        types = _normalized_event_types(event_type=None, event_types=event_types)
+        if not types:
+            raise ValueError("event_types must not be empty")
+        # Seek each event type using the existing tenant/user/type/time index.
+        # The outer query merges at most one candidate per type.
+        product_filter = ""
+        params: list[Any] = [list(types), str(tenant_id), str(user_id)]
+        tie_order = "DESC" if product_id is None else "ASC"
+        if product_id is not None:
+            product_filter = """
+              AND COALESCE(
+                NULLIF(btrim(payload_json::jsonb #>> '{metadata,product_id}'), ''),
+                btrim(payload_json::jsonb ->> 'product_id')
+              ) = %s"""
+            params.append(str(product_id))
+        row = self._db.fetchone(
+            f"SELECT {BASE_COLUMNS} FROM unnest(%s::text[]) WITH ORDINALITY AS kinds(kind, priority) "
+            f"CROSS JOIN LATERAL (SELECT {BASE_COLUMNS} FROM events "
+            "WHERE tenant_id = %s AND user_id = %s AND event_type = kinds.kind "
+            f"AND timestamp_ms >= 0 {product_filter} "
+            f"ORDER BY timestamp_ms DESC, event_id {tie_order} LIMIT 1) AS candidate "
+            f"ORDER BY timestamp_ms DESC, {'priority, ' if product_id is None else ''}event_id {tie_order} LIMIT 1;",
+            tuple(params),
+        )
+        return _row_to_event(tuple(row)) if row else None
     def get_setting(self, *, tenant_id: str, key: str):
         row = self._db.fetchone("SELECT value_json FROM settings WHERE tenant_id=%s AND key=%s", (str(tenant_id), str(key)))
         if not row:

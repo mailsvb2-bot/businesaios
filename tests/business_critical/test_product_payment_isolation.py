@@ -134,3 +134,63 @@ def test_payment_projection_reads_only_payment_events():
         _payment_event(event_type="payment_failed", product_id="hr-pro", status="failed", timestamp_ms=200),
     ])
     assert latest_payment_status(event_store=store, tenant_id="business-a", user_id="user-1", product_id="crm-pro")["status"] == "succeeded"
+
+
+def test_indexed_payment_read_uses_one_current_scoped_lookup():
+    class IndexedStore:
+        def __init__(self):
+            self.calls = []
+            self.event = None
+
+        def latest_product_event(self, **kwargs):
+            self.calls.append(kwargs)
+            return self.event
+
+        def iter_events(self, **kwargs):
+            pytest.fail("indexed payment lookup must not scan history")
+
+        def latest_event(self, **kwargs):
+            pytest.fail("indexed payment lookup must not read watermark")
+
+    store = IndexedStore()
+    def read():
+        return latest_payment_status(event_store=store, tenant_id="business-a",
+                                     user_id="user-1", product_id="crm-pro")
+
+    assert read() == {"status": "none", "product_id": "crm-pro"}
+    store.event = _payment_event(event_type="payment_succeeded", product_id="crm-pro",
+                                 status="succeeded", timestamp_ms=100)
+    assert read()["status"] == "succeeded"
+    assert len(store.calls) == 2
+    assert store.calls[0]["tenant_id"] == "business-a"
+    assert store.calls[0]["user_id"] == "user-1"
+    assert store.calls[0]["product_id"] == "crm-pro"
+    store.event = _payment_event(event_type="payment_succeeded", product_id="hr-pro",
+                                 status="succeeded", timestamp_ms=101)
+    with pytest.raises(ValueError, match="scope mismatch"):
+        read()
+
+
+def test_postgres_payment_lookup_is_one_parameterized_statement():
+    from runtime.platform.event_store.postgres_event_store import PostgresEventStore
+
+    class Port:
+        def __init__(self):
+            self.calls = []
+
+        def fetchone(self, sql, params):
+            self.calls.append((sql, params))
+            return None
+
+    store = PostgresEventStore("unused")
+    port = Port()
+    store._port = port
+    assert store.latest_product_event(tenant_id="business-a", user_id="user-1",
+                                      event_types=("payment_created", "payment_failed"),
+                                      product_id="crm-pro") is None
+    assert len(port.calls) == 1
+    sql, params = port.calls[0]
+    assert "CROSS JOIN LATERAL" in sql
+    assert "tenant_id = %s AND user_id = %s" in sql
+    assert "LIMIT 1" in sql
+    assert params == (["payment_created", "payment_failed"], "business-a", "user-1", "crm-pro")
