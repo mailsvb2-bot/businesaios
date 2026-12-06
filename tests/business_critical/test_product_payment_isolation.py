@@ -221,6 +221,22 @@ def test_live_postgres_payment_lookup_scope_and_latency():
                    FROM generate_series(1, 2000) AS n""",
                 (tenant, tenant),
             )
+            # Verify the product index is usable for a rare product.
+            port.execute("SET LOCAL enable_seqscan = off")
+            plan = port.fetchall(
+                """EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)
+                   SELECT event_id FROM events
+                   WHERE tenant_id = %s AND user_id = 'user-1'
+                     AND event_type = 'payment_succeeded' AND timestamp_ms >= 0
+                     AND COALESCE(NULLIF(btrim(payload_json::jsonb #>> '{metadata,product_id}'), ''),
+                                  btrim(payload_json::jsonb ->> 'product_id')) = 'wanted'
+                   ORDER BY timestamp_ms DESC, event_id ASC LIMIT 1""",
+                (tenant,),
+            )
+            plan_text = "\n".join(str(row[0]) for row in plan)
+            assert "idx_events_tenant_user_type_product_ts" in plan_text, plan_text
+            port.execute("SET LOCAL enable_seqscan = on")
+            print(plan_text)
             # All test writes remain in the adapter's transaction and are rolled back.
             start = perf_counter()
             result = latest_payment_status(event_store=store, tenant_id=tenant, user_id="user-1", product_id="wanted")
