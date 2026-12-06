@@ -195,6 +195,7 @@ def markdown_summary(*, before: dict[str, Any], after: dict[str, Any], gate: Com
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Controlled safe Ruff debt reduction runner.")
     parser.add_argument("--apply-safe-fixes", action="store_true", help="Generate a verified patch in an isolated checkout; unsafe fixes are never enabled.")
+    parser.add_argument("--stage-verified-fixes", action="store_true", help="Stage only the full-gate verified patch in the clean original checkout; never commit or deploy.")
     parser.add_argument("--gate", default="business-critical", help="CI gate to run after reporting/fixing.")
     parser.add_argument("--skip-gate", action="store_true", help="Do not run a CI gate after debt reporting/fixing.")
     parser.add_argument("--strict-gate-ruff", action="store_true", help="Document that the post-fix gate should be interpreted as strict-Ruff work.")
@@ -229,8 +230,45 @@ def main() -> int:
     root = repo_root()
     if args.apply_safe_fixes and (args.skip_gate or args.gate != "full"):
         raise SystemExit("automatic fixes require --gate full")
+    if args.stage_verified_fixes and not args.apply_safe_fixes:
+        raise SystemExit("--stage-verified-fixes requires --apply-safe-fixes")
+    artifacts = artifact_dir(root)
     with verified_fix_transaction(root, args.apply_safe_fixes) as candidate:
-        return _run_reduction(args, candidate, artifact_dir(root))
+        result = _run_reduction(args, candidate, artifacts)
+    if result == 0 and args.stage_verified_fixes:
+        stage_verified_patch(root, artifacts)
+    return result
+
+
+def stage_verified_patch(root: Path, artifacts: Path) -> None:
+    """Stage an exact verified candidate; never commit, push or deploy."""
+    evidence_path = artifacts / "verified_evidence.json"
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    patch_path = artifacts / "verified.patch"
+    patch = patch_path.read_bytes()
+    base = run_command(["git", "rev-parse", "HEAD"], cwd=root)
+    status = run_command(["git", "status", "--porcelain", "--untracked-files=all"], cwd=root)
+    if (
+        evidence.get("schema") != "engineering_repair.v1"
+        or evidence.get("status") != "verified_candidate"
+        or evidence.get("gate") != "full"
+        or evidence.get("gate_returncode") != 0
+        or evidence.get("applied_to_source") is not False
+        or base.returncode or base.stdout.strip() != evidence.get("base_sha")
+        or status.returncode or status.stdout.strip()
+        or sha256(patch).hexdigest() != evidence.get("patch_sha256")
+    ):
+        raise RuntimeError("repair_stage_precondition_failed")
+    check = run_command(["git", "apply", "--index", "--check", str(patch_path)], cwd=root)
+    if check.returncode:
+        raise RuntimeError("repair_stage_check_failed")
+    # git apply is atomic by default (no --reject), and --index verifies
+    # the affected worktree files against the index before changing them.
+    applied = run_command(["git", "apply", "--index", str(patch_path)], cwd=root)
+    if applied.returncode:
+        raise RuntimeError("repair_stage_failed")
+    evidence.update(status="staged_candidate", applied_to_source=True)
+    write_text(evidence_path, json.dumps(evidence, sort_keys=True) + "\n")
 
 
 def _run_reduction(args, root: Path, artifacts: Path) -> int:
