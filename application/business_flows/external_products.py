@@ -84,8 +84,15 @@ def replay(payloads: list[dict[str, Any]], *, business_id: str = "", discover: b
             c.bindings[p["customer_ref"]] = p["customer_id"]
         elif step == "xp_event":
             old = st.receipts.get(p["receipt_id"])
-            if old is not None and old.get("payload_fingerprint") != p.get("payload_fingerprint"):
-                raise ValueError("durable XP receipt fingerprint conflict")
+            if old is not None:
+                if old.get("payload_fingerprint") != p.get("payload_fingerprint"):
+                    raise ValueError("durable XP receipt fingerprint conflict")
+                if any(old.get(key) != p.get(key) for key in (
+                    "business_id", "connector_id", "customer_ref", "customer_id",
+                    "external_event_id", "observation",
+                )):
+                    raise ValueError("durable XP receipt scope conflict")
+                continue
             st.receipts[p["receipt_id"]] = p
         elif step == "xp_feedback" and p.get("receipt_id") in st.receipts:
             st.feedback[p["receipt_id"]] = p["feedback"]
