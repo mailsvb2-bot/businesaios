@@ -87,10 +87,28 @@ def test_live_cockpit_reopens_retracted_version_in_owner_scope():
     assert "Участие подтверждено" not in denied
 
 
+def seed_authorized_scope(flow, monkeypatch):
+    from application.organization.registry import OrganizationRegistry
+    from contracts.event_store import BusinessFactV1
+    from reliability.idempotency_store import InMemoryIdempotencyStore
+
+    monkeypatch.setenv("ADMIN_USER_IDS", "u1,owner")
+    monkeypatch.setattr(flow.store, "append_event", flow.store.events.append, raising=False)
+    registry = OrganizationRegistry(event_store=flow.store, idempotency_store=InMemoryIdempotencyStore())
+    registry.create(tenant_id="t1", business_id="business-1", organization_id="business-1",
+                    idempotency_key="xp-org", name="XP business", occurred_at_ms=1)
+    flow.store.events.append(BusinessFactV1(
+        fact_id="xp-customer", tenant_id="t1", business_id="business-1",
+        entity_id="customer-1", fact_type="customer.created", event_time_ms=1,
+        observed_at_ms=1, source="customer_registry", payload={},
+    ).as_event())
+
+
 def test_existing_business_handler_mutations_and_timeline(flow, monkeypatch):
     from interfaces.uiii.signals import xp_headers
 
     monkeypatch.setenv("XP_SECRET", SECRET)
+    seed_authorized_scope(flow, monkeypatch)
     run = partial(flow.run, partial(handle_business_admin, now_ms=NOW))
     with execution_business_scope("business-1"):
         cid = run(op="xp_add", arg="uiii env:XP_SECRET UIII")[1].split()[2]
@@ -108,7 +126,8 @@ def test_existing_business_handler_mutations_and_timeline(flow, monkeypatch):
                               op="cockpit", arg="cpm:cust-time:customer-1")
         assert "Участие подтверждено" in history
     with execution_business_scope("business-2"):
-        assert cid not in run(op="xp_list")[1]
+        result, _ = run(op="xp_list")
+        assert result["reason"] == "xp_business_access_denied"
 
 
 def test_signed_webhook_scope_is_not_taken_from_untrusted_body(flow, monkeypatch):
@@ -117,6 +136,7 @@ def test_signed_webhook_scope_is_not_taken_from_untrusted_body(flow, monkeypatch
     from runtime.integration import external_product_ingress as ingress
 
     monkeypatch.setenv("XP_SECRET", SECRET)
+    seed_authorized_scope(flow, monkeypatch)
     rows, cid = state("business-1")
     for row in rows:
         flow.store.events.append({
@@ -183,6 +203,7 @@ def test_signed_uiii_jws_enters_existing_decision_path_only_when_bound(flow, mon
     from tests.unit.interfaces.test_uiii_wire import NOW as PROOF_NOW, fixture as proof_fixture
 
     monkeypatch.setenv("XP_SECRET", SECRET)
+    seed_authorized_scope(flow, monkeypatch)
     rows, cid = state("business-1")
     for row in rows:
         flow.store.events.append({
