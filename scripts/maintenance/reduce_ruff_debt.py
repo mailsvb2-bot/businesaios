@@ -101,25 +101,13 @@ def apply_safe_ruff_fixes(*, root: Path, targets: Sequence[str], artifact_root: 
 
 def summarize(findings: Iterable[dict[str, Any]]) -> dict[str, Any]:
     items = list(findings)
-    by_code = Counter(str(item.get("code") or "UNKNOWN") for item in items)
-    by_file = Counter(str(item.get("filename") or "UNKNOWN") for item in items)
-    fixable = 0
-    unsafe_fixable = 0
-    for item in items:
-        fix = item.get("fix")
-        if not isinstance(fix, dict):
-            continue
-        applicability = str(fix.get("applicability") or "")
-        if applicability == "safe":
-            fixable += 1
-        elif applicability:
-            unsafe_fixable += 1
+    fixes = [item["fix"].get("applicability") for item in items if isinstance(item.get("fix"), dict)]
     return {
         "total": len(items),
-        "fixable_safe": fixable,
-        "fixable_unsafe_or_unknown": unsafe_fixable,
-        "by_code": dict(by_code.most_common()),
-        "top_files": dict(by_file.most_common(75)),
+        "fixable_safe": fixes.count("safe"),
+        "fixable_unsafe_or_unknown": sum(bool(value) and value != "safe" for value in fixes),
+        "by_code": dict(Counter(str(item.get("code") or "UNKNOWN") for item in items).most_common()),
+        "top_files": dict(Counter(str(item.get("filename") or "UNKNOWN") for item in items).most_common(75)),
     }
 
 
@@ -138,14 +126,12 @@ def run_gate(*, root: Path, gate: str, strict_ruff: bool, artifact_root: Path) -
 
 def diagnostic_counts(root: Path, findings: Iterable[dict[str, Any]]) -> Counter:
     """Identify diagnostics by repository-relative file and rule, not aggregate totals."""
-    counts: Counter = Counter()
-    for item in findings:
-        filename = Path(str(item["filename"]))
-        path = (root / filename).resolve()
+    def key(item):
+        path = (root / str(item["filename"])).resolve()
         if not path.is_relative_to(root.resolve()):
             raise RuntimeError("repair_diagnostic_outside_checkout")
-        counts[(path.relative_to(root.resolve()).as_posix(), str(item["code"]))] += 1
-    return counts
+        return path.relative_to(root.resolve()).as_posix(), str(item["code"])
+    return Counter(map(key, findings))
 
 
 def verify_diagnostic_reduction(root: Path, before_items, after_items) -> list[dict[str, Any]]:
@@ -164,32 +150,19 @@ def verify_diagnostic_reduction(root: Path, before_items, after_items) -> list[d
 
 def markdown_summary(*, before: dict[str, Any], after: dict[str, Any], gate: CommandResult | None) -> str:
     lines = [
-        "# Ruff debt reduction report",
-        "",
+        "# Ruff debt reduction report", "",
         f"Before total: {before['total']}",
         f"After total: {after['total']}",
         f"Reduced: {int(before['total']) - int(after['total'])}",
         f"Safe fixable before: {before['fixable_safe']}",
-        f"Safe fixable after: {after['fixable_safe']}",
-        "",
-        "## Remaining by code",
+        f"Safe fixable after: {after['fixable_safe']}", "", "## Remaining by code",
+        *(f"- {code}: {count}" for code, count in dict(after["by_code"]).items()),
+        "", "## Remaining top files",
+        *(f"- {count}: {filename}" for filename, count in dict(after["top_files"]).items()),
     ]
-    for code, count in dict(after["by_code"]).items():
-        lines.append(f"- {code}: {count}")
-    lines.extend(["", "## Remaining top files"])
-    for filename, count in dict(after["top_files"]).items():
-        lines.append(f"- {count}: {filename}")
     if gate is not None:
-        lines.extend(
-            [
-                "",
-                "## Gate",
-                f"Command: `{' '.join(gate.argv)}`",
-                f"Return code: {gate.returncode}",
-            ]
-        )
-    lines.append("")
-    return "\n".join(lines)
+        lines.extend(["", "## Gate", f"Command: `{' '.join(gate.argv)}`", f"Return code: {gate.returncode}"])
+    return "\n".join([*lines, ""])
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -275,9 +248,8 @@ def _run_reduction(args, root: Path, artifacts: Path) -> int:
     targets = quality_targets(root)
 
     if args.apply_safe_fixes:
-        (artifacts / "verified.patch").unlink(missing_ok=True)
-        (artifacts / "verified_base.txt").unlink(missing_ok=True)
-        (artifacts / "verified_evidence.json").unlink(missing_ok=True)
+        for name in ("verified.patch", "verified_base.txt", "verified_evidence.json"):
+            (artifacts / name).unlink(missing_ok=True)
     before_items = ruff_json_report(root=root, targets=targets, output_path=artifacts / "ruff_before.json")
     before = summarize(before_items)
 
@@ -305,12 +277,7 @@ def _run_reduction(args, root: Path, artifacts: Path) -> int:
         "before": before,
         "after": after,
         "reduced_total": int(before["total"]) - int(after["total"]),
-        "gate": None
-        if gate_result is None
-        else {
-            "argv": list(gate_result.argv),
-            "returncode": gate_result.returncode,
-        },
+        "gate": None if gate_result is None else {"argv": list(gate_result.argv), "returncode": gate_result.returncode},
     }
     write_text(artifacts / "summary.json", json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
     write_text(artifacts / "summary.md", markdown_summary(before=before, after=after, gate=gate_result))
