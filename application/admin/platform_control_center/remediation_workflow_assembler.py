@@ -47,11 +47,11 @@ class RemediationWorkflowAssembler:
             base = read("verified_base.txt", 128).decode().strip()
             if (
                 evidence.get("schema") != "engineering_repair.v1"
-                or evidence.get("status") != "verified_candidate"
+                or evidence.get("status") not in {"verified_candidate", "staged_candidate"}
                 or evidence.get("gate") != "full"
                 or type(evidence.get("gate_returncode")) is not int
                 or evidence["gate_returncode"] != 0
-                or evidence.get("applied_to_source") is not False
+                or evidence.get("applied_to_source") is not (evidence["status"] == "staged_candidate")
                 or not re.fullmatch(r"[0-9a-f]{40,64}", base)
                 or base != evidence.get("base_sha")
                 or not patch.startswith(b"diff --git ")
