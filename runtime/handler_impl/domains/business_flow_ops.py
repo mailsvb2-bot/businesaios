@@ -61,12 +61,10 @@ def send_tracked( body, effects, env, *, text: str, event_type: str | None, even
         # Business-scoped facts for multi-business views (sales; bookings with P5-7); legacy facts never migrate silently.
         if event_type in scoped_flow_events() and str(body.get("business_id") or "").strip():
             tracked["business_id"] = str(body["business_id"]).strip()
-    delivery = effects.send_message( decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id, tenant_id=tenant_id,
-        user_id=user_id,
-        text=text,
-        reply_markup=reply_markup,
-        track_event_type=event_type,
-        track_payload=tracked,
+    delivery = effects.send_message(
+        decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+        tenant_id=tenant_id, user_id=user_id, text=text,
+        reply_markup=reply_markup, track_event_type=event_type, track_payload=tracked,
         **({"callback_query_id": str(cbq)} if cbq else {}),
         **delivery_kwargs(body),
     )
@@ -80,7 +78,6 @@ def _sales_send(body, effects, env, text, change=None, markup=None):
 
 def _now_ms() -> int:
     import time
-
     return int(time.time() * 1000)
 
 
@@ -550,7 +547,8 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
     body = require_mapping(payload or {})
     tenant_id = required_str(body, "tenant_id")
     op, arg = str(body.get("op") or "summary"), str(body.get("arg") or "").strip()
-    st = ad.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
+    admin_facts = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+    st = ad.replay(admin_facts)
 
     def done(text, change=None):
         return send_tracked( body, effects, env, text=text, event_type="business_admin@v1" if change else None, event_payload=change )
@@ -563,21 +561,23 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, reply_markup=markup)
     if op in {"notifications_show", "notifications_toggle", "notifications_level"}:
         if not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage"):
-            return send_tracked(body, effects, env, text="Доступ запрещён.", event_type=None,
-                                event_payload=None, ok=False, reason="forbidden")
+            return send_tracked(body, effects, env, text="Доступ запрещён.", event_type=None, event_payload=None, ok=False, reason="forbidden")
         try:
-            text, markup = notification_preferences( settings_gateway=settings_gateway, tenant_id=tenant_id,
-                user_id=required_str(body, "user_id"), operation=op,
-            )
+            text, markup = notification_preferences(settings_gateway=settings_gateway, tenant_id=tenant_id,
+                                                     user_id=required_str(body, "user_id"), operation=op)
         except (RuntimeError, ValueError):
             text, markup = "🔔 Настройки не сохранены. Попробуйте ещё раз.", None
         return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, reply_markup=markup)
     if op == "program_lesson_complete":
         return _program_lesson_complete(body, env, event_store=event_store, idempotency_path=organization_idempotency_path, arg=arg)
     if op in XP_OPS:
+        from runtime.execution.context import current_execution_business_id
+        scope = current_execution_business_id()
+        if scope and (scope not in member_businesses(event_store, tenant_id=tenant_id, actor=required_str(body, "user_id"))
+                      or not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage")):
+            return {"ok": False, "status": "rejected", "reason": "xp_business_access_denied"}
         try:
-            facts_ = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
-            return catalog_ops._external_products(done, op, arg, facts_, tenant_id=tenant_id, body=body, now_ms=now_ms or _now_ms())
+            return catalog_ops._external_products(done, op, arg, admin_facts, tenant_id=tenant_id, body=body, now_ms=now_ms or _now_ms())
         except ValueError as exc:
             return done(f"🔌 Не получилось: {exc}")
     try:
