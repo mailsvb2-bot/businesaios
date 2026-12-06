@@ -113,9 +113,13 @@ class CustomerRegistry:
         return subject, username, display_name
 
     def _facts(self, *, tenant_id: str, business_id: str) -> list[dict[str, Any]]:
+        return self._read_facts(self._events, tenant_id=tenant_id, business_id=business_id)
+
+    @staticmethod
+    def _read_facts(event_store, *, tenant_id: str, business_id: str) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for append_order, event in enumerate(
-            self._events.iter_events(tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
+            event_store.iter_events(tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
         ):
             envelope = dict(event.get("payload") or {})
             if str(envelope.get("business_id") or "") != str(business_id):
@@ -345,6 +349,15 @@ class CustomerRegistry:
             customer=customer,
             identities=tuple(sorted(identities.values(), key=lambda item: (item.created_at_ms, item.identity_id))),
         )
+
+    @classmethod
+    def is_active_customer(cls, event_store, *, tenant_id: str, business_id: str, customer_id: str) -> bool:
+        """Authorize a scoped reference without retrieving or decrypting identity PII."""
+        if not all((tenant_id, business_id, customer_id)):
+            return False
+        kinds = {row["fact_type"] for row in cls._read_facts(event_store, tenant_id=tenant_id, business_id=business_id)
+                 if row["entity_id"] == customer_id}
+        return _CUSTOMER_CREATED in kinds and _CUSTOMER_ARCHIVED not in kinds
 
     def get_customer(self, *, tenant_id: str, business_id: str, customer_id: str) -> CustomerRecord:
         return self._project(
