@@ -74,6 +74,17 @@ def ingest(*, core, executor, event_store, tenant_id: str, owner_user_id: str, c
         event = xp.parse_event(raw_body)
     except (ValueError, UnicodeError):
         return 422, "external_product_schema_invalid"
+    if connector.business_id and event.get("observation"):
+        from crm.customer_registry import CustomerRegistry
+
+        customer_id = connector.bindings.get(event.get("customer_ref") or "", "")
+        try:
+            active = CustomerRegistry.is_active_customer(event_store, tenant_id=tenant_id,
+                                                         business_id=connector.business_id, customer_id=customer_id)
+        except (ValueError, RuntimeError, OSError):
+            return 503, "external_product_customer_registry_unavailable"
+        if not active:
+            return 403, "external_product_customer_inactive"
     state = world_state(tenant_id=tenant_id, owner_user_id=owner_user_id, connector_id=cid, raw_body=raw_body,
                         headers=headers, now_ms=now, business_id=connector.business_id)  # fmt: skip
     execute_runtime_decision(issuer=core, executor=executor, state=state)
