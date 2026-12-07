@@ -225,7 +225,7 @@ def stage_verified_patch(root: Path, artifacts: Path) -> None:
         evidence.get("schema") != "engineering_repair.v1"
         or evidence.get("status") != "verified_candidate"
         or evidence.get("gate") != "full"
-        or evidence.get("gate_returncode") != 0
+        or type(evidence.get("gate_returncode")) is not int or evidence["gate_returncode"] != 0
         or evidence.get("applied_to_source") is not False
         or base.returncode or base.stdout.strip() != evidence.get("base_sha")
         or status.returncode or status.stdout.strip()
@@ -238,6 +238,9 @@ def stage_verified_patch(root: Path, artifacts: Path) -> None:
         # One atomic index/worktree apply, from the exact digest-checked bytes.
         if run_command(["git", "apply", "--index", str(sealed)], cwd=root).returncode:
             raise RuntimeError("repair_stage_failed")
+    staged = run_command(["git", "diff", "--cached", "--binary", "HEAD", "--"], cwd=root)
+    if staged.returncode or staged.stdout.encode("utf-8") != patch:
+        raise RuntimeError("repair_staged_diff_mismatch")
     evidence.update(status="staged_candidate", applied_to_source=True)
     write_text(evidence_path, json.dumps(evidence, sort_keys=True) + "\n")
 
