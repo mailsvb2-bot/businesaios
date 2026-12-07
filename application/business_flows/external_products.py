@@ -496,10 +496,25 @@ def price_change(before: PriceObservation, after: PriceObservation, *, now: date
         return {"status": "INVALID_ORDER", "delta": None}
     if (now - after.observed_at).total_seconds() > max_age_seconds:
         return {"status": "STALE", "delta": None}
+    from interfaces.uiii.native_analytics import amount_delta
+
+    # Preserve the Decimal contract and use native integer arithmetic only for
+    # exactly representable coefficients under the current decimal context.
+    delta = after.amount - before.amount
+    scale = min(before.amount.as_tuple().exponent, after.amount.as_tuple().exponent)
+    if -18 <= scale <= 18:
+        coefficients = [value.scaleb(-scale) for value in (before.amount, after.amount)]
+        if all(value == value.to_integral_value() and 0 <= value <= 2**63 - 1 for value in coefficients):
+            native = amount_delta(*(int(value) for value in coefficients))
+            if native is not None:
+                exact = Decimal(native).scaleb(scale)
+                if exact != delta:
+                    raise RuntimeError("UIII_PRICE_DELTA_PARITY_FAILURE")
+                delta = exact
     return {
         "status": "OBSERVED_CHANGE",
-        "delta": str(after.amount - before.amount),
-        "relative_change": None if before.amount == 0 else str((after.amount - before.amount) / before.amount),
+        "delta": str(delta),
+        "relative_change": None if before.amount == 0 else str(delta / before.amount),
         "evidence_refs": [before.evidence_ref, after.evidence_ref],
         "causal_claim": False,
     }
