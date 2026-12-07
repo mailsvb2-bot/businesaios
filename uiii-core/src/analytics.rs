@@ -11,7 +11,7 @@ pub fn price_delta(a: &Offer,b: &Offer) -> Result<i64,&'static str> {
         || b.observed_at <= a.observed_at || a.knowledge != Knowledge::Observed || b.knowledge != Knowledge::Observed {
         return Err("invalid_observation");
     }
-    b.amount_minor.checked_sub(a.amount_minor).ok_or("arithmetic_overflow")
+    amount_delta(a.amount_minor, b.amount_minor)
 }
 #[derive(Clone, Debug)]
 pub struct Calibration { pub samples: usize, pub brier: Option<f64>, pub expected_calibration_error: Option<f64> }
@@ -69,5 +69,55 @@ mod native_tests {
         assert_eq!(unsafe { uiii_brier_v1(p.as_ptr(), y.as_ptr(), 3, &mut result) }, 0);
         assert!((result - 0.25 / 3.0).abs() < 1e-14);
         assert_eq!(unsafe { uiii_brier_v1(p.as_ptr(), y.as_ptr(), 0, &mut result) }, 1);
+    }
+}
+
+
+/// Checked subtraction for exact, host-normalized nonnegative price units.
+pub fn amount_delta(before: i64, after: i64) -> Result<i64, &'static str> {
+    if before < 0 || after < 0 { return Err("invalid_amount"); }
+    after.checked_sub(before).ok_or("arithmetic_overflow")
+}
+
+/// # Safety
+/// output must point to a writable i64.
+#[no_mangle]
+pub unsafe extern "C" fn uiii_amount_delta_v1(before: i64, after: i64, output: *mut i64) -> i32 {
+    if output.is_null() { return 1; }
+    match amount_delta(before, after) {
+        Ok(value) => { unsafe { output.write(value) }; 0 }
+        Err(_) => 1,
+    }
+}
+
+/// Descriptive trend only, with no identity, policy or persistence authority.
+/// # Safety
+/// values must reference n initialized f64 values; output must hold two f64 values.
+#[no_mangle]
+pub unsafe extern "C" fn uiii_trend_v1(values: *const f64, n: usize, output: *mut f64) -> i32 {
+    if n == 0 || n > 1_000_000 || values.is_null() || output.is_null() { return 1; }
+    let xs = unsafe { std::slice::from_raw_parts(values, n) };
+    if xs.iter().any(|x| !x.is_finite()) { return 1; }
+    let mean = xs.iter().sum::<f64>() / n as f64;
+    let variance = xs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n as f64;
+    let slope = if n == 1 { 0.0 } else { (xs[n - 1] - xs[0]) / (n - 1) as f64 };
+    let volatility = variance.sqrt();
+    if !slope.is_finite() || !volatility.is_finite() { return 1; }
+    unsafe { output.write(slope); output.add(1).write(volatility); }
+    0
+}
+
+#[cfg(test)]
+mod market_native_tests {
+    use super::*;
+    #[test]
+    fn exact_delta_and_descriptive_trend() {
+        assert_eq!(amount_delta(12345, 12000), Ok(-345));
+        assert!(amount_delta(-1, 0).is_err());
+        let xs = [1.0, 3.0, 5.0];
+        let mut out = [0.0; 2];
+        assert_eq!(unsafe { uiii_trend_v1(xs.as_ptr(), xs.len(), out.as_mut_ptr()) }, 0);
+        assert_eq!(out[0], 2.0);
+        assert!((out[1] - (8.0_f64 / 3.0).sqrt()).abs() < 1e-14);
     }
 }
