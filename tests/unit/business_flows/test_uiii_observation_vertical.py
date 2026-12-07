@@ -329,3 +329,33 @@ def test_public_uiii_transport_loads_host_grant_and_denies_revocation(flow, monk
     monkeypatch.setenv("XP_SECRET_UIII_GRANT", json.dumps(grant))
     assert ingress.ingest(**kwargs) == (403, "uiii_grant_denied")
     assert len(captured) == 1
+
+
+def test_owner_revocation_suppresses_entire_lineage_and_survives_replay():
+    rows, cid = state()
+    old = append(rows, cid, event())
+    newest = append(rows, cid, event("e2", revision=2, previous="e1"))
+    st = xp.replay(rows, business_id="b1")
+    rows.append({**xp.record_feedback(st, old, "revoked"), "business_id": "b1"})
+    st = xp.replay(rows, business_id="b1")
+    assert len(st.receipts) == 2
+    assert xp.value_snapshot(st)["active_observations"] == 0
+    assert xp.value_snapshot(st)["revoked_observations"] == 1
+    assert xp.timeline_rows(st, customer_id="customer-1") == []
+    with pytest.raises(ValueError, match="revoked"):
+        append(rows, cid, event("e3", revision=3, previous="e2"))
+    with pytest.raises(ValueError, match="отозванный"):
+        xp.record_feedback(st, newest, "useful")
+    assert append(rows, cid, event()) == old
+
+
+def test_owner_revocation_is_isolated_by_business():
+    rows, cid = state()
+    old = append(rows, cid, event())
+    st = xp.replay(rows, business_id="b1")
+    rows.append({**xp.record_feedback(st, old, "revoked"), "business_id": "b1"})
+    other, other_cid = state("b2")
+    append(other, other_cid, event(), business="b2")
+    scoped = xp.replay(rows + other, business_id="b2")
+    assert xp.value_snapshot(scoped)["active_observations"] == 1
+    assert xp.value_snapshot(scoped)["revoked_observations"] == 0
