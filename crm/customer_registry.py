@@ -204,20 +204,16 @@ class CustomerRegistry:
             event_metadata=event_metadata,
             correlation_id=correlation_id,
         )
-        existing = self._fact_event(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            fact_id=fact_id,
-        )
+        def read_existing():
+            return self._fact_event(tenant_id=tenant_id, business_id=business_id, fact_id=fact_id)
+
+        def assert_match(existing):
+            self._assert_fact_match(existing, business_id=business_id, customer_id=customer_id,
+                                    fact_type=fact_type, payload=payload, event_metadata=metadata)
+
+        existing = read_existing()
         if existing is not None:
-            self._assert_fact_match(
-                existing,
-                business_id=business_id,
-                customer_id=customer_id,
-                fact_type=fact_type,
-                payload=payload,
-                event_metadata=metadata,
-            )
+            assert_match(existing)
             return
         key = build_idempotency_key(
             tenant_id=tenant_id, namespace="customer_fact", operation="append", key=fact_id,
@@ -226,40 +222,18 @@ class CustomerRegistry:
         owner_id = f"customer-fact:{uuid4()}"
         decision = self._claims.reserve(key=key, owner_id=owner_id, lease_ttl_seconds=300)
         if decision.resolution is IdempotencyResolution.REPLAY_COMPLETED:
-            existing = self._fact_event(
-                tenant_id=tenant_id,
-                business_id=business_id,
-                fact_id=fact_id,
-            )
+            existing = read_existing()
             if existing is None:
                 raise CustomerIdentityConflict("customer fact claim completed without durable fact")
-            self._assert_fact_match(
-                existing,
-                business_id=business_id,
-                customer_id=customer_id,
-                fact_type=fact_type,
-                payload=payload,
-                event_metadata=metadata,
-            )
+            assert_match(existing)
             return
         if decision.resolution is IdempotencyResolution.REJECTED_IN_PROGRESS:
             raise CustomerIdentityBusy("customer fact append is already in progress")
         if decision.resolution is not IdempotencyResolution.ACCEPTED:
             raise CustomerIdentityConflict(f"customer fact append rejected: {decision.resolution.value}")
-        existing = self._fact_event(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            fact_id=fact_id,
-        )
+        existing = read_existing()
         if existing is not None:
-            self._assert_fact_match(
-                existing,
-                business_id=business_id,
-                customer_id=customer_id,
-                fact_type=fact_type,
-                payload=payload,
-                event_metadata=metadata,
-            )
+            assert_match(existing)
             self._claims.mark_completed(key=key, owner_id=owner_id, result_ref=fact_id)
             return
         try:
@@ -269,21 +243,10 @@ class CustomerRegistry:
                 source="customer_registry", payload=payload, **metadata,
             ).as_event())
         except Exception:
-            existing = self._fact_event(
-                tenant_id=tenant_id,
-                business_id=business_id,
-                fact_id=fact_id,
-            )
+            existing = read_existing()
             if existing is None:
                 raise
-            self._assert_fact_match(
-                existing,
-                business_id=business_id,
-                customer_id=customer_id,
-                fact_type=fact_type,
-                payload=payload,
-                event_metadata=metadata,
-            )
+            assert_match(existing)
         self._claims.mark_completed(key=key, owner_id=owner_id, result_ref=fact_id)
 
     def _project(self, *, tenant_id: str, business_id: str, customer_id: str) -> CustomerRecord:
