@@ -71,6 +71,19 @@ def ingest(*, core, executor, event_store, tenant_id: str, owner_user_id: str, c
             tenant_id=tenant_id, owner_user_id=owner_user_id, connector_id=cid,
             customer_ref=customer_ref, raw_body=raw_body, now_ms=now, vault=vault,
         )
+    return _ingest_signed(
+        core=core, executor=executor, event_store=event_store, tenant_id=tenant_id,
+        owner_user_id=owner_user_id, cid=cid, raw_body=raw_body, headers=headers,
+        now=now, vault=vault,
+    )
+
+
+def _ingest_signed(
+    *, core, executor, event_store, tenant_id: str, owner_user_id: str, cid: str,
+    raw_body: bytes, headers: dict[str, str], now: int, vault=None, verified_uiii: bool = False,
+) -> tuple[int, str]:
+    if not owner_user_id:
+        return 503, "external_product_owner_unconfigured"
     rejected = preauthenticate(event_store, tenant_id=tenant_id, connector_id=cid, raw_body=raw_body,
                                headers=headers, now_ms=now, vault=vault)  # fmt: skip
     if rejected:
@@ -80,6 +93,8 @@ def ingest(*, core, executor, event_store, tenant_id: str, owner_user_id: str, c
     connector = connectors.connectors.get(cid)
     if connector is None or connector.status != "active":
         return 403, "external_product_connector_inactive"
+    if connector.product_key == "uiii" and not verified_uiii:
+        return 403, "uiii_jws_required"
     # Authenticate against the same snapshot used to select the business.
     # A connector may have been disabled or reprovisioned after preauthentication.
     h = {str(k).lower(): str(v) for k, v in headers.items()}
@@ -180,11 +195,11 @@ def ingest_uiii_proof(
         headers = xp_headers(body, secret=secret.encode("utf-8"), now=when)
     except SignalRejected as exc:
         return 403, str(exc)
-    return ingest(
+    return _ingest_signed(
         core=core, executor=executor, event_store=event_store,
         tenant_id=tenant_id, owner_user_id=owner_user_id,
-        connector_id=connector_id, raw_body=body, headers=headers,
-        now_ms=now, vault=vault,
+        cid=connector_id, raw_body=body, headers=headers,
+        now=now, vault=vault, verified_uiii=True,
     )
 
 
