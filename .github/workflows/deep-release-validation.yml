@@ -186,6 +186,17 @@ jobs:
           echo "POSTGRES_BACKUP_EVIDENCE_PATH=$PWD/artifacts/ci/postgres_backup_restore_evidence.json" >> "$GITHUB_ENV"
           echo "POSTGRES_RESTORE_DSN=$RESTORE_DSN" >> "$GITHUB_ENV"
 
+      - name: Prove scoped payment lookup on migrated PostgreSQL
+        env:
+          POSTGRES_LIVE_PROOF_REQUIRED: "1"
+          PGCONNECT_TIMEOUT: "10"
+          PGOPTIONS: "-c statement_timeout=60000 -c lock_timeout=10000"
+        run: |
+          set -Eeuo pipefail
+          test -n "$DATABASE_URL"
+          .venv/bin/python -m pytest -q -s \
+            tests/business_critical/test_product_payment_isolation.py::test_live_postgres_payment_lookup_scope_and_latency
+
       - name: Install cargo-audit for deep supply-chain proof
         run: |
           set -Eeuo pipefail
