@@ -84,6 +84,11 @@ class MarketIntelligenceDerivedEvidenceGovernance:
         identity_refs = sorted(
             (ref.provider, ref.source_family, ref.external_id, ref.checksum or '') for ref in refs
         )
+        from interfaces.uiii.native_analytics import distinct_evidence
+
+        distinct_count = distinct_evidence(identity_refs)
+        if distinct_count is None:
+            distinct_count = len(set(identity_refs))
         evidence_id = hashlib.sha256(
             repr((normalized_tenant_id, normalized_business_id, derived_kind, ranking_policy_name, identity_refs)).encode('utf-8')
         ).hexdigest()
@@ -95,7 +100,7 @@ class MarketIntelligenceDerivedEvidenceGovernance:
             policy_name=self.policy.policy_name,
             confidence=max(0.0, min(float(confidence), 1.0)),
             raw_refs=tuple(refs),
-            explainability={'ranking_policy_name': ranking_policy_name, 'raw_support_count': len(refs), **dict(explainability or {})},
+            explainability={'ranking_policy_name': ranking_policy_name, 'raw_support_count': len(refs), **dict(explainability or {}), 'distinct_raw_evidence_count': distinct_count},
             payload=dict(payload or {}),
         )
 
