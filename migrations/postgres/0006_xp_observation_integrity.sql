@@ -55,6 +55,26 @@ BEGIN
        OR COALESCE(incoming ->> 'external_event_id', '') = '' THEN
         RAISE EXCEPTION 'xp_observation_invalid' USING ERRCODE = '23514';
     END IF;
+    IF EXISTS (
+        SELECT 1 FROM events AS feedback
+        JOIN events AS receipt
+          ON receipt.tenant_id = feedback.tenant_id
+         AND receipt.event_type = 'business_admin@v1'
+         AND receipt.payload_json::jsonb ->> 'step' = 'xp_event'
+         AND receipt.payload_json::jsonb ->> 'receipt_id' = feedback.payload_json::jsonb ->> 'receipt_id'
+         AND COALESCE(receipt.payload_json::jsonb ->> 'business_id', '') =
+             COALESCE(feedback.payload_json::jsonb ->> 'business_id', '')
+        WHERE feedback.tenant_id = NEW.tenant_id
+          AND feedback.event_type = 'business_admin@v1'
+          AND feedback.payload_json::jsonb ->> 'step' = 'xp_feedback'
+          AND feedback.payload_json::jsonb ->> 'feedback' = 'revoked'
+          AND COALESCE(receipt.payload_json::jsonb ->> 'business_id', '') = COALESCE(incoming ->> 'business_id', '')
+          AND receipt.payload_json::jsonb ->> 'connector_id' = incoming ->> 'connector_id'
+          AND COALESCE(receipt.payload_json::jsonb ->> 'customer_ref', '') = COALESCE(incoming ->> 'customer_ref', '')
+          AND receipt.payload_json::jsonb #>> '{observation,observation_key}' = incoming #>> '{observation,observation_key}'
+    ) THEN
+        RAISE EXCEPTION 'xp_observation_owner_revoked' USING ERRCODE = '23514';
+    END IF;
     SELECT payload_json::jsonb INTO previous
       FROM events
      WHERE tenant_id = NEW.tenant_id
