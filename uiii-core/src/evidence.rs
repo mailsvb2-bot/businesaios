@@ -113,3 +113,16 @@ impl Graph {
         Ok(origins.len())
     }
 }
+
+
+/// Count distinct host-assigned raw evidence identities, not independent sources.
+/// # Safety
+/// ids must reference n initialized u64 values; output must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn uiii_distinct_evidence_v1(ids: *const u64, n: usize, output: *mut usize) -> i32 {
+    if n > 1_000_000 || ids.is_null() || output.is_null() { return 1; }
+    let ids = unsafe { std::slice::from_raw_parts(ids, n) };
+    let distinct = ids.iter().copied().collect::<BTreeSet<_>>().len();
+    unsafe { output.write(distinct); }
+    0
+}
