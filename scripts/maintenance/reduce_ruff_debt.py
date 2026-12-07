@@ -232,14 +232,12 @@ def stage_verified_patch(root: Path, artifacts: Path) -> None:
         or sha256(patch).hexdigest() != evidence.get("patch_sha256")
     ):
         raise RuntimeError("repair_stage_precondition_failed")
-    check = run_command(["git", "apply", "--index", "--check", str(patch_path)], cwd=root)
-    if check.returncode:
-        raise RuntimeError("repair_stage_check_failed")
-    # git apply is atomic by default (no --reject), and --index verifies
-    # the affected worktree files against the index before changing them.
-    applied = run_command(["git", "apply", "--index", str(patch_path)], cwd=root)
-    if applied.returncode:
-        raise RuntimeError("repair_stage_failed")
+    with tempfile.TemporaryDirectory(prefix="bai-verified-patch-") as directory:
+        sealed = Path(directory) / "candidate.patch"
+        sealed.write_bytes(patch)
+        # One atomic index/worktree apply, from the exact digest-checked bytes.
+        if run_command(["git", "apply", "--index", str(sealed)], cwd=root).returncode:
+            raise RuntimeError("repair_stage_failed")
     evidence.update(status="staged_candidate", applied_to_source=True)
     write_text(evidence_path, json.dumps(evidence, sort_keys=True) + "\n")
 
