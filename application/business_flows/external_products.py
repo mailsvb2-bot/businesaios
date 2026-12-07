@@ -25,7 +25,7 @@ MIN_SECRET_BYTES = 32
 EVENT_TYPES = frozenset({"evidence", "lead_created", "lead_qualified", "order_paid", "refund_recorded"})
 OBS_STATES = frozenset({"active", "retracted"})
 OBS_QUALITY = frozenset({"source_asserted", "source_verified", "derived"})
-FEEDBACK = frozenset({"useful", "incorrect", "wrong_customer"})
+FEEDBACK = frozenset({"useful", "incorrect", "wrong_customer", "revoked"})
 SOURCES = frozenset(
     {"organic", "referral", "telegram", "vk", "max", "website", "yandex_direct", "partner", "manual_import", "unknown"}
 )
@@ -64,6 +64,11 @@ class State:
     connectors: dict[str, Connector] = field(default_factory=dict)
     receipts: dict[str, dict[str, Any]] = field(default_factory=dict)  # receipt_id -> fact
     feedback: dict[str, str] = field(default_factory=dict)
+    revoked_observations: set[tuple[str, str, str]] = field(default_factory=set)
+
+
+def observation_scope(row: dict[str, Any]) -> tuple[str, str, str]:
+    return (row["connector_id"], str(row.get("customer_ref") or ""), row["observation"]["observation_key"])
 
 
 def replay(payloads: list[dict[str, Any]], *, business_id: str = "", discover: bool = False) -> State:
@@ -95,7 +100,12 @@ def replay(payloads: list[dict[str, Any]], *, business_id: str = "", discover: b
                 continue
             st.receipts[p["receipt_id"]] = p
         elif step == "xp_feedback" and p.get("receipt_id") in st.receipts:
-            st.feedback[p["receipt_id"]] = p["feedback"]
+            rid = p["receipt_id"]
+            row = st.receipts[rid]
+            if p["feedback"] == "revoked" and row.get("observation"):
+                st.revoked_observations.add(observation_scope(row))
+            if st.feedback.get(rid) != "revoked":
+                st.feedback[rid] = p["feedback"]
     return st
 
 
@@ -160,7 +170,12 @@ def record_feedback(st: State, receipt_id: str, feedback: str) -> dict[str, Any]
         raise ValueError("квитанция не найдена")
     fb = str(feedback or "").strip().lower()
     if fb not in FEEDBACK:
-        raise ValueError("оценка: useful | incorrect | wrong_customer")
+        raise ValueError("оценка: useful | incorrect | wrong_customer | revoked")
+    row = st.receipts[receipt_id]
+    if fb == "revoked" and not row.get("observation"):
+        raise ValueError("отзыв доступен только для аналитического сигнала")
+    if row.get("observation") and observation_scope(row) in st.revoked_observations and fb != "revoked":
+        raise ValueError("отозванный сигнал нельзя восстановить оценкой")
     return {"step": "xp_feedback", "receipt_id": receipt_id, "feedback": fb}
 
 
@@ -169,10 +184,16 @@ def value_snapshot(st: State, connector_id: str | None = None) -> dict[str, int]
     rec = [r for r in st.receipts.values() if connector_id in (None, r["connector_id"])]
     obs = latest_observations(st, connector_id=connector_id)
     fb = [st.feedback[r["receipt_id"]] for r in rec if r["receipt_id"] in st.feedback]
+    revoked = [r for r in obs if observation_scope(r) in st.revoked_observations
+               or r["observation"]["state"] == "retracted"]
     return {
         "events": len(rec),
         "observations": len(obs),
-        "active_observations": sum(1 for r in obs if r["observation"]["state"] == "active"),
+        "active_observations": sum(
+            1 for r in obs if r not in revoked
+            and st.feedback.get(r["receipt_id"]) not in {"incorrect", "wrong_customer"}
+        ),
+        "revoked_observations": len(revoked),
         "feedback_total": len(fb),
         "useful_feedback": fb.count("useful"),
         "incorrect_feedback": fb.count("incorrect"),
@@ -359,6 +380,8 @@ def ingest_authenticated(st: State, c: Connector, event: dict[str, Any], *, fing
     customer = c.bindings.get(event["customer_ref"] or "", "")
     observation = event.get("observation")
     if observation:
+        if (c.connector_id, str(event.get("customer_ref") or ""), observation["observation_key"]) in st.revoked_observations:
+            raise ValueError("external observation revoked by owner")
         heads = latest_observations(st, customer_ref=event.get("customer_ref"), connector_id=c.connector_id)
         prior = next((r for r in heads if r["observation"]["observation_key"] == observation["observation_key"]), None)
         if prior:
@@ -412,6 +435,8 @@ def timeline_rows(st: State, *, customer_id: str) -> list[dict[str, Any]]:
     """Convert verified XP facts into the existing customer-timeline read model."""
     out = []
     for row in latest_observations(st, customer_id=customer_id):
+        if observation_scope(row) in st.revoked_observations:
+            continue
         if st.feedback.get(row["receipt_id"]) in {"incorrect", "wrong_customer"}:
             continue
         obs = row["observation"]
