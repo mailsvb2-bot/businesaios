@@ -574,8 +574,17 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         if scope and (scope not in member_businesses(event_store, tenant_id=tenant_id, actor=required_str(body, "user_id"))
                       or not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage")):
             return {"ok": False, "status": "rejected", "reason": "xp_business_access_denied"}
+        from crm.customer_registry import CustomerRegistry
+
+        def xp_done(text, change=None):
+            if scope and change and (change.get("step") == "xp_bound" or change.get("observation")):
+                if not CustomerRegistry.is_active_customer(event_store, tenant_id=tenant_id, business_id=scope,
+                                                           customer_id=str(change.get("customer_id") or "")):
+                    return {"ok": False, "status": "rejected", "reason": "xp_customer_inactive"}
+            return done(text, change)
+
         try:
-            return catalog_ops._external_products(done, op, arg, admin_facts, tenant_id=tenant_id, body=body, now_ms=now_ms or _now_ms())
+            return catalog_ops._external_products(xp_done, op, arg, admin_facts, tenant_id=tenant_id, body=body, now_ms=now_ms or _now_ms())
         except ValueError as exc:
             return done(f"🔌 Не получилось: {exc}")
     try:
@@ -626,7 +635,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         if op in {"invites", "invite_new", "join"}:
             from application.business_flows import invites as iv
 
-            facts_ = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+            facts_ = admin_facts
             invs, now = iv.replay(facts_), now_ms or _now_ms()
             if op == "invite_new":
                 import secrets
@@ -641,7 +650,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         if op.startswith("policy"):
             from application.business_flows import automation_policy as apol
 
-            facts_ = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+            facts_ = admin_facts
             pols, now = apol.replay(facts_), now_ms or _now_ms()
             if op == "policy_draft":
                 ch = apol.draft(pols, arg, now_ms=now)
@@ -667,7 +676,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
                 return done(f"{label}: " + "; ".join(why) + ("\n/approvals" if verdict == "needs_approval" else ""), ch)
             return done(apol.render(pols, now_ms=now))
         if op in CATALOG_OPS:
-            facts_ = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+            facts_ = admin_facts
             return catalog_ops._catalog(done, op, arg, facts_, now_ms or _now_ms(), **_tz_scope(body, event_store, organization_idempotency_path, env))
         if op in COMMERCE_OPS:
             return catalog_ops._commerce(done, body, st, op, arg, tenant_id=tenant_id, event_store=event_store)
@@ -679,7 +688,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
                                                event_type="sales_pipeline@v1")), effects=effects, env=env,
             )
         if op == "audit":
-            facts_ = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+            facts_ = admin_facts
             return done( "🧾 Журнал действий владельца\n" + "\n".join(ad.audit_lines(facts_, limit=int(arg) if arg.isdigit() else 20)) )
         if op.startswith("post"):
             from application.business_flows import bookings as bk, publications as pb
