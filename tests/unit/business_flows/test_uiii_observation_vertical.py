@@ -270,3 +270,49 @@ def test_ingress_rejects_conflicting_revision_before_dispatch(flow, monkeypatch)
         headers=headers, now_ms=NOW,
     ) == (409, "external_product_event_conflict")
     assert captured == []
+
+
+def test_public_uiii_transport_loads_host_grant_and_denies_revocation(flow, monkeypatch):
+    import base64
+
+    from runtime.integration import external_product_ingress as ingress
+    from tests.unit.interfaces.test_uiii_wire import NOW as PROOF_NOW, fixture as proof_fixture
+
+    monkeypatch.setenv("XP_SECRET", SECRET)
+    seed_authorized_scope(flow, monkeypatch)
+    rows, cid = state("business-1")
+    for row in rows:
+        flow.store.events.append({
+            "tenant_id": "t1", "user_id": "owner", "event_type": "business_admin@v1",
+            "timestamp_ms": 1, "payload": row,
+        })
+    context, keys, payload, sign = proof_fixture()
+    scope = {**payload["scope"], "tenant_id": "t1", "business_id": "business-1", "connection_id": cid}
+    payload = {**payload, "scope": scope, "customer_ref": "person-1"}
+    grant = {
+        "issuer": context.issuer, "audience": context.audience,
+        "controller_id": context.controller_id, "purpose": context.purpose,
+        "tenant_id": "t1", "business_id": "business-1", "connection_id": cid,
+        "keys": {kid: base64.b64encode(key).decode("ascii") for (_, kid), key in keys.items()},
+        "customers": {"person-1": {
+            "allowed": True, "kinds": sorted(context.permitted_observation_kinds), "revoked": [],
+        }},
+    }
+    monkeypatch.setenv("XP_SECRET_UIII_GRANT", json.dumps(grant))
+    captured = []
+    monkeypatch.setattr(ingress, "execute_runtime_decision", lambda **kwargs: captured.append(kwargs))
+    kwargs = dict(
+        core=None, executor=None, event_store=flow.store, tenant_id="t1",
+        owner_user_id="owner", connector_id=cid, raw_body=sign(payload).encode("ascii"),
+        headers={"content-type": "application/jose", "x-uiii-customer-ref": "person-1"},
+        now_ms=int(PROOF_NOW.timestamp() * 1000),
+    )
+    assert ingress.ingest(**kwargs) == (503, "external_product_receipt_unconfirmed")
+    assert len(captured) == 1
+    grant["customers"]["person-1"]["revoked"] = [[payload["signal_id"], payload["revision"]]]
+    monkeypatch.setenv("XP_SECRET_UIII_GRANT", json.dumps(grant))
+    assert ingress.ingest(**kwargs) == (403, "signal_revoked")
+    grant["customers"]["person-1"]["allowed"] = False
+    monkeypatch.setenv("XP_SECRET_UIII_GRANT", json.dumps(grant))
+    assert ingress.ingest(**kwargs) == (403, "uiii_grant_denied")
+    assert len(captured) == 1
