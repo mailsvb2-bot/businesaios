@@ -241,3 +241,32 @@ def test_signed_uiii_jws_enters_existing_decision_path_only_when_bound(flow, mon
         compact_jws=sign(signed_payload), **{**kwargs, "verified_keys": {}}
     ) == (403, "unknown_or_revoked_key")
     assert len(captured) == 1
+
+
+def test_ingress_rejects_conflicting_revision_before_dispatch(flow, monkeypatch):
+    from interfaces.uiii.signals import xp_headers
+    from runtime.integration import external_product_ingress as ingress
+
+    monkeypatch.setenv("XP_SECRET", SECRET)
+    seed_authorized_scope(flow, monkeypatch)
+    rows, cid = state("business-1")
+    append(rows, cid, event(), business="business-1")
+    for row in rows:
+        flow.store.events.append({
+            "tenant_id": "t1", "user_id": "owner", "event_type": "business_admin@v1",
+            "timestamp_ms": 1, "payload": row,
+        })
+    body = json.dumps({
+        "version": 1, "type": "evidence", "event_id": "fork",
+        "occurred_at": "2027-01-01T10:00:00Z", "customer_ref": "person-1",
+        "observation": observation(),
+    }).encode()
+    headers = xp_headers(body, secret=SECRET.encode(), now=datetime.fromtimestamp(NOW / 1000, UTC))
+    captured = []
+    monkeypatch.setattr(ingress, "execute_runtime_decision", lambda **kwargs: captured.append(kwargs))
+    assert ingress.ingest(
+        core=None, executor=None, event_store=flow.store, tenant_id="t1",
+        owner_user_id="owner", connector_id=cid, raw_body=body,
+        headers=headers, now_ms=NOW,
+    ) == (409, "external_product_event_conflict")
+    assert captured == []
