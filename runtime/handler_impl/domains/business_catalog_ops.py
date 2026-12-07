@@ -519,11 +519,30 @@ def _external_products(done, op, arg, facts_, *, tenant_id, body, now_ms, vault=
     if op == "xp_disable":
         return done("⛔ Коннектор отключён", xp.disable(st, need(1, "/xp_disable ID")[0]))
     if op == "xp_feedback":
-        p = need(2, "/xp_feedback RECEIPT useful|incorrect|wrong_customer")
-        return done("📝 Оценка записана", xp.record_feedback(st, p[0], p[1]))
+        p = need(2, "/xp_feedback RECEIPT useful|incorrect|wrong_customer|revoked")
+        if p[1] == "revoked" and not business_id:
+            raise ValueError("Для отзыва выберите бизнес")
+        change = xp.record_feedback(st, p[0], p[1])
+        if p[1] == "revoked":
+            row = st.receipts[p[0]]
+            if xp.observation_scope(row) in st.revoked_observations:
+                return done("Сигнал уже отозван")
+            return done("⛔ Отзыв сигнала: " + p[0], change)
+        return done("📝 Оценка записана", change)
     if op == "xp_value":
-        snap = xp.value_snapshot(st, parts[0] if parts else None)
-        return done("📈 Ценность сигналов\n" + "\n".join(f"{k}: {v}" for k, v in snap.items()))
+        cid = parts[0] if parts else None
+        snap = xp.value_snapshot(st, cid)
+        rows = xp.latest_observations(st, connector_id=cid)
+        lines = []
+        for row in rows[-15:]:
+            obs = row["observation"]
+            status = "отозван" if xp.observation_scope(row) in st.revoked_observations or obs["state"] == "retracted" else obs["state"]
+            lines.append(f"{row['receipt_id']} · r{obs['revision']} · {status}")
+        return done(
+            "📈 Ценность сигналов\n" + "\n".join(f"{k}: {v}" for k, v in snap.items())
+            + "\n\nПоследние сигналы:\n" + ("\n".join(lines) or "Нет сигналов")
+            + "\n\nОтозвать: /xp_feedback RECEIPT revoked"
+        )
     raw = str(body.get("raw_body") or "").encode("utf-8")
     h = {str(k).lower(): str(v) for k, v in dict(body.get("headers") or {}).items()}
     cid = str(body.get("connector_id") or "")
