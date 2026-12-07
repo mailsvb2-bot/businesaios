@@ -34,6 +34,9 @@ class PlatformControlCenterService:
         return cls(repo_root=Path(repo_root or '.').resolve())
 
     def build_overview(self, *, tenant_id: str, business_id: str) -> dict[str, Any]:
+        from interfaces.uiii.native_analytics import diagnostics
+
+        native = diagnostics()
         risk_rows = list(self.build_risk_registry()['risk_rows'])
         stop_conditions = self.build_stop_conditions()
         return {
@@ -43,6 +46,8 @@ class PlatformControlCenterService:
             'summary_cards': [
                 {'title': 'Repo health', 'value': 'alpha/staging', 'status': 'warning'},
                 {'title': 'Admin surface', 'value': 'advisory', 'status': 'warning'},
+                {'title': 'UIII native analytics', 'value': native['status'],
+                 'status': 'ok' if native['status'] == 'native_verified' else 'warning'},
             ],
             'block_rows': [
                 {'block': 'admin_surface', 'status': 'present_advisory'},
@@ -50,6 +55,7 @@ class PlatformControlCenterService:
             ],
             'graphs': {'dependency_nodes': 3, 'ownership_nodes': 2, 'source': 'static_advisory_snapshot'},
             'risk_rows': risk_rows,
+            'native_analytics': native,
             'canon_status': {
                 'admin_surface_required_for_new_features': True,
                 'production_ready': False,
