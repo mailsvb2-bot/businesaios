@@ -59,7 +59,7 @@ jobs:
             export CARGO_TARGET_DIR="${RUNNER_TEMP}/uiii-core-build-${GITHUB_RUN_ID}"
             cargo test --manifest-path uiii-core/Cargo.toml --locked --offline
             cargo build --manifest-path uiii-core/Cargo.toml --release --locked --offline
-            BAIOS_UIII_ANALYTICS_LIBRARY="$CARGO_TARGET_DIR/release/libuiii_core.so" python -m pytest -q tests/unit/runtime/test_phase14_evaluation_calibration.py
+            BAIOS_UIII_ANALYTICS_LIBRARY="$CARGO_TARGET_DIR/release/libuiii_core.so" python -m pytest -q tests/unit/runtime/test_phase14_evaluation_calibration.py tests/unit/interfaces/test_uiii_native_analytics.py
           fi
       - name: Resolve targeted diff base
         shell: bash
