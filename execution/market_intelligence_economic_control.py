@@ -35,15 +35,27 @@ class MarketIntelligenceEconomicControl:
             raise ValueError(f'tenant suppressed as noisy: {tenant_id}')
         if used_requests >= budget.daily_request_budget:
             raise ValueError(f'tenant request budget exhausted: {tenant_id}')
-        if used_spend + estimated_cost > budget.provider_spend_budget:
+        from interfaces.uiii.native_analytics import spend_total
+
+        from math import isfinite
+
+        if not isfinite(budget.provider_spend_budget) or budget.provider_spend_budget < 0:
+            raise ValueError("invalid provider spend budget")
+        total = spend_total(used_spend, estimated_cost)
+        if (used_spend + estimated_cost if total is None else total) > budget.provider_spend_budget:
             raise ValueError(f'tenant provider spend budget exhausted: {tenant_id}/{provider}')
         if len(recent) >= budget.burst_limit_per_minute:
             raise ValueError(f'tenant burst protection triggered: {tenant_id}')
 
     def record_usage(self, *, tenant_id: str, provider: str, cost: float) -> None:
         key = (tenant_id, provider)
+        from interfaces.uiii.native_analytics import spend_total
+
+        used = float(self.spend_counters.get(key, 0.0))
+        cost = float(cost)
+        total = spend_total(used, cost)
         self.request_counters[key] = int(self.request_counters.get(key, 0)) + 1
-        self.spend_counters[key] = float(self.spend_counters.get(key, 0.0)) + float(cost)
+        self.spend_counters[key] = used + cost if total is None else total
         recent = self._recent(key)
         recent.append(datetime.now(UTC))
         if len(recent) > 5 * self.tenant_budgets.get(tenant_id, TenantBudget(tenant_id=tenant_id)).burst_limit_per_minute:
