@@ -138,6 +138,7 @@ def test_signed_webhook_scope_is_not_taken_from_untrusted_body(flow, monkeypatch
     monkeypatch.setenv("XP_SECRET", SECRET)
     seed_authorized_scope(flow, monkeypatch)
     rows, cid = state("business-1")
+    rows[0]["product_key"] = "generic_xp"  # Exercise the legacy HMAC transport, not UIII JWS.
     for row in rows:
         flow.store.events.append({
             "tenant_id": "t1", "user_id": "owner", "event_type": "business_admin@v1",
@@ -250,6 +251,7 @@ def test_ingress_rejects_conflicting_revision_before_dispatch(flow, monkeypatch)
     monkeypatch.setenv("XP_SECRET", SECRET)
     seed_authorized_scope(flow, monkeypatch)
     rows, cid = state("business-1")
+    rows[0]["product_key"] = "generic_xp"  # Exercise the legacy HMAC transport, not UIII JWS.
     append(rows, cid, event(), business="business-1")
     for row in rows:
         flow.store.events.append({
@@ -307,6 +309,17 @@ def test_public_uiii_transport_loads_host_grant_and_denies_revocation(flow, monk
         headers={"content-type": "application/jose", "x-uiii-customer-ref": "person-1"},
         now_ms=int(PROOF_NOW.timestamp() * 1000),
     )
+    from interfaces.uiii.signals import xp_headers
+    raw = json.dumps({
+        "version": 1, "type": "evidence", "event_id": "unsigned-uiii",
+        "occurred_at": "2027-01-01T10:00:00Z", "customer_ref": "person-1",
+        "observation": observation(),
+    }).encode()
+    assert ingress.ingest(**{
+        **kwargs, "raw_body": raw,
+        "headers": xp_headers(raw, secret=SECRET.encode(), now=PROOF_NOW),
+    }) == (403, "uiii_jws_required")
+    assert captured == []
     assert ingress.ingest(**kwargs) == (503, "external_product_receipt_unconfirmed")
     assert len(captured) == 1
     grant["customers"]["person-1"]["revoked"] = [[payload["signal_id"], payload["revision"]]]
