@@ -61,3 +61,19 @@ def trend(values: list[float]) -> tuple[float, float] | None:
     if fn(data, len(values), out) or not all(isfinite(v) for v in out) or out[1] < 0:
         raise ValueError("UIII_TREND_INVALID")
     return out[0], out[1]
+
+
+def brier(probabilities: list[float], outcomes: list[float]) -> float | None:
+    pointer = c.POINTER(c.c_double)
+    fn = _kernel("uiii_brier_v1", [pointer, pointer, c.c_size_t, pointer])
+    if fn is None:
+        return None
+    if not 0 < len(probabilities) == len(outcomes) <= 1_000_000:
+        raise ValueError("UIII_ANALYTICS_BATCH_INVALID")
+    array = c.c_double * len(probabilities)
+    out = c.c_double()
+    if fn(array(*probabilities), array(*outcomes), len(probabilities), c.byref(out)):
+        raise ValueError("UIII_ANALYTICS_INPUT_INVALID")
+    if not isfinite(out.value) or not 0.0 <= out.value <= 1.0:
+        raise RuntimeError("UIII_ANALYTICS_RESULT_INVALID")
+    return out.value
