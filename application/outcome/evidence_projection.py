@@ -467,36 +467,6 @@ class EvaluationEngine:
         )
 
 
-def _native_brier(ordered: tuple[CalibrationObservation, ...]) -> float | None:
-    """Optional explicitly installed native kernel; never loads from cwd or builds at runtime."""
-    import ctypes
-    import os
-    from pathlib import Path
-
-    configured = os.environ.get("BAIOS_UIII_ANALYTICS_LIBRARY", "")
-    if not configured:
-        return None
-    library_path = Path(configured)
-    if not library_path.is_absolute() or not library_path.is_file():
-        raise RuntimeError("UIII_ANALYTICS_LIBRARY_UNAVAILABLE")
-    library = ctypes.CDLL(str(library_path))
-    kernel = library.uiii_brier_v1
-    pointer = ctypes.POINTER(ctypes.c_double)
-    kernel.argtypes = [pointer, pointer, ctypes.c_size_t, pointer]
-    kernel.restype = ctypes.c_int
-    if len(ordered) > 1_000_000:
-        raise ValueError("UIII_ANALYTICS_BATCH_TOO_LARGE")
-    array = ctypes.c_double * len(ordered)
-    probabilities = array(*(item.confidence for item in ordered))
-    outcomes = array(*(item.success for item in ordered))
-    result = ctypes.c_double()
-    if kernel(probabilities, outcomes, len(ordered), ctypes.byref(result)) != 0:
-        raise ValueError("UIII_ANALYTICS_INPUT_INVALID")
-    if not isfinite(result.value) or not 0.0 <= result.value <= 1.0:
-        raise RuntimeError("UIII_ANALYTICS_RESULT_INVALID")
-    return result.value
-
-
 class CalibrationEngine:
     """Calibrate pre-action confidence against terminal real-world success."""
 
@@ -588,7 +558,11 @@ class CalibrationEngine:
         count = len(ordered)
         mean_confidence = sum(item.confidence for item in ordered) / count
         success_rate = sum(item.success for item in ordered) / count
-        brier_score = _native_brier(ordered)
+        from interfaces.uiii.native_analytics import brier
+
+        brier_score = brier(
+            [item.confidence for item in ordered], [item.success for item in ordered],
+        )
         if brier_score is None:
             brier_score = (
                 sum((item.confidence - item.success) ** 2 for item in ordered) / count
