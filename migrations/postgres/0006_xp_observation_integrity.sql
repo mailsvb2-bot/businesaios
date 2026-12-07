@@ -30,3 +30,55 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_events_xp_observation_parent_unique
     WHERE event_type = 'business_admin@v1'
       AND payload_json::jsonb ->> 'step' = 'xp_event'
       AND payload_json::jsonb #>> '{observation,supersedes_external_event_id}' IS NOT NULL;
+
+
+-- Serialize the compare-and-append under the existing EventStore tenant lock.
+-- This also protects direct SQL writers that do not use PostgresEventStore.
+CREATE OR REPLACE FUNCTION enforce_xp_observation_head() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    incoming jsonb := NEW.payload_json::jsonb;
+    previous jsonb;
+    revision_num bigint;
+BEGIN
+    IF NEW.event_type <> 'business_admin@v1'
+       OR incoming ->> 'step' IS DISTINCT FROM 'xp_event'
+       OR incoming -> 'observation' IS NULL
+       OR incoming -> 'observation' = 'null'::jsonb THEN
+        RETURN NEW;
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtext('event-append:' || NEW.tenant_id));
+    revision_num := (incoming #>> '{observation,revision}')::bigint;
+    IF revision_num IS NULL OR revision_num < 1
+       OR COALESCE(incoming #>> '{observation,observation_key}', '') = ''
+       OR COALESCE(incoming ->> 'connector_id', '') = ''
+       OR COALESCE(incoming ->> 'external_event_id', '') = '' THEN
+        RAISE EXCEPTION 'xp_observation_invalid' USING ERRCODE = '23514';
+    END IF;
+    SELECT payload_json::jsonb INTO previous
+      FROM events
+     WHERE tenant_id = NEW.tenant_id
+       AND event_type = 'business_admin@v1'
+       AND payload_json::jsonb ->> 'step' = 'xp_event'
+       AND COALESCE(payload_json::jsonb ->> 'business_id', '') = COALESCE(incoming ->> 'business_id', '')
+       AND payload_json::jsonb ->> 'connector_id' = incoming ->> 'connector_id'
+       AND COALESCE(payload_json::jsonb ->> 'customer_ref', '') = COALESCE(incoming ->> 'customer_ref', '')
+       AND payload_json::jsonb #>> '{observation,observation_key}' = incoming #>> '{observation,observation_key}'
+     ORDER BY (payload_json::jsonb #>> '{observation,revision}')::bigint DESC
+     LIMIT 1;
+    IF previous IS NULL THEN
+        IF revision_num <> 1 OR incoming #>> '{observation,supersedes_external_event_id}' IS NOT NULL THEN
+            RAISE EXCEPTION 'xp_observation_initial_conflict' USING ERRCODE = '23514';
+        END IF;
+    ELSIF revision_num <= (previous #>> '{observation,revision}')::bigint
+       OR incoming #>> '{observation,supersedes_external_event_id}' IS DISTINCT FROM previous ->> 'external_event_id' THEN
+        RAISE EXCEPTION 'xp_observation_head_conflict' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_events_xp_observation_head ON events;
+CREATE TRIGGER trg_events_xp_observation_head
+    BEFORE INSERT ON events
+    FOR EACH ROW EXECUTE FUNCTION enforce_xp_observation_head();
