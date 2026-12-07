@@ -30,3 +30,44 @@ pub fn outcome_difference(treatment: &[f64], control: &[f64]) -> Result<f64,&'st
         return Err("insufficient_valid_outcomes"); }
     Ok(treatment.iter().sum::<f64>()/treatment.len() as f64 - control.iter().sum::<f64>()/control.len() as f64)
 }
+
+
+/// Stable C ABI for the canonical host's Brier calculation.
+/// The host retains outcome identity, validation, binning and evidence ownership.
+/// # Safety
+/// Both input pointers must reference n initialized f64 values; output must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn uiii_brier_v1(
+    probabilities: *const f64, outcomes: *const f64, n: usize, output: *mut f64,
+) -> i32 {
+    if n == 0 || n > 1_000_000 || probabilities.is_null() || outcomes.is_null() || output.is_null() {
+        return 1;
+    }
+    let p = unsafe { std::slice::from_raw_parts(probabilities, n) };
+    let y = unsafe { std::slice::from_raw_parts(outcomes, n) };
+    if y.iter().any(|v| *v != 0.0 && *v != 1.0) {
+        return 1;
+    }
+    let rows: Vec<_> = p.iter().zip(y).map(|(p, y)| (*p, *y == 1.0)).collect();
+    match calibrate(&rows, 1) {
+        Ok(result) => match result.brier {
+            Some(value) => { unsafe { output.write(value) }; 0 }
+            None => 1,
+        },
+        Err(_) => 1,
+    }
+}
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+    #[test]
+    fn native_brier_matches_core_and_rejects_bad_input() {
+        let p = [0.0, 0.5, 1.0];
+        let y = [0.0, 1.0, 1.0];
+        let mut result = -1.0;
+        assert_eq!(unsafe { uiii_brier_v1(p.as_ptr(), y.as_ptr(), 3, &mut result) }, 0);
+        assert!((result - 0.25 / 3.0).abs() < 1e-14);
+        assert_eq!(unsafe { uiii_brier_v1(p.as_ptr(), y.as_ptr(), 0, &mut result) }, 1);
+    }
+}
