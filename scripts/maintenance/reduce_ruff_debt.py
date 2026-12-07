@@ -70,19 +70,12 @@ def load_ruff_json(result: CommandResult) -> list[dict[str, Any]]:
 
 
 def ruff_json_report(*, root: Path, targets: Sequence[str], output_path: Path) -> list[dict[str, Any]]:
-    result = run_command(
-        [sys.executable, "-m", "ruff", "check", *targets, "--output-format", "json"],
-        cwd=root,
-    )
+    result = run_command([sys.executable, "-m", "ruff", "check", *targets, "--output-format", "json"], cwd=root)
     write_text(output_path, result.stdout)
     if result.stderr.strip():
         write_text(output_path.with_suffix(".stderr.txt"), result.stderr)
     if result.returncode not in {0, 1}:
-        raise RuntimeError(
-            "ruff_json_report_failed\n"
-            f"returncode={result.returncode}\n"
-            f"stderr={result.stderr.strip()}"
-        )
+        raise RuntimeError(f"ruff_json_report_failed\nreturncode={result.returncode}\nstderr={result.stderr.strip()}")
     return load_ruff_json(result)
 
 
@@ -91,11 +84,7 @@ def apply_safe_ruff_fixes(*, root: Path, targets: Sequence[str], artifact_root: 
     write_text(artifact_root / "safe_fix.stdout.txt", result.stdout)
     write_text(artifact_root / "safe_fix.stderr.txt", result.stderr)
     if result.returncode not in {0, 1}:
-        raise RuntimeError(
-            "ruff_safe_fix_failed\n"
-            f"returncode={result.returncode}\n"
-            f"stderr={result.stderr.strip()}"
-        )
+        raise RuntimeError(f"ruff_safe_fix_failed\nreturncode={result.returncode}\nstderr={result.stderr.strip()}")
     return result
 
 
