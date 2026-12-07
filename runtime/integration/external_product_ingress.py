@@ -60,6 +60,17 @@ def ingest(*, core, executor, event_store, tenant_id: str, owner_user_id: str, c
     cid = str(connector_id or "").strip()
     if not owner_user_id:
         return 503, "external_product_owner_unconfigured"
+    media_type = next((str(v).split(";", 1)[0].strip().lower()
+                       for k, v in headers.items() if str(k).lower() == "content-type"), "")
+    if media_type == "application/jose":
+        # The existing XP route is the sole transport; the grant is loaded by the host.
+        customer_ref = next((str(v) for k, v in headers.items()
+                             if str(k).lower() == "x-uiii-customer-ref"), "")
+        return ingest_provider_proof(
+            core=core, executor=executor, event_store=event_store,
+            tenant_id=tenant_id, owner_user_id=owner_user_id, connector_id=cid,
+            customer_ref=customer_ref, raw_body=raw_body, now_ms=now, vault=vault,
+        )
     rejected = preauthenticate(event_store, tenant_id=tenant_id, connector_id=cid, raw_body=raw_body,
                                headers=headers, now_ms=now, vault=vault)  # fmt: skip
     if rejected:
@@ -177,4 +188,38 @@ def ingest_uiii_proof(
     )
 
 
-__all__ = ["MAX_BODY", "SOURCE", "ingest", "ingest_uiii_proof", "preauthenticate", "world_state"]
+def ingest_provider_proof(
+    *, core, executor, event_store, tenant_id: str, owner_user_id: str,
+    connector_id: str, customer_ref: str, raw_body: bytes, now_ms: int, vault=None,
+) -> tuple[int, str]:
+    """Public JWS transport with host-owned keys and rights; never trust request grants."""
+    from runtime.integration.external_product_secrets import resolve_uiii_grant
+
+    if not raw_body or len(raw_body) > 96000 or not customer_ref or len(customer_ref) > 200:
+        return 422, "uiii_proof_or_customer_invalid"
+    try:
+        compact_jws = raw_body.decode("ascii")
+    except UnicodeError:
+        return 422, "uiii_proof_invalid"
+    st = xp.replay(
+        flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"),
+        discover=True,
+    )
+    connector = st.connectors.get(connector_id)
+    if (connector is None or connector.status != "active"
+            or connector.product_key != "uiii" or not connector.bindings.get(customer_ref)):
+        return 403, "uiii_connector_or_customer_denied"
+    try:
+        context, keys = resolve_uiii_grant(
+            connector, tenant_id=tenant_id, customer_ref=customer_ref, vault=vault,
+        )
+    except ValueError:
+        return 403, "uiii_grant_denied"
+    return ingest_uiii_proof(
+        core=core, executor=executor, event_store=event_store, tenant_id=tenant_id,
+        owner_user_id=owner_user_id, connector_id=connector_id, compact_jws=compact_jws,
+        context=context, verified_keys=keys, now_ms=now_ms, vault=vault,
+    )
+
+
+__all__ = ["MAX_BODY", "SOURCE", "ingest", "ingest_provider_proof", "ingest_uiii_proof", "preauthenticate", "world_state"]
