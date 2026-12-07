@@ -121,3 +121,18 @@ mod market_native_tests {
         assert!((out[1] - (8.0_f64 / 3.0).sqrt()).abs() < 1e-14);
     }
 }
+
+
+/// Relative conversion uplift, preserving the host's zero-control convention.
+/// # Safety
+/// output must point to a writable f64.
+#[no_mangle]
+pub unsafe extern "C" fn uiii_uplift_v1(cc: u64, ce: u64, tc: u64, te: u64, output: *mut f64) -> i32 {
+    if output.is_null() || cc > ce || tc > te || ce == 0 || te == 0 { return 1; }
+    let control = cc as f64 / ce as f64;
+    let treatment = tc as f64 / te as f64;
+    let result = if control == 0.0 { treatment } else { (treatment - control) / control };
+    if !result.is_finite() { return 1; }
+    unsafe { output.write(result); }
+    0
+}
