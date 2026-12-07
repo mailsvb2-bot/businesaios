@@ -20,3 +20,30 @@ impl Budget {
         r.committed=Some(amount); Ok(())
     }
 }
+
+
+/// Arithmetic only. The canonical host owns limits, counters and authorization.
+/// # Safety
+/// output must point to a writable f64.
+#[no_mangle]
+pub unsafe extern "C" fn uiii_spend_total_v1(used: f64, estimated: f64, output: *mut f64) -> i32 {
+    if output.is_null() || !used.is_finite() || !estimated.is_finite()
+        || used < 0.0 || estimated < 0.0 { return 1; }
+    let total = used + estimated;
+    if !total.is_finite() { return 1; }
+    unsafe { output.write(total); }
+    0
+}
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+    #[test]
+    fn spend_arithmetic_rejects_negative_and_overflow() {
+        let mut result = 0.0;
+        assert_eq!(unsafe { uiii_spend_total_v1(1.25, 2.5, &mut result) }, 0);
+        assert_eq!(result, 3.75);
+        assert_eq!(unsafe { uiii_spend_total_v1(-1.0, 0.0, &mut result) }, 1);
+        assert_eq!(unsafe { uiii_spend_total_v1(f64::MAX, f64::MAX, &mut result) }, 1);
+    }
+}
