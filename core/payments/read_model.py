@@ -59,13 +59,6 @@ def latest_payment_status(
         "payment_failed",
         "payment_captured",
     )
-    wm = watermark_for(
-        event_store,
-        tenant_id=tenant,
-        user_id=uid,
-        event_types=event_types,
-    )
-
     def _result_from_event(event: dict[str, Any]) -> dict[str, Any]:
         event_type = str(event.get("event_type") or event.get("type") or "")
         payload = event.get("payload")
@@ -85,6 +78,32 @@ def latest_payment_status(
         else:
             result["scope"] = "aggregate_admin_view"
         return result
+
+    def _empty() -> dict[str, Any]:
+        return {"status": "none", **({"product_id": product} if product is not None
+                                    else {"scope": "aggregate_admin_view"})}
+
+    # The durable adapter can answer from one current snapshot. Do not query
+    # a separate watermark or reuse a stale payment cache on this path.
+    latest_product_event = getattr(event_store, "latest_product_event", None)
+    if callable(latest_product_event):
+        event = latest_product_event(
+            tenant_id=tenant, user_id=uid, event_types=event_types, product_id=product,
+        )
+        if event is None:
+            return _empty()
+        if (event.get("tenant_id") != tenant or event.get("user_id") != uid
+                or event.get("event_type") not in event_types
+                or (product is not None and _payment_product_id(event.get("payload") or {}) != product)):
+            raise ValueError("payment event scope mismatch")
+        return _result_from_event(event)
+
+    wm = watermark_for(
+        event_store,
+        tenant_id=tenant,
+        user_id=uid,
+        event_types=event_types,
+    )
 
     def _compute() -> dict[str, Any]:
         candidates: list[dict[str, Any]] = []
@@ -126,12 +145,7 @@ def latest_payment_status(
             candidates.append(dict(event))
 
         if not candidates:
-            result = {"status": "none"}
-            if product is not None:
-                result["product_id"] = product
-            else:
-                result["scope"] = "aggregate_admin_view"
-            return result
+            return _empty()
 
         latest = max(
             candidates,
