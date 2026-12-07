@@ -64,12 +64,25 @@ def ingest(*, core, executor, event_store, tenant_id: str, owner_user_id: str, c
                                headers=headers, now_ms=now, vault=vault)  # fmt: skip
     if rejected:
         return 403, rejected
-    connectors = xp.replay(
-        flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"), discover=True
-    )
+    facts = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+    connectors = xp.replay(facts, discover=True)
     connector = connectors.connectors.get(cid)
-    if connector is None:
+    if connector is None or connector.status != "active":
         return 403, "external_product_connector_inactive"
+    # Authenticate against the same snapshot used to select the business.
+    # A connector may have been disabled or reprovisioned after preauthentication.
+    h = {str(k).lower(): str(v) for k, v in headers.items()}
+    secret = resolve_secret_ref(
+        connector.secret_ref, tenant_id=tenant_id, connector_id=cid, vault=vault,
+    )
+    try:
+        xp.authenticate(
+            connectors, cid, secret=secret, timestamp_header=h.get(_HEADERS[0], ""),
+            signature_header=h.get(_HEADERS[1], ""), body=raw_body,
+            now=datetime.fromtimestamp(now / 1000, UTC),
+        )
+    except xp.SignatureError as exc:
+        return 403, str(exc)
     try:
         event = xp.parse_event(raw_body)
     except (ValueError, UnicodeError):
@@ -85,6 +98,16 @@ def ingest(*, core, executor, event_store, tenant_id: str, owner_user_id: str, c
             return 503, "external_product_customer_registry_unavailable"
         if not active:
             return 403, "external_product_customer_inactive"
+    # Read-only preflight uses exactly the canonical revision and receipt rules.
+    # The handler repeats these checks and the database arbitrates concurrent writes.
+    scoped = xp.replay(facts, business_id=connector.business_id)
+    try:
+        xp.ingest_authenticated(
+            scoped, connector, event, fingerprint=hashlib.sha256(raw_body).hexdigest(),
+            received_at=datetime.fromtimestamp(now / 1000, UTC).isoformat(),
+        )
+    except ValueError:
+        return 409, "external_product_event_conflict"
     state = world_state(tenant_id=tenant_id, owner_user_id=owner_user_id, connector_id=cid, raw_body=raw_body,
                         headers=headers, now_ms=now, business_id=connector.business_id)  # fmt: skip
     execute_runtime_decision(issuer=core, executor=executor, state=state)
