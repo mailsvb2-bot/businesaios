@@ -101,6 +101,13 @@ class ExperimentsService:
     def evaluate(self, experiment_id: str, primary_metric_key: str) -> EvaluationSummary:
         return self.learning_evidence(experiment_id=experiment_id, primary_metric_key=primary_metric_key)[2]
 
+    def learning_catalog(self) -> list[dict]:
+        return [
+            {"experiment_id": plan.experiment_id, "name": plan.name, "policy_id": plan.metadata["policy_id"],
+             "subject_id": plan.subject_key, "metrics": [metric.metric_key for metric in plan.metrics]}
+            for plan in self._experiment_repository.list_all() if plan.metadata.get("policy_id")
+        ]
+
     def learning_evidence(self, *, experiment_id: str, primary_metric_key: str) -> tuple[ExperimentPlan, ExperimentResult, EvaluationSummary]:
         """Read a validated plan and its exact persisted aggregate without writes."""
         plan = self._reader.get(experiment_id)

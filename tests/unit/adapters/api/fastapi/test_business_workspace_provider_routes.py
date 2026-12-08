@@ -207,7 +207,9 @@ def test_learning_review_requires_owner_and_uses_session_scope(monkeypatch):
 
     handlers, router = _Handlers(), APIRouter()
     handlers.customer_event_store = object()
-    workspace.register_business_workspace_provider_routes(router=router, auth_bundle=object(), provider_admin_handlers=handlers)
+    from adapters.api.fastapi.business_workspace_decision_routes import register_business_workspace_decision_routes
+
+    register_business_workspace_decision_routes(router=router, auth_bundle=object(), projector=object(), event_store=handlers.customer_event_store)
     endpoint = next(route.endpoint for route in router.routes if route.path == '/business-workspace/learning-review')
     captured = {}
 
@@ -225,14 +227,16 @@ def test_learning_review_requires_owner_and_uses_session_scope(monkeypatch):
     args = dict(policy_id='p1', subject_id='user', experiment_id='exp1', metric_key='conversion')
     _authenticate_as(monkeypatch, _principal(scopes=()))
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(endpoint(object(), **args))
+        endpoint(object(), **args)
     assert exc.value.status_code == 403
     assert captured == {}
     _authenticate_as(monkeypatch, _principal())
-    result = asyncio.run(endpoint(object(), **args))
+    result = endpoint(object(), **args)
     assert result['promotion_authorized'] is False
     assert captured == dict(event_store=handlers.customer_event_store, tenant_id='tenant-session', business_id='business-session')
-    handlers.customer_event_store = None
+    empty_router = APIRouter()
+    register_business_workspace_decision_routes(router=empty_router, auth_bundle=object(), projector=object())
+    empty_endpoint = next(route.endpoint for route in empty_router.routes if route.path == '/business-workspace/learning-review')
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(endpoint(object(), **args))
+        empty_endpoint(object(), **args)
     assert exc.value.status_code == 503

@@ -217,18 +217,20 @@ function RecoverySection({ baseApi, headers, getJson }) {
 }
 
 function LearningReviewSection({ baseApi, headers, getJson }) {
-  const fields = [["policy_id", "ID политики"], ["subject_id", "Тип субъекта"], ["experiment_id", "ID эксперимента"], ["metric_key", "Метрика"]];
-  const [values, setValues] = useState({});
+  const [catalog, catalogError, reloadCatalog] = useGatedView(`${baseApi}/business-workspace/learning-experiments`, headers, getJson);
+  const [experimentId, setExperimentId] = useState("");
+  const [metricKey, setMetricKey] = useState("");
+  const selected = (catalog?.experiments || []).find(item => item.experiment_id === experimentId);
   const [review, setReview] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const submit = async (event, recheck = false) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || !selected || !selected.metrics.includes(metricKey)) return;
     const fingerprint = recheck ? review?.evidence_fingerprint : null;
     setBusy(true); setReview(null); setError("");
     try {
-      const query = new URLSearchParams(Object.fromEntries(fields.map(([key]) => [key, values[key].trim()])));
+      const query = new URLSearchParams({ policy_id: selected.policy_id, subject_id: selected.subject_id, experiment_id: experimentId, metric_key: metricKey });
       if (fingerprint) query.set("expected_evidence", fingerprint);
       setReview(await getJson(`${baseApi}/business-workspace/learning-review?${query}`, headers));
     } catch (reason) { setError("Не удалось получить доказательства: " + reason.message); }
@@ -238,9 +240,16 @@ function LearningReviewSection({ baseApi, headers, getJson }) {
     <h2 id="learning-review-title">Обучение на результатах экспериментов</h2>
     <p className="muted-text">Только анализ сохранённых результатов. Эта форма не изменяет политики и не создаёт разрешение на развёртывание.</p>
     <form onSubmit={submit}>
-      {fields.map(([key, label]) => <label key={key}>{label}<input required maxLength={200} disabled={busy}
-        value={values[key] || ""} onChange={(event) => { setReview(null); setError(""); setValues(prev => ({ ...prev, [key]: event.target.value })); }} /></label>)}
-      <button type="submit" className="primary" disabled={busy || !fields.every(([key]) => values[key]?.trim())}>{busy ? "Проверка…" : "Проверить эксперимент"}</button>
+      {catalogError && <p role="alert">{catalogError}</p>}
+      <button type="button" className="ghost" disabled={busy} onClick={() => { setReview(null); reloadCatalog(); }}>Обновить эксперименты</button>
+      <label>Эксперимент<select required value={experimentId} disabled={busy} onChange={event => { setExperimentId(event.target.value); setMetricKey(""); setReview(null); setError(""); }}>
+        <option value="">Выберите эксперимент</option>{(catalog?.experiments || []).map(item => <option key={item.experiment_id} value={item.experiment_id}>{item.name} · {item.policy_id}</option>)}
+      </select></label>
+      <label>Метрика<select required value={metricKey} disabled={busy || !selected} onChange={event => { setMetricKey(event.target.value); setReview(null); setError(""); }}>
+        <option value="">Выберите метрику</option>{(selected?.metrics || []).map(metric => <option key={metric} value={metric}>{metric}</option>)}
+      </select></label>
+      {selected && <p>Политика: {selected.policy_id} · субъект: {selected.subject_id}</p>}
+      <button type="submit" className="primary" disabled={busy || !selected || !selected.metrics.includes(metricKey)}>{busy ? "Проверка…" : "Проверить эксперимент"}</button>
     </form>
     {error && <p role="alert">{error}</p>}
     {review && <div role="status">

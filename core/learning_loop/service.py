@@ -27,6 +27,9 @@ class DefaultLearningLoopService:
 
     def run(self, *, policy_id: str, subject_id: str, experiment_id: str = "", metric_key: str = "", expected_evidence: str = "") -> dict[str, object]:
         base = {"policy_id": policy_id, "subject_id": subject_id, "advisory_only": True, "promotion_authorized": False}
+        if not (experiment_id or metric_key or expected_evidence):
+            return {**base, "status": "insufficient_evidence", "reason": "scoped_experiment_required",
+                    "proposal": asdict(build_policy_update_proposal(LearningBatch(batch_id=f"{policy_id}:{subject_id}")))}
         if self._experiments is None or not all((policy_id, subject_id, experiment_id, metric_key)):
             return {**base, "status": "insufficient_evidence", "reason": "scoped_experiment_required"}
         try:
@@ -51,9 +54,9 @@ class DefaultLearningLoopService:
             plan.status in {ExperimentStatus.EVALUATED, ExperimentStatus.COMPLETED}
             and versioned and sufficient and metric.direction == MetricDirection.INCREASE and not metric.guardrail
             and not any(item.guardrail for item in plan.metrics)
-            and summary.significant and summary.uplift > 0
             and summary.uplift >= metric.minimum_detectable_effect
-            and summary.risk_level == RiskLevel.LOW and summary.rollout_decision == RolloutDecision.FULL
+            and summary.rollout_decision == RolloutDecision.FULL
+            and summary.significant and summary.uplift > 0 and summary.risk_level == RiskLevel.LOW
         )
         proposal = PolicyUpdateProposal(
             policy_name=policy_id, reason="experiment_supports_review" if favorable else "hold_for_review",
