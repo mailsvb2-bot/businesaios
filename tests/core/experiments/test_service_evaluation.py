@@ -1,7 +1,7 @@
 import pytest
 
 from core.experiments.builders.experiment_plan_builder import ExperimentPlanBuilder
-from core.experiments.enums import MetricDirection, VariantRole
+from core.experiments.enums import MetricDirection, RiskLevel, RolloutDecision, VariantRole
 from core.experiments.errors import MetricNotDefinedError
 from core.experiments.repositories.assignment_repository import InMemoryAssignmentRepository
 from core.experiments.repositories.experiment_repository import InMemoryExperimentRepository
@@ -70,6 +70,8 @@ def test_evaluate_rejects_unknown_metric():
 def test_learning_review_reads_persisted_experiment_without_promotion():
     from dataclasses import replace
 
+    from core.learning_loop.contracts import PolicyUpdateProposal
+    from core.learning_loop.policy import is_promotion_allowed
     from core.learning_loop.service import DefaultLearningLoopService
 
     service = _service()
@@ -84,7 +86,7 @@ def test_learning_review_reads_persisted_experiment_without_promotion():
         treatment_exposures=2000, treatment_conversions=600,
     )
     result = review.run(**args)
-    assert result["status"] in {"review_candidate", "hold"}
+    assert result["status"] == "review_candidate"
     assert result["result_id"] and result["uplift"] > 0
     assert result["promotion_authorized"] is False
     assert review.run(**{**args, "policy_id": "foreign"})["status"] == "insufficient_evidence"
@@ -92,7 +94,21 @@ def test_learning_review_reads_persisted_experiment_without_promotion():
     fingerprint = result["evidence_fingerprint"]
     assert review.run(**args, expected_evidence=fingerprint)["evidence_fingerprint"] == fingerprint
     assert review.run(**args, expected_evidence="0" * 64)["status"] == "stale_evidence"
-    from core.learning_loop.contracts import PolicyUpdateProposal
-    from core.learning_loop.policy import is_promotion_allowed
 
     assert not is_promotion_allowed(PolicyUpdateProposal("policy@v1", "review", 1.0, result["result_id"], fingerprint))
+
+
+def test_learning_evidence_is_the_single_evaluation_read_path(monkeypatch):
+    from core.experiments.types import EvaluationSummary
+
+    service = _service()
+    summary = EvaluationSummary("exp", False, 0.0, 1.0, RiskLevel.MEDIUM, RolloutDecision.HOLD)
+    captured = []
+
+    def read(**kwargs):
+        captured.append(kwargs)
+        return None, None, summary
+
+    monkeypatch.setattr(service, "learning_evidence", read)
+    assert service.evaluate("exp", "conversion_rate") is summary
+    assert captured == [{"experiment_id": "exp", "primary_metric_key": "conversion_rate"}]

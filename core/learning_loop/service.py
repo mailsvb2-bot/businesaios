@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import asdict
 import re
+from dataclasses import asdict
 from math import isfinite
 from typing import Protocol
 
@@ -10,6 +10,7 @@ from core.experiments.errors import ExperimentsError
 from core.experiments.service import ExperimentsService
 from core.utils.canonical import payload_hash
 
+from .builders.policy_update_proposal_builder import build_low_confidence_proposal
 from .contracts import PolicyUpdateProposal
 from .types import LearningBatch
 
@@ -71,9 +72,7 @@ class DefaultLearningLoopService:
 
 
 def build_policy_update_proposal(batch: LearningBatch) -> PolicyUpdateProposal:
-    return PolicyUpdateProposal(
-        policy_name="unknown", reason=f"insufficient_evidence:{batch.batch_id}", confidence=0.0,
-    )
+    return build_low_confidence_proposal(batch)
 
 
 __all__ = [

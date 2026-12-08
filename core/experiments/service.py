@@ -99,15 +99,9 @@ class ExperimentsService:
         )
 
     def evaluate(self, experiment_id: str, primary_metric_key: str) -> EvaluationSummary:
-        plan = self._reader.get(experiment_id)
-        result = self._result_reader.get_latest_by_metric(experiment_id, primary_metric_key)
-        return build_evaluation_summary(
-            plan=plan,
-            result=result,
-            unsafe_rollout_guard=self._guard.unsafe_rollout_guard,
-        )
+        return self.learning_evidence(experiment_id=experiment_id, primary_metric_key=primary_metric_key)[2]
 
-    def learning_evidence(self, *, experiment_id: str, primary_metric_key: str):
+    def learning_evidence(self, *, experiment_id: str, primary_metric_key: str) -> tuple[ExperimentPlan, ExperimentResult, EvaluationSummary]:
         """Read a validated plan and its exact persisted aggregate without writes."""
         plan = self._reader.get(experiment_id)
         result = self._result_reader.get_latest_by_metric(experiment_id, primary_metric_key)
