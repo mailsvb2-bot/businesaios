@@ -8,7 +8,6 @@ handler re-verifies and records the receipt fact (DecisionCore stays the single 
 from __future__ import annotations
 
 import time
-import hashlib
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -23,19 +22,28 @@ MAX_BODY = xp.MAX_BODY_BYTES
 _HEADERS = ("x-businesaios-timestamp", "x-businesaios-signature")
 
 
+def _authenticate_snapshot(st, *, tenant_id, connector_id, raw_body, headers, now_ms, vault):
+    if len(raw_body) > MAX_BODY:
+        raise xp.SignatureError("external_product_body_too_large")
+    connector = st.connectors.get(connector_id)
+    secret = connector and resolve_secret_ref(
+        connector.secret_ref, tenant_id=tenant_id, connector_id=connector_id, vault=vault,
+    )
+    h = {str(k).lower(): str(v) for k, v in headers.items()}
+    return xp.authenticate(
+        st, connector_id, secret=secret, timestamp_header=h.get(_HEADERS[0], ""),
+        signature_header=h.get(_HEADERS[1], ""), body=raw_body,
+        now=datetime.fromtimestamp(now_ms / 1000, UTC),
+    )
+
+
 def preauthenticate(event_store, *, tenant_id: str, connector_id: str, raw_body: bytes, headers: dict[str, str],
                     now_ms: int, vault=None) -> str | None:  # fmt: skip
-    """``None`` when authentic, else the rejection code. Never writes."""
-    if len(raw_body) > MAX_BODY:
-        return "external_product_body_too_large"
+    """Read-only authentication using the shared snapshot verifier."""
     st = xp.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"), discover=True)
-    c = st.connectors.get(connector_id)
-    secret = c and resolve_secret_ref(c.secret_ref, tenant_id=tenant_id, connector_id=connector_id, vault=vault)
-    h = {str(k).lower(): str(v) for k, v in headers.items()}
     try:
-        xp.authenticate(st, connector_id, secret=secret, timestamp_header=h.get(_HEADERS[0], ""),
-                        signature_header=h.get(_HEADERS[1], ""), body=raw_body,
-                        now=datetime.fromtimestamp(now_ms / 1000, UTC))  # fmt: skip
+        _authenticate_snapshot(st, tenant_id=tenant_id, connector_id=connector_id, raw_body=raw_body,
+                               headers=headers, now_ms=now_ms, vault=vault)
     except xp.SignatureError as exc:
         return str(exc)
     return None
@@ -84,31 +92,17 @@ def _ingest_signed(
 ) -> tuple[int, str]:
     if not owner_user_id:
         return 503, "external_product_owner_unconfigured"
-    rejected = preauthenticate(event_store, tenant_id=tenant_id, connector_id=cid, raw_body=raw_body,
-                               headers=headers, now_ms=now, vault=vault)  # fmt: skip
-    if rejected:
-        return 403, rejected
     facts = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
     connectors = xp.replay(facts, discover=True)
-    connector = connectors.connectors.get(cid)
-    if connector is None or connector.status != "active":
-        return 403, "external_product_connector_inactive"
-    if connector.product_key == "uiii" and not verified_uiii:
-        return 403, "uiii_jws_required"
-    # Authenticate against the same snapshot used to select the business.
-    # A connector may have been disabled or reprovisioned after preauthentication.
-    h = {str(k).lower(): str(v) for k, v in headers.items()}
-    secret = resolve_secret_ref(
-        connector.secret_ref, tenant_id=tenant_id, connector_id=cid, vault=vault,
-    )
     try:
-        xp.authenticate(
-            connectors, cid, secret=secret, timestamp_header=h.get(_HEADERS[0], ""),
-            signature_header=h.get(_HEADERS[1], ""), body=raw_body,
-            now=datetime.fromtimestamp(now / 1000, UTC),
+        connector, fingerprint = _authenticate_snapshot(
+            connectors, tenant_id=tenant_id, connector_id=cid, raw_body=raw_body,
+            headers=headers, now_ms=now, vault=vault,
         )
     except xp.SignatureError as exc:
         return 403, str(exc)
+    if connector.product_key == "uiii" and not verified_uiii:
+        return 403, "uiii_jws_required"
     try:
         event = xp.parse_event(raw_body)
     except (ValueError, UnicodeError):
@@ -129,7 +123,7 @@ def _ingest_signed(
     scoped = xp.replay(facts, business_id=connector.business_id)
     try:
         xp.ingest_authenticated(
-            scoped, connector, event, fingerprint=hashlib.sha256(raw_body).hexdigest(),
+            scoped, connector, event, fingerprint=fingerprint,
             received_at=datetime.fromtimestamp(now / 1000, UTC).isoformat(),
         )
     except ValueError:
@@ -146,7 +140,7 @@ def _ingest_signed(
     receipt = stored.receipts.get(xp.stable_id("xpr", f"{cid}:{event['external_event_id']}"))
     if receipt is None:
         return 503, "external_product_receipt_unconfirmed"
-    if receipt.get("payload_fingerprint") != hashlib.sha256(raw_body).hexdigest():
+    if receipt.get("payload_fingerprint") != fingerprint:
         return 409, "external_product_receipt_conflict"
     return 202, "accepted"
 
