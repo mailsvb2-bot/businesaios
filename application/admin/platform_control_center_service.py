@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from runtime.business_autonomy.platform_admin_layout_store import FilePlatformAdminLayoutStore
 from typing import Any
 
 from application.admin.platform_control_center import (
@@ -19,6 +20,7 @@ PLATFORM_ADMIN_RUNTIME_MODE = "read_only_advisory"
 @dataclass(frozen=True)
 class PlatformControlCenterService:
     repo_root: Path
+    layout_store: FilePlatformAdminLayoutStore | None = None
 
     @classmethod
     def for_repo(cls, repo_root: str | Path | None = None) -> PlatformControlCenterService:
@@ -154,7 +156,8 @@ class PlatformControlCenterService:
     def save_dashboard_layout(self, *, tenant_id: str, layout: Mapping[str, Any]) -> dict[str, Any]:
         normalized = dict(layout or {})
         normalized.setdefault('mode', 'drag_drop_dashboard')
-        return {'tenant_id': tenant_id, 'saved': True, 'layout': normalized, 'layout_rows': tuple(normalized.get('widgets') or ()), 'runtime_mode': PLATFORM_ADMIN_RUNTIME_MODE}
+        saved = self.layout_store.write_layout(tenant_id=tenant_id, layout=normalized) if self.layout_store is not None else None
+        return {'tenant_id': tenant_id, 'saved': saved is not None, 'layout': normalized if saved is None else saved['layout'], 'layout_rows': tuple(normalized.get('widgets') or ()), 'runtime_mode': PLATFORM_ADMIN_RUNTIME_MODE}
 
     def build_remediation_workflow(self, *, file_path: str, risk_type: str = '') -> dict[str, Any]:
         target = (self.repo_root / file_path).resolve()
