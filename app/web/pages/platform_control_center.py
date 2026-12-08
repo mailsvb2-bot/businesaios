@@ -56,7 +56,12 @@ class PlatformControlCenterPage:
             'dashboard_layout_endpoint': '/control-plane/admin/platform-dashboard-layout',
             'widget_runtime_endpoint': '/control-plane/admin/platform-widget-runtime',
         }
-        summary_cards = tuple(normalized.get('summary_cards') or ())
+        native = dict(normalized.get('native_analytics') or {})
+        summary_cards = tuple(normalized.get('summary_cards') or ()) + tuple(
+            {'title': f'UIII / {name}', 'value': 'OK' if passed is True else 'FAIL',
+             'status': 'ok' if passed is True else 'warning'}
+            for name, passed in dict(native.get('checks') or {}).items()
+        )
         provider_rows = tuple(normalized.get('provider_rows') or ())
         primary_buttons = tuple({'label': f"Ввести токен для {row.get('title')}", 'provider_key': row.get('provider_key'), 'action': 'open_modal'} for row in provider_rows[:10]) or (
             {'label': 'Ввести токен для Telegram Bot', 'provider_key': 'telegram_bot', 'action': 'open_modal'},
@@ -119,6 +124,7 @@ class PlatformControlCenterPage:
                 'title': shell['hero']['title'],
                 'subtitle': shell['hero']['subtitle'],
                 'summary_cards': summary_cards,
+                'native_analytics': native,
                 'graphs': dict(normalized.get('graphs') or {}),
                 'block_rows': tuple(normalized.get('block_rows') or ()),
                 'risk_rows': tuple(normalized.get('risk_rows') or ()),
@@ -144,7 +150,7 @@ class PlatformControlCenterPage:
                 'live_renderers': live_renderers,
                 'ui_schema': {
                     'sections': (
-                        'summary_cards', 'graphs', 'block_rows', 'risk_rows', 'provider_rows', 'dependency_rows', 'conflict_rows', 'ownership_rows', 'remediation_rows', 'patch_suggestions', 'stop_conditions', 'risk_diff', 'snapshot_diff_view', 'block_maturity_trends', 'canon_status', 'shell', 'workspace', 'forms', 'live_renderers', 'live_widget_bundle', 'dashboard_layout', 'visual_conflict_map',
+                        'summary_cards', 'native_analytics', 'graphs', 'block_rows', 'risk_rows', 'provider_rows', 'dependency_rows', 'conflict_rows', 'ownership_rows', 'remediation_rows', 'patch_suggestions', 'stop_conditions', 'risk_diff', 'snapshot_diff_view', 'block_maturity_trends', 'canon_status', 'shell', 'workspace', 'forms', 'live_renderers', 'live_widget_bundle', 'dashboard_layout', 'visual_conflict_map',
                     ),
                     'primary_buttons': primary_buttons,
                     'secondary_buttons': secondary_buttons,
