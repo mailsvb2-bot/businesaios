@@ -34,7 +34,7 @@ class PlatformControlCenterService:
         return cls(repo_root=Path(repo_root or '.').resolve())
 
     def build_overview(self, *, tenant_id: str, business_id: str) -> dict[str, Any]:
-        from interfaces.uiii.native_analytics import diagnostics
+        from runtime.platform import diagnostics
 
         native = diagnostics()
         risk_rows = list(self.build_risk_registry()['risk_rows'])

@@ -496,7 +496,7 @@ def price_change(before: PriceObservation, after: PriceObservation, *, now: date
         return {"status": "INVALID_ORDER", "delta": None}
     if (now - after.observed_at).total_seconds() > max_age_seconds:
         return {"status": "STALE", "delta": None}
-    from interfaces.uiii.native_analytics import amount_delta
+    from runtime.platform import amount_delta
 
     # Preserve the Decimal contract and use native integer arithmetic only for
     # exactly representable coefficients under the current decimal context.

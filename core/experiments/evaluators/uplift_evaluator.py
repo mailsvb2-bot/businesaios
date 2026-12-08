@@ -15,7 +15,7 @@ class UpliftEvaluator:
         if control_exposures <= 0 or treatment_exposures <= 0:
             return 0.0
 
-        from interfaces.uiii.native_analytics import uplift
+        from runtime.platform import uplift
 
         native = uplift(control_conversions, control_exposures, treatment_conversions, treatment_exposures)
         if native is not None:

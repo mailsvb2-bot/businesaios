@@ -558,7 +558,7 @@ class CalibrationEngine:
         count = len(ordered)
         mean_confidence = sum(item.confidence for item in ordered) / count
         success_rate = sum(item.success for item in ordered) / count
-        from interfaces.uiii.native_analytics import brier
+        from runtime.platform import brier
 
         brier_score = brier(
             [item.confidence for item in ordered], [item.success for item in ordered],

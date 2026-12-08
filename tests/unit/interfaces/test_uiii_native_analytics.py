@@ -6,7 +6,7 @@ from statistics import pstdev
 import pytest
 
 from core.experiments.evaluators.uplift_evaluator import UpliftEvaluator
-from interfaces.uiii import native_analytics as native
+import runtime.platform as native
 
 
 @pytest.mark.skipif(not os.environ.get("BAIOS_UIII_ANALYTICS_LIBRARY"), reason="native release library not configured")

@@ -584,7 +584,8 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
             return done(text, change)
 
         try:
-            return catalog_ops._external_products(xp_done, op, arg, admin_facts, tenant_id=tenant_id, body=body, now_ms=now_ms or _now_ms())
+            from runtime.handler_impl.domains.admin_ops import _external_products
+            return _external_products(xp_done, op, arg, admin_facts, tenant_id=tenant_id, body=body, now_ms=now_ms or _now_ms())
         except ValueError as exc:
             return done(f"🔌 Не получилось: {exc}")
     try:

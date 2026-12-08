@@ -35,7 +35,7 @@ class MarketIntelligenceEconomicControl:
             raise ValueError(f'tenant suppressed as noisy: {tenant_id}')
         if used_requests >= budget.daily_request_budget:
             raise ValueError(f'tenant request budget exhausted: {tenant_id}')
-        from interfaces.uiii.native_analytics import spend_total
+        from runtime.platform import spend_total
 
         from math import isfinite
 
@@ -49,7 +49,7 @@ class MarketIntelligenceEconomicControl:
 
     def record_usage(self, *, tenant_id: str, provider: str, cost: float) -> None:
         key = (tenant_id, provider)
-        from interfaces.uiii.native_analytics import spend_total
+        from runtime.platform import spend_total
 
         used = float(self.spend_counters.get(key, 0.0))
         cost = float(cost)

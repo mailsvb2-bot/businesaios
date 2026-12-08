@@ -84,7 +84,7 @@ class MarketIntelligenceDerivedEvidenceGovernance:
         identity_refs = sorted(
             (ref.provider, ref.source_family, ref.external_id, ref.checksum or '') for ref in refs
         )
-        from interfaces.uiii.native_analytics import distinct_evidence
+        from runtime.platform import distinct_evidence
 
         distinct_count = distinct_evidence(identity_refs)
         if distinct_count is None:

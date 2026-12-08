@@ -29,7 +29,7 @@ RUN python -m pip install --upgrade pip \
 COPY . .
 COPY --from=uiii-build /build/uiii-core/target/release/libuiii_core.so /opt/businesaios/lib/libuiii_core.so
 ENV BAIOS_UIII_ANALYTICS_LIBRARY=/opt/businesaios/lib/libuiii_core.so
-RUN python -c "from interfaces.uiii.native_analytics import diagnostics; assert diagnostics()['status'] == 'native_verified'"
+RUN python -c "from runtime.platform import diagnostics; assert diagnostics()['status'] == 'native_verified'"
 
 EXPOSE 8000 8087 8088
 
