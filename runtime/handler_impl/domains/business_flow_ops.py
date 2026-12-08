@@ -540,7 +540,7 @@ def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: i
     return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None)
 
 
-def handle_business_admin(payload, effects, env, *, event_store, settings_gateway=None, organization_idempotency_path=None, now_ms: int | None = None):
+def handle_business_admin(payload, effects, env, *, event_store, settings_gateway=None, organization_idempotency_path=None, now_ms: int | None = None, vault=None):
     """Owner admin ops (settings, autopilot, prices, recorded payments/refunds, approvals)."""
 
     body = require_mapping(payload or {})
@@ -585,7 +585,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
 
         try:
             from runtime.handler_impl.domains.admin_ops import _external_products
-            return _external_products(xp_done, op, arg, admin_facts, tenant_id=tenant_id, body=body, now_ms=now_ms or _now_ms())
+            return _external_products(xp_done, op, arg, admin_facts, tenant_id=tenant_id, body=body, now_ms=now_ms or _now_ms(), vault=vault)
         except ValueError as exc:
             return done(f"🔌 Не получилось: {exc}")
     try:

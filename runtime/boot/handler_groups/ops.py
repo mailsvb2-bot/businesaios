@@ -78,7 +78,7 @@ def register_ops_handlers(*, handlers: ActionHandlerRegistry, event_store, setti
     )
     handlers.register(
         "business_admin@v1",
-        lambda payload, effects, env: handle_business_admin(payload, effects, env, event_store=event_store, settings_gateway=settings_gateway, organization_idempotency_path=organization_idempotency_path),
+        lambda payload, effects, env: handle_business_admin(payload, effects, env, event_store=event_store, settings_gateway=settings_gateway, organization_idempotency_path=organization_idempotency_path, vault=_tenant_vault()),
     )
     handlers.register(
         "event_series@v1",

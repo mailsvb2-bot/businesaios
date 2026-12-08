@@ -93,3 +93,21 @@ def test_http_route_bounds_body_before_ingress_and_preserves_jws_headers():
     assert client.post(url, content=b"x" * 96000, headers=headers).status_code == 202
     assert calls[0]["headers"]["x-uiii-customer-ref"] == "person-1"
     assert calls[0]["raw_body"] == b"x" * 96000
+
+
+def test_vault_reference_reaches_canonical_admin_handler(flow):
+    from security.secret_contract import SecretRef
+
+    class Vault:
+        def get(self, ref):
+            assert isinstance(ref, SecretRef)
+            return SECRET.encode()
+
+    run = partial(flow.run, partial(handle_business_admin, now_ms=NOW, vault=Vault()))
+    cid = run(op="xp_add", arg="crm vault:XP_CRM_SECRET CRM")[1].split()[2]
+    run(op="xp_activate", arg=cid)
+    ts, body = NOW // 1000, _event()
+    run(op="xp_ingest", connector_id=cid, raw_body=body.decode(), headers={
+        "X-Businesaios-Timestamp": str(ts), "X-Businesaios-Signature": _sig(body, ts),
+    })
+    assert any(row["payload"].get("step") == "xp_event" for row in flow.store.events)
