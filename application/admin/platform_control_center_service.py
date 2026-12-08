@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from runtime.business_autonomy.platform_admin_layout_store import FilePlatformAdminLayoutStore
 from typing import Any
 
 from application.admin.platform_control_center import (
@@ -12,6 +11,7 @@ from application.admin.platform_control_center import (
     RemediationWorkflowAssembler,
     RiskProjectionLayer,
 )
+from runtime.business_autonomy.platform_admin_layout_store import FilePlatformAdminLayoutStore
 
 CANON_PLATFORM_CONTROL_CENTER_SERVICE = True
 PLATFORM_ADMIN_RUNTIME_MODE = "read_only_advisory"
