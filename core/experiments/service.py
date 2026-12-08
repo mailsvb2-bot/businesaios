@@ -107,6 +107,15 @@ class ExperimentsService:
             unsafe_rollout_guard=self._guard.unsafe_rollout_guard,
         )
 
+    def learning_evidence(self, *, experiment_id: str, primary_metric_key: str):
+        """Read a validated plan and its exact persisted aggregate without writes."""
+        plan = self._reader.get(experiment_id)
+        result = self._result_reader.get_latest_by_metric(experiment_id, primary_metric_key)
+        summary = build_evaluation_summary(
+            plan=plan, result=result, unsafe_rollout_guard=self._guard.unsafe_rollout_guard,
+        )
+        return plan, result, summary
+
     def evaluate_from_snapshots(
         self,
         *,

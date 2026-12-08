@@ -32,6 +32,22 @@ def _truth(provider_key: str, *, history: bool = False):
 
 def register_business_workspace_provider_routes(*, router: APIRouter, auth_bundle, provider_admin_handlers: ProviderAdminRouteHandlers | None = None) -> None:
     handlers = provider_admin_handlers or ProviderAdminRouteHandlers()
+    @router.get('/business-workspace/learning-review', tags=['business-workspace'])
+    async def learning_review(request: Request, policy_id: str, subject_id: str, experiment_id: str, metric_key: str) -> dict[str, Any]:
+        _, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
+        from runtime.experiments.wiring import build_experiments_service
+        from runtime.learning_loop import DefaultLearningLoopService
+
+        store = handlers.customer_event_store
+        if store is None:
+            raise HTTPException(status_code=503, detail='learning_evidence_unavailable')
+        if any(not value.strip() or len(value) > 200 for value in (policy_id, subject_id, experiment_id, metric_key)):
+            raise HTTPException(status_code=422, detail='learning_scope_invalid')
+        service = DefaultLearningLoopService(build_experiments_service(
+            event_store=store, tenant_id=tenant_id, business_id=business_id,
+        ))
+        return service.run(policy_id=policy_id, subject_id=subject_id, experiment_id=experiment_id, metric_key=metric_key)
+
     @router.get('/business-workspace/providers', tags=['business-workspace'])
     async def provider_workspace(request: Request, provider_key: str | None = None, limit: int = 50) -> dict[str, Any]:
         _, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)

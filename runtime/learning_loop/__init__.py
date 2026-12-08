@@ -8,6 +8,7 @@ CANON_RUNTIME_PACKAGE_ALIAS_NAMESPACE = True
 
 _PUBLIC_ATTRS = {
     'LearningBatch': ('core.learning_loop.types', 'LearningBatch'),
+    'DefaultLearningLoopService': ('core.learning_loop.service', 'DefaultLearningLoopService'),
     'LearningLoopService': ('core.learning_loop.service', 'LearningLoopService'),
     'PolicyUpdateProposal': ('core.learning_loop.contracts', 'PolicyUpdateProposal'),
     'build_policy_update_proposal': ('core.learning_loop.service', 'build_policy_update_proposal'),

@@ -65,3 +65,26 @@ def test_evaluate_rejects_unknown_metric():
             treatment_exposures=200,
             treatment_conversions=35,
         )
+
+
+def test_learning_review_reads_persisted_experiment_without_promotion():
+    from dataclasses import replace
+
+    from core.learning_loop.service import DefaultLearningLoopService
+
+    service = _service()
+    plan = service.register_experiment(replace(_draft_plan(), metadata={"policy_id": "policy-1"}))
+    review = DefaultLearningLoopService(service)
+    args = {"policy_id": "policy-1", "subject_id": "user", "experiment_id": plan.experiment_id,
+            "metric_key": "conversion_rate"}
+    assert review.run(**args)["status"] == "insufficient_evidence"
+    service.evaluate_from_snapshots(
+        experiment_id=plan.experiment_id, primary_metric_key="conversion_rate",
+        control_exposures=2000, control_conversions=200,
+        treatment_exposures=2000, treatment_conversions=600,
+    )
+    result = review.run(**args)
+    assert result["status"] in {"review_candidate", "hold"}
+    assert result["result_id"] and result["uplift"] > 0
+    assert result["promotion_authorized"] is False
+    assert review.run(**{**args, "policy_id": "foreign"})["status"] == "insufficient_evidence"
