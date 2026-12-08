@@ -235,6 +235,17 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     data = str(getattr(ctx, "callback_data", "") or "")
     cbq = str(getattr(ctx, "callback_query_id", "") or "").strip()
     ack = {"callback_query_id": cbq} if cbq else {}  # stop the Telegram button spinner
+    if data.startswith("xp:") and has_permission(ctx, "business_manage"):
+        parts = data.split(":")
+        scope = trusted_sales_business_scope(ctx)
+        if not scope:
+            return None
+        op = {"list": "xp_list", "help": "xp_list", "status": "xp_uiii_status",
+              "activate": "xp_activate", "disable": "xp_disable"}.get(parts[1])
+        cid = parts[2] if len(parts) == 3 else ""
+        if op and len(parts) <= 3 and (not cid or re.fullmatch(r"xp_[a-zA-Z0-9_-]{1,40}", cid)):
+            return propose("business_admin@v1", {"user_id": user_id, "op": op, "arg": cid, **scope, **ack})
+        return None
     if data.startswith("cpm:") and has_permission(ctx, cockpit_permission(data)):
         return propose("business_ops_summary@v1", {"user_id": user_id, "op": "cockpit", "arg": data[:120], **ack})
     if data.startswith("cpe:") and has_permission(ctx, "operations"):

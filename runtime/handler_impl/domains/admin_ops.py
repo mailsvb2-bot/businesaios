@@ -488,10 +488,10 @@ def _external_products(done, op, arg, facts_, *, tenant_id, body, now_ms, vault=
     st = xp.replay(facts_, business_id=business_id)
     deliver = done
 
-    def done(text, change=None):
+    def done(text, change=None, markup=None):
         if change is not None and business_id:
             change = {**change, "business_id": business_id}
-        return deliver(text, change)
+        return deliver(text, change, markup) if markup else deliver(text, change)
     parts = arg.split()
 
     def secret(cid):
@@ -503,16 +503,31 @@ def _external_products(done, op, arg, facts_, *, tenant_id, body, now_ms, vault=
             raise ValueError(usage)
         return parts
 
+    if op == "xp_uiii_status" and parts:
+        c = st.connectors.get(parts[0])
+        text, change = xp.manage_uiii(st, tenant_id=tenant_id, op=op, parts=parts)
+        cid = c.connector_id
+        rows = [[{"text": "Обновить статус", "callback_data": f"xp:status:{cid}"}],
+                [{"text": "Отключить" if c.status == "active" else "Активировать",
+                  "callback_data": f"xp:{'disable' if c.status == 'active' else 'activate'}:{cid}"}],
+                [{"text": "Настроить ключи и права", "callback_data": f"xp:help:{cid}"}],
+                [{"text": "Все поставщики", "callback_data": "xp:list"}]]
+        return done(text, change, {"inline_keyboard": rows})
     if op.startswith("xp_uiii_"):
         text, change = xp.manage_uiii(st, tenant_id=tenant_id, op=op, parts=parts)
         return done(text, change)
     if op == "xp_list":
+        buttons = [[{"text": c.display_name[:60], "callback_data": f"xp:status:{c.connector_id}"}]
+                   for c in st.connectors.values() if c.product_key == "uiii" and c.business_id][:30]
+        buttons.append([{"text": "Как подключить UIII", "callback_data": "xp:help"}])
         rows = [
             f"• {c.connector_id} · {c.product_key} · {c.status} · {c.display_name} · scope={c.business_id or 'legacy'}"
             for c in st.connectors.values()
         ]
         return done(
-            "🔌 Внешние продукты\n\n" + ("\n".join(rows) or "Коннекторов нет. /xp_add key env:SECRET_NAME Название")\n            + "\n\nUIII: /xp_uiii_status ID\n/xp_uiii_config ID issuer audience controller purpose\n/xp_uiii_key_add ID kid public_key_base64\n/xp_uiii_key_revoke ID kid\n/xp_uiii_allow ID customer_ref kinds...\n/xp_uiii_deny ID customer_ref"
+            "🔌 Внешние продукты\n\n" + ("\n".join(rows) or "Коннекторов нет. /xp_add key env:SECRET_NAME Название")
+            + "\n\nUIII: /xp_uiii_status ID\n/xp_uiii_config ID issuer audience controller purpose\n/xp_uiii_key_add ID kid public_key_base64\n/xp_uiii_key_revoke ID kid\n/xp_uiii_allow ID customer_ref kinds...\n/xp_uiii_deny ID customer_ref",
+            markup={"inline_keyboard": buttons},
         )
     if op == "xp_add":
         p = need(2, "/xp_add key env:NAME|vault:NAME [название]")

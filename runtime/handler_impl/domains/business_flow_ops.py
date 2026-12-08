@@ -576,12 +576,12 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
             return {"ok": False, "status": "rejected", "reason": "xp_business_access_denied"}
         from crm.customer_registry import CustomerRegistry
 
-        def xp_done(text, change=None):
+        def xp_done(text, change=None, markup=None):
             if scope and change and (change.get("step") == "xp_bound" or change.get("step") == "xp_uiii_rights" and change.get("allowed") or change.get("observation")):
                 if not CustomerRegistry.is_active_customer(event_store, tenant_id=tenant_id, business_id=scope,
                                                            customer_id=str(change.get("customer_id") or "")):
                     return {"ok": False, "status": "rejected", "reason": "xp_customer_inactive"}
-            return done(text, change)
+            return send_tracked(body, effects, env, text=text, event_type="business_admin@v1" if change else None, event_payload=change, reply_markup=markup)
 
         try:
             from runtime.handler_impl.domains.admin_ops import _external_products
