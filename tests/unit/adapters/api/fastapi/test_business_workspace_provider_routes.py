@@ -200,3 +200,39 @@ def test_write_only_provider_history_is_owner_readable_without_enabling_provider
         asyncio.run(_route(router, 'POST')(object()))
     assert exc.value.status_code == 409
     assert handlers.sync_called is False
+
+
+def test_learning_review_requires_owner_and_uses_session_scope(monkeypatch):
+    from runtime.experiments import wiring
+
+    handlers, router = _Handlers(), APIRouter()
+    handlers.customer_event_store = object()
+    workspace.register_business_workspace_provider_routes(router=router, auth_bundle=object(), provider_admin_handlers=handlers)
+    endpoint = next(route.endpoint for route in router.routes if route.path == '/business-workspace/learning-review')
+    captured = {}
+
+    def build(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(wiring, 'build_experiments_service', build)
+    from runtime.handlers import learning_loop_run
+
+    def review(self, **kwargs):
+        return {'status': 'insufficient_evidence', 'promotion_authorized': False, **kwargs}
+
+    monkeypatch.setattr(learning_loop_run.LearningLoopRunHandler, 'handle', review)
+    args = dict(policy_id='p1', subject_id='user', experiment_id='exp1', metric_key='conversion')
+    _authenticate_as(monkeypatch, _principal(scopes=()))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(endpoint(object(), **args))
+    assert exc.value.status_code == 403
+    assert captured == {}
+    _authenticate_as(monkeypatch, _principal())
+    result = asyncio.run(endpoint(object(), **args))
+    assert result['promotion_authorized'] is False
+    assert captured == dict(event_store=handlers.customer_event_store, tenant_id='tenant-session', business_id='business-session')
+    handlers.customer_event_store = None
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(endpoint(object(), **args))
+    assert exc.value.status_code == 503

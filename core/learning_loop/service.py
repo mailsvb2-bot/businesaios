@@ -13,7 +13,7 @@ from .types import LearningBatch
 
 
 class LearningLoopService(Protocol):
-    def run(self, *, policy_id: str, subject_id: str) -> dict[str, object]: ...
+    def run(self, *, policy_id: str, subject_id: str, experiment_id: str = "", metric_key: str = "") -> dict[str, object]: ...
 
 
 class DefaultLearningLoopService:

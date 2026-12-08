@@ -216,6 +216,45 @@ function RecoverySection({ baseApi, headers, getJson }) {
   );
 }
 
+function LearningReviewSection({ baseApi, headers, getJson }) {
+  const fields = [["policy_id", "ID политики"], ["subject_id", "Тип субъекта"], ["experiment_id", "ID эксперимента"], ["metric_key", "Метрика"]];
+  const [values, setValues] = useState({});
+  const [review, setReview] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true); setReview(null); setError("");
+    try {
+      const query = new URLSearchParams(Object.fromEntries(fields.map(([key]) => [key, values[key].trim()])));
+      setReview(await getJson(`${baseApi}/business-workspace/learning-review?${query}`, headers));
+    } catch (reason) { setError("Не удалось получить доказательства: " + reason.message); }
+    finally { setBusy(false); }
+  };
+  return <section className="panel" aria-labelledby="learning-review-title">
+    <h2 id="learning-review-title">Обучение на результатах экспериментов</h2>
+    <p className="muted-text">Только анализ сохранённых результатов. Эта форма не изменяет политики и не создаёт разрешение на развёртывание.</p>
+    <form onSubmit={submit}>
+      {fields.map(([key, label]) => <label key={key}>{label}<input required maxLength={200} disabled={busy}
+        value={values[key] || ""} onChange={(event) => { setReview(null); setError(""); setValues(prev => ({ ...prev, [key]: event.target.value })); }} /></label>)}
+      <button type="submit" className="primary" disabled={busy || !fields.every(([key]) => values[key]?.trim())}>{busy ? "Проверка…" : "Проверить эксперимент"}</button>
+    </form>
+    {error && <p role="alert">{error}</p>}
+    {review && <div role="status">
+      <strong>{review.status === "review_candidate" ? "Кандидат на рассмотрение" : review.status === "hold" ? "Изменение не рекомендовано" : "Недостаточно доказательств"}</strong>
+      {review.result_id && <dl>
+        <dt>Доказательство</dt><dd>{review.result_id}</dd>
+        <dt>Выборка (контроль / эксперимент)</dt><dd>{review.control_exposures} / {review.treatment_exposures}</dd>
+        <dt>Uplift</dt><dd>{review.uplift}</dd><dt>p-value</dt><dd>{review.p_value}</dd>
+        <dt>Риск</dt><dd>{review.risk_level}</dd><dt>Рекомендация эксперимента</dt><dd>{review.rollout_decision}</dd>
+      </dl>}
+      <p>{review.reason || (review.reasons || []).join("; ")}</p>
+      <p>Развёртывание не авторизовано. Решение принимает существующий контур управления политиками.</p>
+    </div>}
+  </section>;
+}
+
 export function OwnerControlWorkspace({ baseApi, headers, getJson, postJson, businessId }) {
   return (
     <>
@@ -224,6 +263,7 @@ export function OwnerControlWorkspace({ baseApi, headers, getJson, postJson, bus
       <TariffHistorySection baseApi={baseApi} headers={headers} getJson={getJson} />
       <AiBudgetSection baseApi={baseApi} headers={headers} getJson={getJson} />
       <RecoverySection baseApi={baseApi} headers={headers} getJson={getJson} />
+      <LearningReviewSection key={businessId} baseApi={baseApi} headers={headers} getJson={getJson} />
     </>
   );
 }

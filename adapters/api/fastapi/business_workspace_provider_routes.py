@@ -36,6 +36,7 @@ def register_business_workspace_provider_routes(*, router: APIRouter, auth_bundl
     async def learning_review(request: Request, policy_id: str, subject_id: str, experiment_id: str, metric_key: str) -> dict[str, Any]:
         _, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
         from runtime.experiments.wiring import build_experiments_service
+        from runtime.handlers.learning_loop_run import LearningLoopRunHandler
         from runtime.learning_loop import DefaultLearningLoopService
 
         store = handlers.customer_event_store
@@ -46,7 +47,7 @@ def register_business_workspace_provider_routes(*, router: APIRouter, auth_bundl
         service = DefaultLearningLoopService(build_experiments_service(
             event_store=store, tenant_id=tenant_id, business_id=business_id,
         ))
-        return service.run(policy_id=policy_id, subject_id=subject_id, experiment_id=experiment_id, metric_key=metric_key)
+        return LearningLoopRunHandler(service).handle(policy_id=policy_id, subject_id=subject_id, experiment_id=experiment_id, metric_key=metric_key)
 
     @router.get('/business-workspace/providers', tags=['business-workspace'])
     async def provider_workspace(request: Request, provider_key: str | None = None, limit: int = 50) -> dict[str, Any]:
