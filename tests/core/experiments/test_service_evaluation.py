@@ -73,9 +73,9 @@ def test_learning_review_reads_persisted_experiment_without_promotion():
     from core.learning_loop.service import DefaultLearningLoopService
 
     service = _service()
-    plan = service.register_experiment(replace(_draft_plan(), metadata={"policy_id": "policy-1"}))
+    plan = service.register_experiment(replace(_draft_plan(), metadata={"policy_id": "policy@v1"}))
     review = DefaultLearningLoopService(service)
-    args = {"policy_id": "policy-1", "subject_id": "user", "experiment_id": plan.experiment_id,
+    args = {"policy_id": "policy@v1", "subject_id": "user", "experiment_id": plan.experiment_id,
             "metric_key": "conversion_rate"}
     assert review.run(**args)["status"] == "insufficient_evidence"
     service.evaluate_from_snapshots(
@@ -88,3 +88,11 @@ def test_learning_review_reads_persisted_experiment_without_promotion():
     assert result["result_id"] and result["uplift"] > 0
     assert result["promotion_authorized"] is False
     assert review.run(**{**args, "policy_id": "foreign"})["status"] == "insufficient_evidence"
+
+    fingerprint = result["evidence_fingerprint"]
+    assert review.run(**args, expected_evidence=fingerprint)["evidence_fingerprint"] == fingerprint
+    assert review.run(**args, expected_evidence="0" * 64)["status"] == "stale_evidence"
+    from core.learning_loop.contracts import PolicyUpdateProposal
+    from core.learning_loop.policy import is_promotion_allowed
+
+    assert not is_promotion_allowed(PolicyUpdateProposal("policy@v1", "review", 1.0, result["result_id"], fingerprint))

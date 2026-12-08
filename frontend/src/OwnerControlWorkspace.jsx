@@ -222,12 +222,14 @@ function LearningReviewSection({ baseApi, headers, getJson }) {
   const [review, setReview] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const submit = async (event) => {
+  const submit = async (event, recheck = false) => {
     event.preventDefault();
     if (busy) return;
+    const fingerprint = recheck ? review?.evidence_fingerprint : null;
     setBusy(true); setReview(null); setError("");
     try {
       const query = new URLSearchParams(Object.fromEntries(fields.map(([key]) => [key, values[key].trim()])));
+      if (fingerprint) query.set("expected_evidence", fingerprint);
       setReview(await getJson(`${baseApi}/business-workspace/learning-review?${query}`, headers));
     } catch (reason) { setError("Не удалось получить доказательства: " + reason.message); }
     finally { setBusy(false); }
@@ -242,7 +244,7 @@ function LearningReviewSection({ baseApi, headers, getJson }) {
     </form>
     {error && <p role="alert">{error}</p>}
     {review && <div role="status">
-      <strong>{review.status === "review_candidate" ? "Кандидат на рассмотрение" : review.status === "hold" ? "Изменение не рекомендовано" : "Недостаточно доказательств"}</strong>
+      <strong>{review.status === "review_candidate" ? "Кандидат на рассмотрение" : review.status === "hold" ? "Изменение не рекомендовано" : review.status === "stale_evidence" ? "Доказательство устарело" : "Недостаточно доказательств"}</strong>
       {review.result_id && <dl>
         <dt>Доказательство</dt><dd>{review.result_id}</dd>
         <dt>Выборка (контроль / эксперимент)</dt><dd>{review.control_exposures} / {review.treatment_exposures}</dd>
@@ -250,7 +252,8 @@ function LearningReviewSection({ baseApi, headers, getJson }) {
         <dt>Риск</dt><dd>{review.risk_level}</dd><dt>Рекомендация эксперимента</dt><dd>{review.rollout_decision}</dd>
       </dl>}
       <p>{review.reason || (review.reasons || []).join("; ")}</p>
-      <p>Развёртывание не авторизовано. Решение принимает существующий контур управления политиками.</p>
+      {review.evidence_fingerprint && <button type="button" className="ghost" disabled={busy} onClick={(event) => submit(event, true)}>Повторно проверить доказательство</button>}
+      <p>Развёртывание не авторизовано. Глобальные политики требуют полномочий платформы, а не отдельного бизнеса.</p>
     </div>}
   </section>;
 }
