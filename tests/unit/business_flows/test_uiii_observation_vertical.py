@@ -242,6 +242,12 @@ def test_signed_uiii_jws_enters_existing_decision_path_only_when_bound(flow, mon
         compact_jws=sign(signed_payload), **{**kwargs, "verified_keys": {}}
     ) == (403, "unknown_or_revoked_key")
     assert len(captured) == 1
+    # The internal bridge must not accept a generic XP connector even with valid proof.
+    for stored in flow.store.events:
+        if stored.get("payload", {}).get("step") == "xp_provisioned":
+            stored["payload"]["product_key"] = "generic_xp"
+    assert ingress.ingest_uiii_proof(compact_jws=sign(signed_payload), **kwargs)[0] == 403
+    assert len(captured) == 1
 
 
 def test_ingress_rejects_conflicting_revision_before_dispatch(flow, monkeypatch):

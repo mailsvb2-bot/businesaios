@@ -270,18 +270,19 @@ def _parse_observation(value: Any) -> dict[str, Any] | None:
     if len(lim) > 8 or any(len(x) > 200 for x in lim):
         raise ValueError("external observation limitations exceed bounds")
     observed = _parse_occurred_at(value.get("observed_at"))
-    if value.get("fresh_until") is not None and _parse_occurred_at(value["fresh_until"]) < observed:
+    fresh = None if value.get("fresh_until") is None else _parse_occurred_at(value["fresh_until"])
+    if fresh is not None and fresh < observed:
         raise ValueError("fresh_until precedes observation")
     return {
         "observation_key": str(value.get("observation_key") or ""),
         "kind": str(value.get("kind") or ""),
         "label": str(value.get("label") or ""),
-        "observed_at": _parse_occurred_at(value.get("observed_at")),
+        "observed_at": observed,
         "provenance_ref": str(value.get("provenance_ref") or ""),
         "revision": rev,
         "state": state,
         "supersedes_external_event_id": _opt(value.get("supersedes_external_event_id")),
-        "fresh_until": None if value.get("fresh_until") is None else _parse_occurred_at(value["fresh_until"]),
+        "fresh_until": fresh,
         "quality": quality,
         "limitations": list(lim),
     }
@@ -422,7 +423,7 @@ def latest_observations(st: State, *, customer_id: str | None = None, customer_r
             continue
         if connector_id is not None and row.get("connector_id") != connector_id:
             continue
-        key = (row["connector_id"], str(row.get("customer_ref") or ""), obs["observation_key"])
+        key = observation_scope(row)
         previous = heads.get(key)
         if previous and obs["revision"] == previous["observation"]["revision"] and row != previous:
             raise ValueError("conflicting observation revision")

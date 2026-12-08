@@ -170,8 +170,8 @@ def ingest_uiii_proof(
     )
     connector = st.connectors.get(connector_id)
     if (
-        connector is None or connector.status != "active"
-        or connector.business_id != context.business_id
+        connector is None or connector.status != "active" or connector.product_key != "uiii"
+        or not connector.business_id or connector.business_id != context.business_id
         or not connector.bindings.get(context.customer_ref)
     ):
         return 403, "uiii_customer_or_business_binding_missing"
