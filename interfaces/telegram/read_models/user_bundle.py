@@ -146,7 +146,8 @@ def hydrate_world_state_user(state: Any, *, event_store: Any) -> Any:
     session = getattr(state, "session", None) or {}
     menu_only = isinstance(session, dict) and (
         (session.get("command") in {"/start", "/menu"} and not str(session.get("args") or "").strip())
-        or session.get("callback_data") in {"menu:main", "menu_main"})
+        or session.get("callback_data") in {"menu:main", "menu_main", "settings:menu", "cp:section:connect"}
+        or str(session.get("callback_data") or "").startswith(("cpm:", "cpe:", "cp:settings:", "sales:")))
     try:
         bundle = load_user_bundle(
             event_store=event_store, tenant_id=tenant_id, user_id=user_id,
@@ -157,11 +158,14 @@ def hydrate_world_state_user(state: Any, *, event_store: Any) -> Any:
         return state
     user = {**dict(getattr(state, "user", None) or {}),
             **{key: bundle[key] for key in _HYDRATED_USER_KEYS}}
+    user.pop("admin_metrics", None)
     try:
         from interfaces.telegram.read_models.admin_access import is_superadmin, load_admin_metrics
 
         if not menu_only and (is_superadmin(user_id) or "admin" in {str(role) for role in bundle["roles"]}):
+            admin_started = time.monotonic()
             user["admin_metrics"] = load_admin_metrics(event_store=event_store, tenant_id=tenant_id)
+            logging.getLogger(__name__).warning("telegram admin metrics hydration_ms=%d", int((time.monotonic() - admin_started) * 1000))
     except Exception:
         user.pop("admin_metrics", None)
     payments = bundle["payments"] if product_id else {"status": "none", "reason": "unscoped"}
