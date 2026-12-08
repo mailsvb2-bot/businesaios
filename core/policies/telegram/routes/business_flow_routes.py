@@ -189,6 +189,12 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
     "/xp_disable": ("business_admin@v1", "xp_disable", True),
     "/xp_feedback": ("business_admin@v1", "xp_feedback", True),
     "/xp_value": ("business_admin@v1", "xp_value", True),
+    "/xp_uiii_config": ("business_admin@v1", "xp_uiii_config", True),
+    "/xp_uiii_status": ("business_admin@v1", "xp_uiii_status", True),
+    "/xp_uiii_key_add": ("business_admin@v1", "xp_uiii_key_add", True),
+    "/xp_uiii_key_revoke": ("business_admin@v1", "xp_uiii_key_revoke", True),
+    "/xp_uiii_allow": ("business_admin@v1", "xp_uiii_allow", True),
+    "/xp_uiii_deny": ("business_admin@v1", "xp_uiii_deny", True),
     "/leads": ("sales_pipeline@v1", "list", True),
     "/lead_add": ("sales_pipeline@v1", "add", True),
     "/retention": ("sales_pipeline@v1", "retention", True),
@@ -255,6 +261,8 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if owner_only and not has_permission(ctx, "business_manage"):
         return None
     cap = 2400 if op in {"message_in", "send"} else (1200 if op in {"event_schedule", "quote", "ai_draft"} else 200)
+    if op.startswith("xp_uiii_") and len(args) > cap:
+        return None  # Reject rather than silently truncate public keys or rights.
     # P4-1b: Direct ops run against one business-bound cabinet connection: same trusted scope as sales.
     direct = op in {"ad_targets", "ad_target", "ad_creative", "ad_status", "ad_publish"}
     scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or direct or op.startswith("xp_") else {}

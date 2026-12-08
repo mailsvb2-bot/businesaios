@@ -464,7 +464,8 @@ def _panel(done, bk, op, arg, now, slots, facts, *, tenant_id, event_store, busi
 
 
 XP_OPS = frozenset(
-    {"xp_list", "xp_add", "xp_activate", "xp_bind", "xp_disable", "xp_feedback", "xp_value", "xp_ingest"}
+    {"xp_list", "xp_add", "xp_activate", "xp_bind", "xp_disable", "xp_feedback", "xp_value", "xp_ingest",
+     "xp_uiii_config", "xp_uiii_status", "xp_uiii_key_add", "xp_uiii_key_revoke", "xp_uiii_allow", "xp_uiii_deny"}
 )
 
 

@@ -571,13 +571,13 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         return _program_lesson_complete(body, env, event_store=event_store, idempotency_path=organization_idempotency_path, arg=arg)
     if op in XP_OPS:
         scope = current_execution_business_id()
-        if scope and (scope not in member_businesses(event_store, tenant_id=tenant_id, actor=required_str(body, "user_id"))
+        if (op.startswith("xp_uiii_") and not scope) or scope and (scope not in member_businesses(event_store, tenant_id=tenant_id, actor=required_str(body, "user_id"))
                       or not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage")):
             return {"ok": False, "status": "rejected", "reason": "xp_business_access_denied"}
         from crm.customer_registry import CustomerRegistry
 
         def xp_done(text, change=None):
-            if scope and change and (change.get("step") == "xp_bound" or change.get("observation")):
+            if scope and change and (change.get("step") == "xp_bound" or change.get("step") == "xp_uiii_rights" and change.get("allowed") or change.get("observation")):
                 if not CustomerRegistry.is_active_customer(event_store, tenant_id=tenant_id, business_id=scope,
                                                            customer_id=str(change.get("customer_id") or "")):
                     return {"ok": False, "status": "rejected", "reason": "xp_customer_inactive"}

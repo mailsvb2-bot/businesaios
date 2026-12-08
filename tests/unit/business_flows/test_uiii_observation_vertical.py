@@ -365,3 +365,40 @@ def test_owner_revocation_is_isolated_by_business():
     scoped = xp.replay(rows + other, business_id="b2")
     assert xp.value_snapshot(scoped)["active_observations"] == 1
     assert xp.value_snapshot(scoped)["revoked_observations"] == 0
+
+
+def test_owner_managed_uiii_grant_replay_and_revocation(monkeypatch):
+    import base64
+
+    from runtime.integration.external_product_secrets import resolve_uiii_grant
+
+    rows, cid = state()
+    def apply(op, *parts):
+        current = xp.replay(rows, business_id="b1")
+        _, fact = xp.manage_uiii(current, tenant_id="t1", op=op, parts=[cid, *parts])
+        if fact:
+            rows.append(fact)
+        return xp.replay(rows, business_id="b1").connectors[cid]
+
+    connector = apply("xp_uiii_config", "issuer", "audience", "controller", "purpose")
+    monkeypatch.setenv("XP_SECRET_UIII_GRANT", "{}")
+    with pytest.raises(ValueError):
+        resolve_uiii_grant(connector, tenant_id="t1", customer_ref="person-1")
+    key = base64.b64encode(b"k" * 32).decode()
+    apply("xp_uiii_key_add", "key1", key)
+    connector = apply("xp_uiii_allow", "person-1", "attendance")
+    context, keys = resolve_uiii_grant(connector, tenant_id="t1", customer_ref="person-1")
+    assert context.permitted_observation_kinds == frozenset({"attendance"})
+    assert keys == {("issuer", "key1"): b"k" * 32}
+    with pytest.raises(ValueError):
+        resolve_uiii_grant(connector, tenant_id="other", customer_ref="person-1")
+    connector = apply("xp_uiii_key_revoke", "key1")
+    with pytest.raises(ValueError):
+        resolve_uiii_grant(connector, tenant_id="t1", customer_ref="person-1")
+    with pytest.raises(ValueError):
+        apply("xp_uiii_key_add", "key1", key)
+    apply("xp_uiii_key_add", "key2", key)
+    connector = apply("xp_uiii_deny", "person-1")
+    with pytest.raises(ValueError):
+        resolve_uiii_grant(connector, tenant_id="t1", customer_ref="person-1")
+    assert xp.replay(rows, business_id="other").connectors == {}

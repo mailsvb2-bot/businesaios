@@ -44,14 +44,14 @@ def resolve_uiii_grant(connector, *, tenant_id: str, customer_ref: str, vault=No
     kind, _, name = connector.secret_ref.partition(":")
     if kind not in {"env", "vault"} or not name or not connector.business_id:
         raise ValueError("uiii_grant_unavailable")
-    raw = resolve_secret_ref(
+    raw = None if connector.uiii_grant is not None else resolve_secret_ref(
         f"{kind}:{name}_UIII_GRANT", tenant_id=tenant_id,
         connector_id=connector.connector_id, vault=vault,
     )
-    if not raw or len(raw) > 65536:
+    if connector.uiii_grant is None and (not raw or len(raw) > 65536):
         raise ValueError("uiii_grant_unavailable")
     try:
-        grant = json.loads(raw)
+        grant = connector.uiii_grant if connector.uiii_grant is not None else json.loads(raw)
         if not isinstance(grant, dict) or set(grant) != {
             "issuer", "audience", "controller_id", "purpose", "customers", "keys",
             "tenant_id", "business_id", "connection_id",

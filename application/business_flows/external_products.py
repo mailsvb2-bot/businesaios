@@ -7,6 +7,7 @@ Connectors hold only a secret *reference*; the runtime resolves it (never stored
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -57,6 +58,8 @@ class Connector:
     status: str = "pending"  # pending | active | disabled
     bindings: dict[str, str] = field(default_factory=dict)  # customer_ref -> customer_id
     business_id: str = ""
+    uiii_grant: dict[str, Any] | None = None
+    uiii_revoked_keys: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -79,6 +82,8 @@ def replay(payloads: list[dict[str, Any]], *, business_id: str = "", discover: b
         step, cid = p.get("step"), str(p.get("connector_id") or "")
         c = st.connectors.get(cid)
         if step == "xp_provisioned":
+            if c is not None and c.uiii_grant is not None:
+                continue
             st.connectors[cid] = Connector(
                 cid, p["product_key"], p["display_name"], p["secret_ref"],
                 business_id=str(p.get("business_id") or ""),
@@ -87,6 +92,18 @@ def replay(payloads: list[dict[str, Any]], *, business_id: str = "", discover: b
             c.status = "active" if step == "xp_activated" else "disabled"
         elif step == "xp_bound" and c:
             c.bindings[p["customer_ref"]] = p["customer_id"]
+        elif c and step == "xp_uiii_configured" and c.uiii_grant is None:
+            c.uiii_grant = {**p["configuration"], "keys": {}, "customers": {}}
+        elif c and c.uiii_grant is not None and step == "xp_uiii_key_added":
+            if p["kid"] not in c.uiii_revoked_keys:
+                c.uiii_grant["keys"].setdefault(p["kid"], p["public_key"])
+        elif c and c.uiii_grant is not None and step == "xp_uiii_key_revoked":
+            c.uiii_revoked_keys.add(p["kid"])
+            c.uiii_grant["keys"].pop(p["kid"], None)
+        elif c and c.uiii_grant is not None and step == "xp_uiii_rights":
+            c.uiii_grant["customers"][p["customer_ref"]] = {
+                "allowed": p["allowed"], "kinds": list(p["kinds"]), "revoked": [],
+            }
         elif step == "xp_event":
             old = st.receipts.get(p["receipt_id"])
             if old is not None:
@@ -126,7 +143,7 @@ def provision(
     if not _REF.fullmatch(str(secret_ref or "")):
         raise ValueError("нужна ссылка на секрет env:NAME или vault:NAME — сам секрет в чат не передавайте")
     cid = stable_id("xp", business_id, key) if business_id else stable_id("xp", key)
-    if cid in st.connectors and st.connectors[cid].status != "disabled":
+    if cid in st.connectors and (st.connectors[cid].status != "disabled" or st.connectors[cid].uiii_grant is not None):
         raise ValueError("коннектор уже есть")
     name = " ".join(str(display_name or key).split())[:120]
     return {
@@ -162,6 +179,52 @@ def bind(st: State, connector_id: str, *, customer_id: str, customer_ref: str) -
 
 def disable(st: State, connector_id: str) -> dict[str, Any]:
     return {"step": "xp_disabled", "connector_id": _get(st, connector_id).connector_id}
+
+
+def manage_uiii(st: State, *, tenant_id: str, op: str, parts: list[str]) -> tuple[str, dict[str, Any] | None]:
+    """Canonical XP fact transitions; only public verification keys are accepted."""
+    if not parts:
+        raise ValueError("Укажите ID коннектора")
+    c = _get(st, parts[0])
+    if c.product_key != "uiii" or not c.business_id:
+        raise ValueError("Требуется UIII-коннектор выбранного бизнеса")
+    fact = {"connector_id": c.connector_id, "business_id": c.business_id}
+    grant = c.uiii_grant
+    if op == "xp_uiii_status":
+        if grant is None:
+            return "UIII: конфигурация сервера; /xp_uiii_config ID issuer audience controller purpose переключает на управление владельцем (без переноса прежних разрешений).", None
+        keys = ", ".join(sorted(grant["keys"])[:20]) or "нет"
+        allowed = sum(item["allowed"] for item in grant["customers"].values())
+        return f"UIII: {c.status}; ключи: {keys}; разрешено клиентов: {allowed}; отозвано ключей: {len(c.uiii_revoked_keys)}", None
+    if op == "xp_uiii_config":
+        if grant is not None or len(parts) != 5 or any(not re.fullmatch(r"[A-Za-z0-9_.:/@-]{1,120}", v) for v in parts[1:]):
+            raise ValueError("Нужна новая конфигурация: ID issuer audience controller purpose")
+        configuration = dict(zip(("issuer", "audience", "controller_id", "purpose"), parts[1:], strict=True))
+        configuration.update(tenant_id=tenant_id, business_id=c.business_id, connection_id=c.connector_id)
+        return "UIII: управляемая конфигурация создана; доступ закрыт до добавления ключей и прав", {**fact, "step": "xp_uiii_configured", "configuration": configuration}
+    if grant is None:
+        raise ValueError("Сначала настройте /xp_uiii_config")
+    if op in {"xp_uiii_key_add", "xp_uiii_key_revoke"}:
+        if len(parts) != (3 if op.endswith("add") else 2) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", parts[1]):
+            raise ValueError("ID kid [открытый Ed25519-ключ base64]")
+        kid = parts[1]
+        if op.endswith("revoke"):
+            return "Ключ отозван", {**fact, "step": "xp_uiii_key_revoked", "kid": kid}
+        try:
+            key = base64.b64decode(parts[2], validate=True)
+        except ValueError:
+            raise ValueError("Неверный формат открытого ключа") from None
+        if len(key) != 32 or kid in c.uiii_revoked_keys or grant["keys"].get(kid) not in (None, parts[2]):
+            raise ValueError("Нужен новый kid и 32-байтный открытый ключ")
+        return "Открытый ключ зарегистрирован", {**fact, "step": "xp_uiii_key_added", "kid": kid, "public_key": parts[2]}
+    if op not in {"xp_uiii_allow", "xp_uiii_deny"} or len(parts) < 2 or not c.bindings.get(parts[1]):
+        raise ValueError("Нужна привязка клиента: /xp_bind")
+    allowed = op == "xp_uiii_allow"
+    kinds = sorted(set(parts[2:]))
+    if (allowed and (not kinds or len(kinds) > 32 or any(not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", k) for k in kinds))) or (not allowed and kinds):
+        raise ValueError("Укажите разрешённые типы наблюдений либо только ID клиента для запрета")
+    return "Права обновлены", {**fact, "step": "xp_uiii_rights", "customer_ref": parts[1],
+                              "customer_id": c.bindings[parts[1]], "allowed": allowed, "kinds": kinds}
 
 
 def record_feedback(st: State, receipt_id: str, feedback: str) -> dict[str, Any]:

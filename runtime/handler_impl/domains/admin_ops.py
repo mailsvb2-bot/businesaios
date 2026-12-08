@@ -503,13 +503,16 @@ def _external_products(done, op, arg, facts_, *, tenant_id, body, now_ms, vault=
             raise ValueError(usage)
         return parts
 
+    if op.startswith("xp_uiii_"):
+        text, change = xp.manage_uiii(st, tenant_id=tenant_id, op=op, parts=parts)
+        return done(text, change)
     if op == "xp_list":
         rows = [
             f"• {c.connector_id} · {c.product_key} · {c.status} · {c.display_name} · scope={c.business_id or 'legacy'}"
             for c in st.connectors.values()
         ]
         return done(
-            "🔌 Внешние продукты\n\n" + ("\n".join(rows) or "Коннекторов нет. /xp_add key env:SECRET_NAME Название")
+            "🔌 Внешние продукты\n\n" + ("\n".join(rows) or "Коннекторов нет. /xp_add key env:SECRET_NAME Название")\n            + "\n\nUIII: /xp_uiii_status ID\n/xp_uiii_config ID issuer audience controller purpose\n/xp_uiii_key_add ID kid public_key_base64\n/xp_uiii_key_revoke ID kid\n/xp_uiii_allow ID customer_ref kinds...\n/xp_uiii_deny ID customer_ref"
         )
     if op == "xp_add":
         p = need(2, "/xp_add key env:NAME|vault:NAME [название]")
