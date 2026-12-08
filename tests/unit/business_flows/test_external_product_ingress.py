@@ -73,3 +73,23 @@ def test_http_route_maps_status() -> None:
     r = c.post("/businesaios/webhooks/xp/xp_1", content=b'{"a":1}', headers={"X-Businesaios-Signature": "s"})
     assert r.status_code == 202 and r.json() == {"status": "accepted"}
     assert calls[-1]["raw_body"] == b'{"a":1}' and calls[-1]["headers"]["x-businesaios-signature"] == "s"
+
+
+def test_http_route_bounds_body_before_ingress_and_preserves_jws_headers():
+    calls = []
+    def ingest(**kw):
+        calls.append(kw)
+        return 202, "accepted"
+    router = APIRouter()
+    register_external_product_webhook_routes(router=router, ingest=ingest)
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    url = "/businesaios/webhooks/xp/xp_1"
+    headers = {"Content-Type": "application/jose; charset=ascii", "X-UIII-Customer-Ref": "person-1"}
+    assert client.post(url, content=b"x" * 65537).status_code == 413
+    assert client.post(url, content=b"x" * 96001, headers=headers).status_code == 413
+    assert calls == []
+    assert client.post(url, content=b"x" * 96000, headers=headers).status_code == 202
+    assert calls[0]["headers"]["x-uiii-customer-ref"] == "person-1"
+    assert calls[0]["raw_body"] == b"x" * 96000
