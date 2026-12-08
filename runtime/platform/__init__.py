@@ -26,28 +26,28 @@ def _kernel(name, argtypes):
     return fn
 
 
+def _scalar(name, argtypes, args, result_type, error, validate):
+    fn = _kernel(name, [*argtypes, c.POINTER(result_type)])
+    if fn is None:
+        return None
+    out = result_type()
+    if fn(*args, c.byref(out)) or not validate(out.value):
+        raise ValueError(error)
+    return out.value
+
+
 def amount_delta(before: int, after: int) -> int | None:
     if not all(type(x) is int and 0 <= x <= 2**63 - 1 for x in (before, after)):
         raise ValueError("UIII_AMOUNT_OUT_OF_RANGE")
-    fn = _kernel("uiii_amount_delta_v1", [c.c_int64, c.c_int64, c.POINTER(c.c_int64)])
-    if fn is None:
-        return None
-    out = c.c_int64()
-    if fn(before, after, c.byref(out)):
-        raise ValueError("UIII_AMOUNT_INVALID")
-    return out.value
+    return _scalar("uiii_amount_delta_v1", [c.c_int64] * 2, (before, after),
+                   c.c_int64, "UIII_AMOUNT_INVALID", lambda v: v == after - before)
 
 
 def spend_total(used: float, estimated: float) -> float | None:
     if not all(isfinite(x) and x >= 0 for x in (used, estimated)) or not isfinite(used + estimated):
         raise ValueError("UIII_SPEND_INVALID")
-    fn = _kernel("uiii_spend_total_v1", [c.c_double, c.c_double, c.POINTER(c.c_double)])
-    if fn is None:
-        return None
-    out = c.c_double()
-    if fn(used, estimated, c.byref(out)) or not isfinite(out.value) or out.value < 0:
-        raise ValueError("UIII_SPEND_INVALID")
-    return out.value
+    return _scalar("uiii_spend_total_v1", [c.c_double] * 2, (used, estimated),
+                   c.c_double, "UIII_SPEND_INVALID", lambda v: v == used + estimated)
 
 
 def trend(values: list[float]) -> tuple[float, float] | None:
@@ -84,13 +84,8 @@ def uplift(cc: int, ce: int, tc: int, te: int) -> float | None:
         return None
     if not (0 < ce and 0 < te and cc <= ce and tc <= te):
         return None
-    fn = _kernel("uiii_uplift_v1", [c.c_uint64] * 4 + [c.POINTER(c.c_double)])
-    if fn is None:
-        return None
-    out = c.c_double()
-    if fn(cc, ce, tc, te, c.byref(out)) or not isfinite(out.value):
-        raise ValueError("UIII_UPLIFT_INVALID")
-    return out.value
+    return _scalar("uiii_uplift_v1", [c.c_uint64] * 4, (cc, ce, tc, te),
+                   c.c_double, "UIII_UPLIFT_INVALID", isfinite)
 
 
 def distinct_evidence(identities: list[tuple[str, ...]]) -> int | None:
