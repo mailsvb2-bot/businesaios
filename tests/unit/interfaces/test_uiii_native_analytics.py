@@ -26,7 +26,7 @@ def test_real_native_calculation_parity(monkeypatch):
         native.spend_total(-1, 1)
     args = dict(control_conversions=2, control_exposures=20,
                 treatment_conversions=4, treatment_exposures=20)
-    actual = UpliftEvaluator().evaluate(**args)
+    actual = UpliftEvaluator(native=native.uplift).evaluate(**args)
     monkeypatch.delenv("BAIOS_UIII_ANALYTICS_LIBRARY")
     assert actual == pytest.approx(UpliftEvaluator().evaluate(**args))
 
@@ -36,3 +36,15 @@ def test_diagnostics_reports_unconfigured_and_broken_library(monkeypatch):
     assert native.diagnostics()["status"] == "python_compatibility"
     monkeypatch.setenv("BAIOS_UIII_ANALYTICS_LIBRARY", "/nonexistent/uiii.so")
     assert native.diagnostics()["status"] == "native_failed"
+
+
+def test_uplift_injected_kernel_and_fallback():
+    args = dict(control_conversions=2, control_exposures=20,
+                treatment_conversions=4, treatment_exposures=20)
+    calls = []
+    def kernel(*values):
+        calls.append(values)
+        return 1.0
+    assert UpliftEvaluator(native=kernel).evaluate(**args) == 1.0
+    assert calls == [(2, 20, 4, 20)]
+    assert UpliftEvaluator(native=lambda *_: None).evaluate(**args) == UpliftEvaluator().evaluate(**args)
