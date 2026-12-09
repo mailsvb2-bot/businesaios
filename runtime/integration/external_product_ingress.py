@@ -129,19 +129,13 @@ def _ingest_signed(
     except ValueError:
         return 409, "external_product_event_conflict"
     if verified_uiii and pending_fact is None:
-        receipt = scoped.receipts[receipt_id]
-        if receipt.get("customer_id") != connector.bindings.get(event.get("customer_ref") or ""):
-            return 409, "uiii_receipt_customer_binding_changed"
-        return 202, "accepted"
-    state = world_state(tenant_id=tenant_id, owner_user_id=owner_user_id, connector_id=cid, raw_body=raw_body,
-                        headers=headers, now_ms=now, business_id=connector.business_id)  # fmt: skip
-    execute_runtime_decision(issuer=core, executor=executor, state=state)
-    # Dispatch is not evidence of persistence. Read back through the same XP
-    # projection and require the exact connector, event and signed body.
-    stored = xp.replay(
-        flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"),
-        business_id=connector.business_id,
-    )
+        stored = scoped
+    else:
+        state = world_state(tenant_id=tenant_id, owner_user_id=owner_user_id, connector_id=cid, raw_body=raw_body,
+                            headers=headers, now_ms=now, business_id=connector.business_id)  # fmt: skip
+        execute_runtime_decision(issuer=core, executor=executor, state=state)
+        stored = xp.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"),
+                           business_id=connector.business_id)
     receipt = stored.receipts.get(receipt_id)
     if receipt is None:
         return 503, "external_product_receipt_unconfirmed"
@@ -150,6 +144,11 @@ def _ingest_signed(
     if verified_uiii and receipt.get("customer_id") != connector.bindings.get(event.get("customer_ref") or ""):
         return 409, "uiii_receipt_customer_binding_changed"
     return 202, "accepted"
+
+
+def _discover_connector(event_store, tenant_id, connector_id):
+    return xp.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"),
+                     discover=True).connectors.get(connector_id)
 
 
 def ingest_uiii_proof(
@@ -171,11 +170,7 @@ def ingest_uiii_proof(
     when = datetime.fromtimestamp(now / 1000, UTC)
     if tenant_id != context.tenant_id or connector_id != context.connection_id:
         return 403, "uiii_connection_scope_mismatch"
-    st = xp.replay(
-        flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"),
-        discover=True,
-    )
-    connector = st.connectors.get(connector_id)
+    connector = _discover_connector(event_store, tenant_id, connector_id)
     if (
         connector is None or connector.status != "active" or connector.product_key != "uiii"
         or not connector.business_id or connector.business_id != context.business_id
@@ -228,11 +223,7 @@ def ingest_provider_proof(
         compact_jws = raw_body.decode("ascii")
     except UnicodeError:
         return 422, "uiii_proof_invalid"
-    st = xp.replay(
-        flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"),
-        discover=True,
-    )
-    connector = st.connectors.get(connector_id)
+    connector = _discover_connector(event_store, tenant_id, connector_id)
     if (connector is None or connector.status != "active"
             or connector.product_key != "uiii" or not connector.bindings.get(customer_ref)):
         return 403, "uiii_connector_or_customer_denied"

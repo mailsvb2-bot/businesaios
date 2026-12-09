@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
 from threading import Barrier
+from uuid import uuid4
 
 from observability.platform.decision_archive.postgres_decision_archive import PostgresDecisionArchive
 from observability.platform.snapshot_store.postgres_snapshot_store import PostgresSnapshotStore
@@ -20,7 +21,6 @@ from runtime.platform.postgres_contract import (
 )
 from runtime.platform.postgres_migration_runner import apply_postgres_migrations
 from runtime.platform.postgres_port import PostgresPort
-from runtime.platform.postgres_xp_observation_probe import prove_xp_observation_transactions
 
 
 @dataclass(frozen=True)
@@ -46,21 +46,19 @@ def _runtime_adapters_ready(dsn: str) -> bool:
 
 
 def _rows_to_names(rows: object) -> tuple[str, ...]:
-    names: list[str] = []
+    names: set[str] = set()
     for row in rows or []:  # type: ignore[assignment]
         try:
-            names.append(str(row[0]))
+            names.add(str(row[0]))
         except Exception:
             continue
-    return tuple(sorted(set(names)))
+    return tuple(sorted(names))
 
 
 def _schema_objects(port: PostgresPort) -> tuple[str, ...]:
     rows = port.fetchall(
-        """
-        SELECT table_name FROM information_schema.tables
-        WHERE table_schema = 'public' AND table_name = ANY(%s);
-        """,
+        "SELECT table_name FROM information_schema.tables "
+        "WHERE table_schema = 'public' AND table_name = ANY(%s); ",
         (list(REQUIRED_SCHEMA_OBJECTS),),
     )
     return _rows_to_names(rows)
@@ -75,58 +73,53 @@ def _migrations(port: PostgresPort) -> tuple[str, ...]:
         return ()
 
 
-def _event_store_roundtrip(port: PostgresPort, *, tenant_id: str, proof_id: str) -> bool:
+def _event_store_roundtrip(dsn: str, *, tenant_id: str, proof_id: str) -> bool:
     event_id = f"pg-live-event-{proof_id}"
+    with PostgresEventStore(dsn, enabled=True) as store:
+        store.append_event(event_id=event_id, tenant_id=tenant_id, user_id="system",
+                           source="postgres_live_probe", event_type="PostgresLiveProbeEvent", timestamp_ms=1,
+                           decision_id=f"decision-{proof_id}", correlation_id=f"corr-{proof_id}",
+                           payload={"proof_id": proof_id})
+        return any(row["event_id"] == event_id and row["payload"].get("proof_id") == proof_id
+                   for row in store.iter_events(tenant_id=tenant_id, event_type="PostgresLiveProbeEvent"))
+
+
+def _parallel_pair(attempt, names):
+    barrier = Barrier(len(names))
+
+    def synchronized(name):
+        barrier.wait(timeout=15)
+        return attempt(name)
+
+    with ThreadPoolExecutor(max_workers=len(names)) as executor:
+        futures = [executor.submit(synchronized, name) for name in names]
+        return [future.result(timeout=30) for future in futures]
+
+
+def _insert_probe_outbox(port, *, outbox_id, tenant_id, idempotency_key, payload, concurrent=False):
+    conflict = "idempotency_key" if concurrent else "outbox_id"
     port.execute(
-        """
-        INSERT INTO events (event_id, tenant_id, user_id, source, event_type, timestamp_ms, decision_id, correlation_id, payload_json)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
-        ON CONFLICT (event_id) DO NOTHING;
-        """,
-        (
-            event_id,
-            tenant_id,
-            "system",
-            "postgres_live_probe",
-            "PostgresLiveProbeEvent",
-            1,
-            f"decision-{proof_id}",
-            f"corr-{proof_id}",
-            json.dumps({"proof_id": proof_id}, sort_keys=True),
-        ),
+        f"INSERT INTO runtime_outbox (outbox_id, tenant_id, idempotency_key, status, payload_json) "
+        f"VALUES (%s,%s,%s,%s,%s) ON CONFLICT ({conflict}) DO NOTHING;",
+        (outbox_id, tenant_id, idempotency_key, "pending", json.dumps(payload, sort_keys=True)),
     )
-    port.commit()
-    row = port.fetchone("SELECT payload_json FROM events WHERE event_id = %s AND tenant_id = %s;", (event_id, tenant_id))
-    if not row:
-        return False
-    return json.loads(row[0] or "{}").get("proof_id") == proof_id
 
 
 def _outbox_roundtrip(port: PostgresPort, *, tenant_id: str, proof_id: str) -> bool:
     outbox_id = f"pg-live-outbox-{proof_id}"
     idem = f"pg-live-idem-{proof_id}"
+    _insert_probe_outbox(port, outbox_id=outbox_id, tenant_id=tenant_id,
+                         idempotency_key=idem, payload={"proof_id": proof_id})
     port.execute(
-        """
-        INSERT INTO runtime_outbox (outbox_id, tenant_id, idempotency_key, status, payload_json)
-        VALUES (%s,%s,%s,%s,%s)
-        ON CONFLICT (outbox_id) DO NOTHING;
-        """,
-        (outbox_id, tenant_id, idem, "pending", json.dumps({"proof_id": proof_id}, sort_keys=True)),
-    )
-    port.execute(
-        """
-        UPDATE runtime_outbox
-        SET status = 'claimed', claimed_at = NOW(), updated_at = NOW()
-        WHERE outbox_id = %s AND status IN ('pending', 'claimed');
-        """,
+        "UPDATE runtime_outbox "
+        "SET status = 'claimed', claimed_at = NOW(), updated_at = NOW() "
+        "WHERE outbox_id = %s AND status IN ('pending', 'claimed'); ",
         (outbox_id,),
     )
     port.execute(
-        """
-        UPDATE runtime_outbox
-        SET status = 'verified', dispatched_at = COALESCE(dispatched_at, NOW()), verified_at = NOW(), updated_at = NOW()
-        WHERE outbox_id = %s AND status = 'claimed';
-        """,
+        "UPDATE runtime_outbox "
+        "SET status = 'verified', dispatched_at = COALESCE(dispatched_at, NOW()), verified_at = NOW(), updated_at = NOW() "
+        "WHERE outbox_id = %s AND status = 'claimed'; ",
         (outbox_id,),
     )
     port.commit()
@@ -149,38 +142,18 @@ def _outbox_concurrent_idempotency_roundtrip(
     port.execute("DELETE FROM runtime_outbox WHERE idempotency_key = %s;", (idempotency_key,))
     port.commit()
 
-    barrier = Barrier(len(outbox_ids))
-
     def _attempt_insert(outbox_id: str) -> None:
         with PostgresPort(dsn, application_name="businesaios-postgres-live-concurrency") as candidate:
-            barrier.wait(timeout=15)
-            candidate.execute(
-                """
-                INSERT INTO runtime_outbox (outbox_id, tenant_id, idempotency_key, status, payload_json)
-                VALUES (%s,%s,%s,%s,%s)
-                ON CONFLICT (idempotency_key) DO NOTHING;
-                """,
-                (
-                    outbox_id,
-                    tenant_id,
-                    idempotency_key,
-                    "pending",
-                    json.dumps({"proof_id": proof_id, "candidate": outbox_id}, sort_keys=True),
-                ),
-            )
+            _insert_probe_outbox(candidate, outbox_id=outbox_id, tenant_id=tenant_id,
+                                 idempotency_key=idempotency_key, concurrent=True,
+                                 payload={"proof_id": proof_id, "candidate": outbox_id})
             candidate.commit()
 
-    with ThreadPoolExecutor(max_workers=len(outbox_ids), thread_name_prefix="postgres-live-idempotency") as executor:
-        futures = [executor.submit(_attempt_insert, outbox_id) for outbox_id in outbox_ids]
-        for future in futures:
-            future.result()
-
+    _parallel_pair(_attempt_insert, outbox_ids)
     row = port.fetchone(
-        """
-        SELECT COUNT(*), MIN(outbox_id)
-        FROM runtime_outbox
-        WHERE idempotency_key = %s;
-        """,
+        "SELECT COUNT(*), MIN(outbox_id) "
+        "FROM runtime_outbox "
+        "WHERE idempotency_key = %s; ",
         (idempotency_key,),
     )
     return bool(row and int(row[0]) == 1 and str(row[1]) in outbox_ids)
@@ -200,19 +173,15 @@ def _recovery_roundtrip(port: PostgresPort, *, tenant_id: str, proof_id: str) ->
         )
     ).value
     port.execute(
-        """
-        INSERT INTO execution_ledger (ledger_id, tenant_id, decision_id, idempotency_key, ledger_marked, dispatch_claimed, handler_dispatched, effect_verified)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-        ON CONFLICT (ledger_id) DO NOTHING;
-        """,
+        "INSERT INTO execution_ledger (ledger_id, tenant_id, decision_id, idempotency_key, ledger_marked, dispatch_claimed, handler_dispatched, effect_verified) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) "
+        "ON CONFLICT (ledger_id) DO NOTHING; ",
         (ledger_id, tenant_id, f"decision-{proof_id}", f"recovery-idem-{proof_id}", True, False, False, False),
     )
     port.execute(
-        """
-        INSERT INTO recovery_queue (recovery_id, tenant_id, ledger_id, required_action, status, payload_json)
-        VALUES (%s,%s,%s,%s,%s,%s)
-        ON CONFLICT (recovery_id) DO NOTHING;
-        """,
+        "INSERT INTO recovery_queue (recovery_id, tenant_id, ledger_id, required_action, status, payload_json) "
+        "VALUES (%s,%s,%s,%s,%s,%s) "
+        "ON CONFLICT (recovery_id) DO NOTHING; ",
         (recovery_id, tenant_id, ledger_id, action, "pending", json.dumps({"proof_id": proof_id}, sort_keys=True)),
     )
     port.commit()
@@ -228,10 +197,8 @@ def _rollback_roundtrip(port: PostgresPort, *, tenant_id: str, proof_id: str) ->
     )
     port.commit()
     port.execute(
-        """
-        INSERT INTO runtime_snapshots (snapshot_id, tenant_id, snapshot_type, payload_json)
-        VALUES (%s,%s,%s,%s);
-        """,
+        "INSERT INTO runtime_snapshots (snapshot_id, tenant_id, snapshot_type, payload_json) "
+        "VALUES (%s,%s,%s,%s); ",
         (snapshot_id, tenant_id, "rollback_probe", json.dumps({"proof_id": proof_id}, sort_keys=True)),
     )
     port.rollback()
@@ -243,16 +210,14 @@ def _ledger_chain_verification(port: PostgresPort, *, tenant_id: str, proof_id: 
     ledger_id = f"pg-live-chain-{proof_id}"
     idempotency_key = f"pg-live-chain-idem-{proof_id}"
     port.execute(
-        """
-        INSERT INTO execution_ledger (ledger_id, tenant_id, decision_id, idempotency_key, ledger_marked, dispatch_claimed, handler_dispatched, effect_verified)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-        ON CONFLICT (ledger_id) DO UPDATE SET
-          ledger_marked = EXCLUDED.ledger_marked,
-          dispatch_claimed = FALSE,
-          handler_dispatched = FALSE,
-          effect_verified = FALSE,
-          updated_at = NOW();
-        """,
+        "INSERT INTO execution_ledger (ledger_id, tenant_id, decision_id, idempotency_key, ledger_marked, dispatch_claimed, handler_dispatched, effect_verified) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) "
+        "ON CONFLICT (ledger_id) DO UPDATE SET "
+        "ledger_marked = EXCLUDED.ledger_marked, "
+        "dispatch_claimed = FALSE, "
+        "handler_dispatched = FALSE, "
+        "effect_verified = FALSE, "
+        "updated_at = NOW(); ",
         (ledger_id, tenant_id, f"decision-chain-{proof_id}", idempotency_key, True, False, False, False),
     )
     port.execute("UPDATE execution_ledger SET dispatch_claimed = TRUE, updated_at = NOW() WHERE ledger_id = %s AND ledger_marked = TRUE;", (ledger_id,))
@@ -260,13 +225,69 @@ def _ledger_chain_verification(port: PostgresPort, *, tenant_id: str, proof_id: 
     port.execute("UPDATE execution_ledger SET effect_verified = TRUE, updated_at = NOW() WHERE ledger_id = %s AND handler_dispatched = TRUE;", (ledger_id,))
     port.commit()
     row = port.fetchone(
-        """
-        SELECT ledger_marked, dispatch_claimed, handler_dispatched, effect_verified
-        FROM execution_ledger WHERE ledger_id = %s AND tenant_id = %s;
-        """,
+        "SELECT ledger_marked, dispatch_claimed, handler_dispatched, effect_verified "
+        "FROM execution_ledger WHERE ledger_id = %s AND tenant_id = %s; ",
         (ledger_id, tenant_id),
     )
     return bool(row and tuple(row) == (True, True, True, True))
+
+
+def prove_xp_observation_transactions(dsn: str) -> dict[str, bool]:
+    """Use isolated synthetic tenants; never touch existing business records."""
+    token = uuid4().hex
+    tenant = f"ci-xp-{token}"
+    other = f"{tenant}-other"
+
+    def fact(revision, name, previous=None):
+        return {
+            "step": "xp_event", "business_id": "proof-business", "connector_id": "proof-connector",
+            "customer_ref": "proof-customer", "customer_id": "proof-customer",
+            "receipt_id": f"receipt-{name}", "external_event_id": name,
+            "payload_fingerprint": name,
+            "observation": {"observation_key": "proof-signal", "revision": revision,
+                            "supersedes_external_event_id": previous, "state": "active"},
+        }
+
+    def append(scope, payload, event_id):
+        with PostgresEventStore(dsn, enabled=True) as store:
+            store.append_event(event_id=f"{token}-{event_id}", tenant_id=scope,
+                               user_id="system", source="postgres_live_probe",
+                               event_type="business_admin@v1", timestamp_ms=1,
+                               decision_id=f"proof-{token}", correlation_id=token, payload=payload)
+
+    def rejected(scope, payload, event_id):
+        try:
+            append(scope, payload, event_id)
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) in {"23505", "23514"}:
+                return True
+            raise
+        return False
+
+    initial = fact(1, "initial")
+    append(tenant, initial, "initial")
+    duplicate = rejected(tenant, initial, "duplicate")
+
+    def contender(name):
+        return rejected(tenant, fact(2, name, "initial"), name)
+
+    fork = _parallel_pair(contender, ("left", "right")).count(True) == 1
+
+    with PostgresEventStore(dsn, enabled=True) as reopened:
+        rows = list(reopened.iter_events(tenant_id=tenant, event_type="business_admin@v1"))
+    heads = [row["payload"] for row in rows if row["payload"]["observation"]["revision"] == 2]
+    durable = len(rows) == 2 and len(heads) == 1
+    append(tenant, {"step": "xp_feedback", "business_id": "proof-business",
+                    "receipt_id": initial["receipt_id"], "feedback": "revoked"}, "revocation")
+    revoked = durable and rejected(tenant, fact(3, "after-revocation", heads[0]["external_event_id"]),
+                                    "after-revocation")
+    append(other, initial, "other")
+    with PostgresEventStore(dsn, enabled=True) as reopened:
+        isolation = (reopened.count_events(tenant_id=other, event_type="business_admin@v1") == 1
+                     and reopened.count_events(tenant_id=tenant, event_type="business_admin@v1") == 3)
+    return {"duplicate_receipt_rejected": duplicate, "concurrent_fork_rejected": fork,
+            "durable_head_reopened": durable, "revoked_lineage_rejected": revoked,
+            "tenant_isolation": isolation}
 
 
 def run_postgres_live_probe(config: PostgresLiveProbeConfig) -> dict[str, object]:
@@ -277,18 +298,10 @@ def run_postgres_live_probe(config: PostgresLiveProbeConfig) -> dict[str, object
         live_ok = port.ping() and runtime_adapters_ok
         schema = _schema_objects(port)
         migrations = _migrations(port)
-        event_ok = _event_store_roundtrip(port, tenant_id=config.tenant_id, proof_id=config.proof_id) if "events" in schema else False
+        event_ok = _event_store_roundtrip(config.dsn, tenant_id=config.tenant_id, proof_id=config.proof_id) if "events" in schema else False
         outbox_state_ok = _outbox_roundtrip(port, tenant_id=config.tenant_id, proof_id=config.proof_id) if "runtime_outbox" in schema else False
-        outbox_concurrency_ok = (
-            _outbox_concurrent_idempotency_roundtrip(
-                port,
-                dsn=config.dsn,
-                tenant_id=config.tenant_id,
-                proof_id=config.proof_id,
-            )
-            if "runtime_outbox" in schema
-            else False
-        )
+        outbox_concurrency_ok = "runtime_outbox" in schema and _outbox_concurrent_idempotency_roundtrip(
+            port, dsn=config.dsn, tenant_id=config.tenant_id, proof_id=config.proof_id)
         recovery_ok = _recovery_roundtrip(port, tenant_id=config.tenant_id, proof_id=config.proof_id) if "recovery_queue" in schema else False
         rollback_ok = _rollback_roundtrip(port, tenant_id=config.tenant_id, proof_id=config.proof_id) if "runtime_snapshots" in schema else False
         ledger_chain_ok = _ledger_chain_verification(port, tenant_id=config.tenant_id, proof_id=config.proof_id) if "execution_ledger" in schema else False
