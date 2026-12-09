@@ -3,7 +3,6 @@ from __future__ import annotations
 import ast
 import json
 import re
-import subprocess
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
@@ -18,6 +17,7 @@ from application.admin.platform_control_center.support import (
     patch_template_for,
     stop_condition_text,
 )
+from scripts.ci.repository_sources import matches_verified_checkout
 
 CANON_PLATFORM_CONTROL_CENTER_REMEDIATION_WORKFLOW_ASSEMBLER = True
 
@@ -62,33 +62,12 @@ class RemediationWorkflowAssembler:
                 or not 0 <= evidence["after"] < evidence["before"]
             ):
                 return unavailable
-            head_matches = self._matches_current_checkout(base, patch, evidence["status"])
+            head_matches = matches_verified_checkout(self.repo_root, base=base, patch=patch, candidate_status=evidence["status"])
             return {key: evidence[key] for key in (
                 "status", "base_sha", "patch_sha256", "gate", "before", "after", "applied_to_source"
             )} | {"provenance": "local_operator_artifact", "current_head_verified": head_matches, "head_binding": "matched" if head_matches else "unverified_or_stale"}
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             return unavailable
-
-    def _matches_current_checkout(self, base: str, patch: bytes, candidate_status: str) -> bool:
-        """A verified candidate is not proof that the deployed revision passed CI."""
-        def git(*args: str):
-            return subprocess.run(
-                ["git", "-C", str(self.repo_root), *args],
-                capture_output=True, timeout=5, check=False,
-            )
-        try:
-            head = git("rev-parse", "HEAD")
-            status = git("status", "--porcelain", "--untracked-files=all")
-            if head.returncode or status.returncode or head.stdout.strip().decode("ascii") != base:
-                return False
-            if candidate_status == "verified_candidate":
-                return not status.stdout.strip()
-            staged = git("diff", "--cached", "--binary", "HEAD", "--")
-            unstaged = git("diff", "--binary", "--")
-            return (staged.returncode == unstaged.returncode == 0 and staged.stdout == patch
-                    and not unstaged.stdout and not any(line.startswith(b"??") for line in status.stdout.splitlines()))
-        except (OSError, UnicodeError, subprocess.SubprocessError):
-            return False
 
     def file_meta(self, file_path: str) -> dict[str, Any]:
         target = self.repo_root / file_path

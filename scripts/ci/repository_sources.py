@@ -96,8 +96,44 @@ def read_python_source(
     return payload.decode("utf-8")
 
 
+def matches_verified_checkout(root: Path, *, base: str, patch: bytes, candidate_status: str) -> bool:
+    """Check local candidate binding using the existing bounded CI command owner.
+
+    No commands or arguments are supplied by the caller beyond the checkout root.
+    A matching candidate is not proof of a deployed revision.
+    """
+    from scripts.ci.subprocess_io import run_command
+
+    def git(*args: str):
+        return run_command(
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
+            cwd=root, timeout=5, echo_output=False,
+        )
+
+    if candidate_status not in {"verified_candidate", "staged_candidate"}:
+        return False
+    try:
+        top = git("rev-parse", "--show-toplevel")
+        head = git("rev-parse", "HEAD")
+        status = git("status", "--porcelain", "--untracked-files=all")
+        if (top.returncode or head.returncode or status.returncode
+                or Path(top.stdout.strip()).resolve() != root.resolve()
+                or head.stdout.strip() != base):
+            return False
+        if candidate_status == "verified_candidate":
+            return not status.stdout.strip()
+        staged = git("diff", "--no-ext-diff", "--no-textconv", "--cached", "--binary", "HEAD", "--")
+        unstaged = git("diff", "--no-ext-diff", "--no-textconv", "--binary", "--")
+        return (staged.returncode == unstaged.returncode == 0
+                and staged.stdout.encode("utf-8") == patch and not unstaged.stdout
+                and not any(line.startswith("??") for line in status.stdout.splitlines()))
+    except (OSError, UnicodeError, ValueError):
+        return False
+
+
 __all__ = [
     "CANON_BOUNDED_REPOSITORY_SOURCE_SCAN",
     "iter_repository_python_files",
     "read_python_source",
+    "matches_verified_checkout",
 ]

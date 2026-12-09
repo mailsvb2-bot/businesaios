@@ -155,3 +155,34 @@ def test_snapshot_capture_and_read_only_history(tmp_path):
     assert service.build_risk_trends(tenant_id="t_1")["trend_available"] is True
     assert service.build_risk_trends(tenant_id="ta1")["trend_available"] is False
     assert len(store.list_history(snapshot_name="t_1:latest")) == 1
+
+
+
+def test_engineering_checkout_binding_uses_real_git_and_rejects_stale_base(tmp_path):
+    import subprocess
+
+    import pytest
+
+    from scripts.ci.repository_sources import matches_verified_checkout
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True)
+
+    try:
+        git("init", "-q")
+    except FileNotFoundError:
+        pytest.skip("git unavailable")
+    source = tmp_path / "source.py"
+    source.write_text("x = 1\n", encoding="utf-8")
+    git("add", "source.py")
+    git("-c", "user.name=Proof", "-c", "user.email=proof@example.test", "commit", "-qm", "base")
+    base = git("rev-parse", "HEAD").strip()
+    source.write_text("x = 2\n", encoding="utf-8")
+    patch = git("diff", "--binary", "HEAD", "--").encode("utf-8")
+    assert not matches_verified_checkout(tmp_path, base=base, patch=patch, candidate_status="verified_candidate")
+    git("add", "source.py")
+    assert matches_verified_checkout(tmp_path, base=base, patch=patch, candidate_status="staged_candidate")
+    assert not matches_verified_checkout(tmp_path, base=base, patch=patch + b"bad", candidate_status="staged_candidate")
+    git("-c", "user.name=Proof", "-c", "user.email=proof@example.test", "commit", "-qm", "next")
+    assert not matches_verified_checkout(tmp_path, base=base, patch=patch, candidate_status="verified_candidate")
+    assert matches_verified_checkout(tmp_path, base=git("rev-parse", "HEAD").strip(), patch=patch, candidate_status="verified_candidate")
