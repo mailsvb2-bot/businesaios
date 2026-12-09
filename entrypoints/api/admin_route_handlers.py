@@ -157,7 +157,7 @@ class AdminRouteHandlers:
         return self.platform_control_center.build_stop_conditions()
 
     def get_platform_live_widgets(self, *, tenant_id: str = "tenant-demo", business_id: str = "default-business") -> dict[str, Any]:
-        return self.platform_control_center.build_live_widget_bundle(overview_payload=self.platform_control_center.build_overview(tenant_id=tenant_id, business_id=business_id))
+        return self.platform_control_center.build_live_widget_bundle(overview_payload={})
 
     def get_platform_visual_conflicts(self) -> dict[str, Any]:
         return self.platform_control_center.build_visual_conflict_map()

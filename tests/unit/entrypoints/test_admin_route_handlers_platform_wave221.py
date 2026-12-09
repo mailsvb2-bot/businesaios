@@ -37,3 +37,15 @@ def test_admin_route_handlers_expose_ultra_platform_admin_surfaces() -> None:
     assert widgets['polling']['enabled'] is True
     assert 'visual_conflict_map' in conflicts
     assert layout['layout']['mode'] == 'drag_drop_dashboard'
+
+
+
+def test_live_widget_polling_does_not_scan_repository(monkeypatch) -> None:
+    from application.admin.platform_control_center_service import PlatformControlCenterService
+
+    def unexpected_scan(self):
+        raise AssertionError("widget polling must not scan the repository")
+
+    handlers = AdminRouteHandlers()
+    monkeypatch.setattr(PlatformControlCenterService, "_scan", unexpected_scan)
+    assert handlers.get_platform_live_widgets(tenant_id="tenant-demo", business_id="site-alpha")["polling"]["enabled"] is True
