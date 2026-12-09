@@ -418,3 +418,37 @@ def test_owner_managed_uiii_grant_replay_and_revocation(monkeypatch):
     with pytest.raises(ValueError):
         resolve_uiii_grant(connector, tenant_id="t1", customer_ref="person-1")
     assert xp.replay(rows, business_id="other").connectors == {}
+
+
+def test_uiii_exact_receipt_retry_does_not_dispatch_again(flow, monkeypatch):
+    from interfaces.uiii.signals import xp_headers
+    from runtime.integration import external_product_ingress as ingress
+
+    monkeypatch.setenv("XP_SECRET", SECRET)
+    seed_authorized_scope(flow, monkeypatch)
+    rows, cid = state("business-1")
+    body = json.dumps({
+        "version": 1, "type": "evidence", "event_id": "retry-uiii",
+        "occurred_at": "2027-01-01T10:00:00Z", "customer_ref": "person-1",
+        "observation": observation(),
+    }).encode()
+    headers = xp_headers(body, secret=SECRET.encode(), now=datetime.fromtimestamp(NOW / 1000, UTC))
+    scoped = xp.replay(rows, business_id="business-1")
+    connector, fingerprint = xp.authenticate(
+        scoped, cid, secret=SECRET,
+        timestamp_header=headers["X-Businesaios-Timestamp"],
+        signature_header=headers["X-Businesaios-Signature"], body=body,
+        now=datetime.fromtimestamp(NOW / 1000, UTC),
+    )
+    fact, _ = xp.ingest_authenticated(scoped, connector, xp.parse_event(body),
+                                      fingerprint=fingerprint, received_at="2027-01-01T10:01:00+00:00")
+    rows.append(fact)
+    for row in rows:
+        flow.store.events.append({"tenant_id": "t1", "user_id": "owner",
+                                  "event_type": "business_admin@v1", "timestamp_ms": 1, "payload": row})
+    seen = []
+    monkeypatch.setattr(ingress, "execute_runtime_decision", lambda **kwargs: seen.append(kwargs))
+    assert ingress._ingest_signed(core=None, executor=None, event_store=flow.store,
+        tenant_id="t1", owner_user_id="owner", cid=cid, raw_body=body,
+        headers=headers, now=NOW, verified_uiii=True) == (202, "accepted")
+    assert seen == []

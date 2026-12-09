@@ -122,12 +122,17 @@ def _ingest_signed(
     # The handler repeats these checks and the database arbitrates concurrent writes.
     scoped = xp.replay(facts, business_id=connector.business_id)
     try:
-        xp.ingest_authenticated(
+        pending_fact, receipt_id = xp.ingest_authenticated(
             scoped, connector, event, fingerprint=fingerprint,
             received_at=datetime.fromtimestamp(now / 1000, UTC).isoformat(),
         )
     except ValueError:
         return 409, "external_product_event_conflict"
+    if verified_uiii and pending_fact is None:
+        receipt = scoped.receipts[receipt_id]
+        if receipt.get("customer_id") != connector.bindings.get(event.get("customer_ref") or ""):
+            return 409, "uiii_receipt_customer_binding_changed"
+        return 202, "accepted"
     state = world_state(tenant_id=tenant_id, owner_user_id=owner_user_id, connector_id=cid, raw_body=raw_body,
                         headers=headers, now_ms=now, business_id=connector.business_id)  # fmt: skip
     execute_runtime_decision(issuer=core, executor=executor, state=state)
@@ -137,11 +142,13 @@ def _ingest_signed(
         flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"),
         business_id=connector.business_id,
     )
-    receipt = stored.receipts.get(xp.stable_id("xpr", f"{cid}:{event['external_event_id']}"))
+    receipt = stored.receipts.get(receipt_id)
     if receipt is None:
         return 503, "external_product_receipt_unconfirmed"
     if receipt.get("payload_fingerprint") != fingerprint:
         return 409, "external_product_receipt_conflict"
+    if verified_uiii and receipt.get("customer_id") != connector.bindings.get(event.get("customer_ref") or ""):
+        return 409, "uiii_receipt_customer_binding_changed"
     return 202, "accepted"
 
 
