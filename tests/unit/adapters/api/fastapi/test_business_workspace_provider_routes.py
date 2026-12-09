@@ -215,15 +215,15 @@ def test_learning_review_requires_owner_and_uses_session_scope(monkeypatch):
 
     def build(**kwargs):
         captured.update(kwargs)
-        return SimpleNamespace()
+        from core.experiments.errors import PreparedResultMissingError
+
+        def learning_evidence(**scope):
+            assert scope == {'experiment_id': 'exp1', 'primary_metric_key': 'conversion'}
+            raise PreparedResultMissingError('no prepared result')
+
+        return SimpleNamespace(learning_evidence=learning_evidence)
 
     monkeypatch.setattr(wiring, 'build_experiments_service', build)
-    from runtime.handlers import learning_loop_run
-
-    def review(self, **kwargs):
-        return {'status': 'insufficient_evidence', 'promotion_authorized': False, **kwargs}
-
-    monkeypatch.setattr(learning_loop_run.LearningLoopRunHandler, 'handle', review)
     args = dict(policy_id='p1', subject_id='user', experiment_id='exp1', metric_key='conversion')
     _authenticate_as(monkeypatch, _principal(scopes=()))
     with pytest.raises(HTTPException) as exc:
@@ -233,6 +233,8 @@ def test_learning_review_requires_owner_and_uses_session_scope(monkeypatch):
     _authenticate_as(monkeypatch, _principal())
     result = endpoint(object(), **args)
     assert result['promotion_authorized'] is False
+    assert result['status'] == 'insufficient_evidence'
+    assert result['reason'] == 'experiment_evidence_unavailable'
     assert captured == dict(event_store=handlers.customer_event_store, tenant_id='tenant-session', business_id='business-session')
     empty_router = APIRouter()
     register_business_workspace_decision_routes(router=empty_router, auth_bundle=object(), projector=object())
