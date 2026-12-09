@@ -161,7 +161,7 @@ class PlatformControlCenterService:
 
     def build_remediation_workflow(self, *, file_path: str, risk_type: str = '') -> dict[str, Any]:
         target = (self.repo_root / file_path).resolve()
-        if not target.is_relative_to(self.repo_root) or target.suffix != '.py':
+        if not target.is_relative_to(self.repo_root) or target.suffix != '.py' or not target.is_file():
             raise ValueError('repository Python source required')
         workflow = RemediationWorkflowAssembler(self.repo_root).build_remediation_workflow(
             file_path=target.relative_to(self.repo_root).as_posix(),

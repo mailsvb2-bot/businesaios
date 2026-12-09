@@ -24,6 +24,9 @@ def test_platform_control_center_reports_advisory_not_live_ready(tmp_path):
 def test_platform_control_center_does_not_emit_fake_remediation_patch(tmp_path):
     service = PlatformControlCenterService.for_repo(tmp_path)
 
+    source = tmp_path / "application/admin/platform_control_center_service.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("x = 1\n", encoding="utf-8")
     result = service.build_remediation_run(
         file_path="application/admin/platform_control_center_service.py",
         risk_type="static_optimism",
@@ -121,3 +124,14 @@ def test_repair_verifies_diagnostics_per_file_and_rule(tmp_path):
         verify_diagnostic_reduction(tmp_path, [
             {"filename": str(tmp_path.parent / "outside.py"), "code": "F541"},
         ], [])
+
+
+def test_remediation_rejects_missing_and_outside_source(tmp_path):
+    import pytest
+
+    service = PlatformControlCenterService.for_repo(tmp_path)
+    for path in ("missing.py", "../outside.py"):
+        with pytest.raises(ValueError):
+            service.build_remediation_workflow(file_path=path)
+        with pytest.raises(ValueError):
+            service.build_remediation_run(file_path=path)
