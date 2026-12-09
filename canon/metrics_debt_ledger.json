@@ -120,5 +120,30 @@
     "uiii_head": "eaf0d9e990ad38f278aff55c7d021273ecd6c967",
     "main_head": "1b37d92bfef80e9e07da02266846686ef7a89848",
     "scope": "Combined existing engineering evidence and UIII through the same control center owner; retain both independent review records without increasing the UIII branch line ceiling. Exact complete-tree census and full gate required before merge; no production readiness claim."
+  },
+  "reviewed_learning_review_20261209": {
+    "net_production_python_lines": 63,
+    "scope": "Read-only owner-scoped Learning Loop over canonical persisted experiment evidence; no promotion authority, new store or execution path. Exact changed-file line delta; CI census pending."
+  },
+  "reviewed_learning_review_handler_20261209": {
+    "net_production_python_lines": 1,
+    "scope": "Existing LearningLoopRunHandler forwards experiment evidence parameters; owner workspace form remains read-only."
+  },
+  "reviewed_learning_evidence_identity_20261209": {
+    "net_production_python_lines": 11,
+    "scope": "Versioned policy evidence fingerprint and stale review rejection; business evidence cannot authorize global rollout."
+  },
+  "reviewed_learning_deduplication_20261209": {
+    "net_production_python_lines": -5,
+    "scope": "Single experiment evidence read path and single no-evidence proposal builder; compatibility preserved."
+  },
+  "reviewed_learning_owner_collapse_20261209": {
+    "net_production_python_lines": 21,
+    "scope": "Move learning review to existing decision router, scoped catalog, preserve legacy proposal shape without claiming evidence."
+  },
+  "combined_learning_control_center_reconciliation_20261210": {
+    "learning_head": "4a125b30d117fa8f1ca41a81025d71390ec1569b",
+    "control_center_head": "15155803c3f0bc72755d138c36bd933461fadc1d",
+    "scope": "Preserve reviewed learning accounting when integrating the existing Learning Loop. No additive allowance; retain the control center branch's existing ceiling. Complete integrated census and full gates required before acceptance."
   }
 }
