@@ -34,13 +34,17 @@ class PlatformControlCenterService:
         projection = RiskProjectionLayer(self.repo_root)
         blocks, files = projection.build_block_rows()
         risks = projection.build_risk_recommendations(block_rows=blocks, python_files=files)
-        dependencies = projection.build_dependency_rows()
+        dependencies = projection.build_dependency_rows(python_files=files)
         owners = OwnershipViewBuilder().build_ownership_rows(block_rows=blocks, dependency_rows=dependencies, risks=risks)
         conflicts = projection.build_conflict_rows(block_rows=blocks, dependency_rows=dependencies)
         return blocks, risks, dependencies, owners, conflicts
 
     def _risk_rows(self, risks):
         return [risk.as_dict() for risk in risks]
+
+    @staticmethod
+    def _severity_counts(risks):
+        return {level: sum(r.severity == level for r in risks) for level in ('critical', 'major', 'minor')}
 
     def build_overview(self, *, tenant_id: str, business_id: str) -> dict[str, Any]:
         from runtime.platform import diagnostics
@@ -87,7 +91,7 @@ class PlatformControlCenterService:
     def build_risk_registry(self) -> dict[str, Any]:
         risks = self._scan()[1]
         rows = self._risk_rows(risks)
-        return {'count': len(rows), 'severity_counts': {level: sum(r.severity == level for r in risks) for level in ('critical', 'major', 'minor')}, 'risk_rows': rows}
+        return {'count': len(rows), 'severity_counts': self._severity_counts(risks), 'risk_rows': rows}
 
     def build_dependency_graph(self) -> dict[str, Any]:
         rows = RiskProjectionLayer(self.repo_root).build_dependency_rows()
@@ -155,7 +159,7 @@ class PlatformControlCenterService:
     def _snapshot_payload(self, *, blocks=None, risks=None) -> dict[str, Any]:
         if blocks is None or risks is None:
             blocks, risks, _, _, _ = self._scan()
-        counts = {level: sum(r.severity == level for r in risks) for level in ('critical', 'major', 'minor')}
+        counts = self._severity_counts(risks)
         return {'captured_at_utc': datetime.now(UTC).isoformat(), 'block_rows': blocks,
                 'risk_rows': self._risk_rows(risks), 'severity_counts': counts,
                 'trend_metrics': {'total_risks': len(risks), **{f'{k}_risks': v for k, v in counts.items()}}}

@@ -204,6 +204,8 @@ def main() -> int:
 
 def stage_verified_patch(root: Path, artifacts: Path) -> None:
     """Stage an exact verified candidate; never commit, push or deploy."""
+    from scripts.ci.repository_sources import valid_engineering_evidence
+
     evidence_path = artifacts / "verified_evidence.json"
     evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
     patch_path = artifacts / "verified.patch"
@@ -211,14 +213,9 @@ def stage_verified_patch(root: Path, artifacts: Path) -> None:
     base = run_command(["git", "rev-parse", "HEAD"], cwd=root)
     status = run_command(["git", "status", "--porcelain", "--untracked-files=all"], cwd=root)
     if (
-        evidence.get("schema") != "engineering_repair.v1"
-        or evidence.get("status") != "verified_candidate"
-        or evidence.get("gate") != "full"
-        or type(evidence.get("gate_returncode")) is not int or evidence["gate_returncode"] != 0
-        or evidence.get("applied_to_source") is not False
-        or base.returncode or base.stdout.strip() != evidence.get("base_sha")
-        or status.returncode or status.stdout.strip()
-        or sha256(patch).hexdigest() != evidence.get("patch_sha256")
+        not isinstance(evidence, dict) or evidence.get("status") != "verified_candidate"
+        or base.returncode or status.returncode or status.stdout.strip()
+        or not valid_engineering_evidence(evidence, base=base.stdout.strip(), patch=patch)
     ):
         raise RuntimeError("repair_stage_precondition_failed")
     with tempfile.TemporaryDirectory(prefix="bai-verified-patch-") as directory:
