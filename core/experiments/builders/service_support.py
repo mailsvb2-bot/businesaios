@@ -3,7 +3,9 @@ from __future__ import annotations
 from core.experiments.guards.experiment_state_guard import ExperimentStateGuard
 from core.experiments.guards.metric_membership_guard import MetricMembershipGuard
 from core.experiments.guards.result_consistency_guard import ResultConsistencyGuard
-from core.experiments.types import EvaluationSummary, VariantMetricSnapshot
+from config.strategic_growth_policy import DEFAULT_EXPERIMENTS_SERVICE_POLICY, ExperimentsServicePolicy
+from core.experiments.enums import RiskLevel, RolloutDecision
+from core.experiments.types import EvaluationSummary, Experiment, ExperimentResult, VariantMetricSnapshot
 
 
 def build_evaluation_summary(*, plan, result, unsafe_rollout_guard) -> EvaluationSummary:
@@ -32,4 +34,30 @@ def build_variant_metric_snapshot(*, variant_id: str, exposures: int, conversion
         exposures=exposures,
         conversions=conversions,
         value=value,
+    )
+
+
+# backward-compatible legacy function surface
+
+def build_empty_result(
+    experiment: Experiment,
+    *,
+    policy: ExperimentsServicePolicy | None = None,
+) -> ExperimentResult:
+    service_policy = policy or DEFAULT_EXPERIMENTS_SERVICE_POLICY
+    snapshot = VariantMetricSnapshot(variant_id="legacy", exposures=0, conversions=0, value=service_policy.legacy_snapshot_value)
+    return ExperimentResult(
+        result_id="res_legacy_empty",
+        experiment_id=experiment.experiment_id,
+        primary_metric_key="legacy_metric",
+        control_variant_id="legacy_control",
+        treatment_variant_id="legacy_treatment",
+        control=snapshot,
+        treatment=snapshot,
+        uplift=service_policy.legacy_uplift,
+        p_value=service_policy.legacy_p_value,
+        significant=False,
+        risk_level=RiskLevel.MEDIUM,
+        rollout_decision=RolloutDecision.HOLD,
+        notes=["legacy empty result"],
     )
