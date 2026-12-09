@@ -270,8 +270,12 @@ class RiskProjectionLayer:
         files_by_block: dict[str, list[Path]] = {}
         if python_files is not None:
             for row in python_files:
-                path = self.repo_root / _require_text("path", row.get("path"))
-                files_by_block.setdefault(_require_text("block", row.get("block")), []).append(path)
+                relative = Path(_require_text("path", row.get("path")))
+                block = _require_text("block", row.get("block"))
+                path = self.repo_root / relative
+                if relative.is_absolute() or ".." in relative.parts or relative.parts[0] != block or not path.resolve().is_relative_to(self.repo_root):
+                    raise ValueError("inventory path outside its repository block")
+                files_by_block.setdefault(block, []).append(path)
         for path in blocks:
             ranked = sorted(
                 self._python_files(path) if python_files is None else files_by_block.get(path.name, ()),

@@ -36,7 +36,7 @@ def test_engineering_and_native_evidence_share_one_control_center(tmp_path, monk
         return {"status": "native_failed", "native_enabled": True, "checks": {"price": True, "trend": False}}
 
     monkeypatch.setattr(platform, "diagnostics", native_diagnostics)
-    overview = service.build_overview(tenant_id="t", business_id="b")
+    overview = service.build_overview(tenant_id="tenant-demo", business_id="biz-demo")
     body = PlatformControlCenterPage().build(overview)["payload"]
     assert calls == [True]
     assert overview["graphs"]["source"] == "representative_scan"

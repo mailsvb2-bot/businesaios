@@ -230,6 +230,7 @@ def test_shared_evidence_contract_rejects_non_reducing_and_tampered_candidates()
     assert not valid_engineering_evidence({**evidence, "after": 3}, base=base, patch=patch)
     assert not valid_engineering_evidence(evidence, base=base, patch=patch + b"bad")
     assert not valid_engineering_evidence({**evidence, "gate_returncode": False}, base=base, patch=patch)
+    assert not valid_engineering_evidence({**evidence, "status": []}, base=base, patch=patch)
 
 
 def test_dependency_projection_reuses_existing_file_inventory(tmp_path, monkeypatch):
@@ -249,3 +250,8 @@ def test_dependency_projection_reuses_existing_file_inventory(tmp_path, monkeypa
 
     monkeypatch.setattr(RiskProjectionLayer, "_python_files", unexpected_walk)
     assert projection.build_dependency_rows(python_files=files) == expected
+
+    import pytest
+
+    with pytest.raises(ValueError, match="inventory path"):
+        projection.build_dependency_rows(python_files=[{"path": "engine/../../outside.py", "block": "engine"}])

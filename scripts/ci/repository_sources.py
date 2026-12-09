@@ -138,7 +138,7 @@ def valid_engineering_evidence(evidence: Mapping[str, Any], *, base: str, patch:
     """Validate the same artifact contract for projection and staging."""
     return not (
         evidence.get("schema") != "engineering_repair.v1"
-        or evidence.get("status") not in {"verified_candidate", "staged_candidate"}
+        or evidence.get("status") not in ("verified_candidate", "staged_candidate")
         or evidence.get("gate") != "full"
         or type(evidence.get("gate_returncode")) is not int
         or evidence["gate_returncode"] != 0
