@@ -173,11 +173,11 @@ class SQLiteDistributedDocumentStore:
                 """
                 SELECT document_id, version, payload_json, updated_at_utc
                 FROM distributed_documents
-                WHERE collection = ? AND document_id LIKE ?
+                WHERE collection = ? AND substr(document_id, 1, length(?)) = ?
                 ORDER BY updated_at_utc DESC, document_id ASC
                 LIMIT ?
                 """,
-                (self._collection(collection), f"{str(prefix)}%", max(1, int(limit))),
+                (self._collection(collection), str(prefix), str(prefix), max(1, int(limit))),
             ).fetchall()
         finally:
             connection.close()

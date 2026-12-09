@@ -773,6 +773,9 @@ def build_business_autonomy_guarded_service(*, business_id: str = 'external_busi
             mirror=file_surface,
         ),
     )
+    from runtime.business_autonomy.platform_admin_snapshot_store import FilePlatformAdminSnapshotStore
+
+    service._platform_admin_snapshot_store = FilePlatformAdminSnapshotStore(distributed['documents'])
     service._distributed_business_registry = distributed_registry
     service._agent_identity_registry = agent_identity_registry
     service._typed_channel_registry = typed_registry

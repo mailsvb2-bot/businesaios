@@ -79,6 +79,8 @@ class FakeHandlerBundle:
     def __getattr__(self, attr: str):
         def _handler(**kwargs: object) -> dict[str, object]:
             self.calls.append((attr, dict(kwargs)))
+            if self.name == "admin" and attr == "capture_platform_snapshot":
+                return {"snapshot_name": f"{kwargs['tenant_id']}:latest", "captured_at_utc": "2026-12-09T10:00:00+00:00"}
             if self.name == "webhook" and attr == "receive":
                 return {
                     "accepted": True,
@@ -168,7 +170,7 @@ def _route_kwargs(endpoint: object) -> dict[str, object]:
     return kwargs
 
 
-def _build_router(monkeypatch: pytest.MonkeyPatch, *, deny_security: bool = False, provider_admin_handlers: object | None = None, approval_handlers: object | None = None) -> tuple[APIRouter, FakeSecurityGuard]:
+def _build_router(monkeypatch: pytest.MonkeyPatch, *, deny_security: bool = False, provider_admin_handlers: object | None = None, approval_handlers: object | None = None, admin_handlers: object | None = None) -> tuple[APIRouter, FakeSecurityGuard]:
     monkeypatch.setattr(
         control_plane_routes,
         "authorize_request",
@@ -190,7 +192,7 @@ def _build_router(monkeypatch: pytest.MonkeyPatch, *, deny_security: bool = Fals
     handlers = {
         "audit_handlers": FakeHandlerBundle("audit"),
         "approval_handlers": approval_handlers or FakeHandlerBundle("approval"),
-        "admin_handlers": FakeHandlerBundle("admin"),
+        "admin_handlers": admin_handlers or FakeHandlerBundle("admin"),
         "connector_admin_handlers": FakeHandlerBundle("connector_admin"),
         "provider_admin_handlers": provider_admin_handlers or FakeHandlerBundle("provider_admin"),
         "metrics_handlers": FakeHandlerBundle("metrics"),
@@ -435,3 +437,18 @@ async def test_targeted_resume_candidate_survives_actionable_recovery_cap(monkey
     assert len(result["resume_candidates"]) == 50
     assert result["resume_candidates"][0]["approval_id"] == "target"
     assert result["lookup"]["approval_id"] == "target"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("receipt", [{}, {"captured_at_utc": "2026-12-09T10:00:00+00:00", "snapshot_name": "other:latest"}])
+async def test_platform_snapshot_refuses_unconfirmed_receipt(monkeypatch, receipt):
+    class Handler:
+        def capture_platform_snapshot(self, *, tenant_id):
+            assert tenant_id == "tenant-demo"
+            return receipt
+
+    router, _ = _build_router(monkeypatch, admin_handlers=Handler())
+    route = next(route for route in router.routes if route.path == "/control-plane/admin/platform-snapshot")
+    with pytest.raises(HTTPException) as exc:
+        await route.endpoint(FakeRequest())
+    assert exc.value.status_code == 503

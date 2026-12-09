@@ -40,6 +40,7 @@ class PlatformControlCenterPage:
             'provider_webhook_ingest_endpoint': '/control-plane/provider-runtime/webhook-ingest',
             'dependency_graph_endpoint': '/control-plane/admin/platform-dependencies',
             'remediation_endpoint': '/control-plane/admin/platform-remediation',
+            'snapshot_capture_endpoint': '/control-plane/admin/platform-snapshot',
             'risk_diff_endpoint': '/control-plane/admin/platform-risk-diff',
             'ownership_endpoint': '/control-plane/admin/platform-ownership',
             'patch_suggestions_endpoint': '/control-plane/admin/platform-patch-suggestions',
@@ -82,6 +83,8 @@ class PlatformControlCenterPage:
             {'label': 'Открыть maturity trends', 'action': 'open_maturity_trends'},
             {'label': 'Открыть visual conflict map', 'action': 'open_visual_conflicts'},
         )
+        if normalized.get('snapshot_capture_available'):
+            primary_buttons += ({'label': 'Сохранить инженерный снимок', 'action': 'capture_snapshot', 'endpoint': actions['snapshot_capture_endpoint'], 'method': 'POST'},)
         status_badges = (
             {'label': 'Tenant bound', 'tone': 'success'},
             {'label': 'Control plane connected', 'tone': 'info'},
@@ -144,6 +147,8 @@ class PlatformControlCenterPage:
                 'dashboard_layout': dict(normalized.get('dashboard_layout') or {}),
                 'visual_conflict_map': dict(normalized.get('visual_conflict_map') or {}),
                 'actions': actions,
+                'engineering_evidence': dict(normalized.get('engineering_evidence') or {}),
+                'snapshot_capture_available': bool(normalized.get('snapshot_capture_available')),
                 'shell': shell,
                 'workspace': workspace,
                 'forms': forms,
