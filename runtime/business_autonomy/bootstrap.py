@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import weakref
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from os import getenv
 from pathlib import Path
@@ -51,7 +51,7 @@ from application.business_autonomy.business_connector_framework import (
 )
 from application.business_autonomy.channel_adapter_registry import TypedChannelAdapterRegistry
 from application.business_autonomy.channel_backed_adapter import ChannelBackedBusinessAdapter
-from application.business_autonomy.channel_contracts import ChannelExecutionEnvelope, ChannelIdentity, ChannelKind
+from application.business_autonomy.channel_contracts import ChannelExecutionEnvelope, ChannelKind
 from application.business_autonomy.contracts import (
     BusinessExecutionRequest,
     BusinessExecutionResult,
@@ -573,15 +573,7 @@ def build_business_autonomy_guarded_service(*, business_id: str = 'external_busi
                 requested_by=requested_by,
                 metadata={**legacy_metadata, 'channel_identity_source': 'legacy_default'},
             ).to_identity()
-        identity = ChannelIdentity(
-            business_id=identity.business_id,
-            tenant_id=identity.tenant_id,
-            channel_kind=identity.channel_kind,
-            adapter_key=identity.adapter_key,
-            external_ref=identity.external_ref,
-            region=identity.region,
-            metadata={**dict(identity.metadata or {}), **dict(envelope_metadata or {})},
-        )
+        identity = replace(identity, metadata={**dict(identity.metadata or {}), **dict(envelope_metadata or {})})
         ensure_business_route(
             route_state=distributed['region_state'],
             tenant_id=tenant_id,
@@ -613,11 +605,9 @@ def build_business_autonomy_guarded_service(*, business_id: str = 'external_busi
             business_id=business_adapter.business_id,
             capabilities=business_adapter.declared_capabilities(),
         )
-        trust_snapshot = BusinessTrustSnapshot(
+        trust_snapshot = replace(
+            registry_record.trust,
             business_id=business_adapter.business_id,
-            trust_tier=registry_record.trust.trust_tier,
-            score=registry_record.trust.score,
-            reasons=registry_record.trust.reasons,
             metadata={
                 **dict(registry_record.trust.metadata or {}),
                 'channel_kind': registry_record.channel_kind,
