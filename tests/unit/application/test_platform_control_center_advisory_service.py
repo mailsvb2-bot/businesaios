@@ -38,6 +38,10 @@ def test_platform_control_center_does_not_emit_fake_remediation_patch(
 ):
     service = PlatformControlCenterService.for_repo(tmp_path)
 
+    source = tmp_path / "application/admin/platform_control_center_service.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("x = 1\n", encoding="utf-8")
+
     result = service.build_remediation_run(
         file_path="application/admin/platform_control_center_service.py",
         risk_type="static_optimism",
