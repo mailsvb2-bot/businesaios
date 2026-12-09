@@ -186,3 +186,31 @@ def test_engineering_checkout_binding_uses_real_git_and_rejects_stale_base(tmp_p
     git("-c", "user.name=Proof", "-c", "user.email=proof@example.test", "commit", "-qm", "next")
     assert not matches_verified_checkout(tmp_path, base=base, patch=patch, candidate_status="verified_candidate")
     assert matches_verified_checkout(tmp_path, base=git("rev-parse", "HEAD").strip(), patch=patch, candidate_status="verified_candidate")
+
+
+def test_overview_reuses_scan_for_persisted_risk_diff(tmp_path, monkeypatch):
+    from runtime.business_autonomy.platform_admin_snapshot_store import FilePlatformAdminSnapshotStore
+    from runtime.business_autonomy.sqlite_distributed_state import SQLiteDistributedDocumentStore, SQLiteStateDatabase
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    block = root / "engine"
+    block.mkdir()
+    source = block / "owner.py"
+    source.write_text("x = 1\n" * 710, encoding="utf-8")
+    store = FilePlatformAdminSnapshotStore(SQLiteDistributedDocumentStore(SQLiteStateDatabase(tmp_path / "state.db")))
+    service = PlatformControlCenterService(repo_root=root, snapshot_store=store)
+    service.capture_snapshot(tenant_id="t")
+    source.write_text("x = 1\n", encoding="utf-8")
+    original = PlatformControlCenterService._scan
+    calls = []
+
+    def counted(self):
+        calls.append(self)
+        return original(self)
+
+    monkeypatch.setattr(PlatformControlCenterService, "_scan", counted)
+    overview = service.build_overview(tenant_id="t", business_id="b")
+    assert len(calls) == 1
+    assert overview["risk_rows"] == []
+    assert overview["risk_diff"]["removed"] >= 1

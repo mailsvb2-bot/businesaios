@@ -66,7 +66,7 @@ class PlatformControlCenterService:
             },
             'dependency_rows': dependencies,
             'remediation_rows': PatchSuggestionEngine().build_remediation_rows(risks),
-            'risk_diff': self.build_risk_diff(tenant_id=tenant_id),
+            'risk_diff': self._risk_diff(tenant_id, blocks=blocks, risks=risks),
             'ownership_rows': owners,
             'patch_suggestions': self._patch_rows(risks),
             'stop_conditions': stop_conditions['rows'],
@@ -92,9 +92,12 @@ class PlatformControlCenterService:
         return {'rows': rows, 'remediation_rows': rows, 'mode': PLATFORM_ADMIN_RUNTIME_MODE}
 
     def build_risk_diff(self, *, tenant_id: str) -> dict[str, Any]:
+        return self._risk_diff(tenant_id)
+
+    def _risk_diff(self, tenant_id: str, *, blocks=None, risks=None) -> dict[str, Any]:
         previous = self.snapshot_store.read_snapshot(snapshot_name=f'{tenant_id}:latest') if self.snapshot_store else None
         if previous is not None:
-            current = self._snapshot_payload()
+            current = self._snapshot_payload(blocks=blocks, risks=risks)
             diff = SnapshotDiffService().build_risk_diff(previous_snapshot=previous, current_snapshot=current)
             return {**diff, 'tenant_id': tenant_id, 'added': len(diff['new_risks']), 'removed': len(diff['resolved_risks']), 'changed': len(diff['changed_severity']), 'risk_diff_rows': diff['new_risks'] + diff['resolved_risks'] + diff['changed_severity'], 'summary': 'representative risk scan comparison'}
         rows = [{'risk_type': 'snapshot_diff_unavailable', 'change': 'unknown', 'reason': 'no persisted baseline snapshot wired into this service'}]
@@ -143,8 +146,9 @@ class PlatformControlCenterService:
         rows = [{'period': 'current', 'maturity': None, 'source': 'not_computed'}]
         return {'tenant_id': tenant_id, 'trend_rows': rows, 'maturity_trend_rows': rows, 'trend_available': False, 'reason': 'maturity is not computed without repository gates and runtime evidence'}
 
-    def _snapshot_payload(self) -> dict[str, Any]:
-        blocks, risks, _, _, _ = self._scan()
+    def _snapshot_payload(self, *, blocks=None, risks=None) -> dict[str, Any]:
+        if blocks is None or risks is None:
+            blocks, risks, _, _, _ = self._scan()
         counts = {level: sum(r.severity == level for r in risks) for level in ('critical', 'major', 'minor')}
         return {'captured_at_utc': datetime.now(UTC).isoformat(), 'block_rows': blocks,
                 'risk_rows': self._risk_rows(risks), 'severity_counts': counts,
@@ -202,15 +206,13 @@ class PlatformControlCenterService:
 
     def build_remediation_run(self, *, file_path: str, risk_type: str = '') -> dict[str, Any]:
         workflow = self.build_remediation_workflow(file_path=file_path, risk_type=risk_type)
-        target = (self.repo_root / file_path).resolve()
+        target = (self.repo_root / workflow['file_path']).resolve()
         if target.is_relative_to(self.repo_root) and target.suffix == '.py' and target.is_file():
             from hashlib import sha256
-
             from scripts.ci.repository_sources import read_python_source
 
-            source = read_python_source(target)
-            workflow['source_sha256'] = sha256(source.encode('utf-8')).hexdigest()
-            workflow['source_path'] = target.relative_to(self.repo_root).as_posix()
+            workflow['source_sha256'] = sha256(read_python_source(target).encode('utf-8')).hexdigest()
+            workflow['source_path'] = workflow['file_path']
         return {**workflow, 'status': 'manual_review_required', 'patch_code': None,
                 'reason': 'No verified repository diff or tests; refuse pretend patch execution.',
                 'next_step': 'inspect file, prepare real diff, run targeted tests, then full gate'}
