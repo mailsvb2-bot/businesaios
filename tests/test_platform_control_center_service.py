@@ -135,3 +135,23 @@ def test_remediation_rejects_missing_and_outside_source(tmp_path):
             service.build_remediation_workflow(file_path=path)
         with pytest.raises(ValueError):
             service.build_remediation_run(file_path=path)
+
+
+def test_snapshot_capture_and_read_only_history(tmp_path):
+    from runtime.business_autonomy.platform_admin_snapshot_store import FilePlatformAdminSnapshotStore
+    from runtime.business_autonomy.sqlite_distributed_state import SQLiteDistributedDocumentStore, SQLiteStateDatabase
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    block = root / "engine"
+    block.mkdir()
+    source = block / "owner.py"
+    source.write_text("x = 1\n" * 710, encoding="utf-8")
+    store = FilePlatformAdminSnapshotStore(SQLiteDistributedDocumentStore(SQLiteStateDatabase(tmp_path / "state.db")))
+    service = PlatformControlCenterService(repo_root=root, snapshot_store=store)
+    service.capture_snapshot(tenant_id="t_1")
+    source.write_text("x = 1\n", encoding="utf-8")
+    assert service.build_risk_diff(tenant_id="t_1")["removed"] >= 1
+    assert service.build_risk_trends(tenant_id="t_1")["trend_available"] is True
+    assert service.build_risk_trends(tenant_id="ta1")["trend_available"] is False
+    assert len(store.list_history(snapshot_name="t_1:latest")) == 1

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -10,8 +11,11 @@ from application.admin.platform_control_center import (
     PatchSuggestionEngine,
     RemediationWorkflowAssembler,
     RiskProjectionLayer,
+    SnapshotDiffService,
 )
 from runtime.business_autonomy.platform_admin_layout_store import FilePlatformAdminLayoutStore
+
+from runtime.business_autonomy.platform_admin_snapshot_store import FilePlatformAdminSnapshotStore
 
 CANON_PLATFORM_CONTROL_CENTER_SERVICE = True
 PLATFORM_ADMIN_RUNTIME_MODE = "read_only_advisory"
@@ -21,6 +25,7 @@ PLATFORM_ADMIN_RUNTIME_MODE = "read_only_advisory"
 class PlatformControlCenterService:
     repo_root: Path
     layout_store: FilePlatformAdminLayoutStore | None = None
+    snapshot_store: FilePlatformAdminSnapshotStore | None = None
 
     @classmethod
     def for_repo(cls, repo_root: str | Path | None = None) -> PlatformControlCenterService:
@@ -87,6 +92,11 @@ class PlatformControlCenterService:
         return {'rows': rows, 'remediation_rows': rows, 'mode': PLATFORM_ADMIN_RUNTIME_MODE}
 
     def build_risk_diff(self, *, tenant_id: str) -> dict[str, Any]:
+        previous = self.snapshot_store.read_snapshot(snapshot_name=f'{tenant_id}:latest') if self.snapshot_store else None
+        if previous is not None:
+            current = self._snapshot_payload()
+            diff = SnapshotDiffService().build_risk_diff(previous_snapshot=previous, current_snapshot=current)
+            return {**diff, 'tenant_id': tenant_id, 'added': len(diff['new_risks']), 'removed': len(diff['resolved_risks']), 'changed': len(diff['changed_severity']), 'risk_diff_rows': diff['new_risks'] + diff['resolved_risks'] + diff['changed_severity'], 'summary': 'representative risk scan comparison'}
         rows = [{'risk_type': 'snapshot_diff_unavailable', 'change': 'unknown', 'reason': 'no persisted baseline snapshot wired into this service'}]
         return {'tenant_id': tenant_id, 'added': 0, 'removed': 0, 'changed': 0, 'snapshot_available': False, 'risk_diff_rows': rows, 'summary': 'snapshot diff is unavailable, not clean'}
 
@@ -118,12 +128,32 @@ class PlatformControlCenterService:
         return {'block': block, 'owners': rows, 'owner_rows': rows}
 
     def build_risk_trends(self, *, tenant_id: str) -> dict[str, Any]:
+        if self.snapshot_store is not None:
+            history = SnapshotDiffService().build_trend_rows(snapshot_store=self.snapshot_store, tenant_id=tenant_id)
+            if history:
+                return {'tenant_id': tenant_id, 'trend_rows': history, 'trend_available': True, 'source': 'representative_scan'}
         rows = [{'period': 'current', **self.build_risk_registry()['severity_counts'], 'source': 'representative_scan'}]
         return {'tenant_id': tenant_id, 'trend_rows': rows, 'trend_available': False, 'reason': 'historical risk snapshots are not wired'}
 
     def build_maturity_trends(self, *, tenant_id: str) -> dict[str, Any]:
+        if self.snapshot_store is not None:
+            history = SnapshotDiffService().build_block_maturity_trend_rows(snapshot_store=self.snapshot_store, tenant_id=tenant_id)
+            if history:
+                return {'tenant_id': tenant_id, 'trend_rows': history, 'maturity_trend_rows': history, 'trend_available': True, 'source': 'structural_heuristic_not_release_readiness'}
         rows = [{'period': 'current', 'maturity': None, 'source': 'not_computed'}]
         return {'tenant_id': tenant_id, 'trend_rows': rows, 'maturity_trend_rows': rows, 'trend_available': False, 'reason': 'maturity is not computed without repository gates and runtime evidence'}
+
+    def _snapshot_payload(self) -> dict[str, Any]:
+        blocks, risks, _, _, _ = self._scan()
+        counts = {level: sum(r.severity == level for r in risks) for level in ('critical', 'major', 'minor')}
+        return {'captured_at_utc': datetime.now(UTC).isoformat(), 'block_rows': blocks,
+                'risk_rows': self._risk_rows(risks), 'severity_counts': counts,
+                'trend_metrics': {'total_risks': len(risks), **{f'{k}_risks': v for k, v in counts.items()}}}
+
+    def capture_snapshot(self, *, tenant_id: str) -> dict[str, Any]:
+        if self.snapshot_store is None or not tenant_id.strip():
+            raise ValueError('snapshot store and tenant required')
+        return self.snapshot_store.write_snapshot(snapshot_name=f'{tenant_id}:latest', payload=self._snapshot_payload())
 
     def build_stop_conditions(self) -> dict[str, Any]:
         rows = [
