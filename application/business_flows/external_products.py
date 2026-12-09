@@ -74,6 +74,10 @@ def observation_scope(row: dict[str, Any]) -> tuple[str, str, str]:
     return (row["connector_id"], str(row.get("customer_ref") or ""), row["observation"]["observation_key"])
 
 
+def observation_revoked(st: State, row: dict[str, Any]) -> bool:
+    return observation_scope(row) in st.revoked_observations
+
+
 def replay(payloads: list[dict[str, Any]], *, business_id: str = "", discover: bool = False) -> State:
     st = State()
     for p in payloads:
@@ -237,7 +241,7 @@ def record_feedback(st: State, receipt_id: str, feedback: str) -> dict[str, Any]
     row = st.receipts[receipt_id]
     if fb == "revoked" and not row.get("observation"):
         raise ValueError("отзыв доступен только для аналитического сигнала")
-    if row.get("observation") and observation_scope(row) in st.revoked_observations and fb != "revoked":
+    if row.get("observation") and observation_revoked(st, row) and fb != "revoked":
         raise ValueError("отозванный сигнал нельзя восстановить оценкой")
     return {"step": "xp_feedback", "receipt_id": receipt_id, "feedback": fb}
 
@@ -247,7 +251,7 @@ def value_snapshot(st: State, connector_id: str | None = None) -> dict[str, int]
     rec = [r for r in st.receipts.values() if connector_id in (None, r["connector_id"])]
     obs = latest_observations(st, connector_id=connector_id)
     fb = [st.feedback[r["receipt_id"]] for r in rec if r["receipt_id"] in st.feedback]
-    revoked = [r for r in obs if observation_scope(r) in st.revoked_observations
+    revoked = [r for r in obs if observation_revoked(st, r)
                or r["observation"]["state"] == "retracted"]
     return {
         "events": len(rec),
@@ -499,7 +503,7 @@ def timeline_rows(st: State, *, customer_id: str) -> list[dict[str, Any]]:
     """Convert verified XP facts into the existing customer-timeline read model."""
     out = []
     for row in latest_observations(st, customer_id=customer_id):
-        if observation_scope(row) in st.revoked_observations:
+        if observation_revoked(st, row):
             continue
         if st.feedback.get(row["receipt_id"]) in {"incorrect", "wrong_customer"}:
             continue

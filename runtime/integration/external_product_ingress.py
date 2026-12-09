@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from application.business_flows import external_products as xp
 from application.business_flows.projection import flow_payloads
 from runtime.decision_gateway import execute_runtime_decision
-from runtime.integration.external_product_secrets import resolve_secret_ref
+from runtime.integration.external_product_secrets import resolve_secret_ref, resolve_uiii_grant
 from runtime.messaging_ingress import MessagingIngressEvent, messaging_event_to_world_state
 
 SOURCE = "external_product_webhook"
@@ -88,7 +88,7 @@ def ingest(*, core, executor, event_store, tenant_id: str, owner_user_id: str, c
 
 def _ingest_signed(
     *, core, executor, event_store, tenant_id: str, owner_user_id: str, cid: str,
-    raw_body: bytes, headers: dict[str, str], now: int, vault=None, verified_uiii: bool = False,
+    raw_body: bytes, headers: dict[str, str], now: int, vault=None, uiii_authorization=None,
 ) -> tuple[int, str]:
     if not owner_user_id:
         return 503, "external_product_owner_unconfigured"
@@ -101,8 +101,19 @@ def _ingest_signed(
         )
     except xp.SignatureError as exc:
         return 403, str(exc)
-    if connector.product_key == "uiii" and not verified_uiii:
-        return 403, "uiii_jws_required"
+    if connector.product_key == "uiii":
+        if uiii_authorization is None:
+            return 403, "uiii_jws_required"
+        context, keys = uiii_authorization
+        if not _uiii_connector_allowed(connector, context.customer_ref, business_id=context.business_id):
+            return 403, "uiii_customer_or_business_binding_missing"
+        try:
+            if resolve_uiii_grant(connector, tenant_id=tenant_id, customer_ref=context.customer_ref, vault=vault) != (context, keys):
+                return 403, "uiii_grant_changed"
+        except ValueError:
+            return 403, "uiii_grant_denied"
+    elif uiii_authorization is not None:
+        return 403, "uiii_connection_scope_mismatch"
     try:
         event = xp.parse_event(raw_body)
     except (ValueError, UnicodeError):
@@ -128,7 +139,7 @@ def _ingest_signed(
         )
     except ValueError:
         return 409, "external_product_event_conflict"
-    if verified_uiii and pending_fact is None:
+    if uiii_authorization is not None and pending_fact is None:
         stored = scoped
     else:
         state = world_state(tenant_id=tenant_id, owner_user_id=owner_user_id, connector_id=cid, raw_body=raw_body,
@@ -141,7 +152,7 @@ def _ingest_signed(
         return 503, "external_product_receipt_unconfirmed"
     if receipt.get("payload_fingerprint") != fingerprint:
         return 409, "external_product_receipt_conflict"
-    if verified_uiii and receipt.get("customer_id") != connector.bindings.get(event.get("customer_ref") or ""):
+    if uiii_authorization is not None and receipt.get("customer_id") != connector.bindings.get(event.get("customer_ref") or ""):
         return 409, "uiii_receipt_customer_binding_changed"
     return 202, "accepted"
 
@@ -149,6 +160,12 @@ def _ingest_signed(
 def _discover_connector(event_store, tenant_id, connector_id):
     return xp.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"),
                      discover=True).connectors.get(connector_id)
+
+
+def _uiii_connector_allowed(connector, customer_ref, *, business_id=None):
+    return bool(connector and connector.status == "active" and connector.product_key == "uiii"
+                and connector.business_id and (business_id is None or connector.business_id == business_id)
+                and connector.bindings.get(customer_ref))
 
 
 def ingest_uiii_proof(
@@ -171,13 +188,8 @@ def ingest_uiii_proof(
     if tenant_id != context.tenant_id or connector_id != context.connection_id:
         return 403, "uiii_connection_scope_mismatch"
     connector = _discover_connector(event_store, tenant_id, connector_id)
-    if (
-        connector is None or connector.status != "active" or connector.product_key != "uiii"
-        or not connector.business_id or connector.business_id != context.business_id
-        or not connector.bindings.get(context.customer_ref)
-    ):
+    if not _uiii_connector_allowed(connector, context.customer_ref, business_id=context.business_id):
         return 403, "uiii_customer_or_business_binding_missing"
-    from runtime.integration.external_product_secrets import resolve_uiii_grant
 
     try:
         current_context, current_keys = resolve_uiii_grant(
@@ -206,7 +218,7 @@ def ingest_uiii_proof(
         core=core, executor=executor, event_store=event_store,
         tenant_id=tenant_id, owner_user_id=owner_user_id,
         cid=connector_id, raw_body=body, headers=headers,
-        now=now, vault=vault, verified_uiii=True,
+        now=now, vault=vault, uiii_authorization=(context, verified_keys),
     )
 
 
@@ -215,8 +227,6 @@ def ingest_provider_proof(
     connector_id: str, customer_ref: str, raw_body: bytes, now_ms: int, vault=None,
 ) -> tuple[int, str]:
     """Public JWS transport with host-owned keys and rights; never trust request grants."""
-    from runtime.integration.external_product_secrets import resolve_uiii_grant
-
     if not raw_body or len(raw_body) > 96000 or not customer_ref or len(customer_ref) > 200:
         return 422, "uiii_proof_or_customer_invalid"
     try:
@@ -224,8 +234,7 @@ def ingest_provider_proof(
     except UnicodeError:
         return 422, "uiii_proof_invalid"
     connector = _discover_connector(event_store, tenant_id, connector_id)
-    if (connector is None or connector.status != "active"
-            or connector.product_key != "uiii" or not connector.bindings.get(customer_ref)):
+    if not _uiii_connector_allowed(connector, customer_ref):
         return 403, "uiii_connector_or_customer_denied"
     try:
         context, keys = resolve_uiii_grant(

@@ -452,3 +452,15 @@ def test_uiii_exact_receipt_retry_does_not_dispatch_again(flow, monkeypatch):
         tenant_id="t1", owner_user_id="owner", cid=cid, raw_body=body,
         headers=headers, now=NOW, verified_uiii=True) == (202, "accepted")
     assert seen == []
+
+
+def test_uiii_connector_authorization_rejects_scope_drift():
+    from application.business_flows.external_products import Connector
+    from runtime.integration.external_product_ingress import _uiii_connector_allowed
+
+    connector = Connector("xp1", "uiii", "UIII", "env:XP_SECRET", status="active", business_id="b1", bindings={"ref": "customer"})
+    assert _uiii_connector_allowed(connector, "ref", business_id="b1")
+    assert not _uiii_connector_allowed(connector, "ref", business_id="b2")
+    assert not _uiii_connector_allowed(connector, "other")
+    connector.status = "disabled"
+    assert not _uiii_connector_allowed(connector, "ref")
