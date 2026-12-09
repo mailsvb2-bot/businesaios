@@ -175,15 +175,17 @@ def ingest_uiii_proof(
         or not connector.bindings.get(context.customer_ref)
     ):
         return 403, "uiii_customer_or_business_binding_missing"
-    if connector.uiii_grant is not None:
-        from runtime.integration.external_product_secrets import resolve_uiii_grant
+    from runtime.integration.external_product_secrets import resolve_uiii_grant
 
-        try:
-            context, verified_keys = resolve_uiii_grant(
-                connector, tenant_id=tenant_id, customer_ref=context.customer_ref, vault=vault,
-            )
-        except ValueError:
-            return 403, "uiii_grant_denied"
+    try:
+        current_context, current_keys = resolve_uiii_grant(
+            connector, tenant_id=tenant_id, customer_ref=context.customer_ref, vault=vault,
+        )
+    except ValueError:
+        return 403, "uiii_grant_denied"
+    if context != current_context or verified_keys != current_keys:
+        return 403, "uiii_grant_changed"
+    context, verified_keys = current_context, current_keys
     secret = resolve_secret_ref(
         connector.secret_ref, tenant_id=tenant_id,
         connector_id=connector_id, vault=vault,

@@ -232,6 +232,22 @@ def test_signed_uiii_jws_enters_existing_decision_path_only_when_bound(flow, mon
         owner_user_id="owner", connector_id=cid, context=context,
         verified_keys=keys, now_ms=int(PROOF_NOW.timestamp() * 1000),
     )
+    monkeypatch.delenv("XP_SECRET_UIII_GRANT", raising=False)
+    assert ingress.ingest_uiii_proof(compact_jws=sign(signed_payload), **kwargs) == (403, "uiii_grant_denied")
+    assert captured == []
+    import base64
+
+    grant = {
+        "issuer": context.issuer, "audience": context.audience,
+        "controller_id": context.controller_id, "purpose": context.purpose,
+        "tenant_id": "t1", "business_id": "business-1", "connection_id": cid,
+        "keys": {kid: base64.b64encode(key).decode("ascii") for (_, kid), key in keys.items()},
+        "customers": {"person-1": {
+            "allowed": True, "kinds": sorted(context.permitted_observation_kinds),
+            "revoked": [list(item) for item in sorted(context.revoked_signal_revisions)],
+        }},
+    }
+    monkeypatch.setenv("XP_SECRET_UIII_GRANT", json.dumps(grant))
     # Dispatch without a durable receipt must remain retryable, not successful.
     assert ingress.ingest_uiii_proof(compact_jws=sign(signed_payload), **kwargs) == (503, "external_product_receipt_unconfirmed")
     assert len(captured) == 1 and captured[0].session["xp_business_id"] == "business-1"
@@ -240,7 +256,7 @@ def test_signed_uiii_jws_enters_existing_decision_path_only_when_bound(flow, mon
     )[0] == 403
     assert ingress.ingest_uiii_proof(
         compact_jws=sign(signed_payload), **{**kwargs, "verified_keys": {}}
-    ) == (403, "unknown_or_revoked_key")
+    ) == (403, "uiii_grant_changed")
     assert len(captured) == 1
     # The internal bridge must not accept a generic XP connector even with valid proof.
     for stored in flow.store.events:
