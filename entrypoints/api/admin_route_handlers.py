@@ -126,6 +126,9 @@ class AdminRouteHandlers:
     def get_platform_remediation_plan(self) -> dict[str, Any]:
         return self.platform_control_center.build_remediation_plan()
 
+    def capture_platform_snapshot(self, *, tenant_id: str) -> dict[str, Any]:
+        return self.platform_control_center.capture_snapshot(tenant_id=tenant_id)
+
     def get_platform_risk_diff(self, *, tenant_id: str = "tenant-demo") -> dict[str, Any]:
         return self.platform_control_center.build_risk_diff(tenant_id=tenant_id)
 

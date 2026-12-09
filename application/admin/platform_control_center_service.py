@@ -14,7 +14,6 @@ from application.admin.platform_control_center import (
     SnapshotDiffService,
 )
 from runtime.business_autonomy.platform_admin_layout_store import FilePlatformAdminLayoutStore
-
 from runtime.business_autonomy.platform_admin_snapshot_store import FilePlatformAdminSnapshotStore
 
 CANON_PLATFORM_CONTROL_CENTER_SERVICE = True
@@ -51,6 +50,7 @@ class PlatformControlCenterService:
             'tenant_id': tenant_id,
             'business_id': business_id,
             'engineering_evidence': RemediationWorkflowAssembler(self.repo_root).engineering_evidence(),
+            'snapshot_capture_available': self.snapshot_store is not None,
             'runtime_mode': PLATFORM_ADMIN_RUNTIME_MODE,
             'summary_cards': [
                 {'title': 'Architecture findings', 'value': len(risks), 'status': 'warning'},

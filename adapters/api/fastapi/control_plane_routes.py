@@ -265,6 +265,22 @@ def register_control_plane_routes(*, router: APIRouter, auth_bundle, authz_bundl
         RoutePermissionGuard(permission=Permission.MANAGE_TENANT_POLICY, action_name=action_name).enforce(principal=principal, request_context=request_context, authz=authz_bundle)
         enforce_control_plane_security(principal=principal, request_context=request_context, action_name=action_name, tenant_id=principal.tenant_id, resource_id='platform-remediation')
         return admin_handlers.get_platform_remediation_plan()
+    @router.post('/control-plane/admin/platform-snapshot')
+    async def control_plane_platform_snapshot(request: Request) -> dict[str, Any]:
+        request_context, principal = authorize_request(request=request, auth_bundle=auth_bundle)
+        require_platform_scope(principal)
+        body = await json_body(request)
+        tenant_id = tenant_guard.enforce(principal=principal, request_context=request_context, body=body)
+        action_name = 'api.control_plane.admin.platform_snapshot'
+        RoutePermissionGuard(permission=Permission.MANAGE_TENANT_POLICY, action_name=action_name).enforce(principal=principal, request_context=request_context, authz=authz_bundle)
+        enforce_control_plane_security(principal=principal, request_context=request_context, action_name=action_name, tenant_id=tenant_id, resource_id=f'platform-snapshot:{tenant_id}', body={'tenant_id': tenant_id})
+        from starlette.concurrency import run_in_threadpool
+
+        try:
+            snapshot = await run_in_threadpool(admin_handlers.capture_platform_snapshot, tenant_id=tenant_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail='platform_snapshot_unavailable_or_conflict') from exc
+        return {'status': 'captured', 'captured_at_utc': snapshot['captured_at_utc'], 'tenant_id': tenant_id}
     @router.get('/control-plane/admin/platform-risk-diff')
     async def control_plane_platform_risk_diff(request: Request, tenant_id: str = 'tenant-demo') -> dict[str, Any]:
         request_context, principal = authorize_request(request=request, auth_bundle=auth_bundle)
