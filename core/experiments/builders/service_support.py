@@ -29,12 +29,7 @@ def build_evaluation_summary(*, plan, result, unsafe_rollout_guard) -> Evaluatio
 
 
 def build_variant_metric_snapshot(*, variant_id: str, exposures: int, conversions: int, value: float) -> VariantMetricSnapshot:
-    return VariantMetricSnapshot(
-        variant_id=variant_id,
-        exposures=exposures,
-        conversions=conversions,
-        value=value,
-    )
+    return VariantMetricSnapshot(variant_id=variant_id, exposures=exposures, conversions=conversions, value=value)
 
 
 # backward-compatible legacy function surface
