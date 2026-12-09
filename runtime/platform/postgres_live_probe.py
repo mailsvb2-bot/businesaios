@@ -20,6 +20,7 @@ from runtime.platform.postgres_contract import (
 )
 from runtime.platform.postgres_migration_runner import apply_postgres_migrations
 from runtime.platform.postgres_port import PostgresPort
+from runtime.platform.postgres_xp_observation_probe import prove_xp_observation_transactions
 
 
 @dataclass(frozen=True)
@@ -306,6 +307,11 @@ def run_postgres_live_probe(config: PostgresLiveProbeConfig) -> dict[str, object
         ledger_chain_verification_ok=ledger_chain_ok,
     )
     payload = evaluate_postgres_contract(proof)
+    xp_proof = prove_xp_observation_transactions(config.dsn) if live_ok and "events" in schema else {}
+    payload["xp_observation_transactions"] = xp_proof
+    if not xp_proof or not all(xp_proof.values()):
+        payload["status"] = "blocked"
+        payload["violations"] = sorted(set(payload.get("violations") or ()) | {"postgres_xp_observation_proof_failed"})
     payload["runtime_adapters_ok"] = runtime_adapters_ok
     payload["outbox_state_transition_ok"] = outbox_state_ok
     payload["outbox_concurrent_idempotency_ok"] = outbox_concurrency_ok
