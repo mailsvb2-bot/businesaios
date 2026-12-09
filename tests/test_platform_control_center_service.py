@@ -255,3 +255,14 @@ def test_dependency_projection_reuses_existing_file_inventory(tmp_path, monkeypa
 
     with pytest.raises(ValueError, match="inventory path"):
         projection.build_dependency_rows(python_files=[{"path": "engine/../../outside.py", "block": "engine"}])
+
+
+def test_heuristic_patch_owners_never_emit_executable_placeholder():
+    from application.admin.platform_control_center.patch_suggestion_engine import PatchSuggestionEngine
+    from application.admin.platform_control_center.support import RiskRecommendation
+
+    risk = RiskRecommendation("engine/owner.py", "critical", "god_module_pressure", "large", "split", "owner")
+    row = PatchSuggestionEngine().build_patch_suggestions([risk])[0]
+    assert row["patch_code"] is None
+    assert row["preview_mode"] == "advisory_only"
+    assert row["patch_template"]

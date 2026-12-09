@@ -118,7 +118,7 @@ class PlatformControlCenterService:
         return {'rows': rows, 'ownership_rows': rows}
 
     def _patch_rows(self, risks):
-        return [{**row, 'patch_code': None, 'preview_mode': 'advisory_only'} for row in PatchSuggestionEngine().build_patch_suggestions(risks)]
+        return PatchSuggestionEngine().build_patch_suggestions(risks)
 
     def build_patch_suggestions(self) -> dict[str, Any]:
         rows = self._patch_rows(self._scan()[1])
@@ -212,7 +212,7 @@ class PlatformControlCenterService:
             risk_rows=self.build_risk_registry()['risk_rows'],
             risk_type=risk_type,
         )
-        return {**workflow, 'patch_code': None, 'next_action': 'manual_review_required'}
+        return workflow
 
     def build_remediation_run(self, *, file_path: str, risk_type: str = '') -> dict[str, Any]:
         workflow = self.build_remediation_workflow(file_path=file_path, risk_type=risk_type)

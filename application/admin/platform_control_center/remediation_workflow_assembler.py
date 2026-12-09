@@ -144,7 +144,7 @@ class RemediationWorkflowAssembler:
             'patch_template': patch_template_for(risk),
             'patch_code': patch_code_for(risk),
             'code_navigation': code_navigation_payload(normalized, risk.line_hint),
-            'next_action': 'apply_patch_then_refresh_admin',
+            'next_action': 'manual_review_required',
         }
 
     def build_remediation_run(self, *, file_path: str, risk_rows: Iterable[Mapping[str, Any]], risk_type: str = '') -> dict[str, Any]:

@@ -49,6 +49,6 @@ class PatchSuggestionEngine:
                 'patch_code': patch_code_for(risk),
                 'code_navigation': code_navigation_payload(risk.file_path, risk.line_hint),
                 'apply_endpoint': '/control-plane/admin/platform-remediation-run',
-                'preview_mode': 'inline_patch_code_preview_editor',
+                'preview_mode': 'advisory_only',
             })
         return rows[:80]
