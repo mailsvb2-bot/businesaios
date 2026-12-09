@@ -10,7 +10,7 @@ from core.experiments.errors import ExperimentsError
 from core.experiments.service import ExperimentsService
 from core.utils.canonical import payload_hash
 
-from .builders.policy_update_proposal_builder import build_low_confidence_proposal
+from .builders.policy_update_proposal_builder import build_low_confidence_proposal as build_policy_update_proposal
 from .contracts import PolicyUpdateProposal
 from .types import LearningBatch
 
@@ -27,11 +27,11 @@ class DefaultLearningLoopService:
 
     def run(self, *, policy_id: str, subject_id: str, experiment_id: str = "", metric_key: str = "", expected_evidence: str = "") -> dict[str, object]:
         base = {"policy_id": policy_id, "subject_id": subject_id, "advisory_only": True, "promotion_authorized": False}
-        if not (experiment_id or metric_key or expected_evidence):
-            return {**base, "status": "insufficient_evidence", "reason": "scoped_experiment_required",
-                    "proposal": asdict(build_policy_update_proposal(LearningBatch(batch_id=f"{policy_id}:{subject_id}")))}
         if self._experiments is None or not all((policy_id, subject_id, experiment_id, metric_key)):
-            return {**base, "status": "insufficient_evidence", "reason": "scoped_experiment_required"}
+            response = {**base, "status": "insufficient_evidence", "reason": "scoped_experiment_required"}
+            if not (experiment_id or metric_key or expected_evidence):
+                response["proposal"] = asdict(build_policy_update_proposal(LearningBatch(batch_id=f"{policy_id}:{subject_id}")))
+            return response
         try:
             plan, result, summary = self._experiments.learning_evidence(
                 experiment_id=experiment_id, primary_metric_key=metric_key,
@@ -52,7 +52,7 @@ class DefaultLearningLoopService:
         # The existing conversion evaluator only establishes positive uplift for increase metrics.
         favorable = (
             plan.status in {ExperimentStatus.EVALUATED, ExperimentStatus.COMPLETED}
-            and versioned and sufficient and metric.direction == MetricDirection.INCREASE and not metric.guardrail
+            and versioned and sufficient and metric.direction == MetricDirection.INCREASE
             and not any(item.guardrail for item in plan.metrics)
             and summary.uplift >= metric.minimum_detectable_effect
             and summary.rollout_decision == RolloutDecision.FULL
@@ -72,10 +72,6 @@ class DefaultLearningLoopService:
             "risk_level": summary.risk_level.value, "rollout_decision": summary.rollout_decision.value,
             "reasons": list(summary.reasons), "proposal": asdict(proposal),
         }
-
-
-def build_policy_update_proposal(batch: LearningBatch) -> PolicyUpdateProposal:
-    return build_low_confidence_proposal(batch)
 
 
 __all__ = [

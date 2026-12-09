@@ -40,7 +40,7 @@ def build_empty_result(
     policy: ExperimentsServicePolicy | None = None,
 ) -> ExperimentResult:
     service_policy = policy or DEFAULT_EXPERIMENTS_SERVICE_POLICY
-    snapshot = VariantMetricSnapshot(variant_id="legacy", exposures=0, conversions=0, value=service_policy.legacy_snapshot_value)
+    snapshot = build_variant_metric_snapshot(variant_id="legacy", exposures=0, conversions=0, value=service_policy.legacy_snapshot_value)
     return ExperimentResult(
         result_id="res_legacy_empty",
         experiment_id=experiment.experiment_id,
