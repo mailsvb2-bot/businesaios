@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import re
 import json
 import sys
 import tempfile
@@ -53,7 +55,15 @@ def run_command(argv: Sequence[str], *, cwd: Path) -> CommandResult:
 
 def write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(text)
+            handle.close()
+            os.chmod(temporary, 0o640)
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def load_ruff_json(result: CommandResult) -> list[dict[str, Any]]:
@@ -79,8 +89,19 @@ def ruff_json_report(*, root: Path, targets: Sequence[str], output_path: Path) -
     return load_ruff_json(result)
 
 
-def apply_safe_ruff_fixes(*, root: Path, targets: Sequence[str], artifact_root: Path) -> CommandResult:
-    result = run_command([sys.executable, "-m", "ruff", "check", *targets, "--fix", "--no-unsafe-fixes", "--extend-ignore", "F401"], cwd=root)
+PROFILES = {
+    "canonical": ((), ()),
+    "no-f401": ((".",), ("E", "I", "UP", "SIM", "B007", "B009", "B010", "B013", "B014", "B023", "B026", "B904")),
+    "imports-compat": (("tools", "scripts", "tests"), ("I001",)),
+    "simple-compat": (("tools", "scripts", "tests"), ("SIM101", "SIM102", "SIM103", "SIM118")),
+    "typing-compat": (("tools", "scripts", "tests"), ("UP006", "UP007", "UP035", "UP037")),
+    "typing-core-compat": (("application", "core", "interfaces", "services"), ("UP006", "UP007", "UP035", "UP037")),
+}
+
+
+def apply_safe_ruff_fixes(*, root: Path, targets: Sequence[str], artifact_root: Path, rules: Sequence[str] = ()) -> CommandResult:
+    selection = ["--select", ",".join(rules)] if rules else []
+    result = run_command([sys.executable, "-m", "ruff", "check", *targets, *selection, "--fix", "--no-unsafe-fixes", "--extend-ignore", "F401"], cwd=root)
     write_text(artifact_root / "safe_fix.stdout.txt", result.stdout)
     write_text(artifact_root / "safe_fix.stderr.txt", result.stderr)
     if result.returncode not in {0, 1}:
@@ -166,6 +187,7 @@ def markdown_summary(*, before: dict[str, Any], after: dict[str, Any], gate: Com
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Controlled safe Ruff debt reduction runner.")
+    parser.add_argument("--profile", choices=tuple(PROFILES), default="canonical")
     parser.add_argument("--apply-safe-fixes", action="store_true", help="Generate a verified patch in an isolated checkout; unsafe fixes are never enabled.")
     parser.add_argument("--stage-verified-fixes", action="store_true", help="Stage only the full-gate verified patch in the clean original checkout; never commit or deploy.")
     parser.add_argument("--gate", default="business-critical", help="CI gate to run after reporting/fixing.")
@@ -197,14 +219,33 @@ def verified_fix_transaction(root: Path, enabled: bool):
                 raise RuntimeError("repair_cleanup_failed")
 
 
-def main() -> int:
-    args = build_parser().parse_args()
+@contextmanager
+def repair_lock(artifacts: Path):
+    # Fail closed on platforms without the operator lock implementation.
+    import fcntl
+
+    fd = os.open(artifacts / "repair.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("repair_already_running") from exc
+        yield
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     root = repo_root()
     if args.apply_safe_fixes and (args.skip_gate or args.gate != "full"):
         raise SystemExit("automatic fixes require --gate full")
     if args.stage_verified_fixes and not args.apply_safe_fixes:
         raise SystemExit("--stage-verified-fixes requires --apply-safe-fixes")
     artifacts = artifact_dir(root)
+    with repair_lock(artifacts):
+        return run_attempt(args, root, artifacts)
+
+
+def run_attempt(args, root: Path, artifacts: Path) -> int:
     if args.apply_safe_fixes:
         for name in ("summary.json", "summary.md", "verified.patch", "verified_base.txt", "verified_evidence.json", "repair_attempt.json", "excluded_files.json"):
             (artifacts / name).unlink(missing_ok=True)
@@ -216,18 +257,19 @@ def main() -> int:
     try:
         with verified_fix_transaction(root, args.apply_safe_fixes) as candidate:
             result = _run_reduction(args, candidate, artifacts)
-    except RuntimeError as exc:
+        if result == 0 and args.stage_verified_fixes:
+            stage_verified_patch(root, artifacts)
+    except BaseException as exc:
         if args.apply_safe_fixes:
-            attempt.update(status="rejected", reason=str(exc).splitlines()[0][:160])
+            reason = str(exc)
+            attempt.update(status="rejected", reason=reason if re.fullmatch(r"repair_[a-z_]+", reason) else "repair_execution_failed")
             for name in ("verified.patch", "verified_base.txt", "verified_evidence.json"):
                 (artifacts / name).unlink(missing_ok=True)
             write_text(artifacts / "repair_attempt.json", json.dumps(attempt))
         raise
     if args.apply_safe_fixes:
-        attempt.update(status="verified_candidate" if result == 0 else "rejected")
+        attempt.update(status=("staged_candidate" if args.stage_verified_fixes else "verified_candidate") if result == 0 else "rejected")
         write_text(artifacts / "repair_attempt.json", json.dumps(attempt))
-    if result == 0 and args.stage_verified_fixes:
-        stage_verified_patch(root, artifacts)
     return result
 
 
@@ -264,7 +306,11 @@ def stage_verified_patch(root: Path, artifacts: Path) -> None:
 
 
 def _run_reduction(args, root: Path, artifacts: Path) -> int:
-    targets = quality_targets(root)
+    scopes, rules = PROFILES[args.profile]
+    fix_targets = tuple(str(root / scope) for scope in scopes if (root / scope).exists()) if scopes else quality_targets(root)
+    targets = tuple(dict.fromkeys((*quality_targets(root), *fix_targets)))
+    if not fix_targets:
+        raise RuntimeError("repair_profile_scope_missing")
 
     if args.apply_safe_fixes:
         for name in ("verified.patch", "verified_base.txt", "verified_evidence.json"):
@@ -273,7 +319,7 @@ def _run_reduction(args, root: Path, artifacts: Path) -> int:
     before = summarize(before_items)
 
     if args.apply_safe_fixes:
-        apply_safe_ruff_fixes(root=root, targets=targets, artifact_root=artifacts)
+        apply_safe_ruff_fixes(root=root, targets=fix_targets, artifact_root=artifacts, rules=rules)
 
     after_items = ruff_json_report(root=root, targets=targets, output_path=artifacts / "ruff_after.json")
     excluded_files = []
@@ -299,6 +345,7 @@ def _run_reduction(args, root: Path, artifacts: Path) -> int:
         "artifact": "ruff_debt_reduction",
         "safe_fixes_applied": bool(args.apply_safe_fixes),
         "excluded_files": excluded_files,
+        "profile": args.profile,
         "unsafe_fixes_applied": False,
         "before": before,
         "after": after,

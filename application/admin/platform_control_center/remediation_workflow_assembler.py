@@ -49,7 +49,8 @@ class RemediationWorkflowAssembler:
                 if (attempt.get("schema") == "engineering_attempt.v1"
                         and attempt.get("status") in {"running", "rejected"}
                         and isinstance(base, str) and re.fullmatch(r"[0-9a-f]{40,64}", base)):
-                    return unavailable | {"status": attempt["status"], "base_sha": base,
+                    return unavailable | {"status": "in_progress_or_interrupted" if attempt["status"] == "running" else "rejected", "base_sha": base,
+                                          "reason": attempt.get("reason") if isinstance(attempt.get("reason"), str) and re.fullmatch(r"repair_[a-z_]+", attempt["reason"]) else None,
                                           "current_head_verified": False, "provenance": "local_operator_artifact"}
                 return unavailable
             evidence = json.loads(read("verified_evidence.json", 65536))

@@ -247,3 +247,24 @@ def test_rejected_repair_is_visible_without_verified_claim(tmp_path):
     assert overview["engineering_evidence"]["current_head_verified"] is False
     assert overview["engineering_evidence"]["applied_to_source"] is False
     assert any(card["value"] == "rejected" for card in overview["summary_cards"])
+
+
+def test_compat_repair_profiles_delegate(monkeypatch):
+    from scripts.maintenance import ruff_debt_factory_imports_compat as imports
+    calls = []
+    monkeypatch.setattr(imports, "repair_main", lambda argv: calls.append(argv) or 0)
+    assert imports.main() == 0
+    assert calls == [["--profile", "imports-compat", "--apply-safe-fixes", "--stage-verified-fixes", "--gate", "full"]]
+
+
+def test_repair_lock_rejects_concurrent_writer(tmp_path):
+    import pytest
+
+    pytest.importorskip("fcntl")
+    from scripts.maintenance.reduce_ruff_debt import repair_lock
+
+    with repair_lock(tmp_path):
+        with pytest.raises(RuntimeError, match="repair_already_running"), repair_lock(tmp_path):
+            pass
+    with repair_lock(tmp_path):
+        pass
