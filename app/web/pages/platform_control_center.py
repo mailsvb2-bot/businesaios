@@ -142,6 +142,7 @@ class PlatformControlCenterPage:
                 'visual_conflict_map': dict(normalized.get('visual_conflict_map') or {}),
                 'actions': actions,
                 'engineering_evidence': dict(normalized.get('engineering_evidence') or {}),
+                'architecture_evidence': dict(normalized.get('architecture_evidence') or {}),
                 'snapshot_capture_available': bool(normalized.get('snapshot_capture_available')),
                 'shell': shell,
                 'workspace': workspace,
