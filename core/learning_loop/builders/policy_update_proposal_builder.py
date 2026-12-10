@@ -7,6 +7,6 @@ from ..types import LearningBatch
 def build_low_confidence_proposal(batch: LearningBatch) -> PolicyUpdateProposal:
     return PolicyUpdateProposal(
         policy_name="unknown",
-        reason=f"learning_batch:{batch.batch_id}",
+        reason=f"insufficient_evidence:{batch.batch_id}",
         confidence=0.0,
     )

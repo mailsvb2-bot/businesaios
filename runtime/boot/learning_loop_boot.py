@@ -1,4 +1,4 @@
-"""Learning-loop boot. No-op until learning-loop contour is wired."""
+"""Learning-loop advisory surface; execution authority remains separate."""
 
 from __future__ import annotations
 
@@ -18,5 +18,5 @@ def register_learning_loop_routes(app: object) -> object:
         app,
         domain="learning_loop",
         handlers=handlers,
-        services={"surface_status": "wired", "learning_loop_run_surface": "available_via_runtime.handlers.learning_loop_run"},
+        services={"surface_status": "wired", "learning_loop_run_surface": "/business-workspace/learning-review"},
     )

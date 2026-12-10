@@ -238,6 +238,8 @@ def verify_execution_contract(
         verified=verified,
     )
 
+    external_verified = verified and not hermetic_noop and result_has_trusted_external_evidence(result)
+    verification["external_outcome_verified"] = external_verified
     evidence_bundle = _safe_dict(result.get("evidence_bundle"))
     outcome = _safe_dict(verification.get("outcome") or {})
     external_refs = list(verification.get("external_refs") or outcome.get("external_refs") or [])
@@ -246,7 +248,7 @@ def verify_execution_contract(
         "correlation_id": str(getattr(getattr(env, "decision", None), "correlation_id", "") or ""),
         "verified": verified,
         "execution_verified": verified,
-        "external_outcome_verified": verified,
+        "external_outcome_verified": external_verified,
         "verification_status": str(verification.get("status") or ("verified" if verified else "failed")),
         "external_refs": external_refs,
     }
@@ -257,6 +259,7 @@ def verify_execution_contract(
         payload={
             "verified": verified,
             "execution_verified": verified,
+            "external_outcome_verified": external_verified,
             "status": next_step_context["verification_status"],
             "code": str(verification.get("code") or ""),
         },

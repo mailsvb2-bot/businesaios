@@ -11,6 +11,8 @@ class PolicyUpdateProposal:
     policy_name: str
     reason: str
     confidence: float = 0.0
+    evidence_result_id: str | None = None
+    evidence_fingerprint: str | None = None
 
 
 __all__ = ["PolicyUpdateProposal"]
