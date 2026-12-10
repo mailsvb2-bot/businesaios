@@ -214,3 +214,36 @@ def test_overview_reuses_scan_for_persisted_risk_diff(tmp_path, monkeypatch):
     assert len(calls) == 1
     assert overview["risk_rows"] == []
     assert overview["risk_diff"]["removed"] >= 1
+
+
+def test_repair_isolates_only_conflicting_files(tmp_path, monkeypatch):
+    from scripts.maintenance import reduce_ruff_debt as repair
+
+    calls = []
+    def run(argv, *, cwd):
+        calls.append((argv, cwd))
+        return repair.CommandResult(tuple(argv), 0, "", "")
+
+    monkeypatch.setattr(repair, "run_command", run)
+    before = [{"filename": "good.py", "code": "I001"}, {"filename": "bad.py", "code": "UP017"}]
+    after = [{"filename": "bad.py", "code": "F401"}]
+    assert repair.isolate_conflicting_files(tmp_path, before, after) == ["bad.py"]
+    assert calls == [(["git", "--literal-pathspecs", "restore", "--source=HEAD", "--worktree", "--", "bad.py"], tmp_path)]
+    assert repair.verify_diagnostic_reduction(tmp_path, before, before[1:]) == [
+        {"file": "good.py", "rule": "I001", "before": 1, "after": 0},
+    ]
+
+
+def test_rejected_repair_is_visible_without_verified_claim(tmp_path):
+    import json
+
+    root = tmp_path / "artifacts/ci/ruff_debt_reduction"
+    root.mkdir(parents=True)
+    (root / "repair_attempt.json").write_text(json.dumps({
+        "schema": "engineering_attempt.v1", "status": "rejected", "base_sha": "a" * 40,
+    }))
+    overview = PlatformControlCenterService.for_repo(tmp_path).build_overview(tenant_id="t", business_id="b")
+    assert overview["engineering_evidence"]["status"] == "rejected"
+    assert overview["engineering_evidence"]["current_head_verified"] is False
+    assert overview["engineering_evidence"]["applied_to_source"] is False
+    assert any(card["value"] == "rejected" for card in overview["summary_cards"])

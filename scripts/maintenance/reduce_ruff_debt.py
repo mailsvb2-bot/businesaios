@@ -137,6 +137,16 @@ def verify_diagnostic_reduction(root: Path, before_items, after_items) -> list[d
     ]
 
 
+def isolate_conflicting_files(root: Path, before_items, after_items) -> list[str]:
+    """Discard only files with increased diagnostics in the disposable worktree."""
+    conflicts = sorted({file for file, _ in diagnostic_counts(root, after_items) - diagnostic_counts(root, before_items)})
+    for file in conflicts:
+        restored = run_command(["git", "--literal-pathspecs", "restore", "--source=HEAD", "--worktree", "--", file], cwd=root)
+        if restored.returncode:
+            raise RuntimeError("repair_conflict_restore_failed")
+    return conflicts
+
+
 def markdown_summary(*, before: dict[str, Any], after: dict[str, Any], gate: CommandResult | None) -> str:
     lines = [
         "# Ruff debt reduction report", "",
@@ -195,8 +205,27 @@ def main() -> int:
     if args.stage_verified_fixes and not args.apply_safe_fixes:
         raise SystemExit("--stage-verified-fixes requires --apply-safe-fixes")
     artifacts = artifact_dir(root)
-    with verified_fix_transaction(root, args.apply_safe_fixes) as candidate:
-        result = _run_reduction(args, candidate, artifacts)
+    if args.apply_safe_fixes:
+        for name in ("summary.json", "summary.md", "verified.patch", "verified_base.txt", "verified_evidence.json", "repair_attempt.json", "excluded_files.json"):
+            (artifacts / name).unlink(missing_ok=True)
+        base = run_command(["git", "rev-parse", "HEAD"], cwd=root)
+        if base.returncode:
+            raise RuntimeError("repair_head_unavailable")
+        attempt = {"schema": "engineering_attempt.v1", "base_sha": base.stdout.strip(), "status": "running"}
+        write_text(artifacts / "repair_attempt.json", json.dumps(attempt))
+    try:
+        with verified_fix_transaction(root, args.apply_safe_fixes) as candidate:
+            result = _run_reduction(args, candidate, artifacts)
+    except RuntimeError as exc:
+        if args.apply_safe_fixes:
+            attempt.update(status="rejected", reason=str(exc).splitlines()[0][:160])
+            for name in ("verified.patch", "verified_base.txt", "verified_evidence.json"):
+                (artifacts / name).unlink(missing_ok=True)
+            write_text(artifacts / "repair_attempt.json", json.dumps(attempt))
+        raise
+    if args.apply_safe_fixes:
+        attempt.update(status="verified_candidate" if result == 0 else "rejected")
+        write_text(artifacts / "repair_attempt.json", json.dumps(attempt))
     if result == 0 and args.stage_verified_fixes:
         stage_verified_patch(root, artifacts)
     return result
@@ -247,6 +276,12 @@ def _run_reduction(args, root: Path, artifacts: Path) -> int:
         apply_safe_ruff_fixes(root=root, targets=targets, artifact_root=artifacts)
 
     after_items = ruff_json_report(root=root, targets=targets, output_path=artifacts / "ruff_after.json")
+    excluded_files = []
+    if args.apply_safe_fixes:
+        excluded_files = isolate_conflicting_files(root, before_items, after_items)
+        if excluded_files:
+            write_text(artifacts / "excluded_files.json", json.dumps(excluded_files))
+            after_items = ruff_json_report(root=root, targets=targets, output_path=artifacts / "ruff_after.json")
     after = summarize(after_items)
 
     candidate_patch = None
@@ -263,6 +298,7 @@ def _run_reduction(args, root: Path, artifacts: Path) -> int:
     summary = {
         "artifact": "ruff_debt_reduction",
         "safe_fixes_applied": bool(args.apply_safe_fixes),
+        "excluded_files": excluded_files,
         "unsafe_fixes_applied": False,
         "before": before,
         "after": after,
@@ -298,6 +334,7 @@ def _run_reduction(args, root: Path, artifacts: Path) -> int:
             "gate": "full", "gate_returncode": gate_result.returncode,
             "before": before["total"], "after": after["total"],
             "resolved_diagnostics": resolved_diagnostics,
+            "excluded_file_count": len(excluded_files),
             "status": "verified_candidate", "applied_to_source": False,
         }, sort_keys=True) + "\n")
     if args.require_clean and int(after["total"]) != 0:

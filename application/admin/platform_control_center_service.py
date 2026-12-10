@@ -46,15 +46,17 @@ class PlatformControlCenterService:
         blocks, risks, dependencies, owners, conflicts = self._scan()
         risk_rows = self._risk_rows(risks)
         stop_conditions = self.build_stop_conditions()
+        engineering = RemediationWorkflowAssembler(self.repo_root).engineering_evidence()
         return {
             'tenant_id': tenant_id,
             'business_id': business_id,
-            'engineering_evidence': RemediationWorkflowAssembler(self.repo_root).engineering_evidence(),
+            'engineering_evidence': engineering,
             'snapshot_capture_available': self.snapshot_store is not None,
             'runtime_mode': PLATFORM_ADMIN_RUNTIME_MODE,
             'summary_cards': [
                 {'title': 'Architecture findings', 'value': len(risks), 'status': 'warning'},
                 {'title': 'Admin surface', 'value': 'advisory', 'status': 'warning'},
+                {'title': 'Engineering repair', 'value': engineering['status'], 'status': 'warning'},
             ],
             'block_rows': blocks,
             'graphs': {'dependency_nodes': len(blocks), 'ownership_nodes': len(owners), 'source': 'representative_scan'},

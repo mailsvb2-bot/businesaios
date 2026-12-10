@@ -43,7 +43,16 @@ class RemediationWorkflowAssembler:
                     raise ValueError("artifact too large")
                 return data
 
-            evidence = json.loads(read("verified_evidence.json", 16384))
+            if not (directory / "verified_evidence.json").exists():
+                attempt = json.loads(read("repair_attempt.json", 4096))
+                base = attempt.get("base_sha", "")
+                if (attempt.get("schema") == "engineering_attempt.v1"
+                        and attempt.get("status") in {"running", "rejected"}
+                        and isinstance(base, str) and re.fullmatch(r"[0-9a-f]{40,64}", base)):
+                    return unavailable | {"status": attempt["status"], "base_sha": base,
+                                          "current_head_verified": False, "provenance": "local_operator_artifact"}
+                return unavailable
+            evidence = json.loads(read("verified_evidence.json", 65536))
             patch = read("verified.patch", 4 * 1024 * 1024)
             base = read("verified_base.txt", 128).decode().strip()
             if (
