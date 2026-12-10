@@ -29,7 +29,9 @@ def test_product_runtime_smoke() -> None:
 
 def test_learning_loop_runtime_smoke() -> None:
     proposal = handle_learning_loop_build(LearningBatch(batch_id="b1", sample_count=10))
-    assert proposal.reason.startswith("batch:")
+    assert proposal.reason == "insufficient_evidence:b1"
+    assert proposal.confidence == 0.0
+    assert proposal.evidence_result_id is None
 
 
 def test_economics_explain_runtime_smoke() -> None:

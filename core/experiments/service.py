@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from config.strategic_growth_policy import DEFAULT_EXPERIMENTS_SERVICE_POLICY, ExperimentsServicePolicy
+from core.experiments.builders.service_support import build_empty_result as build_empty_result
 from core.experiments.builders.service_support import build_evaluation_summary, build_variant_metric_snapshot
 from core.experiments.builders.variant_selection_builder import VariantSelectionBuilder
-from core.experiments.enums import RiskLevel, RolloutDecision, VariantRole
+from core.experiments.enums import VariantRole
 from core.experiments.evaluators.experiment_result_evaluator import ExperimentResultEvaluator
 from core.experiments.guard import ExperimentsGuard
 from core.experiments.guards.assignment_input_guard import AssignmentInputGuard
@@ -16,10 +17,8 @@ from core.experiments.readers.experiment_reader import ExperimentReader
 from core.experiments.readers.result_reader import ResultReader
 from core.experiments.types import (
     EvaluationSummary,
-    Experiment,
     ExperimentPlan,
     ExperimentResult,
-    VariantMetricSnapshot,
 )
 from core.experiments.writers.assignment_writer import AssignmentWriter
 from core.experiments.writers.experiment_writer import ExperimentWriter
@@ -99,13 +98,19 @@ class ExperimentsService:
         )
 
     def evaluate(self, experiment_id: str, primary_metric_key: str) -> EvaluationSummary:
+        return self.learning_evidence(experiment_id=experiment_id, primary_metric_key=primary_metric_key)[2]
+
+    def learning_catalog(self) -> list[dict]:
+        return self._reader.learning_catalog()
+
+    def learning_evidence(self, *, experiment_id: str, primary_metric_key: str) -> tuple[ExperimentPlan, ExperimentResult, EvaluationSummary]:
+        """Read a validated plan and its exact persisted aggregate without writes."""
         plan = self._reader.get(experiment_id)
         result = self._result_reader.get_latest_by_metric(experiment_id, primary_metric_key)
-        return build_evaluation_summary(
-            plan=plan,
-            result=result,
-            unsafe_rollout_guard=self._guard.unsafe_rollout_guard,
+        summary = build_evaluation_summary(
+            plan=plan, result=result, unsafe_rollout_guard=self._guard.unsafe_rollout_guard,
         )
+        return plan, result, summary
 
     def evaluate_from_snapshots(
         self,
@@ -186,29 +191,3 @@ class ExperimentsService:
             if variant.role == role:
                 return variant
         raise RuntimeError(f"variant with role '{role.value}' not found")
-
-
-# backward-compatible legacy function surface
-
-def build_empty_result(
-    experiment: Experiment,
-    *,
-    policy: ExperimentsServicePolicy | None = None,
-) -> ExperimentResult:
-    service_policy = policy or DEFAULT_EXPERIMENTS_SERVICE_POLICY
-    snapshot = VariantMetricSnapshot(variant_id="legacy", exposures=0, conversions=0, value=service_policy.legacy_snapshot_value)
-    return ExperimentResult(
-        result_id="res_legacy_empty",
-        experiment_id=experiment.experiment_id,
-        primary_metric_key="legacy_metric",
-        control_variant_id="legacy_control",
-        treatment_variant_id="legacy_treatment",
-        control=snapshot,
-        treatment=snapshot,
-        uplift=service_policy.legacy_uplift,
-        p_value=service_policy.legacy_p_value,
-        significant=False,
-        risk_level=RiskLevel.MEDIUM,
-        rollout_decision=RolloutDecision.HOLD,
-        notes=["legacy empty result"],
-    )

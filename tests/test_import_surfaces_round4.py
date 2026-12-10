@@ -23,7 +23,10 @@ def test_compat_shims_import_and_build() -> None:
 
 def test_learning_loop_service_remains_advisory_only() -> None:
     payload = DefaultLearningLoopService().run(policy_id="p1", subject_id="s1")
-    assert payload["status"] == "proposed"
+    assert payload["status"] == "insufficient_evidence"
+    assert payload["advisory_only"] is True
+    assert payload["promotion_authorized"] is False
+    assert payload["proposal"]["evidence_result_id"] is None
     assert payload["proposal"]["confidence"] == 0.0
 
 

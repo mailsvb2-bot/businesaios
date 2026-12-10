@@ -227,3 +227,16 @@ def test_logs_emitted(caplog: pytest.LogCaptureFixture) -> None:
     assert getattr(rec, "rollback") == v.trigger_rollback
     assert getattr(rec, "safe_offers") == v.trigger_safe_offers
     assert getattr(rec, "runtime_alive") is False
+
+
+@pytest.mark.parametrize("cashflow,allowed,reason", [(4.99, False, "cashflow_below_minimum"), (5.0, True, None), (-1.0, False, "negative_cashflow")])
+def test_configured_minimum_cashflow(cashflow, allowed, reason):
+    controller = SurvivalController(StubMetricsProvider(m(cashflow=cashflow)), SurvivalConfig(min_cashflow=5.0))
+    verdict = controller.evaluate()
+    assert verdict.allow_execution is allowed
+    assert verdict.reason == reason
+
+
+def test_negative_configured_floor_cannot_disable_negative_cashflow_guard():
+    controller = SurvivalController(StubMetricsProvider(m(cashflow=-0.1)), SurvivalConfig(min_cashflow=-5.0))
+    assert not controller.evaluate().allow_execution

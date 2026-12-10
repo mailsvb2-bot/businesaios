@@ -80,46 +80,9 @@
     "net_production_python_lines": 49,
     "scope": "Explicit tenant SMTP transport resolves once, rejects nonpublic/multicast/mapped addresses and non-mail submission ports, connects numeric socket with original TLS hostname; no new transport owner or baseline change."
   },
-  "reviewed_uiii_canonical_integration_20261122": {
-    "integration_target_main": "aa6d25db8be8c2df758a26467ab9b96be843d33f",
-    "source_pr": 559,
-    "review": "Add UIII Rust+Python integrated primitives preserving canonical owner scope, Telegram, budget, partner and payment protections; source census and end-to-end tests mandatory before merge",
-    "source_python_line_delta": 536,
-    "effective_main_python_line_ceiling_before": 442716,
-    "new_target_source_python_lines": 443252,
-    "integration_scope": "Business-scoped verified external-product observation revisions, signed ingress, customer timeline projection and additive UIII privacy/market interface and Rust core; no new execution or budget owner; 4 new Python source modules"
-  },
-  "uiii_merge_source_accounting_20261202": {
-    "base_main_sha": "05d24296cbcf2cb1e9214d5c3aabd85537292f93",
-    "net_production_python_lines": 533,
-    "scope": "Merge existing UIII observations and signed ingress into current main; preserve business scope and canonical timezone. Accounting only, not production acceptance."
-  },
   "reviewed_payment_scoped_lookup_delta_20261204": {
     "python_lines": 43,
     "scope": "PR #594: one scoped PostgreSQL lookup replaces separate payment watermark and history scan on durable adapter; aggregate equal-time priority preserves legacy event-type precedence, product-scoped tie ordering retained; no new production Python files, historic baseline unchanged. Live PostgreSQL query and production latency acceptance still required."
-  },
-  "reviewed_uiii_exact_ci_census_20261208": {
-    "source_head": "c2c5ee2d35750f4f3ae3986ba2647f742637255c",
-    "previous_effective_limit": 446160,
-    "observed_production_python_lines": 446538,
-    "additional_authorized_lines": 378,
-    "scope": "User-authorized exact census reconciliation from Full CI 48125413313 and CI 48125413449. Historical baseline, file ceilings, module caps and all enforcement tests remain unchanged. No production readiness claim."
-  },
-  "reviewed_uiii_owner_configuration_20261209": {"net_production_python_lines": 84, "scope": "Owner-requested scoped UIII public key and rights management through existing XP facts, resolver, and Telegram command path. Historical baseline and enforcement unchanged; exact changed-file line delta, CI census pending."},
-  "reviewed_uiii_telegram_navigation_20261209": {"net_production_python_lines": 26, "scope": "Existing XP owner navigation and callback wiring; fix invalid escaped source newline. CI census pending."},
-  "reviewed_engineering_repair_candidate_delta_20261202": {
-    "net_production_python_lines": 51,
-    "scope": "Existing Ruff remediation owner: isolated candidate, full CI, verified diff, failed candidate cleanup. No runtime source writes."
-  },
-  "reviewed_engineering_evidence_projection_20261203": {
-    "net_production_python_lines": 60,
-    "scope": "Candidate patch bound before and after canonical full gate; bounded read-only administrative evidence with digest check, no source writes or patch exposure."
-  },
-  "combined_control_center_integration_20261209": {
-    "engineering_head": "06593453e51da8d3dd5b729c7b60c517bdb123f9",
-    "uiii_head": "eaf0d9e990ad38f278aff55c7d021273ecd6c967",
-    "main_head": "1b37d92bfef80e9e07da02266846686ef7a89848",
-    "scope": "Combined existing engineering evidence and UIII through the same control center owner; retain both independent review records without increasing the UIII branch line ceiling. Exact complete-tree census and full gate required before merge; no production readiness claim."
   },
   "reviewed_learning_review_20261209": {
     "net_production_python_lines": 63,
@@ -140,6 +103,49 @@
   "reviewed_learning_owner_collapse_20261209": {
     "net_production_python_lines": 21,
     "scope": "Move learning review to existing decision router, scoped catalog, preserve legacy proposal shape without claiming evidence."
+  },
+  "reviewed_uiii_canonical_integration_20261122": {
+    "integration_target_main": "aa6d25db8be8c2df758a26467ab9b96be843d33f",
+    "source_pr": 559,
+    "review": "Add UIII Rust+Python integrated primitives preserving canonical owner scope, Telegram, budget, partner and payment protections; source census and end-to-end tests mandatory before merge",
+    "source_python_line_delta": 536,
+    "effective_main_python_line_ceiling_before": 442716,
+    "new_target_source_python_lines": 443252,
+    "integration_scope": "Business-scoped verified external-product observation revisions, signed ingress, customer timeline projection and additive UIII privacy/market interface and Rust core; no new execution or budget owner; 4 new Python source modules"
+  },
+  "uiii_merge_source_accounting_20261202": {
+    "base_main_sha": "05d24296cbcf2cb1e9214d5c3aabd85537292f93",
+    "net_production_python_lines": 533,
+    "scope": "Merge existing UIII observations and signed ingress into current main; preserve business scope and canonical timezone. Accounting only, not production acceptance."
+  },
+  "reviewed_uiii_exact_ci_census_20261208": {
+    "source_head": "c2c5ee2d35750f4f3ae3986ba2647f742637255c",
+    "previous_effective_limit": 446160,
+    "observed_production_python_lines": 446538,
+    "additional_authorized_lines": 378,
+    "scope": "User-authorized exact census reconciliation from Full CI 48125413313 and CI 48125413449. Historical baseline, file ceilings, module caps and all enforcement tests remain unchanged. No production readiness claim."
+  },
+  "reviewed_uiii_owner_configuration_20261209": {
+    "net_production_python_lines": 84,
+    "scope": "Owner-requested scoped UIII public key and rights management through existing XP facts, resolver, and Telegram command path. Historical baseline and enforcement unchanged; exact changed-file line delta, CI census pending."
+  },
+  "reviewed_uiii_telegram_navigation_20261209": {
+    "net_production_python_lines": 26,
+    "scope": "Existing XP owner navigation and callback wiring; fix invalid escaped source newline. CI census pending."
+  },
+  "reviewed_engineering_repair_candidate_delta_20261202": {
+    "net_production_python_lines": 51,
+    "scope": "Existing Ruff remediation owner: isolated candidate, full CI, verified diff, failed candidate cleanup. No runtime source writes."
+  },
+  "reviewed_engineering_evidence_projection_20261203": {
+    "net_production_python_lines": 60,
+    "scope": "Candidate patch bound before and after canonical full gate; bounded read-only administrative evidence with digest check, no source writes or patch exposure."
+  },
+  "combined_control_center_integration_20261209": {
+    "engineering_head": "06593453e51da8d3dd5b729c7b60c517bdb123f9",
+    "uiii_head": "eaf0d9e990ad38f278aff55c7d021273ecd6c967",
+    "main_head": "1b37d92bfef80e9e07da02266846686ef7a89848",
+    "scope": "Combined existing engineering evidence and UIII through the same control center owner; retain both independent review records without increasing the UIII branch line ceiling. Exact complete-tree census and full gate required before merge; no production readiness claim."
   },
   "combined_learning_control_center_reconciliation_20261210": {
     "learning_head": "4a125b30d117fa8f1ca41a81025d71390ec1569b",

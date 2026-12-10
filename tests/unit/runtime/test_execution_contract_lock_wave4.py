@@ -105,6 +105,8 @@ def test_execution_contract_verifies_before_commit_and_persists_single_state_upd
     assert stages.count('evidence') == 1
     assert committed['verification']['status'] == 'verified'
     assert committed['next_step_context']['verified'] is True
+    assert committed['next_step_context']['external_outcome_verified'] is True
+    assert committed['verification']['external_outcome_verified'] is True
     assert committed['evidence_bundle']['records'][0]['source'] == 'executor'
     assert any(item['event_type'] == 'decision_executed' for item in executor._events.rows)
 
@@ -119,3 +121,13 @@ def test_execution_contract_fail_closed_before_commit_when_unverified() -> None:
     assert 'verification' in stages
     assert 'state_update' not in stages
     assert 'evidence' not in stages
+
+
+def test_internal_receipt_does_not_confirm_external_outcome():
+    env = _Env(decision=_Decision(action="noop@v1", payload={"tenant_id": "tenant-a"}))
+    executor = _Executor(None)
+    result = verify_execution_contract(executor=executor, env=env, output={"status": "ok"})
+    assert result.verified is True
+    assert result.next_step_context["execution_verified"] is True
+    assert result.next_step_context["external_outcome_verified"] is False
+    assert result.verification["external_outcome_verified"] is False

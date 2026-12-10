@@ -383,6 +383,38 @@ class CustomerRegistry:
             raise CustomerIdentityBusy("customer identity claim is already in progress")
         raise CustomerIdentityConflict(f"customer identity claim rejected: {decision.resolution.value}")
 
+    def _refresh_identity_pii(self, identity, *, tenant_id, business_id, channel, subject, username, display_name):
+        digest = _identity_digest(
+            tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject,
+        )
+        self._write_identity_pii(
+            tenant_id=tenant_id, business_id=business_id, identity_id=identity.identity_id,
+            channel=channel, subject_digest=digest, external_subject=subject,
+            username=username if username is not None else identity.username,
+            display_name=display_name if display_name is not None else identity.display_name,
+        )
+
+    def _complete_identity_attachment(
+        self, *, tenant_id, business_id, customer_id, identity_id, channel, digest, now,
+        correlation_id, event_metadata, key, owner_id,
+    ) -> None:
+        self._append_fact_once(
+            tenant_id=tenant_id, business_id=business_id, customer_id=customer_id,
+            fact_id=f"customer:{customer_id}:{identity_id}:attached", fact_type=_IDENTITY_ATTACHED,
+            payload={
+                "identity_id": identity_id,
+                "channel": channel,
+                "subject_digest": digest,
+                "first_contact_at_ms": now,
+                "last_contact_at_ms": now,
+            },
+            occurred_at_ms=now, correlation_id=correlation_id,
+            event_metadata=event_metadata,
+        )
+        self._claims.mark_completed(
+            key=key, owner_id=owner_id, result_ref=customer_id, metadata_patch={"customer_id": customer_id},
+        )
+
     def ensure_customer_identity(
         self, *, tenant_id: str, business_id: str, channel: str, external_subject: str,
         username: str | None = None, display_name: str | None = None, occurred_at_ms: int | None = None,
@@ -405,15 +437,8 @@ class CustomerRegistry:
                 if item.channel == channel and item.external_subject == subject
             )
             if username is not None or display_name is not None:
-                digest = _identity_digest(
-                    tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject,
-                )
-                self._write_identity_pii(
-                    tenant_id=tenant_id, business_id=business_id, identity_id=identity.identity_id,
-                    channel=channel, subject_digest=digest, external_subject=subject,
-                    username=username if username is not None else identity.username,
-                    display_name=display_name if display_name is not None else identity.display_name,
-                )
+                self._refresh_identity_pii(identity, tenant_id=tenant_id, business_id=business_id,
+                                           channel=channel, subject=subject, username=username, display_name=display_name)
                 return self.get_customer(
                     tenant_id=tenant_id, business_id=business_id, customer_id=existing.customer.customer_id,
                 )
@@ -436,21 +461,10 @@ class CustomerRegistry:
             payload={}, occurred_at_ms=now, correlation_id=correlation_id,
             event_metadata=event_metadata,
         )
-        self._append_fact_once(
-            tenant_id=tenant_id, business_id=business_id, customer_id=customer_id,
-            fact_id=f"customer:{customer_id}:{identity_id}:attached", fact_type=_IDENTITY_ATTACHED,
-            payload={
-                "identity_id": identity_id,
-                "channel": channel,
-                "subject_digest": digest,
-                "first_contact_at_ms": now,
-                "last_contact_at_ms": now,
-            },
-            occurred_at_ms=now, correlation_id=correlation_id,
-            event_metadata=event_metadata,
-        )
-        self._claims.mark_completed(
-            key=key, owner_id=owner_id, result_ref=customer_id, metadata_patch={"customer_id": customer_id},
+        self._complete_identity_attachment(
+            tenant_id=tenant_id, business_id=business_id, customer_id=customer_id, identity_id=identity_id,
+            channel=channel, digest=digest, now=now, correlation_id=correlation_id,
+            event_metadata=event_metadata, key=key, owner_id=owner_id,
         )
         return self.get_customer(tenant_id=tenant_id, business_id=business_id, customer_id=customer_id)
 
@@ -498,21 +512,10 @@ class CustomerRegistry:
             channel=channel, subject_digest=digest, external_subject=subject,
             username=username, display_name=display_name,
         )
-        self._append_fact_once(
-            tenant_id=tenant_id, business_id=business_id, customer_id=customer_id,
-            fact_id=f"customer:{customer_id}:{identity_id}:attached", fact_type=_IDENTITY_ATTACHED,
-            payload={
-                "identity_id": identity_id,
-                "channel": channel,
-                "subject_digest": digest,
-                "first_contact_at_ms": now,
-                "last_contact_at_ms": now,
-            },
-            occurred_at_ms=now, correlation_id=correlation_id,
-            event_metadata=event_metadata,
-        )
-        self._claims.mark_completed(
-            key=key, owner_id=owner_id, result_ref=customer_id, metadata_patch={"customer_id": customer_id},
+        self._complete_identity_attachment(
+            tenant_id=tenant_id, business_id=business_id, customer_id=customer_id, identity_id=identity_id,
+            channel=channel, digest=digest, now=now, correlation_id=correlation_id,
+            event_metadata=event_metadata, key=key, owner_id=owner_id,
         )
         return next(
             identity for identity in self.get_customer(
@@ -552,15 +555,8 @@ class CustomerRegistry:
             event_metadata=event_metadata,
         )
         if username is not None or display_name is not None:
-            digest = _identity_digest(
-                tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject,
-            )
-            self._write_identity_pii(
-                tenant_id=tenant_id, business_id=business_id, identity_id=identity.identity_id,
-                channel=channel, subject_digest=digest, external_subject=subject,
-                username=username if username is not None else identity.username,
-                display_name=display_name if display_name is not None else identity.display_name,
-            )
+            self._refresh_identity_pii(identity, tenant_id=tenant_id, business_id=business_id,
+                                       channel=channel, subject=subject, username=username, display_name=display_name)
         return self.get_customer(tenant_id=tenant_id, business_id=business_id, customer_id=customer_id)
 
     def archive_customer(
