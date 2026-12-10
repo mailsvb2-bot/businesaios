@@ -268,3 +268,26 @@ def test_repair_lock_rejects_concurrent_writer(tmp_path):
             pass
     with repair_lock(tmp_path):
         pass
+
+
+def test_deep_audit_detects_new_findings():
+    from scripts.maintenance.reduce_ruff_debt import audit_findings
+
+    before = {"canon": {"violations": []}, "integrity": {"findings": []}}
+    after = {"canon": {"violations": [{"code": "X", "subject": "owner", "message": "new"}]}, "integrity": {"findings": []}}
+    assert audit_findings(after) - audit_findings(before)
+    assert not audit_findings(before) - audit_findings(after)
+
+
+def test_deep_audit_stale_is_not_passed(tmp_path):
+    import json
+
+    root = tmp_path / "artifacts/ci/ruff_debt_reduction"
+    root.mkdir(parents=True)
+    (root / "engineering_current.json").write_text(json.dumps({
+        "schema": "engineering_audit.v1", "base_sha": "a" * 40,
+        "canon": {"passed": True}, "integrity": {"passed": True},
+    }))
+    overview = PlatformControlCenterService.for_repo(tmp_path).build_overview(tenant_id="t", business_id="b")
+    assert overview["architecture_evidence"]["status"] == "stale"
+    assert not overview["architecture_evidence"]["current_head_verified"]

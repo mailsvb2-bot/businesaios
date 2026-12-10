@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
-import json
 import sys
 import tempfile
 from collections import Counter
@@ -134,6 +134,43 @@ def run_gate(*, root: Path, gate: str, strict_ruff: bool, artifact_root: Path) -
     return result
 
 
+def collect_engineering_audit(root: Path, artifacts: Path, name: str) -> dict[str, Any]:
+    """Invoke existing audit owners in the exact candidate checkout."""
+    from scripts.ci.subprocess_io import run_command as ci_run_command
+
+    code = (
+        "import json; from dataclasses import asdict; from pathlib import Path; "
+        "from tools.canon_audit.checks import run_canon_checks; "
+        "from scripts.ci.step_integrity_auditor import _run_canonical_integrity_report; "
+        "print(json.dumps({'canon': asdict(run_canon_checks(Path.cwd())), "
+        "'integrity': asdict(_run_canonical_integrity_report())}))"
+    )
+    result = ci_run_command([sys.executable, "-c", code], cwd=root,
+                            env={"PYTHONPATH": str(root)}, timeout=1800, echo_output=False)
+    if result.returncode:
+        raise RuntimeError("repair_engineering_audit_failed")
+    report = json.loads(result.stdout)
+    write_text(artifacts / f"engineering_{name}.json", json.dumps(report, ensure_ascii=False))
+    return report
+
+
+def audit_findings(report: dict[str, Any]) -> Counter:
+    return Counter(
+        [("canon", row["code"], row["subject"], row["message"]) for row in report["canon"]["violations"]]
+        + [("integrity", row["check_id"], row["path"], row["severity"], row["message"])
+           for row in report["integrity"]["findings"]]
+    )
+
+
+def audit_summary(report: dict[str, Any]) -> dict[str, Any]:
+    return {"canon": {"passed": report["canon"]["passed"],
+                      "score": report["canon"]["admission_score_100"],
+                      "violations": len(report["canon"]["violations"])},
+            "integrity": {"passed": report["integrity"]["ok"],
+                          "summary": report["integrity"]["summary"],
+                          "scorecard": report["integrity"]["scorecard"]}}
+
+
 def diagnostic_counts(root: Path, findings: Iterable[dict[str, Any]]) -> Counter:
     """Identify diagnostics by repository-relative file and rule, not aggregate totals."""
     def key(item):
@@ -187,6 +224,7 @@ def markdown_summary(*, before: dict[str, Any], after: dict[str, Any], gate: Com
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Controlled safe Ruff debt reduction runner.")
+    parser.add_argument("--engineering-audit", action="store_true", help="Run full Canon and Integrity audits without repairing source.")
     parser.add_argument("--profile", choices=tuple(PROFILES), default="canonical")
     parser.add_argument("--apply-safe-fixes", action="store_true", help="Generate a verified patch in an isolated checkout; unsafe fixes are never enabled.")
     parser.add_argument("--stage-verified-fixes", action="store_true", help="Stage only the full-gate verified patch in the clean original checkout; never commit or deploy.")
@@ -236,12 +274,27 @@ def repair_lock(artifacts: Path):
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     root = repo_root()
+    if args.engineering_audit and args.apply_safe_fixes:
+        raise SystemExit("use repair mode for automatic before/after audits")
     if args.apply_safe_fixes and (args.skip_gate or args.gate != "full"):
         raise SystemExit("automatic fixes require --gate full")
     if args.stage_verified_fixes and not args.apply_safe_fixes:
         raise SystemExit("--stage-verified-fixes requires --apply-safe-fixes")
     artifacts = artifact_dir(root)
     with repair_lock(artifacts):
+        if args.engineering_audit:
+            (artifacts / "engineering_current.json").unlink(missing_ok=True)
+            with verified_fix_transaction(root, True) as candidate:
+                base = run_command(["git", "rev-parse", "HEAD"], cwd=candidate)
+                report = collect_engineering_audit(candidate, artifacts, "baseline")
+                status = run_command(["git", "status", "--porcelain", "--untracked-files=all"], cwd=candidate)
+                if base.returncode or status.returncode or status.stdout.strip():
+                    raise RuntimeError("repair_audit_checkout_changed")
+            write_text(artifacts / "engineering_current.json", json.dumps({
+                "schema": "engineering_audit.v1", "base_sha": base.stdout.strip(),
+                **audit_summary(report),
+            }))
+            return 0 if report["canon"]["passed"] and report["integrity"]["ok"] else 1
         return run_attempt(args, root, artifacts)
 
 
@@ -317,6 +370,7 @@ def _run_reduction(args, root: Path, artifacts: Path) -> int:
             (artifacts / name).unlink(missing_ok=True)
     before_items = ruff_json_report(root=root, targets=targets, output_path=artifacts / "ruff_before.json")
     before = summarize(before_items)
+    baseline_audit = collect_engineering_audit(root, artifacts, "before") if args.apply_safe_fixes else None
 
     if args.apply_safe_fixes:
         apply_safe_ruff_fixes(root=root, targets=fix_targets, artifact_root=artifacts, rules=rules)
@@ -337,6 +391,9 @@ def _run_reduction(args, root: Path, artifacts: Path) -> int:
         candidate_patch = run_command(["git", "diff", "--binary", "HEAD", "--"], cwd=root)
         if candidate_patch.returncode or not candidate_patch.stdout.strip():
             raise RuntimeError("repair_diff_missing")
+        candidate_audit = collect_engineering_audit(root, artifacts, "candidate")
+        if audit_findings(candidate_audit) - audit_findings(baseline_audit):
+            raise RuntimeError("repair_new_architecture_findings")
     gate_result = None
     if not args.skip_gate:
         gate_result = run_gate(root=root, gate=str(args.gate), strict_ruff=bool(args.strict_gate_ruff), artifact_root=artifacts)
@@ -382,6 +439,8 @@ def _run_reduction(args, root: Path, artifacts: Path) -> int:
             "before": before["total"], "after": after["total"],
             "resolved_diagnostics": resolved_diagnostics,
             "excluded_file_count": len(excluded_files),
+            "engineering_before": audit_summary(baseline_audit),
+            "engineering_after": audit_summary(candidate_audit),
             "status": "verified_candidate", "applied_to_source": False,
         }, sort_keys=True) + "\n")
     if args.require_clean and int(after["total"]) != 0:

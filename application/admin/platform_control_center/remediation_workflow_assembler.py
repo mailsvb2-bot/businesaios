@@ -75,8 +75,33 @@ class RemediationWorkflowAssembler:
             head_matches = matches_verified_checkout(self.repo_root, base=base, patch=patch, candidate_status=evidence["status"])
             return {key: evidence[key] for key in (
                 "status", "base_sha", "patch_sha256", "gate", "before", "after", "applied_to_source"
-            )} | {"provenance": "local_operator_artifact", "current_head_verified": head_matches, "head_binding": "matched" if head_matches else "unverified_or_stale"}
+            )} | {key: evidence[key] for key in ("engineering_before", "engineering_after", "excluded_file_count") if key in evidence} | {"provenance": "local_operator_artifact", "current_head_verified": head_matches, "head_binding": "matched" if head_matches else "unverified_or_stale"}
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            return unavailable
+
+    def architecture_evidence(self) -> dict[str, Any]:
+        """Read only a bounded, revision-bound operator audit; never run it in HTTP."""
+        unavailable = {"status": "unavailable"}
+        path = self.repo_root / "artifacts/ci/ruff_debt_reduction/engineering_current.json"
+        try:
+            if path.is_symlink() or not path.resolve().is_relative_to(self.repo_root.resolve()):
+                return unavailable
+            with path.open("rb") as stream:
+                raw = stream.read(16385)
+            if len(raw) > 16384:
+                return unavailable
+            report = json.loads(raw)
+            base = report["base_sha"]
+            if report["schema"] != "engineering_audit.v1" or not re.fullmatch(r"[0-9a-f]{40,64}", base):
+                return unavailable
+            canon, integrity = report["canon"], report["integrity"]
+            if type(canon["passed"]) is not bool or type(integrity["passed"]) is not bool:
+                return unavailable
+            matched = matches_verified_checkout(self.repo_root, base=base, patch=b"", candidate_status="verified_candidate")
+            return {"status": ("passed" if canon["passed"] and integrity["passed"] else "findings") if matched else "stale",
+                    "base_sha": base, "canon": canon, "integrity": integrity,
+                    "current_head_verified": matched, "provenance": "local_operator_artifact"}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return unavailable
 
     def file_meta(self, file_path: str) -> dict[str, Any]:
