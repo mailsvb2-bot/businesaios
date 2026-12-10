@@ -32,6 +32,7 @@ def test_signature_rules() -> None:
     for kw, code in [
         ({"secret": "short"}, "secret_invalid"),
         ({"timestamp_header": "x"}, "timestamp_invalid"),
+        ({"timestamp_header": str(ts).translate(str.maketrans("0123456789", "０１２３４５６７８９"))}, "timestamp_invalid"),
         ({"timestamp_header": str(ts - 301)}, "timestamp_expired"),
         ({"signature_header": "sha256=" + "0" * 64}, "signature_invalid"),
     ]:

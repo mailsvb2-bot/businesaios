@@ -275,7 +275,7 @@ def verify_signature(*, secret: str, timestamp_header: str, signature_header: st
         raise SignatureError("external_product_secret_invalid")
     raw_ts = str(timestamp_header or "").strip()
     try:
-        ts = int(raw_ts)
+        ts = int(raw_ts.encode("ascii"))
     except (TypeError, ValueError):
         raise SignatureError("external_product_timestamp_invalid") from None
     if now.tzinfo is None:
