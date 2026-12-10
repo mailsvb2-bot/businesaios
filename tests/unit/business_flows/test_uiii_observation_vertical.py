@@ -421,36 +421,54 @@ def test_owner_managed_uiii_grant_replay_and_revocation(monkeypatch):
 
 
 def test_uiii_exact_receipt_retry_does_not_dispatch_again(flow, monkeypatch):
-    from interfaces.uiii.signals import xp_headers
+    import base64
+
+    from interfaces.uiii.signals import to_external_product_event, verify_signal, xp_headers
     from runtime.integration import external_product_ingress as ingress
+    from runtime.integration.external_product_secrets import resolve_uiii_grant
+    from tests.unit.interfaces.test_uiii_wire import NOW as PROOF_NOW, fixture as proof_fixture
 
     monkeypatch.setenv("XP_SECRET", SECRET)
     seed_authorized_scope(flow, monkeypatch)
     rows, cid = state("business-1")
-    body = json.dumps({
-        "version": 1, "type": "evidence", "event_id": "retry-uiii",
-        "occurred_at": "2027-01-01T10:00:00Z", "customer_ref": "person-1",
-        "observation": observation(),
-    }).encode()
-    headers = xp_headers(body, secret=SECRET.encode(), now=datetime.fromtimestamp(NOW / 1000, UTC))
+    context, keys, payload, sign = proof_fixture()
+    payload = {**payload, "scope": {**payload["scope"], "tenant_id": "t1",
+               "business_id": "business-1", "connection_id": cid}, "customer_ref": "person-1"}
+    grant = {
+        "issuer": context.issuer, "audience": context.audience,
+        "controller_id": context.controller_id, "purpose": context.purpose,
+        "tenant_id": "t1", "business_id": "business-1", "connection_id": cid,
+        "keys": {kid: base64.b64encode(key).decode("ascii") for (_, kid), key in keys.items()},
+        "customers": {"person-1": {
+            "allowed": True, "kinds": sorted(context.permitted_observation_kinds), "revoked": [],
+        }},
+    }
+    monkeypatch.setenv("XP_SECRET_UIII_GRANT", json.dumps(grant))
     scoped = xp.replay(rows, business_id="business-1")
+    context, keys = resolve_uiii_grant(scoped.connectors[cid], tenant_id="t1", customer_ref="person-1")
+    proof = sign(payload)
+    verified = verify_signal(proof, context=context, keys=keys, now=PROOF_NOW)
+    body = to_external_product_event(verified, context=context, keys=keys, now=PROOF_NOW)
+    headers = xp_headers(body, secret=SECRET.encode(), now=PROOF_NOW)
     connector, fingerprint = xp.authenticate(
         scoped, cid, secret=SECRET,
         timestamp_header=headers["X-Businesaios-Timestamp"],
-        signature_header=headers["X-Businesaios-Signature"], body=body,
-        now=datetime.fromtimestamp(NOW / 1000, UTC),
+        signature_header=headers["X-Businesaios-Signature"], body=body, now=PROOF_NOW,
     )
     fact, _ = xp.ingest_authenticated(scoped, connector, xp.parse_event(body),
-                                      fingerprint=fingerprint, received_at="2027-01-01T10:01:00+00:00")
+                                      fingerprint=fingerprint, received_at=PROOF_NOW.isoformat())
     rows.append(fact)
     for row in rows:
         flow.store.events.append({"tenant_id": "t1", "user_id": "owner",
                                   "event_type": "business_admin@v1", "timestamp_ms": 1, "payload": row})
     seen = []
     monkeypatch.setattr(ingress, "execute_runtime_decision", lambda **kwargs: seen.append(kwargs))
-    assert ingress._ingest_signed(core=None, executor=None, event_store=flow.store,
-        tenant_id="t1", owner_user_id="owner", cid=cid, raw_body=body,
-        headers=headers, now=NOW, verified_uiii=True) == (202, "accepted")
+    kwargs = dict(core=None, executor=None, event_store=flow.store, tenant_id="t1",
+                  owner_user_id="owner", connector_id=cid, raw_body=proof.encode("ascii"),
+                  headers={"content-type": "application/jose", "x-uiii-customer-ref": "person-1"},
+                  now_ms=int(PROOF_NOW.timestamp() * 1000))
+    assert ingress.ingest(**kwargs) == (202, "accepted")
+    assert ingress.ingest(**kwargs) == (202, "accepted")
     assert seen == []
 
 
