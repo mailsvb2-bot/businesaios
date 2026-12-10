@@ -93,11 +93,11 @@ class SurvivalController:
                 trigger_rollback=True,
                 trigger_safe_offers=True,
             )
-        elif float(m.cashflow) < 0.0:
+        elif float(m.cashflow) < max(0.0, float(cfg.min_cashflow)):
             verdict = SurvivalVerdict(
                 allow_execution=False,
                 mode=SurvivalMode.CRITICAL,
-                reason="negative_cashflow",
+                reason="negative_cashflow" if float(m.cashflow) < 0.0 else "cashflow_below_minimum",
                 trigger_rollback=True,
                 trigger_safe_offers=True,
             )

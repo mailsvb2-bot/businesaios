@@ -72,20 +72,7 @@ class EconomicAutonomyLayer:
         self.horizon_engine = horizon_engine or StrategicHorizonEngine()
         self._economic_policy_config = economic_policy_config or EconomicPolicyConfig()
         self._economic_policy_engine = economic_policy_engine or EconomicPolicyEngine(config=self._economic_policy_config)
-        if survival is not None:
-            self.survival = survival
-        else:
-            class _AlwaysAliveMetrics:
-                def get_metrics(self):
-                    from survival.controller import SurvivalMetrics
-                    return SurvivalMetrics(
-                        cashflow=1.0,
-                        churn_rate=0.0,
-                        error_rate=0.0,
-                        runtime_alive=True,
-                        policy_health=1.0,
-                    )
-            self.survival = SurvivalController(_AlwaysAliveMetrics())
+        self.survival = survival if survival is not None else SurvivalController()
 
     def review(self, *args: Any, **kwargs: Any) -> EconomicLayerVerdict:
         strict = is_strict_mode()
