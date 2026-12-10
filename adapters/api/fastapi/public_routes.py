@@ -421,6 +421,7 @@ def register_public_api_routes(
                 router=router,
                 auth_bundle=auth_bundle,
                 projector=owner_action_draft_projector,
+                event_store=event_store,
             )
         if process_workspace is not None and process_request_idempotency is not None and headless_handlers is not None:
             register_business_workspace_process_routes(

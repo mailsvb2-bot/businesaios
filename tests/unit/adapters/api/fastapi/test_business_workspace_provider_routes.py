@@ -200,3 +200,45 @@ def test_write_only_provider_history_is_owner_readable_without_enabling_provider
         asyncio.run(_route(router, 'POST')(object()))
     assert exc.value.status_code == 409
     assert handlers.sync_called is False
+
+
+def test_learning_review_requires_owner_and_uses_session_scope(monkeypatch):
+    from runtime.experiments import wiring
+
+    handlers, router = _Handlers(), APIRouter()
+    handlers.customer_event_store = object()
+    from adapters.api.fastapi.business_workspace_decision_routes import register_business_workspace_decision_routes
+
+    register_business_workspace_decision_routes(router=router, auth_bundle=object(), projector=object(), event_store=handlers.customer_event_store)
+    endpoint = next(route.endpoint for route in router.routes if route.path == '/business-workspace/learning-review')
+    captured = {}
+
+    def build(**kwargs):
+        captured.update(kwargs)
+        from core.experiments.errors import PreparedResultMissingError
+
+        def learning_evidence(**scope):
+            assert scope == {'experiment_id': 'exp1', 'primary_metric_key': 'conversion'}
+            raise PreparedResultMissingError('no prepared result')
+
+        return SimpleNamespace(learning_evidence=learning_evidence)
+
+    monkeypatch.setattr(wiring, 'build_experiments_service', build)
+    args = dict(policy_id='p1', subject_id='user', experiment_id='exp1', metric_key='conversion')
+    _authenticate_as(monkeypatch, _principal(scopes=()))
+    with pytest.raises(HTTPException) as exc:
+        endpoint(object(), **args)
+    assert exc.value.status_code == 403
+    assert captured == {}
+    _authenticate_as(monkeypatch, _principal())
+    result = endpoint(object(), **args)
+    assert result['promotion_authorized'] is False
+    assert result['status'] == 'insufficient_evidence'
+    assert result['reason'] == 'experiment_evidence_unavailable'
+    assert captured == dict(event_store=handlers.customer_event_store, tenant_id='tenant-session', business_id='business-session')
+    empty_router = APIRouter()
+    register_business_workspace_decision_routes(router=empty_router, auth_bundle=object(), projector=object())
+    empty_endpoint = next(route.endpoint for route in empty_router.routes if route.path == '/business-workspace/learning-review')
+    with pytest.raises(HTTPException) as exc:
+        empty_endpoint(object(), **args)
+    assert exc.value.status_code == 503

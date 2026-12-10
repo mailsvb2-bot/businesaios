@@ -216,6 +216,57 @@ function RecoverySection({ baseApi, headers, getJson }) {
   );
 }
 
+function LearningReviewSection({ baseApi, headers, getJson }) {
+  const [catalog, catalogError, reloadCatalog] = useGatedView(`${baseApi}/business-workspace/learning-experiments`, headers, getJson);
+  const [experimentId, setExperimentId] = useState("");
+  const [metricKey, setMetricKey] = useState("");
+  const selected = (catalog?.experiments || []).find(item => item.experiment_id === experimentId);
+  const [review, setReview] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async (event, recheck = false) => {
+    event.preventDefault();
+    if (busy || !selected || !selected.metrics.includes(metricKey)) return;
+    const fingerprint = recheck ? review?.evidence_fingerprint : null;
+    setBusy(true); setReview(null); setError("");
+    try {
+      const query = new URLSearchParams({ policy_id: selected.policy_id, subject_id: selected.subject_id, experiment_id: experimentId, metric_key: metricKey });
+      if (fingerprint) query.set("expected_evidence", fingerprint);
+      setReview(await getJson(`${baseApi}/business-workspace/learning-review?${query}`, headers));
+    } catch (reason) { setError("Не удалось получить доказательства: " + reason.message); }
+    finally { setBusy(false); }
+  };
+  return <section className="panel" aria-labelledby="learning-review-title">
+    <h2 id="learning-review-title">Обучение на результатах экспериментов</h2>
+    <p className="muted-text">Только анализ сохранённых результатов. Эта форма не изменяет политики и не создаёт разрешение на развёртывание.</p>
+    <form onSubmit={submit}>
+      {catalogError && <p role="alert">{catalogError}</p>}
+      <button type="button" className="ghost" disabled={busy} onClick={() => { setReview(null); reloadCatalog(); }}>Обновить эксперименты</button>
+      <label>Эксперимент<select required value={experimentId} disabled={busy} onChange={event => { setExperimentId(event.target.value); setMetricKey(""); setReview(null); setError(""); }}>
+        <option value="">Выберите эксперимент</option>{(catalog?.experiments || []).map(item => <option key={item.experiment_id} value={item.experiment_id}>{item.name} · {item.policy_id}</option>)}
+      </select></label>
+      <label>Метрика<select required value={metricKey} disabled={busy || !selected} onChange={event => { setMetricKey(event.target.value); setReview(null); setError(""); }}>
+        <option value="">Выберите метрику</option>{(selected?.metrics || []).map(metric => <option key={metric} value={metric}>{metric}</option>)}
+      </select></label>
+      {selected && <p>Политика: {selected.policy_id} · субъект: {selected.subject_id}</p>}
+      <button type="submit" className="primary" disabled={busy || !selected || !selected.metrics.includes(metricKey)}>{busy ? "Проверка…" : "Проверить эксперимент"}</button>
+    </form>
+    {error && <p role="alert">{error}</p>}
+    {review && <div role="status">
+      <strong>{review.status === "review_candidate" ? "Кандидат на рассмотрение" : review.status === "hold" ? "Изменение не рекомендовано" : review.status === "stale_evidence" ? "Доказательство устарело" : "Недостаточно доказательств"}</strong>
+      {review.result_id && <dl>
+        <dt>Доказательство</dt><dd>{review.result_id}</dd>
+        <dt>Выборка (контроль / эксперимент)</dt><dd>{review.control_exposures} / {review.treatment_exposures}</dd>
+        <dt>Uplift</dt><dd>{review.uplift}</dd><dt>p-value</dt><dd>{review.p_value}</dd>
+        <dt>Риск</dt><dd>{review.risk_level}</dd><dt>Рекомендация эксперимента</dt><dd>{review.rollout_decision}</dd>
+      </dl>}
+      <p>{review.reason || (review.reasons || []).join("; ")}</p>
+      {review.evidence_fingerprint && <button type="button" className="ghost" disabled={busy} onClick={(event) => submit(event, true)}>Повторно проверить доказательство</button>}
+      <p>Развёртывание не авторизовано. Глобальные политики требуют полномочий платформы, а не отдельного бизнеса.</p>
+    </div>}
+  </section>;
+}
+
 export function OwnerControlWorkspace({ baseApi, headers, getJson, postJson, businessId }) {
   return (
     <>
@@ -224,6 +275,7 @@ export function OwnerControlWorkspace({ baseApi, headers, getJson, postJson, bus
       <TariffHistorySection baseApi={baseApi} headers={headers} getJson={getJson} />
       <AiBudgetSection baseApi={baseApi} headers={headers} getJson={getJson} />
       <RecoverySection baseApi={baseApi} headers={headers} getJson={getJson} />
+      <LearningReviewSection key={businessId} baseApi={baseApi} headers={headers} getJson={getJson} />
     </>
   );
 }
