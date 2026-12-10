@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping
 
 from interfaces.api.business_autonomy_route_handlers import build_business_autonomy_route_handlers
@@ -27,6 +27,10 @@ class AdminRouteHandlers:
     platform_control_center: PlatformControlCenterService = field(default_factory=PlatformControlCenterService.for_repo)
 
     def __post_init__(self) -> None:
+        stack = getattr(self.business_autonomy_routes, 'stack', {})
+        store = getattr(stack.get('guarded_service'), '_platform_admin_snapshot_store', None)
+        if store is not None and self.platform_control_center.snapshot_store is None:
+            object.__setattr__(self, 'platform_control_center', replace(self.platform_control_center, snapshot_store=store))
         quota_guard = TenantQuotaGuard(policy_store=self.tenant_policy_store)
         object.__setattr__(self, 'tenant_quota_guard', quota_guard)
         object.__setattr__(self, 'tenant_execution_budget_guard', TenantExecutionBudgetGuard(policy_store=self.tenant_policy_store, quota_guard=quota_guard))
@@ -122,6 +126,9 @@ class AdminRouteHandlers:
     def get_platform_remediation_plan(self) -> dict[str, Any]:
         return self.platform_control_center.build_remediation_plan()
 
+    def capture_platform_snapshot(self, *, tenant_id: str) -> dict[str, Any]:
+        return self.platform_control_center.capture_snapshot(tenant_id=tenant_id)
+
     def get_platform_risk_diff(self, *, tenant_id: str = "tenant-demo") -> dict[str, Any]:
         return self.platform_control_center.build_risk_diff(tenant_id=tenant_id)
 
@@ -150,7 +157,7 @@ class AdminRouteHandlers:
         return self.platform_control_center.build_stop_conditions()
 
     def get_platform_live_widgets(self, *, tenant_id: str = "tenant-demo", business_id: str = "default-business") -> dict[str, Any]:
-        return self.platform_control_center.build_live_widget_bundle(overview_payload=self.platform_control_center.build_overview(tenant_id=tenant_id, business_id=business_id))
+        return self.platform_control_center.build_live_widget_bundle(overview_payload={})
 
     def get_platform_visual_conflicts(self) -> dict[str, Any]:
         return self.platform_control_center.build_visual_conflict_map()

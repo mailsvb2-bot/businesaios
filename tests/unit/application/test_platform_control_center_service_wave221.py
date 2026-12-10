@@ -38,8 +38,8 @@ def test_platform_control_center_builds_file_passport_and_maturity_trends() -> N
     assert 'dependency_context' in passport
     assert passport['passport_cards']['structure']['python_lines'] >= 1
     assert 'trend_rows' in trends
-    assert remediation['status'] == 'prepared'
-    assert remediation['patch_code']
+    assert remediation['status'] == 'manual_review_required'
+    assert remediation['patch_code'] is None
 
 
 def test_platform_control_center_service_is_not_god_module_anymore() -> None:

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from application.business_autonomy.contracts import (
@@ -27,21 +27,7 @@ class DistributedCapabilityRegistryView:
         record = self.registry.get(self.tenant_id, business_id)
         if record is None:
             raise KeyError(f"business registry record missing: {self.tenant_id}:{business_id}")
-        self.registry.register_or_update(
-            type(record)(
-                business_id=record.business_id,
-                tenant_id=record.tenant_id,
-                ownership_key=record.ownership_key,
-                region=record.region,
-                channel_kind=record.channel_kind,
-                capabilities=tuple(capabilities),
-                trust=record.trust,
-                governance_enabled=record.governance_enabled,
-                persistent_surfaces=record.persistent_surfaces,
-                version=record.version,
-                updated_at_utc=record.updated_at_utc,
-            )
-        )
+        self.registry.register_or_update(replace(record, capabilities=tuple(capabilities)))
 
     def get(self, business_id: str) -> RegisteredBusinessCapabilities:
         return self.registry.capability_snapshot(tenant_id=self.tenant_id, business_id=business_id)
@@ -64,21 +50,7 @@ class DistributedTrustRegistryView:
         record = self.registry.get(self.tenant_id, snapshot.business_id)
         if record is None:
             raise KeyError(f"business registry record missing: {self.tenant_id}:{snapshot.business_id}")
-        self.registry.register_or_update(
-            type(record)(
-                business_id=record.business_id,
-                tenant_id=record.tenant_id,
-                ownership_key=record.ownership_key,
-                region=record.region,
-                channel_kind=record.channel_kind,
-                capabilities=record.capabilities,
-                trust=snapshot,
-                governance_enabled=record.governance_enabled,
-                persistent_surfaces=record.persistent_surfaces,
-                version=record.version,
-                updated_at_utc=record.updated_at_utc,
-            )
-        )
+        self.registry.register_or_update(replace(record, trust=snapshot))
 
     def get(self, business_id: str) -> BusinessTrustSnapshot:
         return self.registry.trust_snapshot(tenant_id=self.tenant_id, business_id=business_id)

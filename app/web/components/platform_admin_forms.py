@@ -126,6 +126,12 @@ class PlatformAdminForms:
                 ),
                 'response_surfaces': ('workflow_steps', 'patch_code', 'code_navigation', 'next_action'),
             },
+            'capture_snapshot': {
+                'endpoint': actions.get('snapshot_capture_endpoint'),
+                'method': 'POST',
+                'fields': ({'name': 'tenant_id', 'type': 'text', 'required': True},),
+                'response_surfaces': ('status', 'captured_at_utc'),
+            },
             'dashboard_layout_save': {
                 'endpoint': actions.get('dashboard_layout_endpoint'),
                 'method': 'POST',

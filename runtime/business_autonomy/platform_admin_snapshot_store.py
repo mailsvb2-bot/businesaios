@@ -23,7 +23,7 @@ class FilePlatformAdminSnapshotStore:
     def write_snapshot(self, *, snapshot_name: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         key = str(snapshot_name).strip() or 'default'
         current = self.documents.get(collection=self.collection, document_id=key)
-        expected_version = None if current is None else int(current.get('version') or 0)
+        expected_version = 0 if current is None else int(current.get('version') or 0)
         body = {
             'snapshot_name': key,
             'captured_at_utc': str(payload.get('captured_at_utc') or _now_text()),
@@ -45,7 +45,7 @@ class FilePlatformAdminSnapshotStore:
     def list_history(self, *, snapshot_name: str, limit: int = 20) -> tuple[dict[str, Any], ...]:
         prefix = f"{str(snapshot_name).strip() or 'default'}:"
         rows = self.documents.list_prefix(collection=self.history_collection, prefix=prefix, limit=max(1, int(limit)))
-        return tuple(dict(item) for item in rows)
+        return tuple(dict(item) for item in rows if item.get('snapshot_name') == (str(snapshot_name).strip() or 'default'))
 
     def _append_history(self, *, snapshot_name: str, payload: Mapping[str, Any]) -> None:
         captured_at = str(payload.get('captured_at_utc') or _now_text())
@@ -53,16 +53,7 @@ class FilePlatformAdminSnapshotStore:
         self.documents.put(
             collection=self.history_collection,
             document_id=history_id,
-            payload={
-                'snapshot_name': snapshot_name,
-                'captured_at_utc': captured_at,
-                'risk_rows': [dict(item) for item in list(payload.get('risk_rows') or [])],
-                'severity_counts': dict(payload.get('severity_counts') or {}),
-                'risk_digest': dict(payload.get('risk_digest') or {}),
-                'summary_cards': [dict(item) for item in list(payload.get('summary_cards') or [])],
-                'trend_metrics': dict(payload.get('trend_metrics') or {}),
-                'block_rows': [dict(item) for item in list(payload.get('block_rows') or [])],
-            },
+            payload=dict(payload),
             expected_version=None,
         )
 
