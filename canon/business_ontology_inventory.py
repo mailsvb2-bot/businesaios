@@ -89,7 +89,6 @@ BUSINESS_ONTOLOGY_OWNERSHIP_AUDIT = (
         "BusinessProfile is the canonical semantic projection; DistributedBusinessRegistry remains the single durable tenant/business lifecycle owner, while versioned mutations project into the canonical EventStore without moving Business truth out of the registry.",
         writers=(
             "application.business_autonomy.business_connector_framework",
-            "runtime.business_autonomy.bootstrap",
             "runtime.business_autonomy.distributed_runtime_views",
         ),
         readers=(
