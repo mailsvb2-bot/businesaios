@@ -7,8 +7,8 @@ from typing import List
 from canon.authority_registry import CANONICAL_AUTHORITY_OWNERS
 from canon.sealed_effect_policy import FORBIDDEN_EXTERNAL_EFFECT_LIBRARIES, SEALED_EFFECT_PREFIXES
 from tools.canon_audit.ast_semantics import scan_hidden_semantic_numeric_heuristics
-from tools.canon_audit.call_graph import build_call_graph
-from tools.canon_audit.constructor_flow import build_constructor_flow
+from tools.canon_audit.call_graph import collect_flows
+from tools.canon_audit.constructor_flow import project_constructor_edges
 from tools.canon_audit.contracts import ArchitectureReport, ArchitectureViolation
 from tools.canon_audit.di_container_scan import scan_di_container_antipatterns
 from tools.canon_audit.effect_seal_scan import scan_effect_literals_outside_seal
@@ -192,8 +192,9 @@ def _dedupe_violations(violations: Sequence[ArchitectureViolation]) -> list[Arch
 def run_canon_checks(project_root: Path, registry: ManifestRegistry | None = None, include_paths: Sequence[str] | None = FULL_CANON_INCLUDE_PATHS) -> ArchitectureReport:
     registry = registry or ManifestRegistry.from_default_manifests()
     import_edges = build_import_graph(project_root, include_paths=include_paths)
-    call_edges = build_call_graph(project_root, include_paths=include_paths)
-    constructor_edges = build_constructor_flow(project_root, include_paths=include_paths)
+    collectors = tuple(collect_flows(project_root, include_paths))
+    call_edges = [edge for collector in collectors for edge in collector.edges]
+    constructor_edges = project_constructor_edges(collectors)
 
     violations: list[ArchitectureViolation] = []
     violations.extend(check_no_compat(registry))

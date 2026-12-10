@@ -4,6 +4,8 @@ import ast
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+from scripts.ci.repository_sources import iter_repository_python_files
 from typing import Dict, List, Set, Tuple
 
 PROJECT_ROOT_PREFIXES = (
@@ -46,12 +48,7 @@ def _matches_include_paths(file_path: Path, root: Path, include_paths: Sequence[
 
 
 def collect_python_files(root: Path, include_paths: Sequence[str] | None = None) -> list[Path]:
-    ignored = {".venv", "__pycache__", ".git", ".mypy_cache", ".pytest_cache", ".ruff_cache"}
-    return sorted(
-        p
-        for p in root.rglob("*.py")
-        if not any(part in ignored for part in p.parts) and _matches_include_paths(p, root, include_paths)
-    )
+    return [p for p in iter_repository_python_files(root) if _matches_include_paths(p, root.resolve(), include_paths)]
 
 
 def parse_imports_for_file(root: Path, file_path: Path) -> list[ImportEdge]:

@@ -59,3 +59,23 @@ def test_di_scanner_detects_locator_definition_and_index(tmp_path: Path) -> None
         "def execute(container):\n    return container['executor']\n", encoding="utf-8",
     )
     assert len(scan_di_container_antipatterns(tmp_path)) == 2
+
+
+def test_shared_flow_resolves_local_alias(tmp_path: Path) -> None:
+    from tools.canon_audit.call_graph import build_call_graph
+    from tools.canon_audit.constructor_flow import build_constructor_flow
+
+    (tmp_path / "example.py").write_text(
+        "from runtime.execution import RuntimeExecutor\ndef run():\n    factory = RuntimeExecutor\n    executor = factory()\n", encoding="utf-8",
+    )
+    assert any(edge.callee_ref == "runtime.execution:RuntimeExecutor" for edge in build_call_graph(tmp_path))
+    assert any(edge.target_ref == "runtime.execution:RuntimeExecutor" for edge in build_constructor_flow(tmp_path))
+
+
+def test_dynamic_export_scan_ignores_strings(tmp_path: Path) -> None:
+    from tools.canon_audit.scanners import scan_dynamic_export_magic
+
+    (tmp_path / "sample.py").write_text('text = "sys.modules importlib.import_module __getattr__("\n', encoding="utf-8")
+    assert scan_dynamic_export_magic(tmp_path) == []
+    (tmp_path / "sample.py").write_text('import sys\nsys.modules["alias"] = object()\n', encoding="utf-8")
+    assert len(scan_dynamic_export_magic(tmp_path)) == 1
