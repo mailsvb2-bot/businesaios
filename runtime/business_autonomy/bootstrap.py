@@ -440,25 +440,15 @@ def _channel_defaults_for(business_id: str) -> tuple[ChannelKind, str, str, str,
         'non_ai_mode': NonAiOperatingMode.SUPERVISED.value,
         'requires_human_approval': True,
     }
-    if 'site' in normalized or 'web' in normalized:
-        return ChannelKind.WEBSITE, 'website.default', f'https://{normalized}.example.com', 'eu-west-1', {
-            **security_defaults,
-            'action_type': 'profile_publish',
-        }
-    if 'shop' in normalized or 'commerce' in normalized:
-        return ChannelKind.COMMERCE, 'commerce.default', f'commerce://{normalized}', 'eu-west-1', {
-            **security_defaults,
-            'action_type': 'platform_listing_write',
-        }
-    if 'bot' in normalized:
-        return ChannelKind.CHATBOT, 'chatbot.default', f'bot://{normalized}', 'eu-west-1', {
-            **security_defaults,
-            'action_type': 'communications_write',
-        }
-    return ChannelKind.API_BUSINESS, 'api.default', f'api://{normalized}', 'eu-west-1', {
-        **security_defaults,
-        'action_type': 'internal_execution',
-    }
+    for markers, kind, key, prefix, suffix, action in (
+        (('site', 'web'), ChannelKind.WEBSITE, 'website.default', 'https://', '.example.com', 'profile_publish'),
+        (('shop', 'commerce'), ChannelKind.COMMERCE, 'commerce.default', 'commerce://', '', 'platform_listing_write'),
+        (('bot',), ChannelKind.CHATBOT, 'chatbot.default', 'bot://', '', 'communications_write'),
+        (('',), ChannelKind.API_BUSINESS, 'api.default', 'api://', '', 'internal_execution'),
+    ):
+        if any(marker in normalized for marker in markers):
+            return kind, key, f'{prefix}{normalized}{suffix}', 'eu-west-1', {**security_defaults, 'action_type': action}
+    raise AssertionError('unreachable channel defaults')
 
 
 def build_business_autonomy_admin_dependencies(*, event_store: Any | None = None, require_business_event_spine: bool = False) -> dict[str, object]:
