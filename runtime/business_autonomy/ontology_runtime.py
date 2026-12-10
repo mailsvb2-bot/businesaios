@@ -62,44 +62,76 @@ def wire_business_ontology_runtime(
     This module owns wiring only. Entity semantics and durable writes remain in
     their registries; all event-sourced entities share the supplied EventStore.
     """
-    factories: dict[str, Any] = {
-        "_organization_registry": OrganizationRegistry,
-        "_lead_registry": LeadRegistry,
-        "_person_registry": PersonRegistry,
-        "_employee_registry": EmployeeRegistry,
-        "_partner_registry": PartnerRegistry,
-        "_business_constraint_registry": BusinessConstraintRegistry,
-        "_business_goal_registry": BusinessGoalRegistry,
-        "_business_resource_registry": BusinessResourceRegistry,
-        "_business_service_registry": BusinessServiceRegistry,
-        "_task_registry": DurableTaskRegistry,
-        "_artifact_registry": ArtifactRegistry,
-        "_asset_registry": AssetRegistry,
-        "_document_registry": DocumentRegistry,
-        "_deal_registry": DealRegistry,
-        "_campaign_registry": CampaignRegistry,
-        "_opportunity_registry": OpportunityRegistry,
-        "_invoice_registry": InvoiceRegistry,
-        "_expense_registry": ExpenseRegistry,
-        "_risk_registry": RiskRegistry,
-        "_revenue_registry": RevenueRegistry,
-        "_conversation_registry": ConversationRegistry,
-        "_message_registry": MessageRegistry,
+    bindings: dict[str, Any | None] = {
+        "_organization_registry": None,
+        "_lead_registry": None,
+        "_person_registry": None,
+        "_employee_registry": None,
+        "_partner_registry": None,
+        "_business_constraint_registry": None,
+        "_business_goal_registry": None,
+        "_business_resource_registry": None,
+        "_business_service_registry": None,
+        "_task_registry": None,
+        "_artifact_registry": None,
+        "_asset_registry": None,
+        "_document_registry": None,
+        "_deal_registry": None,
+        "_campaign_registry": None,
+        "_opportunity_registry": None,
+        "_invoice_registry": None,
+        "_expense_registry": None,
+        "_risk_registry": None,
+        "_revenue_registry": None,
+        "_conversation_registry": None,
+        "_message_registry": None,
     }
-    bindings: dict[str, Any | None] = dict.fromkeys(factories)
     customer_registry: Any | None = None
     if event_store is not None:
-        customer_registry = CustomerRegistry(event_store=event_store, idempotency_store=idempotency_store, pii_vault=pii_vault)
-        artifact_registry = ArtifactRegistry(event_store=event_store, idempotency_store=idempotency_store)
-        for name, factory in factories.items():
-            if name == "_artifact_registry":
-                bindings[name] = artifact_registry
-            elif name == "_task_registry":
-                bindings[name] = DurableTaskRegistry(event_store=event_store, idempotency_store=idempotency_store, artifact_registry=artifact_registry)
-            elif name == "_conversation_registry":
-                bindings[name] = ConversationRegistry(event_store=event_store, idempotency_store=idempotency_store, customer_registry=customer_registry)
-            else:
-                bindings[name] = factory(event_store=event_store, idempotency_store=idempotency_store)
+        customer_registry = CustomerRegistry(
+            event_store=event_store,
+            idempotency_store=idempotency_store,
+            pii_vault=pii_vault,
+        )
+        artifact_registry = ArtifactRegistry(
+            event_store=event_store,
+            idempotency_store=idempotency_store,
+        )
+        bindings = {
+            "_organization_registry": OrganizationRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_lead_registry": LeadRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_person_registry": PersonRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_employee_registry": EmployeeRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_partner_registry": PartnerRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_business_constraint_registry": BusinessConstraintRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_business_goal_registry": BusinessGoalRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_business_resource_registry": BusinessResourceRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_business_service_registry": BusinessServiceRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_task_registry": DurableTaskRegistry(
+                event_store=event_store,
+                idempotency_store=idempotency_store,
+                artifact_registry=artifact_registry,
+            ),
+            "_artifact_registry": artifact_registry,
+            "_asset_registry": AssetRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_document_registry": DocumentRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_deal_registry": DealRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_campaign_registry": CampaignRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_opportunity_registry": OpportunityRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_invoice_registry": InvoiceRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_expense_registry": ExpenseRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_risk_registry": RiskRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_revenue_registry": RevenueRegistry(event_store=event_store, idempotency_store=idempotency_store),
+            "_conversation_registry": ConversationRegistry(
+                event_store=event_store,
+                idempotency_store=idempotency_store,
+                customer_registry=customer_registry,
+            ),
+            "_message_registry": MessageRegistry(
+                event_store=event_store,
+                idempotency_store=idempotency_store,
+            ),
+        }
     for attribute, registry in bindings.items():
         setattr(service, attribute, registry)
     return customer_registry
