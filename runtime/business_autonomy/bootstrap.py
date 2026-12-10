@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 import weakref
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from os import getenv
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,7 @@ from application.business_autonomy.persistence import (
     PersistentBusinessAutonomyIdempotencyStore,
     PersistentBusinessOperatorOverridePolicy,
     PersistentBusinessPlanningMemorySink,
+    business_autonomy_runtime_dir,
 )
 from application.business_autonomy.policy import BusinessAutonomyPolicy, BusinessTrustPolicy
 from application.business_autonomy.provider_admin_service import ProviderAdminService
@@ -139,13 +141,8 @@ class StaticPersistenceSurface:
 
 
 @dataclass
-class RequestTenantCapabilityRegistryView:
-    """Capability policy view bound by the canonical execution request tenant.
-
-    BusinessAutonomyPolicy intentionally asks by business_id only. This view keeps
-    tenant selection in the bootstrap/control-plane owner, not inside the policy,
-    so policy remains a reader and does not become a second routing brain.
-    """
+class _RequestTenantRegistryView:
+    """Keep tenant binding in the runtime owner, independent of policy."""
 
     registry: DistributedBusinessRegistry
     _business_tenants: dict[str, str] = field(default_factory=dict)
@@ -158,26 +155,28 @@ class RequestTenantCapabilityRegistryView:
             raise ValueError(f"business_id is already bound to another tenant: {key}")
         self._business_tenants[key] = tenant
 
+    def _tenant_for_business(self, business_id: str) -> str:
+        key = str(business_id)
+        tenant_id = self._business_tenants.get(key)
+        if tenant_id:
+            return tenant_id
+        record = self.registry.find_unique_by_business_id(key)
+        if record is None:
+            raise KeyError(f"business tenant binding missing: {key}")
+        self.bind(tenant_id=record.tenant_id, business_id=record.business_id)
+        return record.tenant_id
+
+
+@dataclass
+class RequestTenantCapabilityRegistryView(_RequestTenantRegistryView):
+    """Capability policy view bound by the canonical execution request tenant."""
+
     def register_for_tenant(self, *, tenant_id: str, business_id: str, capabilities) -> None:
         self.bind(tenant_id=tenant_id, business_id=business_id)
         record = self.registry.get(tenant_id, business_id)
         if record is None:
             raise KeyError(f"business registry record missing: {tenant_id}:{business_id}")
-        self.registry.register_or_update(
-            type(record)(
-                business_id=record.business_id,
-                tenant_id=record.tenant_id,
-                ownership_key=record.ownership_key,
-                region=record.region,
-                channel_kind=record.channel_kind,
-                capabilities=tuple(capabilities),
-                trust=record.trust,
-                governance_enabled=record.governance_enabled,
-                persistent_surfaces=record.persistent_surfaces,
-                version=record.version,
-                updated_at_utc=record.updated_at_utc,
-            )
-        )
+        self.registry.register_or_update(replace(record, capabilities=tuple(capabilities)))
 
     def register(self, business_id: str, capabilities) -> None:
         tenant_id = self._tenant_for_business(business_id)
@@ -194,53 +193,17 @@ class RequestTenantCapabilityRegistryView:
     def snapshot(self):
         return {business_id: self.get(business_id) for business_id in sorted(self._business_tenants)}
 
-    def _tenant_for_business(self, business_id: str) -> str:
-        key = str(business_id)
-        tenant_id = self._business_tenants.get(key)
-        if tenant_id:
-            return tenant_id
-        record = self.registry.find_unique_by_business_id(key)
-        if record is None:
-            raise KeyError(f"business tenant binding missing: {key}")
-        self.bind(tenant_id=record.tenant_id, business_id=record.business_id)
-        return record.tenant_id
-
 
 @dataclass
-class RequestTenantTrustRegistryView:
+class RequestTenantTrustRegistryView(_RequestTenantRegistryView):
     """Trust policy view bound by the canonical execution request tenant."""
-
-    registry: DistributedBusinessRegistry
-    _business_tenants: dict[str, str] = field(default_factory=dict)
-
-    def bind(self, *, tenant_id: str, business_id: str) -> None:
-        key = str(business_id)
-        tenant = str(tenant_id)
-        existing = self._business_tenants.get(key)
-        if existing is not None and existing != tenant:
-            raise ValueError(f"business_id is already bound to another tenant: {key}")
-        self._business_tenants[key] = tenant
 
     def register_for_tenant(self, *, tenant_id: str, snapshot: BusinessTrustSnapshot) -> None:
         self.bind(tenant_id=tenant_id, business_id=snapshot.business_id)
         record = self.registry.get(tenant_id, snapshot.business_id)
         if record is None:
             raise KeyError(f"business registry record missing: {tenant_id}:{snapshot.business_id}")
-        self.registry.register_or_update(
-            type(record)(
-                business_id=record.business_id,
-                tenant_id=record.tenant_id,
-                ownership_key=record.ownership_key,
-                region=record.region,
-                channel_kind=record.channel_kind,
-                capabilities=record.capabilities,
-                trust=snapshot,
-                governance_enabled=record.governance_enabled,
-                persistent_surfaces=record.persistent_surfaces,
-                version=record.version,
-                updated_at_utc=record.updated_at_utc,
-            )
-        )
+        self.registry.register_or_update(replace(record, trust=snapshot))
 
     def register(self, snapshot: BusinessTrustSnapshot) -> None:
         tenant_id = self._tenant_for_business(snapshot.business_id)
@@ -249,17 +212,6 @@ class RequestTenantTrustRegistryView:
     def get(self, business_id: str) -> BusinessTrustSnapshot:
         tenant_id = self._tenant_for_business(business_id)
         return self.registry.trust_snapshot(tenant_id=tenant_id, business_id=business_id)
-
-    def _tenant_for_business(self, business_id: str) -> str:
-        key = str(business_id)
-        tenant_id = self._business_tenants.get(key)
-        if tenant_id:
-            return tenant_id
-        record = self.registry.find_unique_by_business_id(key)
-        if record is None:
-            raise KeyError(f"business tenant binding missing: {key}")
-        self.bind(tenant_id=record.tenant_id, business_id=record.business_id)
-        return record.tenant_id
 
 
 @dataclass(frozen=True)
@@ -270,7 +222,6 @@ class BusinessAutonomyFileSurfaceMirror:
 
     @classmethod
     def from_data_dir(cls) -> BusinessAutonomyFileSurfaceMirror:
-        from os import getenv
         data_dir = Path(str(getenv('DATA_DIR', 'data') or 'data'))
         return cls(root_dir=data_dir / 'business_autonomy')
 
@@ -447,16 +398,10 @@ class RequestScopedBusinessAutonomyGuardedService(BusinessAutonomyGuardedService
 
 
 def _business_autonomy_state_root() -> str:
-    from application.business_autonomy.persistence import business_autonomy_runtime_dir
-
     return str(business_autonomy_runtime_dir() / 'distributed')
 
 
 def _business_autonomy_state_path() -> Path:
-    from os import getenv
-
-    from application.business_autonomy.persistence import business_autonomy_runtime_dir
-
     explicit = str(getenv('BUSINESAIOS_BUSINESS_AUTONOMY_STATE_DB', '') or '').strip()
     if explicit:
         return Path(explicit)
@@ -464,8 +409,6 @@ def _business_autonomy_state_path() -> Path:
 
 
 def _build_distributed_state(*, event_store: Any | None = None, require_business_event_spine: bool = False) -> dict[str, object]:
-    from os import getenv
-
     backend = str(getenv('BUSINESAIOS_BUSINESS_AUTONOMY_STATE_BACKEND', 'sqlite') or 'sqlite').strip().lower()
     if backend != 'sqlite':
         raise RuntimeError(f'unsupported business autonomy state backend: {backend}')
@@ -509,25 +452,15 @@ def _channel_defaults_for(business_id: str) -> tuple[ChannelKind, str, str, str,
         'non_ai_mode': NonAiOperatingMode.SUPERVISED.value,
         'requires_human_approval': True,
     }
-    if 'site' in normalized or 'web' in normalized:
-        return ChannelKind.WEBSITE, 'website.default', f'https://{normalized}.example.com', 'eu-west-1', {
-            **security_defaults,
-            'action_type': 'profile_publish',
-        }
-    if 'shop' in normalized or 'commerce' in normalized:
-        return ChannelKind.COMMERCE, 'commerce.default', f'commerce://{normalized}', 'eu-west-1', {
-            **security_defaults,
-            'action_type': 'platform_listing_write',
-        }
-    if 'bot' in normalized:
-        return ChannelKind.CHATBOT, 'chatbot.default', f'bot://{normalized}', 'eu-west-1', {
-            **security_defaults,
-            'action_type': 'communications_write',
-        }
-    return ChannelKind.API_BUSINESS, 'api.default', f'api://{normalized}', 'eu-west-1', {
-        **security_defaults,
-        'action_type': 'internal_execution',
-    }
+    for markers, kind, key, prefix, suffix, action in (
+        (('site', 'web'), ChannelKind.WEBSITE, 'website.default', 'https://', '.example.com', 'profile_publish'),
+        (('shop', 'commerce'), ChannelKind.COMMERCE, 'commerce.default', 'commerce://', '', 'platform_listing_write'),
+        (('bot',), ChannelKind.CHATBOT, 'chatbot.default', 'bot://', '', 'communications_write'),
+        (('',), ChannelKind.API_BUSINESS, 'api.default', 'api://', '', 'internal_execution'),
+    ):
+        if any(marker in normalized for marker in markers):
+            return kind, key, f'{prefix}{normalized}{suffix}', 'eu-west-1', {**security_defaults, 'action_type': action}
+    raise AssertionError('unreachable channel defaults')
 
 
 def build_business_autonomy_admin_dependencies(*, event_store: Any | None = None, require_business_event_spine: bool = False) -> dict[str, object]:

@@ -53,16 +53,7 @@ class FilePlatformAdminSnapshotStore:
         self.documents.put(
             collection=self.history_collection,
             document_id=history_id,
-            payload={
-                'snapshot_name': snapshot_name,
-                'captured_at_utc': captured_at,
-                'risk_rows': [dict(item) for item in list(payload.get('risk_rows') or [])],
-                'severity_counts': dict(payload.get('severity_counts') or {}),
-                'risk_digest': dict(payload.get('risk_digest') or {}),
-                'summary_cards': [dict(item) for item in list(payload.get('summary_cards') or [])],
-                'trend_metrics': dict(payload.get('trend_metrics') or {}),
-                'block_rows': [dict(item) for item in list(payload.get('block_rows') or [])],
-            },
+            payload=dict(payload),
             expected_version=None,
         )
 

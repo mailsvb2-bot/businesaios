@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 from uuid import UUID, uuid5
@@ -302,14 +302,9 @@ class DistributedBusinessRegistry:
         if existing is not None and not adapter_key and not external_ref:
             adapter_key = existing.channel_adapter_key
             external_ref = existing.channel_external_ref
-        candidate = BusinessRegistryRecord(
-            business_id=record.business_id,
-            tenant_id=record.tenant_id,
-            ownership_key=record.ownership_key,
-            region=record.region,
-            channel_kind=record.channel_kind,
+        candidate = replace(
+            record,
             capabilities=tuple(record.capabilities),
-            trust=record.trust,
             governance_enabled=bool(record.governance_enabled),
             persistent_surfaces=tuple(sorted({str(item) for item in record.persistent_surfaces if str(item).strip()})),
             channel_adapter_key=adapter_key,
