@@ -291,6 +291,7 @@ def send_audio_effect(
             "ok": bool(ok),
             "path": str(path),
             "kind": str(kind or "voice"),
+            "channel": selected_channel,
             "meta": dict(meta or {}),
         },
     )

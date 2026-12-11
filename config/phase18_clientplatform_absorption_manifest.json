@@ -616,23 +616,20 @@
     },
     {
       "id": "voice.media_delivery_metrics",
-      "status": "mapped",
-      "canonical_owner": "runtime media delivery effects + canonical Event Log + analytics dashboard projection",
-      "source_of_truth": "tenant-scoped audio_sent outcomes persisted through the canonical EventLog/Event Store and projected into owner analytics",
+      "status": "implemented",
+      "canonical_owner": "application.analytics.dashboard_service",
+      "source_of_truth": "tenant-scoped EventStore audio_sent outcomes",
       "evidence": [
-        "runtime/_internal/effects_actions/telegram/media.py",
-        "core/events/log.py",
         "application/analytics/dashboard_service.py",
-        "entrypoints/api/analytics_route_handlers.py",
-        "tests/unit/application/analytics/test_dashboard_service.py"
+        "runtime/_internal/effects_actions/telegram/media.py",
+        "tests/unit/application/analytics/test_dashboard_service.py",
+        "entrypoints/api/analytics_route_handlers.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
       "pr472_claimed_runtime_dependency_removed": true,
       "integration_missing_evidence": [
-        "application/analytics/media_delivery_metrics.py",
-        "tests/unit/application/analytics/test_media_delivery_metrics_phase18.py",
-        "tests/unit/application/analytics/test_media_delivery_end_to_end_phase18.py"
+        "Exact-head CI and live provider delivery evidence; recorded outcome counts are not unique final delivery receipts."
       ]
     },
     {
