@@ -1,14 +1,11 @@
-"""Compatibility entrypoint; all repairs use the canonical verified transaction."""
+"""Compatibility entrypoint delegating to the canonical verified repair."""
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+def repair_main(argv: list[str]) -> int:
+    from scripts.maintenance.reduce_ruff_debt import main
 
-from scripts.maintenance.reduce_ruff_debt import main as repair_main
+    return main(argv)
 
 
 def main() -> int:
@@ -16,4 +13,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     raise SystemExit(main())
