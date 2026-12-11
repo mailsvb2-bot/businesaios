@@ -90,3 +90,27 @@ def test_verified_offer_only_from_owner_ladder_by_kind_and_readiness() -> None:
     bogus = sa.parse_analysis(json.dumps({**GOOD, "recommended_offer_kind": "free_iphone"}))
     assert bogus["recommended_offer_kind"] == "none"
     assert sa.verified_offer(steps, {**a, "recommended_offer_kind": "recurring"}) is None
+
+
+@pytest.mark.parametrize("extra", [{"action_kind": "send_message"}, {"event": "paid"}, {"status": "approved"}])
+def test_sales_ai_rejects_action_bearing_model_output(extra):
+    with pytest.raises(ValueError):
+        sa.parse_analysis(json.dumps({**GOOD, **extra}))
+
+
+@pytest.mark.parametrize("field", ["sensitive_context", "explicit_human_request", "confidence", "reply"])
+def test_sales_ai_requires_complete_safety_evidence(field):
+    with pytest.raises(ValueError):
+        sa.parse_analysis(json.dumps({k: v for k, v in GOOD.items() if k != field}))
+
+
+def test_sales_ai_redacts_before_truncation_and_refuses_unapproved_modes():
+    raw = "a " * 995 + "customer@example.com"
+    clean, changed = sa.prepare_text(raw, mode="redacted")
+    assert changed and "customer" not in clean and len(clean) <= sa.MAX_TEXT
+    for mode in ("no_cloud", "unknown"):
+        with pytest.raises(PermissionError):
+            sa.prepare_text("private", mode=mode)
+    for reply in (42, "https://example.test"):
+        with pytest.raises(ValueError):
+            sa.parse_analysis(json.dumps({**GOOD, "reply": reply}))
