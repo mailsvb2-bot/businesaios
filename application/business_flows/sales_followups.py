@@ -11,8 +11,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, time
 from typing import Any
 
-from application.business_flows import sales as sl
 from advisory.funnel_intelligence import FollowupConstraintContext, assess_followup_constraints
+from application.business_flows import sales as sl
 from application.business_flows.projection import stable_id
 
 CANON_SALES_FOLLOWUPS = True
