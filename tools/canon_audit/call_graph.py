@@ -32,6 +32,7 @@ class _Collector(ast.NodeVisitor):
         self.scope: list[str] = []
         self.frames: list[_Frame] = []
         self.edges: list[CallEdge] = []
+        self.assignments: list[tuple[str, str, str | None, int]] = []
 
     def _current_fqname(self) -> str | None:
         if not self.scope:
@@ -66,19 +67,24 @@ class _Collector(ast.NodeVisitor):
         elif isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "self":
             frame.local_bindings[target.attr] = resolved
 
+    def _assignment(self, value: ast.expr | None, targets: list[ast.expr], lineno: int) -> None:
+        if value is None:
+            return
+        resolved = self._resolve_expr(value.func if isinstance(value, ast.Call) else value)
+        if resolved is None:
+            return
+        if isinstance(value, ast.Call):
+            name = targets[0].id if len(targets) == 1 and isinstance(targets[0], ast.Name) else None
+            self.assignments.append((".".join(self.scope) or "<module>", resolved.pretty, name, lineno))
+        for target in targets:
+            self._bind_target(target, resolved)
+
     def visit_Assign(self, node: ast.Assign) -> None:
-        if isinstance(node.value, ast.Call):
-            resolved = self._resolve_expr(node.value.func)
-            if resolved is not None:
-                for target in node.targets:
-                    self._bind_target(target, resolved)
+        self._assignment(node.value, node.targets, node.lineno)
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if isinstance(node.value, ast.Call):
-            resolved = self._resolve_expr(node.value.func)
-            if resolved is not None:
-                self._bind_target(node.target, resolved)
+        self._assignment(node.value, [node.target], node.lineno)
         self.generic_visit(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
@@ -109,14 +115,16 @@ class _Collector(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def build_call_graph(root: Path, include_paths: Sequence[str] | None = None) -> list[CallEdge]:
+def collect_flows(root: Path, include_paths: Sequence[str] | None = None):
     bindings_index = build_bindings_index(root, include_paths=include_paths)
-    edges: list[CallEdge] = []
     for file_path in collect_python_files(root, include_paths=include_paths):
         module_name = module_name_from_path(root, file_path)
         text = file_path.read_text(encoding="utf-8")
         tree = ast.parse(text, filename=str(file_path))
         collector = _Collector(module_name, file_path, bindings_index)
         collector.visit(tree)
-        edges.extend(collector.edges)
-    return edges
+        yield collector
+
+
+def build_call_graph(root: Path, include_paths: Sequence[str] | None = None) -> list[CallEdge]:
+    return [edge for collector in collect_flows(root, include_paths) for edge in collector.edges]

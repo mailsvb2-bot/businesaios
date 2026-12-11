@@ -214,3 +214,80 @@ def test_overview_reuses_scan_for_persisted_risk_diff(tmp_path, monkeypatch):
     assert len(calls) == 1
     assert overview["risk_rows"] == []
     assert overview["risk_diff"]["removed"] >= 1
+
+
+def test_repair_isolates_only_conflicting_files(tmp_path, monkeypatch):
+    from scripts.maintenance import reduce_ruff_debt as repair
+
+    calls = []
+    def run(argv, *, cwd):
+        calls.append((argv, cwd))
+        return repair.CommandResult(tuple(argv), 0, "", "")
+
+    monkeypatch.setattr(repair, "run_command", run)
+    before = [{"filename": "good.py", "code": "I001"}, {"filename": "bad.py", "code": "UP017"}]
+    after = [{"filename": "bad.py", "code": "F401"}]
+    assert repair.isolate_conflicting_files(tmp_path, before, after) == ["bad.py"]
+    assert calls == [(["git", "--literal-pathspecs", "restore", "--source=HEAD", "--worktree", "--", "bad.py"], tmp_path)]
+    assert repair.verify_diagnostic_reduction(tmp_path, before, before[1:]) == [
+        {"file": "good.py", "rule": "I001", "before": 1, "after": 0},
+    ]
+
+
+def test_rejected_repair_is_visible_without_verified_claim(tmp_path):
+    import json
+
+    root = tmp_path / "artifacts/ci/ruff_debt_reduction"
+    root.mkdir(parents=True)
+    (root / "repair_attempt.json").write_text(json.dumps({
+        "schema": "engineering_attempt.v1", "status": "rejected", "base_sha": "a" * 40,
+    }))
+    overview = PlatformControlCenterService.for_repo(tmp_path).build_overview(tenant_id="t", business_id="b")
+    assert overview["engineering_evidence"]["status"] == "rejected"
+    assert overview["engineering_evidence"]["current_head_verified"] is False
+    assert overview["engineering_evidence"]["applied_to_source"] is False
+    assert any(card["value"] == "rejected" for card in overview["summary_cards"])
+
+
+def test_compat_repair_profiles_delegate(monkeypatch):
+    from scripts.maintenance import ruff_debt_factory_imports_compat as imports
+    calls = []
+    monkeypatch.setattr(imports, "repair_main", lambda argv: calls.append(argv) or 0)
+    assert imports.main() == 0
+    assert calls == [["--profile", "imports-compat", "--apply-safe-fixes", "--stage-verified-fixes", "--gate", "full"]]
+
+
+def test_repair_lock_rejects_concurrent_writer(tmp_path):
+    import pytest
+
+    pytest.importorskip("fcntl")
+    from scripts.maintenance.reduce_ruff_debt import repair_lock
+
+    with repair_lock(tmp_path):
+        with pytest.raises(RuntimeError, match="repair_already_running"), repair_lock(tmp_path):
+            pass
+    with repair_lock(tmp_path):
+        pass
+
+
+def test_deep_audit_detects_new_findings():
+    from scripts.maintenance.reduce_ruff_debt import audit_findings
+
+    before = {"canon": {"violations": []}, "integrity": {"findings": []}}
+    after = {"canon": {"violations": [{"code": "X", "subject": "owner", "message": "new"}]}, "integrity": {"findings": []}}
+    assert audit_findings(after) - audit_findings(before)
+    assert not audit_findings(before) - audit_findings(after)
+
+
+def test_deep_audit_stale_is_not_passed(tmp_path):
+    import json
+
+    root = tmp_path / "artifacts/ci/ruff_debt_reduction"
+    root.mkdir(parents=True)
+    (root / "engineering_current.json").write_text(json.dumps({
+        "schema": "engineering_audit.v1", "base_sha": "a" * 40,
+        "canon": {"passed": True}, "integrity": {"passed": True},
+    }))
+    overview = PlatformControlCenterService.for_repo(tmp_path).build_overview(tenant_id="t", business_id="b")
+    assert overview["architecture_evidence"]["status"] == "stale"
+    assert not overview["architecture_evidence"]["current_head_verified"]
