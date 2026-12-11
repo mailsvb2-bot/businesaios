@@ -1,4 +1,6 @@
 from __future__ import annotations
+from urllib.parse import quote, urlencode
+
 from fastapi import APIRouter, HTTPException, Request, status
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
 from application.public_site.event_landing_registry import EventLandingRegistry, event_landing_payload
@@ -15,7 +17,15 @@ def register_business_workspace_event_landing_routes(*, router: APIRouter, auth_
     async def get_event_landing(event_id: str, request: Request):
         _,tenant_id,business_id=scope(request)
         try:
-            return event_landing_payload(event_landing_registry.get(tenant_id=tenant_id,business_id=business_id,event_id=event_id))
+            state = event_landing_registry.get(tenant_id=tenant_id,business_id=business_id,event_id=event_id)
+            payload = event_landing_payload(state)
+            # Same-origin destination only, derived from authenticated scope and published state.
+            path = "/public-site/events/" + "/".join(quote(part, safe="") for part in (tenant_id, business_id, state.event_id))
+            payload["advertising_destination"] = (
+                path + "?" + urlencode({"source": "ads", "campaign_ref": f"event:{state.event_id}"})
+                if state.is_published else None
+            )
+            return payload
         except KeyError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,detail='event_landing_not_found') from exc
     def registrations(request: Request, event_id: str, method: str):

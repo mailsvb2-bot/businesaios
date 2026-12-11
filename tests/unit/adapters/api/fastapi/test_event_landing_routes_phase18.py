@@ -124,3 +124,24 @@ def test_owner_event_list_uses_authenticated_scope_not_an_untrusted_query(monkey
     assert result["business_id"] == "verified-business"
     assert registry.calls[-1] == ("list_pages", {
         "tenant_id": "verified-tenant", "business_id": "verified-business"})
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_owner_advertising_destination_is_scoped_and_published_only(monkeypatch, published):
+    state = EventLandingState(event_id="event-1", draft=_content("Event"), draft_source="manual")
+    if published:
+        state = state.publish(expected_revision=1)
+    registry = _Registry(state)
+    router = APIRouter()
+    monkeypatch.setattr(owner_routes, "business_owner_scope", lambda **_: (
+        SimpleNamespace(actor_id="owner"), "tenant-a", "business-a"))
+    owner_routes.register_business_workspace_event_landing_routes(
+        router=router, auth_bundle=object(), event_landing_registry=registry)
+    endpoint = _endpoint(router, "/business-workspace/event-landings/{event_id}", "GET")
+    result = asyncio.run(endpoint("event-1", object()))
+    assert result["advertising_destination"] == (
+        "/public-site/events/tenant-a/business-a/event-1?source=ads&campaign_ref=event%3Aevent-1"
+        if published else None
+    )
+    assert registry.calls[-1][1] == {
+        "tenant_id": "tenant-a", "business_id": "business-a", "event_id": "event-1"}
