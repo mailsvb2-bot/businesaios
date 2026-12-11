@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { AcquisitionPlanner } from "./AcquisitionPlanner.jsx";
 import { AdvertisingStudioWorkspace } from "./AdvertisingStudioWorkspace.jsx";
 import { BusinessIntelligencePanel, OwnerStartDashboard } from "./BusinessIntelligencePanel.jsx";
@@ -401,6 +401,11 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
   const routeStyle = (routeId) => ({ display: ROUTED_NAVIGATION && activeRoute !== routeId ? "none" : "contents" });
+  const [sectionRequest, setSectionRequest] = useState(null);
+  useLayoutEffect(() => {
+    if (!sectionRequest) return;
+    document.getElementById(sectionRequest.target)?.scrollIntoView({ behavior: "instant", block: "start" });
+  }, [sectionRequest, activeRoute]);
   const revealSection = (sectionId) => {
     const target = String(sectionId || "").trim();
     if (!target) return;
@@ -409,7 +414,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       setActiveRoute(routeId);
       try { window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#/${routeId}`); } catch { /* history unavailable */ }
     }
-    requestAnimationFrame(() => document.getElementById(target)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    setSectionRequest({ target });
   };
   const workspaceUrl = `${baseApi}/business-workspace/providers`;
   const actionExecuteUrl = `${baseApi}/actions/execute`;

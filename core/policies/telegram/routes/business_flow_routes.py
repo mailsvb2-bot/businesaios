@@ -189,6 +189,12 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
     "/xp_disable": ("business_admin@v1", "xp_disable", True),
     "/xp_feedback": ("business_admin@v1", "xp_feedback", True),
     "/xp_value": ("business_admin@v1", "xp_value", True),
+    "/xp_uiii_config": ("business_admin@v1", "xp_uiii_config", True),
+    "/xp_uiii_status": ("business_admin@v1", "xp_uiii_status", True),
+    "/xp_uiii_key_add": ("business_admin@v1", "xp_uiii_key_add", True),
+    "/xp_uiii_key_revoke": ("business_admin@v1", "xp_uiii_key_revoke", True),
+    "/xp_uiii_allow": ("business_admin@v1", "xp_uiii_allow", True),
+    "/xp_uiii_deny": ("business_admin@v1", "xp_uiii_deny", True),
     "/leads": ("sales_pipeline@v1", "list", True),
     "/lead_add": ("sales_pipeline@v1", "add", True),
     "/retention": ("sales_pipeline@v1", "retention", True),
@@ -220,7 +226,8 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
         return propose("business_admin@v1", {"user_id": user_id, "op": "xp_ingest", "arg": "",
                                              "connector_id": str(session.get("connector_id") or "")[:64],
                                              "raw_body": str(session.get("raw_body") or "")[:65536],
-                                             "headers": dict(session.get("headers") or {})})  # fmt: skip
+                                             "headers": dict(session.get("headers") or {}),
+                                             **({"business_id": session["xp_business_id"]} if session.get("xp_business_id") else {})})  # fmt: skip
     if session.get("source") == "managed_bot_update":  # Bot API managed_bot update, not user text
         mb = session.get("managed_bot") or {}
         arg = f"{str(mb.get('bot_id') or '')[:20]} {str(mb.get('username') or '')[:64]}"
@@ -228,6 +235,17 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     data = str(getattr(ctx, "callback_data", "") or "")
     cbq = str(getattr(ctx, "callback_query_id", "") or "").strip()
     ack = {"callback_query_id": cbq} if cbq else {}  # stop the Telegram button spinner
+    if data.startswith("xp:") and has_permission(ctx, "business_manage"):
+        parts = data.split(":")
+        scope = trusted_sales_business_scope(ctx)
+        if not scope:
+            return None
+        op = {"list": "xp_list", "help": "xp_list", "status": "xp_uiii_status",
+              "activate": "xp_activate", "disable": "xp_disable"}.get(parts[1])
+        cid = parts[2] if len(parts) == 3 else ""
+        if op and len(parts) <= 3 and (not cid or re.fullmatch(r"xp_[a-zA-Z0-9_-]{1,40}", cid)):
+            return propose("business_admin@v1", {"user_id": user_id, "op": op, "arg": cid, **scope, **ack})
+        return None
     if data.startswith("cpm:") and has_permission(ctx, cockpit_permission(data)):
         return propose("business_ops_summary@v1", {"user_id": user_id, "op": "cockpit", "arg": data[:120], **ack})
     if data.startswith("cpe:") and has_permission(ctx, "operations"):
@@ -254,9 +272,11 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if owner_only and not has_permission(ctx, "business_manage"):
         return None
     cap = 2400 if op in {"message_in", "send"} else (1200 if op in {"event_schedule", "quote", "ai_draft"} else 200)
+    if op.startswith("xp_uiii_") and len(args) > cap:
+        return None  # Reject rather than silently truncate public keys or rights.
     # P4-1b: Direct ops run against one business-bound cabinet connection: same trusted scope as sales.
     direct = op in {"ad_targets", "ad_target", "ad_creative", "ad_status", "ad_publish"}
-    scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or direct else {}
+    scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or direct or op.startswith("xp_") else {}
     if action == "bookings@v1":  # P5-7: owner ops may use the stored selection; customer ops verified ingress only
         scope = trusted_sales_business_scope(ctx, owner=owner_only or op == "home_owner")
     partner_source = ({"channel": str(session.get("channel") or "telegram"),

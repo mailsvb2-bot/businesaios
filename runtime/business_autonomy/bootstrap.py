@@ -51,7 +51,7 @@ from application.business_autonomy.business_connector_framework import (
 )
 from application.business_autonomy.channel_adapter_registry import TypedChannelAdapterRegistry
 from application.business_autonomy.channel_backed_adapter import ChannelBackedBusinessAdapter
-from application.business_autonomy.channel_contracts import ChannelExecutionEnvelope, ChannelIdentity, ChannelKind
+from application.business_autonomy.channel_contracts import ChannelExecutionEnvelope, ChannelKind
 from application.business_autonomy.contracts import (
     BusinessExecutionRequest,
     BusinessExecutionResult,
@@ -93,6 +93,8 @@ from runtime.business_autonomy.distributed_runtime_views import (
     DistributedBusinessAutonomyAudit,
     DistributedBusinessAutonomyEvidenceStore,
     DistributedBusinessPlanningMemorySink,
+    DistributedCapabilityRegistryView,
+    DistributedTrustRegistryView,
     HybridBusinessPlanningMemorySink,
 )
 from runtime.business_autonomy.distributed_state import (
@@ -142,7 +144,7 @@ class StaticPersistenceSurface:
 
 @dataclass
 class _RequestTenantRegistryView:
-    """Keep tenant binding in the runtime owner, independent of policy."""
+    """Bind the existing distributed registry views to request tenant scope."""
 
     registry: DistributedBusinessRegistry
     _business_tenants: dict[str, str] = field(default_factory=dict)
@@ -167,28 +169,21 @@ class _RequestTenantRegistryView:
         return record.tenant_id
 
 
+
 @dataclass
 class RequestTenantCapabilityRegistryView(_RequestTenantRegistryView):
-    """Capability policy view bound by the canonical execution request tenant."""
-
     def register_for_tenant(self, *, tenant_id: str, business_id: str, capabilities) -> None:
         self.bind(tenant_id=tenant_id, business_id=business_id)
-        record = self.registry.get(tenant_id, business_id)
-        if record is None:
-            raise KeyError(f"business registry record missing: {tenant_id}:{business_id}")
-        self.registry.register_or_update(replace(record, capabilities=tuple(capabilities)))
+        DistributedCapabilityRegistryView(self.registry, tenant_id).register(business_id, capabilities)
 
     def register(self, business_id: str, capabilities) -> None:
-        tenant_id = self._tenant_for_business(business_id)
-        self.register_for_tenant(tenant_id=tenant_id, business_id=business_id, capabilities=capabilities)
+        self.register_for_tenant(tenant_id=self._tenant_for_business(business_id), business_id=business_id, capabilities=capabilities)
 
     def get(self, business_id: str) -> RegisteredBusinessCapabilities:
-        tenant_id = self._tenant_for_business(business_id)
-        return self.registry.capability_snapshot(tenant_id=tenant_id, business_id=business_id)
+        return DistributedCapabilityRegistryView(self.registry, self._tenant_for_business(business_id)).get(business_id)
 
     def supports(self, business_id: str, kind) -> bool:
-        entry = self.get(business_id)
-        return any(item.kind == kind and item.enabled for item in entry.capabilities)
+        return DistributedCapabilityRegistryView(self.registry, self._tenant_for_business(business_id)).supports(business_id, kind)
 
     def snapshot(self):
         return {business_id: self.get(business_id) for business_id in sorted(self._business_tenants)}
@@ -196,22 +191,15 @@ class RequestTenantCapabilityRegistryView(_RequestTenantRegistryView):
 
 @dataclass
 class RequestTenantTrustRegistryView(_RequestTenantRegistryView):
-    """Trust policy view bound by the canonical execution request tenant."""
-
     def register_for_tenant(self, *, tenant_id: str, snapshot: BusinessTrustSnapshot) -> None:
         self.bind(tenant_id=tenant_id, business_id=snapshot.business_id)
-        record = self.registry.get(tenant_id, snapshot.business_id)
-        if record is None:
-            raise KeyError(f"business registry record missing: {tenant_id}:{snapshot.business_id}")
-        self.registry.register_or_update(replace(record, trust=snapshot))
+        DistributedTrustRegistryView(self.registry, tenant_id).register(snapshot)
 
     def register(self, snapshot: BusinessTrustSnapshot) -> None:
-        tenant_id = self._tenant_for_business(snapshot.business_id)
-        self.register_for_tenant(tenant_id=tenant_id, snapshot=snapshot)
+        self.register_for_tenant(tenant_id=self._tenant_for_business(snapshot.business_id), snapshot=snapshot)
 
     def get(self, business_id: str) -> BusinessTrustSnapshot:
-        tenant_id = self._tenant_for_business(business_id)
-        return self.registry.trust_snapshot(tenant_id=tenant_id, business_id=business_id)
+        return DistributedTrustRegistryView(self.registry, self._tenant_for_business(business_id)).get(business_id)
 
 
 @dataclass(frozen=True)
@@ -575,15 +563,7 @@ def build_business_autonomy_guarded_service(*, business_id: str = 'external_busi
                 requested_by=requested_by,
                 metadata={**legacy_metadata, 'channel_identity_source': 'legacy_default'},
             ).to_identity()
-        identity = ChannelIdentity(
-            business_id=identity.business_id,
-            tenant_id=identity.tenant_id,
-            channel_kind=identity.channel_kind,
-            adapter_key=identity.adapter_key,
-            external_ref=identity.external_ref,
-            region=identity.region,
-            metadata={**dict(identity.metadata or {}), **dict(envelope_metadata or {})},
-        )
+        identity = replace(identity, metadata={**dict(identity.metadata or {}), **dict(envelope_metadata or {})})
         ensure_business_route(
             route_state=distributed['region_state'],
             tenant_id=tenant_id,
@@ -615,11 +595,9 @@ def build_business_autonomy_guarded_service(*, business_id: str = 'external_busi
             business_id=business_adapter.business_id,
             capabilities=business_adapter.declared_capabilities(),
         )
-        trust_snapshot = BusinessTrustSnapshot(
+        trust_snapshot = replace(
+            registry_record.trust,
             business_id=business_adapter.business_id,
-            trust_tier=registry_record.trust.trust_tier,
-            score=registry_record.trust.score,
-            reasons=registry_record.trust.reasons,
             metadata={
                 **dict(registry_record.trust.metadata or {}),
                 'channel_kind': registry_record.channel_kind,

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from hashlib import sha256
 from pathlib import Path
+from typing import Any
 
 CANON_BOUNDED_REPOSITORY_SOURCE_SCAN = True
 
@@ -131,9 +134,29 @@ def matches_verified_checkout(root: Path, *, base: str, patch: bytes, candidate_
         return False
 
 
+def valid_engineering_evidence(evidence: Mapping[str, Any], *, base: str, patch: bytes) -> bool:
+    """Validate the same artifact contract for projection and staging."""
+    return not (
+        evidence.get("schema") != "engineering_repair.v1"
+        or evidence.get("status") not in ("verified_candidate", "staged_candidate")
+        or evidence.get("gate") != "full"
+        or type(evidence.get("gate_returncode")) is not int
+        or evidence["gate_returncode"] != 0
+        or evidence.get("applied_to_source") is not (evidence["status"] == "staged_candidate")
+        or not re.fullmatch(r"[0-9a-f]{40,64}", base)
+        or base != evidence.get("base_sha")
+        or not patch.startswith(b"diff --git ")
+        or sha256(patch).hexdigest() != evidence.get("patch_sha256")
+        or type(evidence.get("before")) is not int
+        or type(evidence.get("after")) is not int
+        or not 0 <= evidence["after"] < evidence["before"]
+    )
+
+
 __all__ = [
     "CANON_BOUNDED_REPOSITORY_SOURCE_SCAN",
     "iter_repository_python_files",
     "read_python_source",
     "matches_verified_checkout",
+    "valid_engineering_evidence",
 ]

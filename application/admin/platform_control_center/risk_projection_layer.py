@@ -14,6 +14,7 @@ from application.admin.platform_control_center.support import (
     SUSPICIOUS_NAME_HINTS,
     RiskRecommendation,
 )
+from scripts.ci.repository_sources import read_python_source
 
 CANON_PLATFORM_CONTROL_CENTER_RISK_PROJECTION_LAYER = True
 
@@ -131,8 +132,8 @@ class RiskProjectionLayer:
     @staticmethod
     def _read_python_text(path: Path) -> str:
         try:
-            return path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
+            return read_python_source(path)
+        except (OSError, ValueError):
             return ""
 
     def build_block_rows(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -261,14 +262,23 @@ class RiskProjectionLayer:
         )
         return tuple(ordered[:_MAX_RECOMMENDATIONS])
 
-    def build_dependency_rows(self) -> list[dict[str, Any]]:
+    def build_dependency_rows(self, *, python_files: Iterable[Mapping[str, Any]] | None = None) -> list[dict[str, Any]]:
         counts: dict[tuple[str, str], int] = {}
         candidate_paths: list[Path] = []
         blocks = tuple(self._top_level_blocks())
         block_names = {path.name for path in blocks}
+        files_by_block: dict[str, list[Path]] = {}
+        if python_files is not None:
+            for row in python_files:
+                relative = Path(_require_text("path", row.get("path")))
+                block = _require_text("block", row.get("block"))
+                path = self.repo_root / relative
+                if relative.is_absolute() or ".." in relative.parts or relative.parts[0] != block or not path.resolve().is_relative_to(self.repo_root):
+                    raise ValueError("inventory path outside its repository block")
+                files_by_block.setdefault(block, []).append(path)
         for path in blocks:
             ranked = sorted(
-                self._python_files(path),
+                self._python_files(path) if python_files is None else files_by_block.get(path.name, ()),
                 key=lambda item: (
                     0 if item.name in {"__init__.py", "public_api.py"} else 1,
                     len(item.relative_to(self.repo_root).parts),
@@ -280,8 +290,8 @@ class RiskProjectionLayer:
             relative = path.relative_to(self.repo_root).as_posix()
             block = relative.split("/", 1)[0]
             try:
-                tree = ast.parse(path.read_text(encoding="utf-8"), filename=relative)
-            except (OSError, UnicodeError, SyntaxError):
+                tree = ast.parse(read_python_source(path), filename=relative)
+            except (OSError, ValueError, SyntaxError):
                 continue
             imported_blocks: set[str] = set()
             for node in ast.walk(tree):

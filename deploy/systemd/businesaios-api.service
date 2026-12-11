@@ -13,12 +13,14 @@ WorkingDirectory=/opt/businesaios
 EnvironmentFile=/etc/businesaios/api.env
 Environment=APP_PROFILE=api
 Environment=LOG_LEVEL=INFO
+Environment=BAIOS_UIII_ANALYTICS_LIBRARY=/opt/businesaios/lib/libuiii_core.so
 Environment=APP_RUNTIME_DATA_DIR=/var/lib/businesaios/runtime
 Environment=RUNTIME_DIR=/var/lib/businesaios/runtime/api
 Environment=BAIOS_DATA_DIR=/var/lib/businesaios/runtime
 Environment=DATA_DIR=/var/lib/businesaios/runtime
 StateDirectory=businesaios/runtime
 StateDirectoryMode=0750
+ExecStartPre=/opt/businesaios/.venv/bin/python -c 'from runtime.platform import diagnostics; raise SystemExit(0 if diagnostics()["status"] == "native_verified" else 1)'
 ExecStartPre=/opt/businesaios/.venv/bin/python -m scripts.server.migrate_before_start
 ExecStart=/usr/bin/env APP_PROFILE=api /opt/businesaios/.venv/bin/python -m scripts.server.run_profile
 Restart=on-failure

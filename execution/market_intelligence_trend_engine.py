@@ -89,8 +89,14 @@ class TemporalTrendEngine:
         values = [float(item.value) for item in points]
         if not values:
             return TrendSummary(entity_id=entity_id, metric=metric, slope=0.0, volatility=0.0, latest_value=0.0, points=0)
-        slope = 0.0 if len(values) < 2 else (values[-1] - values[0]) / max(1, len(values) - 1)
-        volatility = 0.0 if len(values) < 2 else float(pstdev(values))
+        from runtime.platform import trend
+
+        native = trend(values)
+        if native is None:
+            slope = 0.0 if len(values) < 2 else (values[-1] - values[0]) / max(1, len(values) - 1)
+            volatility = 0.0 if len(values) < 2 else float(pstdev(values))
+        else:
+            slope, volatility = native
         return TrendSummary(entity_id=entity_id, metric=metric, slope=slope, volatility=volatility, latest_value=values[-1], points=len(values))
 
 

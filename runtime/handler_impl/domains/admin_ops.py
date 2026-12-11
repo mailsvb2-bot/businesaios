@@ -473,3 +473,116 @@ def _bookings_quarantine_note(raw, unscoped: bool, *, tenant_id, actor, event_st
 
     legacy = [] if unscoped else bookings_quarantine(raw)
     return f"\n🗄 Старых слотов без бизнеса в карантине: {len(legacy)}" if legacy and tenant_owner(event_store, tenant_id=tenant_id, user_id=actor) else ""
+
+
+def _external_products(done, op, arg, facts_, *, tenant_id, body, now_ms, vault=None):
+    """External product connectors (external_products.py); facts carry secret refs only."""
+
+    from datetime import UTC, datetime
+
+    from application.business_flows import external_products as xp
+    from runtime.execution.context import current_execution_business_id
+    from runtime.integration.external_product_secrets import resolve_secret_ref
+
+    business_id = current_execution_business_id()
+    st = xp.replay(facts_, business_id=business_id)
+    deliver = done
+
+    def done(text, change=None, markup=None):
+        if change is not None and business_id:
+            change = {**change, "business_id": business_id}
+        return deliver(text, change, markup) if markup else deliver(text, change)
+    parts = arg.split()
+
+    def secret(cid):
+        c = st.connectors.get(cid)
+        return c and resolve_secret_ref(c.secret_ref, tenant_id=tenant_id, connector_id=cid, vault=vault)
+
+    def need(n, usage):
+        if len(parts) < n:
+            raise ValueError(usage)
+        return parts
+
+    if op == "xp_uiii_status" and parts:
+        c = st.connectors.get(parts[0])
+        text, change = xp.manage_uiii(st, tenant_id=tenant_id, op=op, parts=parts)
+        cid = c.connector_id
+        rows = [[{"text": "Обновить статус", "callback_data": f"xp:status:{cid}"}],
+                [{"text": "Отключить" if c.status == "active" else "Активировать",
+                  "callback_data": f"xp:{'disable' if c.status == 'active' else 'activate'}:{cid}"}],
+                [{"text": "Настроить ключи и права", "callback_data": f"xp:help:{cid}"}],
+                [{"text": "Все поставщики", "callback_data": "xp:list"}]]
+        return done(text, change, {"inline_keyboard": rows})
+    if op.startswith("xp_uiii_"):
+        text, change = xp.manage_uiii(st, tenant_id=tenant_id, op=op, parts=parts)
+        return done(text, change)
+    if op == "xp_list":
+        buttons = [[{"text": c.display_name[:60], "callback_data": f"xp:status:{c.connector_id}"}]
+                   for c in st.connectors.values() if c.product_key == "uiii" and c.business_id][:30]
+        buttons.append([{"text": "Как подключить UIII", "callback_data": "xp:help"}])
+        rows = [
+            f"• {c.connector_id} · {c.product_key} · {c.status} · {c.display_name} · scope={c.business_id or 'legacy'}"
+            for c in st.connectors.values()
+        ]
+        return done(
+            "🔌 Внешние продукты\n\n" + ("\n".join(rows) or "Коннекторов нет. /xp_add key env:SECRET_NAME Название")
+            + "\n\nUIII: /xp_uiii_status ID\n/xp_uiii_config ID issuer audience controller purpose\n/xp_uiii_key_add ID kid public_key_base64\n/xp_uiii_key_revoke ID kid\n/xp_uiii_allow ID customer_ref kinds...\n/xp_uiii_deny ID customer_ref",
+            markup={"inline_keyboard": buttons},
+        )
+    if op == "xp_add":
+        p = need(2, "/xp_add key env:NAME|vault:NAME [название]")
+        ch = xp.provision(
+            st, product_key=p[0], display_name=" ".join(p[2:]) or p[0], secret_ref=p[1], business_id=business_id
+        )
+        return done(
+            f"🔌 Коннектор {ch['connector_id']} создан (ожидает активации: /xp_activate {ch['connector_id']})", ch
+        )
+    if op == "xp_activate":
+        cid = need(1, "/xp_activate ID")[0]
+        return done("✅ Коннектор активирован", xp.activate(st, cid, secret=secret(cid)))
+    if op == "xp_bind":
+        p = need(3, "/xp_bind ID customer_ref customer_id")
+        return done("🔗 Привязано", xp.bind(st, p[0], customer_ref=p[1], customer_id=p[2]))
+    if op == "xp_disable":
+        return done("⛔ Коннектор отключён", xp.disable(st, need(1, "/xp_disable ID")[0]))
+    if op == "xp_feedback":
+        p = need(2, "/xp_feedback RECEIPT useful|incorrect|wrong_customer|revoked")
+        if p[1] == "revoked" and not business_id:
+            raise ValueError("Для отзыва выберите бизнес")
+        change = xp.record_feedback(st, p[0], p[1])
+        if p[1] == "revoked":
+            row = st.receipts[p[0]]
+            if xp.observation_scope(row) in st.revoked_observations:
+                return done("Сигнал уже отозван")
+            return done("⛔ Отзыв сигнала: " + p[0], change)
+        return done("📝 Оценка записана", change)
+    if op == "xp_value":
+        cid = parts[0] if parts else None
+        snap = xp.value_snapshot(st, cid)
+        rows = xp.latest_observations(st, connector_id=cid)
+        lines = []
+        for row in rows[-15:]:
+            obs = row["observation"]
+            status = "отозван" if xp.observation_scope(row) in st.revoked_observations or obs["state"] == "retracted" else obs["state"]
+            lines.append(f"{row['receipt_id']} · r{obs['revision']} · {status}")
+        return done(
+            "📈 Ценность сигналов\n" + "\n".join(f"{k}: {v}" for k, v in snap.items())
+            + "\n\nПоследние сигналы:\n" + ("\n".join(lines) or "Нет сигналов")
+            + "\n\nОтозвать: /xp_feedback RECEIPT revoked"
+        )
+    raw = str(body.get("raw_body") or "").encode("utf-8")
+    h = {str(k).lower(): str(v) for k, v in dict(body.get("headers") or {}).items()}
+    cid = str(body.get("connector_id") or "")
+    try:
+        fact, rid = xp.ingest_webhook(
+            st,
+            cid,
+            secret=secret(cid),
+            timestamp_header=h.get("x-businesaios-timestamp", ""),
+            signature_header=h.get("x-businesaios-signature", ""),
+            body=raw,
+            now=datetime.fromtimestamp(now_ms / 1000, UTC),
+        )
+    except xp.SignatureError as exc:
+        return done(f"rejected:{exc}")
+    return done(f"accepted:{rid}" if fact else f"duplicate:{rid}", fact)

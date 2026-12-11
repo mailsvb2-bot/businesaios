@@ -15,6 +15,14 @@ from application.business_flows import bot_provisioning as botprov
 from application.business_flows import native_channels as nc
 from application.business_flows.projection import bookings_facts, flow_payloads, flow_rows, scoped_flow_events
 from application.organization.registry import business_timezone
+from application.business_flows import bookings as bk
+from application.business_flows import ladder as ld
+from application.business_flows import partners as pt
+from application.business_flows import admin as ad
+from application.business_flows import sales as sl
+from application.organization.registry import active_businesses
+from core.admin import roles_read_model as rr
+from runtime.execution.context import current_execution_business_id
 from runtime.handler_impl.core.payloads import require_mapping, required_str
 from runtime.handler_impl.domains import business_catalog_ops as catalog_ops
 from runtime.handler_impl.domains.admin_ops import _card_outcome, _ads, _bookings_business_gate, _bookings_quarantine_note, _crm_lead_work, _tz_scope, member_businesses, render_admin_analytics
@@ -61,12 +69,10 @@ def send_tracked( body, effects, env, *, text: str, event_type: str | None, even
         # Business-scoped facts for multi-business views (sales; bookings with P5-7); legacy facts never migrate silently.
         if event_type in scoped_flow_events() and str(body.get("business_id") or "").strip():
             tracked["business_id"] = str(body["business_id"]).strip()
-    delivery = effects.send_message( decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id, tenant_id=tenant_id,
-        user_id=user_id,
-        text=text,
-        reply_markup=reply_markup,
-        track_event_type=event_type,
-        track_payload=tracked,
+    delivery = effects.send_message(
+        decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+        tenant_id=tenant_id, user_id=user_id, text=text,
+        reply_markup=reply_markup, track_event_type=event_type, track_payload=tracked,
         **({"callback_query_id": str(cbq)} if cbq else {}),
         **delivery_kwargs(body),
     )
@@ -80,13 +86,11 @@ def _sales_send(body, effects, env, text, change=None, markup=None):
 
 def _now_ms() -> int:
     import time
-
     return int(time.time() * 1000)
 
 
 def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = None):
     """Slots/bookings with pull reminders: due 24h/1h reminders ride on the participant's next reply."""
-    from application.business_flows import bookings as bk
 
     body = require_mapping(payload or {})
     tenant_id, user_id = required_str(body, "tenant_id"), required_str(body, "user_id")
@@ -183,7 +187,6 @@ def handle_partners(payload, effects, env, *, event_store):
     """Owner partner search: add candidates, rank against goal terms (advisory, never contacts anyone)."""
     from html import escape
 
-    from application.business_flows import partners as pt
 
     body = require_mapping(payload or {})
     tenant_id = required_str(body, "tenant_id")
@@ -354,7 +357,6 @@ def handle_partners(payload, effects, env, *, event_store):
 
 def handle_offer_ladder(payload, effects, env, *, event_store):
     """Owner offer ladder: add steps, show next eligible offers for an evidence score (no auto-selling)."""
-    from application.business_flows import ladder as ld
 
     body = require_mapping(payload or {})
     tenant_id = required_str(body, "tenant_id")
@@ -409,6 +411,8 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
         money_text=ad.render_summary,
         sales=sl.replay(facts("sales_pipeline@v1")),
         sales_rows=timed("sales_pipeline@v1") if timed else [],
+        external_product_facts=facts("business_admin@v1"),
+        business_id=current_execution_business_id(),
         team=team or {},
         catalog=_cat_replay(facts("business_admin@v1")),
         timezone_name=tz,
@@ -471,9 +475,6 @@ def _actor_permits(body: dict, *, event_store, tenant_id: str, permission: str) 
 
 def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: int | None = None):
     """Owner operations summary over the business-flow projections (read-only)."""
-    from application.business_flows import bookings as bk
-    from application.business_flows import ladder as ld
-    from application.business_flows import partners as pt
 
     body = require_mapping(payload or {})
     tenant_id, now = required_str(body, "tenant_id"), now_ms or _now_ms()
@@ -515,7 +516,6 @@ def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: i
                 body, effects, env, text="Доступ к этому разделу запрещён.",
                 event_type=None, event_payload=None, ok=False, reason="forbidden",
             )
-        from core.admin import roles_read_model as rr
 
         team = { "roles": rr.team_roles_snapshot(event_store, tenant_id=tenant_id),
             "perms": rr.team_perms_snapshot(event_store, tenant_id=tenant_id),
@@ -540,14 +540,14 @@ def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: i
     return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None)
 
 
-def handle_business_admin(payload, effects, env, *, event_store, settings_gateway=None, organization_idempotency_path=None, now_ms: int | None = None):
+def handle_business_admin(payload, effects, env, *, event_store, settings_gateway=None, organization_idempotency_path=None, now_ms: int | None = None, vault=None):
     """Owner admin ops (settings, autopilot, prices, recorded payments/refunds, approvals)."""
-    from application.business_flows import admin as ad
 
     body = require_mapping(payload or {})
     tenant_id = required_str(body, "tenant_id")
     op, arg = str(body.get("op") or "summary"), str(body.get("arg") or "").strip()
-    st = ad.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
+    admin_facts = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+    st = ad.replay(admin_facts)
 
     def done(text, change=None):
         return send_tracked( body, effects, env, text=text, event_type="business_admin@v1" if change else None, event_payload=change )
@@ -560,21 +560,32 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, reply_markup=markup)
     if op in {"notifications_show", "notifications_toggle", "notifications_level"}:
         if not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage"):
-            return send_tracked(body, effects, env, text="Доступ запрещён.", event_type=None,
-                                event_payload=None, ok=False, reason="forbidden")
+            return send_tracked(body, effects, env, text="Доступ запрещён.", event_type=None, event_payload=None, ok=False, reason="forbidden")
         try:
-            text, markup = notification_preferences( settings_gateway=settings_gateway, tenant_id=tenant_id,
-                user_id=required_str(body, "user_id"), operation=op,
-            )
+            text, markup = notification_preferences(settings_gateway=settings_gateway, tenant_id=tenant_id,
+                                                     user_id=required_str(body, "user_id"), operation=op)
         except (RuntimeError, ValueError):
             text, markup = "🔔 Настройки не сохранены. Попробуйте ещё раз.", None
         return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, reply_markup=markup)
     if op == "program_lesson_complete":
         return _program_lesson_complete(body, env, event_store=event_store, idempotency_path=organization_idempotency_path, arg=arg)
     if op in XP_OPS:
+        scope = current_execution_business_id()
+        if (op.startswith("xp_uiii_") and not scope) or scope and (scope not in member_businesses(event_store, tenant_id=tenant_id, actor=required_str(body, "user_id"))
+                      or not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage")):
+            return {"ok": False, "status": "rejected", "reason": "xp_business_access_denied"}
+        from crm.customer_registry import CustomerRegistry
+
+        def xp_done(text, change=None, markup=None):
+            if scope and change and (change.get("step") == "xp_bound" or change.get("step") == "xp_uiii_rights" and change.get("allowed") or change.get("observation")):
+                if not CustomerRegistry.is_active_customer(event_store, tenant_id=tenant_id, business_id=scope,
+                                                           customer_id=str(change.get("customer_id") or "")):
+                    return {"ok": False, "status": "rejected", "reason": "xp_customer_inactive"}
+            return send_tracked(body, effects, env, text=text, event_type="business_admin@v1" if change else None, event_payload=change, reply_markup=markup)
+
         try:
-            facts_ = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
-            return catalog_ops._external_products(done, op, arg, facts_, tenant_id=tenant_id, body=body, now_ms=now_ms or _now_ms())
+            from runtime.handler_impl.domains.admin_ops import _external_products
+            return _external_products(xp_done, op, arg, admin_facts, tenant_id=tenant_id, body=body, now_ms=now_ms or _now_ms(), vault=vault)
         except ValueError as exc:
             return done(f"🔌 Не получилось: {exc}")
     try:
@@ -584,7 +595,6 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
             ch = ad.set_setting(st, arg)
             return done(f"⚙️ {ch['key']} = {ch['value']}", ch)
         if op == "customer_archive":
-            from application.business_flows import bookings as bk
 
             slots = bk.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1"))
             known = {x.customer_id for x in slots.values() if x.customer_id}
@@ -626,7 +636,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         if op in {"invites", "invite_new", "join"}:
             from application.business_flows import invites as iv
 
-            facts_ = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+            facts_ = admin_facts
             invs, now = iv.replay(facts_), now_ms or _now_ms()
             if op == "invite_new":
                 import secrets
@@ -641,7 +651,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         if op.startswith("policy"):
             from application.business_flows import automation_policy as apol
 
-            facts_ = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+            facts_ = admin_facts
             pols, now = apol.replay(facts_), now_ms or _now_ms()
             if op == "policy_draft":
                 ch = apol.draft(pols, arg, now_ms=now)
@@ -667,12 +677,11 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
                 return done(f"{label}: " + "; ".join(why) + ("\n/approvals" if verdict == "needs_approval" else ""), ch)
             return done(apol.render(pols, now_ms=now))
         if op in CATALOG_OPS:
-            facts_ = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+            facts_ = admin_facts
             return catalog_ops._catalog(done, op, arg, facts_, now_ms or _now_ms(), **_tz_scope(body, event_store, organization_idempotency_path, env))
         if op in COMMERCE_OPS:
             return catalog_ops._commerce(done, body, st, op, arg, tenant_id=tenant_id, event_store=event_store)
         if op.startswith("ad_"):
-            from application.business_flows import sales as sl
 
             return _ads( body, done, st, op, arg, flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"),
                 lambda: sl.replay(flow_payloads(event_store, tenant_id=tenant_id,
@@ -680,10 +689,10 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
                                                event_type="sales_pipeline@v1")), effects=effects, env=env,
             )
         if op == "audit":
-            facts_ = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+            facts_ = admin_facts
             return done( "🧾 Журнал действий владельца\n" + "\n".join(ad.audit_lines(facts_, limit=int(arg) if arg.isdigit() else 20)) )
         if op.startswith("post"):
-            from application.business_flows import bookings as bk, publications as pb
+            from application.business_flows import publications as pb
 
             pubs, now = ( pb.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")), now_ms or _now_ms(), )
             tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))
@@ -722,8 +731,6 @@ def _markup(rows):
 
 def handle_event_series(payload, effects, env, *, event_store, now_ms: int | None = None):
     """Warm-ups before booked events and opt-in sales follow-ups after them (event_series@v1)."""
-    from application.business_flows import admin as ad
-    from application.business_flows import bookings as bk
     from application.business_flows import event_series as es
     from application.business_flows import event_wizard as wz
 
@@ -832,7 +839,6 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
 
 def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | None = None, lead_idempotency_path=None):
     """Owner sales pipeline (sales_pipeline@v1): leads, stages, next actions, notes, handoff."""
-    from application.business_flows import sales as sl
 
     body = require_mapping(payload or {})
     tenant_id = required_str(body, "tenant_id")
@@ -848,7 +854,6 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
     if op == "legacy_attribute":
         from application.business_flows.projection import LEGACY_ATTRIBUTED, legacy_attribution, legacy_quarantine, legacy_quarantine_enabled
         from application.business_flows.projection import flow_payloads as sales_payloads
-        from application.organization.registry import active_businesses
         from core.admin.roles_read_model import tenant_owner
 
         if not legacy_quarantine_enabled() or not business_id:
@@ -878,7 +883,6 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
                             event_type="sales_pipeline@v1", event_payload=fact)
 
     if env_bool("BAI_SALES_BUSINESS_SCOPE_REQUIRED", False):
-        from application.organization.registry import active_businesses
 
         choices = active_businesses(event_store, tenant_id=tenant_id) if op == "inbound" else member_businesses(event_store, tenant_id=tenant_id, actor=str(body.get("user_id") or ""))  # P5-5
         def pick(message: str):
@@ -950,7 +954,6 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
             ch = sl.set_next(st, arg, now_ms=now, tz=business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or "")))
             return done("⏰ Следующий шаг записан", ch)
         if op == "assign":
-            from core.admin import roles_read_model as rr
 
             members = set(rr.team_roles_snapshot(event_store, tenant_id=tenant_id)) | {str(body.get("user_id") or "")}
             ch = sl.assign(st, arg, members=members - {""})

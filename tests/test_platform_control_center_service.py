@@ -216,6 +216,57 @@ def test_overview_reuses_scan_for_persisted_risk_diff(tmp_path, monkeypatch):
     assert overview["risk_diff"]["removed"] >= 1
 
 
+def test_shared_evidence_contract_rejects_non_reducing_and_tampered_candidates():
+    from hashlib import sha256
+
+    from scripts.ci.repository_sources import valid_engineering_evidence
+
+    base = "a" * 40
+    patch = b"diff --git a/a.py b/a.py\n"
+    evidence = {"schema": "engineering_repair.v1", "status": "verified_candidate", "gate": "full",
+                "gate_returncode": 0, "applied_to_source": False, "base_sha": base,
+                "patch_sha256": sha256(patch).hexdigest(), "before": 3, "after": 1}
+    assert valid_engineering_evidence(evidence, base=base, patch=patch)
+    assert not valid_engineering_evidence({**evidence, "after": 3}, base=base, patch=patch)
+    assert not valid_engineering_evidence(evidence, base=base, patch=patch + b"bad")
+    assert not valid_engineering_evidence({**evidence, "gate_returncode": False}, base=base, patch=patch)
+    assert not valid_engineering_evidence({**evidence, "status": []}, base=base, patch=patch)
+
+
+def test_dependency_projection_reuses_existing_file_inventory(tmp_path, monkeypatch):
+    from application.admin.platform_control_center.risk_projection_layer import RiskProjectionLayer
+
+    for name in ("engine", "storage"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "engine/owner.py").write_text("import storage\n", encoding="utf-8")
+    (tmp_path / "storage/owner.py").write_text("x = 1\n", encoding="utf-8")
+    projection = RiskProjectionLayer(tmp_path)
+    _, files = projection.build_block_rows()
+    expected = projection.build_dependency_rows()
+    assert expected
+
+    def unexpected_walk(*args):
+        raise AssertionError("inventory must be reused")
+
+    monkeypatch.setattr(RiskProjectionLayer, "_python_files", unexpected_walk)
+    assert projection.build_dependency_rows(python_files=files) == expected
+
+    import pytest
+
+    with pytest.raises(ValueError, match="inventory path"):
+        projection.build_dependency_rows(python_files=[{"path": "engine/../../outside.py", "block": "engine"}])
+
+
+def test_heuristic_patch_owners_never_emit_executable_placeholder():
+    from application.admin.platform_control_center.patch_suggestion_engine import PatchSuggestionEngine
+    from application.admin.platform_control_center.support import RiskRecommendation
+
+    risk = RiskRecommendation("engine/owner.py", "critical", "god_module_pressure", "large", "split", "owner")
+    row = PatchSuggestionEngine().build_patch_suggestions([risk])[0]
+    assert row["patch_code"] is None
+    assert row["preview_mode"] == "advisory_only"
+    assert row["patch_template"]
+
 def test_repair_isolates_only_conflicting_files(tmp_path, monkeypatch):
     from scripts.maintenance import reduce_ruff_debt as repair
 
@@ -291,3 +342,4 @@ def test_deep_audit_stale_is_not_passed(tmp_path):
     overview = PlatformControlCenterService.for_repo(tmp_path).build_overview(tenant_id="t", business_id="b")
     assert overview["architecture_evidence"]["status"] == "stale"
     assert not overview["architecture_evidence"]["current_head_verified"]
+

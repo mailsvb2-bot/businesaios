@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 CANON_PLATFORM_CONTROL_CENTER_SUPPORT = True
@@ -67,33 +66,9 @@ def patch_template_for(risk: RiskRecommendation) -> str:
     )
 
 
-def patch_code_for(risk: RiskRecommendation) -> str:
-    stem = Path(risk.file_path).stem.replace('-', '_').replace('.', '_') or 'owner_surface'
-    type_name = stem.title().replace('_', '')
-    if risk.risk_type == 'god_module_pressure':
-        return (
-            f"# concrete patch suggestion for {risk.file_path}\n"
-            f"from dataclasses import dataclass\n\n"
-            f"@dataclass(frozen=True, slots=True)\n"
-            f"class {type_name}Contract:\n"
-            f"    owner_id: str\n\n"
-            f"def build_{stem}_service(contract: {type_name}Contract):\n"
-            f"    return {{'owner_id': contract.owner_id}}\n"
-        )
-    if risk.risk_type in {'large_module', 'legacy_pressure'}:
-        return (
-            f"# concrete patch suggestion for {risk.file_path}\n"
-            f"def normalize_{stem}_input(payload: dict) -> dict:\n"
-            f"    return dict(payload or {{}})\n\n"
-            f"def run_{stem}_owner(payload: dict) -> dict:\n"
-            f"    normalized = normalize_{stem}_input(payload)\n"
-            f"    return {{'status': 'ok', 'payload': normalized}}\n"
-        )
-    return (
-        f"# concrete patch suggestion for {risk.file_path}\n"
-        f"def canonical_{stem}_surface(value):\n"
-        f"    return value\n"
-    )
+def patch_code_for(risk: RiskRecommendation) -> None:
+    """A heuristic risk is not a verified source patch."""
+    return None
 
 
 def code_navigation_payload(file_path: str, line_hint: int | None) -> dict[str, Any]:

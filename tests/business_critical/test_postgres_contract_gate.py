@@ -112,8 +112,12 @@ def test_postgres_migration_set_declares_required_schema_and_migrations() -> Non
         "0003_runtime_store_schema_v2.sql",
         "0004_event_user_read_indexes.sql",
         "0005_payment_product_read_index.sql",
+        "0006_xp_observation_integrity.sql",
     ]
     assert "idx_events_tenant_user_type_product_ts" in text
+    assert "idx_events_xp_receipt_unique" in text
+    assert "idx_events_xp_observation_revision_unique" in text
+    assert "idx_events_xp_observation_parent_unique" in text
     for table in REQUIRED_SCHEMA_OBJECTS:
         assert f"CREATE TABLE IF NOT EXISTS {table}" in text
     for migration in REQUIRED_MIGRATIONS:

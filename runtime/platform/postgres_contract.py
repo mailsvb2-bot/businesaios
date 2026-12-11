@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import Enum
 
 from runtime.execution.crash_window_recovery_contract import CrashWindowRecoveryAction
@@ -71,10 +71,6 @@ class PostgresRuntimeProof:
             event_store_roundtrip_ok=False,
             outbox_roundtrip_ok=False,
             recovery_contract_ok=True,
-            rollback_roundtrip_ok=False,
-            backup_evidence_ok=False,
-            ledger_chain_verification_ok=False,
-            deep_live_proof_required=True,
         )
 
 
@@ -85,11 +81,8 @@ def _missing(required: tuple[str, ...], present: tuple[str, ...]) -> list[str]:
 
 def _missing_logical_schema(present: tuple[str, ...]) -> list[str]:
     present_set = set(present)
-    missing: list[str] = []
-    for logical_name, aliases in REQUIRED_SCHEMA_OBJECT_ALIASES.items():
-        if not any(alias in present_set for alias in aliases):
-            missing.append(logical_name)
-    return missing
+    return [name for name, aliases in REQUIRED_SCHEMA_OBJECT_ALIASES.items()
+            if present_set.isdisjoint(aliases)]
 
 
 def _schema_alias_status(present: tuple[str, ...]) -> dict[str, object]:
@@ -109,33 +102,30 @@ def evaluate_postgres_contract(proof: PostgresRuntimeProof) -> dict[str, object]
     if not proof.database_url_present and not proof.postgres_enabled:
         warnings.append("postgres_runtime_not_declared")
     else:
-        if not proof.database_url_present:
-            violations.append("database_url_required")
-        if not proof.postgres_enabled:
-            violations.append("postgres_enablement_required")
-        if not proof.psycopg_available:
-            violations.append("psycopg_runtime_required")
-        if not proof.live_probe_ok:
-            violations.append("postgres_live_probe_required")
+        violations.extend(reason for valid, reason in (
+            (proof.database_url_present, "database_url_required"),
+            (proof.postgres_enabled, "postgres_enablement_required"),
+            (proof.psycopg_available, "psycopg_runtime_required"),
+            (proof.live_probe_ok, "postgres_live_probe_required"),
+        ) if not valid)
         missing_schema = _missing_logical_schema(proof.schema_objects_present)
         missing_migrations = _missing(REQUIRED_MIGRATIONS, proof.migrations_applied)
         if missing_schema:
             violations.append("postgres_schema_objects_missing:" + ",".join(missing_schema))
         if missing_migrations:
             violations.append("postgres_migrations_missing:" + ",".join(missing_migrations))
-        if not proof.event_store_roundtrip_ok:
-            violations.append("postgres_event_store_roundtrip_required")
-        if not proof.outbox_roundtrip_ok:
-            violations.append("postgres_outbox_roundtrip_required")
-        if not proof.recovery_contract_ok:
-            violations.append("postgres_recovery_contract_required")
+        required_checks = [
+            (proof.event_store_roundtrip_ok, "postgres_event_store_roundtrip_required"),
+            (proof.outbox_roundtrip_ok, "postgres_outbox_roundtrip_required"),
+            (proof.recovery_contract_ok, "postgres_recovery_contract_required"),
+        ]
         if proof.deep_live_proof_required:
-            if not proof.rollback_roundtrip_ok:
-                violations.append("postgres_rollback_roundtrip_required")
-            if not proof.ledger_chain_verification_ok:
-                violations.append("postgres_ledger_chain_verification_required")
-            if not proof.backup_evidence_ok:
-                violations.append("postgres_backup_evidence_required")
+            required_checks.extend((
+                (proof.rollback_roundtrip_ok, "postgres_rollback_roundtrip_required"),
+                (proof.ledger_chain_verification_ok, "postgres_ledger_chain_verification_required"),
+                (proof.backup_evidence_ok, "postgres_backup_evidence_required"),
+            ))
+        violations.extend(reason for valid, reason in required_checks if not valid)
     status = (
         PostgresContractStatus.ADVISORY_ONLY.value
         if warnings and not violations
@@ -144,25 +134,15 @@ def evaluate_postgres_contract(proof: PostgresRuntimeProof) -> dict[str, object]
         else PostgresContractStatus.READY.value
     )
     return {
+        **asdict(proof),
         "artifact": "postgres_contract",
         "status": status,
-        "database_url_present": proof.database_url_present,
-        "postgres_enabled": proof.postgres_enabled,
-        "psycopg_available": proof.psycopg_available,
-        "live_probe_ok": proof.live_probe_ok,
         "schema_objects_present": list(proof.schema_objects_present),
         "required_schema_objects": list(REQUIRED_SCHEMA_OBJECTS),
         "required_schema_object_aliases": {key: list(value) for key, value in REQUIRED_SCHEMA_OBJECT_ALIASES.items()},
         "schema_alias_status": _schema_alias_status(proof.schema_objects_present),
         "migrations_applied": list(proof.migrations_applied),
         "required_migrations": list(REQUIRED_MIGRATIONS),
-        "event_store_roundtrip_ok": proof.event_store_roundtrip_ok,
-        "outbox_roundtrip_ok": proof.outbox_roundtrip_ok,
-        "recovery_contract_ok": proof.recovery_contract_ok,
-        "rollback_roundtrip_ok": proof.rollback_roundtrip_ok,
-        "backup_evidence_ok": proof.backup_evidence_ok,
-        "ledger_chain_verification_ok": proof.ledger_chain_verification_ok,
-        "deep_live_proof_required": proof.deep_live_proof_required,
         "required_recovery_action": CrashWindowRecoveryAction.REPLAY_DISPATCH.value,
         "violations": violations,
         "warnings": warnings,

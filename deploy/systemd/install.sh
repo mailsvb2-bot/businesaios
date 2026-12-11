@@ -381,6 +381,25 @@ if [[ "$TELEGRAM_EGRESS_PROFILE" == "amsterdam" ]]; then
   require_file "$TELEGRAM_AMSTERDAM_DROPIN_SOURCE"
 fi
 
+# Build outside the checkout; verify the exact artifact before publishing it.
+build_uiii_native() (
+  set -euo pipefail
+  local scratch
+  scratch="$(mktemp -d)"
+  trap 'rm -rf -- "$scratch"' EXIT
+  cargo test --manifest-path "$APP_DIR/uiii-core/Cargo.toml" --locked --offline --target-dir "$scratch"
+  cargo build --manifest-path "$APP_DIR/uiii-core/Cargo.toml" --release --locked --offline --target-dir "$scratch"
+  PYTHONPATH="$APP_DIR" BAIOS_UIII_ANALYTICS_LIBRARY="$scratch/release/libuiii_core.so" "$PYTHON_BIN" -c 'from runtime.platform import diagnostics; raise SystemExit(0 if diagnostics()["status"] == "native_verified" else 1)'
+  run_root install -d -o root -g root -m 0755 "$APP_DIR/lib"
+  run_root install -o root -g root -m 0444 "$scratch/release/libuiii_core.so" "$APP_DIR/lib/.libuiii_core.so.new"
+  run_root mv -fT "$APP_DIR/lib/.libuiii_core.so.new" "$APP_DIR/lib/libuiii_core.so"
+)
+
+# Real deployment only; fixture installs with no crate retain the old contract.
+if [[ -f "$APP_DIR/uiii-core/Cargo.toml" ]]; then
+  build_uiii_native
+fi
+
 echo "[install] provisioning system user"
 run_root install -d -m 0755 "$SYSUSERS_DIR"
 run_root install -m 0644 "${APP_DIR}/deploy/systemd/businesaios.sysusers.conf" "$SYSUSERS_FILE"

@@ -558,9 +558,15 @@ class CalibrationEngine:
         count = len(ordered)
         mean_confidence = sum(item.confidence for item in ordered) / count
         success_rate = sum(item.success for item in ordered) / count
-        brier_score = (
-            sum((item.confidence - item.success) ** 2 for item in ordered) / count
+        from runtime.platform import brier
+
+        brier_score = brier(
+            [item.confidence for item in ordered], [item.success for item in ordered],
         )
+        if brier_score is None:
+            brier_score = (
+                sum((item.confidence - item.success) ** 2 for item in ordered) / count
+            )
 
         bins: tuple[CalibrationBin, ...] = ()
         weighted_gap = 0.0

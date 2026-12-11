@@ -53,7 +53,7 @@ class FilePlatformAdminSnapshotStore:
         self.documents.put(
             collection=self.history_collection,
             document_id=history_id,
-            payload=dict(payload),
+            payload={**payload, 'snapshot_name': snapshot_name, 'captured_at_utc': captured_at},
             expected_version=None,
         )
 

@@ -34,7 +34,7 @@ class PlatformControlCenterService:
         projection = RiskProjectionLayer(self.repo_root)
         blocks, files = projection.build_block_rows()
         risks = projection.build_risk_recommendations(block_rows=blocks, python_files=files)
-        dependencies = projection.build_dependency_rows()
+        dependencies = projection.build_dependency_rows(python_files=files)
         owners = OwnershipViewBuilder().build_ownership_rows(block_rows=blocks, dependency_rows=dependencies, risks=risks)
         conflicts = projection.build_conflict_rows(block_rows=blocks, dependency_rows=dependencies)
         return blocks, risks, dependencies, owners, conflicts
@@ -42,8 +42,15 @@ class PlatformControlCenterService:
     def _risk_rows(self, risks):
         return [risk.as_dict() for risk in risks]
 
+    @staticmethod
+    def _severity_counts(risks):
+        return {level: sum(r.severity == level for r in risks) for level in ('critical', 'major', 'minor')}
+
     def build_overview(self, *, tenant_id: str, business_id: str) -> dict[str, Any]:
+        from runtime.platform import diagnostics
+
         blocks, risks, dependencies, owners, conflicts = self._scan()
+        native = diagnostics()
         risk_rows = self._risk_rows(risks)
         stop_conditions = self.build_stop_conditions()
         assembler = RemediationWorkflowAssembler(self.repo_root)
@@ -61,10 +68,13 @@ class PlatformControlCenterService:
                 {'title': 'Admin surface', 'value': 'advisory', 'status': 'warning'},
                 {'title': 'Engineering repair', 'value': engineering['status'], 'status': 'warning'},
                 {'title': 'Full architecture audit', 'value': architecture['status'], 'status': 'warning'},
+                {'title': 'UIII native analytics', 'value': native['status'],
+                 'status': 'ok' if native['status'] == 'native_verified' else 'warning'},
             ],
             'block_rows': blocks,
             'graphs': {'dependency_nodes': len(blocks), 'ownership_nodes': len(owners), 'source': 'representative_scan'},
             'risk_rows': risk_rows,
+            'native_analytics': native,
             'canon_status': {
                 'admin_surface_required_for_new_features': True,
                 'production_ready': False,
@@ -87,7 +97,7 @@ class PlatformControlCenterService:
     def build_risk_registry(self) -> dict[str, Any]:
         risks = self._scan()[1]
         rows = self._risk_rows(risks)
-        return {'count': len(rows), 'severity_counts': {level: sum(r.severity == level for r in risks) for level in ('critical', 'major', 'minor')}, 'risk_rows': rows}
+        return {'count': len(rows), 'severity_counts': self._severity_counts(risks), 'risk_rows': rows}
 
     def build_dependency_graph(self) -> dict[str, Any]:
         rows = RiskProjectionLayer(self.repo_root).build_dependency_rows()
@@ -114,7 +124,7 @@ class PlatformControlCenterService:
         return {'rows': rows, 'ownership_rows': rows}
 
     def _patch_rows(self, risks):
-        return [{**row, 'patch_code': None, 'preview_mode': 'advisory_only'} for row in PatchSuggestionEngine().build_patch_suggestions(risks)]
+        return PatchSuggestionEngine().build_patch_suggestions(risks)
 
     def build_patch_suggestions(self) -> dict[str, Any]:
         rows = self._patch_rows(self._scan()[1])
@@ -155,7 +165,7 @@ class PlatformControlCenterService:
     def _snapshot_payload(self, *, blocks=None, risks=None) -> dict[str, Any]:
         if blocks is None or risks is None:
             blocks, risks, _, _, _ = self._scan()
-        counts = {level: sum(r.severity == level for r in risks) for level in ('critical', 'major', 'minor')}
+        counts = self._severity_counts(risks)
         return {'captured_at_utc': datetime.now(UTC).isoformat(), 'block_rows': blocks,
                 'risk_rows': self._risk_rows(risks), 'severity_counts': counts,
                 'trend_metrics': {'total_risks': len(risks), **{f'{k}_risks': v for k, v in counts.items()}}}
@@ -208,7 +218,7 @@ class PlatformControlCenterService:
             risk_rows=self.build_risk_registry()['risk_rows'],
             risk_type=risk_type,
         )
-        return {**workflow, 'patch_code': None, 'next_action': 'manual_review_required'}
+        return workflow
 
     def build_remediation_run(self, *, file_path: str, risk_type: str = '') -> dict[str, Any]:
         workflow = self.build_remediation_workflow(file_path=file_path, risk_type=risk_type)

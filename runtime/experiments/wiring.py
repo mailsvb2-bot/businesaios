@@ -8,6 +8,9 @@ from core.experiments.repositories.event_store_repository import (
     EventStoreResultRepository,
 )
 from core.experiments.service import ExperimentsService
+from core.experiments.evaluators.experiment_result_evaluator import ExperimentResultEvaluator
+from core.experiments.evaluators.uplift_evaluator import UpliftEvaluator
+from runtime.platform import uplift
 
 from config.live_canary_policy import (
     DEFAULT_LIVE_CANARY_POLICY,
@@ -38,6 +41,7 @@ def build_experiments_service(
         experiment_repository=EventStoreExperimentRepository(**scope),
         assignment_repository=EventStoreAssignmentRepository(**scope),
         result_repository=EventStoreResultRepository(**scope),
+        result_evaluator=ExperimentResultEvaluator(uplift_evaluator=UpliftEvaluator(native=uplift)),
     )
 
 def attach_live_canary(

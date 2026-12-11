@@ -5,7 +5,6 @@ import json
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +16,7 @@ from application.admin.platform_control_center.support import (
     patch_template_for,
     stop_condition_text,
 )
-from scripts.ci.repository_sources import matches_verified_checkout
+from scripts.ci.repository_sources import matches_verified_checkout, read_python_source, valid_engineering_evidence
 
 CANON_PLATFORM_CONTROL_CENTER_REMEDIATION_WORKFLOW_ASSEMBLER = True
 
@@ -56,21 +55,7 @@ class RemediationWorkflowAssembler:
             evidence = json.loads(read("verified_evidence.json", 65536))
             patch = read("verified.patch", 4 * 1024 * 1024)
             base = read("verified_base.txt", 128).decode().strip()
-            if (
-                evidence.get("schema") != "engineering_repair.v1"
-                or evidence.get("status") not in {"verified_candidate", "staged_candidate"}
-                or evidence.get("gate") != "full"
-                or type(evidence.get("gate_returncode")) is not int
-                or evidence["gate_returncode"] != 0
-                or evidence.get("applied_to_source") is not (evidence["status"] == "staged_candidate")
-                or not re.fullmatch(r"[0-9a-f]{40,64}", base)
-                or base != evidence.get("base_sha")
-                or not patch.startswith(b"diff --git ")
-                or sha256(patch).hexdigest() != evidence.get("patch_sha256")
-                or type(evidence.get("before")) is not int
-                or type(evidence.get("after")) is not int
-                or not 0 <= evidence["after"] < evidence["before"]
-            ):
+            if not isinstance(evidence, dict) or not valid_engineering_evidence(evidence, base=base, patch=patch):
                 return unavailable
             head_matches = matches_verified_checkout(self.repo_root, base=base, patch=patch, candidate_status=evidence["status"])
             return {key: evidence[key] for key in (
@@ -107,14 +92,14 @@ class RemediationWorkflowAssembler:
     def file_meta(self, file_path: str) -> dict[str, Any]:
         target = self.repo_root / file_path
         try:
-            text = target.read_text(encoding='utf-8')
-        except Exception:
+            text = read_python_source(target)
+        except (OSError, ValueError):
             text = ''
         imports = 0
         if text:
             try:
                 tree = ast.parse(text)
-            except Exception:
+            except (ValueError, SyntaxError):
                 tree = None
             if tree is not None:
                 imports = sum(1 for node in ast.walk(tree) if isinstance(node, ast.Import | ast.ImportFrom))
@@ -144,12 +129,13 @@ class RemediationWorkflowAssembler:
         file_meta = self.file_meta(normalized)
         related_dependencies = [dict(item) for item in dependency_rows if block in {str(item.get('source_block')), str(item.get('target_block'))}][:20]
         score = self.file_architectural_score(file_meta=file_meta, risks=matching_risks)
+        owner = self.owner_guess_for_block(block, ownership_rows)
         return {
             'file_path': normalized,
             'block': block,
             'python_lines': file_meta['python_lines'],
             'imports': file_meta['imports'],
-            'owner_guess': self.owner_guess_for_block(block, ownership_rows),
+            'owner_guess': owner,
             'risk_rows': matching_risks,
             'architectural_score': score,
             'dependency_context': related_dependencies,
@@ -157,7 +143,7 @@ class RemediationWorkflowAssembler:
             'code_navigation': code_navigation_payload(normalized, matching_risks[0].get('line_hint') if matching_risks else 1),
             'passport_cards': {
                 'structure': {'python_lines': file_meta['python_lines'], 'imports': file_meta['imports'], 'score': score},
-                'ownership': {'block': block, 'owner_guess': self.owner_guess_for_block(block, ownership_rows)},
+                'ownership': {'block': block, 'owner_guess': owner},
                 'risk_focus': matching_risks[:3],
             },
         }
@@ -194,7 +180,7 @@ class RemediationWorkflowAssembler:
             'patch_template': patch_template_for(risk),
             'patch_code': patch_code_for(risk),
             'code_navigation': code_navigation_payload(normalized, risk.line_hint),
-            'next_action': 'apply_patch_then_refresh_admin',
+            'next_action': 'manual_review_required',
         }
 
     def build_remediation_run(self, *, file_path: str, risk_rows: Iterable[Mapping[str, Any]], risk_type: str = '') -> dict[str, Any]:

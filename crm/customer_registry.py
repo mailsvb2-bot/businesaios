@@ -113,9 +113,13 @@ class CustomerRegistry:
         return subject, username, display_name
 
     def _facts(self, *, tenant_id: str, business_id: str) -> list[dict[str, Any]]:
+        return self._read_facts(self._events, tenant_id=tenant_id, business_id=business_id)
+
+    @staticmethod
+    def _read_facts(event_store, *, tenant_id: str, business_id: str) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for append_order, event in enumerate(
-            self._events.iter_events(tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
+            event_store.iter_events(tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
         ):
             envelope = dict(event.get("payload") or {})
             if str(envelope.get("business_id") or "") != str(business_id):
@@ -200,20 +204,16 @@ class CustomerRegistry:
             event_metadata=event_metadata,
             correlation_id=correlation_id,
         )
-        existing = self._fact_event(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            fact_id=fact_id,
-        )
+        def read_existing():
+            return self._fact_event(tenant_id=tenant_id, business_id=business_id, fact_id=fact_id)
+
+        def assert_match(existing):
+            self._assert_fact_match(existing, business_id=business_id, customer_id=customer_id,
+                                    fact_type=fact_type, payload=payload, event_metadata=metadata)
+
+        existing = read_existing()
         if existing is not None:
-            self._assert_fact_match(
-                existing,
-                business_id=business_id,
-                customer_id=customer_id,
-                fact_type=fact_type,
-                payload=payload,
-                event_metadata=metadata,
-            )
+            assert_match(existing)
             return
         key = build_idempotency_key(
             tenant_id=tenant_id, namespace="customer_fact", operation="append", key=fact_id,
@@ -222,40 +222,18 @@ class CustomerRegistry:
         owner_id = f"customer-fact:{uuid4()}"
         decision = self._claims.reserve(key=key, owner_id=owner_id, lease_ttl_seconds=300)
         if decision.resolution is IdempotencyResolution.REPLAY_COMPLETED:
-            existing = self._fact_event(
-                tenant_id=tenant_id,
-                business_id=business_id,
-                fact_id=fact_id,
-            )
+            existing = read_existing()
             if existing is None:
                 raise CustomerIdentityConflict("customer fact claim completed without durable fact")
-            self._assert_fact_match(
-                existing,
-                business_id=business_id,
-                customer_id=customer_id,
-                fact_type=fact_type,
-                payload=payload,
-                event_metadata=metadata,
-            )
+            assert_match(existing)
             return
         if decision.resolution is IdempotencyResolution.REJECTED_IN_PROGRESS:
             raise CustomerIdentityBusy("customer fact append is already in progress")
         if decision.resolution is not IdempotencyResolution.ACCEPTED:
             raise CustomerIdentityConflict(f"customer fact append rejected: {decision.resolution.value}")
-        existing = self._fact_event(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            fact_id=fact_id,
-        )
+        existing = read_existing()
         if existing is not None:
-            self._assert_fact_match(
-                existing,
-                business_id=business_id,
-                customer_id=customer_id,
-                fact_type=fact_type,
-                payload=payload,
-                event_metadata=metadata,
-            )
+            assert_match(existing)
             self._claims.mark_completed(key=key, owner_id=owner_id, result_ref=fact_id)
             return
         try:
@@ -265,21 +243,10 @@ class CustomerRegistry:
                 source="customer_registry", payload=payload, **metadata,
             ).as_event())
         except Exception:
-            existing = self._fact_event(
-                tenant_id=tenant_id,
-                business_id=business_id,
-                fact_id=fact_id,
-            )
+            existing = read_existing()
             if existing is None:
                 raise
-            self._assert_fact_match(
-                existing,
-                business_id=business_id,
-                customer_id=customer_id,
-                fact_type=fact_type,
-                payload=payload,
-                event_metadata=metadata,
-            )
+            assert_match(existing)
         self._claims.mark_completed(key=key, owner_id=owner_id, result_ref=fact_id)
 
     def _project(self, *, tenant_id: str, business_id: str, customer_id: str) -> CustomerRecord:
@@ -346,6 +313,15 @@ class CustomerRegistry:
             identities=tuple(sorted(identities.values(), key=lambda item: (item.created_at_ms, item.identity_id))),
         )
 
+    @classmethod
+    def is_active_customer(cls, event_store, *, tenant_id: str, business_id: str, customer_id: str) -> bool:
+        """Authorize a scoped reference without retrieving or decrypting identity PII."""
+        if not all((tenant_id, business_id, customer_id)):
+            return False
+        kinds = {row["fact_type"] for row in cls._read_facts(event_store, tenant_id=tenant_id, business_id=business_id)
+                 if row["entity_id"] == customer_id}
+        return _CUSTOMER_CREATED in kinds and _CUSTOMER_ARCHIVED not in kinds
+
     def get_customer(self, *, tenant_id: str, business_id: str, customer_id: str) -> CustomerRecord:
         return self._project(
             tenant_id=str(tenant_id).strip(), business_id=str(business_id).strip(), customer_id=str(customer_id).strip(),
@@ -407,143 +383,109 @@ class CustomerRegistry:
             raise CustomerIdentityBusy("customer identity claim is already in progress")
         raise CustomerIdentityConflict(f"customer identity claim rejected: {decision.resolution.value}")
 
-    def ensure_customer_identity(
-        self, *, tenant_id: str, business_id: str, channel: str, external_subject: str,
-        username: str | None = None, display_name: str | None = None, occurred_at_ms: int | None = None,
-        correlation_id: str | None = None,
-        event_metadata: dict[str, object] | None = None,
+    def _refresh_identity_pii(self, identity, *, tenant_id, business_id, channel, subject, username, display_name):
+        digest = _identity_digest(
+            tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject,
+        )
+        self._write_identity_pii(
+            tenant_id=tenant_id, business_id=business_id, identity_id=identity.identity_id,
+            channel=channel, subject_digest=digest, external_subject=subject,
+            username=username if username is not None else identity.username,
+            display_name=display_name if display_name is not None else identity.display_name,
+        )
+
+    def _attach_claimed_identity(
+        self, *, tenant_id, business_id, channel, subject, username, display_name,
+        occurred_at_ms, correlation_id, event_metadata, requested_customer_id=None,
     ) -> CustomerRecord:
-        tenant_id, business_id = str(tenant_id).strip(), str(business_id).strip()
-        channel, subject = normalize_customer_subject(channel, external_subject)
+        customer_id, key, owner_id, digest = self._claim_identity(
+            tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject,
+            requested_customer_id=requested_customer_id,
+        )
+        if requested_customer_id is not None and customer_id != requested_customer_id:
+            raise CustomerIdentityConflict("identity already belongs to another customer in this business")
+        if owner_id:
+            now = _now_ms(occurred_at_ms)
+            identity_id = f"identity:{digest[:32]}"
+            self._write_identity_pii(
+                tenant_id=tenant_id, business_id=business_id, identity_id=identity_id,
+                channel=channel, subject_digest=digest, external_subject=subject,
+                username=username, display_name=display_name,
+            )
+            if requested_customer_id is None:
+                self._append_fact_once(
+                    tenant_id=tenant_id, business_id=business_id, customer_id=customer_id,
+                    fact_id=f"customer:{customer_id}:created", fact_type=_CUSTOMER_CREATED,
+                    payload={}, occurred_at_ms=now, correlation_id=correlation_id, event_metadata=event_metadata,
+                )
+            self._append_fact_once(
+                tenant_id=tenant_id, business_id=business_id, customer_id=customer_id,
+                fact_id=f"customer:{customer_id}:{identity_id}:attached", fact_type=_IDENTITY_ATTACHED,
+                payload={"identity_id": identity_id, "channel": channel, "subject_digest": digest,
+                         "first_contact_at_ms": now, "last_contact_at_ms": now},
+                occurred_at_ms=now, correlation_id=correlation_id, event_metadata=event_metadata,
+            )
+            self._claims.mark_completed(
+                key=key, owner_id=owner_id, result_ref=customer_id, metadata_patch={"customer_id": customer_id},
+            )
+        return self.get_customer(tenant_id=tenant_id, business_id=business_id, customer_id=customer_id)
+
+    def _existing_identity(self, *, tenant_id, business_id, channel, subject):
         try:
-            existing = self.find_by_identity(
+            return self.find_by_identity(
                 tenant_id=tenant_id, business_id=business_id, channel=channel, external_subject=subject,
             )
         except CustomerNotFound:
-            existing = None
+            return None
+
+    @staticmethod
+    def _matching_identity(record, channel, subject):
+        return next(item for item in record.identities if item.channel == channel and item.external_subject == subject)
+
+    def ensure_customer_identity(
+        self, *, tenant_id: str, business_id: str, channel: str, external_subject: str,
+        username: str | None = None, display_name: str | None = None, occurred_at_ms: int | None = None,
+        correlation_id: str | None = None, event_metadata: dict[str, object] | None = None,
+    ) -> CustomerRecord:
+        tenant_id, business_id = str(tenant_id).strip(), str(business_id).strip()
+        channel, subject = normalize_customer_subject(channel, external_subject)
+        existing = self._existing_identity(tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject)
         if existing is not None:
             if existing.customer.status is not CustomerStatus.ACTIVE:
                 raise CustomerIdentityConflict("archived customer identity cannot receive new ingress")
-            identity = next(
-                item for item in existing.identities
-                if item.channel == channel and item.external_subject == subject
-            )
+            identity = self._matching_identity(existing, channel, subject)
             if username is not None or display_name is not None:
-                digest = _identity_digest(
-                    tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject,
-                )
-                self._write_identity_pii(
-                    tenant_id=tenant_id, business_id=business_id, identity_id=identity.identity_id,
-                    channel=channel, subject_digest=digest, external_subject=subject,
-                    username=username if username is not None else identity.username,
-                    display_name=display_name if display_name is not None else identity.display_name,
-                )
-                return self.get_customer(
-                    tenant_id=tenant_id, business_id=business_id, customer_id=existing.customer.customer_id,
-                )
+                self._refresh_identity_pii(identity, tenant_id=tenant_id, business_id=business_id,
+                                           channel=channel, subject=subject, username=username, display_name=display_name)
+                return self.get_customer(tenant_id=tenant_id, business_id=business_id, customer_id=existing.customer.customer_id)
             return existing
-        customer_id, key, owner_id, digest = self._claim_identity(
-            tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject, requested_customer_id=None,
+        return self._attach_claimed_identity(
+            tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject,
+            username=username, display_name=display_name, occurred_at_ms=occurred_at_ms,
+            correlation_id=correlation_id, event_metadata=event_metadata,
         )
-        if not owner_id:
-            return self.get_customer(tenant_id=tenant_id, business_id=business_id, customer_id=customer_id)
-        now = _now_ms(occurred_at_ms)
-        identity_id = f"identity:{digest[:32]}"
-        self._write_identity_pii(
-            tenant_id=tenant_id, business_id=business_id, identity_id=identity_id,
-            channel=channel, subject_digest=digest, external_subject=subject,
-            username=username, display_name=display_name,
-        )
-        self._append_fact_once(
-            tenant_id=tenant_id, business_id=business_id, customer_id=customer_id,
-            fact_id=f"customer:{customer_id}:created", fact_type=_CUSTOMER_CREATED,
-            payload={}, occurred_at_ms=now, correlation_id=correlation_id,
-            event_metadata=event_metadata,
-        )
-        self._append_fact_once(
-            tenant_id=tenant_id, business_id=business_id, customer_id=customer_id,
-            fact_id=f"customer:{customer_id}:{identity_id}:attached", fact_type=_IDENTITY_ATTACHED,
-            payload={
-                "identity_id": identity_id,
-                "channel": channel,
-                "subject_digest": digest,
-                "first_contact_at_ms": now,
-                "last_contact_at_ms": now,
-            },
-            occurred_at_ms=now, correlation_id=correlation_id,
-            event_metadata=event_metadata,
-        )
-        self._claims.mark_completed(
-            key=key, owner_id=owner_id, result_ref=customer_id, metadata_patch={"customer_id": customer_id},
-        )
-        return self.get_customer(tenant_id=tenant_id, business_id=business_id, customer_id=customer_id)
 
     def attach_identity(
         self, *, tenant_id: str, business_id: str, customer_id: str, channel: str, external_subject: str,
         username: str | None = None, display_name: str | None = None, occurred_at_ms: int | None = None,
-        correlation_id: str | None = None,
-        event_metadata: dict[str, object] | None = None,
+        correlation_id: str | None = None, event_metadata: dict[str, object] | None = None,
     ) -> CustomerIdentity:
         tenant_id, business_id, customer_id = str(tenant_id).strip(), str(business_id).strip(), str(customer_id).strip()
         record = self.get_customer(tenant_id=tenant_id, business_id=business_id, customer_id=customer_id)
         if record.customer.status is not CustomerStatus.ACTIVE:
             raise CustomerIdentityConflict("cannot attach identity to archived customer")
         channel, subject = normalize_customer_subject(channel, external_subject)
-        try:
-            existing = self.find_by_identity(
-                tenant_id=tenant_id, business_id=business_id, channel=channel, external_subject=subject,
-            )
-        except CustomerNotFound:
-            existing = None
+        existing = self._existing_identity(tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject)
         if existing is not None:
             if existing.customer.customer_id != customer_id:
                 raise CustomerIdentityConflict("identity already belongs to another customer in this business")
-            return next(
-                identity for identity in existing.identities
-                if identity.channel == channel and identity.external_subject == subject
-            )
-        claimed_customer, key, owner_id, digest = self._claim_identity(
+            return self._matching_identity(existing, channel, subject)
+        attached = self._attach_claimed_identity(
             tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject,
-            requested_customer_id=customer_id,
+            requested_customer_id=customer_id, username=username, display_name=display_name,
+            occurred_at_ms=occurred_at_ms, correlation_id=correlation_id, event_metadata=event_metadata,
         )
-        if claimed_customer != customer_id:
-            raise CustomerIdentityConflict("identity already belongs to another customer in this business")
-        if not owner_id:
-            return next(
-                identity for identity in self.get_customer(
-                    tenant_id=tenant_id, business_id=business_id, customer_id=customer_id,
-                ).identities
-                if identity.channel == channel and identity.external_subject == subject
-            )
-        now = _now_ms(occurred_at_ms)
-        identity_id = f"identity:{digest[:32]}"
-        self._write_identity_pii(
-            tenant_id=tenant_id, business_id=business_id, identity_id=identity_id,
-            channel=channel, subject_digest=digest, external_subject=subject,
-            username=username, display_name=display_name,
-        )
-        self._append_fact_once(
-            tenant_id=tenant_id, business_id=business_id, customer_id=customer_id,
-            fact_id=f"customer:{customer_id}:{identity_id}:attached", fact_type=_IDENTITY_ATTACHED,
-            payload={
-                "identity_id": identity_id,
-                "channel": channel,
-                "subject_digest": digest,
-                "first_contact_at_ms": now,
-                "last_contact_at_ms": now,
-            },
-            occurred_at_ms=now, correlation_id=correlation_id,
-            event_metadata=event_metadata,
-        )
-        self._claims.mark_completed(
-            key=key, owner_id=owner_id, result_ref=customer_id, metadata_patch={"customer_id": customer_id},
-        )
-        return next(
-            identity for identity in self.get_customer(
-                tenant_id=tenant_id, business_id=business_id, customer_id=customer_id,
-            ).identities
-            if identity.identity_id == identity_id
-        )
+        return self._matching_identity(attached, channel, subject)
 
     def record_contact(
         self, *, tenant_id: str, business_id: str, customer_id: str, channel: str, external_subject: str,
@@ -560,10 +502,7 @@ class CustomerRegistry:
         if record.customer.status is not CustomerStatus.ACTIVE:
             raise CustomerIdentityConflict("archived customer cannot receive contact")
         channel, subject = normalize_customer_subject(channel, external_subject)
-        identity = next(
-            item for item in record.identities
-            if item.channel == channel and item.external_subject == subject
-        )
+        identity = self._matching_identity(record, channel, subject)
         now = _now_ms(occurred_at_ms)
         if not str(contact_id or "").strip():
             raise ValueError("contact_id is required")
@@ -576,15 +515,8 @@ class CustomerRegistry:
             event_metadata=event_metadata,
         )
         if username is not None or display_name is not None:
-            digest = _identity_digest(
-                tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject,
-            )
-            self._write_identity_pii(
-                tenant_id=tenant_id, business_id=business_id, identity_id=identity.identity_id,
-                channel=channel, subject_digest=digest, external_subject=subject,
-                username=username if username is not None else identity.username,
-                display_name=display_name if display_name is not None else identity.display_name,
-            )
+            self._refresh_identity_pii(identity, tenant_id=tenant_id, business_id=business_id,
+                                       channel=channel, subject=subject, username=username, display_name=display_name)
         return self.get_customer(tenant_id=tenant_id, business_id=business_id, customer_id=customer_id)
 
     def archive_customer(
@@ -593,26 +525,15 @@ class CustomerRegistry:
     ) -> Customer:
         record = self.get_customer(tenant_id=tenant_id, business_id=business_id, customer_id=customer_id)
         fact_id = f"customer:{customer_id}:archived"
-        if record.customer.status is CustomerStatus.ARCHIVED:
-            self._append_fact_once(
-                tenant_id=tenant_id,
-                business_id=business_id,
-                customer_id=customer_id,
-                fact_id=fact_id,
-                fact_type=_CUSTOMER_ARCHIVED,
-                payload={},
-                occurred_at_ms=int(record.customer.archived_at_ms or 0),
-                correlation_id=correlation_id,
-                event_metadata=event_metadata,
-            )
-            return record.customer
-        now = _now_ms(occurred_at_ms)
+        archived = record.customer.status is CustomerStatus.ARCHIVED
+        now = int(record.customer.archived_at_ms or 0) if archived else _now_ms(occurred_at_ms)
         self._append_fact_once(
             tenant_id=tenant_id, business_id=business_id, customer_id=customer_id,
-            fact_id=fact_id, fact_type=_CUSTOMER_ARCHIVED,
-            payload={}, occurred_at_ms=now, correlation_id=correlation_id,
-            event_metadata=event_metadata,
+            fact_id=fact_id, fact_type=_CUSTOMER_ARCHIVED, payload={},
+            occurred_at_ms=now, correlation_id=correlation_id, event_metadata=event_metadata,
         )
+        if archived:
+            return record.customer
         return self.get_customer(
             tenant_id=tenant_id, business_id=business_id, customer_id=customer_id,
         ).customer
