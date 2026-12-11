@@ -238,3 +238,17 @@ def test_postgres_live_reuses_canonical_migration_runner(monkeypatch: pytest.Mon
     monkeypatch.setattr(postgres_live_probe, "evaluate_postgres_contract", lambda _proof: {"status": "ready", "violations": []})
     postgres_live_probe.run_postgres_live_probe(postgres_live_probe.PostgresLiveProbeConfig(dsn="postgresql://live-proof", apply_migrations=True, backup_evidence_ok=True))
     assert calls == ["postgresql://live-proof"]
+
+
+def test_ci_encrypted_backup_roundtrip_preserves_dump_and_rejects_bad_input(tmp_path):
+    dump = tmp_path / "backup.dump"
+    dump.write_bytes(b"synthetic PostgreSQL dump")
+    digest = step_postgres_live.encrypted_backup_roundtrip(dump, exact_sha=_EXACT_SHA)
+    assert len(digest) == 64
+    assert dump.read_bytes() == b"synthetic PostgreSQL dump"
+    assert step_postgres_live.encrypted_backup_roundtrip(dump, exact_sha=_EXACT_SHA) != digest
+    with pytest.raises(ValueError, match="commit_sha_invalid"):
+        step_postgres_live.encrypted_backup_roundtrip(dump, exact_sha="invalid")
+    dump.write_bytes(b"")
+    with pytest.raises(ValueError, match="dump_empty"):
+        step_postgres_live.encrypted_backup_roundtrip(dump, exact_sha=_EXACT_SHA)

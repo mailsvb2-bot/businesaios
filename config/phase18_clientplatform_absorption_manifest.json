@@ -649,14 +649,16 @@
       "canonical_owner": "Deep Release Validation + canonical PostgreSQL backup/restore evidence",
       "source_of_truth": "AES-256-GCM encrypted PostgreSQL backup bound to exact commit SHA, plaintext removed, restored into isolated database, and restore sentinel verified",
       "evidence": [
-        ".github/workflows/deep-release-validation.yml"
+        ".github/workflows/deep-release-validation.yml",
+        "scripts/ci/step_postgres_live.py",
+        "tests/ci/test_postgres_live_release_proof.py",
+        "tests/lock/test_deep_release_workflow_contract.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
       "pr472_claimed_runtime_dependency_removed": true,
       "integration_missing_evidence": [
-        "scripts/ci/encrypted_backup.py",
-        "tests/unit/scripts/ci/test_encrypted_backup_phase18.py"
+        "Exact-head CI authenticated encryption roundtrip and restore; persistent production encrypted backup storage, managed keys, retention and independent recovery drill remain open."
       ]
     },
     {
