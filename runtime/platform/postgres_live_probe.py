@@ -34,14 +34,10 @@ class PostgresLiveProbeConfig:
 
 def _runtime_adapters_ready(dsn: str) -> bool:
     with ExitStack() as stack:
-        adapters = (
-            stack.enter_context(PostgresEventStore(dsn, enabled=True)),
-            stack.enter_context(PostgresLedger(dsn)),
-            stack.enter_context(PostgresSnapshotStore(dsn)),
-            stack.enter_context(PostgresDecisionArchive(dsn)),
-            stack.enter_context(PostgresOutbox(dsn)),
-            stack.enter_context(PostgresPaymentOutbox(dsn)),
-        )
+        adapters = [stack.enter_context(PostgresEventStore(dsn, enabled=True))]
+        adapters.extend(stack.enter_context(factory(dsn)) for factory in (
+            PostgresLedger, PostgresSnapshotStore, PostgresDecisionArchive, PostgresOutbox, PostgresPaymentOutbox,
+        ))
         return all(bool(adapter.ping()) for adapter in adapters)
 
 

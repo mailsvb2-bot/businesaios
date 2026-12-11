@@ -78,6 +78,10 @@ def observation_revoked(st: State, row: dict[str, Any]) -> bool:
     return observation_scope(row) in st.revoked_observations
 
 
+def _observation_visible(st: State, row: dict[str, Any]) -> bool:
+    return not observation_revoked(st, row) and st.feedback.get(row["receipt_id"]) not in {"incorrect", "wrong_customer"}
+
+
 def replay(payloads: list[dict[str, Any]], *, business_id: str = "", discover: bool = False) -> State:
     st = State()
     for p in payloads:
@@ -256,10 +260,7 @@ def value_snapshot(st: State, connector_id: str | None = None) -> dict[str, int]
     return {
         "events": len(rec),
         "observations": len(obs),
-        "active_observations": sum(
-            1 for r in obs if r not in revoked
-            and st.feedback.get(r["receipt_id"]) not in {"incorrect", "wrong_customer"}
-        ),
+        "active_observations": sum(_observation_visible(st, r) and r["observation"]["state"] != "retracted" for r in obs),
         "revoked_observations": len(revoked),
         "feedback_total": len(fb),
         "useful_feedback": fb.count("useful"),
@@ -503,9 +504,7 @@ def timeline_rows(st: State, *, customer_id: str) -> list[dict[str, Any]]:
     """Convert verified XP facts into the existing customer-timeline read model."""
     out = []
     for row in latest_observations(st, customer_id=customer_id):
-        if observation_revoked(st, row):
-            continue
-        if st.feedback.get(row["receipt_id"]) in {"incorrect", "wrong_customer"}:
+        if not _observation_visible(st, row):
             continue
         obs = row["observation"]
         connector = st.connectors.get(row["connector_id"])

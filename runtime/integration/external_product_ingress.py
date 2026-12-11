@@ -22,6 +22,10 @@ MAX_BODY = xp.MAX_BODY_BYTES
 _HEADERS = ("x-businesaios-timestamp", "x-businesaios-signature")
 
 
+def _facts(event_store, tenant_id):
+    return flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+
+
 def _authenticate_snapshot(st, *, tenant_id, connector_id, raw_body, headers, now_ms, vault):
     if len(raw_body) > MAX_BODY:
         raise xp.SignatureError("external_product_body_too_large")
@@ -30,17 +34,15 @@ def _authenticate_snapshot(st, *, tenant_id, connector_id, raw_body, headers, no
         connector.secret_ref, tenant_id=tenant_id, connector_id=connector_id, vault=vault,
     )
     h = {str(k).lower(): str(v) for k, v in headers.items()}
-    return xp.authenticate(
-        st, connector_id, secret=secret, timestamp_header=h.get(_HEADERS[0], ""),
-        signature_header=h.get(_HEADERS[1], ""), body=raw_body,
-        now=datetime.fromtimestamp(now_ms / 1000, UTC),
-    )
+    return xp.authenticate(st, connector_id, secret=secret, timestamp_header=h.get(_HEADERS[0], ""),
+                           signature_header=h.get(_HEADERS[1], ""), body=raw_body,
+                           now=datetime.fromtimestamp(now_ms / 1000, UTC))
 
 
 def preauthenticate(event_store, *, tenant_id: str, connector_id: str, raw_body: bytes, headers: dict[str, str],
                     now_ms: int, vault=None) -> str | None:  # fmt: skip
     """Read-only authentication using the shared snapshot verifier."""
-    st = xp.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"), discover=True)
+    st = xp.replay(_facts(event_store, tenant_id), discover=True)
     try:
         _authenticate_snapshot(st, tenant_id=tenant_id, connector_id=connector_id, raw_body=raw_body,
                                headers=headers, now_ms=now_ms, vault=vault)
@@ -92,7 +94,7 @@ def _ingest_signed(
 ) -> tuple[int, str]:
     if not owner_user_id:
         return 503, "external_product_owner_unconfigured"
-    facts = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+    facts = _facts(event_store, tenant_id)
     connectors = xp.replay(facts, discover=True)
     try:
         connector, fingerprint = _authenticate_snapshot(
@@ -107,11 +109,9 @@ def _ingest_signed(
         context, keys = uiii_authorization
         if not _uiii_connector_allowed(connector, context.customer_ref, business_id=context.business_id):
             return 403, "uiii_customer_or_business_binding_missing"
-        try:
-            if resolve_uiii_grant(connector, tenant_id=tenant_id, customer_ref=context.customer_ref, vault=vault) != (context, keys):
-                return 403, "uiii_grant_changed"
-        except ValueError:
-            return 403, "uiii_grant_denied"
+        error = _grant_error(connector, tenant_id, context, keys, vault)
+        if error:
+            return 403, error
     elif uiii_authorization is not None:
         return 403, "uiii_connection_scope_mismatch"
     try:
@@ -145,7 +145,7 @@ def _ingest_signed(
         state = world_state(tenant_id=tenant_id, owner_user_id=owner_user_id, connector_id=cid, raw_body=raw_body,
                             headers=headers, now_ms=now, business_id=connector.business_id)  # fmt: skip
         execute_runtime_decision(issuer=core, executor=executor, state=state)
-        stored = xp.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"),
+        stored = xp.replay(_facts(event_store, tenant_id),
                            business_id=connector.business_id)
     receipt = stored.receipts.get(receipt_id)
     if receipt is None:
@@ -158,7 +158,7 @@ def _ingest_signed(
 
 
 def _discover_connector(event_store, tenant_id, connector_id):
-    return xp.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"),
+    return xp.replay(_facts(event_store, tenant_id),
                      discover=True).connectors.get(connector_id)
 
 
@@ -166,6 +166,15 @@ def _uiii_connector_allowed(connector, customer_ref, *, business_id=None):
     return bool(connector and connector.status == "active" and connector.product_key == "uiii"
                 and connector.business_id and (business_id is None or connector.business_id == business_id)
                 and connector.bindings.get(customer_ref))
+
+
+def _grant_error(connector, tenant_id, context, keys, vault):
+    try:
+        if resolve_uiii_grant(connector, tenant_id=tenant_id, customer_ref=context.customer_ref, vault=vault) != (context, keys):
+            return "uiii_grant_changed"
+    except ValueError:
+        return "uiii_grant_denied"
+    return None
 
 
 def ingest_uiii_proof(
@@ -191,15 +200,9 @@ def ingest_uiii_proof(
     if not _uiii_connector_allowed(connector, context.customer_ref, business_id=context.business_id):
         return 403, "uiii_customer_or_business_binding_missing"
 
-    try:
-        current_context, current_keys = resolve_uiii_grant(
-            connector, tenant_id=tenant_id, customer_ref=context.customer_ref, vault=vault,
-        )
-    except ValueError:
-        return 403, "uiii_grant_denied"
-    if context != current_context or verified_keys != current_keys:
-        return 403, "uiii_grant_changed"
-    context, verified_keys = current_context, current_keys
+    error = _grant_error(connector, tenant_id, context, verified_keys, vault)
+    if error:
+        return 403, error
     secret = resolve_secret_ref(
         connector.secret_ref, tenant_id=tenant_id,
         connector_id=connector_id, vault=vault,
