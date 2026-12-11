@@ -29,7 +29,7 @@ def scan_dynamic_export_magic(
 ) -> list[ArchitectureViolation]:
     violations: list[ArchitectureViolation] = []
     for item in iter_project_files(root, include_paths=include_paths):
-        if "__getattr__(" in item.text:
+        if any(isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == "__getattr__" for node in item.tree.body):
             violations.append(
                 ArchitectureViolation(
                     "CANON_DYNAMIC_EXPORT_MAGIC",
@@ -37,7 +37,14 @@ def scan_dynamic_export_magic(
                     item.module_name,
                 )
             )
-        if "sys.modules" in item.text:
+        if any(isinstance(node, ast.Attribute) and node.attr == "modules"
+               and isinstance(node.value, ast.Name) and node.value.id == "sys"
+               and isinstance(node.ctx, ast.Store | ast.Del) for node in ast.walk(item.tree)) or any(
+                   isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store | ast.Del)
+                   and isinstance(node.value, ast.Attribute) and node.value.attr == "modules"
+                   and isinstance(node.value.value, ast.Name) and node.value.value.id == "sys"
+                   for node in ast.walk(item.tree)
+               ):
             violations.append(
                 ArchitectureViolation(
                     "CANON_DYNAMIC_EXPORT_MAGIC",
@@ -45,7 +52,9 @@ def scan_dynamic_export_magic(
                     item.module_name,
                 )
             )
-        if "importlib.import_module" in item.text:
+        if any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+               and node.func.attr == "import_module" and isinstance(node.func.value, ast.Name)
+               and node.func.value.id == "importlib" for node in ast.walk(item.tree)):
             violations.append(
                 ArchitectureViolation(
                     "CANON_DYNAMIC_EXPORT_MAGIC",

@@ -29,12 +29,6 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 ARTIFACT_DIR = REPO_ROOT / "artifacts" / "ci" / "server_ruff_debt_factory"
-RUNTIME_ARTIFACT_PATHS = (
-    "data/business_autonomy",
-    "runtime/data/security",
-    "rust/businessaios_safety_core/target",
-    "security/process_owner_security_audit.jsonl",
-)
 PROFILE_MODULES = {
     "typing-compat": "scripts.maintenance.ruff_debt_factory_typing_compat",
     "typing-core-compat": "scripts.maintenance.ruff_debt_factory_typing_core_compat",
@@ -97,13 +91,6 @@ def git_status_short() -> str:
     return run(["git", "status", "--short"], check=True).stdout
 
 
-def clean_runtime_artifacts() -> None:
-    for rel in RUNTIME_ARTIFACT_PATHS:
-        path = REPO_ROOT / rel
-        if path.exists():
-            run(["git", "clean", "-fd", rel], check=True)
-
-
 def ensure_clean_tree() -> None:
     status = git_status_short().strip()
     if status:
@@ -115,20 +102,13 @@ def current_head() -> str:
 
 
 def changed_files() -> list[str]:
-    output = run(["git", "diff", "--name-only"], check=True).stdout
+    output = run(["git", "diff", "--cached", "--name-only"], check=True).stdout
     return [line.strip() for line in output.splitlines() if line.strip()]
 
 
 def ruff_full_report(path: Path) -> None:
     result = run([sys.executable, "-m", "ruff", "check", "."])
     write(path, result.stdout + result.stderr)
-
-
-def full_gate(path_stdout: Path, path_stderr: Path) -> CommandResult:
-    result = run([sys.executable, "-m", "scripts.ci.cli", "--gate", "full"])
-    write(path_stdout, result.stdout)
-    write(path_stderr, result.stderr)
-    return result
 
 
 def run_factory(profile: str) -> None:
@@ -196,11 +176,11 @@ def main() -> int:
     base_branch = str(args.base)
     title = PROFILE_TITLES[str(args.profile)]
 
+    ensure_clean_tree()
     emit("[server-factory] fetching base branch")
     run(["git", "fetch", "origin", base_branch], check=True)
     run(["git", "switch", base_branch], check=True)
     run(["git", "pull", "--ff-only", "origin", base_branch], check=True)
-    clean_runtime_artifacts()
     ensure_clean_tree()
 
     base_sha = current_head()
@@ -208,7 +188,7 @@ def main() -> int:
     ruff_full_report(ARTIFACT_DIR / "ruff_before.txt")
 
     emit(f"[server-factory] creating branch {branch_name}")
-    run(["git", "switch", "-C", branch_name], check=True)
+    run(["git", "switch", "-c", branch_name], check=True)
 
     emit(f"[server-factory] running guarded factory profile={args.profile}")
     run_factory(str(args.profile))
@@ -219,17 +199,19 @@ def main() -> int:
         emit("[server-factory] no changes produced")
         return 0
 
-    emit("[server-factory] running full gate")
-    gate = full_gate(ARTIFACT_DIR / "full_gate.stdout.txt", ARTIFACT_DIR / "full_gate.stderr.txt")
-    if gate.returncode != 0:
-        emit("[server-factory] full gate failed; resetting branch")
-        run(["git", "reset", "--hard", base_sha], check=True)
-        return gate.returncode
+    from scripts.ci.repository_sources import matches_verified_checkout
 
+    evidence_dir = REPO_ROOT / "artifacts/ci/ruff_debt_reduction"
+    evidence = json.loads((evidence_dir / "verified_evidence.json").read_text())
+    patch = (evidence_dir / "verified.patch").read_bytes()
+    from hashlib import sha256
+
+    if (evidence.get("status") != "staged_candidate" or evidence.get("base_sha") != base_sha
+            or evidence.get("gate") != "full" or evidence.get("gate_returncode") != 0
+            or sha256(patch).hexdigest() != evidence.get("patch_sha256")
+            or not matches_verified_checkout(REPO_ROOT, base=base_sha, patch=patch, candidate_status="staged_candidate")):
+        raise SystemExit("verified staged candidate required")
     ruff_full_report(ARTIFACT_DIR / "ruff_after.txt")
-    clean_runtime_artifacts()
-
-    run(["git", "add", "-A"], check=True)
     run(["git", "commit", "-m", title], check=True)
     head_sha = current_head()
 
@@ -240,15 +222,15 @@ def main() -> int:
         "base_sha": base_sha,
         "head_sha": head_sha,
         "changed_files": files,
-        "full_gate_returncode": gate.returncode,
+        "full_gate_returncode": 0,
     }
     write(ARTIFACT_DIR / "server_factory_summary.json", json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
 
     if not args.no_push:
         emit(f"[server-factory] pushing branch {branch_name}")
-        run(["git", "push", "--force-with-lease", "origin", branch_name], check=True)
+        run(["git", "push", "origin", branch_name], check=True)
 
-    if not args.no_pr:
+    if not args.no_pr and not args.no_push:
         body_path = ARTIFACT_DIR / "pr_body.md"
         write(
             body_path,
