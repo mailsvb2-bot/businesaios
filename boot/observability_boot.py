@@ -12,7 +12,7 @@ from observability.decision_trace_store import InMemoryDecisionTraceStore, Persi
 from observability.event_bus import EventBus
 from observability.execution_trace_store import InMemoryExecutionTraceStore, PersistentExecutionTraceStore
 from observability.incident_signal_store import InMemoryIncidentSignalStore, PersistentIncidentSignalStore
-from observability.metrics import CounterStore
+from observability.metrics import InMemoryMetrics
 from observability.platform.telemetry.event_store import build_default_event_store
 from observability.runtime_effect_trace_store import InMemoryRuntimeEffectTraceStore, PersistentRuntimeEffectTraceStore
 from observability.sli_collector import SLICollector
@@ -71,7 +71,7 @@ def build_observability_surface(*, config_surface: BootstrapConfigSurface | None
     tenant_metrics_registry = TenantMetricsRegistry()
     services = {
         "event_bus": EventBus(),
-        "metrics": CounterStore(),
+        "metrics": InMemoryMetrics(tenant_registry=tenant_metrics_registry),
         "tracer": Tracer(),
         "tenant_metrics_registry": tenant_metrics_registry,
         "audit_export_service": AuditExportService(config_surface=resolved_config_surface),

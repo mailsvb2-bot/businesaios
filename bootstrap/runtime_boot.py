@@ -10,7 +10,7 @@ from bootstrap.security_boot_surface import SecurityBootSurface, build_security_
 from observability.alerting_policy import AlertingPolicy
 from observability.audit_export_service import AuditExportService
 from observability.event_bus import EventBus
-from observability.metrics import CounterStore
+from observability.metrics import InMemoryMetrics
 from observability.sli_collector import SLICollector
 from observability.tenant_metrics_registry import TenantMetricsRegistry
 from observability.tracing import Tracer
@@ -66,7 +66,7 @@ class RuntimeBootSurface:
 
 _SERVICE_TYPES: tuple[tuple[str, type[object]], ...] = (
     ("event_bus", EventBus),
-    ("metrics", CounterStore),
+    ("metrics", InMemoryMetrics),
     ("tracer", Tracer),
     ("tenant_metrics_registry", TenantMetricsRegistry),
     ("audit_export_service", AuditExportService),

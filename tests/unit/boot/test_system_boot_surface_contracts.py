@@ -138,3 +138,30 @@ def test_system_boot_shares_api_metrics_with_readiness_and_tenant_registry():
     metrics.inc("readiness_regression", tenant_id="test-tenant")
     assert container.metrics().snapshot()["counters"]["readiness_regression"] == 1
     assert "readiness_regression" in metrics.tenant_snapshot(tenant_id="test-tenant")
+
+
+def test_system_boot_preserves_runtime_metrics_owner():
+    from bootstrap.runtime_boot import build_runtime_boot_surface
+
+    runtime = build_runtime_boot_surface()
+    metrics = runtime.orchestrator.services.get("metrics")
+    metrics.inc("before_http_boot", tenant_id="test-tenant")
+    surface = build_system_boot_surface(runtime_surface=runtime)
+    try:
+        assert surface.dependency_container.metrics() is metrics
+        assert surface.dependency_container.shared_observability["tenant_metrics_registry"] is metrics.tenant_registry
+        assert metrics.snapshot()["counters"]["before_http_boot"] == 1
+        surface.dependency_container.metrics().inc("after_http_boot")
+        assert runtime.orchestrator.services.get("metrics").snapshot()["counters"]["after_http_boot"] == 1
+    finally:
+        surface.dependency_container.shutdown()
+
+
+def test_system_boot_rejects_replacement_runtime_metrics():
+    import pytest
+    from bootstrap.runtime_boot import build_runtime_boot_surface
+    from observability.metrics import InMemoryMetrics
+
+    runtime = build_runtime_boot_surface()
+    with pytest.raises(ValueError, match="cannot replace runtime metrics owner"):
+        build_system_boot_surface(runtime_surface=runtime, shared_observability={"metrics": InMemoryMetrics()})

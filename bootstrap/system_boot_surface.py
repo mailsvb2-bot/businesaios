@@ -66,14 +66,14 @@ def build_system_boot_surface(
         )
 
     from observability.metrics import InMemoryMetrics
-    from observability.tenant_metrics_registry import TenantMetricsRegistry
 
-    if not isinstance(resolved_shared.get("metrics"), InMemoryMetrics):
-        tenant_metrics = resolved_shared.get("tenant_metrics_registry")
-        if not isinstance(tenant_metrics, TenantMetricsRegistry):
-            tenant_metrics = TenantMetricsRegistry()
-            resolved_shared["tenant_metrics_registry"] = tenant_metrics
-        resolved_shared["metrics"] = InMemoryMetrics(tenant_registry=tenant_metrics)
+    metrics = resolved_shared.get("metrics")
+    if not isinstance(metrics, InMemoryMetrics):
+        raise ValueError("system boot requires canonical API-capable metrics owner")
+    if runtime_surface is not None and metrics is not runtime_surface.orchestrator.services.get("metrics"):
+        raise ValueError("system boot cannot replace runtime metrics owner")
+    if metrics.tenant_registry is not resolved_shared.get("tenant_metrics_registry"):
+        raise ValueError("system boot metrics tenant registry mismatch")
 
     owned_event_store_stack = None
     if resolved_shared.get("canonical_business_event_store") is None:
