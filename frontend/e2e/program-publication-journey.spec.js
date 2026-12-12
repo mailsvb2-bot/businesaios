@@ -47,7 +47,23 @@ test("owner creates and publishes a multi-lesson program through the canonical c
   expect(before.status()).toBe(200);
   expect((await before.json()).programs).toEqual([]);
 
-  await panel.getByRole("button", { name: "Опубликовать программу" }).click();
+  // Finish editing before scrolling to the action. Mobile WebKit can move the
+  // viewport when the focused input loses focus during a pointer interaction.
+  await panel.getByLabel("Ссылка HTTPS или идентификатор сохранённого материала")
+    .nth(1).press("Tab");
+  const publishButton = panel.getByRole("button", { name: "Опубликовать программу", exact: true });
+  await expect(publishButton).toBeEnabled();
+  await publishButton.scrollIntoViewIfNeeded();
+  const [publication] = await Promise.all([
+    page.waitForResponse((response) =>
+      new URL(response.url()).pathname === apiPath &&
+      response.request().method() === "POST"),
+    publishButton.click(),
+  ]);
+  expect(publication.status()).toBe(200);
+  const publishedReceipt = await publication.json();
+  expect(publishedReceipt.title).toBe(title);
+  expect(publishedReceipt.status).toBe("active");
   await expect(panel.getByRole("status")).toContainText("Программа сохранена и опубликована");
   await expect(panel.getByText(title)).toBeVisible();
   await expect(panel.getByText("Уроков: 2")).toBeVisible();
