@@ -101,7 +101,9 @@ def run_learning_cycle(job) -> LearningJobResult:
 
     rollout_id = f"{model_id}:{best_policy_id}"
     status_fn = getattr(job._decision_core, "shadow_rollout_status", None)
-    shadow_status = status_fn(best_policy_id) if callable(status_fn) else {"registered": True, "promotable": True}
+    shadow_status = status_fn(best_policy_id) if callable(status_fn) else None
+    if shadow_status is None:
+        return job._skip_result("shadow_authority_unavailable", snapshot_id=snapshot_id, model_id=model_id)
     if shadow_status.get("promotable"):
         try:
             begin_rollout(policy_rollout_manager=job._policy_rollout_manager, baseline_state=baseline_state, best_policy_id=best_policy_id, rollout_pct=int(rollout_pct), now_ms=now_ms, rollout_id=rollout_id)

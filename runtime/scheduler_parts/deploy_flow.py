@@ -38,7 +38,10 @@ def request_rollout_execution(
     decision_input_provider=None,
     shadow_status=None,
 ):
-    status_fn = getattr(decision_core, "shadow_rollout_status", None); status = shadow_status or (status_fn(best_policy_id) if int(rollout_pct) > 0 and callable(status_fn) else {"registered": True, "promotable": True})
+    status_fn = getattr(decision_core, "shadow_rollout_status", None)
+    status = shadow_status if shadow_status is not None else (status_fn(best_policy_id) if callable(status_fn) else None)
+    if status is None:
+        return LearningJobResult(status="skip", reason="shadow_authority_unavailable")
     effective_pct = int(rollout_pct) if status.get("promotable") else 0
     if int(rollout_pct) > 0 and status.get("registered") and not status.get("promotable"):
         return LearningJobResult(status="shadow_evidence_pending", reason="shadow_evidence_pending")

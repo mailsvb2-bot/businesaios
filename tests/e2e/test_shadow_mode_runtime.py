@@ -535,3 +535,19 @@ def test_shadow_dispatch_releases_lock_when_thread_start_fails(monkeypatch) -> N
     ) is False
     assert core._shadow_busy.acquire(blocking=False) is True
     core._shadow_busy.release()
+
+
+def test_scheduler_cannot_promote_without_shadow_authority(monkeypatch):
+    from runtime.scheduler_parts import deploy_flow
+
+    def unexpected_execution(**kwargs):
+        raise AssertionError("missing shadow authority must not execute")
+
+    monkeypatch.setattr(deploy_flow, "request_scheduler_decision_execution", unexpected_execution)
+    result = deploy_flow.request_rollout_execution(
+        decision_core=object(), executor=object(), policy_rollout_manager=object(),
+        rollout=object(), auto_deploy_guard=None, best_policy_id="candidate@v2",
+        rollout_pct=10, now_ms=1, rollout_id="r-1", on_cleanup_error_module="test",
+    )
+    assert result.status == "skip"
+    assert result.reason == "shadow_authority_unavailable"
