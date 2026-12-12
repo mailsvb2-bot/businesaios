@@ -142,11 +142,17 @@ def to_snapshot(state: BusinessLiveState) -> dict[str, object]:
     }
 
 class BusinessLiveStateBuilder:
-    def __init__(self) -> None:
+    def __init__(self, *, event_store=None, tenant_id=None, state_snapshot_store=None) -> None:
+        self._event_store = event_store
+        self._tenant_id = tenant_id
+        self._state_snapshot_store = state_snapshot_store
+        if event_store is not None and (not tenant_id or tenant_id == 'demand_network' or state_snapshot_store is None):
+            raise ValueError('canonical supply requires tenant and state owner')
         self._registry = BusinessStateRegistry()
         self._feed_registry = BusinessStateFeedRegistry()
         self._merger = FeedSnapshotMerger()
-        self._register_default_feeds()
+        if event_store is None:
+            self._register_default_feeds()
         self._capacity = BusinessCapacityEstimator()
         self._queue = BusinessQueueLoadEstimator()
         self._response = BusinessResponseSpeedEstimator()
@@ -180,6 +186,10 @@ class BusinessLiveStateBuilder:
         return tuple(parts)
 
     def build(self, business_id: str) -> BusinessLiveState:
+        if self._event_store is not None:
+            from supply_state.canonical_live_state import read_live_state
+            return read_live_state(event_store=self._event_store, snapshot_store=self._state_snapshot_store,
+                                   tenant_id=self._tenant_id, business_id=str(business_id))
         parts = self._fetch_parts(str(business_id))
         snapshot = self._merger.merge(parts)
         self._registry.put(str(business_id), snapshot)

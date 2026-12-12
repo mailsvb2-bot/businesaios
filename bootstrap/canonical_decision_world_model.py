@@ -36,6 +36,10 @@ class CanonicalDecisionWorldModel(DecisionWorldModelPort):
         self._kind = str(kind or "hybrid@v1").strip().lower()
         self._ltv = CanonicalLtvEnricher()
 
+    @property
+    def state_snapshot_store(self) -> StateSnapshotStorePort | None:
+        return self._state_snapshot_store
+
     def enrich_state(self, state: Any) -> Any:
         user = safe_dict(getattr(state, "user", None))
         session = safe_dict(getattr(state, "session", None))

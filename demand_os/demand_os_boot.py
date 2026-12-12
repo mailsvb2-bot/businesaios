@@ -28,3 +28,31 @@ def boot_demand_os(registry: DemandOsRegistry) -> DemandOperatingSystemService:
         closed_loop_optimizer=components.get('closed_loop_optimizer'),
         event_log=components.get('event_log'),
     )
+
+
+def build_runtime_demand_os(*, core, executor, event_store, tenant_id, state_snapshot_store):
+    """Compose the demand facade with existing runtime owners; no demo feeds."""
+    from demand_capture.demand_capture_service import DemandCaptureService
+    from intent.client_intent_builder import ClientIntentBuilder
+    from matching.match_engine import MatchEngine
+    from routing.demand_router import DemandRouter
+    from supply_directory.business_directory import BusinessDirectory
+    from supply_state import BusinessLiveStateBuilder
+
+    directory = BusinessDirectory.from_event_store(event_store=event_store, tenant_id=tenant_id)
+    state_builder = BusinessLiveStateBuilder(event_store=event_store, tenant_id=tenant_id,
+                                            state_snapshot_store=state_snapshot_store)
+    registry = DemandOsRegistry()
+    for name, value in (
+        ('tenant_id', tenant_id),
+        ('demand_capture_service', DemandCaptureService()),
+        ('client_intent_builder', ClientIntentBuilder()),
+        ('business_live_state_builder', state_builder),
+        ('business_directory', directory),
+        ('match_engine', MatchEngine()),
+        ('demand_router', DemandRouter(business_directory=directory, business_live_state_builder=state_builder)),
+        (RuntimeServiceName.DECISION_CORE, core),
+        (RuntimeServiceName.ACTION_EXECUTOR, executor),
+    ):
+        registry.register(name, value)
+    return boot_demand_os(registry)
