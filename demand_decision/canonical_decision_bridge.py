@@ -290,8 +290,13 @@ class CanonicalDemandDecisionBridge:
         if not self._tenant_id or self._tenant_id == "demand_network":
             raise ValueError("demand_execution_tenant_required")
         decision, envelope = self._issue_with_envelope(request=request, routing_preparation=routing_preparation)
+        signed = envelope.decision.payload
+        if signed.get("tenant_id") != self._tenant_id or signed.get("request_id") != decision.request_id:
+            raise RuntimeError("demand_route_signed_scope_mismatch")
         if decision.requires_manual_review:
             return decision, None
+        if signed.get("requires_manual_review") is not False or signed.get("delivery_channel") != "crm":
+            raise RuntimeError("demand_route_signed_delivery_invalid")
         result = execute_locked_decision(executor=executor, locked_path=lock_execution_envelope(envelope=envelope))
         output = getattr(result, "output", None)
         if getattr(result, "ok", None) is not True or not isinstance(output, dict):

@@ -20,9 +20,12 @@ def handle_route_lead(payload, effects, env) -> dict[str, Any]:
         return {**result, "ok": False, "status": "blocked", "reason": "route_review_flag_invalid"}
     if body.get("delivery_channel") != "crm":
         return {**result, "ok": False, "status": "blocked", "reason": "route_transport_unconfigured"}
+    tenant_id = body.get("tenant_id")
+    if not isinstance(tenant_id, str) or not tenant_id.strip() or tenant_id == "demand_network":
+        return {**result, "ok": False, "status": "blocked", "reason": "route_tenant_required"}
     delivery = effects.persist_routed_lead(
         decision_id=result["decision_id"], correlation_id=result["correlation_id"],
-        tenant_id=str(getattr(env.decision, "tenant_id", "") or ""),
+        tenant_id=tenant_id,
         business_id=str(body.get("selected_business_id") or ""),
         request_id=str(body.get("request_id") or ""),
         idempotency_key=str(body.get("idempotency_key") or ""),

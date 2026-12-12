@@ -140,6 +140,7 @@ def test_route_action_has_closed_execute_once_advisory_contract() -> None:
     schema = build_catalog()[ACTION_ROUTE_LEAD_V1].schema
     assert schema.allow_additional is False
     assert "request_id" in schema.required
+    assert "tenant_id" in schema.required
     assert "eligible_candidate_count" in schema.required
     assert "selected_business_id" in schema.optional
 
@@ -173,7 +174,7 @@ def test_route_action_has_closed_execute_once_advisory_contract() -> None:
     assert result["reason"] == "route_transport_unconfigured"
     payload["delivery_channel"] = "crm"
     payload["idempotency_key"] = "demand-route:request-1"
-    env.decision.tenant_id = "tenant-a"
+    payload["tenant_id"] = "tenant-a"
     calls = []
     effects.persist_routed_lead = lambda **kwargs: calls.append(kwargs) or {"ok": True, "status": "delivered", "lead_id": "request-1"}
     result = handle_route_lead(payload, effects, env)

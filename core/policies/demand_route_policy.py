@@ -136,6 +136,7 @@ class DemandRoutePolicyV1:
         payload: dict[str, Any] = {
             "idempotency_key": f"demand-route:{request_id}",
             "request_id": request_id,
+            "tenant_id": str(state.tenant_id or "").strip(),
             "requires_manual_review": selected is None,
             # Historical public trace counted all prepared, non-blocked inputs.
             "candidate_count": len(raw_candidates),
