@@ -90,3 +90,7 @@ data/tenancy/*.sqlite3
 data/tenancy/*.db
 data/tenancy/*.db-journal
 data/tenancy/*.sqlite3-journal
+
+# Canonical systemd installer output (not source)
+/lib/libuiii_core.so
+/lib/.libuiii_core.so.new
