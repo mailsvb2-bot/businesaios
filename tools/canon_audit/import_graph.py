@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from scripts.ci.repository_sources import iter_repository_python_files
-from typing import Dict, List, Set, Tuple
 
 PROJECT_ROOT_PREFIXES = (
     "application",
@@ -30,6 +29,27 @@ PROJECT_ROOT_PREFIXES = (
 class ImportEdge:
     source: str
     target: str
+    context: str = "module"
+
+
+def _imports(node: ast.AST, context: str = "module"):
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        yield node, context
+        return
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and context == "module":
+        context = "local"
+    if isinstance(node, ast.If) and (
+        (isinstance(node.test, ast.Name) and node.test.id == "TYPE_CHECKING")
+        or (isinstance(node.test, ast.Attribute) and node.test.attr == "TYPE_CHECKING")
+    ):
+        for child in node.body:
+            yield from _imports(child, "TYPE_CHECKING")
+        for child in node.orelse:
+            yield from _imports(child, context)
+        return
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(child, ast.expr):
+            yield from _imports(child, context)
 
 
 def module_name_from_path(root: Path, file_path: Path) -> str:
@@ -57,10 +77,10 @@ def parse_imports_for_file(root: Path, file_path: Path) -> list[ImportEdge]:
     tree = ast.parse(text, filename=str(file_path))
     edges: list[ImportEdge] = []
 
-    for node in ast.walk(tree):
+    for node, context in _imports(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                edges.append(ImportEdge(source=source_module, target=alias.name))
+                edges.append(ImportEdge(source=source_module, target=alias.name, context=context))
         elif isinstance(node, ast.ImportFrom):
             if node.level:
                 parts = source_module.split(".")
@@ -73,7 +93,7 @@ def parse_imports_for_file(root: Path, file_path: Path) -> list[ImportEdge]:
                     continue
                 target = node.module
             if target:
-                edges.append(ImportEdge(source=source_module, target=target))
+                edges.append(ImportEdge(source=source_module, target=target, context=context))
     return edges
 
 
@@ -106,7 +126,7 @@ def detect_cycles(edges: Iterable[ImportEdge]) -> list[tuple[str, ...]]:
         visited.add(node)
         active.add(node)
         stack.append(node)
-        for nxt in adjacency.get(node, set()):
+        for nxt in sorted(adjacency.get(node, ())):
             if nxt not in visited:
                 dfs(nxt)
             elif nxt in active:
@@ -115,7 +135,7 @@ def detect_cycles(edges: Iterable[ImportEdge]) -> list[tuple[str, ...]]:
         active.remove(node)
         stack.pop()
 
-    for node in adjacency:
+    for node in sorted(adjacency):
         if node not in visited:
             dfs(node)
 

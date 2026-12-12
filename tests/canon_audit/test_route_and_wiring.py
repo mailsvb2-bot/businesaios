@@ -79,3 +79,83 @@ def test_dynamic_export_scan_ignores_strings(tmp_path: Path) -> None:
     assert scan_dynamic_export_magic(tmp_path) == []
     (tmp_path / "sample.py").write_text('import sys\nsys.modules["alias"] = object()\n', encoding="utf-8")
     assert len(scan_dynamic_export_magic(tmp_path)) == 1
+
+
+def test_contract_calls_do_not_hide_execution(tmp_path: Path) -> None:
+    caller = "interfaces.messaging._shared.send_guard:guarded_send"
+    lock = "runtime.execution.messaging_execution_path_lock:"
+    guard = CallEdge(caller, lock + "assert_messaging_execution_entrypoint", tmp_path, 1)
+    direct = CallEdge(caller, lock + "execute", tmp_path, 2)
+    other = CallEdge("interfaces.x:send", guard.callee_ref, tmp_path, 3)
+    for scan in (scan_route_expectations, scan_entrypoint_runtime_shortcuts):
+        assert not scan([guard])
+        assert len(scan([guard, direct, other])) == 2
+
+
+def test_relative_root_and_collection_annotation(tmp_path: Path, monkeypatch) -> None:
+    from tools.canon_audit.checks import run_canon_checks
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sample.py").write_text(
+        "from collections.abc import Container\n"
+        "def lookup(ids: Container[str], container):\n"
+        "    return container['executor']\n", encoding="utf-8",
+    )
+    report = run_canon_checks(Path("."))
+    assert [v.subject for v in report.violations if v.code == "CANON_DI_CONTAINER"] == ["sample"]
+    (tmp_path / "sample.py").write_text(
+        "from collections.abc import Container\ndef check(ids: Container[str]):\n    return 'a' in ids\n",
+        encoding="utf-8",
+    )
+    assert not any(v.code == "CANON_DI_CONTAINER" for v in run_canon_checks(Path(".")).violations)
+
+
+def test_cycle_keeps_runtime_local_and_typing_edges(tmp_path: Path) -> None:
+    from tools.canon_audit.checks import check_import_cycles
+    from tools.canon_audit.import_graph import build_import_graph
+
+    package = tmp_path / "runtime"
+    package.mkdir()
+    (package / "a.py").write_text(
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import runtime.b\n"
+        "else:\n    import runtime.c\n", encoding="utf-8",
+    )
+    (package / "b.py").write_text("async def f():\n    import runtime.a\n", encoding="utf-8")
+    (package / "c.py").write_text("import runtime.a\n", encoding="utf-8")
+    edges = build_import_graph(tmp_path)
+    findings = check_import_cycles(edges)
+    assert findings == check_import_cycles(reversed(edges))
+    assert len(findings) == 2
+    assert "TYPE_CHECKING, local" in findings[0].message
+    assert "module, module" in findings[1].message
+
+
+def test_effect_owner_boundary_is_a_module_boundary(tmp_path: Path) -> None:
+    from tools.canon_audit.owner_misuse_scan import scan_owner_misuse
+    from tools.canon_audit.registry import ManifestRegistry
+
+    callers = ["runtime._internal.transport", "runtime.execution", "runtime.execution_shadow", "runtime._internal2"]
+    calls = [CallEdge(f"{name}:run", "runtime._internal.client:send", tmp_path, 1) for name in callers]
+    findings = scan_owner_misuse(calls, ManifestRegistry.from_default_manifests())
+    assert [v.subject for v in findings] == callers[2:]
+
+
+def test_effect_literals_ignore_comments_and_match_real_values(tmp_path: Path) -> None:
+    from tools.canon_audit.effect_seal_scan import scan_effect_literals_outside_seal
+
+    path = tmp_path / "demo.py"
+    path.write_text("# authorization\ndef get_token(token): return token\n", encoding="utf-8")
+    assert not scan_effect_literals_outside_seal(tmp_path)
+    for value in ("b'Authorization'", "f'https://{host}'", "'to' 'ken'"):
+        path.write_text(f"data = {value}\n", encoding="utf-8")
+        assert scan_effect_literals_outside_seal(tmp_path)[0].code == "CANON_EFFECT_LITERAL_OUTSIDE_SEAL"
+
+
+def test_factory_name_evidence_keeps_all_candidates(tmp_path: Path) -> None:
+    from tools.canon_audit.factory_resolution import scan_factory_resolution_risks
+
+    edges = [ConstructorEdge("example", "builder", ref, None, tmp_path, 1)
+             for ref in ("provider:Factory", "provider:parse", "utils:parse")]
+    findings = scan_factory_resolution_risks(edges)
+    assert [v.match_basis for v in findings] == ["symbol", "module", "caller_scope"]
+    assert all(v.code == "CANON_FACTORY_RESOLUTION_RISK" for v in findings)
