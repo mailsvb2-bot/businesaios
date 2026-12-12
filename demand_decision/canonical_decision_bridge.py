@@ -12,6 +12,7 @@ from config.risk_evaluation_policy import (
     DEFAULT_CANONICAL_DECISION_BRIDGE_POLICY,
 )
 from config.routing_limits import MAX_RUNNER_UPS
+from contracts.matching.delivery_outcome import DeliveryOutcome
 from contracts.matching.routing_decision import RoutingDecision
 from core.actions.names import ACTION_ROUTE_LEAD_V1
 from core.constraints.decision import DecisionConstraints
@@ -19,8 +20,10 @@ from demand_decision.decision_package_validator import DecisionPackageValidator
 from kernel.decision_candidate import DecisionCandidate
 from kernel.world_state import WorldStateV1
 from runtime.decision_gateway import issue_runtime_decision
-from runtime.execution.execution_path_lock import execute_locked_decision, lock_execution_envelope
-from contracts.matching.delivery_outcome import DeliveryOutcome
+from runtime.execution.execution_path_lock import (
+    execute_locked_decision,
+    lock_execution_envelope,
+)
 from shared.numbers import coerce_float
 
 CANON_DEMAND_BRIDGE_ADAPTS_SIGNED_ROUTE_DECISION = True
