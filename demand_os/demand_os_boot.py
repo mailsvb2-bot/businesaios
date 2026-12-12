@@ -38,6 +38,8 @@ def build_runtime_demand_os(*, core, executor, event_store, tenant_id, state_sna
     from routing.demand_router import DemandRouter
     from supply_directory.business_directory import BusinessDirectory
     from supply_state import BusinessLiveStateBuilder
+    from lead_outcomes import LeadOutcomeRegistry
+    from runtime.platform.client_outcome_persistence import ClientOutcomePersistenceOwner
 
     directory = BusinessDirectory.from_event_store(event_store=event_store, tenant_id=tenant_id)
     state_builder = BusinessLiveStateBuilder(event_store=event_store, tenant_id=tenant_id,
@@ -45,6 +47,7 @@ def build_runtime_demand_os(*, core, executor, event_store, tenant_id, state_sna
     registry = DemandOsRegistry()
     for name, value in (
         ('tenant_id', tenant_id),
+        ('lead_outcome_registry', LeadOutcomeRegistry(backend=ClientOutcomePersistenceOwner.default().registry(f'lead_outcome:{tenant_id}'))),
         ('demand_capture_service', DemandCaptureService()),
         ('client_intent_builder', ClientIntentBuilder()),
         ('business_live_state_builder', state_builder),

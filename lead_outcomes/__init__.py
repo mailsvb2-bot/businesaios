@@ -97,17 +97,33 @@ class LeadStatusTracker(FieldTracker):
         super().__init__(field_name='status', coercer=str)
 
 class LeadOutcomeRegistry(BaseRegistry):
-    def __init__(self) -> None:
-        super().__init__(kind='lead_outcome')
+    def __init__(self, *, backend=None) -> None:
+        super().__init__(kind='lead_outcome', backend=backend)
 
     def has(self, request_id: str) -> bool:
-        return str(request_id) in self.snapshot()
+        return self.maybe_get(str(request_id)) is not None
 
     def update(self, request_id: str, payload: dict[str, object]) -> None:
-        current = self.get(request_id) if self.has(request_id) else {}
-        row = dict(current)
-        row.update(dict(payload))
-        self.register(str(request_id), row)
+        key = str(request_id)
+        if self._backend is None:
+            row = self.get(key)
+            row.update(payload)
+            self.register(key, row)
+            return
+        # The existing persistence owner provides atomic insert and CAS.
+        for _ in range(16):
+            current = self._backend.maybe_get(key)
+            row = dict(current or {})
+            row.update(payload)
+            if current is None:
+                try:
+                    self._backend.register_unique(key, row)
+                    return
+                except ValueError:
+                    continue
+            if self._backend.compare_and_replace(key, current, row):
+                return
+        raise RuntimeError('lead_outcome_concurrent_update')
 
     def get(self, request_id: str) -> dict[str, object]:
         try:
