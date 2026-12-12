@@ -66,7 +66,7 @@ def test_request_pipeline_requires_directory_list_profiles() -> None:
         match_engine=MatchEngine(),
         router=Router(),
         decision_bridge=Bridge(),
-        delivery_dispatcher=Delivery(),
+        executor=Delivery(),
         snapshot=Snapshot(),
     )
     with pytest.raises(ValueError):

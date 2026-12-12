@@ -68,7 +68,7 @@ def test_request_pipeline_rejects_stage_request_id_divergence() -> None:
         match_engine=_Match(),
         router=_Router(),
         decision_bridge=_Bridge(),
-        delivery_dispatcher=_Delivery(),
+        executor=_Delivery(),
         snapshot=DemandOsSnapshot(),
     )
     try:

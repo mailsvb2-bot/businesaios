@@ -44,6 +44,24 @@ def build_registered_demand_policy_issuer() -> CanonicalDemandPolicyIssuer:
     return issuer
 
 
+class _TestRouteExecutor:
+    def __init__(self, dispatcher):
+        self.dispatcher = dispatcher
+
+    def execute(self, envelope):
+        payload = envelope.decision.payload
+        from demand_decision.canonical_decision_bridge import routing_decision_from_signed_envelope
+        decision = routing_decision_from_signed_envelope(request_id=payload["request_id"], envelope=envelope)
+        request = SimpleNamespace(request_id=decision.request_id)
+        delivery = self.dispatcher.dispatch(request=request, decision=decision)
+        status = "duplicate" if delivery.delivery_status == "duplicate" else "delivered"
+        return SimpleNamespace(ok=True, decision_id=envelope.decision.decision_id, output={
+            "ok": True, "status": status, "request_id": decision.request_id,
+            "business_id": decision.selected_business_id, "channel": decision.trace["delivery_channel"],
+            "delivered_at_ms": 1000 if status == "delivered" else None,
+        })
+
+
 def build_demand_os_service(
     *,
     directory: BusinessDirectory | None = None,
@@ -67,9 +85,8 @@ def build_demand_os_service(
         ),
         demand_decision_publisher=None,
         decision_core=build_registered_demand_policy_issuer(),
-        lead_delivery_dispatcher=(
-            dispatcher or LeadDeliveryDispatcher()
-        ),
+        executor=_TestRouteExecutor(dispatcher or LeadDeliveryDispatcher()),
+        tenant_id="test-tenant",
         lead_outcome_registry=registry or LeadOutcomeRegistry(),
         closed_loop_optimizer=ClosedLoopOptimizer(),
     )

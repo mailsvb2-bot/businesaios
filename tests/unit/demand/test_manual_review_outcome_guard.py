@@ -65,7 +65,8 @@ def test_manual_review_request_rejects_conversion_outcome() -> None:
         ),
         demand_decision_publisher=None,
         decision_core=decision_core,
-        lead_delivery_dispatcher=LeadDeliveryDispatcher(),
+        executor=SimpleNamespace(execute=lambda envelope: pytest.fail('manual review must not execute')),
+        tenant_id='test-tenant',
         lead_outcome_registry=LeadOutcomeRegistry(),
         closed_loop_optimizer=ClosedLoopOptimizer(),
     )

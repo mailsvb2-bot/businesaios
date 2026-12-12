@@ -34,7 +34,7 @@ class _DecisionCore:
 
 
 class _Dispatcher:
-    def dispatch(self):
+    def execute(self):
         return None
 
 
@@ -47,7 +47,7 @@ def test_demand_os_readiness_requires_real_interfaces() -> None:
         'match_engine': _MatchEngine(),
         'demand_router': _Router(),
         'decision_core': _DecisionCore(),
-        'lead_delivery_dispatcher': _Dispatcher(),
+        'action_executor': _Dispatcher(),
     })
     assert readiness.ready is True
 
@@ -61,7 +61,7 @@ def test_demand_os_readiness_rejects_missing_decision_core_even_if_legacy_publis
         'match_engine': _MatchEngine(),
         'demand_router': _Router(),
         'demand_decision_publisher': object(),
-        'lead_delivery_dispatcher': _Dispatcher(),
+        'action_executor': _Dispatcher(),
     })
     assert readiness.ready is False
     assert 'decision_core' in readiness.reason
@@ -76,7 +76,7 @@ def test_demand_os_readiness_rejects_wrong_component_shapes() -> None:
         'match_engine': _MatchEngine(),
         'demand_router': _Router(),
         'decision_core': _DecisionCore(),
-        'lead_delivery_dispatcher': _Dispatcher(),
+        'action_executor': _Dispatcher(),
     })
     assert readiness.ready is False
     assert 'demand_capture_service.capture' in readiness.reason

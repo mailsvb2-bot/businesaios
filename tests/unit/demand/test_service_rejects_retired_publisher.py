@@ -40,5 +40,6 @@ def test_service_rejects_retired_publisher_wiring() -> None:
             demand_router=DemandRouter(business_directory=Directory(), business_live_state_builder=StateBuilder()),
             demand_decision_publisher=RetiredPublisher(),
             decision_core=None,
-            lead_delivery_dispatcher=LeadDeliveryDispatcher(),
+            executor=object(),
+            tenant_id='test-tenant',
         )
