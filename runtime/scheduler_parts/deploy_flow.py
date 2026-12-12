@@ -7,7 +7,9 @@ from runtime.scheduler_parts.result import LearningJobResult
 CANON_RUNTIME_SCHEDULER_DEPLOY_FLOW_GATEWAY_ONLY = True
 CANON_RUNTIME_SCHEDULER_DEPLOY_FLOW_NO_RAW_DECISION_ISSUE = True
 def apply_auto_deploy_guard(*, auto_deploy_guard, best_policy_id: str, rollout_pct: int, skip_result) -> int | LearningJobResult:
-    pct = int(rollout_pct)
+    if type(rollout_pct) is not int or not 0 <= rollout_pct <= 100:
+        return skip_result("autodeploy_guard:invalid_rollout_pct")
+    pct = rollout_pct
     if auto_deploy_guard is None:
         return pct
     verdict = auto_deploy_guard.allow(
@@ -55,25 +57,28 @@ def request_rollout_execution(
             begin_rollout(policy_rollout_manager=policy_rollout_manager, baseline_state=rollout.state(), best_policy_id=best_policy_id, rollout_pct=effective_pct, now_ms=now_ms, rollout_id=rollout_id)
         except RolloutGuardViolation as exc:
             return LearningJobResult(status="skip", reason=f"rollout_guard:{exc.__class__.__name__}")
-    ws = build_system_world_state(
-        now_ms=now_ms,
-        safe_mode=False,
-        proposal={"kind": "deploy", "candidate_policy_id": best_policy_id, "rollout_pct": effective_pct},
-    )
-    res = request_scheduler_decision_execution(
-        issuer=decision_core,
-        executor=executor,
-        world_state=ws,
-        proposal={"kind": "deploy", "candidate_policy_id": best_policy_id, "rollout_pct": effective_pct},
-        generated_at_ms=int(now_ms),
-        safe_mode=False,
-        decision_input_provider=decision_input_provider,
-    )
-    if not res.ok:
-        try:
+    try:
+        ws = build_system_world_state(
+            now_ms=now_ms,
+            safe_mode=False,
+            proposal={"kind": "deploy", "candidate_policy_id": best_policy_id, "rollout_pct": effective_pct},
+        )
+        res = request_scheduler_decision_execution(
+            issuer=decision_core,
+            executor=executor,
+            world_state=ws,
+            proposal={"kind": "deploy", "candidate_policy_id": best_policy_id, "rollout_pct": effective_pct},
+            generated_at_ms=int(now_ms),
+            safe_mode=False,
+            decision_input_provider=decision_input_provider,
+        )
+    except Exception:
+        if effective_pct > 0:
             cleanup_rollout(policy_rollout_manager, rollout_id)
-        except Exception:
-            swallow(on_cleanup_error_module, "runtime/scheduler.py")
+        raise
+    if not res.ok:
+        if effective_pct > 0:
+            cleanup_rollout(policy_rollout_manager, rollout_id)
         return LearningJobResult(status="deploy_failed", reason="executor_failed")
     if effective_pct > 0:
         rollout.begin_rollout(best_policy_id, effective_pct)

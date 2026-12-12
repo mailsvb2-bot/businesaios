@@ -587,3 +587,26 @@ def test_scheduler_respects_zero_rollout_and_existing_autodeploy_owner(monkeypat
     assert apply(-1) == "autodeploy_guard:invalid_rollout_pct"
     monkeypatch.setenv("ENABLE_AUTODEPLOY", "0")
     assert apply(10) == "autodeploy_guard:autodeploy_disabled"
+
+
+def test_scheduler_cleans_pending_rollout_on_execution_exception(monkeypatch):
+    import pytest
+    from runtime.scheduler_parts import deploy_flow
+
+    started, deleted = [], []
+    manager = SimpleNamespace(start_rollout=lambda **kwargs: started.append(kwargs),
+                              delete_rollout=lambda key: deleted.append(key))
+    rollout = SimpleNamespace(state=lambda: SimpleNamespace(active_policy_id="active@v1"))
+    def fail(**kwargs):
+        raise RuntimeError("execution unavailable")
+    monkeypatch.setattr(deploy_flow, "request_scheduler_decision_execution", fail)
+    monkeypatch.setattr(deploy_flow, "build_system_world_state", lambda **kwargs: object())
+    with pytest.raises(RuntimeError, match="execution unavailable"):
+        deploy_flow.request_rollout_execution(
+            decision_core=SimpleNamespace(shadow_rollout_status=lambda key: {"registered": True, "promotable": True}),
+            executor=object(), policy_rollout_manager=manager, rollout=rollout,
+            auto_deploy_guard=None, best_policy_id="candidate@v2", rollout_pct=10,
+            now_ms=1, rollout_id="r-1", on_cleanup_error_module="test",
+        )
+    assert len(started) == 1
+    assert deleted == ["r-1"]
