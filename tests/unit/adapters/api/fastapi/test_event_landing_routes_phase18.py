@@ -126,9 +126,12 @@ def test_owner_event_list_uses_authenticated_scope_not_an_untrusted_query(monkey
         "tenant_id": "verified-tenant", "business_id": "verified-business"})
 
 
+@pytest.mark.parametrize("event_id", ["event-1", "Май + 5%&source=other#part?"])
 @pytest.mark.parametrize("published", [False, True])
-def test_owner_advertising_destination_is_scoped_and_published_only(monkeypatch, published):
-    state = EventLandingState(event_id="event-1", draft=_content("Event"), draft_source="manual")
+def test_owner_advertising_destination_is_scoped_and_published_only(monkeypatch, published, event_id):
+    from urllib.parse import parse_qs, unquote, urlsplit
+
+    state = EventLandingState(event_id=event_id, draft=_content("Event"), draft_source="manual")
     if published:
         state = state.publish(expected_revision=1)
     registry = _Registry(state)
@@ -138,10 +141,16 @@ def test_owner_advertising_destination_is_scoped_and_published_only(monkeypatch,
     owner_routes.register_business_workspace_event_landing_routes(
         router=router, auth_bundle=object(), event_landing_registry=registry)
     endpoint = _endpoint(router, "/business-workspace/event-landings/{event_id}", "GET")
-    result = asyncio.run(endpoint("event-1", object()))
-    assert result["advertising_destination"] == (
-        "/public-site/events/tenant-a/business-a/event-1?source=ads&campaign_ref=event%3Aevent-1"
-        if published else None
-    )
+    result = asyncio.run(endpoint(event_id, object()))
+    destination = result["advertising_destination"]
+    if published:
+        parts = urlsplit(destination)
+        assert not (parts.scheme or parts.netloc or parts.fragment)
+        assert unquote(parts.path) == f"/public-site/events/tenant-a/business-a/{event_id}"
+        assert parse_qs(parts.query, strict_parsing=True) == {"source": ["ads"], "campaign_ref": [f"event:{event_id}"]}
+        if event_id == "event-1":
+            assert destination == "/public-site/events/tenant-a/business-a/event-1?source=ads&campaign_ref=event%3Aevent-1"
+    else:
+        assert destination is None
     assert registry.calls[-1][1] == {
-        "tenant_id": "tenant-a", "business_id": "business-a", "event_id": "event-1"}
+        "tenant_id": "tenant-a", "business_id": "business-a", "event_id": event_id}

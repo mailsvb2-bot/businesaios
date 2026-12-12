@@ -1,7 +1,10 @@
 from __future__ import annotations
-from urllib.parse import quote, urlencode
+
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request, status
+from starlette.datastructures import URL
+
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
 from application.public_site.event_landing_registry import EventLandingRegistry, event_landing_payload
 from contracts.landing_page import EventLandingContent
@@ -22,7 +25,7 @@ def register_business_workspace_event_landing_routes(*, router: APIRouter, auth_
             # Same-origin destination only, derived from authenticated scope and published state.
             path = "/public-site/events/" + "/".join(quote(part, safe="") for part in (tenant_id, business_id, state.event_id))
             payload["advertising_destination"] = (
-                path + "?" + urlencode({"source": "ads", "campaign_ref": f"event:{state.event_id}"})
+                str(URL(path).include_query_params(source="ads", campaign_ref=f"event:{state.event_id}"))
                 if state.is_published else None
             )
             return payload
