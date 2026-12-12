@@ -91,6 +91,7 @@ class FastAPIDependencyContainer:
     api_idempotency_owner_id: str = 'fastapi-dependency-container'
     api_auth_bundle: AuthDependencyBundle | None = None
     authenticated_decision_command_binding: object | None = None
+    _fallback_metrics: InMemoryMetrics = field(default_factory=InMemoryMetrics, init=False, repr=False, compare=False)
     _api_security_owner_bundle: ApiSecurityOwnerBundle | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -258,7 +259,7 @@ class FastAPIDependencyContainer:
         metrics = getattr(runtime, 'metrics', None)
         if isinstance(metrics, InMemoryMetrics):
             return metrics
-        return InMemoryMetrics()
+        return self._fallback_metrics
 
     def redact_payload(self, payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
         redacted = self.payload_redactor.redact(dict(payload or {}))

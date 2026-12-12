@@ -65,6 +65,16 @@ def build_system_boot_surface(
             | resolved_shared
         )
 
+    from observability.metrics import InMemoryMetrics
+    from observability.tenant_metrics_registry import TenantMetricsRegistry
+
+    if not isinstance(resolved_shared.get("metrics"), InMemoryMetrics):
+        tenant_metrics = resolved_shared.get("tenant_metrics_registry")
+        if not isinstance(tenant_metrics, TenantMetricsRegistry):
+            tenant_metrics = TenantMetricsRegistry()
+            resolved_shared["tenant_metrics_registry"] = tenant_metrics
+        resolved_shared["metrics"] = InMemoryMetrics(tenant_registry=tenant_metrics)
+
     owned_event_store_stack = None
     if resolved_shared.get("canonical_business_event_store") is None:
         from runtime.business_autonomy.ontology_runtime import build_canonical_ontology_event_store

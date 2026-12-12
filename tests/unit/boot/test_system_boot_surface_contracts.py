@@ -110,7 +110,7 @@ def test_system_boot_surface_wires_and_owns_canonical_business_event_store(monke
 def test_system_boot_readiness_uses_real_shared_observability():
     from adapters.api.fastapi.router_adapter import _resolve_runtime_orchestrator
     from observability.event_bus import EventBus
-    from observability.metrics import CounterStore
+    from observability.metrics import InMemoryMetrics
     from observability.tracing import Tracer
 
     surface = build_system_boot_surface()
@@ -120,9 +120,21 @@ def test_system_boot_readiness_uses_real_shared_observability():
     runtime = _resolve_runtime_orchestrator(
         container, action_audit_log=action_log, decision_audit_log=decision_log,
     )
-    for name, kind in (("event_bus", EventBus), ("metrics", CounterStore), ("tracer", Tracer)):
+    for name, kind in (("event_bus", EventBus), ("metrics", InMemoryMetrics), ("tracer", Tracer)):
         service = runtime.services.get(name)
         assert isinstance(service, kind)
         assert service is container.shared_observability[name]
     assert runtime.components.get("action_audit_log") is action_log
     assert runtime.components.get("decision_audit_log") is decision_log
+
+
+def test_system_boot_shares_api_metrics_with_readiness_and_tenant_registry():
+    surface = build_system_boot_surface()
+    container = surface.dependency_container
+    metrics = container.metrics()
+    assert metrics is container.metrics()
+    assert metrics is container.shared_observability["metrics"]
+    assert metrics.tenant_registry is container.shared_observability["tenant_metrics_registry"]
+    metrics.inc("readiness_regression", tenant_id="test-tenant")
+    assert container.metrics().snapshot()["counters"]["readiness_regression"] == 1
+    assert "readiness_regression" in metrics.tenant_snapshot(tenant_id="test-tenant")
