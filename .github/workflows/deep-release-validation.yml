@@ -145,6 +145,13 @@ jobs:
             pg_dump "$DATABASE_URL" --format=custom --no-owner --no-privileges --file=/backup/postgres_backup.dump
           test -s "$BACKUP_DUMP_PATH"
 
+          # Exercise authenticated encryption on the actual CI dump before restore.
+          # The ephemeral key is not retained: this is not a recoverable production backup.
+          ENCRYPTED_BACKUP_SHA256="$(
+            .venv/bin/python -c 'import sys; from pathlib import Path; from scripts.ci.step_postgres_live import encrypted_backup_roundtrip; print(encrypted_backup_roundtrip(Path(sys.argv[1]), exact_sha=sys.argv[2]))' "$BACKUP_DUMP_PATH" "$BAIOS_CI_TARGET_SHA"
+          )"
+          export ENCRYPTED_BACKUP_SHA256
+
           cleanup_source_probe
           trap - EXIT
 
@@ -175,6 +182,8 @@ jobs:
               "commit_sha": os.environ["BAIOS_CI_TARGET_SHA"],
               "dump_path": "artifacts/ci/postgres_backup.dump",
               "dump_sha256": os.environ["DUMP_SHA256"],
+              "ci_encryption_roundtrip_sha256": os.environ["ENCRYPTED_BACKUP_SHA256"],
+              "encryption_scope": "ephemeral_ci_only",
               "restore_database": os.environ["RESTORE_DB"],
           }
           Path("artifacts/ci/postgres_backup_restore_evidence.json").write_text(
@@ -243,6 +252,7 @@ jobs:
           name: deep-release-${{ env.BAIOS_CI_TARGET_SHA }}
           path: |
             artifacts/ci
+            !artifacts/ci/postgres_backup.dump
             release/manifest.json
             dist
             build

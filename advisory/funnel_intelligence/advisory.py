@@ -83,9 +83,16 @@ def _quiet_hours_defer_until(
     zone = ZoneInfo(timezone_name)
     local = when.astimezone(zone)
     local_time = local.timetz().replace(tzinfo=None)
-    if end <= local_time < start:
+    if start == end:
         return None
-    target_date = local.date() + timedelta(days=1 if local_time >= start else 0)
+    if start < end:
+        if not start <= local_time < end:
+            return None
+        target_date = local.date()
+    else:
+        if end <= local_time < start:
+            return None
+        target_date = local.date() + timedelta(days=1 if local_time >= start else 0)
     target = datetime.combine(target_date, end, tzinfo=zone)
     return target.astimezone(when.tzinfo)
 

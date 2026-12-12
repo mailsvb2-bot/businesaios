@@ -78,6 +78,26 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+
+def encrypted_backup_roundtrip(dump: Path, *, exact_sha: str) -> str:
+    """CI-only AES-GCM roundtrip; ephemeral key, never a production backup."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    if not _is_exact_commit_sha(exact_sha):
+        raise ValueError("postgres_backup_expected_commit_sha_invalid")
+    plaintext = dump.read_bytes()
+    if not plaintext:
+        raise ValueError("postgres_backup_dump_empty")
+    cipher = AESGCM(AESGCM.generate_key(bit_length=256))
+    nonce = os.urandom(12)
+    aad = ("businesaios-backup:" + exact_sha).encode("ascii")
+    sealed = cipher.encrypt(nonce, plaintext, aad)
+    restored = cipher.decrypt(nonce, sealed, aad)
+    if restored != plaintext:
+        raise RuntimeError("postgres_backup_encryption_roundtrip_failed")
+    dump.write_bytes(restored)
+    return hashlib.sha256(nonce + sealed).hexdigest()
+
 def _backup_evidence_status() -> tuple[bool, str]:
     expected_sha = _expected_commit_sha()
     if not expected_sha:
