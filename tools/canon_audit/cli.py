@@ -22,8 +22,11 @@ def main() -> int:
 
     report = run_operational_canon_checks(args.project_root) if args.scope == "operational" else run_canon_checks(args.project_root)
     groups = Counter("tests" if v.subject.split(".")[0] == "tests" else "other" for v in report.violations)
+    basis = Counter(v.match_basis for v in report.violations if v.match_basis)
     print(f"Scope: {args.scope}")
     print(f"Findings by subject (all scored): tests={groups['tests']} other={groups['other']}")
+    if basis:
+        print(f"Factory name candidates by strongest match: {dict(basis)}")
     print(f"Raw score: {report.raw_score_100}")
     print(f"Admission score: {report.admission_score_100}")
     print(f"Passed: {report.passed}")
@@ -38,6 +41,7 @@ def main() -> int:
     if args.json_out is not None:
         payload = {
             "scope": args.scope,
+            "factory_match_basis": dict(basis),
             "findings_by_subject": dict(groups),
             "findings_by_code": dict(Counter(v.code for v in report.violations)),
             "raw_score_100": report.raw_score_100,

@@ -149,3 +149,13 @@ def test_effect_literals_ignore_comments_and_match_real_values(tmp_path: Path) -
     for value in ("b'Authorization'", "f'https://{host}'", "'to' 'ken'"):
         path.write_text(f"data = {value}\n", encoding="utf-8")
         assert scan_effect_literals_outside_seal(tmp_path)[0].code == "CANON_EFFECT_LITERAL_OUTSIDE_SEAL"
+
+
+def test_factory_name_evidence_keeps_all_candidates(tmp_path: Path) -> None:
+    from tools.canon_audit.factory_resolution import scan_factory_resolution_risks
+
+    edges = [ConstructorEdge("example", "builder", ref, None, tmp_path, 1)
+             for ref in ("provider:Factory", "provider:parse", "utils:parse")]
+    findings = scan_factory_resolution_risks(edges)
+    assert [v.match_basis for v in findings] == ["symbol", "module", "caller_scope"]
+    assert all(v.code == "CANON_FACTORY_RESOLUTION_RISK" for v in findings)
