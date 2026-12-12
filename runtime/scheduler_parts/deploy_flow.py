@@ -11,11 +11,14 @@ def apply_auto_deploy_guard(*, auto_deploy_guard, best_policy_id: str, rollout_p
     if auto_deploy_guard is None:
         return pct
     verdict = auto_deploy_guard.allow(
-        {"kind": "deploy", "candidate_policy_id": best_policy_id, "rollout_pct": pct}
+        proposal={"kind": "deploy", "candidate_policy_id": best_policy_id, "rollout_pct": pct}
     )
     if not verdict.ok:
         return skip_result(f"autodeploy_guard:{verdict.reason}")
-    return int(verdict.rollout_pct or pct)
+    allowed_pct = verdict.rollout_pct
+    if type(allowed_pct) is not int or not 0 <= allowed_pct <= pct:
+        return skip_result("autodeploy_guard:invalid_rollout_pct")
+    return allowed_pct
 def begin_rollout(*, policy_rollout_manager, baseline_state, best_policy_id: str, rollout_pct: int, now_ms: int, rollout_id: str) -> None:
     policy_rollout_manager.start_rollout(
         rollout_id=rollout_id,

@@ -571,3 +571,19 @@ def test_scheduler_rejects_external_shadow_status_and_inconsistent_owner_verdict
         )
         assert result.status == "skip"
         assert result.reason == "shadow_authority_invalid"
+
+
+def test_scheduler_respects_zero_rollout_and_existing_autodeploy_owner(monkeypatch):
+    from runtime.governance.auto_deploy_guard import AutoDeployGuard
+    from runtime.scheduler_parts.deploy_flow import apply_auto_deploy_guard
+
+    monkeypatch.setenv("APP_ENV", "prod")
+    monkeypatch.setenv("ENABLE_AUTODEPLOY", "1")
+    guard = AutoDeployGuard(max_rollout_pct=5)
+    def apply(pct):
+        return apply_auto_deploy_guard(auto_deploy_guard=guard, best_policy_id="candidate@v2", rollout_pct=pct, skip_result=lambda reason: reason)
+    assert apply(0) == 0
+    assert apply(10) == 5
+    assert apply(-1) == "autodeploy_guard:invalid_rollout_pct"
+    monkeypatch.setenv("ENABLE_AUTODEPLOY", "0")
+    assert apply(10) == "autodeploy_guard:autodeploy_disabled"
