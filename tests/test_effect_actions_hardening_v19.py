@@ -80,10 +80,8 @@ def test_answer_callback_emits_observable_event(monkeypatch):
         def answer_callback_query(self, *args, **kwargs):
             return None
 
-    monkeypatch.setattr(
-        "runtime._internal.effects_clients.telegram_client.TelegramClient",
-        _Client,
-    )
+    client_module = import_module("runtime._internal.effects_clients.telegram_client")
+    monkeypatch.setattr(client_module, "TelegramClient", _Client)
     with executor_context():
         out = fx.answer_callback_query(
             decision_id="d1",
@@ -113,10 +111,8 @@ def test_send_audio_uses_audio_url_contract(monkeypatch):
                 "delivery_finalized": True,
             }
 
-    monkeypatch.setattr(
-        "runtime._internal.effects_clients.telegram_client.TelegramClient",
-        _Client,
-    )
+    client_module = import_module("runtime._internal.effects_clients.telegram_client")
+    monkeypatch.setattr(client_module, "TelegramClient", _Client)
     with executor_context():
         out = fx.send_audio(
             decision_id="d1",
