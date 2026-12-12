@@ -461,3 +461,25 @@ def test_run_demo_success_without_event_projection(monkeypatch):
         SimpleNamespace(execute=lambda envelope: SimpleNamespace(ok=True)),
         ["not-projected"],
     )
+
+
+@pytest.mark.parametrize("fail_at_gate", [False, True])
+def test_main_closes_owned_runtime_stack(monkeypatch, fail_at_gate):
+    install_main_dependencies(monkeypatch, env=Env({"RUN_MODE": "telegram"}))
+    ep = telegram_ep()
+    stack = Mock()
+    values = list(ep.build_system.return_value)
+    values[5] = stack
+    ep.build_system.return_value = tuple(values)
+    monkeypatch.setattr(sut, "_telegram_ep", lambda: ep)
+    monkeypatch.setattr(sut, "_resolve_runtime_tenant_id", lambda event_log: "tenant-a")
+    gate = install_hard_gate(monkeypatch)
+    if fail_at_gate:
+        gate.side_effect = RuntimeError("gate rejected")
+        with pytest.raises(RuntimeError, match="gate rejected"):
+            sut.main()
+        ep.run_telegram.assert_not_called()
+    else:
+        sut.main()
+        ep.run_telegram.assert_called_once()
+    stack.close.assert_called_once_with()

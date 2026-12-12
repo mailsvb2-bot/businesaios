@@ -166,29 +166,34 @@ def main() -> None:
     core, executor, event_log, event_store, payment_outbox, stack, learning_job = ep.build_system()
 
     try:
-        tenant_id = _resolve_runtime_tenant_id(event_log)
-    except (AttributeError, TypeError, ValueError) as e:
-        exception_throttled(log, key="main.tenant_id", msg=f"event_log wiring failed: {e}")
-        tenant_id = env_str("TENANT_ID", "").strip()
-    if not tenant_id:
-        exception_throttled(log, key="main.tenant_id", msg="boot failure: tenant_id missing (event_log has no tenant_id and TENANT_ID env unset)")
-        normalize_env = _canonical_env().normalize_env
-        if normalize_env(env_str("APP_ENV", env_str("ENV", "dev"))) == "prod":
-            raise RuntimeError("boot failure: tenant_id required")
+        try:
+            tenant_id = _resolve_runtime_tenant_id(event_log)
+        except (AttributeError, TypeError, ValueError) as e:
+            exception_throttled(log, key="main.tenant_id", msg=f"event_log wiring failed: {e}")
+            tenant_id = env_str("TENANT_ID", "").strip()
+        if not tenant_id:
+            exception_throttled(log, key="main.tenant_id", msg="boot failure: tenant_id missing (event_log has no tenant_id and TENANT_ID env unset)")
+            normalize_env = _canonical_env().normalize_env
+            if normalize_env(env_str("APP_ENV", env_str("ENV", "dev"))) == "prod":
+                raise RuntimeError("boot failure: tenant_id required")
 
-    from runtime.boot.tenant_hard_gate import hard_gate
+        from runtime.boot.tenant_hard_gate import hard_gate
 
-    hard_gate(run_mode=run_mode, tenant_id=tenant_id, event_store=event_store, event_log=event_log)
+        hard_gate(run_mode=run_mode, tenant_id=tenant_id, event_store=event_store, event_log=event_log)
 
-    ep.run_telegram(
-        core=core,
-        executor=executor,
-        event_log=event_log,
-        event_store=event_store,
-        payment_outbox=payment_outbox,
-        stack=stack,
-        learning_job=learning_job,
-    )
+        ep.run_telegram(
+            core=core,
+            executor=executor,
+            event_log=event_log,
+            event_store=event_store,
+            payment_outbox=payment_outbox,
+            stack=stack,
+            learning_job=learning_job,
+        )
+    finally:
+        close = getattr(stack, "close", None)
+        if callable(close):
+            close()
 
 
 if __name__ == '__main__':
