@@ -23,7 +23,8 @@ def register_business_workspace_decision_routes(*, router: APIRouter, auth_bundl
     def learning_review(request: Request, policy_id: str, subject_id: str, experiment_id: str, metric_key: str, expected_evidence: str = "") -> dict:
         _, tenant_id, business_id = business_owner_scope(request=request, auth_bundle=auth_bundle, required_scope='provider_control_plane')
         from runtime.experiments.wiring import build_experiments_service
-        from core.learning_loop.service import DefaultLearningLoopService
+        from runtime.learning_loop import DefaultLearningLoopService
+        from runtime.handlers.learning_loop_run import LearningLoopRunHandler
 
         store = event_store
         if expected_evidence and (len(expected_evidence) != 64 or any(c not in "0123456789abcdef" for c in expected_evidence)):
@@ -35,7 +36,7 @@ def register_business_workspace_decision_routes(*, router: APIRouter, auth_bundl
         service = DefaultLearningLoopService(build_experiments_service(
             event_store=store, tenant_id=tenant_id, business_id=business_id,
         ))
-        return service.run(policy_id=policy_id, subject_id=subject_id, experiment_id=experiment_id, metric_key=metric_key, expected_evidence=expected_evidence)
+        return LearningLoopRunHandler(service).handle(policy_id=policy_id, subject_id=subject_id, experiment_id=experiment_id, metric_key=metric_key, expected_evidence=expected_evidence)
 
     @router.post('/business-workspace/decision-draft', tags=['business-workspace'])
     async def decision_draft(request: Request) -> dict:

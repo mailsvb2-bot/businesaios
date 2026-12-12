@@ -223,6 +223,16 @@ def test_learning_review_requires_owner_and_uses_session_scope(monkeypatch):
 
         return SimpleNamespace(learning_evidence=learning_evidence)
 
+    from runtime.handlers.learning_loop_run import LearningLoopRunHandler
+
+    handled = []
+    original_handle = LearningLoopRunHandler.handle
+
+    def observe_handle(self, **kwargs):
+        handled.append(kwargs)
+        return original_handle(self, **kwargs)
+
+    monkeypatch.setattr(LearningLoopRunHandler, 'handle', observe_handle)
     monkeypatch.setattr(wiring, 'build_experiments_service', build)
     args = dict(policy_id='p1', subject_id='user', experiment_id='exp1', metric_key='conversion')
     _authenticate_as(monkeypatch, _principal(scopes=()))
@@ -236,6 +246,7 @@ def test_learning_review_requires_owner_and_uses_session_scope(monkeypatch):
     assert result['status'] == 'insufficient_evidence'
     assert result['reason'] == 'experiment_evidence_unavailable'
     assert captured == dict(event_store=handlers.customer_event_store, tenant_id='tenant-session', business_id='business-session')
+    assert handled == [{**args, 'expected_evidence': ''}]
     empty_router = APIRouter()
     register_business_workspace_decision_routes(router=empty_router, auth_bundle=object(), projector=object())
     empty_endpoint = next(route.endpoint for route in empty_router.routes if route.path == '/business-workspace/learning-review')
