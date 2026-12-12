@@ -145,7 +145,7 @@ def test_route_action_has_closed_execute_once_advisory_contract() -> None:
 
     spec = SPECS[ACTION_ROUTE_LEAD_V1]
     assert spec.requires_idempotency_key is True
-    assert spec.execution_category == "advisory"
+    assert spec.execution_category == "internal_bookkeeping"
     assert spec.external_confirmation_mode == "not_required"
     assert spec.limits.kind == "general"
     assert spec.limits.per_tenant_per_min == 120
@@ -169,13 +169,20 @@ def test_route_action_has_closed_execute_once_advisory_contract() -> None:
         "selected_business_id": "business-a",
     }
     result = handle_route_lead(payload, effects, env)
+    assert result["ok"] is False
+    assert result["reason"] == "route_transport_unconfigured"
+    payload["delivery_channel"] = "crm"
+    payload["idempotency_key"] = "demand-route:request-1"
+    env.decision.tenant_id = "tenant-a"
+    calls = []
+    effects.persist_routed_lead = lambda **kwargs: calls.append(kwargs) or {"ok": True, "status": "delivered", "lead_id": "request-1"}
+    result = handle_route_lead(payload, effects, env)
+    assert result["status"] == "delivered"
+    assert calls == [{"decision_id": "decision-1", "correlation_id": "correlation-1", "tenant_id": "tenant-a", "business_id": "business-a", "request_id": "request-1", "idempotency_key": "demand-route:request-1"}]
+    payload["requires_manual_review"] = True
+    assert handle_route_lead(payload, effects, env)["status"] == "manual_review"
+    assert len(calls) == 1
 
-    assert result == {
-        "status": "advisory",
-        "decision_id": "decision-1",
-        "correlation_id": "correlation-1",
-        "route": payload,
-    }
 
 
 class _PolicyEnvelopeCore:

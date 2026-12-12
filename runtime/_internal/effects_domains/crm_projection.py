@@ -52,6 +52,35 @@ class CrmProjectionEffectsMixin:
                                     payload={"error": type(exc).__name__})
         return self.customer_registry
 
+    def persist_routed_lead(self, *, decision_id: str, correlation_id: str, tenant_id: str,
+                            business_id: str, request_id: str, idempotency_key: str) -> dict[str, Any]:
+        assert_called_from_executor()
+        from application.lead.registry import LeadRegistry
+        from application.organization.registry import active_businesses
+        from contracts.lead import LeadLifecycleStatus
+
+        store = getattr(self, "event_store", None)
+        claims = getattr(getattr(getattr(self, "message_registry", None), "_writer", None), "_claims", None)
+        if store is None or claims is None:
+            return {"ok": False, "status": "blocked", "reason": "lead_storage_unavailable"}
+        if not tenant_id or tenant_id == "demand_network" or tenant_id != getattr(self.event_log, "tenant_id", None):
+            return {"ok": False, "status": "blocked", "reason": "lead_tenant_scope_invalid"}
+        if not business_id or business_id not in active_businesses(store, tenant_id=tenant_id):
+            return {"ok": False, "status": "blocked", "reason": "lead_business_scope_invalid"}
+        if not request_id or not idempotency_key or not decision_id or not correlation_id:
+            return {"ok": False, "status": "blocked", "reason": "lead_identity_missing"}
+        registry = LeadRegistry(event_store=store, idempotency_store=claims)
+        lead = registry.create(
+            tenant_id=tenant_id, business_id=business_id, lead_id=request_id,
+            idempotency_key=idempotency_key, source="demand_route", status="new",
+            event_metadata={"decision_id": decision_id, "correlation_id": correlation_id},
+        )
+        if lead.lifecycle_status is not LeadLifecycleStatus.ACTIVE:
+            return {"ok": False, "status": "blocked", "reason": "lead_not_active"}
+        return {"ok": True, "status": "delivered", "lead_id": lead.lead_id,
+                "business_id": lead.business_id, "request_id": request_id,
+                "channel": "crm", "delivered_at_ms": lead.created_at_ms}
+
     def ensure_customer_identity(self, *, decision_id: str, correlation_id: str, tenant_id: str, business_id: str,
                                  channel: str, external_subject: str, display_name: str | None = None,
                                  customer_id: str | None = None) -> dict[str, Any]:

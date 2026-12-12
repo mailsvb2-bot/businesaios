@@ -85,6 +85,9 @@ class GuardedEffectsPort(EffectsPort):
     def poll_visual_creative(self, **kwargs):  # type: ignore[override]
         return self._forward("poll_visual_creative", **kwargs)
 
+    def persist_routed_lead(self, **kwargs):
+        return self._forward("persist_routed_lead", **kwargs)
+
     def ensure_customer_identity(self, **kwargs):  # type: ignore[override]
         return self._forward("ensure_customer_identity", **kwargs)
 
