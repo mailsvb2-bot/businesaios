@@ -74,6 +74,12 @@ def project_shape_config(root: Path) -> ProjectShapeConfig:
             rel
             for rel in (
                 "tests/unit",
+                "tests/canon_audit",
+                "tests/ci/test_active_test_index.py",
+                "tests/lock/test_boot_decision_core_singleton_lock.py",
+                "tests/lock/test_decision_singleton_execution_path_lock.py",
+                "tests/arch/test_lock_telegram_worldstate_single_path.py",
+                "tests/test_platform_control_center_service.py",
                 "tests/core",
                 SECURITY_TEST_TARGET,
                 "tests/growth",

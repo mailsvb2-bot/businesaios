@@ -26,7 +26,28 @@ def _receiver_name(node: ast.AST) -> str:
     return ""
 
 
+def _generic_annotations(tree: ast.AST) -> set[ast.Subscript]:
+    # Only imported ABC subscriptions in type positions. Runtime indexing remains evidence.
+    names = {
+        alias.asname or alias.name
+        for stmt in getattr(tree, "body", ())
+        if isinstance(stmt, ast.ImportFrom) and stmt.module in {"collections.abc", "typing"}
+        for alias in stmt.names if alias.name == "Container"
+    }
+    if not names:
+        return set()
+    return {
+        item for node in ast.walk(tree)
+        for annotation in (getattr(node, "annotation", None), getattr(node, "returns", None))
+        if annotation is not None
+        for item in ast.walk(annotation)
+        if isinstance(item, ast.Subscript) and isinstance(item.value, ast.Name)
+        and item.value.id in names and isinstance(item.slice, (ast.Name, ast.Attribute))
+    }
+
+
 def _evidence(tree: ast.AST) -> set[tuple[int, str]]:
+    generics = _generic_annotations(tree)
     evidence: set[tuple[int, str]] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef):
@@ -37,7 +58,7 @@ def _evidence(tree: ast.AST) -> set[tuple[int, str]]:
             if node.func.attr in LOOKUPS and _locator_name(_receiver_name(node.func.value)):
                 evidence.add((node.lineno, "service locator lookup"))
         elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
-            if _locator_name(_receiver_name(node.value)):
+            if node not in generics and _locator_name(_receiver_name(node.value)):
                 evidence.add((node.lineno, "service locator indexed lookup"))
     return evidence
 

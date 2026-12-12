@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from typing import List
-
 from canon.authority_registry import CANONICAL_AUTHORITY_OWNERS, CanonAuthority
 from tools.canon_audit.call_graph import CallEdge
 from tools.canon_audit.contracts import ArchitectureViolation
 from tools.canon_audit.registry import ManifestRegistry
+
+
+def _inside(module: str, *roots: str) -> bool:
+    return any(module == root or module.startswith(root + ".") for root in roots)
 
 
 def scan_owner_misuse(edges: list[CallEdge], registry: ManifestRegistry) -> list[ArchitectureViolation]:
@@ -21,11 +23,12 @@ def scan_owner_misuse(edges: list[CallEdge], registry: ManifestRegistry) -> list
         callee_module = edge.callee_ref.split(":")[0]
 
         if callee_module == decision_owner or callee_module.startswith(decision_owner + "."):
-            if not (caller_module.startswith("application.decision") or caller_module.startswith("application.headless") or caller_module.startswith("application.execution")):
+            if not _inside(caller_module, "application.decision", "application.headless", "application.execution"):
                 violations.append(ArchitectureViolation("CANON_OWNER_MISUSE_DECISION", f"Non-canonical decision caller: {edge.caller_fqname} -> {edge.callee_ref}", caller_module))
 
         if callee_module == effect_owner or callee_module.startswith(effect_owner + "."):
-            if not caller_module.startswith("runtime.execution"):
+            # Calls within the registered owner do not cross its boundary.
+            if not _inside(caller_module, effect_owner, "runtime.execution"):
                 violations.append(ArchitectureViolation("CANON_OWNER_MISUSE_EFFECT", f"Non-canonical effect caller: {edge.caller_fqname} -> {edge.callee_ref}", caller_module))
 
         if callee_module == memory_owner or callee_module.startswith(memory_owner + "."):
@@ -33,6 +36,6 @@ def scan_owner_misuse(edges: list[CallEdge], registry: ManifestRegistry) -> list
                 violations.append(ArchitectureViolation("CANON_OWNER_MISUSE_MEMORY", f"Memory owner called from forbidden zone: {edge.caller_fqname} -> {edge.callee_ref}", caller_module))
 
         if callee_module == evidence_owner or callee_module.startswith(evidence_owner + "."):
-            if caller_module.startswith("interfaces.") and not caller_module.startswith("interfaces.api"):
+            if _inside(caller_module, "interfaces") and not _inside(caller_module, "interfaces.api"):
                 violations.append(ArchitectureViolation("CANON_OWNER_MISUSE_EVIDENCE", f"Evidence owner called too early from interface zone: {edge.caller_fqname} -> {edge.callee_ref}", caller_module))
     return violations

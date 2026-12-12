@@ -5,6 +5,8 @@ import sys
 
 from scripts.ci.paths import repo_root
 
+TEST_ROOT = "tests"
+
 
 def run() -> tuple[bool, str]:
     root = repo_root()
@@ -16,7 +18,7 @@ def run() -> tuple[bool, str]:
         "-q",
         "-p",
         "pytest_asyncio.plugin",
-        "tests",
+        TEST_ROOT,
     ]
     outcome = subprocess.run(
         command,

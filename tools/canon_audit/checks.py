@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import List
 
 from canon.authority_registry import CANONICAL_AUTHORITY_OWNERS
 from canon.sealed_effect_policy import FORBIDDEN_EXTERNAL_EFFECT_LIBRARIES, SEALED_EFFECT_PREFIXES
@@ -108,9 +107,15 @@ def check_sealed_effects(import_edges: Iterable[ImportEdge]) -> list[Architectur
 
 def check_import_cycles(import_edges: Iterable[ImportEdge]) -> list[ArchitectureViolation]:
     violations: list[ArchitectureViolation] = []
-    for cycle in detect_cycles(internal_import_edges(import_edges)):
+    edges = internal_import_edges(import_edges)
+    contexts: dict[tuple[str, str], set[str]] = {}
+    for edge in edges:
+        contexts.setdefault((edge.source, edge.target), set()).add(edge.context)
+    for cycle in detect_cycles(edges):
         if len(cycle) > 2:
-            violations.append(ArchitectureViolation("CANON_IMPORT_CYCLE", f"Internal import cycle detected: {' -> '.join(cycle)}", cycle[0]))
+            kinds = ["/".join(sorted(contexts[pair])) for pair in zip(cycle[:-1], cycle[1:], strict=True)]
+            detail = f"Internal import cycle detected: {' -> '.join(cycle)} (edges: {', '.join(kinds)})"
+            violations.append(ArchitectureViolation("CANON_IMPORT_CYCLE", detail, cycle[0]))
     return violations
 
 
@@ -190,6 +195,7 @@ def _dedupe_violations(violations: Sequence[ArchitectureViolation]) -> list[Arch
 
 
 def run_canon_checks(project_root: Path, registry: ManifestRegistry | None = None, include_paths: Sequence[str] | None = FULL_CANON_INCLUDE_PATHS) -> ArchitectureReport:
+    project_root = project_root.resolve()
     registry = registry or ManifestRegistry.from_default_manifests()
     import_edges = build_import_graph(project_root, include_paths=include_paths)
     collectors = tuple(collect_flows(project_root, include_paths))
