@@ -50,13 +50,15 @@ def egress_permit(settings: dict[str, str], provider: str) -> str:
 
 def prepare_text(text: str, *, mode: str) -> tuple[str, bool]:
     """Donor prepare_sales_ai_text: normalise, bound, redact contacts unless standard."""
-    normalized = " ".join(str(text or "").replace("\x00", " ").split())[:MAX_TEXT]
+    if mode not in ("standard", "redacted"):
+        raise PermissionError("sales_ai_egress_mode_denied")
+    normalized = " ".join(str(text or "").replace("\x00", " ").split())
     if not normalized:
         raise ValueError("текст клиента пуст")
     if mode == "standard":
-        return normalized, False
+        return normalized[:MAX_TEXT], False
     out = _URL.sub("[URL]", _HANDLE.sub("[HANDLE]", redact_text(normalized).text))
-    return out, out != normalized
+    return out[:MAX_TEXT], out != normalized
 
 
 def prompt(lead: sl.Lead, text: str) -> tuple[str, str]:
@@ -87,7 +89,14 @@ def parse_analysis(raw: str) -> dict[str, Any]:
         raise ValueError("ответ ИИ не JSON") from exc
     if not isinstance(d, dict) or d.get("intent") not in INTENTS:
         raise ValueError("ответ ИИ: неизвестный intent")
-    reply = " ".join(str(d.get("reply") or "").split())
+    required = {"intent", "reply", "need_is_specific", "purchase_intent_explicit",
+                "explicit_human_request", "sensitive_context", "negative_sentiment",
+                "purchase_readiness", "confidence"}
+    if not required <= d.keys() or d.keys() - required - {"recommended_offer_kind"}:
+        raise ValueError("ответ ИИ: недопустимые поля")
+    if not isinstance(d["reply"], str):
+        raise ValueError("ответ ИИ: черновик не текст")
+    reply = " ".join(d["reply"].split())
     if not reply:
         raise ValueError("ответ ИИ без черновика")
     out = {
@@ -105,6 +114,8 @@ def parse_analysis(raw: str) -> dict[str, Any]:
     kind = str(d.get("recommended_offer_kind") or "none").strip().casefold()
     out["recommended_offer_kind"] = kind if kind in OFFER_KINDS else "none"
     out["reply"] = _URL.sub("", reply)[:MAX_REPLY].strip()
+    if not out["reply"]:
+        raise ValueError("ответ ИИ без черновика")
     return out
 
 

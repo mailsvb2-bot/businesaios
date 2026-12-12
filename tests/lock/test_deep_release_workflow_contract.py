@@ -58,3 +58,10 @@ def test_deep_release_persists_full_evidence_only_outside_pull_requests() -> Non
 
     assert "if: always() && github.event_name != 'pull_request'" in text
     assert "name: deep-release-${{ env.BAIOS_CI_TARGET_SHA }}" in text
+
+
+def test_ci_backup_encryption_roundtrip_precedes_restore_and_plain_dump_is_not_uploaded():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert text.index("encrypted_backup_roundtrip") < text.index("pg_restore --exit-on-error")
+    assert "!artifacts/ci/postgres_backup.dump" in text
+    assert '"encryption_scope": "ephemeral_ci_only"' in text

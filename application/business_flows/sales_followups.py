@@ -8,12 +8,11 @@ A customer reply cancels the pending follow-up (see ``sales.replay``).
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time
 from typing import Any
-from zoneinfo import ZoneInfo
 
+from advisory.funnel_intelligence import FollowupConstraintContext, assess_followup_constraints
 from application.business_flows import sales as sl
-from application.business_flows.automation_policy import in_quiet_hours
 from application.business_flows.projection import stable_id
 
 CANON_SALES_FOLLOWUPS = True
@@ -45,17 +44,18 @@ def delivery_fact(lead: sl.Lead, delivery: Any) -> dict[str, Any]:
 
 
 def allowed(lead: sl.Lead) -> bool:
-    return lead.source in CHANNELS and bool(lead.customer_id) and not lead.followup_suppressed
+    return not assess_followup_constraints(FollowupConstraintContext(
+        paid=lead.stage == sl.Stage.WON, lead_closed=lead.stage in CLOSED,
+        opted_out=lead.followup_suppressed,
+        channel_available=lead.source in CHANNELS and bool(lead.customer_id),
+    )).blocked
 
 
 def shift_out_of_night(due_ms: int, tz: str) -> int:
-    if not in_quiet_hours(due_ms, tz):
-        return due_ms
-    local = datetime.fromtimestamp(due_ms / 1000, UTC).astimezone(ZoneInfo(tz or "UTC"))
-    morning = local.replace(hour=8, minute=0, second=0, microsecond=0)
-    if local.hour >= 22:
-        morning += timedelta(days=1)
-    return int(morning.timestamp() * 1000)
+    now = datetime.fromtimestamp(due_ms / 1000, UTC)
+    result = assess_followup_constraints(FollowupConstraintContext(), now=now,
+                                         timezone_name=tz or "UTC", quiet_start=time(22), quiet_end=time(8))
+    return int(result.defer_until.timestamp() * 1000) if result.defer_until else due_ms
 
 
 def status(lead: sl.Lead) -> str:
@@ -122,7 +122,7 @@ def due(st: sl.State, *, now_ms: int) -> list[sl.Lead]:
     return [
         x
         for x in st.leads.values()
-        if x.followup_id and x.followup_due_ms <= now_ms and allowed(x) and x.stage not in CLOSED
+        if x.followup_id and x.followup_due_ms <= now_ms and allowed(x)
     ]
 
 

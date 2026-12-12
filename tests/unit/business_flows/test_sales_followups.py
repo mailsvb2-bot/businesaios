@@ -63,3 +63,17 @@ def test_customer_reply_cancels_pending_followup() -> None:
     }
     reply = {**added, "dedupe_key": "k2"}
     assert not sl.replay([added, planned, reply]).leads["l1"].followup_id
+
+
+def test_followup_advisory_blocks_closed_and_preserves_business_hours():
+    from dataclasses import replace
+
+    lead = _lead(followup_id="f", followup_due_ms=NOON)
+    assert sf.allowed(lead)
+    for blocked in (replace(lead, stage=sl.Stage.WON), replace(lead, stage=sl.Stage.LOST),
+                    replace(lead, followup_suppressed=True), replace(lead, customer_id="")):
+        assert not sf.allowed(blocked)
+        assert not sf.due(sl.State(leads={"l1": blocked}), now_ms=NOON)
+    for hour in (8, 21):
+        ms = int(datetime(2027, 3, 1, hour, tzinfo=UTC).timestamp() * 1000)
+        assert sf.shift_out_of_night(ms, "UTC") == ms
