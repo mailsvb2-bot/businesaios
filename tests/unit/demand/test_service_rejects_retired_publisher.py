@@ -8,7 +8,6 @@ from demand_os.demand_os_service import DemandOperatingSystemService
 from intent.client_intent_builder import ClientIntentBuilder
 from matching.match_engine import MatchEngine
 from routing.demand_router import DemandRouter
-from routing_execution.lead_delivery_dispatcher import LeadDeliveryDispatcher
 
 
 class Directory:

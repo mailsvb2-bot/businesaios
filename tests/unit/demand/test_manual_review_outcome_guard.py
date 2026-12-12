@@ -16,7 +16,6 @@ from intent.client_intent_builder import ClientIntentBuilder
 from lead_outcomes import LeadOutcomeRegistry
 from matching.match_engine import MatchEngine
 from routing.demand_router import DemandRouter
-from routing_execution.lead_delivery_dispatcher import LeadDeliveryDispatcher
 from supply_directory.business_directory import BusinessDirectory
 from supply_state.business_live_state_builder import BusinessLiveStateBuilder
 
