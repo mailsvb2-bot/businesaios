@@ -7,6 +7,7 @@ This module is intentionally small and deterministic.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from dataclasses import dataclass
@@ -85,7 +86,12 @@ class SurvivalController:
         cfg = self._config
 
         # Priority order: runtime death -> negative cashflow -> instability -> warning band -> normal
-        if not bool(m.runtime_alive):
+        if type(m.runtime_alive) is not bool or not all(
+            type(value) in (int, float) and math.isfinite(value)
+            for value in (m.cashflow, m.churn_rate, m.error_rate, m.policy_health)
+        ) or not all(0.0 <= value <= 1.0 for value in (m.churn_rate, m.error_rate, m.policy_health)):
+            verdict = SurvivalVerdict(False, SurvivalMode.CRITICAL, "invalid_survival_metrics")
+        elif not m.runtime_alive:
             verdict = SurvivalVerdict(
                 allow_execution=False,
                 mode=SurvivalMode.CRITICAL,

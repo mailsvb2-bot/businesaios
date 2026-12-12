@@ -240,3 +240,20 @@ def test_configured_minimum_cashflow(cashflow, allowed, reason):
 def test_negative_configured_floor_cannot_disable_negative_cashflow_guard():
     controller = SurvivalController(StubMetricsProvider(m(cashflow=-0.1)), SurvivalConfig(min_cashflow=-5.0))
     assert not controller.evaluate().allow_execution
+
+
+@pytest.mark.parametrize("field,value", [
+    ("cashflow", float("nan")), ("cashflow", float("inf")),
+    ("churn_rate", -0.01), ("error_rate", float("nan")),
+    ("policy_health", 1.01), ("runtime_alive", "false"),
+])
+def test_invalid_survival_metrics_never_authorize_execution(field, value):
+    from dataclasses import replace
+
+    controller = SurvivalController(StubMetricsProvider(replace(m(), **{field: value})))
+    verdict = controller.evaluate()
+    assert verdict.mode is SurvivalMode.CRITICAL
+    assert not verdict.allow_execution
+    assert verdict.reason == "invalid_survival_metrics"
+    assert not verdict.trigger_rollback
+    assert controller.last_verdict() == verdict
