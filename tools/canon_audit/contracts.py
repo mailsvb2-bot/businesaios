@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -11,6 +10,7 @@ class ArchitectureViolation:
     message: str
     subject: str
     severity: str = "error"
+    match_basis: str | None = None
 
 
 @dataclass(frozen=True)

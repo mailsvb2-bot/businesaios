@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import ast
 from collections.abc import Sequence
 from pathlib import Path
-from typing import List
 
 from canon.sealed_effect_policy import EFFECT_LITERAL_MARKERS, SEALED_EFFECT_PREFIXES
 from tools.canon_audit.contracts import ArchitectureViolation
@@ -19,8 +19,13 @@ def scan_effect_literals_outside_seal(root: Path, include_paths: Sequence[str] |
         module_name = module_name_from_path(root, file_path)
         if _is_sealed(module_name):
             continue
-        text = file_path.read_text(encoding="utf-8", errors="ignore").lower()
-        hits = [marker for marker in EFFECT_LITERAL_MARKERS if marker in text]
+        tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+        hits = {
+            marker for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes))
+            for marker in EFFECT_LITERAL_MARKERS
+            if marker in str(node.value).lower()
+        }
         if hits:
-            violations.append(ArchitectureViolation("CANON_EFFECT_LITERAL_OUTSIDE_SEAL", f"Effect/API literal markers outside sealed zone: {sorted(set(hits))}", module_name))
+            violations.append(ArchitectureViolation("CANON_EFFECT_LITERAL_OUTSIDE_SEAL", f"Effect/API literal markers outside sealed zone: {sorted(hits)}", module_name))
     return violations

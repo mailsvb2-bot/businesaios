@@ -443,12 +443,13 @@ def run_audit() -> IntegrityReport:
 
 def write_reports(report: IntegrityReport) -> None:
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    active_index = build_active_test_index()
     JSON_REPORT.write_text(
         json.dumps({
             "ok": report.ok,
             "scorecard": asdict(report.scorecard),
             "summary": report.summary,
-            "active_test_index": build_active_test_index().to_json(),
+            "active_test_index": active_index.to_json(),
             "findings": [asdict(f) for f in report.findings],
         }, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
@@ -456,16 +457,14 @@ def write_reports(report: IntegrityReport) -> None:
 
     lines = [
         "# BusinessAIOS Integrity Auditor",
-        "",
-        f"ok: `{report.ok}`",
-        "",
-        "## Scorecard",
-        "",
+        "Integrity rules only. Full Canon audit is scored separately.",
+        "", f"ok: `{report.ok}`", "", "## Scorecard", "",
     ]
     for key, value in asdict(report.scorecard).items():
         lines.append(f"- **{key}**: `{value}`")
-    active_index = build_active_test_index()
-    lines.extend(["", "## Active Test Index", ""])
+    lines.extend(["", "## Active Test Index", "",
+                  "Configured pytest paths before marker filtering. Keyword matches are candidates only.",
+                  "Execution and pass status require the corresponding test reports.", ""])
     lines.append(f"- **total_test_files**: `{active_index.inventory.total_test_files}`")
     lines.append(f"- **all_tests_gate_present**: `{active_index.inventory.all_tests_gate_present}`")
     lines.append(f"- **pytest_root**: `{active_index.inventory.pytest_root}`")
