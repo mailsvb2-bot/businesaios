@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,7 +13,8 @@ from intent.client_intent_builder import ClientIntentBuilder
 from lead_outcomes import LeadOutcomeRegistry
 from matching.match_engine import MatchEngine
 from routing.demand_router import DemandRouter
-from routing_execution.lead_delivery_dispatcher import LeadDeliveryDispatcher
+from contracts.matching.delivery_outcome import DeliveryOutcome
+from runtime.handlers.demand_route import handle_route_lead
 from supply_directory.business_directory import BusinessDirectory
 from supply_state.business_live_state_builder import BusinessLiveStateBuilder
 
@@ -45,21 +47,29 @@ def build_registered_demand_policy_issuer() -> CanonicalDemandPolicyIssuer:
 
 
 class _TestRouteExecutor:
+    """Exercise the production handler with explicit test-only CRM receipts."""
+
     def __init__(self, dispatcher):
         self.dispatcher = dispatcher
 
     def execute(self, envelope):
         payload = envelope.decision.payload
-        from demand_decision.canonical_decision_bridge import routing_decision_from_signed_envelope
-        decision = routing_decision_from_signed_envelope(request_id=payload["request_id"], envelope=envelope)
-        request = SimpleNamespace(request_id=decision.request_id)
-        delivery = self.dispatcher.dispatch(request=request, decision=decision)
-        status = "duplicate" if delivery.delivery_status == "duplicate" else "delivered"
-        return SimpleNamespace(ok=True, decision_id=envelope.decision.decision_id, output={
-            "ok": True, "status": status, "request_id": decision.request_id,
-            "business_id": decision.selected_business_id, "channel": decision.trace["delivery_channel"],
-            "delivered_at_ms": 1000 if status == "delivered" else None,
-        })
+
+        def persist(**kwargs):
+            from demand_decision.canonical_decision_bridge import routing_decision_from_signed_envelope
+            decision = routing_decision_from_signed_envelope(request_id=payload["request_id"], envelope=envelope)
+            request = SimpleNamespace(request_id=decision.request_id)
+            delivery = self.dispatcher.dispatch(request=request, decision=decision) if self.dispatcher is not None else DeliveryOutcome(
+                request_id=decision.request_id, business_id=decision.selected_business_id,
+                delivery_status="delivered", channel="crm", delivered_at_ms=1000,
+            )
+            return {"ok": delivery.delivery_status in {"delivered", "duplicate"},
+                    "status": delivery.delivery_status, "request_id": delivery.request_id,
+                    "business_id": delivery.business_id, "channel": delivery.channel,
+                    "delivered_at_ms": delivery.delivered_at_ms}
+
+        output = handle_route_lead(payload, SimpleNamespace(persist_routed_lead=persist), envelope)
+        return SimpleNamespace(ok=output["ok"], decision_id=envelope.decision.decision_id, output=output)
 
 
 def build_demand_os_service(
@@ -72,6 +82,8 @@ def build_demand_os_service(
     resolved_directory = directory or BusinessDirectory()
     if directory is None and seed_defaults:
         resolved_directory.seed_defaults()
+    for profile in resolved_directory.list_profiles():
+        resolved_directory.add_profile(replace(profile, notification_channels=("crm",)))
     state_builder = BusinessLiveStateBuilder()
     return DemandOperatingSystemService(
         demand_capture_service=DemandCaptureService(),
@@ -85,7 +97,7 @@ def build_demand_os_service(
         ),
         demand_decision_publisher=None,
         decision_core=build_registered_demand_policy_issuer(),
-        executor=_TestRouteExecutor(dispatcher or LeadDeliveryDispatcher()),
+        executor=_TestRouteExecutor(dispatcher),
         tenant_id="test-tenant",
         lead_outcome_registry=registry or LeadOutcomeRegistry(),
         closed_loop_optimizer=ClosedLoopOptimizer(),

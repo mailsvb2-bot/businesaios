@@ -41,6 +41,8 @@ def build_runtime_demand_os(*, core, executor, event_store, tenant_id, state_sna
     from lead_outcomes import LeadOutcomeRegistry
     from runtime.platform.client_outcome_persistence import ClientOutcomePersistenceOwner
 
+    if event_store is None or state_snapshot_store is None:
+        raise ValueError('canonical demand data owners required')
     directory = BusinessDirectory.from_event_store(event_store=event_store, tenant_id=tenant_id)
     state_builder = BusinessLiveStateBuilder(event_store=event_store, tenant_id=tenant_id,
                                             state_snapshot_store=state_snapshot_store)

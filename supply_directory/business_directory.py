@@ -15,6 +15,8 @@ class BusinessDirectory:
 
     @classmethod
     def from_event_store(cls, *, event_store, tenant_id: str):
+        if event_store is None:
+            raise ValueError("demand_directory_event_store_required")
         if not tenant_id or tenant_id == "demand_network":
             raise ValueError("demand_directory_tenant_required")
         directory = cls()
