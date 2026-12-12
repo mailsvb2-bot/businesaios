@@ -105,3 +105,24 @@ def test_system_boot_surface_wires_and_owns_canonical_business_event_store(monke
 
     surface.dependency_container.shutdown()
     assert stack.closed is True
+
+
+def test_system_boot_readiness_uses_real_shared_observability():
+    from adapters.api.fastapi.router_adapter import _resolve_runtime_orchestrator
+    from observability.event_bus import EventBus
+    from observability.metrics import CounterStore
+    from observability.tracing import Tracer
+
+    surface = build_system_boot_surface()
+    container = surface.dependency_container
+    action_log = container.action_audit_log()
+    decision_log = container.decision_audit_log()
+    runtime = _resolve_runtime_orchestrator(
+        container, action_audit_log=action_log, decision_audit_log=decision_log,
+    )
+    for name, kind in (("event_bus", EventBus), ("metrics", CounterStore), ("tracer", Tracer)):
+        service = runtime.services.get(name)
+        assert isinstance(service, kind)
+        assert service is container.shared_observability[name]
+    assert runtime.components.get("action_audit_log") is action_log
+    assert runtime.components.get("decision_audit_log") is decision_log
