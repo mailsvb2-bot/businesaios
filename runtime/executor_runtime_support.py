@@ -73,7 +73,7 @@ def build_runtime_infra(**kwargs):
 
 
 
-def build_executor_effects_bundle(*, event_log, policy_registry, infra, message_registry=None):
+def build_executor_effects_bundle(*, event_log, policy_registry, infra, message_registry=None, lead_registry=None):
     return build_runtime_executor_effects(
         event_log=event_log,
         policy_registry=policy_registry,
@@ -85,6 +85,7 @@ def build_executor_effects_bundle(*, event_log, policy_registry, infra, message_
         messaging_policy_event_store=infra.messaging_policy_store,
         messaging_policy_read_service=infra.messaging_policy_reader,
         message_registry=message_registry,
+        lead_registry=lead_registry,
         http_transport=infra.http_transport,
         effect_router=infra.effect_router,
         event_store=getattr(infra, "event_store", None),
@@ -254,11 +255,16 @@ def build_executor_state(
         if getattr(infra, "event_store", None) is not None
         else None
     )
+    from application.lead.registry import LeadRegistry
+
+    lead_registry = (LeadRegistry(event_store=infra.event_store, idempotency_store=reliability.idempotency_store)
+                     if message_registry is not None else None)
     effects_bundle = build_executor_effects_bundle(
         event_log=event_log,
         policy_registry=policy_registry,
         infra=infra,
         message_registry=message_registry,
+        lead_registry=lead_registry,
     )
     return RuntimeExecutorState(
         ports=ports,
