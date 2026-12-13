@@ -35,7 +35,14 @@ test("owner creates and publishes a multi-lesson program through the canonical c
   await panel.getByLabel("Название урока").fill("Вводный урок");
   await panel.getByLabel("Ссылка HTTPS или идентификатор сохранённого материала")
     .fill("https://example.org/lesson-one");
-  await panel.getByRole("button", { name: "Добавить урок" }).click();
+  // Complete the focused edit before the real pointer action: mobile WebKit
+  // may reposition the viewport while dismissing the input focus.
+  await panel.getByLabel("Ссылка HTTPS или идентификатор сохранённого материала").press("Tab");
+  const addLesson = panel.getByRole("button", { name: "Добавить урок", exact: true });
+  await expect(addLesson).toBeEnabled();
+  await addLesson.scrollIntoViewIfNeeded();
+  await addLesson.click();
+  await expect(panel.getByLabel("Название урока")).toHaveCount(2);
   await panel.getByLabel("Название урока").nth(1).fill("Практическое занятие");
   await panel.getByLabel("Тип материала").nth(1).selectOption("task");
   await panel.getByLabel("Ссылка HTTPS или идентификатор сохранённого материала")
