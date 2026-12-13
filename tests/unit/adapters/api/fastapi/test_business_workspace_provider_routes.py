@@ -223,16 +223,16 @@ def test_learning_review_requires_owner_and_uses_session_scope(monkeypatch):
 
         return SimpleNamespace(learning_evidence=learning_evidence)
 
-    from runtime.handlers.learning_loop_run import LearningLoopRunHandler
+    from runtime.learning_loop import DefaultLearningLoopService
 
     handled = []
-    original_handle = LearningLoopRunHandler.handle
+    original_handle = DefaultLearningLoopService.run
 
     def observe_handle(self, **kwargs):
         handled.append(kwargs)
         return original_handle(self, **kwargs)
 
-    monkeypatch.setattr(LearningLoopRunHandler, 'handle', observe_handle)
+    monkeypatch.setattr(DefaultLearningLoopService, 'run', observe_handle)
     monkeypatch.setattr(wiring, 'build_experiments_service', build)
     args = dict(policy_id='p1', subject_id='user', experiment_id='exp1', metric_key='conversion')
     _authenticate_as(monkeypatch, _principal(scopes=()))
