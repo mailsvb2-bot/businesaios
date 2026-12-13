@@ -54,21 +54,17 @@ def build_system_boot_surface(
     resolved_config_surface = config_surface or build_bootstrap_config_surface()
     resolved_security_surface = security_surface or (runtime_surface.security_surface if runtime_surface is not None else build_security_boot_surface(config_surface=resolved_config_surface))
     app_boot_surface = build_app_boot_surface(config_surface=resolved_config_surface)
-    resolved_shared = dict(shared_observability or {})
-    if runtime_surface is not None:
-        resolved_shared = runtime_surface.shared_runtime_payload() | resolved_shared
-    else:
-        resolved_shared = (
-            build_runtime_boot_surface(config_surface=resolved_config_surface, security_surface=resolved_security_surface).shared_runtime_payload()
-            | resolved_shared
-        )
+    resolved_runtime = runtime_surface or build_runtime_boot_surface(
+        config_surface=resolved_config_surface, security_surface=resolved_security_surface,
+    )
+    resolved_shared = resolved_runtime.shared_runtime_payload() | dict(shared_observability or {})
 
     from observability.metrics import InMemoryMetrics
 
     metrics = resolved_shared.get("metrics")
     if not isinstance(metrics, InMemoryMetrics):
         raise ValueError("system boot requires canonical API-capable metrics owner")
-    if runtime_surface is not None and metrics is not runtime_surface.orchestrator.services.get("metrics"):
+    if metrics is not resolved_runtime.orchestrator.services.get("metrics"):
         raise ValueError("system boot cannot replace runtime metrics owner")
     if metrics.tenant_registry is not resolved_shared.get("tenant_metrics_registry"):
         raise ValueError("system boot metrics tenant registry mismatch")

@@ -165,3 +165,11 @@ def test_system_boot_rejects_replacement_runtime_metrics():
     runtime = build_runtime_boot_surface()
     with pytest.raises(ValueError, match="cannot replace runtime metrics owner"):
         build_system_boot_surface(runtime_surface=runtime, shared_observability={"metrics": InMemoryMetrics()})
+
+
+def test_default_system_boot_rejects_replacement_runtime_metrics():
+    import pytest
+    from observability.metrics import InMemoryMetrics
+
+    with pytest.raises(ValueError, match="cannot replace runtime metrics owner"):
+        build_system_boot_surface(shared_observability={"metrics": InMemoryMetrics()})
