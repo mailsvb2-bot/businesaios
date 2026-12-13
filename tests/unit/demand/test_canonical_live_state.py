@@ -1,11 +1,10 @@
 from types import SimpleNamespace
 
-from supply_state.canonical_live_state import read_live_state
+import supply_state
+from supply_state import read_live_state
 
 
 def test_canonical_supply_uses_scoped_facts_and_denies_unknown_scores(monkeypatch):
-    from supply_state import canonical_live_state
-
     calls = []
 
     def facts(store, **kwargs):
@@ -14,7 +13,7 @@ def test_canonical_supply_uses_scoped_facts_and_denies_unknown_scores(monkeypatc
             return [{"step": "slot_opened", "slot_id": "a", "starts_at_ms": 2000, "duration_min": 60}]
         return []
 
-    monkeypatch.setattr(canonical_live_state, "flow_payloads", facts)
+    monkeypatch.setattr(supply_state, "flow_payloads", facts)
     state = read_live_state(event_store=object(),
                             snapshot_store=SimpleNamespace(load_latest=lambda **kwargs: None),
                             tenant_id="t", business_id="b", now_ms=1000)

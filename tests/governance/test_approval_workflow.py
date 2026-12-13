@@ -121,8 +121,11 @@ def test_approval_workflow_rejects_role_outside_required_groups() -> None:
         )
 
 
-def test_approval_workflow_expires_cleanly() -> None:
+def test_approval_workflow_expires_cleanly(monkeypatch) -> None:
     workflow = build_workflow()
+    created = utc_now()
+    expires = created + timedelta(seconds=1)
+    monkeypatch.setattr('governance.approval_workflow.utc_now', lambda: expires)
     workflow.submit(
         ApprovalRequest(
             approval_id="ap-4",
@@ -132,12 +135,10 @@ def test_approval_workflow_expires_cleanly() -> None:
             requested_by="requester",
             reason="late approval",
             required_role_groups=((RoleId.OWNER,),),
-            expires_at=utc_now() + timedelta(milliseconds=1),
+            created_at=created,
+            expires_at=expires,
         )
     )
-
-    import time
-    time.sleep(0.01)
 
     record = workflow.decide(
         ApprovalDecision(

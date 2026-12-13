@@ -9,8 +9,7 @@ from adapters.api.fastapi.dependencies import FastAPIDependencyContainer
 from bootstrap.app_boot_result import AppBootResult
 from bootstrap.app_boot_surface import AppBootSurface, build_app_boot_surface
 from bootstrap.bootstrap_config_surface import BootstrapConfigSurface, build_bootstrap_config_surface
-from bootstrap.runtime_boot import RuntimeBootSurface
-from boot.observability_boot import build_observability_surface
+from bootstrap.runtime_boot import RuntimeBootSurface, build_runtime_boot_surface
 from bootstrap.security_boot_surface import SecurityBootSurface, build_security_boot_surface
 from entrypoints.api.fastapi_app_factory import create_fastapi_app
 
@@ -60,8 +59,7 @@ def build_system_boot_surface(
         resolved_shared = runtime_surface.shared_runtime_payload() | resolved_shared
     else:
         resolved_shared = (
-            build_observability_surface(config_surface=resolved_config_surface).payload()
-            | resolved_security_surface.shared_runtime_payload()
+            build_runtime_boot_surface(config_surface=resolved_config_surface, security_surface=resolved_security_surface).shared_runtime_payload()
             | resolved_shared
         )
 

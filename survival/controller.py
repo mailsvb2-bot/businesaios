@@ -86,12 +86,7 @@ class SurvivalController:
         cfg = self._config
 
         # Priority order: runtime death -> negative cashflow -> instability -> warning band -> normal
-        if type(m.runtime_alive) is not bool or not all(
-            type(value) in (int, float) and math.isfinite(value)
-            for value in (m.cashflow, m.churn_rate, m.error_rate, m.policy_health)
-        ) or not all(0.0 <= value <= 1.0 for value in (m.churn_rate, m.error_rate, m.policy_health)):
-            verdict = SurvivalVerdict(False, SurvivalMode.CRITICAL, "invalid_survival_metrics")
-        elif not m.runtime_alive:
+        if m.runtime_alive is False:
             verdict = SurvivalVerdict(
                 allow_execution=False,
                 mode=SurvivalMode.CRITICAL,
@@ -99,7 +94,7 @@ class SurvivalController:
                 trigger_rollback=True,
                 trigger_safe_offers=True,
             )
-        elif float(m.cashflow) < max(0.0, float(cfg.min_cashflow)):
+        elif m.runtime_alive is True and type(m.cashflow) in (int, float) and math.isfinite(m.cashflow) and m.cashflow < max(0.0, float(cfg.min_cashflow)):
             verdict = SurvivalVerdict(
                 allow_execution=False,
                 mode=SurvivalMode.CRITICAL,
@@ -107,6 +102,11 @@ class SurvivalController:
                 trigger_rollback=True,
                 trigger_safe_offers=True,
             )
+        elif type(m.runtime_alive) is not bool or not all(
+            type(value) in (int, float) and math.isfinite(value)
+            for value in (m.cashflow, m.churn_rate, m.error_rate, m.policy_health)
+        ) or not all(0.0 <= value <= 1.0 for value in (m.churn_rate, m.error_rate, m.policy_health)):
+            verdict = SurvivalVerdict(False, SurvivalMode.CRITICAL, "invalid_survival_metrics")
         elif (
             float(m.churn_rate) > float(cfg.max_churn)
             or float(m.error_rate) > float(cfg.max_error_rate)

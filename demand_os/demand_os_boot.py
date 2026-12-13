@@ -46,18 +46,18 @@ def build_runtime_demand_os(*, core, executor, event_store, tenant_id, state_sna
     directory = BusinessDirectory.from_event_store(event_store=event_store, tenant_id=tenant_id)
     state_builder = BusinessLiveStateBuilder(event_store=event_store, tenant_id=tenant_id,
                                             state_snapshot_store=state_snapshot_store)
-    registry = DemandOsRegistry()
-    for name, value in (
-        ('tenant_id', tenant_id),
-        ('lead_outcome_registry', LeadOutcomeRegistry(backend=ClientOutcomePersistenceOwner.default().registry(f'lead_outcome:{tenant_id}'))),
-        ('demand_capture_service', DemandCaptureService()),
-        ('client_intent_builder', ClientIntentBuilder()),
-        ('business_live_state_builder', state_builder),
-        ('business_directory', directory),
-        ('match_engine', MatchEngine()),
-        ('demand_router', DemandRouter(business_directory=directory, business_live_state_builder=state_builder)),
-        (RuntimeServiceName.DECISION_CORE, core),
-        (RuntimeServiceName.ACTION_EXECUTOR, executor),
-    ):
-        registry.register(name, value)
-    return boot_demand_os(registry)
+    return DemandOperatingSystemService(
+        tenant_id=tenant_id,
+        lead_outcome_registry=LeadOutcomeRegistry(
+            backend=ClientOutcomePersistenceOwner.default().registry(f'lead_outcome:{tenant_id}'),
+        ),
+        demand_capture_service=DemandCaptureService(),
+        client_intent_builder=ClientIntentBuilder(),
+        business_live_state_builder=state_builder,
+        business_directory=directory,
+        match_engine=MatchEngine(),
+        demand_router=DemandRouter(business_directory=directory, business_live_state_builder=state_builder),
+        demand_decision_publisher=None,
+        decision_core=core,
+        executor=executor,
+    )

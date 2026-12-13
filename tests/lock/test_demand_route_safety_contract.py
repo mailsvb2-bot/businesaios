@@ -19,7 +19,9 @@ def test_demand_route_has_one_closed_execution_and_safety_contract() -> None:
     assert "idempotency_key" in schema.required
     assert schema.field_types["idempotency_key"] is str
     assert runtime_spec.requires_idempotency_key is True
-    assert runtime_spec.execution_category == "advisory"
+    assert runtime_spec.execution_category == "internal_bookkeeping"
+    assert "tenant_id" in schema.required
+    assert schema.field_types["tenant_id"] is str
     assert runtime_spec.external_confirmation_mode == "not_required"
     assert ACTION_PROOF_EVENT[ACTION_ROUTE_LEAD_V1] == "decision_executed"
 
@@ -27,7 +29,7 @@ def test_demand_route_has_one_closed_execution_and_safety_contract() -> None:
     assert safety_spec.action_prefix == ACTION_ROUTE_LEAD_V1
     assert safety_spec.blast_financial_amount == 0.0
     assert safety_spec.blast_users_affected == 0
-    assert safety_spec.blast_records_affected == 0
+    assert safety_spec.blast_records_affected == 1
     assert safety_spec.blast_services_touched == 0
     assert safety_spec.default_estimated_cost == 0.0
     assert safety_spec.approval_required is False

@@ -45,7 +45,7 @@ class DemandOperatingSystemService:
             'match_engine': match_engine,
             'demand_router': demand_router,
             RuntimeServiceName.DECISION_CORE: decision_core,
-            'action_executor': executor,
+            RuntimeServiceName.ACTION_EXECUTOR: executor,
         })
         if not readiness.ready:
             raise ValueError(f'demand os not ready: {readiness.detail}')

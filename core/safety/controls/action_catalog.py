@@ -37,7 +37,7 @@ def build_default_action_catalog() -> ActionSafetyCatalog:
             action_prefix=ACTION_ROUTE_LEAD_V1,
             blast_financial_amount=0.0,
             blast_users_affected=0,
-            blast_records_affected=0,
+            blast_records_affected=1,
             blast_services_touched=0,
             default_estimated_cost=0.0,
             approval_required=False,

@@ -69,7 +69,7 @@ class ApprovalWorkflow:
         if decision.tenant_id != request.tenant_id:
             raise RuntimeError("cross-tenant approval decision is forbidden")
 
-        if request.expires_at is not None and utc_now() > request.expires_at:
+        if request.expires_at is not None and utc_now() >= request.expires_at:
             expired = replace(record, status=ApprovalStatus.EXPIRED, final_reason="expired")
             saved = self._store.save(expired, expected=record)
             self._emit_audit({
