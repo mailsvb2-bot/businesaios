@@ -54,11 +54,9 @@ class AutoDeployGuard:
 
         # Clamp rollout percentage to a safe maximum.
         pct = proposal.get("rollout_pct", 10)
-        try:
-            pct_i = int(pct)
-        except Exception:
-            pct_i = 10
-        pct_i = max(1, min(int(self._max_rollout_pct), pct_i))
+        if type(pct) is not int or not 0 <= pct <= 100:
+            return AutoDeployVerdict(ok=False, reason="invalid_rollout_pct")
+        pct_i = max(0, min(self._max_rollout_pct, pct))
 
         if kind == "deploy" and not proposal.get("candidate_policy_id"):
             return AutoDeployVerdict(ok=False, reason="missing_candidate")

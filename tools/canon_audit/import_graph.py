@@ -92,7 +92,10 @@ def parse_imports_for_file(root: Path, file_path: Path) -> list[ImportEdge]:
                 if not node.module:
                     continue
                 target = node.module
-            if target:
+            if target == "urllib":
+                for alias in node.names:
+                    edges.append(ImportEdge(source=source_module, target=f"urllib.{alias.name}", context=context))
+            elif target:
                 edges.append(ImportEdge(source=source_module, target=target, context=context))
     return edges
 

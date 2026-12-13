@@ -12,6 +12,7 @@ from config.risk_evaluation_policy import (
     DEFAULT_CANONICAL_DECISION_BRIDGE_POLICY,
 )
 from config.routing_limits import MAX_RUNNER_UPS
+from contracts.matching.delivery_outcome import DeliveryOutcome
 from contracts.matching.routing_decision import RoutingDecision
 from core.actions.names import ACTION_ROUTE_LEAD_V1
 from core.constraints.decision import DecisionConstraints
@@ -19,6 +20,10 @@ from demand_decision.decision_package_validator import DecisionPackageValidator
 from kernel.decision_candidate import DecisionCandidate
 from kernel.world_state import WorldStateV1
 from runtime.decision_gateway import issue_runtime_decision
+from runtime.execution.execution_path_lock import (
+    execute_locked_decision,
+    lock_execution_envelope,
+)
 from shared.numbers import coerce_float
 
 CANON_DEMAND_BRIDGE_ADAPTS_SIGNED_ROUTE_DECISION = True
@@ -146,8 +151,9 @@ def routing_decision_from_signed_envelope(
 
 
 class CanonicalDemandDecisionBridge:
-    def __init__(self, *, decision_core: object) -> None:
+    def __init__(self, *, decision_core: object, tenant_id: str | None = None) -> None:
         self._decision_core = decision_core
+        self._tenant_id = tenant_id
         self._validator = DecisionPackageValidator()
 
     def _candidate_from_routing(
@@ -228,7 +234,7 @@ class CanonicalDemandDecisionBridge:
             getattr(request, "customer_id", "") or request_id
         ).strip()
         tenant_id = str(
-            getattr(request, "tenant_id", "") or "demand_network"
+            self._tenant_id or getattr(request, "tenant_id", "") or "demand_network"
         ).strip()
         return WorldStateV1(
             schema_version=1,
@@ -277,6 +283,38 @@ class CanonicalDemandDecisionBridge:
     decide = evaluate
 
     def issue(self, *, request, routing_preparation) -> RoutingDecision:
+        decision, _ = self._issue_with_envelope(request=request, routing_preparation=routing_preparation)
+        return decision
+
+    def execute_route(self, *, request, routing_preparation, executor):
+        if not self._tenant_id or self._tenant_id == "demand_network":
+            raise ValueError("demand_execution_tenant_required")
+        decision, envelope = self._issue_with_envelope(request=request, routing_preparation=routing_preparation)
+        signed = envelope.decision.payload
+        if signed.get("tenant_id") != self._tenant_id or signed.get("request_id") != decision.request_id:
+            raise RuntimeError("demand_route_signed_scope_mismatch")
+        if decision.requires_manual_review:
+            return decision, None
+        if signed.get("requires_manual_review") is not False or signed.get("delivery_channel") != "crm":
+            raise RuntimeError("demand_route_signed_delivery_invalid")
+        result = execute_locked_decision(executor=executor, locked_path=lock_execution_envelope(envelope=envelope))
+        output = getattr(result, "output", None)
+        if getattr(result, "ok", None) is not True or not isinstance(output, dict):
+            raise RuntimeError("demand_route_execution_failed")
+        if (output.get("ok") is not True or output.get("request_id") != decision.request_id
+                or output.get("business_id") != decision.selected_business_id
+                or getattr(result, "decision_id", None) != decision.trace["decision_id"]
+                or output.get("channel") != decision.trace.get("delivery_channel")
+                or output.get("status") not in {"delivered", "duplicate"}):
+            raise RuntimeError("demand_route_receipt_invalid")
+        delivered_at = output.get("delivered_at_ms")
+        if output["status"] == "delivered" and (type(delivered_at) is not int or delivered_at <= 0):
+            raise RuntimeError("demand_route_receipt_timestamp_invalid")
+        return decision, DeliveryOutcome(decision.request_id, decision.selected_business_id,
+            output["status"], output["channel"], "canonical_executor_receipt",
+            delivered_at if output["status"] == "delivered" else None)
+
+    def _issue_with_envelope(self, *, request, routing_preparation):
         prepared = dict(routing_preparation)
         request_id = str(getattr(request, "request_id", "") or "")
         if not request_id:
@@ -344,7 +382,7 @@ class CanonicalDemandDecisionBridge:
             preferred_channels=preferred_channels,
             blocked_count=blocked_count,
             manual_review_reason=manual_review_reason,
-        )
+        ), envelope
 
 
 __all__ = [

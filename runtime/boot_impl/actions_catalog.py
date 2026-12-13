@@ -169,7 +169,6 @@ ADVISORY_ACTIONS: frozenset[str] = frozenset(
         "behavior_graph_node@v1",
         "behavior_graph_path@v1",
         "poll_telegram_updates@v1",
-        ACTION_ROUTE_LEAD_V1,
         "telegram_self_check@v1",
         "visual_creative_poll@v1",
     }

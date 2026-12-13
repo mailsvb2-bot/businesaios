@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import sys
+import time
 
 CANON_SERVER_PROFILE_RUNNER = True
 
@@ -15,15 +17,20 @@ def _run_api() -> int:
     os.environ.setdefault('HEALTH_HOST', '0.0.0.0')
     host = _env('API_HOST', '0.0.0.0')
     port = int(_env('API_PORT', '8000'))
+    started = time.monotonic()
+    print('api_boot: importing uvicorn', file=sys.stderr, flush=True)
     try:
         import uvicorn
     except Exception as exc:  # pragma: no cover
         raise SystemExit(f'api_profile_requires_uvicorn:{type(exc).__name__}:{exc}') from exc
 
+    print('api_boot: importing system bootstrap', file=sys.stderr, flush=True)
     from bootstrap.system_boot_surface import build_system_boot_surface
 
+    print('api_boot: building system surface', file=sys.stderr, flush=True)
     surface = build_system_boot_surface()
     app = surface.http_app
+    print(f'api_boot: surface ready elapsed_s={time.monotonic() - started:.3f}', file=sys.stderr, flush=True)
     uvicorn.run(app, host=host, port=port)
     return 0
 

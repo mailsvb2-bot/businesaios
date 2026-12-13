@@ -64,6 +64,9 @@ class _Rollout:
 
 
 class _DecisionCore:
+    def shadow_rollout_status(self, *args, **kwargs):
+        return {'registered': True, 'promotable': True}
+
     def issue(self, ws):
         return type(
             "Env",

@@ -159,3 +159,27 @@ def test_factory_name_evidence_keeps_all_candidates(tmp_path: Path) -> None:
     findings = scan_factory_resolution_risks(edges)
     assert [v.match_basis for v in findings] == ["symbol", "module", "caller_scope"]
     assert all(v.code == "CANON_FACTORY_RESOLUTION_RISK" for v in findings)
+
+
+def test_sealed_effects_distinguish_url_parsing_from_network(tmp_path: Path) -> None:
+    from tools.canon_audit.checks import check_sealed_effects
+    from tools.canon_audit.import_graph import build_import_graph
+
+    path = tmp_path / "consumer.py"
+    path.write_text(
+        "import urllib.parse\n"
+        "from urllib.parse import urlsplit\n"
+        "from urllib import parse as parser\n"
+        "from urllib import parse, request as network\n"
+        "import urllib.request\n"
+        "from urllib.request import urlopen\n"
+        "import urllib\n"
+        "from urllib import *\n"
+        "import socket\n", encoding="utf-8",
+    )
+    edges = build_import_graph(tmp_path)
+    findings = check_sealed_effects(edges)
+    assert len(findings) == 6
+    assert all("urllib.parse" not in item.message for item in findings)
+    assert sum("urllib.request" in item.message for item in findings) == 3
+    assert any("'urllib.*'" in item.message for item in findings)

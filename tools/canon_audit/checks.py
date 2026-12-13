@@ -98,6 +98,10 @@ def check_manifest_import_rules(registry: ManifestRegistry, import_edges: Iterab
 def check_sealed_effects(import_edges: Iterable[ImportEdge]) -> list[ArchitectureViolation]:
     violations: list[ArchitectureViolation] = []
     for edge in import_edges:
+        # URL parsing and encoding do not perform I/O. Keep bare urllib and
+        # every other urllib submodule subject to the existing seal.
+        if edge.target == "urllib.parse":
+            continue
         root_name = edge.target.split(".")[0]
         if root_name in FORBIDDEN_EXTERNAL_EFFECT_LIBRARIES:
             if not _startswith_any(edge.source, SEALED_EFFECT_PREFIXES):

@@ -76,7 +76,7 @@ def test_request_pipeline_rejects_mismatched_live_state_business_id() -> None:
         match_engine=MatchEngine(),
         router=Router(),
         decision_bridge=Bridge(),
-        delivery_dispatcher=Delivery(),
+        executor=Delivery(),
         snapshot=Snapshot(),
     )
     with pytest.raises(ValueError):

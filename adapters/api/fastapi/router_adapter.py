@@ -120,7 +120,10 @@ def _runtime_registry_get(registry: object, name: str) -> object:
     return getter(name)
 
 
-def _project_runtime_registry_to_readiness_orchestrator(registry: object) -> object | None:
+def _project_runtime_registry_to_readiness_orchestrator(
+    registry: object, *, dependency_container: FastAPIDependencyContainer,
+    action_audit_log: object, decision_audit_log: object,
+) -> object | None:
     names = _runtime_registry_names(registry)
     if not names:
         return None
@@ -138,25 +141,24 @@ def _project_runtime_registry_to_readiness_orchestrator(registry: object) -> obj
         else:
             services.register(name, value)
 
-    class _ReadinessComponent:
-        def __init__(self, name: str, backing: object | None = None) -> None:
-            self.name = name
-            self.backing = backing
-
-    observability = services.get('observability') if 'observability' in services else None
-    for required_service in ('event_bus', 'metrics', 'tracer'):
-        if required_service not in services:
-            services.register(required_service, _ReadinessComponent(required_service, backing=observability))
-    for required_component in ('decision_audit_log', 'action_audit_log'):
-        if required_component not in components:
-            components.register(required_component, _ReadinessComponent(required_component, backing=observability))
+    shared = dependency_container.shared_observability or {}
+    for name in ('event_bus', 'metrics', 'tracer'):
+        value = shared.get(name)
+        if name not in services and value is not None:
+            services.register(name, value)
+    for name, value in (('decision_audit_log', decision_audit_log), ('action_audit_log', action_audit_log)):
+        if name not in components and value is not None:
+            components.register(name, value)
 
     orchestrator = RuntimeOrchestrator(services=services, components=components)
     orchestrator.boot()
     return orchestrator
 
 
-def _resolve_runtime_orchestrator(dependency_container: FastAPIDependencyContainer | None) -> object | None:
+def _resolve_runtime_orchestrator(
+    dependency_container: FastAPIDependencyContainer | None, *,
+    action_audit_log: object, decision_audit_log: object,
+) -> object | None:
     if dependency_container is None:
         return None
     boot_result = dependency_container.boot_result
@@ -184,7 +186,10 @@ def _resolve_runtime_orchestrator(dependency_container: FastAPIDependencyContain
         return orchestrator
     registry = getattr(runtime, 'registry', None)
     if registry is not None:
-        return _project_runtime_registry_to_readiness_orchestrator(registry)
+        return _project_runtime_registry_to_readiness_orchestrator(
+            registry, dependency_container=dependency_container,
+            action_audit_log=action_audit_log, decision_audit_log=decision_audit_log,
+        )
     return None
 
 
@@ -199,7 +204,10 @@ def create_api_router(*, application_service: object, dependency_container: Fast
     )
     handler_bundle = runtime_api_bundle.handler_bundle
     handlers = handler_bundle.route_handlers
-    runtime_orchestrator = _resolve_runtime_orchestrator(dependency_container)
+    runtime_orchestrator = _resolve_runtime_orchestrator(
+        dependency_container, action_audit_log=shared_action_audit_log,
+        decision_audit_log=shared_decision_audit_log,
+    )
     health_handler = HealthHandler(
         application_service=application_service,
         startup_report=dependency_container.startup_events() if dependency_container is not None else (),

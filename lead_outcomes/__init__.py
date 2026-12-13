@@ -9,6 +9,7 @@ truth and must not become a second attribution/provenance model layer.
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from threading import RLock
 from typing import Any, Callable, Iterable
 
 from registry.base_registry import BaseRegistry
@@ -97,17 +98,38 @@ class LeadStatusTracker(FieldTracker):
         super().__init__(field_name='status', coercer=str)
 
 class LeadOutcomeRegistry(BaseRegistry):
-    def __init__(self) -> None:
-        super().__init__(kind='lead_outcome')
+    def __init__(self, *, backend=None) -> None:
+        super().__init__(kind='lead_outcome', backend=backend)
+        self._mutation_lock = RLock()
 
     def has(self, request_id: str) -> bool:
-        return str(request_id) in self.snapshot()
+        return self.maybe_get(str(request_id)) is not None
 
     def update(self, request_id: str, payload: dict[str, object]) -> None:
-        current = self.get(request_id) if self.has(request_id) else {}
-        row = dict(current)
-        row.update(dict(payload))
-        self.register(str(request_id), row)
+        self.mutate(request_id, lambda row: {**row, **payload})
+
+    def mutate(self, request_id: str, transition: Callable[[dict[str, object]], dict[str, object]]) -> dict[str, object]:
+        """Apply and validate the entire transition against the current row on every CAS retry."""
+        key = str(request_id)
+        if self._backend is None:
+            with self._mutation_lock:
+                row = transition(self.get(key))
+                self.register(key, row)
+                return dict(row)
+        for _ in range(16):
+            current = self._backend.maybe_get(key)
+            row = transition(dict(current or {}))
+            if row == current:
+                return dict(row)
+            if current is None:
+                try:
+                    self._backend.register_unique(key, row)
+                    return dict(row)
+                except ValueError:
+                    continue
+            if self._backend.compare_and_replace(key, current, row):
+                return dict(row)
+        raise RuntimeError('lead_outcome_concurrent_update')
 
     def get(self, request_id: str) -> dict[str, object]:
         try:
@@ -154,6 +176,11 @@ class OutcomeTimeline:
         raise TypeError('outcome timeline store must expose require/fetch/read/__getitem__')
 
     def append(self, registry, request_id: str, event: str) -> None:
+        if isinstance(registry, LeadOutcomeRegistry):
+            registry.mutate(request_id, lambda row: {
+                **row, 'timeline': [*(row.get('timeline') or []), str(event)],
+            })
+            return
         row = self._load_row(registry, request_id)
         timeline = list(row.get('timeline') or [])
         timeline.append(str(event))

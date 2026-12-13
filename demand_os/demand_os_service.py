@@ -23,7 +23,8 @@ class DemandOperatingSystemService:
         demand_router: object,
         demand_decision_publisher: object | None,
         decision_core: object | None = None,
-        lead_delivery_dispatcher: object,
+        executor: object,
+        tenant_id: str,
         demand_gravity_model: object | None = None,
         lead_outcome_registry: LeadOutcomeRegistry | None = None,
         closed_loop_optimizer: ClosedLoopOptimizer | None = None,
@@ -31,6 +32,8 @@ class DemandOperatingSystemService:
     ) -> None:
         if demand_decision_publisher is not None:
             raise ValueError('retired demand_decision_publisher cannot be wired into DemandOperatingSystemService')
+        if not tenant_id or tenant_id == 'demand_network':
+            raise ValueError('demand_execution_tenant_required')
         self._snapshot = DemandOsSnapshot()
         self._optimizer = closed_loop_optimizer or ClosedLoopOptimizer()
         self._outcomes = lead_outcome_registry or LeadOutcomeRegistry()
@@ -42,13 +45,13 @@ class DemandOperatingSystemService:
             'match_engine': match_engine,
             'demand_router': demand_router,
             RuntimeServiceName.DECISION_CORE: decision_core,
-            'lead_delivery_dispatcher': lead_delivery_dispatcher,
+            RuntimeServiceName.ACTION_EXECUTOR: executor,
         })
         if not readiness.ready:
             raise ValueError(f'demand os not ready: {readiness.detail}')
         if decision_core is None:
             raise RuntimeError('DecisionCore is required for final demand decisions')
-        decision_bridge = CanonicalDemandDecisionBridge(decision_core=decision_core)
+        decision_bridge = CanonicalDemandDecisionBridge(decision_core=decision_core, tenant_id=tenant_id)
         self._pipeline = DemandRequestPipeline(
             capture=demand_capture_service,
             intent_builder=client_intent_builder,
@@ -58,7 +61,7 @@ class DemandOperatingSystemService:
             match_engine=match_engine,
             router=demand_router,
             decision_bridge=decision_bridge,
-            delivery_dispatcher=lead_delivery_dispatcher,
+            executor=executor,
             snapshot=self._snapshot,
             event_log=event_log,
         )

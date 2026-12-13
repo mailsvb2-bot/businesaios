@@ -41,3 +41,29 @@ def test_lazy_factory_failure_is_attempted_once(monkeypatch):
 
 def test_no_event_store_no_registry():
     assert _Fx(None)._crm_registry() is None
+
+
+def test_routed_lead_requires_explicit_owner_and_never_uses_message_private_fields(monkeypatch):
+    from application.organization import registry as organizations
+    from contracts.lead import LeadLifecycleStatus
+
+    monkeypatch.setattr(cp, 'assert_called_from_executor', lambda: None)
+    fx = _Fx('STORE', 'CLAIMS')
+    fx.tenant_id = 'tenant-a'
+    args = dict(decision_id='decision-a', correlation_id='correlation-a',
+                tenant_id='tenant-a', business_id='business-a', request_id='request-a',
+                idempotency_key='demand-route:request-a')
+    assert fx.persist_routed_lead(**args)['reason'] == 'lead_storage_unavailable'
+    calls = []
+    fx.lead_registry = SimpleNamespace(create=lambda **kwargs: calls.append(kwargs) or SimpleNamespace(
+        lifecycle_status=LeadLifecycleStatus.ACTIVE, lead_id='request-a',
+        business_id='business-a', created_at_ms=123))
+    monkeypatch.setattr(organizations, 'active_businesses', lambda store, *, tenant_id: {'business-a': 'Business'})
+    assert fx.persist_routed_lead(**{**args, 'tenant_id': 'other'})['reason'] == 'lead_tenant_scope_invalid'
+    assert fx.persist_routed_lead(**{**args, 'business_id': 'other'})['reason'] == 'lead_business_scope_invalid'
+    assert not calls
+    receipt = fx.persist_routed_lead(**args)
+    assert receipt['status'] == 'delivered'
+    assert receipt['delivered_at_ms'] == 123
+    assert len(calls) == 1
+    assert calls[0]['event_metadata'] == {'decision_id': 'decision-a', 'correlation_id': 'correlation-a'}

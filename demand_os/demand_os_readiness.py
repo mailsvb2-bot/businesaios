@@ -19,7 +19,7 @@ REQUIRED_COMPONENTS = (
     'match_engine',
     'demand_router',
     RuntimeServiceName.DECISION_CORE,
-    'lead_delivery_dispatcher',
+    RuntimeServiceName.ACTION_EXECUTOR,
 )
 
 _METHOD_REQUIREMENTS: dict[str, tuple[str, ...]] = {
@@ -29,7 +29,7 @@ _METHOD_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     'business_directory': ('list_profiles',),
     'match_engine': ('build_bundle',),
     'demand_router': ('prepare',),
-    'lead_delivery_dispatcher': ('dispatch',),
+    RuntimeServiceName.ACTION_EXECUTOR: ('execute',),
 }
 _DECISION_CORE_METHOD_ALTERNATIVES: tuple[str, ...] = ('issue', 'decide')
 

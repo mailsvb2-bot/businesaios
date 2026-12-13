@@ -76,8 +76,12 @@ class EvolutionWorker:
                 handle_evolution_job(job)
                 try:
                     self._outbox.mark_done(jid)
-                except Exception:
-                    swallow(__name__, 'runtime/evolution/worker.py')
+                    if self._outbox.get_status(jid) != "done":
+                        raise RuntimeError("completion_not_confirmed")
+                except Exception as e:
+                    st.ok = False
+                    st.last_error = f"mark_done:{type(e).__name__}"
+                    break
                 processed += 1
             except Exception as e:
                 try:
@@ -89,13 +93,13 @@ class EvolutionWorker:
 
         st.processed_last_tick = int(processed)
         st.processed_total += int(processed)
-        if processed > 0:
-            st.last_ok_ms = self._now_ms()
-
         try:
             st.pending = int(self._outbox.count_pending())
-        except Exception:
-            swallow(__name__, 'runtime/evolution/worker.py')
+        except Exception as e:
+            st.ok = False
+            st.last_error = f"count_pending:{type(e).__name__}"
+        if st.ok:
+            st.last_ok_ms = self._now_ms()
 
         return int(processed)
 

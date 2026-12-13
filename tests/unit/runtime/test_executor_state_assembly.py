@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from runtime.execution.executor_state import RuntimeExecutorState
 from runtime.executor_runtime_support import build_executor_state
 
@@ -39,14 +41,30 @@ class _Infra:
         self.messaging_policy_reader = object()
 
 
-def test_build_executor_state_reuses_prebuilt_runtime_infra(monkeypatch) -> None:
+@pytest.mark.parametrize('with_event_store', [False, True])
+def test_build_executor_state_reuses_prebuilt_runtime_infra(monkeypatch, with_event_store) -> None:
     runtime_infra = _Infra()
     bundle = _Bundle()
 
-    monkeypatch.setattr(
-        'runtime.executor_runtime_support.build_executor_effects_bundle',
-        lambda *, event_log, policy_registry, infra, message_registry=None: bundle,
-    )
+    captured = {}
+    if with_event_store:
+        runtime_infra.event_store = object()
+    from application.lead.registry import LeadRegistry
+    import runtime.executor_runtime_support as support
+
+    def capture(*, event_log, policy_registry, infra, message_registry=None, lead_registry=None):
+        captured.update(infra=infra, message_registry=message_registry, lead_registry=lead_registry)
+        return bundle
+
+    monkeypatch.setattr(support, 'build_executor_effects_bundle', capture)
+    # Record the canonical reliability dependency without replacing the registry.
+    original = support.build_runtime_reliability
+    def reliability(**kwargs):
+        result = original(**kwargs)
+        captured['claims'] = result.idempotency_store
+        return result
+
+    monkeypatch.setattr(support, 'build_runtime_reliability', reliability)
 
     state = build_executor_state(
         guard=_Guard(),
@@ -78,3 +96,11 @@ def test_build_executor_state_reuses_prebuilt_runtime_infra(monkeypatch) -> None
     assert state.effects is bundle.effects
     assert state.cap_token is bundle.cap_token
     assert state.max_meta_depth == 3
+    assert captured['infra'] is runtime_infra
+    if with_event_store:
+        assert isinstance(captured['lead_registry'], LeadRegistry)
+        assert captured['lead_registry']._writer._claims is captured['claims']
+        assert captured['message_registry']._writer._claims is captured['claims']
+    else:
+        assert captured['lead_registry'] is None
+        assert captured['message_registry'] is None

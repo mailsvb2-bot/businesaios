@@ -483,18 +483,19 @@ def test_scheduler_registers_shadow_before_canary(monkeypatch) -> None:
     captured = []
     monkeypatch.setattr(deploy_flow, "build_system_world_state", lambda **kwargs: SimpleNamespace(timestamp_ms=kwargs["now_ms"], safe_mode=False))
     monkeypatch.setattr(deploy_flow, "request_scheduler_decision_execution", lambda **kwargs: captured.append(dict(kwargs["proposal"])) or SimpleNamespace(ok=True, decision_id="d-stage"))
-    rollout = SimpleNamespace(calls=[], begin_rollout=lambda policy_id, pct: rollout.calls.append((policy_id, pct)))
+    rollout = SimpleNamespace(calls=[], state=lambda: SimpleNamespace(active_policy_id="active@v1"), begin_rollout=lambda policy_id, pct: rollout.calls.append((policy_id, pct)))
+    manager = SimpleNamespace(start_rollout=lambda **kwargs: None)
     core = SimpleNamespace(shadow_rollout_status=lambda _pid: {"registered": False, "promotable": False})
-    result = deploy_flow.request_rollout_execution(decision_core=core, executor=object(), policy_rollout_manager=object(), rollout=rollout, auto_deploy_guard=None, best_policy_id="candidate@v2", rollout_pct=10, now_ms=1, rollout_id="r-1", on_cleanup_error_module="test")
+    result = deploy_flow.request_rollout_execution(decision_core=core, executor=object(), policy_rollout_manager=manager, rollout=rollout, auto_deploy_guard=None, best_policy_id="candidate@v2", rollout_pct=10, now_ms=1, rollout_id="r-1", on_cleanup_error_module="test")
     assert result.status == "shadow_registered" and captured == [{"kind": "deploy", "candidate_policy_id": "candidate@v2", "rollout_pct": 0}]
     assert rollout.calls == []
 
     core.shadow_rollout_status = lambda _pid: {"registered": True, "promotable": False}
-    pending = deploy_flow.request_rollout_execution(decision_core=core, executor=object(), policy_rollout_manager=object(), rollout=rollout, auto_deploy_guard=None, best_policy_id="candidate@v2", rollout_pct=10, now_ms=2, rollout_id="r-2", on_cleanup_error_module="test")
+    pending = deploy_flow.request_rollout_execution(decision_core=core, executor=object(), policy_rollout_manager=manager, rollout=rollout, auto_deploy_guard=None, best_policy_id="candidate@v2", rollout_pct=10, now_ms=2, rollout_id="r-2", on_cleanup_error_module="test")
     assert pending.status == "shadow_evidence_pending" and len(captured) == 1
 
     core.shadow_rollout_status = lambda _pid: {"registered": True, "promotable": True}
-    promoted = deploy_flow.request_rollout_execution(decision_core=core, executor=object(), policy_rollout_manager=object(), rollout=rollout, auto_deploy_guard=None, best_policy_id="candidate@v2", rollout_pct=10, now_ms=3, rollout_id="r-3", on_cleanup_error_module="test")
+    promoted = deploy_flow.request_rollout_execution(decision_core=core, executor=object(), policy_rollout_manager=manager, rollout=rollout, auto_deploy_guard=None, best_policy_id="candidate@v2", rollout_pct=10, now_ms=3, rollout_id="r-3", on_cleanup_error_module="test")
     assert promoted.status == "deploy_requested" and captured[-1]["rollout_pct"] == 10
     assert rollout.calls == [("candidate@v2", 10)]
 
@@ -535,3 +536,77 @@ def test_shadow_dispatch_releases_lock_when_thread_start_fails(monkeypatch) -> N
     ) is False
     assert core._shadow_busy.acquire(blocking=False) is True
     core._shadow_busy.release()
+
+
+def test_scheduler_cannot_promote_without_shadow_authority(monkeypatch):
+    from runtime.scheduler_parts import deploy_flow
+
+    def unexpected_execution(**kwargs):
+        raise AssertionError("missing shadow authority must not execute")
+
+    monkeypatch.setattr(deploy_flow, "request_scheduler_decision_execution", unexpected_execution)
+    result = deploy_flow.request_rollout_execution(
+        decision_core=object(), executor=object(), policy_rollout_manager=object(),
+        rollout=object(), auto_deploy_guard=None, best_policy_id="candidate@v2",
+        rollout_pct=10, now_ms=1, rollout_id="r-1", on_cleanup_error_module="test",
+    )
+    assert result.status == "skip"
+    assert result.reason == "shadow_authority_unavailable"
+
+
+def test_scheduler_rejects_external_shadow_status_and_inconsistent_owner_verdict(monkeypatch):
+    import inspect
+    from runtime.scheduler_parts import deploy_flow
+
+    assert "shadow_status" not in inspect.signature(deploy_flow.request_rollout_execution).parameters
+    def unexpected_execution(**kwargs):
+        raise AssertionError("invalid authority verdict must not execute")
+    monkeypatch.setattr(deploy_flow, "request_scheduler_decision_execution", unexpected_execution)
+    for status in ({"registered": False, "promotable": True}, {"registered": True, "promotable": "true"}, {}):
+        result = deploy_flow.request_rollout_execution(
+            decision_core=SimpleNamespace(shadow_rollout_status=lambda _pid: status),
+            executor=object(), policy_rollout_manager=object(), rollout=object(),
+            auto_deploy_guard=None, best_policy_id="candidate@v2", rollout_pct=10,
+            now_ms=1, rollout_id="r-1", on_cleanup_error_module="test",
+        )
+        assert result.status == "skip"
+        assert result.reason == "shadow_authority_invalid"
+
+
+def test_scheduler_respects_zero_rollout_and_existing_autodeploy_owner(monkeypatch):
+    from runtime.governance.auto_deploy_guard import AutoDeployGuard
+    from runtime.scheduler_parts.deploy_flow import apply_auto_deploy_guard
+
+    monkeypatch.setenv("APP_ENV", "prod")
+    monkeypatch.setenv("ENABLE_AUTODEPLOY", "1")
+    guard = AutoDeployGuard(max_rollout_pct=5)
+    def apply(pct):
+        return apply_auto_deploy_guard(auto_deploy_guard=guard, best_policy_id="candidate@v2", rollout_pct=pct, skip_result=lambda reason: reason)
+    assert apply(0) == 0
+    assert apply(10) == 5
+    assert apply(-1) == "autodeploy_guard:invalid_rollout_pct"
+    monkeypatch.setenv("ENABLE_AUTODEPLOY", "0")
+    assert apply(10) == "autodeploy_guard:autodeploy_disabled"
+
+
+def test_scheduler_cleans_pending_rollout_on_execution_exception(monkeypatch):
+    import pytest
+    from runtime.scheduler_parts import deploy_flow
+
+    started, deleted = [], []
+    manager = SimpleNamespace(start_rollout=lambda **kwargs: started.append(kwargs),
+                              delete_rollout=lambda key: deleted.append(key))
+    rollout = SimpleNamespace(state=lambda: SimpleNamespace(active_policy_id="active@v1"))
+    def fail(**kwargs):
+        raise RuntimeError("execution unavailable")
+    monkeypatch.setattr(deploy_flow, "request_scheduler_decision_execution", fail)
+    monkeypatch.setattr(deploy_flow, "build_system_world_state", lambda **kwargs: object())
+    with pytest.raises(RuntimeError, match="execution unavailable"):
+        deploy_flow.request_rollout_execution(
+            decision_core=SimpleNamespace(shadow_rollout_status=lambda key: {"registered": True, "promotable": True}),
+            executor=object(), policy_rollout_manager=manager, rollout=rollout,
+            auto_deploy_guard=None, best_policy_id="candidate@v2", rollout_pct=10,
+            now_ms=1, rollout_id="r-1", on_cleanup_error_module="test",
+        )
+    assert len(started) == 1
+    assert deleted == ["r-1"]

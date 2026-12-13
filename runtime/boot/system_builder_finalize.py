@@ -42,6 +42,16 @@ def finalize_runtime_system(*, args: FinalizeRuntimeArgs):
         api_security_owner_bundle=getattr(args.runtime_infra, "api_security_owner_bundle", None),
     )
 
+    from demand_os.demand_os_boot import build_runtime_demand_os
+    from runtime.platform.config.env_flags import env_bool
+
+    if env_bool('BAI_DEMAND_OS_ENABLED', False):
+        asm.executor.demand_os = build_runtime_demand_os(
+            core=asm.core, executor=asm.executor, event_store=args.event_store,
+            tenant_id=args.event_log.tenant_id,
+            state_snapshot_store=asm.world_model.state_snapshot_store,
+        )
+
     learning_job = build_ml_job(
         event_store=args.event_store,
         core=asm.core,

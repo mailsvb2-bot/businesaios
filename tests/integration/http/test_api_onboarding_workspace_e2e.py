@@ -102,7 +102,7 @@ def test_real_api_onboarding_issues_owner_session_and_opens_workspace(tmp_path) 
 
     with log_path.open("w", encoding="utf-8") as log:
         process = subprocess.Popen(
-            [sys.executable, str(root / "scripts" / "server" / "run_profile.py")],
+            [sys.executable, "-u", "-c", "import faulthandler, runpy, sys; faulthandler.dump_traceback_later(30); runpy.run_path(sys.argv[1], run_name='__main__')", str(root / "scripts" / "server" / "run_profile.py")],
             cwd=tmp_path,
             env=env,
             stdout=log,

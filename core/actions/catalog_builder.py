@@ -47,6 +47,7 @@ def _demand_route_entry() -> CatalogEntry:
             required={
                 "idempotency_key",
                 "request_id",
+                "tenant_id",
                 "requires_manual_review",
                 "candidate_count",
                 "eligible_candidate_count",
@@ -64,6 +65,7 @@ def _demand_route_entry() -> CatalogEntry:
             field_types={
                 "idempotency_key": str,
                 "request_id": str,
+                "tenant_id": str,
                 "requires_manual_review": bool,
                 "candidate_count": int,
                 "eligible_candidate_count": int,

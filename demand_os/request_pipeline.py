@@ -5,7 +5,7 @@ from observability.demand import emit_demand_events as emit_demand_event
 
 
 class DemandRequestPipeline:
-    def __init__(self, *, capture, intent_builder, business_directory, state_builder, gravity_model, match_engine, router, decision_bridge, delivery_dispatcher, snapshot, event_log: object | None = None) -> None:
+    def __init__(self, *, capture, intent_builder, business_directory, state_builder, gravity_model, match_engine, router, decision_bridge, executor, snapshot, event_log: object | None = None) -> None:
         self._capture = capture
         self._intent = intent_builder
         self._directory = business_directory
@@ -14,7 +14,7 @@ class DemandRequestPipeline:
         self._match_engine = match_engine
         self._router = router
         self._decision_bridge = decision_bridge
-        self._delivery = delivery_dispatcher
+        self._executor = executor
         self._snapshot = snapshot
         self._event_log = event_log
 
@@ -89,11 +89,10 @@ class DemandRequestPipeline:
         )
         routing_preparation = self._router.prepare(request=request, intent=intent, match_bundle=match_bundle)
         self._validate_stage_alignment(request=request, match_bundle=match_bundle, routing_preparation=routing_preparation)
-        decision = self._decision_bridge.evaluate(request=request, routing_preparation=routing_preparation)
+        decision, delivery = self._decision_bridge.execute_route(request=request, routing_preparation=routing_preparation, executor=self._executor)
         self._snapshot.decision_count += 1
         if decision.selected_business_id:
             self._snapshot.last_business_id = decision.selected_business_id
-        delivery = self._delivery.dispatch(request=request, decision=decision)
         self._snapshot.delivery_count += int(bool(delivery))
         emit_demand_event(self._event_log, 'request_processed', {
             'request_id': request.request_id,
