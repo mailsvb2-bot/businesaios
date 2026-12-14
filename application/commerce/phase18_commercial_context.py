@@ -155,6 +155,19 @@ class CommercialJourneyContextReader:
                         raise RuntimeError("commercial_context_payment_readiness_scope_mismatch")
                     eligible = ready.eligible is True and ready.external_payment_verified is True and ready.invoice_paid is True
                     readiness_reason = ready.reason
+            delivery = ref.get("fulfilment_evidence")
+            delivery_verified = (
+                order.lifecycle_status.value == "fulfilled"
+                and isinstance(delivery, dict)
+                and delivery.get("tenant_id") == tenant_id
+                and delivery.get("business_id") == business_id
+                and delivery.get("order_id") == order.order_id
+                and delivery.get("invoice_id") == invoice.invoice_id
+                and delivery.get("customer_id") == lead.customer_id
+                and delivery.get("program_id") == ref["program_id"]
+                and all(isinstance(delivery.get(key), str) and delivery[key].strip()
+                        for key in ("source", "receipt_id"))
+            )
             linked_orders.append(CommercialOrderSummary(
                 order_id=order.order_id,
                 invoice_id=invoice.invoice_id,
@@ -166,6 +179,7 @@ class CommercialJourneyContextReader:
                 billing_status=invoice.status.value,
                 order_status=order.lifecycle_status.value,
                 external_payment_verified=verified,
+                delivery_verified=delivery_verified,
                 checkout_created=checkout is not None,
                 current_payment_eligible=eligible,
                 payment_readiness_reason=readiness_reason,
