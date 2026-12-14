@@ -404,6 +404,7 @@ def register_public_api_routes(
                 router=router, auth_bundle=auth_bundle,
                 purchases=commercial_purchases, checkout=commercial_checkout,
                 context_reader=commercial_context, settlement=commercial_settlement,
+                paid_access=commercial_paid_access,
                 provider_handlers=provider_handlers, customers=canonical_customers,
                 scene_agent=getattr(dependency_container, "marketing_llm_agent", lambda: None)(),
                 event_store=event_store,

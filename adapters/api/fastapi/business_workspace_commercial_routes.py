@@ -14,7 +14,7 @@ from contracts.customer import CustomerNotFound, CustomerStatus
 CANON_PHASE18_COMMERCIAL_OWNER_API = True
 
 
-def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, customers=None, scene_agent=None, event_store=None):
+def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, customers=None, scene_agent=None, event_store=None, paid_access=None):
     def scope(request):
         _, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         return tenant, business
@@ -260,7 +260,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 stage = str(lead.status or "new")
                 statuses[stage] = statuses.get(stage, 0) + 1
         orders = [
-            _order_status(purchases, tenant, business, order.order_id, checkout=checkout)
+            _order_status(purchases, tenant, business, order.order_id, checkout=checkout, paid_access=paid_access)
             for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business)
             if order.order_kind == "commercial_program"
         ]
@@ -277,6 +277,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             "order_count": len(orders),
             "externally_verified_order_count": len(verified),
             "verified_gross_captured_minor_by_currency": gross,
+            "currently_eligible_order_count": sum(order["current_payment_eligible"] for order in orders),
             "net_revenue_not_computed": True,
             "external_payment_proof_required": True,
         }
@@ -520,7 +521,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         result = []
         for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business):
             if order.order_kind == "commercial_program":
-                result.append(_order_status(purchases, tenant, business, order.order_id, checkout=checkout))
+                result.append(_order_status(purchases, tenant, business, order.order_id, checkout=checkout, paid_access=paid_access))
         return {"orders": result}
 
     @router.get("/business-workspace/commercial/reconciliation", tags=["business-workspace"])
@@ -536,7 +537,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business):
             if order.order_kind != "commercial_program":
                 continue
-            row = _order_status(purchases, tenant, business, order.order_id, checkout=checkout)
+            row = _order_status(purchases, tenant, business, order.order_id, checkout=checkout, paid_access=paid_access)
             invoices.append(purchases.invoices.get(tenant_id=tenant, business_id=business, invoice_id=row["invoice_id"]))
             if row["provider_verified"]:
                 verified.append(row["invoice_id"])
@@ -552,7 +553,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
     async def get_order(order_id: str, request: Request):
         tenant, business = scope(request)
         try:
-            return _order_status(purchases, tenant, business, order_id, checkout=checkout)
+            return _order_status(purchases, tenant, business, order_id, checkout=checkout, paid_access=paid_access)
         except LookupError as exc:
             raise HTTPException(status_code=404, detail="commercial_order_not_found") from exc
 
@@ -588,7 +589,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-def _order_status(purchases, tenant, business, order_id, *, checkout=None):
+def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_access=None):
     order, link = purchases._read(tenant_id=tenant, business_id=business, order_id=order_id)
     invoice = purchases.invoices.get(tenant_id=tenant, business_id=business, invoice_id=link["invoice_id"])
     if (invoice.tenant_id != tenant or invoice.business_id != business
@@ -608,6 +609,16 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None):
                 tenant_id=tenant, business_id=business, invoice_id=invoice.invoice_id,
                 provider_name=saved.provider_name, external_reference=saved.external_reference,
             )
+    current_eligible = False
+    readiness_reason = "payment_authority_unconfigured"
+    if paid_access is not None:
+        readiness_reason = "psp_not_verified"
+        if verified:
+            ready = paid_access.order_readiness(tenant_id=tenant, business_id=business, order_id=order_id)
+            if ready.order_id != order_id or ready.invoice_id != invoice.invoice_id:
+                raise RuntimeError("commercial_order_payment_readiness_scope_mismatch")
+            current_eligible = ready.eligible is True and ready.invoice_paid is True and ready.external_payment_verified is True
+            readiness_reason = ready.reason
     from config.env_flags import env_bool
     story = {}
     if env_bool("BAI_ORDER_PAYMENT_STORY_ENABLED", False):
@@ -625,6 +636,8 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None):
         "lead_id": link["lead_id"], "customer_id": link["customer_id"],
         "program_id": link["program_id"],
         "provider_verified": verified,
+        "current_payment_eligible": current_eligible,
+        "payment_readiness_reason": readiness_reason,
     }
 
 def _order_story(*, order_status: str, invoice_status: str, amount_minor: int, paid_minor: int,

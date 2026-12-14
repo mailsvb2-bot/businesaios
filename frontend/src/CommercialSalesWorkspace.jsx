@@ -242,8 +242,12 @@ export function CommercialSalesWorkspace({
     if (o.status === "cancelled") return "Отменён";
     if (o.status === "fulfilled") return "Отмечен исполненным";
     if (o.invoice_status === "credited") return "Кредитован или возвращён";
-    if (o.invoice_status === "paid") return o.provider_verified === true
-      ? "Платёж подтверждён PSP" : "Оплачен в Billing (PSP ещё не сверена)";
+    if (o.invoice_status === "paid") {
+      if (o.current_payment_eligible === true) return "Оплата подтверждена, возврат не обнаружен";
+      if (o.payment_readiness_reason === "payment_reversed_or_disputed") return "Платёж возвращён или оспорен";
+      if (o.provider_verified === true) return "Платёж подтверждён PSP; актуальная готовность не подтверждена";
+      return "Оплачен в Billing (PSP ещё не сверена)";
+    }
     if (o.invoice_status === "partially_paid") return "Частично оплачен";
     if (o.invoice_status === "issued") return "Счёт выставлен, оплата не подтверждена";
     return "Статус счёта: " + (o.invoice_status || "неизвестен");
