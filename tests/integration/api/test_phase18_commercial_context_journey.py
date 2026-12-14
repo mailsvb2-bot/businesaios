@@ -504,3 +504,147 @@ def test_canonical_inbound_count_does_not_include_outbound_messages():
     assert after.inbound_message_count == 1
     assert after.latest_message_id == sent.message_id
     assert after.context_fingerprint != before.context_fingerprint
+
+
+def test_context_reads_durable_checkout_and_verified_capture_without_inventing_delivery():
+    from application.commerce.phase18_commercial_checkout import CommercialCheckoutCoordinator
+    from billing.payment_provider_contract import PaymentCheckoutSession
+    from billing.phase18_commercial_settlement import CommercialSettlementReconciler, ProviderSettlementEvidence
+
+    ctx = _build()
+    scope = ctx["scope"]
+    lead_id = ctx["lead"].lead_id
+    order = ctx["purchase"].prepare_purchase(
+        **scope, lead_id=lead_id, customer_id=ctx["customer"].customer_id,
+        program_id=ctx["published"]["id"], offer_id="verified", idempotency_key="capture-order",
+    )
+    def create(request):
+        return PaymentCheckoutSession(tenant_id=request.tenant_id, provider_name="sandbox",
+            external_reference="capture-ref", checkout_url="https://sandbox.example/pay",
+            status="pending", amount_minor=request.amount_minor, currency=request.currency)
+    checkout = CommercialCheckoutCoordinator(purchase_service=ctx["purchase"],
+        payment_adapter=SimpleNamespace(create_checkout=create), event_store=ctx["events"],
+        idempotency_store=ctx["claims"])
+    reader = CommercialJourneyContextReader(leads=ctx["leads"], customers=ctx["customers"],
+        conversations=ctx["conversations"], messages=ctx["messages"], programs=ctx["programs"],
+        orders=ctx["orders"], invoices=ctx["invoices"], checkouts=checkout)
+    before = reader.read(**scope, lead_id=lead_id)
+    checkout.open_checkout(**scope, order_id=order.order_id)
+    pending = reader.read(**scope, lead_id=lead_id)
+    assert pending.context_fingerprint != before.context_fingerprint
+    assert pending.orders[0].checkout_created and not pending.orders[0].external_payment_verified
+    proof = ProviderSettlementEvidence(provider_name="sandbox", merchant_id="merchant",
+        external_reference="capture-ref", order_id=order.order_id, invoice_id=order.invoice_id,
+        **scope, currency=order.currency, amount_minor=order.amount_minor, status="succeeded",
+        evidence_id="capture-proof")
+    settlement = CommercialSettlementReconciler(purchases=ctx["purchase"], checkouts=checkout,
+        payment_verifier=SimpleNamespace(fetch_settlement_evidence=lambda **kwargs: proof),
+        configured_merchant_id="merchant")
+    settlement.reconcile(**scope, order_id=order.order_id)
+    after = reader.read(**scope, lead_id=lead_id)
+    assert after.context_fingerprint != pending.context_fingerprint
+    assert after.orders[0].external_payment_verified is True
+    assert after.orders[0].delivery_verified is False
+    advisory = reader.read_funnel_advisory(**scope, lead_id=lead_id)
+    assert advisory["externally_verified_payment"] is True
+    assert advisory["current_non_reversal_verified"] is False
+    assert advisory["derived_stage"] != "won"
+    assert settlement.reconcile(**scope, order_id=order.order_id).provider_verified
+    assert reader.read(**scope, lead_id=lead_id) == after
+
+    from application.commerce.phase18_commercial_access import CanonicalPaidProgramAccess
+
+    reversal = {"reversed": False, "available": True}
+    def reversal_reader(**kwargs):
+        assert kwargs == {**scope, "order_id": order.order_id, "invoice_id": order.invoice_id}
+        if not reversal["available"]:
+            raise RuntimeError("reversal_unavailable")
+        return reversal["reversed"]
+    access = CanonicalPaidProgramAccess(purchases=ctx["purchase"], checkouts=checkout,
+        reversal_reader=reversal_reader)
+    governed = CommercialJourneyContextReader(leads=ctx["leads"], customers=ctx["customers"],
+        conversations=ctx["conversations"], messages=ctx["messages"], programs=ctx["programs"],
+        orders=ctx["orders"], invoices=ctx["invoices"], checkouts=checkout, paid_access=access)
+    paid = governed.read(**scope, lead_id=lead_id)
+    assert paid.orders[0].current_payment_eligible
+    assert governed.read_funnel_advisory(**scope, lead_id=lead_id)["derived_stage"] == "won"
+
+    ctx["programs"].bind_paid_access_authority(access)
+    program_id = ctx["published"]["id"]
+    enrollment = ctx["programs"].enroll_customer(
+        **scope, actor_id="owner", program_id=program_id,
+        customer_id=ctx["customer"].customer_id,
+    )
+    assert enrollment["commercial_order_id"] == order.order_id
+    lesson = dict(**scope, program_id=program_id, enrollment_id=enrollment["id"],
+                  lesson_position=1)
+    sent_at = enrollment["enrolled_at_ms"] + 1
+    ctx["programs"].record_provider_acceptance(
+        **lesson, provider_key="telegram", approval_id="approval-1",
+        decision_id="send-decision", provider_message_id="provider-msg-1",
+        history_id="history-1", recorded_at_ms=sent_at,
+    )
+    assert not governed.read(**scope, lead_id=lead_id).orders[0].delivery_verified
+    completion = dict(**lesson, attested_by="owner", decision_id="completion-decision",
+                      recorded_at_ms=sent_at + 1)
+    result = ctx["programs"].record_lesson_completion(**completion)
+    assert ctx["programs"].record_lesson_completion(**completion) == result
+    fulfilled = governed.read(**scope, lead_id=lead_id)
+    assert fulfilled.orders[0].delivery_verified
+    assert fulfilled.orders[0].order_status == "fulfilled"
+    assert fulfilled.context_fingerprint != paid.context_fingerprint
+    assert ctx["orders"].get_order_specialization(
+        **scope, order_id=order.order_id,
+    )["fulfilment_evidence"]["receipt_id"] == enrollment["id"]
+    reversal["reversed"] = True
+    # Even if the generic customer/program entitlement reports another paid
+    # purchase, the existing enrollment must use its original order.
+    access.require_access = lambda **_: True
+    with pytest.raises(RuntimeError, match="program_paid_entitlement_not_verified"):
+        ctx["programs"].enroll_customer(
+            **scope, actor_id="owner", program_id=program_id,
+            customer_id=ctx["customer"].customer_id,
+        )
+    with pytest.raises(RuntimeError, match="program_paid_entitlement_not_verified"):
+        ctx["programs"].lesson_send_plan(
+            **lesson, channel="telegram",
+        )
+    reversed_context = governed.read(**scope, lead_id=lead_id)
+    assert reversed_context.context_fingerprint != paid.context_fingerprint
+    assert reversed_context.orders[0].external_payment_verified
+    assert not reversed_context.orders[0].current_payment_eligible
+    assert governed.read_funnel_advisory(**scope, lead_id=lead_id)["derived_stage"] != "won"
+    reversal["available"] = False
+    with pytest.raises(RuntimeError, match="reversal_unavailable"):
+        governed.read(**scope, lead_id=lead_id)
+
+
+def test_program_completion_preserves_canonical_provider_receipt_lineage():
+    ctx = _build()
+    scope = ctx["scope"]
+    programs = ctx["programs"]
+    program_id = ctx["published"]["id"]
+    programs.bind_paid_access_authority(SimpleNamespace(require_access=lambda **_: True))
+    enrollment = programs.enroll_customer(
+        **scope, actor_id="owner", program_id=program_id,
+        customer_id=ctx["customer"].customer_id,
+    )
+    lesson = dict(**scope, program_id=program_id, enrollment_id=enrollment["id"],
+                  lesson_position=1)
+    acceptance = dict(**lesson, provider_key="telegram", approval_id="approval-1",
+                      decision_id="send-decision", provider_message_id="provider-msg-1",
+                      history_id="history-1", recorded_at_ms=enrollment["enrolled_at_ms"] + 1)
+    accepted = programs.record_provider_acceptance(**acceptance)
+    assert programs.record_provider_acceptance(**acceptance) == accepted
+    with pytest.raises(RuntimeError, match="program_lesson_provider_acceptance_provenance_conflict"):
+        programs.record_provider_acceptance(**{**acceptance, "history_id": "unrelated-history"})
+    completion = dict(**lesson, attested_by="owner", decision_id="completion-decision",
+                      recorded_at_ms=acceptance["recorded_at_ms"] + 1)
+    with pytest.raises(ValueError, match="program_lesson_completion_timestamp_invalid"):
+        programs.record_lesson_completion(**{**completion, "recorded_at_ms": acceptance["recorded_at_ms"] - 1})
+    completed = programs.record_lesson_completion(**completion)
+    assert programs.record_lesson_completion(**completion) == completed
+    facts = [event["payload"] for event in ctx["events"]
+             if event.get("source") == "phase18_program_lesson_completion"]
+    assert len(facts) == 1
+    assert facts[0]["evidence_ids"] == ["history-1"]

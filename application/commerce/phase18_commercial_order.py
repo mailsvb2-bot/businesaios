@@ -311,9 +311,26 @@ class CommercialProgramPurchaseService:
                           delivery_evidence: Any, payment_evidence_reader: Any,
                           reversal_reader: Any, occurred_at_ms: int) -> Order:
         """Mark a paid order FULFILLED only with a delivery receipt and fresh readiness."""
+        # The receipt is supplied by the server-side delivery owner, never the browser.
+        # Require explicit identity instead of deriving it from the caller's order ID.
+        _, link = self._read(tenant_id=tenant_id, business_id=business_id, order_id=order_id)
         evidence = dict(delivery_evidence) if isinstance(delivery_evidence, dict) else {}
-        if not str(evidence.get("source") or "").strip() or not str(evidence.get("receipt_id") or "").strip():
+        expected = {"tenant_id": tenant_id, "business_id": business_id, "order_id": order_id,
+                    "invoice_id": link["invoice_id"], "customer_id": link["customer_id"],
+                    "program_id": link["program_id"]}
+        if (set(evidence) != {*expected, "source", "receipt_id"}
+                or any(evidence.get(key) != value for key, value in expected.items())):
             raise ValueError("commercial_fulfilment_delivery_evidence_required")
+        for key in ("source", "receipt_id"):
+            _required(key, evidence[key])
+        if evidence["source"] == "program_completion":
+            scope = dict(tenant_id=tenant_id, business_id=business_id, program_id=link["program_id"],
+                         enrollment_id=evidence["receipt_id"])
+            enrollment = self.programs.get_enrollment(**scope)
+            if (enrollment.get("commercial_order_id") != order_id
+                    or enrollment["customer_id"] != link["customer_id"]
+                    or self.programs.commercial_completion_evidence(**scope) is None):
+                raise ValueError("commercial_fulfilment_completion_binding_invalid")
         ready = self.execution_readiness(
             tenant_id=tenant_id, business_id=business_id, order_id=order_id,
             payment_evidence_reader=payment_evidence_reader, reversal_reader=reversal_reader,
@@ -323,6 +340,7 @@ class CommercialProgramPurchaseService:
         return self.orders.transition_order(
             order_id=order_id, tenant_id=tenant_id, business_id=business_id,
             lifecycle_status=OrderLifecycleStatus.FULFILLED, occurred_at_ms=int(occurred_at_ms),
+            fulfilment_evidence=evidence,
         )
 
 

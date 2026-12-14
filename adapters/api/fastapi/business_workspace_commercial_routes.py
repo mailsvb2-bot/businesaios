@@ -9,12 +9,13 @@ from dataclasses import asdict
 from fastapi import APIRouter, HTTPException, Request
 
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
+from application.commerce.phase18_commercial_access import commercial_payment_projection
 from contracts.customer import CustomerNotFound, CustomerStatus
 
 CANON_PHASE18_COMMERCIAL_OWNER_API = True
 
 
-def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, customers=None, scene_agent=None, event_store=None):
+def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, customers=None, scene_agent=None, event_store=None, paid_access=None):
     def scope(request):
         _, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         return tenant, business
@@ -260,7 +261,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 stage = str(lead.status or "new")
                 statuses[stage] = statuses.get(stage, 0) + 1
         orders = [
-            _order_status(purchases, tenant, business, order.order_id, checkout=checkout)
+            _order_status(purchases, tenant, business, order.order_id, checkout=checkout, paid_access=paid_access)
             for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business)
             if order.order_kind == "commercial_program"
         ]
@@ -277,6 +278,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             "order_count": len(orders),
             "externally_verified_order_count": len(verified),
             "verified_gross_captured_minor_by_currency": gross,
+            "currently_eligible_order_count": sum(order["current_payment_eligible"] for order in orders),
             "net_revenue_not_computed": True,
             "external_payment_proof_required": True,
         }
@@ -520,7 +522,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         result = []
         for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business):
             if order.order_kind == "commercial_program":
-                result.append(_order_status(purchases, tenant, business, order.order_id, checkout=checkout))
+                result.append(_order_status(purchases, tenant, business, order.order_id, checkout=checkout, paid_access=paid_access))
         return {"orders": result}
 
     @router.get("/business-workspace/commercial/reconciliation", tags=["business-workspace"])
@@ -536,7 +538,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business):
             if order.order_kind != "commercial_program":
                 continue
-            row = _order_status(purchases, tenant, business, order.order_id, checkout=checkout)
+            row = _order_status(purchases, tenant, business, order.order_id, checkout=checkout, paid_access=paid_access)
             invoices.append(purchases.invoices.get(tenant_id=tenant, business_id=business, invoice_id=row["invoice_id"]))
             if row["provider_verified"]:
                 verified.append(row["invoice_id"])
@@ -552,7 +554,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
     async def get_order(order_id: str, request: Request):
         tenant, business = scope(request)
         try:
-            return _order_status(purchases, tenant, business, order_id, checkout=checkout)
+            return _order_status(purchases, tenant, business, order_id, checkout=checkout, paid_access=paid_access)
         except LookupError as exc:
             raise HTTPException(status_code=404, detail="commercial_order_not_found") from exc
 
@@ -579,16 +581,30 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         try:
             # The server-held verifier fetches authoritative PSP evidence;
             # client-supplied status, money or evidence can never create revenue.
-            return asdict(settlement.reconcile(
+            receipt = settlement.reconcile(
                 tenant_id=tenant, business_id=business, order_id=order_id,
-            ))
+            )
+            response = asdict(receipt)
+            if receipt.provider_verified and receipt.evidence_id:
+                from attribution.catalog import AttributionEngine
+
+                _, link = purchases._read(tenant_id=tenant, business_id=business, order_id=order_id)
+                # A verified PSP capture establishes financial truth, not causal credit.
+                # No decision, action or interaction is inferred from a shared customer.
+                response["attribution"] = AttributionEngine().attribute_canonical({
+                    "tenant_id": tenant, "business_id": business,
+                    "customer_id": link["customer_id"], "conversion_id": order_id,
+                    "payment_id": receipt.evidence_id,
+                    "verified": True, "evidence_refs": (receipt.evidence_id,),
+                })
+            return response
         except LookupError as exc:
             raise HTTPException(status_code=404, detail="commercial_order_not_found") from exc
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-def _order_status(purchases, tenant, business, order_id, *, checkout=None):
+def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_access=None):
     order, link = purchases._read(tenant_id=tenant, business_id=business, order_id=order_id)
     invoice = purchases.invoices.get(tenant_id=tenant, business_id=business, invoice_id=link["invoice_id"])
     if (invoice.tenant_id != tenant or invoice.business_id != business
@@ -596,23 +612,11 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None):
             or invoice.currency != link["currency"]
             or dict(invoice.metadata).get("order_id") != order_id):
         raise RuntimeError("commercial_invoice_provenance_invalid")
-    verified = False
-    if checkout is not None and invoice.status.value == "paid":
-        saved = checkout._saved(tenant_id=tenant, business_id=business, order_id=order_id)
-        if saved is not None and (saved.invoice_id != invoice.invoice_id
-                                  or saved.amount_minor != invoice.total_minor
-                                  or saved.currency != invoice.currency):
-            raise RuntimeError("commercial_checkout_invoice_provenance_invalid")
-        if saved is not None:
-            verified = purchases.invoices.has_verified_commercial_settlement(
-                tenant_id=tenant, business_id=business, invoice_id=invoice.invoice_id,
-                provider_name=saved.provider_name, external_reference=saved.external_reference,
-            )
+    opened, verified, current_eligible, readiness_reason = commercial_payment_projection(
+        invoices=purchases.invoices, checkouts=checkout, paid_access=paid_access, order=order, invoice=invoice)
     from config.env_flags import env_bool
     story = {}
     if env_bool("BAI_ORDER_PAYMENT_STORY_ENABLED", False):
-        opened = checkout is not None and checkout._saved(
-            tenant_id=tenant, business_id=business, order_id=order_id) is not None
         story = {"story": _order_story(order_status=order.lifecycle_status.value, invoice_status=invoice.status.value,
                                        amount_minor=invoice.total_minor, paid_minor=invoice.paid_minor,
                                        checkout_opened=opened, provider_verified=verified)}
@@ -625,6 +629,8 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None):
         "lead_id": link["lead_id"], "customer_id": link["customer_id"],
         "program_id": link["program_id"],
         "provider_verified": verified,
+        "current_payment_eligible": current_eligible,
+        "payment_readiness_reason": readiness_reason,
     }
 
 def _order_story(*, order_status: str, invoice_status: str, amount_minor: int, paid_minor: int,

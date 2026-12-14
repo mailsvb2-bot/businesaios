@@ -5,6 +5,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from threading import RLock
 from typing import Any
 from uuid import UUID, uuid5
 
@@ -152,6 +153,11 @@ class _OrderEventSpineProjection:
         }
         if event_type == ORDER_UPDATED:
             payload["specialization"] = self._specialization_projection(specialization)
+        if event_type == ORDER_FULFILLED and order.order_kind == "commercial_program":
+            evidence = specialization.get("fulfilment_evidence")
+            if evidence is not None:
+                payload["fulfilment_evidence"] = dict(evidence)
+                payload["evidence_ids"] = [evidence["receipt_id"]]
         event = {
             "event_id": event_id,
             "tenant_id": order.tenant_id,
@@ -212,7 +218,7 @@ class _OrderEventSpineProjection:
         event_type = self._TERMINAL_TYPES[order.lifecycle_status]
         self._append(
             order=order,
-            specialization={},
+            specialization=specialization,
             event_type=event_type,
             occurred_at_ms=order.updated_at_ms,
             lifecycle_status=order.lifecycle_status,
@@ -233,6 +239,7 @@ class OrderStore(BaseRegistry):
         require_event_spine: bool = False,
     ) -> None:
         super().__init__(kind="order", backend=backend)
+        self._transition_lock = RLock()
         if require_event_spine and event_store is None:
             raise RuntimeError("ORDER_EVENT_STORE_REQUIRED")
         self._event_spine = None if event_store is None else _OrderEventSpineProjection(event_store)
@@ -373,12 +380,34 @@ class OrderStore(BaseRegistry):
         business_id: str,
         lifecycle_status: OrderLifecycleStatus | str,
         occurred_at_ms: int,
+        fulfilment_evidence: Mapping[str, Any] | None = None,
     ) -> Order:
         current, specialization, migration = self._scoped_order(
             order_id=order_id, tenant_id=tenant_id, business_id=business_id,
         )
         self._project(order=current, specialization=specialization)
         target = OrderLifecycleStatus(lifecycle_status)
+        previous = self._envelope(order=current, specialization=specialization, migration=migration)
+        if current.order_kind == "commercial_program" and target is OrderLifecycleStatus.FULFILLED:
+            if fulfilment_evidence is None:
+                raise ValueError("commercial_order_fulfilment_evidence_required")
+            evidence = dict(fulfilment_evidence)
+            expected = {"tenant_id": tenant_id, "business_id": business_id,
+                        "order_id": order_id, "invoice_id": specialization.get("invoice_id"),
+                        "customer_id": specialization.get("customer_id"),
+                        "program_id": specialization.get("program_id")}
+            if (set(evidence) != {*expected, "source", "receipt_id"}
+                    or any(not isinstance(value, str) or not value.strip() or value != value.strip()
+                           or len(value) > 200 for value in evidence.values())
+                    or any(evidence.get(key) != value for key, value in expected.items())):
+                raise ValueError("commercial_order_fulfilment_evidence_invalid")
+            if target is current.lifecycle_status:
+                if specialization.get("fulfilment_evidence") != evidence:
+                    raise ValueError("commercial_order_fulfilment_evidence_conflict")
+                return current
+            specialization["fulfilment_evidence"] = evidence
+        elif fulfilment_evidence is not None:
+            raise ValueError("unexpected_order_fulfilment_evidence")
         if target is current.lifecycle_status:
             return current
         if target not in _ALLOWED_TRANSITIONS[current.lifecycle_status]:
@@ -394,14 +423,26 @@ class OrderStore(BaseRegistry):
             updated_at_ms=when,
             terminal_at_ms=when,
         )
-        self.register(
-            current.order_id,
-            self._envelope(
-                order=updated,
-                specialization=specialization,
-                migration=migration,
-            ),
-        )
+        candidate = self._envelope(order=updated, specialization=specialization, migration=migration)
+        with self._transition_lock:
+            if self._backend is None:
+                changed = self.maybe_get(order_id) == previous
+                if changed:
+                    if fulfilment_evidence is not None and any(
+                        other_id != order_id and all((row["specialization"].get("fulfilment_evidence") or {}).get(key) == fulfilment_evidence[key]
+                                                     for key in ("tenant_id", "business_id", "source", "receipt_id"))
+                        for other_id, row in self.items()
+                    ):
+                        raise ValueError("commercial_order_fulfilment_evidence_reused")
+                    self.register(order_id, candidate)
+            else:
+                changed = self._backend.compare_and_replace(order_id, previous, candidate)
+        if not changed:
+            winner, links, _ = self._scoped_order(order_id=order_id, tenant_id=tenant_id, business_id=business_id)
+            if winner.lifecycle_status is not target or links != specialization:
+                raise RuntimeError("order_transition_concurrent_conflict")
+            self._project(order=winner, specialization=links)
+            return winner
         self._project(order=updated, specialization=specialization)
         return updated
 

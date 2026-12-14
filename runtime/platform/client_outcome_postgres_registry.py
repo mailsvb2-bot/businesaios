@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from runtime.platform.client_outcome_sqlite_core import _json_dumps, _json_loads
+from runtime.platform.client_outcome_sqlite_core import _fulfilment_receipt_conflict, _fulfilment_receipt_index_sql, _json_dumps, _json_loads
 from runtime.platform.postgres_port import PostgresPort
 
 CANON_CLIENT_OUTCOME_POSTGRES_PERSISTENCE = True
@@ -43,8 +43,10 @@ class PostgresJsonRegistryBackend:
         with self._factory() as port, port.transaction():
             if not self._schema_ready:
                 port.execute(DDL)
-                self._schema_ready = True
-            return fn(port)
+                port.execute(_fulfilment_receipt_index_sql("CAST(payload_json AS JSONB)"))
+            result = fn(port)
+        self._schema_ready = True
+        return result
 
     @staticmethod
     def _key(key: str) -> str:
@@ -62,9 +64,10 @@ class PostgresJsonRegistryBackend:
 
     def compare_and_replace(self, key: str, expected: object, value: object) -> bool:
         args = (_json_dumps(value), int(time.time() * 1000), self._namespace, self._key(key), _json_dumps(expected))
-        row = self._tx(lambda p: p.fetchone(
-            "UPDATE client_outcome_registry SET payload_json=%s, updated_at_epoch_ms=%s "
-            "WHERE namespace=%s AND item_key=%s AND payload_json=%s RETURNING item_key", args))
+        with _fulfilment_receipt_conflict():
+            row = self._tx(lambda p: p.fetchone(
+                "UPDATE client_outcome_registry SET payload_json=%s, updated_at_epoch_ms=%s "
+                "WHERE namespace=%s AND item_key=%s AND payload_json=%s RETURNING item_key", args))
         return row is not None
 
     def register_unique(self, key: str, value: object) -> None:

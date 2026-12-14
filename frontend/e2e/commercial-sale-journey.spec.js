@@ -45,6 +45,7 @@ test("owner can quote, create and recover a canonical sale without inventing pay
   let unsafeCheckout = true;
   let checkoutAttempts = 0;
   let providerSettled = false;
+  let providerRefunded = false;
   let reconcileAttempts = 0;
   let capturedAuthorization = 0;
   const json = (route, body, status = 200) => route.fulfill({
@@ -108,7 +109,9 @@ test("owner can quote, create and recover a canonical sale without inventing pay
       expect(req.postDataJSON()).toEqual({});
       if (providerSettled) {
         Object.assign(created[0], {
-          invoice_status: "paid", paid_minor: offer.amount_minor, provider_verified: true
+          invoice_status: "paid", paid_minor: offer.amount_minor, provider_verified: true,
+          current_payment_eligible: !providerRefunded,
+          payment_readiness_reason: providerRefunded ? "payment_reversed_or_disputed" : "ready_for_governed_execution"
         });
       }
       return json(route, {
@@ -116,6 +119,7 @@ test("owner can quote, create and recover a canonical sale without inventing pay
         paid_minor: created[0].paid_minor, total_minor: offer.amount_minor,
         billing_status: created[0].invoice_status,
         provider_verified: created[0].provider_verified,
+        provider_status: providerRefunded ? "refunded" : providerSettled ? "succeeded" : "pending",
       });
     }
     return json(route, { detail: "fixture_unhandled_route" }, 404);
@@ -158,12 +162,17 @@ test("owner can quote, create and recover a canonical sale without inventing pay
   providerSettled = true;
   await panel.getByRole("button", { name: "Сверить платёж с PSP" }).click();
   await expect(panel.getByRole("status")).toContainText("PSP-платёж подтверждён");
-  await expect(panel.getByText("Платёж подтверждён PSP")).toBeVisible();
+  await expect(panel.getByText("Оплата подтверждена, возврат не обнаружен")).toBeVisible();
   await expect(panel.getByRole("link", { name: "Перейти к защищённой оплате" })).toHaveCount(0);
   await expect(submit).toBeDisabled();
   await panel.getByRole("button", { name: "Обновить" }).click();
-  await expect(panel.getByText("Платёж подтверждён PSP")).toBeVisible();
-  expect(reconcileAttempts).toBe(2);
+  await expect(panel.getByText("Оплата подтверждена, возврат не обнаружен")).toBeVisible();
+  providerRefunded = true;
+  await panel.getByRole("button", { name: "Сверить платёж с PSP" }).click();
+  await expect(panel.getByRole("status")).toContainText("PSP подтвердил возврат");
+  await expect(panel.getByText("Платёж возвращён или оспорен")).toBeVisible();
+  await expect(panel.getByText("Оплата подтверждена, возврат не обнаружен")).toHaveCount(0);
+  expect(reconcileAttempts).toBe(3);
   expect(checkoutAttempts).toBe(2);
   expect(capturedAuthorization).toBeGreaterThan(0);
   const leaked = await page.evaluate(() =>

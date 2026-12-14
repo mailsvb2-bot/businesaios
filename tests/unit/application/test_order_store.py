@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from threading import RLock
 
 import pytest
 
@@ -25,9 +26,18 @@ from runtime.platform.event_store.memory_event_store import MemoryEventStore
 class MemoryBackend:
     def __init__(self) -> None:
         self.rows: dict[str, object] = {}
+        self._lock = RLock()
 
     def replace(self, key: str, value: object) -> None:
-        self.rows[str(key)] = value
+        with self._lock:
+            self.rows[str(key)] = value
+
+    def compare_and_replace(self, key: str, expected: object, value: object) -> bool:
+        with self._lock:
+            if str(key) not in self.rows or self.rows[str(key)] != expected:
+                return False
+            self.rows[str(key)] = value
+            return True
 
     def register_unique(self, key: str, value: object) -> None:
         normalized = str(key)

@@ -22,6 +22,10 @@ def _paid(service, scope, invoices, pid):
 
 
 def _fulfil(service, scope, order_id, *, psp=True, reversed_payment=False, evidence=RECEIPT):
+    if evidence is RECEIPT:
+        link = service.orders.get_order_specialization(**scope, order_id=order_id)
+        evidence = {**scope, "order_id": order_id, **RECEIPT,
+                    **{key: link[key] for key in ("invoice_id", "customer_id", "program_id")}}
     return service.record_fulfilment(
         **scope, order_id=order_id, delivery_evidence=evidence,
         payment_evidence_reader=lambda **_: psp, reversal_reader=lambda **_: reversed_payment,
@@ -71,7 +75,7 @@ class _SqlitePgPort:
         self.conn.commit()
 
     def _run(self, sql, params=None):
-        sql = sql.replace("%s", "?").replace("BIGINT", "INTEGER")
+        sql = sql.replace("%s", "?").replace("BIGINT", "INTEGER").replace("CAST(payload_json AS JSONB)", "payload_json")
         if sql.strip().startswith("CREATE"):
             self.conn.executescript(sql)
             return self.conn.cursor()
@@ -128,3 +132,88 @@ def test_backend_selection_is_explicit_and_fails_closed(monkeypatch):
     monkeypatch.setenv("BUSINESAIOS_CLIENT_OUTCOME_BACKEND", "mysql")
     with pytest.raises(RuntimeError, match="unsupported"):
         ClientOutcomePersistenceOwner.default()
+
+
+@pytest.mark.parametrize("same_target", [True, False])
+def test_order_transition_cas_recovers_winner_or_rejects_conflict(monkeypatch, same_target):
+    from contracts.order import Order
+
+    backend = _pg_backend()
+    events = MemoryEventStore()
+    store = OrderStore(backend=backend, event_store=events)
+    other = OrderStore(backend=backend, event_store=events)
+    scope = dict(order_id="race", tenant_id="t", business_id="b")
+    store.create_order(Order(**scope, order_kind="k", state_key="s",
+                             created_at_ms=1, updated_at_ms=1))
+    original = backend.compare_and_replace
+
+    def competing_write(key, expected, candidate):
+        monkeypatch.setattr(backend, "compare_and_replace", original)
+        other.transition_order(**scope, lifecycle_status="fulfilled" if same_target else "cancelled",
+                               occurred_at_ms=2)
+        return original(key, expected, candidate)
+
+    monkeypatch.setattr(backend, "compare_and_replace", competing_write)
+    if same_target:
+        assert store.transition_order(**scope, lifecycle_status="fulfilled",
+                                      occurred_at_ms=3).terminal_at_ms == 2
+    else:
+        with pytest.raises(RuntimeError, match="order_transition_concurrent_conflict"):
+            store.transition_order(**scope, lifecycle_status="fulfilled", occurred_at_ms=3)
+    assert store.get_canonical_order(**scope).terminal_at_ms == 2
+
+
+def test_order_transition_repairs_event_spine_after_durable_commit(monkeypatch):
+    from contracts.order import Order
+    from core.events.event_types import ORDER_FULFILLED
+
+    backend, events = _pg_backend(), MemoryEventStore()
+    store = OrderStore(backend=backend, event_store=events)
+    scope = dict(order_id="recovery", tenant_id="t", business_id="b")
+    store.create_order(Order(**scope, order_kind="k", state_key="s",
+                             created_at_ms=1, updated_at_ms=1))
+    original = events.append_event
+
+    def unavailable(event):
+        if event["event_type"] == ORDER_FULFILLED:
+            raise ConnectionError("event spine temporarily unavailable")
+        return original(event)
+
+    monkeypatch.setattr(events, "append_event", unavailable)
+    with pytest.raises(ConnectionError):
+        store.transition_order(**scope, lifecycle_status="fulfilled", occurred_at_ms=2)
+    assert store.get_canonical_order(**scope).lifecycle_status is OrderLifecycleStatus.FULFILLED
+    monkeypatch.setattr(events, "append_event", original)
+    reopened = OrderStore(backend=backend, event_store=events)
+    assert reopened.transition_order(**scope, lifecycle_status="fulfilled", occurred_at_ms=3).terminal_at_ms == 2
+    assert len(list(events.iter_events(tenant_id="t", start_ms=0, event_type=ORDER_FULFILLED))) == 1
+
+
+@pytest.mark.parametrize("kind", ["memory", "sqlite", "postgres_sql"])
+def test_fulfilment_receipt_cannot_be_reused_across_orders(tmp_path, kind):
+    from contracts.order import Order
+    from runtime.platform.client_outcome_sqlite_core import SQLiteJsonRegistryBackend, _SQLiteOwner
+
+    backend = None
+    if kind == "sqlite":
+        backend = SQLiteJsonRegistryBackend(namespace="order", owner=_SQLiteOwner(tmp_path / "orders.db"))
+    elif kind == "postgres_sql":
+        backend = _pg_backend()
+    store = OrderStore(backend=backend)
+
+    def prepare(order_id, tenant="t", source="telegram"):
+        scope = dict(order_id=order_id, tenant_id=tenant, business_id="b")
+        links = dict(invoice_id=f"invoice-{order_id}", customer_id="c", program_id="p")
+        store.create_order(Order(**scope, order_kind="commercial_program", state_key=f"state-{order_id}",
+                                 created_at_ms=1, updated_at_ms=1), specialization=links)
+        return dict(**scope, lifecycle_status="fulfilled", occurred_at_ms=2,
+                    fulfilment_evidence={**scope, **links, "source": source, "receipt_id": "same-receipt"})
+
+    first, second = prepare("first"), prepare("second")
+    result = store.transition_order(**first)
+    assert store.transition_order(**first) == result
+    with pytest.raises(ValueError, match="commercial_order_fulfilment_evidence_reused"):
+        store.transition_order(**second)
+    assert store.get_canonical_order("second").lifecycle_status is OrderLifecycleStatus.ACTIVE
+    assert store.transition_order(**prepare("other-tenant", tenant="other")).lifecycle_status is OrderLifecycleStatus.FULFILLED
+    assert store.transition_order(**prepare("other-source", source="vk")).lifecycle_status is OrderLifecycleStatus.FULFILLED

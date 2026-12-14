@@ -479,22 +479,22 @@ class ProgramPublicationRegistry:
         self, *, tenant_id: str, business_id: str,
         program_id: str, customer_id: str,
         program: dict[str, object] | None = None,
+        enrollment: dict[str, object] | None = None,
     ) -> None:
         published = program or self.get(
             tenant_id=tenant_id, business_id=business_id, program_id=program_id,
         )
         if published.get("access_mode", "free") != "paid":
             return
+        scope = dict(tenant_id=tenant_id, business_id=business_id, program_id=program_id, customer_id=customer_id)
         authority = getattr(self._paid_access_authority, "require_access", None)
+        if enrollment is not None and enrollment.get("commercial_order_id"):
+            authority = getattr(self._paid_access_authority, "require_bound_access", None)
+            scope["order_id"] = enrollment["commercial_order_id"]
+        # Only the server-injected authority can grant access; truthy values are insufficient.
         if not callable(authority):
             raise RuntimeError("program_paid_access_authority_unavailable")
-        # The verifier is injected by the *server*, never from a client JSON
-        # body or AI model output. A positive result must be exactly True.
-        decision = authority(
-            tenant_id=tenant_id, business_id=business_id,
-            program_id=program_id, customer_id=customer_id,
-        )
-        if type(decision) is not bool or decision is not True:
+        if authority(**scope) is not True:
             raise RuntimeError("program_paid_entitlement_not_verified")
 
     def enroll_customer(
@@ -511,7 +511,9 @@ class ProgramPublicationRegistry:
             customer_id = str(UUID(_required(customer_id, "customer_id")))
         except ValueError as exc:
             raise ValueError("enrollment_identifier_invalid") from exc
-        program = self.get(tenant_id=tenant_id, business_id=business_id, program_id=program_id)
+        scope = dict(tenant_id=tenant_id, business_id=business_id, program_id=program_id)
+        access_scope = dict(scope, customer_id=customer_id)
+        program = self.get(**scope)
         if program["status"] != "active":
             raise RuntimeError("enrollment_program_not_active")
         if self._customers is None:
@@ -524,18 +526,14 @@ class ProgramPublicationRegistry:
             raise KeyError("enrollment_customer_not_found") from exc
         if customer.customer.status is not CustomerStatus.ACTIVE:
             raise RuntimeError("enrollment_customer_not_active")
-        self._require_program_access(
-            tenant_id=tenant_id, business_id=business_id,
-            program_id=program_id, customer_id=customer_id, program=program,
-        )
         identity = str(uuid5(NAMESPACE_URL,
             f"businessaios:phase18:enrollment:{tenant_id}:{business_id}:{program_id}:{customer_id}",
         ))
-        for row in self._enrollments(
-            tenant_id=tenant_id, business_id=business_id, program_id=program_id,
-        ):
+        for row in self._enrollments(**scope):
             if row["id"] == identity:
+                self._require_program_access(**access_scope, program=program, enrollment=row)
                 return row
+        self._require_program_access(**access_scope, program=program)
         now = int(time.time() * 1000)
         row = {
             "id": identity, "tenant_id": tenant_id, "business_id": business_id,
@@ -545,6 +543,9 @@ class ProgramPublicationRegistry:
                          for lesson in program["lessons"]],
             "enrolled_at_ms": now,
         }
+        bind_order = getattr(self._paid_access_authority, "enrollment_order", None)
+        if program.get("access_mode") == "paid" and callable(bind_order):
+            row["commercial_order_id"] = bind_order(**access_scope)
         key = hash_scope_seed(
             "phase18_program_enrollment", tenant_id, business_id, program_id, customer_id,
         )
@@ -562,10 +563,7 @@ class ProgramPublicationRegistry:
             if str(exc).startswith("ontology transition rejected: "):
                 raise RuntimeError("enrollment_creation_in_progress") from exc
             raise
-        return self.get_enrollment(
-            tenant_id=tenant_id, business_id=business_id,
-            program_id=program_id, enrollment_id=identity,
-        )
+        return self.get_enrollment(**scope, enrollment_id=identity)
 
     def list_lesson_provider_outcomes(
         self, *, tenant_id: str, business_id: str, program_id: str,
@@ -616,7 +614,7 @@ class ProgramPublicationRegistry:
         )
         self._require_program_access(
             tenant_id=tenant_id, business_id=business_id,
-            program_id=program_id, customer_id=enrollment["customer_id"],
+            program_id=program_id, customer_id=enrollment["customer_id"], enrollment=enrollment,
         )
         if type(lesson_position) is not int or not 1 <= lesson_position <= len(enrollment["progress"]):
             raise ValueError("program_lesson_position_invalid")
@@ -635,6 +633,9 @@ class ProgramPublicationRegistry:
             if row["lesson_position"] != lesson_position:
                 continue
             if row["approval_id"] == approval_id and row["provider_message_id"] == provider_message_id:
+                if (row["provider_key"] != provider_key or row["decision_id"] != decision_id
+                        or row["history_id"] != history_id):
+                    raise RuntimeError("program_lesson_provider_acceptance_provenance_conflict")
                 return row
             raise RuntimeError("program_lesson_already_provider_accepted")
         when = recorded_at_ms
@@ -684,6 +685,43 @@ class ProgramPublicationRegistry:
                 rows.append(dict(fact["payload"]))
         return sorted(rows, key=lambda row: int(row["lesson_position"]))
 
+    def commercial_completion_evidence(
+        self, *, tenant_id: str, business_id: str, program_id: str, enrollment_id: str,
+    ) -> dict[str, Any] | None:
+        """Read complete, owner-attested lesson lineage; never infer delivery from payment."""
+        scope = dict(tenant_id=tenant_id, business_id=business_id, program_id=program_id, enrollment_id=enrollment_id)
+        enrollment = self.get_enrollment(**scope)
+        if not enrollment.get("commercial_order_id"):
+            return None
+        expected = {item["position"] for item in enrollment["progress"]}
+        accepted = self.list_lesson_provider_outcomes(**scope)
+        completed = self.list_lesson_completions(**scope)
+        if ({row["lesson_position"] for row in accepted} != expected
+                or {row["lesson_position"] for row in completed} != expected):
+            return None
+        if len(accepted) != len(expected) or len(completed) != len(expected):
+            raise RuntimeError("commercial_completion_duplicate_lesson_evidence")
+        by_position = {row["lesson_position"]: row for row in accepted}
+        for row in completed:
+            sent = by_position[row["lesson_position"]]
+            if (row.get("tenant_id") != tenant_id or row.get("business_id") != business_id
+                    or row.get("customer_id") != enrollment["customer_id"]
+                    or row.get("enrollment_id") != enrollment_id
+                    or row.get("status") != "completed"
+                    or row.get("completion_source") != "owner_confirmed"
+                    or not row.get("decision_id") or not sent.get("history_id")
+                    or int(row["recorded_at_ms"]) < int(sent["recorded_at_ms"])):
+                raise RuntimeError("commercial_completion_lesson_provenance_invalid")
+        return {"receipt_id": enrollment_id,
+                "recorded_at_ms": max(int(row["recorded_at_ms"]) for row in completed)}
+
+    def _reconcile_paid_completion(self, *, tenant_id: str, business_id: str,
+                                   program_id: str, enrollment_id: str) -> None:
+        reconcile = getattr(self._paid_access_authority, "reconcile_program_completion", None)
+        if callable(reconcile):
+            reconcile(tenant_id=tenant_id, business_id=business_id,
+                      program_id=program_id, enrollment_id=enrollment_id)
+
     def lesson_completion_summary(self, *, tenant_id: str, business_id: str) -> dict[str, object]:
         rows = [dict(fact["payload"]) for event in self._events.iter_events(
                     tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
@@ -698,18 +736,20 @@ class ProgramPublicationRegistry:
     ) -> dict[str, object]:
         """P3-44: canonical completion. Called only by the executor op after DecisionCore; requires
         a provider-accepted send of that lesson first. One completion per enrollment and lesson."""
-        enrollment = self.get_enrollment(tenant_id=tenant_id, business_id=business_id,
-                                         program_id=program_id, enrollment_id=enrollment_id)
+        scope = dict(tenant_id=tenant_id, business_id=business_id, program_id=program_id, enrollment_id=enrollment_id)
+        enrollment = self.get_enrollment(**scope)
         if type(lesson_position) is not int or not 1 <= lesson_position <= len(enrollment["progress"]):
             raise ValueError("program_lesson_position_invalid")
         decision_id = _required(decision_id, "decision_id")
         attested_by = _required(attested_by, "attested_by")
-        if not any(row["lesson_position"] == lesson_position for row in self.list_lesson_provider_outcomes(
-                tenant_id=tenant_id, business_id=business_id, program_id=program_id, enrollment_id=enrollment_id)):
+        accepted = [row for row in self.list_lesson_provider_outcomes(**scope) if row["lesson_position"] == lesson_position]
+        if len(accepted) != 1:
             raise RuntimeError("program_lesson_not_provider_accepted")
-        for row in self.list_lesson_completions(tenant_id=tenant_id, business_id=business_id,
-                                                program_id=program_id, enrollment_id=enrollment_id):
+        if type(recorded_at_ms) is not int or recorded_at_ms < int(accepted[0]["recorded_at_ms"]):
+            raise ValueError("program_lesson_completion_timestamp_invalid")
+        for row in self.list_lesson_completions(**scope):
             if row["lesson_position"] == lesson_position:
+                self._reconcile_paid_completion(**scope)
                 return row
         row = {"tenant_id": tenant_id, "business_id": business_id, "program_id": program_id,
                "enrollment_id": enrollment_id, "customer_id": enrollment["customer_id"],
@@ -724,12 +764,13 @@ class ProgramPublicationRegistry:
                 idempotency_key=hash_scope_seed("phase18_program_lesson_completion", tenant_id, business_id,
                                                 enrollment_id, str(lesson_position)),
                 fact_type=_COMPLETED, payload=row, occurred_at_ms=int(recorded_at_ms),
-                event_metadata={"decision_id": decision_id})
+                event_metadata={"decision_id": decision_id, "evidence_ids": [accepted[0]["history_id"]]})
         except RuntimeError as exc:
             if not str(exc).startswith("ontology transition rejected: "):
                 raise
-        return next(r for r in self.list_lesson_completions(tenant_id=tenant_id, business_id=business_id,
-                    program_id=program_id, enrollment_id=enrollment_id) if r["lesson_position"] == lesson_position)
+        result = next(r for r in self.list_lesson_completions(**scope) if r["lesson_position"] == lesson_position)
+        self._reconcile_paid_completion(**scope)
+        return result
 
     def lesson_send_plan(
         self, *, tenant_id: str, business_id: str, program_id: str,
@@ -753,7 +794,7 @@ class ProgramPublicationRegistry:
         )
         self._require_program_access(
             tenant_id=tenant_id, business_id=business_id,
-            program_id=program_id, customer_id=enrollment["customer_id"],
+            program_id=program_id, customer_id=enrollment["customer_id"], enrollment=enrollment,
         )
         if self._customers is None:
             raise RuntimeError("enrollment_canonical_customer_owner_unavailable")

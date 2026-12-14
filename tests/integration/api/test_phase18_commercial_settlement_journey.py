@@ -116,6 +116,7 @@ def test_verified_psp_posts_once_into_canonical_invoice_and_survives_reread():
     assert invoice.get(**scope, invoice_id=order.invoice_id).status.value == "issued"
     result = reconciler.reconcile(**scope, order_id=order.order_id)
     assert result.provider_verified is True
+    assert result.provider_status == "succeeded"
     assert result.billing_status == "paid"
     assert result.total_minor == result.paid_minor == 89000
     assert reconciler.reconcile(**scope, order_id=order.order_id) == result
@@ -290,3 +291,44 @@ def test_unknown_order_never_reaches_the_payment_authority():
     with pytest.raises(LookupError):
         env["reconciler"].reconcile(**env["scope"], order_id="missing-order")
     assert env["authority"].calls == 0
+
+
+def test_refunded_capture_preserves_historical_proof_without_reporting_current_success():
+    env = build()
+    scope, order = env["scope"], env["order"]
+    reconciler = env["reconciler"]
+    first = reconciler.reconcile(**scope, order_id=order.order_id)
+    env["authority"].proof = replace(env["authority"].proof, status="refunded")
+    returned = reconciler.reconcile(**scope, order_id=order.order_id)
+    assert returned.provider_verified is True
+    assert returned.provider_status == "refunded"
+    assert returned.evidence_id == first.evidence_id
+    assert returned.paid_minor == first.paid_minor
+
+
+@pytest.mark.parametrize("provider_status", ["succeeded", "refunded"])
+def test_reconciliation_rejects_capture_bound_to_another_checkout(provider_status):
+    from hashlib import sha256
+
+    env = build()
+    scope, order = env["scope"], env["order"]
+    proof = env["authority"].proof
+    env["invoices"].record_payment(
+        **scope, invoice_id=order.invoice_id,
+        idempotency_key="different-checkout", amount_minor=order.amount_minor,
+        event_metadata={
+            "evidence_ids": (proof.evidence_id,),
+            "provenance": {
+                "authority": "verified_psp",
+                "provider": proof.provider_name,
+                "merchant_digest": sha256(proof.merchant_id.encode()).hexdigest(),
+                "external_reference_digest": sha256(b"another-checkout").hexdigest(),
+            },
+        },
+    )
+    env["authority"].proof = replace(proof, status=provider_status)
+    with pytest.raises(RuntimeError, match="commercial_settlement_.*without_matching_proof"):
+        env["reconciler"].reconcile(**scope, order_id=order.order_id)
+    assert env["invoices"].get(**scope, invoice_id=order.invoice_id).paid_minor == order.amount_minor
+    assert len([event for event in env["events"]
+                if (event.get("payload") or {}).get("fact_type") == "invoice.payment_recorded"]) == 1

@@ -12,6 +12,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from application.commerce.phase18_commercial_access import commercial_payment_projection
 from contracts.customer import CustomerStatus
 from contracts.lead import LeadLifecycleStatus
 from contracts.messaging_event_identity import MessageDirection
@@ -33,6 +34,9 @@ class CommercialOrderSummary:
     order_status: str
     external_payment_verified: bool = False
     delivery_verified: bool = False
+    checkout_created: bool = False
+    current_payment_eligible: bool = False
+    payment_readiness_reason: str = "payment_authority_unconfigured"
 
 
 @dataclass(frozen=True)
@@ -62,10 +66,13 @@ class CommercialJourneyContextReader:
     """No writes, no plaintext PII, no invented payments or inferred revenue."""
 
     def __init__(self, *, leads: Any, customers: Any, conversations: Any,
-                 messages: Any, programs: Any, orders: Any, invoices: Any) -> None:
+                 messages: Any, programs: Any, orders: Any, invoices: Any,
+                 checkouts: Any = None, paid_access: Any = None) -> None:
         self._leads, self._customers = leads, customers
         self._conversations, self._messages = conversations, messages
         self._programs, self._orders, self._invoices = programs, orders, invoices
+        self._checkouts = checkouts
+        self._paid_access = paid_access
 
     def read(self, *, tenant_id: str, business_id: str,
              lead_id: str) -> CommercialJourneyContext:
@@ -125,6 +132,21 @@ class CommercialJourneyContextReader:
                     or invoice.total_minor != ref["amount_minor"]
                     or invoice.currency != ref["currency"]):
                 raise RuntimeError("commercial_context_order_invoice_mismatch")
+            opened, verified, eligible, readiness_reason = commercial_payment_projection(
+                invoices=self._invoices, checkouts=self._checkouts, paid_access=self._paid_access, order=order, invoice=invoice)
+            delivery = ref.get("fulfilment_evidence")
+            delivery_verified = (
+                order.lifecycle_status.value == "fulfilled"
+                and isinstance(delivery, dict)
+                and delivery.get("tenant_id") == tenant_id
+                and delivery.get("business_id") == business_id
+                and delivery.get("order_id") == order.order_id
+                and delivery.get("invoice_id") == invoice.invoice_id
+                and delivery.get("customer_id") == lead.customer_id
+                and delivery.get("program_id") == ref["program_id"]
+                and all(isinstance(delivery.get(key), str) and delivery[key].strip()
+                        for key in ("source", "receipt_id"))
+            )
             linked_orders.append(CommercialOrderSummary(
                 order_id=order.order_id,
                 invoice_id=invoice.invoice_id,
@@ -135,6 +157,11 @@ class CommercialJourneyContextReader:
                 currency=invoice.currency,
                 billing_status=invoice.status.value,
                 order_status=order.lifecycle_status.value,
+                external_payment_verified=verified,
+                delivery_verified=delivery_verified,
+                checkout_created=opened,
+                current_payment_eligible=eligible,
+                payment_readiness_reason=readiness_reason,
             ))
         linked_orders.sort(key=lambda item: item.order_id)
         canonical = {
@@ -180,8 +207,8 @@ class CommercialJourneyContextReader:
         snapshot = self.read(
             tenant_id=tenant_id, business_id=business_id, lead_id=lead_id,
         )
-        # Invoices are intentionally excluded as payment proof here:
-        # canonical Billing settlement may exist without verified PSP capture.
+        # Historical capture is not proof of current non-reversal or fulfilment.
+        current_payment = any(order.current_payment_eligible for order in snapshot.orders)
         checkout_found = bool(snapshot.orders)
         evidence = CommercialEvidence(
             inbound_seen=snapshot.inbound_message_count > 0,
@@ -192,8 +219,8 @@ class CommercialJourneyContextReader:
             qualified=snapshot.sales_stage in {"qualified", "offer_presented"},
             offer_presented=snapshot.sales_stage == "offer_presented",
             checkout_requested=checkout_found,
-            checkout_created=False,
-            payment_confirmed=False,
+            checkout_created=any(order.checkout_created for order in snapshot.orders),
+            payment_confirmed=current_payment,
             declined=snapshot.sales_stage == "lost",
         )
         stage = derive_conversation_stage(evidence)
@@ -204,7 +231,9 @@ class CommercialJourneyContextReader:
             "context_fingerprint": snapshot.context_fingerprint,
             "derived_stage": stage.value,
             "has_order": checkout_found,
-            "externally_verified_payment": False,
+            "externally_verified_payment": any(order.external_payment_verified for order in snapshot.orders),
+            "payment_evidence_scope": "historical_capture_not_net_revenue",
+            "current_non_reversal_verified": current_payment,
             "advisory_only": True,
             "can_prepare_offer": snapshot.can_prepare_offer,
         }

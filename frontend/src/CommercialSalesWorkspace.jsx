@@ -242,8 +242,12 @@ export function CommercialSalesWorkspace({
     if (o.status === "cancelled") return "Отменён";
     if (o.status === "fulfilled") return "Отмечен исполненным";
     if (o.invoice_status === "credited") return "Кредитован или возвращён";
-    if (o.invoice_status === "paid") return o.provider_verified === true
-      ? "Платёж подтверждён PSP" : "Оплачен в Billing (PSP ещё не сверена)";
+    if (o.invoice_status === "paid") {
+      if (o.current_payment_eligible === true) return "Оплата подтверждена, возврат не обнаружен";
+      if (o.payment_readiness_reason === "payment_reversed_or_disputed") return "Платёж возвращён или оспорен";
+      if (o.provider_verified === true) return "Платёж подтверждён PSP; актуальная готовность не подтверждена";
+      return "Оплачен в Billing (PSP ещё не сверена)";
+    }
     if (o.invoice_status === "partially_paid") return "Частично оплачен";
     if (o.invoice_status === "issued") return "Счёт выставлен, оплата не подтверждена";
     return "Статус счёта: " + (o.invoice_status || "неизвестен");
@@ -342,7 +346,8 @@ export function CommercialSalesWorkspace({
   };
 
   const reconcilePayment = async (order) => {
-    if (!apiKey || busy || !checkoutLinks[order.order_id] || !receiptIsOrder(order)) return;
+    if (!apiKey || busy || !receiptIsOrder(order) ||
+        (!checkoutLinks[order.order_id] && order.provider_verified !== true)) return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -373,9 +378,13 @@ export function CommercialSalesWorkspace({
         throw new Error("Статус PSP не совпадает с каноническим счётом");
       }
       await refresh();
-      setNotice(result.provider_verified === true
-        ? "PSP-платёж подтверждён и отражён в Billing. Доставка ещё не доказана."
-        : "PSP не подтвердил окончательную оплату. Счёт остаётся неоплаченным.");
+      setNotice(result.provider_status === "refunded"
+        ? "PSP подтвердил возврат. Историческая запись об оплате не является новой продажей."
+        : result.provider_verified === true && persisted.current_payment_eligible === true
+          ? "PSP-платёж подтверждён и отражён в Billing. Доставка ещё не доказана."
+          : result.provider_verified === true
+            ? "Историческая оплата подтверждена; актуальная готовность заказа не подтверждена."
+            : "PSP не подтвердил окончательную оплату. Проверьте текущее состояние счёта.");
     } catch (reason) {
       setError("Сверка оплаты не завершена: " + (reason?.message || "ошибка сервера") +
         ". Состояние оплаты определяет только сервер.");
@@ -548,6 +557,10 @@ export function CommercialSalesWorkspace({
                       <button type="button" className="ghost" disabled={busy}
                         onClick={() => void reconcilePayment(order)}>Сверить платёж с PSP</button>
                     </div>
+                  ) : null}
+                  {order.provider_verified === true && order.invoice_status === "paid" ? (
+                    <button type="button" className="ghost" disabled={busy}
+                      onClick={() => void reconcilePayment(order)}>Сверить платёж с PSP</button>
                   ) : null}
                   <p>Пока сервер не подтвердил PSP и исполнение, продажа не считается завершённой.</p>
                 </div>

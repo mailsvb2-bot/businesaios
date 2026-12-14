@@ -144,3 +144,28 @@ def test_failure_between_order_and_invoice_is_repairable_without_repricing():
     restored = buy(service, scope, pid)
     assert restored.amount_minor == 85000
     assert restored.invoice_status == "issued"
+
+
+def test_fulfilment_requires_scoped_receipt_and_persists_it_on_order():
+    service, scope, pid, offers, orders, invoices, leads = make_service()
+    purchase = buy(service, scope, pid)
+    invoices.record_payment(**scope, invoice_id=purchase.invoice_id,
+                            idempotency_key="settled", amount_minor=purchase.amount_minor)
+    order = orders.get_canonical_order(purchase.order_id, **scope)
+    receipt = {**scope, "order_id": purchase.order_id, "invoice_id": purchase.invoice_id,
+               "customer_id": "customer-one", "program_id": pid,
+               "source": "program_delivery", "receipt_id": "receipt-1"}
+    args = dict(**scope, order_id=purchase.order_id, occurred_at_ms=order.updated_at_ms + 1,
+                payment_evidence_reader=lambda **_: True, reversal_reader=lambda **_: False)
+    with pytest.raises(ValueError, match="commercial_fulfilment_delivery_evidence_required"):
+        service.record_fulfilment(**args, delivery_evidence={**receipt, "order_id": "other"})
+    with pytest.raises(ValueError, match="commercial_order_fulfilment_evidence_required"):
+        orders.transition_order(**scope, order_id=purchase.order_id,
+                                lifecycle_status="fulfilled", occurred_at_ms=order.updated_at_ms + 1)
+    result = service.record_fulfilment(**args, delivery_evidence=receipt)
+    assert result.lifecycle_status.value == "fulfilled"
+    assert orders.get_order_specialization(**scope, order_id=purchase.order_id)["fulfilment_evidence"] == receipt
+    assert service.record_fulfilment(**args, delivery_evidence=receipt) == result
+    assert orders.repair_event_spine(purchase.order_id) == result
+    with pytest.raises(ValueError, match="commercial_order_fulfilment_evidence_conflict"):
+        service.record_fulfilment(**args, delivery_evidence={**receipt, "receipt_id": "different"})

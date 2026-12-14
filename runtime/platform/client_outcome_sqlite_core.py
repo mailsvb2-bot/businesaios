@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -79,6 +80,26 @@ def _json_loads(value: str) -> object:
     return json.loads(str(value))
 
 
+def _fulfilment_receipt_index_sql(payload: str = "payload_json") -> str:
+    order, evidence = f"{payload} -> 'order'", f"{payload} -> 'specialization' -> 'fulfilment_evidence'"
+    return f"""CREATE UNIQUE INDEX IF NOT EXISTS uq_client_outcome_fulfilment_receipt
+        ON client_outcome_registry (namespace, ({order} ->> 'tenant_id'), ({order} ->> 'business_id'),
+                                    ({evidence} ->> 'source'), ({evidence} ->> 'receipt_id'))
+        WHERE ({order} ->> 'order_kind') = 'commercial_program' AND ({order} ->> 'lifecycle_status') = 'fulfilled'
+          AND ({evidence} ->> 'receipt_id') IS NOT NULL"""
+
+
+@contextmanager
+def _fulfilment_receipt_conflict():
+    try:
+        yield
+    except Exception as exc:
+        index = "uq_client_outcome_fulfilment_receipt"
+        if (isinstance(exc, sqlite3.IntegrityError) and index in str(exc)) or getattr(getattr(exc, "diag", None), "constraint_name", None) == index:
+            raise ValueError("commercial_order_fulfilment_evidence_reused") from exc
+        raise
+
+
 class _SQLiteOwner:
     def __init__(self, path: str | Path | None = None) -> None:
         enforce_client_outcome_replica_contract()
@@ -124,6 +145,7 @@ class _SQLiteOwner:
                     ON client_outcome_metric_samples(tenant_id, metric_name, emitted_at);
                 '''
             )
+            conn.execute(_fulfilment_receipt_index_sql())
 
 
 class SQLiteJsonRegistryBackend:
@@ -158,7 +180,7 @@ class SQLiteJsonRegistryBackend:
             raise ValueError('registry key is required')
         expected_payload = _json_dumps(expected)
         replacement_payload = _json_dumps(value)
-        with self._owner._lock, self._owner._connect() as conn:
+        with _fulfilment_receipt_conflict(), self._owner._lock, self._owner._connect() as conn:
             conn.execute('BEGIN IMMEDIATE')
             cursor = conn.execute(
                 '''
