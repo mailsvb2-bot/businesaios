@@ -397,7 +397,7 @@ class OrderStore(BaseRegistry):
                         "customer_id": specialization.get("customer_id"),
                         "program_id": specialization.get("program_id")}
             if (set(evidence) != {*expected, "source", "receipt_id"}
-                    or any(not isinstance(value, str) or not value.strip()
+                    or any(not isinstance(value, str) or not value.strip() or value != value.strip()
                            or len(value) > 200 for value in evidence.values())
                     or any(evidence.get(key) != value for key, value in expected.items())):
                 raise ValueError("commercial_order_fulfilment_evidence_invalid")
@@ -428,6 +428,12 @@ class OrderStore(BaseRegistry):
             if self._backend is None:
                 changed = self.maybe_get(order_id) == previous
                 if changed:
+                    if fulfilment_evidence is not None and any(
+                        other_id != order_id and all((row["specialization"].get("fulfilment_evidence") or {}).get(key) == fulfilment_evidence[key]
+                                                     for key in ("tenant_id", "business_id", "source", "receipt_id"))
+                        for other_id, row in self.items()
+                    ):
+                        raise ValueError("commercial_order_fulfilment_evidence_reused")
                     self.register(order_id, candidate)
             else:
                 changed = self._backend.compare_and_replace(order_id, previous, candidate)

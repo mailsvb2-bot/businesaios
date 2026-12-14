@@ -75,7 +75,7 @@ class _SqlitePgPort:
         self.conn.commit()
 
     def _run(self, sql, params=None):
-        sql = sql.replace("%s", "?").replace("BIGINT", "INTEGER")
+        sql = sql.replace("%s", "?").replace("BIGINT", "INTEGER").replace("CAST(payload_json AS JSONB)", "payload_json")
         if sql.strip().startswith("CREATE"):
             self.conn.executescript(sql)
             return self.conn.cursor()
@@ -187,3 +187,33 @@ def test_order_transition_repairs_event_spine_after_durable_commit(monkeypatch):
     reopened = OrderStore(backend=backend, event_store=events)
     assert reopened.transition_order(**scope, lifecycle_status="fulfilled", occurred_at_ms=3).terminal_at_ms == 2
     assert len(list(events.iter_events(tenant_id="t", start_ms=0, event_type=ORDER_FULFILLED))) == 1
+
+
+@pytest.mark.parametrize("kind", ["memory", "sqlite", "postgres_sql"])
+def test_fulfilment_receipt_cannot_be_reused_across_orders(tmp_path, kind):
+    from contracts.order import Order
+    from runtime.platform.client_outcome_sqlite_core import SQLiteJsonRegistryBackend, _SQLiteOwner
+
+    backend = None
+    if kind == "sqlite":
+        backend = SQLiteJsonRegistryBackend(namespace="order", owner=_SQLiteOwner(tmp_path / "orders.db"))
+    elif kind == "postgres_sql":
+        backend = _pg_backend()
+    store = OrderStore(backend=backend)
+
+    def prepare(order_id, tenant="t", source="telegram"):
+        scope = dict(order_id=order_id, tenant_id=tenant, business_id="b")
+        links = dict(invoice_id=f"invoice-{order_id}", customer_id="c", program_id="p")
+        store.create_order(Order(**scope, order_kind="commercial_program", state_key=f"state-{order_id}",
+                                 created_at_ms=1, updated_at_ms=1), specialization=links)
+        return dict(**scope, lifecycle_status="fulfilled", occurred_at_ms=2,
+                    fulfilment_evidence={**scope, **links, "source": source, "receipt_id": "same-receipt"})
+
+    first, second = prepare("first"), prepare("second")
+    result = store.transition_order(**first)
+    assert store.transition_order(**first) == result
+    with pytest.raises(ValueError, match="commercial_order_fulfilment_evidence_reused"):
+        store.transition_order(**second)
+    assert store.get_canonical_order("second").lifecycle_status is OrderLifecycleStatus.ACTIVE
+    assert store.transition_order(**prepare("other-tenant", tenant="other")).lifecycle_status is OrderLifecycleStatus.FULFILLED
+    assert store.transition_order(**prepare("other-source", source="vk")).lifecycle_status is OrderLifecycleStatus.FULFILLED
