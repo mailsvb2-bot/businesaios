@@ -577,3 +577,34 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
     reversal["available"] = False
     with pytest.raises(RuntimeError, match="reversal_unavailable"):
         governed.read(**scope, lead_id=lead_id)
+
+
+def test_program_completion_preserves_canonical_provider_receipt_lineage():
+    ctx = _build()
+    scope = ctx["scope"]
+    programs = ctx["programs"]
+    program_id = ctx["published"]["id"]
+    programs.bind_paid_access_authority(SimpleNamespace(require_access=lambda **_: True))
+    enrollment = programs.enroll_customer(
+        **scope, actor_id="owner", program_id=program_id,
+        customer_id=ctx["customer"].customer_id,
+    )
+    lesson = dict(**scope, program_id=program_id, enrollment_id=enrollment["id"],
+                  lesson_position=1)
+    acceptance = dict(**lesson, provider_key="telegram", approval_id="approval-1",
+                      decision_id="send-decision", provider_message_id="provider-msg-1",
+                      history_id="history-1", recorded_at_ms=enrollment["enrolled_at_ms"] + 1)
+    accepted = programs.record_provider_acceptance(**acceptance)
+    assert programs.record_provider_acceptance(**acceptance) == accepted
+    with pytest.raises(RuntimeError, match="program_lesson_provider_acceptance_provenance_conflict"):
+        programs.record_provider_acceptance(**{**acceptance, "history_id": "unrelated-history"})
+    completion = dict(**lesson, attested_by="owner", decision_id="completion-decision",
+                      recorded_at_ms=acceptance["recorded_at_ms"] + 1)
+    with pytest.raises(ValueError, match="program_lesson_completion_timestamp_invalid"):
+        programs.record_lesson_completion(**{**completion, "recorded_at_ms": acceptance["recorded_at_ms"] - 1})
+    completed = programs.record_lesson_completion(**completion)
+    assert programs.record_lesson_completion(**completion) == completed
+    facts = [event["payload"] for event in ctx["events"]
+             if event.get("source") == "phase18_program_lesson_completion"]
+    assert len(facts) == 1
+    assert facts[0]["evidence_ids"] == ["history-1"]
