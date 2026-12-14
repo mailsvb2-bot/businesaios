@@ -13,19 +13,26 @@ from application.commerce.phase18_commercial_order import _KIND, _required
 CANON_PHASE18_PAID_PROGRAM_ACCESS_PROJECTION = True
 
 
+def _checkout_verified(invoices, saved, *, tenant_id, business_id, order_id, invoice_id, amount_minor, currency):
+    if saved is None:
+        return False
+    if (saved.tenant_id, saved.business_id, saved.order_id, saved.invoice_id, saved.amount_minor, saved.currency) != (
+            tenant_id, business_id, order_id, invoice_id, amount_minor, currency
+    ) or not saved.provider_name or not saved.external_reference or saved.status != "awaiting_payment":
+        raise RuntimeError("commercial_checkout_invoice_provenance_invalid")
+    return invoices.has_verified_commercial_settlement(
+        tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+        provider_name=saved.provider_name, external_reference=saved.external_reference)
+
+
 def commercial_payment_projection(*, invoices, checkouts, paid_access, order, invoice):
-    scope = dict(tenant_id=order.tenant_id, business_id=order.business_id)
-    saved = checkouts._saved(**scope, order_id=order.order_id) if checkouts is not None else None
-    verified = False
-    if saved is not None:
-        if (saved.tenant_id, saved.business_id, saved.order_id, saved.invoice_id, saved.amount_minor, saved.currency) != (
-                order.tenant_id, order.business_id, order.order_id, invoice.invoice_id, invoice.total_minor, invoice.currency):
-            raise RuntimeError("commercial_checkout_invoice_provenance_invalid")
-        verified = invoices.has_verified_commercial_settlement(
-            **scope, invoice_id=invoice.invoice_id, provider_name=saved.provider_name, external_reference=saved.external_reference)
+    scope = dict(tenant_id=order.tenant_id, business_id=order.business_id, order_id=order.order_id)
+    saved = checkouts._saved(**scope) if checkouts is not None else None
+    verified = _checkout_verified(invoices, saved, **scope, invoice_id=invoice.invoice_id,
+                                  amount_minor=invoice.total_minor, currency=invoice.currency)
     eligible, reason = False, "payment_authority_unconfigured" if paid_access is None else "psp_not_verified"
     if verified and paid_access is not None:
-        ready = paid_access.order_readiness(**scope, order_id=order.order_id)
+        ready = paid_access.order_readiness(**scope)
         if (ready.order_id, ready.invoice_id) != (order.order_id, invoice.invoice_id):
             raise RuntimeError("commercial_order_payment_readiness_scope_mismatch")
         eligible, reason = ready.eligible is True and ready.invoice_paid is True and ready.external_payment_verified is True, ready.reason
@@ -52,24 +59,9 @@ class CanonicalPaidProgramAccess:
         self, *, tenant_id: str, business_id: str, order_id: str,
         invoice_id: str, amount_minor: int, currency: str,
     ) -> bool:
-        checkout = self._checkouts._saved(
-            tenant_id=tenant_id, business_id=business_id, order_id=order_id,
-        )
-        if checkout is None:
-            return False
-        if (
-            checkout.tenant_id != tenant_id or checkout.business_id != business_id
-            or checkout.order_id != order_id or checkout.invoice_id != invoice_id
-            or checkout.amount_minor != amount_minor or checkout.currency != currency
-            or not checkout.provider_name or not checkout.external_reference
-            or checkout.status != "awaiting_payment"
-        ):
-            raise RuntimeError("commercial_access_checkout_provenance_invalid")
-        return self._purchases.invoices.has_verified_commercial_settlement(
-            tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
-            provider_name=checkout.provider_name,
-            external_reference=checkout.external_reference,
-        )
+        scope = dict(tenant_id=tenant_id, business_id=business_id, order_id=order_id)
+        return _checkout_verified(self._purchases.invoices, self._checkouts._saved(**scope),
+                                  **scope, invoice_id=invoice_id, amount_minor=amount_minor, currency=currency)
 
     def order_readiness(self, *, tenant_id: str, business_id: str, order_id: str):
         """Use the same payment and reversal authorities for every order consumer."""
