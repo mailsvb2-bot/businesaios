@@ -52,6 +52,14 @@ class CanonicalPaidProgramAccess:
             external_reference=checkout.external_reference,
         )
 
+    def order_readiness(self, *, tenant_id: str, business_id: str, order_id: str):
+        """Use the same payment and reversal authorities for every order consumer."""
+        return self._purchases.execution_readiness(
+            tenant_id=tenant_id, business_id=business_id, order_id=order_id,
+            payment_evidence_reader=self._verified_payment,
+            reversal_reader=self._reversal_reader,
+        )
+
     def require_access(
         self, *, tenant_id: str, business_id: str,
         program_id: str, customer_id: str,
@@ -78,11 +86,8 @@ class CanonicalPaidProgramAccess:
             )
             if link["program_id"] != program_id or link["customer_id"] != customer_id:
                 continue
-            ready = self._purchases.execution_readiness(
-                tenant_id=tenant_id, business_id=business_id,
-                order_id=current.order_id,
-                payment_evidence_reader=self._verified_payment,
-                reversal_reader=self._reversal_reader,
+            ready = self.order_readiness(
+                tenant_id=tenant_id, business_id=business_id, order_id=current.order_id,
             )
             if ready.eligible:
                 return True

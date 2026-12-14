@@ -551,3 +551,29 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
     assert advisory["derived_stage"] != "won"
     assert settlement.reconcile(**scope, order_id=order.order_id).provider_verified
     assert reader.read(**scope, lead_id=lead_id) == after
+
+    from application.commerce.phase18_commercial_access import CanonicalPaidProgramAccess
+
+    reversal = {"reversed": False, "available": True}
+    def reversal_reader(**kwargs):
+        assert kwargs == {**scope, "order_id": order.order_id, "invoice_id": order.invoice_id}
+        if not reversal["available"]:
+            raise RuntimeError("reversal_unavailable")
+        return reversal["reversed"]
+    access = CanonicalPaidProgramAccess(purchases=ctx["purchase"], checkouts=checkout,
+        reversal_reader=reversal_reader)
+    governed = CommercialJourneyContextReader(leads=ctx["leads"], customers=ctx["customers"],
+        conversations=ctx["conversations"], messages=ctx["messages"], programs=ctx["programs"],
+        orders=ctx["orders"], invoices=ctx["invoices"], checkouts=checkout, paid_access=access)
+    paid = governed.read(**scope, lead_id=lead_id)
+    assert paid.orders[0].current_payment_eligible
+    assert governed.read_funnel_advisory(**scope, lead_id=lead_id)["derived_stage"] == "won"
+    reversal["reversed"] = True
+    reversed_context = governed.read(**scope, lead_id=lead_id)
+    assert reversed_context.context_fingerprint != paid.context_fingerprint
+    assert reversed_context.orders[0].external_payment_verified
+    assert not reversed_context.orders[0].current_payment_eligible
+    assert governed.read_funnel_advisory(**scope, lead_id=lead_id)["derived_stage"] != "won"
+    reversal["available"] = False
+    with pytest.raises(RuntimeError, match="reversal_unavailable"):
+        governed.read(**scope, lead_id=lead_id)

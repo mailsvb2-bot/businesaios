@@ -304,6 +304,7 @@ def register_public_api_routes(
                 raise RuntimeError("commercial_payment_authorities_incomplete")
             commercial_checkout = None
             commercial_settlement = None
+            commercial_paid_access = None
             if all(part is not None for part in commercial_provider_parts):
                 from application.commerce.phase18_commercial_access import CanonicalPaidProgramAccess
                 from application.commerce.phase18_commercial_checkout import CommercialCheckoutCoordinator
@@ -320,12 +321,11 @@ def register_public_api_routes(
                     payment_verifier=commercial_payment_verifier,
                     configured_merchant_id=commercial_merchant_id,
                 )
-                canonical_programs.bind_paid_access_authority(
-                    CanonicalPaidProgramAccess(
-                        purchases=commercial_purchases, checkouts=commercial_checkout,
-                        reversal_reader=commercial_reversal_reader,
-                    )
+                commercial_paid_access = CanonicalPaidProgramAccess(
+                    purchases=commercial_purchases, checkouts=commercial_checkout,
+                    reversal_reader=commercial_reversal_reader,
                 )
+                canonical_programs.bind_paid_access_authority(commercial_paid_access)
             if commercial_stars_opt_in:
                 from contracts.customer import CustomerIdentityStatus, CustomerStatus
                 from runtime.executor_api_support import (
@@ -365,7 +365,8 @@ def register_public_api_routes(
                 )
                 commercial_checkout = merchant_bundle.checkout
                 commercial_settlement = merchant_bundle.settlement
-                canonical_programs.bind_paid_access_authority(merchant_bundle.paid_access)
+                commercial_paid_access = merchant_bundle.paid_access
+                canonical_programs.bind_paid_access_authority(commercial_paid_access)
             elif commercial_yookassa_opt_in:
                 from runtime.executor_api_support import build_sealed_commercial_merchant_bundle
 
@@ -375,9 +376,8 @@ def register_public_api_routes(
                 )
                 commercial_checkout = merchant_bundle.checkout
                 commercial_settlement = merchant_bundle.settlement
-                canonical_programs.bind_paid_access_authority(
-                    merchant_bundle.paid_access,
-                )
+                commercial_paid_access = merchant_bundle.paid_access
+                canonical_programs.bind_paid_access_authority(commercial_paid_access)
             register_business_workspace_program_routes(
                 router=router, auth_bundle=auth_bundle,
                 provider_admin_handlers=provider_handlers, programs=canonical_programs,
@@ -396,6 +396,7 @@ def register_public_api_routes(
                 orders=commercial_purchases.orders,
                 invoices=commercial_purchases.invoices,
                 checkouts=commercial_checkout,
+                paid_access=commercial_paid_access,
             )
             from application.partner.registry import PartnerRegistry
 
