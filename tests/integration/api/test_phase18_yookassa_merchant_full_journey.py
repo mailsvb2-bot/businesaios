@@ -1,6 +1,8 @@
 """Full canonical lead -> paid program -> merchant settlement -> entitlement proof."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 from application.commerce.phase18_commercial_checkout import build_yookassa_commercial_bundle
 from application.commerce.phase18_commercial_order import CommercialProgramPurchaseService
 from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
@@ -95,7 +97,13 @@ def test_merchant_read_drives_one_canonical_invoice_and_revokes_access_on_refund
         merchant_id="merchant-a", sealed_create_payment=create, sealed_fetch_payment=read,
     )
     assert restarted.checkout.open_checkout(**scope, order_id=order.order_id) == checkout
-    assert restarted.settlement.reconcile(**scope, order_id=order.order_id) == paid
+    refunded = restarted.settlement.reconcile(**scope, order_id=order.order_id)
+    # The immutable capture remains exactly the same; the fresh PSP observation changes.
+    assert paid.provider_status == "succeeded"
+    assert refunded == replace(paid, provider_status="refunded")
+    assert restarted.settlement.reconcile(**scope, order_id=order.order_id) == refunded
+    assert len([event for event in events if (event.get("payload") or {}).get("fact_type")
+                == "invoice.payment_recorded"]) == 1
     assert restarted.paid_access.require_access(
         **scope, customer_id="customer-a", program_id=program["id"],
     ) is False

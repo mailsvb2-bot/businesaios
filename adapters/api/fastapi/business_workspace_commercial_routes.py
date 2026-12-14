@@ -585,7 +585,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             )
             response = asdict(receipt)
             if receipt.provider_verified and receipt.evidence_id:
-                from attribution.attribution_engine import AttributionEngine
+                from attribution.catalog import AttributionEngine
 
                 _, link = purchases._read(tenant_id=tenant, business_id=business, order_id=order_id)
                 # A verified PSP capture establishes financial truth, not causal credit.
