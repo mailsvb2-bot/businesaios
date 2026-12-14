@@ -9,6 +9,7 @@ from dataclasses import asdict
 from fastapi import APIRouter, HTTPException, Request
 
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
+from application.commerce.phase18_commercial_access import commercial_payment_projection
 from contracts.customer import CustomerNotFound, CustomerStatus
 
 CANON_PHASE18_COMMERCIAL_OWNER_API = True
@@ -611,33 +612,11 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_
             or invoice.currency != link["currency"]
             or dict(invoice.metadata).get("order_id") != order_id):
         raise RuntimeError("commercial_invoice_provenance_invalid")
-    verified = False
-    if checkout is not None and invoice.status.value == "paid":
-        saved = checkout._saved(tenant_id=tenant, business_id=business, order_id=order_id)
-        if saved is not None and (saved.invoice_id != invoice.invoice_id
-                                  or saved.amount_minor != invoice.total_minor
-                                  or saved.currency != invoice.currency):
-            raise RuntimeError("commercial_checkout_invoice_provenance_invalid")
-        if saved is not None:
-            verified = purchases.invoices.has_verified_commercial_settlement(
-                tenant_id=tenant, business_id=business, invoice_id=invoice.invoice_id,
-                provider_name=saved.provider_name, external_reference=saved.external_reference,
-            )
-    current_eligible = False
-    readiness_reason = "payment_authority_unconfigured"
-    if paid_access is not None:
-        readiness_reason = "psp_not_verified"
-        if verified:
-            ready = paid_access.order_readiness(tenant_id=tenant, business_id=business, order_id=order_id)
-            if ready.order_id != order_id or ready.invoice_id != invoice.invoice_id:
-                raise RuntimeError("commercial_order_payment_readiness_scope_mismatch")
-            current_eligible = ready.eligible is True and ready.invoice_paid is True and ready.external_payment_verified is True
-            readiness_reason = ready.reason
+    opened, verified, current_eligible, readiness_reason = commercial_payment_projection(
+        invoices=purchases.invoices, checkouts=checkout, paid_access=paid_access, order=order, invoice=invoice)
     from config.env_flags import env_bool
     story = {}
     if env_bool("BAI_ORDER_PAYMENT_STORY_ENABLED", False):
-        opened = checkout is not None and checkout._saved(
-            tenant_id=tenant, business_id=business, order_id=order_id) is not None
         story = {"story": _order_story(order_status=order.lifecycle_status.value, invoice_status=invoice.status.value,
                                        amount_minor=invoice.total_minor, paid_minor=invoice.paid_minor,
                                        checkout_opened=opened, provider_verified=verified)}
