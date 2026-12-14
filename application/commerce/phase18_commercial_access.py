@@ -13,6 +13,25 @@ from application.commerce.phase18_commercial_order import _KIND, _required
 CANON_PHASE18_PAID_PROGRAM_ACCESS_PROJECTION = True
 
 
+def commercial_payment_projection(*, invoices, checkouts, paid_access, order, invoice):
+    scope = dict(tenant_id=order.tenant_id, business_id=order.business_id)
+    saved = checkouts._saved(**scope, order_id=order.order_id) if checkouts is not None else None
+    verified = False
+    if saved is not None:
+        if (saved.tenant_id, saved.business_id, saved.order_id, saved.invoice_id, saved.amount_minor, saved.currency) != (
+                order.tenant_id, order.business_id, order.order_id, invoice.invoice_id, invoice.total_minor, invoice.currency):
+            raise RuntimeError("commercial_checkout_invoice_provenance_invalid")
+        verified = invoices.has_verified_commercial_settlement(
+            **scope, invoice_id=invoice.invoice_id, provider_name=saved.provider_name, external_reference=saved.external_reference)
+    eligible, reason = False, "payment_authority_unconfigured" if paid_access is None else "psp_not_verified"
+    if verified and paid_access is not None:
+        ready = paid_access.order_readiness(**scope, order_id=order.order_id)
+        if (ready.order_id, ready.invoice_id) != (order.order_id, invoice.invoice_id):
+            raise RuntimeError("commercial_order_payment_readiness_scope_mismatch")
+        eligible, reason = ready.eligible is True and ready.invoice_paid is True and ready.external_payment_verified is True, ready.reason
+    return saved is not None, verified, eligible, reason
+
+
 class CanonicalPaidProgramAccess:
     """CommercialProgramPurchaseService remains the single decision owner."""
 
