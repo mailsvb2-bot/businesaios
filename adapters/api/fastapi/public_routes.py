@@ -395,6 +395,7 @@ def register_public_api_routes(
                 programs=commercial_purchases.programs,
                 orders=commercial_purchases.orders,
                 invoices=commercial_purchases.invoices,
+                checkouts=commercial_checkout,
             )
             from application.partner.registry import PartnerRegistry
 

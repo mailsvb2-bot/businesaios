@@ -33,6 +33,7 @@ class CommercialOrderSummary:
     order_status: str
     external_payment_verified: bool = False
     delivery_verified: bool = False
+    checkout_created: bool = False
 
 
 @dataclass(frozen=True)
@@ -62,10 +63,12 @@ class CommercialJourneyContextReader:
     """No writes, no plaintext PII, no invented payments or inferred revenue."""
 
     def __init__(self, *, leads: Any, customers: Any, conversations: Any,
-                 messages: Any, programs: Any, orders: Any, invoices: Any) -> None:
+                 messages: Any, programs: Any, orders: Any, invoices: Any,
+                 checkouts: Any = None) -> None:
         self._leads, self._customers = leads, customers
         self._conversations, self._messages = conversations, messages
         self._programs, self._orders, self._invoices = programs, orders, invoices
+        self._checkouts = checkouts
 
     def read(self, *, tenant_id: str, business_id: str,
              lead_id: str) -> CommercialJourneyContext:
@@ -125,6 +128,18 @@ class CommercialJourneyContextReader:
                     or invoice.total_minor != ref["amount_minor"]
                     or invoice.currency != ref["currency"]):
                 raise RuntimeError("commercial_context_order_invoice_mismatch")
+            checkout = self._checkouts._saved(tenant_id=tenant_id, business_id=business_id,
+                                              order_id=order.order_id) if self._checkouts is not None else None
+            verified = False
+            if checkout is not None:
+                if (checkout.tenant_id != tenant_id or checkout.business_id != business_id
+                        or checkout.order_id != order.order_id or checkout.invoice_id != invoice.invoice_id
+                        or checkout.amount_minor != invoice.total_minor or checkout.currency != invoice.currency):
+                    raise RuntimeError("commercial_context_checkout_invoice_mismatch")
+                verified = self._invoices.has_verified_commercial_settlement(
+                    tenant_id=tenant_id, business_id=business_id, invoice_id=invoice.invoice_id,
+                    provider_name=checkout.provider_name, external_reference=checkout.external_reference,
+                )
             linked_orders.append(CommercialOrderSummary(
                 order_id=order.order_id,
                 invoice_id=invoice.invoice_id,
@@ -135,6 +150,8 @@ class CommercialJourneyContextReader:
                 currency=invoice.currency,
                 billing_status=invoice.status.value,
                 order_status=order.lifecycle_status.value,
+                external_payment_verified=verified,
+                checkout_created=checkout is not None,
             ))
         linked_orders.sort(key=lambda item: item.order_id)
         canonical = {
@@ -180,8 +197,8 @@ class CommercialJourneyContextReader:
         snapshot = self.read(
             tenant_id=tenant_id, business_id=business_id, lead_id=lead_id,
         )
-        # Invoices are intentionally excluded as payment proof here:
-        # canonical Billing settlement may exist without verified PSP capture.
+        # Historical capture is not proof of current non-reversal or fulfilment.
+        # Keep the stage conservative until a fresh reversal authority is available.
         checkout_found = bool(snapshot.orders)
         evidence = CommercialEvidence(
             inbound_seen=snapshot.inbound_message_count > 0,
@@ -192,7 +209,7 @@ class CommercialJourneyContextReader:
             qualified=snapshot.sales_stage in {"qualified", "offer_presented"},
             offer_presented=snapshot.sales_stage == "offer_presented",
             checkout_requested=checkout_found,
-            checkout_created=False,
+            checkout_created=any(order.checkout_created for order in snapshot.orders),
             payment_confirmed=False,
             declined=snapshot.sales_stage == "lost",
         )
@@ -204,7 +221,9 @@ class CommercialJourneyContextReader:
             "context_fingerprint": snapshot.context_fingerprint,
             "derived_stage": stage.value,
             "has_order": checkout_found,
-            "externally_verified_payment": False,
+            "externally_verified_payment": any(order.external_payment_verified for order in snapshot.orders),
+            "payment_evidence_scope": "historical_capture_not_net_revenue",
+            "current_non_reversal_verified": False,
             "advisory_only": True,
             "can_prepare_offer": snapshot.can_prepare_offer,
         }

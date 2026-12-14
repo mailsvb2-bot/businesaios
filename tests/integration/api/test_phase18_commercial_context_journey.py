@@ -504,3 +504,50 @@ def test_canonical_inbound_count_does_not_include_outbound_messages():
     assert after.inbound_message_count == 1
     assert after.latest_message_id == sent.message_id
     assert after.context_fingerprint != before.context_fingerprint
+
+
+def test_context_reads_durable_checkout_and_verified_capture_without_inventing_delivery():
+    from application.commerce.phase18_commercial_checkout import CommercialCheckoutCoordinator
+    from billing.payment_provider_contract import PaymentCheckoutSession
+    from billing.phase18_commercial_settlement import CommercialSettlementReconciler, ProviderSettlementEvidence
+
+    ctx = _build()
+    scope = ctx["scope"]
+    lead_id = ctx["lead"].lead_id
+    order = ctx["purchase"].prepare_purchase(
+        **scope, lead_id=lead_id, customer_id=ctx["customer"].customer_id,
+        program_id=ctx["published"]["id"], offer_id="verified", idempotency_key="capture-order",
+    )
+    def create(request):
+        return PaymentCheckoutSession(tenant_id=request.tenant_id, provider_name="sandbox",
+            external_reference="capture-ref", checkout_url="https://sandbox.example/pay",
+            status="pending", amount_minor=request.amount_minor, currency=request.currency)
+    checkout = CommercialCheckoutCoordinator(purchase_service=ctx["purchase"],
+        payment_adapter=SimpleNamespace(create_checkout=create), event_store=ctx["events"],
+        idempotency_store=ctx["claims"])
+    reader = CommercialJourneyContextReader(leads=ctx["leads"], customers=ctx["customers"],
+        conversations=ctx["conversations"], messages=ctx["messages"], programs=ctx["programs"],
+        orders=ctx["orders"], invoices=ctx["invoices"], checkouts=checkout)
+    before = reader.read(**scope, lead_id=lead_id)
+    checkout.open_checkout(**scope, order_id=order.order_id)
+    pending = reader.read(**scope, lead_id=lead_id)
+    assert pending.context_fingerprint != before.context_fingerprint
+    assert pending.orders[0].checkout_created and not pending.orders[0].external_payment_verified
+    proof = ProviderSettlementEvidence(provider_name="sandbox", merchant_id="merchant",
+        external_reference="capture-ref", order_id=order.order_id, invoice_id=order.invoice_id,
+        **scope, currency=order.currency, amount_minor=order.amount_minor, status="succeeded",
+        evidence_id="capture-proof")
+    settlement = CommercialSettlementReconciler(purchases=ctx["purchase"], checkouts=checkout,
+        payment_verifier=SimpleNamespace(fetch_settlement_evidence=lambda **kwargs: proof),
+        configured_merchant_id="merchant")
+    settlement.reconcile(**scope, order_id=order.order_id)
+    after = reader.read(**scope, lead_id=lead_id)
+    assert after.context_fingerprint != pending.context_fingerprint
+    assert after.orders[0].external_payment_verified is True
+    assert after.orders[0].delivery_verified is False
+    advisory = reader.read_funnel_advisory(**scope, lead_id=lead_id)
+    assert advisory["externally_verified_payment"] is True
+    assert advisory["current_non_reversal_verified"] is False
+    assert advisory["derived_stage"] != "won"
+    assert settlement.reconcile(**scope, order_id=order.order_id).provider_verified
+    assert reader.read(**scope, lead_id=lead_id) == after
