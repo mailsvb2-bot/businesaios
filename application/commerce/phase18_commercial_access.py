@@ -60,23 +60,19 @@ class CanonicalPaidProgramAccess:
             reversal_reader=self._reversal_reader,
         )
 
-    def enrollment_order(self, *, tenant_id: str, business_id: str,
-                         program_id: str, customer_id: str) -> str:
-        """Bind a new paid enrollment to exactly one eligible canonical order."""
-        candidates = []
-        for order in self._purchases.orders.list_for_business(
-            tenant_id=tenant_id, business_id=business_id,
-        ):
-            if order.order_kind != _KIND:
+    def _eligible_orders(self, *, tenant_id: str, business_id: str, program_id: str,
+                         customer_id: str, active_only: bool = False):
+        scope = {"tenant_id": _required("tenant_id", tenant_id), "business_id": _required("business_id", business_id)}
+        program_id, customer_id = _required("program_id", program_id), _required("customer_id", customer_id)
+        for order in self._purchases.orders.list_for_business(**scope):
+            if order.order_kind != _KIND or (active_only and order.lifecycle_status.value != "active"):
                 continue
-            current, link = self._purchases._read(
-                tenant_id=tenant_id, business_id=business_id, order_id=order.order_id,
-            )
-            if (link["program_id"] == program_id and link["customer_id"] == customer_id
-                    and current.lifecycle_status.value == "active"
-                    and self.order_readiness(tenant_id=tenant_id, business_id=business_id,
-                                             order_id=order.order_id).eligible):
-                candidates.append(order.order_id)
+            if self.require_bound_access(**scope, program_id=program_id, customer_id=customer_id, order_id=order.order_id):
+                yield order.order_id
+
+    def enrollment_order(self, *, tenant_id: str, business_id: str, program_id: str, customer_id: str) -> str:
+        candidates = tuple(self._eligible_orders(tenant_id=tenant_id, business_id=business_id,
+                                                program_id=program_id, customer_id=customer_id, active_only=True))
         if len(candidates) != 1:
             raise RuntimeError("commercial_enrollment_order_missing_or_ambiguous")
         return candidates[0]
@@ -132,38 +128,9 @@ class CanonicalPaidProgramAccess:
         )
         return True
 
-    def require_access(
-        self, *, tenant_id: str, business_id: str,
-        program_id: str, customer_id: str,
-    ) -> bool:
-        """Conservative, fresh scoped projection; never persists a separate grant.
-
-        The app owner can call this on every paid enrollment or lesson
-        execution. Return exactly True only for an existing active order,
-        full immutable PSP settlement and a non-reversed payment verified by
-        the existing server-owned reversal authority.
-        """
-        tenant_id = _required("tenant_id", tenant_id)
-        business_id = _required("business_id", business_id)
-        program_id = _required("program_id", program_id)
-        customer_id = _required("customer_id", customer_id)
-        for order in self._purchases.orders.list_for_business(
-            tenant_id=tenant_id, business_id=business_id,
-        ):
-            if order.order_kind != _KIND:
-                continue
-            current, link = self._purchases._read(
-                tenant_id=tenant_id, business_id=business_id,
-                order_id=order.order_id,
-            )
-            if link["program_id"] != program_id or link["customer_id"] != customer_id:
-                continue
-            ready = self.order_readiness(
-                tenant_id=tenant_id, business_id=business_id, order_id=current.order_id,
-            )
-            if ready.eligible:
-                return True
-        return False
+    def require_access(self, *, tenant_id: str, business_id: str, program_id: str, customer_id: str) -> bool:
+        return next(self._eligible_orders(tenant_id=tenant_id, business_id=business_id,
+                                         program_id=program_id, customer_id=customer_id), None) is not None
 
 
 __all__ = [
