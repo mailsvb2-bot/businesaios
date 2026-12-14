@@ -545,6 +545,12 @@ class ProgramPublicationRegistry:
                          for lesson in program["lessons"]],
             "enrolled_at_ms": now,
         }
+        bind_order = getattr(self._paid_access_authority, "enrollment_order", None)
+        if program.get("access_mode") == "paid" and callable(bind_order):
+            row["commercial_order_id"] = bind_order(
+                tenant_id=tenant_id, business_id=business_id,
+                program_id=program_id, customer_id=customer_id,
+            )
         key = hash_scope_seed(
             "phase18_program_enrollment", tenant_id, business_id, program_id, customer_id,
         )
@@ -687,6 +693,51 @@ class ProgramPublicationRegistry:
                 rows.append(dict(fact["payload"]))
         return sorted(rows, key=lambda row: int(row["lesson_position"]))
 
+    def commercial_completion_evidence(
+        self, *, tenant_id: str, business_id: str, program_id: str, enrollment_id: str,
+    ) -> dict[str, Any] | None:
+        """Read complete, owner-attested lesson lineage; never infer delivery from payment."""
+        enrollment = self.get_enrollment(
+            tenant_id=tenant_id, business_id=business_id, program_id=program_id,
+            enrollment_id=enrollment_id,
+        )
+        if not enrollment.get("commercial_order_id"):
+            return None
+        expected = {item["position"] for item in enrollment["progress"]}
+        accepted = self.list_lesson_provider_outcomes(
+            tenant_id=tenant_id, business_id=business_id, program_id=program_id,
+            enrollment_id=enrollment_id,
+        )
+        completed = self.list_lesson_completions(
+            tenant_id=tenant_id, business_id=business_id, program_id=program_id,
+            enrollment_id=enrollment_id,
+        )
+        if ({row["lesson_position"] for row in accepted} != expected
+                or {row["lesson_position"] for row in completed} != expected):
+            return None
+        if len(accepted) != len(expected) or len(completed) != len(expected):
+            raise RuntimeError("commercial_completion_duplicate_lesson_evidence")
+        by_position = {row["lesson_position"]: row for row in accepted}
+        for row in completed:
+            sent = by_position[row["lesson_position"]]
+            if (row.get("tenant_id") != tenant_id or row.get("business_id") != business_id
+                    or row.get("customer_id") != enrollment["customer_id"]
+                    or row.get("enrollment_id") != enrollment_id
+                    or row.get("status") != "completed"
+                    or row.get("completion_source") != "owner_confirmed"
+                    or not row.get("decision_id") or not sent.get("history_id")
+                    or int(row["recorded_at_ms"]) < int(sent["recorded_at_ms"])):
+                raise RuntimeError("commercial_completion_lesson_provenance_invalid")
+        return {"receipt_id": enrollment_id,
+                "recorded_at_ms": max(int(row["recorded_at_ms"]) for row in completed)}
+
+    def _reconcile_paid_completion(self, *, tenant_id: str, business_id: str,
+                                   program_id: str, enrollment_id: str) -> None:
+        reconcile = getattr(self._paid_access_authority, "reconcile_program_completion", None)
+        if callable(reconcile):
+            reconcile(tenant_id=tenant_id, business_id=business_id,
+                      program_id=program_id, enrollment_id=enrollment_id)
+
     def lesson_completion_summary(self, *, tenant_id: str, business_id: str) -> dict[str, object]:
         rows = [dict(fact["payload"]) for event in self._events.iter_events(
                     tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
@@ -718,6 +769,10 @@ class ProgramPublicationRegistry:
         for row in self.list_lesson_completions(tenant_id=tenant_id, business_id=business_id,
                                                 program_id=program_id, enrollment_id=enrollment_id):
             if row["lesson_position"] == lesson_position:
+                self._reconcile_paid_completion(
+                    tenant_id=tenant_id, business_id=business_id, program_id=program_id,
+                    enrollment_id=enrollment_id,
+                )
                 return row
         row = {"tenant_id": tenant_id, "business_id": business_id, "program_id": program_id,
                "enrollment_id": enrollment_id, "customer_id": enrollment["customer_id"],
@@ -736,8 +791,13 @@ class ProgramPublicationRegistry:
         except RuntimeError as exc:
             if not str(exc).startswith("ontology transition rejected: "):
                 raise
-        return next(r for r in self.list_lesson_completions(tenant_id=tenant_id, business_id=business_id,
+        result = next(r for r in self.list_lesson_completions(tenant_id=tenant_id, business_id=business_id,
                     program_id=program_id, enrollment_id=enrollment_id) if r["lesson_position"] == lesson_position)
+        self._reconcile_paid_completion(
+            tenant_id=tenant_id, business_id=business_id, program_id=program_id,
+            enrollment_id=enrollment_id,
+        )
+        return result
 
     def lesson_send_plan(
         self, *, tenant_id: str, business_id: str, program_id: str,
