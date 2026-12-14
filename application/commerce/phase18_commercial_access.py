@@ -106,35 +106,26 @@ class CanonicalPaidProgramAccess:
                                      program_id: str, enrollment_id: str) -> bool:
         """Project the existing program owner's completed enrollment onto its bound order."""
         programs = self._purchases.programs
-        enrollment = programs.get_enrollment(
-            tenant_id=tenant_id, business_id=business_id, program_id=program_id,
-            enrollment_id=enrollment_id,
-        )
+        scope = dict(tenant_id=tenant_id, business_id=business_id)
+        enrollment_scope = dict(scope, program_id=program_id, enrollment_id=enrollment_id)
+        enrollment = programs.get_enrollment(**enrollment_scope)
         order_id = enrollment.get("commercial_order_id")
         if not order_id:
             return False  # legacy enrollments have no proven order binding
-        proof = programs.commercial_completion_evidence(
-            tenant_id=tenant_id, business_id=business_id, program_id=program_id,
-            enrollment_id=enrollment_id,
-        )
+        proof = programs.commercial_completion_evidence(**enrollment_scope)
         if proof is None:
             return False
-        order, link = self._purchases._read(
-            tenant_id=tenant_id, business_id=business_id, order_id=order_id,
-        )
+        order_scope = dict(scope, order_id=order_id)
+        order, link = self._purchases._read(**order_scope)
         if (link["program_id"] != program_id or link["customer_id"] != enrollment["customer_id"]):
             raise RuntimeError("commercial_completion_order_binding_invalid")
-        if not self.order_readiness(tenant_id=tenant_id, business_id=business_id,
-                                    order_id=order_id).eligible:
+        if not self.order_readiness(**order_scope).eligible:
             return False
         self._purchases.record_fulfilment(
-            tenant_id=tenant_id, business_id=business_id, order_id=order_id,
-            delivery_evidence={"tenant_id": tenant_id, "business_id": business_id,
-                               "order_id": order_id, "invoice_id": link["invoice_id"],
-                               "customer_id": link["customer_id"], "program_id": program_id,
-                               "source": "program_completion", "receipt_id": proof["receipt_id"]},
-            payment_evidence_reader=self._verified_payment,
-            reversal_reader=self._reversal_reader,
+            **order_scope, delivery_evidence={**order_scope, "invoice_id": link["invoice_id"],
+                "customer_id": link["customer_id"], "program_id": program_id,
+                "source": "program_completion", "receipt_id": proof["receipt_id"]},
+            payment_evidence_reader=self._verified_payment, reversal_reader=self._reversal_reader,
             occurred_at_ms=max(order.updated_at_ms, proof["recorded_at_ms"]),
         )
         return True
