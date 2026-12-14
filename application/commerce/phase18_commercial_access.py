@@ -82,8 +82,12 @@ class CanonicalPaidProgramAccess:
             provider_name=saved.provider_name, external_reference=saved.external_reference,
         ) if saved is not None and ready.external_payment_verified else None
         receipt = link.get("fulfilment_evidence") or {}
+        receipt_bound = all(receipt.get(key) == value for key, value in {
+            **scope, "invoice_id": ready.invoice_id, "customer_id": link["customer_id"],
+            "program_id": link["program_id"],
+        }.items())
         outcome = None
-        if order.lifecycle_status.value == "fulfilled" and receipt.get("source") == "program_completion":
+        if receipt_bound and order.lifecycle_status.value == "fulfilled" and receipt.get("source") == "program_completion":
             enrollment_scope = dict(tenant_id=tenant_id, business_id=business_id,
                                     program_id=link["program_id"], enrollment_id=receipt["receipt_id"])
             enrollment = self._purchases.programs.get_enrollment(**enrollment_scope)
@@ -97,7 +101,8 @@ class CanonicalPaidProgramAccess:
             "verified": bool(payment and outcome and ready.eligible),
             "evidence_refs": tuple(x for x in (payment, outcome) if x),
         })
-        return {**result, "current_payment_eligible": ready.eligible, "learning_eligible": False}
+        return {**result, "current_payment_eligible": ready.eligible, "learning_eligible": False,
+                "learning_blockers": [*result["missing_chain"], "canonical_reward_binding_unavailable"]}
 
     def _eligible_orders(self, *, tenant_id: str, business_id: str, program_id: str,
                          customer_id: str, active_only: bool = False):
