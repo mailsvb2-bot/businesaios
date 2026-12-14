@@ -346,7 +346,8 @@ export function CommercialSalesWorkspace({
   };
 
   const reconcilePayment = async (order) => {
-    if (!apiKey || busy || !checkoutLinks[order.order_id] || !receiptIsOrder(order)) return;
+    if (!apiKey || busy || !receiptIsOrder(order) ||
+        (!checkoutLinks[order.order_id] && order.provider_verified !== true)) return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -556,6 +557,10 @@ export function CommercialSalesWorkspace({
                       <button type="button" className="ghost" disabled={busy}
                         onClick={() => void reconcilePayment(order)}>Сверить платёж с PSP</button>
                     </div>
+                  ) : null}
+                  {order.provider_verified === true && order.invoice_status === "paid" ? (
+                    <button type="button" className="ghost" disabled={busy}
+                      onClick={() => void reconcilePayment(order)}>Сверить платёж с PSP</button>
                   ) : null}
                   <p>Пока сервер не подтвердил PSP и исполнение, продажа не считается завершённой.</p>
                 </div>
