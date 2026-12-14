@@ -132,3 +132,58 @@ def test_backend_selection_is_explicit_and_fails_closed(monkeypatch):
     monkeypatch.setenv("BUSINESAIOS_CLIENT_OUTCOME_BACKEND", "mysql")
     with pytest.raises(RuntimeError, match="unsupported"):
         ClientOutcomePersistenceOwner.default()
+
+
+@pytest.mark.parametrize("same_target", [True, False])
+def test_order_transition_cas_recovers_winner_or_rejects_conflict(monkeypatch, same_target):
+    from contracts.order import Order
+
+    backend = _pg_backend()
+    events = MemoryEventStore()
+    store = OrderStore(backend=backend, event_store=events)
+    other = OrderStore(backend=backend, event_store=events)
+    scope = dict(order_id="race", tenant_id="t", business_id="b")
+    store.create_order(Order(**scope, order_kind="k", state_key="s",
+                             created_at_ms=1, updated_at_ms=1))
+    original = backend.compare_and_replace
+
+    def competing_write(key, expected, candidate):
+        monkeypatch.setattr(backend, "compare_and_replace", original)
+        other.transition_order(**scope, lifecycle_status="fulfilled" if same_target else "cancelled",
+                               occurred_at_ms=2)
+        return original(key, expected, candidate)
+
+    monkeypatch.setattr(backend, "compare_and_replace", competing_write)
+    if same_target:
+        assert store.transition_order(**scope, lifecycle_status="fulfilled",
+                                      occurred_at_ms=3).terminal_at_ms == 2
+    else:
+        with pytest.raises(RuntimeError, match="order_transition_concurrent_conflict"):
+            store.transition_order(**scope, lifecycle_status="fulfilled", occurred_at_ms=3)
+    assert store.get_canonical_order(**scope).terminal_at_ms == 2
+
+
+def test_order_transition_repairs_event_spine_after_durable_commit(monkeypatch):
+    from contracts.order import Order
+    from core.events.event_types import ORDER_FULFILLED
+
+    backend, events = _pg_backend(), MemoryEventStore()
+    store = OrderStore(backend=backend, event_store=events)
+    scope = dict(order_id="recovery", tenant_id="t", business_id="b")
+    store.create_order(Order(**scope, order_kind="k", state_key="s",
+                             created_at_ms=1, updated_at_ms=1))
+    original = events.append_event
+
+    def unavailable(event):
+        if event["event_type"] == ORDER_FULFILLED:
+            raise ConnectionError("event spine temporarily unavailable")
+        return original(event)
+
+    monkeypatch.setattr(events, "append_event", unavailable)
+    with pytest.raises(ConnectionError):
+        store.transition_order(**scope, lifecycle_status="fulfilled", occurred_at_ms=2)
+    assert store.get_canonical_order(**scope).lifecycle_status is OrderLifecycleStatus.FULFILLED
+    monkeypatch.setattr(events, "append_event", original)
+    reopened = OrderStore(backend=backend, event_store=events)
+    assert reopened.transition_order(**scope, lifecycle_status="fulfilled", occurred_at_ms=3).terminal_at_ms == 2
+    assert len(list(events.iter_events(tenant_id="t", start_ms=0, event_type=ORDER_FULFILLED))) == 1
