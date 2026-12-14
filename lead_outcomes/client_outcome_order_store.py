@@ -152,6 +152,11 @@ class _OrderEventSpineProjection:
         }
         if event_type == ORDER_UPDATED:
             payload["specialization"] = self._specialization_projection(specialization)
+        if event_type == ORDER_FULFILLED and order.order_kind == "commercial_program":
+            evidence = specialization.get("fulfilment_evidence")
+            if evidence is not None:
+                payload["fulfilment_evidence"] = dict(evidence)
+                payload["evidence_ids"] = [evidence["receipt_id"]]
         event = {
             "event_id": event_id,
             "tenant_id": order.tenant_id,
@@ -212,7 +217,7 @@ class _OrderEventSpineProjection:
         event_type = self._TERMINAL_TYPES[order.lifecycle_status]
         self._append(
             order=order,
-            specialization={},
+            specialization=specialization,
             event_type=event_type,
             occurred_at_ms=order.updated_at_ms,
             lifecycle_status=order.lifecycle_status,
@@ -373,12 +378,33 @@ class OrderStore(BaseRegistry):
         business_id: str,
         lifecycle_status: OrderLifecycleStatus | str,
         occurred_at_ms: int,
+        fulfilment_evidence: Mapping[str, Any] | None = None,
     ) -> Order:
         current, specialization, migration = self._scoped_order(
             order_id=order_id, tenant_id=tenant_id, business_id=business_id,
         )
         self._project(order=current, specialization=specialization)
         target = OrderLifecycleStatus(lifecycle_status)
+        if current.order_kind == "commercial_program" and target is OrderLifecycleStatus.FULFILLED:
+            if fulfilment_evidence is None:
+                raise ValueError("commercial_order_fulfilment_evidence_required")
+            evidence = dict(fulfilment_evidence)
+            expected = {"tenant_id": tenant_id, "business_id": business_id,
+                        "order_id": order_id, "invoice_id": specialization.get("invoice_id"),
+                        "customer_id": specialization.get("customer_id"),
+                        "program_id": specialization.get("program_id")}
+            if (set(evidence) != {*expected, "source", "receipt_id"}
+                    or any(not isinstance(value, str) or not value.strip()
+                           or len(value) > 200 for value in evidence.values())
+                    or any(evidence.get(key) != value for key, value in expected.items())):
+                raise ValueError("commercial_order_fulfilment_evidence_invalid")
+            if target is current.lifecycle_status:
+                if specialization.get("fulfilment_evidence") != evidence:
+                    raise ValueError("commercial_order_fulfilment_evidence_conflict")
+                return current
+            specialization["fulfilment_evidence"] = evidence
+        elif fulfilment_evidence is not None:
+            raise ValueError("unexpected_order_fulfilment_evidence")
         if target is current.lifecycle_status:
             return current
         if target not in _ALLOWED_TRANSITIONS[current.lifecycle_status]:
