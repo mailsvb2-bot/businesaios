@@ -568,6 +568,34 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
     paid = governed.read(**scope, lead_id=lead_id)
     assert paid.orders[0].current_payment_eligible
     assert governed.read_funnel_advisory(**scope, lead_id=lead_id)["derived_stage"] == "won"
+
+    ctx["programs"].bind_paid_access_authority(access)
+    program_id = ctx["published"]["id"]
+    enrollment = ctx["programs"].enroll_customer(
+        **scope, actor_id="owner", program_id=program_id,
+        customer_id=ctx["customer"].customer_id,
+    )
+    assert enrollment["commercial_order_id"] == order.order_id
+    lesson = dict(**scope, program_id=program_id, enrollment_id=enrollment["id"],
+                  lesson_position=1)
+    sent_at = enrollment["enrolled_at_ms"] + 1
+    ctx["programs"].record_provider_acceptance(
+        **lesson, provider_key="telegram", approval_id="approval-1",
+        decision_id="send-decision", provider_message_id="provider-msg-1",
+        history_id="history-1", recorded_at_ms=sent_at,
+    )
+    assert not governed.read(**scope, lead_id=lead_id).orders[0].delivery_verified
+    completion = dict(**lesson, attested_by="owner", decision_id="completion-decision",
+                      recorded_at_ms=sent_at + 1)
+    result = ctx["programs"].record_lesson_completion(**completion)
+    assert ctx["programs"].record_lesson_completion(**completion) == result
+    fulfilled = governed.read(**scope, lead_id=lead_id)
+    assert fulfilled.orders[0].delivery_verified
+    assert fulfilled.orders[0].order_status == "fulfilled"
+    assert fulfilled.context_fingerprint != paid.context_fingerprint
+    assert ctx["orders"].get_order_specialization(
+        **scope, order_id=order.order_id,
+    )["fulfilment_evidence"]["receipt_id"] == enrollment["id"]
     reversal["reversed"] = True
     reversed_context = governed.read(**scope, lead_id=lead_id)
     assert reversed_context.context_fingerprint != paid.context_fingerprint
