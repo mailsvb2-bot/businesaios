@@ -22,6 +22,10 @@ def _paid(service, scope, invoices, pid):
 
 
 def _fulfil(service, scope, order_id, *, psp=True, reversed_payment=False, evidence=RECEIPT):
+    if evidence is RECEIPT:
+        link = service.orders.get_order_specialization(**scope, order_id=order_id)
+        evidence = {**scope, "order_id": order_id, **RECEIPT,
+                    **{key: link[key] for key in ("invoice_id", "customer_id", "program_id")}}
     return service.record_fulfilment(
         **scope, order_id=order_id, delivery_evidence=evidence,
         payment_evidence_reader=lambda **_: psp, reversal_reader=lambda **_: reversed_payment,
