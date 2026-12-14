@@ -60,6 +60,64 @@ class CanonicalPaidProgramAccess:
             reversal_reader=self._reversal_reader,
         )
 
+    def enrollment_order(self, *, tenant_id: str, business_id: str,
+                         program_id: str, customer_id: str) -> str:
+        """Bind a new paid enrollment to exactly one eligible canonical order."""
+        candidates = []
+        for order in self._purchases.orders.list_for_business(
+            tenant_id=tenant_id, business_id=business_id,
+        ):
+            if order.order_kind != _KIND:
+                continue
+            current, link = self._purchases._read(
+                tenant_id=tenant_id, business_id=business_id, order_id=order.order_id,
+            )
+            if (link["program_id"] == program_id and link["customer_id"] == customer_id
+                    and current.lifecycle_status.value == "active"
+                    and self.order_readiness(tenant_id=tenant_id, business_id=business_id,
+                                             order_id=order.order_id).eligible):
+                candidates.append(order.order_id)
+        if len(candidates) != 1:
+            raise RuntimeError("commercial_enrollment_order_missing_or_ambiguous")
+        return candidates[0]
+
+    def reconcile_program_completion(self, *, tenant_id: str, business_id: str,
+                                     program_id: str, enrollment_id: str) -> bool:
+        """Project the existing program owner's completed enrollment onto its bound order."""
+        programs = self._purchases.programs
+        enrollment = programs.get_enrollment(
+            tenant_id=tenant_id, business_id=business_id, program_id=program_id,
+            enrollment_id=enrollment_id,
+        )
+        order_id = enrollment.get("commercial_order_id")
+        if not order_id:
+            return False  # legacy enrollments have no proven order binding
+        proof = programs.commercial_completion_evidence(
+            tenant_id=tenant_id, business_id=business_id, program_id=program_id,
+            enrollment_id=enrollment_id,
+        )
+        if proof is None:
+            return False
+        order, link = self._purchases._read(
+            tenant_id=tenant_id, business_id=business_id, order_id=order_id,
+        )
+        if (link["program_id"] != program_id or link["customer_id"] != enrollment["customer_id"]):
+            raise RuntimeError("commercial_completion_order_binding_invalid")
+        if not self.order_readiness(tenant_id=tenant_id, business_id=business_id,
+                                    order_id=order_id).eligible:
+            return False
+        self._purchases.record_fulfilment(
+            tenant_id=tenant_id, business_id=business_id, order_id=order_id,
+            delivery_evidence={"tenant_id": tenant_id, "business_id": business_id,
+                               "order_id": order_id, "invoice_id": link["invoice_id"],
+                               "customer_id": link["customer_id"], "program_id": program_id,
+                               "source": "program_completion", "receipt_id": proof["receipt_id"]},
+            payment_evidence_reader=self._verified_payment,
+            reversal_reader=self._reversal_reader,
+            occurred_at_ms=max(order.updated_at_ms, proof["recorded_at_ms"]),
+        )
+        return True
+
     def require_access(
         self, *, tenant_id: str, business_id: str,
         program_id: str, customer_id: str,
