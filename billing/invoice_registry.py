@@ -197,6 +197,11 @@ class InvoiceProjector:
         self, *, tenant_id: str, business_id: str, invoice_id: str,
         provider_name: str, external_reference: str,
     ) -> bool:
+        return self.verified_commercial_payment_id(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+            provider_name=provider_name, external_reference=external_reference) is not None
+
+    def verified_commercial_payment_id(self, *, tenant_id: str, business_id: str, invoice_id: str,
+                                       provider_name: str, external_reference: str) -> str | None:
         """Verify a *whole* commercial invoice from canonical immutable facts.
 
         A manual PAID transition, partial payment mixed with a PSP payment,
@@ -207,7 +212,7 @@ class InvoiceProjector:
 
         invoice = self.get(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id)
         if invoice.status is not InvoiceLifecycleStatus.PAID or invoice.paid_minor != invoice.total_minor:
-            return False
+            return None
         if not isinstance(provider_name, str) or not provider_name.strip():
             raise ValueError("commercial_provider_name_required")
         if not isinstance(external_reference, str) or not external_reference.strip():
@@ -219,11 +224,11 @@ class InvoiceProjector:
             ) if fact["fact_type"] == INVOICE_PAYMENT_RECORDED
         ]
         if len(payments) != 1:
-            return False
+            return None
         fact = payments[0]
         evidence_ids = fact["evidence_ids"]
         provenance = fact["provenance"]
-        return bool(
+        return evidence_ids[0] if (
             fact["source"] == "invoice_registry"
             and len(evidence_ids) == 1
             and isinstance(evidence_ids[0], str)
@@ -234,7 +239,7 @@ class InvoiceProjector:
             and isinstance(provenance.get("merchant_digest"), str)
             and len(provenance["merchant_digest"]) == 64
             and fact["payload"].get("paid_minor") == invoice.total_minor
-        )
+        ) else None
 
     def list_for_business(self, *, tenant_id: str, business_id: str) -> tuple[CommercialInvoiceEnvelope, ...]:
         ids = sorted({str(row["entity_id"]) for row in self._facts(tenant_id=tenant_id, business_id=business_id)})
