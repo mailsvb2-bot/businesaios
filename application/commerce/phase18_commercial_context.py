@@ -12,6 +12,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from application.commerce.phase18_commercial_access import commercial_payment_projection
 from contracts.customer import CustomerStatus
 from contracts.lead import LeadLifecycleStatus
 from contracts.messaging_event_identity import MessageDirection
@@ -131,30 +132,8 @@ class CommercialJourneyContextReader:
                     or invoice.total_minor != ref["amount_minor"]
                     or invoice.currency != ref["currency"]):
                 raise RuntimeError("commercial_context_order_invoice_mismatch")
-            checkout = self._checkouts._saved(tenant_id=tenant_id, business_id=business_id,
-                                              order_id=order.order_id) if self._checkouts is not None else None
-            verified = False
-            if checkout is not None:
-                if (checkout.tenant_id != tenant_id or checkout.business_id != business_id
-                        or checkout.order_id != order.order_id or checkout.invoice_id != invoice.invoice_id
-                        or checkout.amount_minor != invoice.total_minor or checkout.currency != invoice.currency):
-                    raise RuntimeError("commercial_context_checkout_invoice_mismatch")
-                verified = self._invoices.has_verified_commercial_settlement(
-                    tenant_id=tenant_id, business_id=business_id, invoice_id=invoice.invoice_id,
-                    provider_name=checkout.provider_name, external_reference=checkout.external_reference,
-                )
-            eligible = False
-            readiness_reason = "payment_authority_unconfigured"
-            if self._paid_access is not None:
-                readiness_reason = "psp_not_verified"
-                if verified:
-                    ready = self._paid_access.order_readiness(
-                        tenant_id=tenant_id, business_id=business_id, order_id=order.order_id,
-                    )
-                    if ready.order_id != order.order_id or ready.invoice_id != invoice.invoice_id:
-                        raise RuntimeError("commercial_context_payment_readiness_scope_mismatch")
-                    eligible = ready.eligible is True and ready.external_payment_verified is True and ready.invoice_paid is True
-                    readiness_reason = ready.reason
+            opened, verified, eligible, readiness_reason = commercial_payment_projection(
+                invoices=self._invoices, checkouts=self._checkouts, paid_access=self._paid_access, order=order, invoice=invoice)
             delivery = ref.get("fulfilment_evidence")
             delivery_verified = (
                 order.lifecycle_status.value == "fulfilled"
@@ -180,7 +159,7 @@ class CommercialJourneyContextReader:
                 order_status=order.lifecycle_status.value,
                 external_payment_verified=verified,
                 delivery_verified=delivery_verified,
-                checkout_created=checkout is not None,
+                checkout_created=opened,
                 current_payment_eligible=eligible,
                 payment_readiness_reason=readiness_reason,
             ))
