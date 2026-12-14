@@ -81,6 +81,20 @@ class CanonicalPaidProgramAccess:
             raise RuntimeError("commercial_enrollment_order_missing_or_ambiguous")
         return candidates[0]
 
+    def require_bound_access(self, *, tenant_id: str, business_id: str,
+                             program_id: str, customer_id: str, order_id: str) -> bool:
+        """A different purchase must never revive a revoked enrollment."""
+        if not isinstance(order_id, str) or not order_id:
+            return False
+        _, link = self._purchases._read(
+            tenant_id=tenant_id, business_id=business_id, order_id=order_id,
+        )
+        if link["program_id"] != program_id or link["customer_id"] != customer_id:
+            return False
+        return self.order_readiness(
+            tenant_id=tenant_id, business_id=business_id, order_id=order_id,
+        ).eligible
+
     def reconcile_program_completion(self, *, tenant_id: str, business_id: str,
                                      program_id: str, enrollment_id: str) -> bool:
         """Project the existing program owner's completed enrollment onto its bound order."""
