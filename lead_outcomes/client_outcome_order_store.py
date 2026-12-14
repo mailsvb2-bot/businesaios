@@ -5,6 +5,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from threading import RLock
 from typing import Any
 from uuid import UUID, uuid5
 
@@ -238,6 +239,7 @@ class OrderStore(BaseRegistry):
         require_event_spine: bool = False,
     ) -> None:
         super().__init__(kind="order", backend=backend)
+        self._transition_lock = RLock()
         if require_event_spine and event_store is None:
             raise RuntimeError("ORDER_EVENT_STORE_REQUIRED")
         self._event_spine = None if event_store is None else _OrderEventSpineProjection(event_store)
@@ -385,6 +387,7 @@ class OrderStore(BaseRegistry):
         )
         self._project(order=current, specialization=specialization)
         target = OrderLifecycleStatus(lifecycle_status)
+        previous = self._envelope(order=current, specialization=specialization, migration=migration)
         if current.order_kind == "commercial_program" and target is OrderLifecycleStatus.FULFILLED:
             if fulfilment_evidence is None:
                 raise ValueError("commercial_order_fulfilment_evidence_required")
@@ -420,14 +423,20 @@ class OrderStore(BaseRegistry):
             updated_at_ms=when,
             terminal_at_ms=when,
         )
-        self.register(
-            current.order_id,
-            self._envelope(
-                order=updated,
-                specialization=specialization,
-                migration=migration,
-            ),
-        )
+        candidate = self._envelope(order=updated, specialization=specialization, migration=migration)
+        with self._transition_lock:
+            if self._backend is None:
+                changed = self.maybe_get(order_id) == previous
+                if changed:
+                    self.register(order_id, candidate)
+            else:
+                changed = self._backend.compare_and_replace(order_id, previous, candidate)
+        if not changed:
+            winner, links, _ = self._scoped_order(order_id=order_id, tenant_id=tenant_id, business_id=business_id)
+            if winner.lifecycle_status is not target or links != specialization:
+                raise RuntimeError("order_transition_concurrent_conflict")
+            self._project(order=winner, specialization=links)
+            return winner
         self._project(order=updated, specialization=specialization)
         return updated
 
