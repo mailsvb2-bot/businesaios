@@ -635,6 +635,9 @@ class ProgramPublicationRegistry:
             if row["lesson_position"] != lesson_position:
                 continue
             if row["approval_id"] == approval_id and row["provider_message_id"] == provider_message_id:
+                if (row["provider_key"] != provider_key or row["decision_id"] != decision_id
+                        or row["history_id"] != history_id):
+                    raise RuntimeError("program_lesson_provider_acceptance_provenance_conflict")
                 return row
             raise RuntimeError("program_lesson_already_provider_accepted")
         when = recorded_at_ms
@@ -704,9 +707,14 @@ class ProgramPublicationRegistry:
             raise ValueError("program_lesson_position_invalid")
         decision_id = _required(decision_id, "decision_id")
         attested_by = _required(attested_by, "attested_by")
-        if not any(row["lesson_position"] == lesson_position for row in self.list_lesson_provider_outcomes(
-                tenant_id=tenant_id, business_id=business_id, program_id=program_id, enrollment_id=enrollment_id)):
+        accepted = [row for row in self.list_lesson_provider_outcomes(
+            tenant_id=tenant_id, business_id=business_id, program_id=program_id,
+            enrollment_id=enrollment_id,
+        ) if row["lesson_position"] == lesson_position]
+        if len(accepted) != 1:
             raise RuntimeError("program_lesson_not_provider_accepted")
+        if type(recorded_at_ms) is not int or recorded_at_ms < int(accepted[0]["recorded_at_ms"]):
+            raise ValueError("program_lesson_completion_timestamp_invalid")
         for row in self.list_lesson_completions(tenant_id=tenant_id, business_id=business_id,
                                                 program_id=program_id, enrollment_id=enrollment_id):
             if row["lesson_position"] == lesson_position:
@@ -724,7 +732,7 @@ class ProgramPublicationRegistry:
                 idempotency_key=hash_scope_seed("phase18_program_lesson_completion", tenant_id, business_id,
                                                 enrollment_id, str(lesson_position)),
                 fact_type=_COMPLETED, payload=row, occurred_at_ms=int(recorded_at_ms),
-                event_metadata={"decision_id": decision_id})
+                event_metadata={"decision_id": decision_id, "evidence_ids": [accepted[0]["history_id"]]})
         except RuntimeError as exc:
             if not str(exc).startswith("ontology transition rejected: "):
                 raise
