@@ -479,6 +479,7 @@ class ProgramPublicationRegistry:
         self, *, tenant_id: str, business_id: str,
         program_id: str, customer_id: str,
         program: dict[str, object] | None = None,
+        enrollment: dict[str, object] | None = None,
     ) -> None:
         published = program or self.get(
             tenant_id=tenant_id, business_id=business_id, program_id=program_id,
@@ -490,10 +491,20 @@ class ProgramPublicationRegistry:
             raise RuntimeError("program_paid_access_authority_unavailable")
         # The verifier is injected by the *server*, never from a client JSON
         # body or AI model output. A positive result must be exactly True.
-        decision = authority(
-            tenant_id=tenant_id, business_id=business_id,
-            program_id=program_id, customer_id=customer_id,
-        )
+        bound_authority = getattr(self._paid_access_authority, "require_bound_access", None)
+        if enrollment is not None and enrollment.get("commercial_order_id"):
+            if not callable(bound_authority):
+                raise RuntimeError("program_paid_access_authority_unavailable")
+            decision = bound_authority(
+                tenant_id=tenant_id, business_id=business_id,
+                program_id=program_id, customer_id=customer_id,
+                order_id=enrollment["commercial_order_id"],
+            )
+        else:
+            decision = authority(
+                tenant_id=tenant_id, business_id=business_id,
+                program_id=program_id, customer_id=customer_id,
+            )
         if type(decision) is not bool or decision is not True:
             raise RuntimeError("program_paid_entitlement_not_verified")
 
@@ -524,10 +535,6 @@ class ProgramPublicationRegistry:
             raise KeyError("enrollment_customer_not_found") from exc
         if customer.customer.status is not CustomerStatus.ACTIVE:
             raise RuntimeError("enrollment_customer_not_active")
-        self._require_program_access(
-            tenant_id=tenant_id, business_id=business_id,
-            program_id=program_id, customer_id=customer_id, program=program,
-        )
         identity = str(uuid5(NAMESPACE_URL,
             f"businessaios:phase18:enrollment:{tenant_id}:{business_id}:{program_id}:{customer_id}",
         ))
@@ -535,7 +542,15 @@ class ProgramPublicationRegistry:
             tenant_id=tenant_id, business_id=business_id, program_id=program_id,
         ):
             if row["id"] == identity:
+                self._require_program_access(
+                    tenant_id=tenant_id, business_id=business_id, program_id=program_id,
+                    customer_id=customer_id, program=program, enrollment=row,
+                )
                 return row
+        self._require_program_access(
+            tenant_id=tenant_id, business_id=business_id,
+            program_id=program_id, customer_id=customer_id, program=program,
+        )
         now = int(time.time() * 1000)
         row = {
             "id": identity, "tenant_id": tenant_id, "business_id": business_id,
@@ -622,7 +637,7 @@ class ProgramPublicationRegistry:
         )
         self._require_program_access(
             tenant_id=tenant_id, business_id=business_id,
-            program_id=program_id, customer_id=enrollment["customer_id"],
+            program_id=program_id, customer_id=enrollment["customer_id"], enrollment=enrollment,
         )
         if type(lesson_position) is not int or not 1 <= lesson_position <= len(enrollment["progress"]):
             raise ValueError("program_lesson_position_invalid")
@@ -821,7 +836,7 @@ class ProgramPublicationRegistry:
         )
         self._require_program_access(
             tenant_id=tenant_id, business_id=business_id,
-            program_id=program_id, customer_id=enrollment["customer_id"],
+            program_id=program_id, customer_id=enrollment["customer_id"], enrollment=enrollment,
         )
         if self._customers is None:
             raise RuntimeError("enrollment_canonical_customer_owner_unavailable")
