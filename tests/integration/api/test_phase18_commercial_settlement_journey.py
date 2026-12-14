@@ -116,6 +116,7 @@ def test_verified_psp_posts_once_into_canonical_invoice_and_survives_reread():
     assert invoice.get(**scope, invoice_id=order.invoice_id).status.value == "issued"
     result = reconciler.reconcile(**scope, order_id=order.order_id)
     assert result.provider_verified is True
+    assert result.provider_status == "succeeded"
     assert result.billing_status == "paid"
     assert result.total_minor == result.paid_minor == 89000
     assert reconciler.reconcile(**scope, order_id=order.order_id) == result
@@ -290,3 +291,16 @@ def test_unknown_order_never_reaches_the_payment_authority():
     with pytest.raises(LookupError):
         env["reconciler"].reconcile(**env["scope"], order_id="missing-order")
     assert env["authority"].calls == 0
+
+
+def test_refunded_capture_preserves_historical_proof_without_reporting_current_success():
+    env = build()
+    scope, order = env["scope"], env["order"]
+    reconciler = env["reconciler"]
+    first = reconciler.reconcile(**scope, order_id=order.order_id)
+    env["authority"].proof = replace(env["authority"].proof, status="refunded")
+    returned = reconciler.reconcile(**scope, order_id=order.order_id)
+    assert returned.provider_verified is True
+    assert returned.provider_status == "refunded"
+    assert returned.evidence_id == first.evidence_id
+    assert returned.paid_minor == first.paid_minor

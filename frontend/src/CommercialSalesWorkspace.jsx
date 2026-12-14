@@ -377,9 +377,13 @@ export function CommercialSalesWorkspace({
         throw new Error("Статус PSP не совпадает с каноническим счётом");
       }
       await refresh();
-      setNotice(result.provider_verified === true
-        ? "PSP-платёж подтверждён и отражён в Billing. Доставка ещё не доказана."
-        : "PSP не подтвердил окончательную оплату. Счёт остаётся неоплаченным.");
+      setNotice(result.provider_status === "refunded"
+        ? "PSP подтвердил возврат. Историческая запись об оплате не является новой продажей."
+        : result.provider_verified === true && persisted.current_payment_eligible === true
+          ? "PSP-платёж подтверждён и отражён в Billing. Доставка ещё не доказана."
+          : result.provider_verified === true
+            ? "Историческая оплата подтверждена; актуальная готовность заказа не подтверждена."
+            : "PSP не подтвердил окончательную оплату. Проверьте текущее состояние счёта.");
     } catch (reason) {
       setError("Сверка оплаты не завершена: " + (reason?.message || "ошибка сервера") +
         ". Состояние оплаты определяет только сервер.");

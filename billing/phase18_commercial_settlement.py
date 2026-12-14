@@ -43,6 +43,7 @@ class CommercialSettlementOutcome:
     total_minor: int
     provider_verified: bool
     evidence_id: str | None
+    provider_status: str = "unknown"
 
 
 class CommercialSettlementReconciler:
@@ -130,6 +131,7 @@ class CommercialSettlementReconciler:
                 billing_status=row.status.value, paid_minor=row.paid_minor,
                 total_minor=row.total_minor, provider_verified=verified,
                 evidence_id=proof.evidence_id,
+                provider_status=proof.status,
             )
 
         if proof.status == "refunded" and invoice.status is InvoiceLifecycleStatus.PAID:

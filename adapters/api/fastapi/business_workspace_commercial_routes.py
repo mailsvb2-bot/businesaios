@@ -580,9 +580,23 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         try:
             # The server-held verifier fetches authoritative PSP evidence;
             # client-supplied status, money or evidence can never create revenue.
-            return asdict(settlement.reconcile(
+            receipt = settlement.reconcile(
                 tenant_id=tenant, business_id=business, order_id=order_id,
-            ))
+            )
+            response = asdict(receipt)
+            if receipt.provider_verified and receipt.evidence_id:
+                from attribution.attribution_engine import AttributionEngine
+
+                _, link = purchases._read(tenant_id=tenant, business_id=business, order_id=order_id)
+                # A verified PSP capture establishes financial truth, not causal credit.
+                # No decision, action or interaction is inferred from a shared customer.
+                response["attribution"] = AttributionEngine().attribute_canonical({
+                    "tenant_id": tenant, "business_id": business,
+                    "customer_id": link["customer_id"], "conversion_id": order_id,
+                    "payment_id": receipt.evidence_id,
+                    "verified": True, "evidence_refs": (receipt.evidence_id,),
+                })
+            return response
         except LookupError as exc:
             raise HTTPException(status_code=404, detail="commercial_order_not_found") from exc
         except ValueError as exc:
