@@ -597,6 +597,18 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
         **scope, order_id=order.order_id,
     )["fulfilment_evidence"]["receipt_id"] == enrollment["id"]
     reversal["reversed"] = True
+    # Even if the generic customer/program entitlement reports another paid
+    # purchase, the existing enrollment must use its original order.
+    access.require_access = lambda **_: True
+    with pytest.raises(RuntimeError, match="program_paid_entitlement_not_verified"):
+        ctx["programs"].enroll_customer(
+            **scope, actor_id="owner", program_id=program_id,
+            customer_id=ctx["customer"].customer_id,
+        )
+    with pytest.raises(RuntimeError, match="program_paid_entitlement_not_verified"):
+        ctx["programs"].lesson_send_plan(
+            **lesson, channel="telegram",
+        )
     reversed_context = governed.read(**scope, lead_id=lead_id)
     assert reversed_context.context_fingerprint != paid.context_fingerprint
     assert reversed_context.orders[0].external_payment_verified
