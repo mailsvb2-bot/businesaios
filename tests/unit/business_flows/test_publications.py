@@ -19,7 +19,7 @@ def test_calendar_lifecycle(flow) -> None:
     text = run(op="posts", arg="")[1]
     assert "ВКонтакте · Запланирована · Анонс" in text and "Пора" not in text
     run(op="post_publish", arg="1")
-    assert "Опубликована" in run(op="posts", arg="")[1]
+    assert "Отмечена владельцем" in run(op="posts", arg="")[1]
     assert "Не получилось" in run(op="post_unschedule", arg="1")[1]
     run(op="post_retire", arg="1")
     assert "Уже в архиве" in run(op="post_retire", arg="1")[1]

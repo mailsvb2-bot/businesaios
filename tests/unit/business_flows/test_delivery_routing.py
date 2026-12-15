@@ -71,9 +71,12 @@ def test_email_and_scoped():
 def test_identity_fallbacks_and_all():
     ids = [{"id": "i1", "platform": "telegram", "external_subject": "77"}]
     t = dr.event_messenger_target(C, platform="telegram", channel=None, identities=ids)
+    assert t is None
+    ids[0]["connection_id"] = "t1"
+    t = dr.event_messenger_target(C, platform="telegram", channel=None, identities=ids)
     assert t and t.customer_identity_id == "i1"
     h = dr.event_messenger_target(C, platform="vk", channel=None,
-                                  identities=[{"id": "i2", "platform": "vk", "external_subject": "5"}],
+                                  identities=[{"id": "i2", "platform": "vk", "external_subject": "5", "connection_id": "v2"}],
                                   last_sent={"connection_id": "v2", "customer_identity_id": "i2"})
     assert h and h.connection_id == "v2"
     assert dr.event_messenger_target([{"id": "v2", "platform": "vk", "type": "wrong", "status": "active"}], platform="vk", channel=None, identities=[{"id": "i2", "platform": "vk", "external_subject": "5"}], last_sent={"connection_id": "v2", "customer_identity_id": "i2"}) is None

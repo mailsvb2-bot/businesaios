@@ -26,10 +26,10 @@ def test_cohorts_exclude_recent_and_future_customers() -> None:
 
 def test_reactivate_creates_lead_once_and_never_sends(flow) -> None:
     then = NOW - 60 * DAY
-    book = partial(flow.run, partial(handle_bookings, now_ms=then - DAY))
+    book = partial(flow.run, partial(handle_bookings, now_ms=then - DAY), business_id="b1")
     book(op="add_slot", arg="2026-11-16 15:00 60 Разбор")
     book(op="book", arg="1", user_id="anna")
-    sales = partial(flow.run, partial(handle_sales_pipeline, now_ms=NOW))
+    sales = partial(flow.run, partial(handle_sales_pipeline, now_ms=NOW), business_id="b1")
     out, text = sales(op="retention")
     assert "1. anna" in text and "был один раз" in text
     n = len(flow.store.events)

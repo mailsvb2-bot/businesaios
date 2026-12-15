@@ -36,9 +36,11 @@ def test_plan_cancel_optout_and_inbound_stop(flow) -> None:
     (lead,) = st.leads.values()
     assert lead.followup_due_ms == NOON + H
     later = partial(flow.run, partial(handle_sales_pipeline, now_ms=NOON + 2 * H))
+    before = len(flow.effects.sent)
     later(op="followup_dispatch")
-    assert flow.effects.sent[-2]["user_id"] == "cust1" and flow.effects.sent[-2]["text"] == "Напоминаю о записи"
-    assert "0 из 0" in later(op="followup_dispatch")[1]
+    assert all(row["user_id"] != "cust1" for row in flow.effects.sent[before:])
+    assert next(iter(sl.replay([e["payload"] for e in flow.store.events]).leads.values())).followup_id
+    sales(op="followup_cancel", arg="1")
     sales(op="followup_plan", arg="1 | 24 | Ещё раз")
     st = sl.replay([e["payload"] for e in flow.store.events])
     assert next(iter(st.leads.values())).followup_id

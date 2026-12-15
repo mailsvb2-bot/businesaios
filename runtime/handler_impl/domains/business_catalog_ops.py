@@ -202,17 +202,20 @@ def _sales_inbound(done, body, env, *, tenant_id, event_store):
     from application.business_flows import sales_inbound as si
 
     reply = str(body.get("reply") or "Спасибо, сообщение получено.")[:1000]
-    settings = ad.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")).settings
+    scope = str(body.get("business_id") or "").strip() or None
+    settings = ad.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=scope)).settings
+    account = str(body.get("provider_account_id") or "").strip() if scope else ""
     ai = settings.get("sales_ai", "off").strip().casefold() in ("on", "1", "true")
     try:
         fact = si.record_message(
             flow_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1",
-                          business_id=str(body.get("business_id") or "").strip() or None),
+                          business_id=scope),
             channel=str(body.get("channel") or "telegram").strip().lower(),
             subject=str(body.get("user_id") or ""),
             conversation_ref=str(body.get("chat_id") or "").strip() or None,
             name=str(body.get("name") or ""),
-            source_ref="managed_bot",
+            source_ref=f"telegram-bot:{account}" if account else "managed_bot",
+            provider_account_id=account or None,
             event_id=str(getattr(env.decision, "correlation_id", "") or getattr(env.decision, "decision_id", "")),
             text=body.get("arg"),
             ai_allowed=ai,
@@ -224,7 +227,7 @@ def _sales_inbound(done, body, env, *, tenant_id, event_store):
 FOLLOWUP_OPS = frozenset({"followup", "followup_plan", "followup_cancel", "optout", "followup_dispatch"})
 
 
-def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id="", dispatch=None):
+def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id="", dispatch):
     """Per-lead follow-ups (sales_followups.py); delivery only via the guarded dispatch owner."""
     from application.business_flows import automation_policy as ap
     from application.business_flows import sales_followups as sf
@@ -245,8 +248,6 @@ def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id=""
     if ap.in_quiet_hours(now, tz):
         return done("🌙 Сейчас тихие часы (22:00–08:00), отправка отложена.")
     due = sf.due(st, now_ms=now)
-    if dispatch is None:
-        return done("Отправка недоступна: нет защищённого исполнителя.")
     sent = pending = 0
     for x in due:
         result = dispatch(x)
