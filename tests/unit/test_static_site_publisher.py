@@ -1,4 +1,3 @@
-import hashlib
 import pytest
 from interfaces.website.static_site_publisher import StaticSitePublisher
 

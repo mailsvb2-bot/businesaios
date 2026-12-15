@@ -14,6 +14,7 @@ import sqlite3
 import time
 from collections.abc import Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -34,8 +35,6 @@ RECOVERY_PHASE = DEFAULT_DELIVERY_STATE_POLICY.recovery_phase
 def _default_db_path() -> Path:
     return runtime_data_dir() / "delivery_state.db"
 
-
-from contextvars import ContextVar
 
 _delivery_db_override: ContextVar[Path | None] = ContextVar("delivery_db_override", default=None)
 
