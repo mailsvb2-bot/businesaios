@@ -101,8 +101,8 @@ class CanonicalPaidProgramAccess:
             "verified": bool(payment and outcome and ready.eligible),
             "evidence_refs": tuple(x for x in (payment, outcome) if x),
         })
-        return {**result, "current_payment_eligible": ready.eligible, "learning_eligible": False,
-                "learning_blockers": [*result["missing_chain"], "canonical_reward_binding_unavailable"]}
+        return {**result, "payload": {**result["payload"], "current_payment_eligible": ready.eligible,
+                "learning_eligible": False, "learning_blockers": [*result["payload"]["missing_chain"], "canonical_reward_binding_unavailable"]}}
 
     def _eligible_orders(self, *, tenant_id: str, business_id: str, program_id: str,
                          customer_id: str, active_only: bool = False):

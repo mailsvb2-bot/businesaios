@@ -93,18 +93,12 @@ class OfflineTrainer:
         self._outcome_math = outcome_math or OutcomeMathSupport()
 
     def train(self, snapshot: DatasetSnapshot) -> TrainResult:
-        by_policy: Dict[str, List[float]] = {}
-        for r in snapshot.rows:
-            pid = str(r.get("policy_id") or "")
-            if not pid:
-                continue
-            by_policy.setdefault(pid, []).append(float(r.get("reward") or 0.0))
-        if not by_policy:
+        means = {item.policy_id: item.mean_reward for item in score_policies(snapshot)}
+        if not means:
             metrics = {"offline_mean_reward": 0.0, "n": 0.0, "uplift": 0.0, "conversion_probability_30d": 0.0}
             payload: Dict[str, Any] = {"type": "best_policy_by_mean_reward_v1", "best_policy_id": ""}
             art = self._registry.register(snapshot_id=snapshot.snapshot_id, algo="best_policy_by_mean_reward_v1", metrics=metrics, payload=payload)
             return TrainResult(model=art)
-        means: Dict[str, float] = {item.policy_id: item.mean_reward for item in score_policies(snapshot)}
         ordered = sorted(means.items(), key=lambda kv: kv[1], reverse=True)
         best_policy_id = ordered[0][0]
         rewards = [float(r.get("reward") or 0.0) for r in snapshot.rows]
