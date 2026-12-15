@@ -20,7 +20,8 @@ CHANNELS = {"telegram": "Telegram", "vk": "ВКонтакте", "max": "MAX", "o
 STATUS = {
     "draft": ("📝", "Черновик"),
     "scheduled": ("🗓", "Запланирована"),
-    "published": ("✅", "Опубликована"),
+    "published": ("✅", "Отмечена владельцем"),
+    "verified": ("✅", "Подтверждена провайдером"),
     "retired": ("🗄", "В архиве"),
 }
 MAX_TITLE, MAX_BODY = 180, 4000
@@ -36,6 +37,8 @@ class Publication:
     status: str = "draft"
     scheduled_ms: int | None = None
     published_ms: int | None = None
+    provider_account_id: str = ""
+    provider_post_id: str = ""
 
     @property
     def effective_ms(self) -> int:
@@ -52,15 +55,49 @@ def replay(payloads: list[dict[str, Any]]) -> dict[str, Publication]:
         pub = out.get(pid)
         if pub is None or pub.status == "retired":
             continue
-        if step == "pub_scheduled":
+        if step == "pub_scheduled" and pub.status in {"draft", "scheduled"}:
             pub.status, pub.scheduled_ms = "scheduled", int(p["at_ms"])
-        elif step == "pub_unscheduled":
+        elif step == "pub_unscheduled" and pub.status == "scheduled":
             pub.status, pub.scheduled_ms = "draft", None
-        elif step == "pub_published":
+        elif step == "pub_published" and pub.status != "verified":
             pub.status, pub.published_ms = "published", int(p["at_ms"])
+        elif step == "pub_provider_verified":
+            account = str(p.get("provider_account_id") or "")
+            post = str(p.get("provider_post_id") or "")
+            if (not account or not post or p.get("channel") != pub.channel
+                    or p.get("content_digest") != content_digest(pub)):
+                continue
+            if pub.provider_post_id:
+                # Preserve the first confirmed provider identity and timestamp.
+                continue
+            pub.status, pub.published_ms = "verified", int(p["at_ms"])
+            pub.provider_account_id, pub.provider_post_id = account, post
         elif step == "pub_retired":
             pub.status = "retired"
     return out
+
+
+def content_digest(pub: Publication) -> str:
+    import hashlib
+    import json
+    body = json.dumps([pub.channel, pub.title, pub.body], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def verified_fact(pub: Publication, *, tenant_id: str, business_id: str,
+                  account_id: str, receipt: dict[str, Any], now_ms: int) -> dict[str, Any]:
+    """Called only with provider read-back from the existing authorized executor."""
+    expected = {"tenant_id": tenant_id, "business_id": business_id, "channel": pub.channel,
+                "provider_account_id": account_id, "content_digest": content_digest(pub)}
+    if pub.status == "retired" or not all(expected.values()) or receipt.get("verified") is not True:
+        raise ValueError("publication_not_verified")
+    if any(receipt.get(k) != v for k, v in expected.items()):
+        raise ValueError("publication_scope_mismatch")
+    post = str(receipt.get("provider_post_id") or "").strip()
+    if not post:
+        raise ValueError("publication_provider_id_missing")
+    return {**expected, "step": "pub_provider_verified", "pub_id": pub.pub_id,
+            "provider_post_id": post, "at_ms": now_ms}
 
 
 def ordered(pubs: dict[str, Publication]) -> list[Publication]:
@@ -112,7 +149,7 @@ def transition(pubs: dict[str, Publication], verb: str, n: str, *, now_ms: int) 
     allowed = {
         "unschedule": ({"scheduled"}, "pub_unscheduled"),
         "publish": ({"draft", "scheduled"}, "pub_published"),
-        "retire": ({"draft", "scheduled", "published", "retired"}, "pub_retired"),
+        "retire": ({"draft", "scheduled", "published", "verified", "retired"}, "pub_retired"),
     }[verb]
     pub = _pick(pubs, str(n or "").strip(), allowed[0])
     if pub.status == "retired":

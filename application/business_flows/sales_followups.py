@@ -64,6 +64,8 @@ def status(lead: sl.Lead) -> str:
         return "Обращение закрыто."
     if lead.followup_suppressed:
         return "Клиент попросил больше не писать по этому каналу."
+    if lead.followup_pending_id:
+        return "Предыдущая отправка ожидает сверки; повтор запрещён."
     if lead.followup_id:
         day = datetime.fromtimestamp(lead.followup_due_ms / 1000, UTC).strftime("%d.%m %H:%M UTC")
         failed = (f"\nНе доставлено попыток: {lead.followup_attempts} из {MAX_ATTEMPTS}, повтор при следующей отправке."
@@ -87,6 +89,8 @@ def plan(st: sl.State, arg: str, *, now_ms: int, tz: str) -> dict[str, Any]:
         raise ValueError("обращение закрыто")
     if not allowed(lead):
         raise ValueError("напоминание недоступно (нет исходного канала или клиент отказался)")
+    if lead.followup_pending_id:
+        raise ValueError("предыдущая отправка ожидает сверки; повтор запрещён")
     if lead.followup_id:
         raise ValueError("напоминание уже запланировано, сначала /lead_followup_cancel N")
     if not parts[1].isdigit() or int(parts[1]) not in HOURS:
@@ -122,7 +126,7 @@ def due(st: sl.State, *, now_ms: int) -> list[sl.Lead]:
     return [
         x
         for x in st.leads.values()
-        if x.followup_id and x.followup_due_ms <= now_ms and allowed(x)
+        if x.followup_id and not x.followup_pending_id and x.followup_due_ms <= now_ms and allowed(x)
     ]
 
 

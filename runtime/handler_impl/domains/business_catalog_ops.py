@@ -162,14 +162,18 @@ def _creatives_text(arg):
             f"{e['variant_id']} {e['current_allocation_bps'] / 100:.0f}%→{e['proposed_allocation_bps'] / 100:.0f}%"
             for e in r["evidence"]))
     return "\n".join(rows)
-def _retention(done, st, op, arg, now, *, tenant_id, event_store):
+def _retention(done, st, op, arg, now, *, tenant_id, event_store, business_id=None):
     """/retention cohorts and /reactivate -> sales lead; never sends (retention.py)."""
     from application.business_flows import bookings as bk
     from application.business_flows import retention as rt
-
-    settings = ad.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")).settings
+    scope = str(business_id or "").strip()
+    if not scope:
+        return done("Выберите бизнес для просмотра клиентов.")
+    settings = ad.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=scope)).settings
     days = int(settings.get("retention_days", "45")) if settings.get("retention_days", "45").isdigit() else 45
-    slots = bk.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1"))
+    slots = bk.replay(flow_payloads(
+        event_store, tenant_id=tenant_id, event_type="bookings@v1", business_id=scope,
+    ))
     cands = rt.candidates(slots, now_ms=now, inactive_days=days)
     if op == "retention":
         return done(rt.text(cands, st, inactive_days=days))
@@ -204,8 +208,9 @@ def _sales_inbound(done, body, env, *, tenant_id, event_store):
         fact = si.record_message(
             flow_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1",
                           business_id=str(body.get("business_id") or "").strip() or None),
-            channel="telegram",
+            channel=str(body.get("channel") or "telegram").strip().lower(),
             subject=str(body.get("user_id") or ""),
+            conversation_ref=str(body.get("chat_id") or "").strip() or None,
             name=str(body.get("name") or ""),
             source_ref="managed_bot",
             event_id=str(getattr(env.decision, "correlation_id", "") or getattr(env.decision, "decision_id", "")),
@@ -219,8 +224,8 @@ def _sales_inbound(done, body, env, *, tenant_id, event_store):
 FOLLOWUP_OPS = frozenset({"followup", "followup_plan", "followup_cancel", "optout", "followup_dispatch"})
 
 
-def _followups(done, push, st, op, arg, now, *, tenant_id, event_store, business_id=""):
-    """Per-lead follow-ups (sales_followups.py); delivery only via ``push`` to the lead's Telegram id."""
+def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id="", dispatch=None):
+    """Per-lead follow-ups (sales_followups.py); delivery only via the guarded dispatch owner."""
     from application.business_flows import automation_policy as ap
     from application.business_flows import sales_followups as sf
 
@@ -240,27 +245,14 @@ def _followups(done, push, st, op, arg, now, *, tenant_id, event_store, business
     if ap.in_quiet_hours(now, tz):
         return done("🌙 Сейчас тихие часы (22:00–08:00), отправка отложена.")
     due = sf.due(st, now_ms=now)
-    if sf.confirmed_delivery_enabled():
-        # P1-21: customer message first (untracked); the fact follows the provider's answer.
-        sent = 0
-        for x in due:
-            fact = sf.delivery_fact(x, push(text=x.followup_text, to_user_id=x.customer_id, change=None))
-            sent += fact["step"] == "followup_sent"
-            done(f"✅ Напоминание доставлено: {x.name}" if fact["step"] == "followup_sent" else
-                 f"⚠️ Не доставлено: {x.name} (попытка {fact['attempt']} из {sf.MAX_ATTEMPTS}"
-                 + (", напоминание снято)" if fact["final"] else ", повтор при следующей отправке)"), fact)
-        return done(f"✉️ Напоминаний доставлено: {sent} из {len(due)}.")
-    sent = sum(
-        bool(
-            push(
-                text=x.followup_text,
-                to_user_id=x.customer_id,
-                change={"step": "followup_sent", "lead_id": x.lead_id, "followup_id": x.followup_id},
-            )
-        )
-        for x in due
-    )
-    return done(f"✉️ Напоминаний отправлено: {sent} из {len(due)}.")
+    if dispatch is None:
+        return done("Отправка недоступна: нет защищённого исполнителя.")
+    sent = pending = 0
+    for x in due:
+        result = dispatch(x)
+        sent += result == "settled"
+        pending += result == "pending"
+    return done(f"Подтверждено провайдером: {sent}; требуют сверки: {pending}; всего: {len(due)}.")
 
 PROMO_OPS = frozenset({"promote", "promotions", "promo_open", "promo_book"})
 

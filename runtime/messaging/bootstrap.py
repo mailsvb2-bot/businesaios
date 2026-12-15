@@ -74,6 +74,8 @@ class _NativeProviderQueueAdapter:
         payload = ProviderPayloadNormalizers().normalize_outbound(provider=service.provider_registry.get(self.provider_key), operation="message_send", payload={"user_id": msg.user_id, "text": msg.text, "reply_markup": msg.reply_markup, **({"subject": message_payload.get("subject")} if self.provider_key == "email_connector" and message_payload.get("subject") else {}), **({"attachments": [dict(item) for item in msg.attachments]} if msg.attachments else {}), **{key: context[key] for key in ("peer_id", "chat_id", "random_id", "channel_id", "recipient_id", "to", "receiver") if key in context}})
         if self.provider_key == "whatsapp_cloud" and isinstance(context.get("whatsapp_policy_attestation"), Mapping):
             payload["whatsapp_policy_attestation"] = dict(context["whatsapp_policy_attestation"])
+        if context.get("provider_account_id"):
+            payload["provider_account_id"] = str(context["provider_account_id"])
         provenance = normalize_owner_decision_provenance(msg.track_payload)
         if provenance:
             payload["_decision_provenance"] = provenance
@@ -97,7 +99,16 @@ class _NativeProviderQueueAdapter:
         if queue_state in {"pending", "claimed"}:
             return DeliveryResult(False, self.channel, "in_progress", "", {"provider": self.provider_key, "reason": "provider_queue_retry_pending", "job_id": dispatch.get("job_id"), "provider_status": result.get("status"), "job_state": queue_state})
         reason = "provider_receipt_missing" if bool(result.get("accepted")) else str(dict(result.get("error") or {}).get("category") or result.get("status") or "provider_send_failed")
-        return DeliveryResult(False, self.channel, "failed", "", {"provider": self.provider_key, "reason": reason, "job_id": dispatch.get("job_id"), "provider_status": result.get("status")})
+        parsed = dict(result.get("parsed_response") or {})
+        delivery_state = str(parsed.get("delivery_state") or "").strip().casefold()
+        # A terminal queue failure is not proof of provider non-acceptance.
+        # Only the existing provider response contract can prove rejection.
+        uncertain = bool(result.get("accepted")) or delivery_state not in {"rejected", "not_attempted"}
+        return DeliveryResult(False, self.channel, "acceptance_unknown" if uncertain else "failed", "", {
+            "provider": self.provider_key, "reason": reason, "job_id": dispatch.get("job_id"),
+            "provider_status": result.get("status"),
+            "delivery_state": "unknown" if uncertain else delivery_state,
+        })
 def build_multichannel_dispatcher() -> MultiChannelDispatcher:
     adapters = {}
     for channel, spec in CHANNEL_SPECS.items():

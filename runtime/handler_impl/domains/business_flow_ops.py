@@ -922,16 +922,81 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
         return _sales_inbound(done, body, env, tenant_id=tenant_id, event_store=event_store)
     if op in FOLLOWUP_OPS:
 
-        def push(*, text, to_user_id, change):
-            out = send_tracked( body, effects, env, text=text, event_type="sales_pipeline@v1" if change else None, event_payload=change, to_user_id=to_user_id,
-            )
-            # The delivery-confirmed flow needs the full verified provider
-            # receipt; legacy flow historically only consumed a boolean.
-            from application.business_flows import sales_followups as sf
+        from application.business_flows.followup_execution import expected_delivery_key, outcome, receipt_outcome, reserve_followup
 
-            return out if sf.confirmed_delivery_enabled() else (out or {}).get("ok", True)
+        # Reconciliation is read-only at the provider boundary. Never dispatch
+        # an operation whose previous acceptance is uncertain.
+        if op == "followup_dispatch":
+            from runtime.platform.delivery_state import get_receipt
 
-        return catalog_ops._followups(done, push, st, op, arg, now, tenant_id=tenant_id, event_store=event_store, business_id=str(body.get("business_id") or ""))
+            scope = str(body.get("business_id") or "").strip()
+            for lead in st.leads.values():
+                if not scope or not lead.followup_pending_id or not lead.followup_pending_key or not lead.followup_pending_recipient:
+                    continue
+                fact = receipt_outcome(get_receipt(lead.followup_pending_key),
+                    tenant_id=tenant_id, business_id=scope, recipient=lead.followup_pending_recipient,
+                    delivery_key=lead.followup_pending_key)
+                if fact is not None:
+                    effects.track_event(decision_id=env.decision.decision_id,
+                        correlation_id=env.decision.correlation_id, user_id=lead.followup_pending_recipient,
+                        event_type="sales_pipeline@v1", payload={**fact, "business_id": scope,
+                            "tenant_id": tenant_id, "user_id": lead.followup_pending_recipient,
+                            "lead_id": lead.lead_id, "followup_id": lead.followup_pending_id})
+
+        def dispatch(lead):
+            # No cross-provider guesses and no group-chat delivery. Legacy
+            # Telegram coordinates do not prove a specific provider account.
+            scope = str(body.get("business_id") or "").strip()
+            if not scope or lead.source != "telegram" or not lead.customer_id.isdecimal():
+                return "blocked"
+            if lead.conversation_ref != lead.customer_id or not lead.provider_account_id:
+                return "blocked"
+            native_context = {"_provider_native": {"provider_key": "telegram_bot", "business_id": scope,
+                "chat_id": lead.conversation_ref, "provider_account_id": lead.provider_account_id}}
+            delivery_key = expected_delivery_key(decision_id=env.decision.decision_id,
+                correlation_id=env.decision.correlation_id, tenant_id=tenant_id,
+                business_id=scope, lead=lead, track_payload=native_context)
+            if not delivery_key:
+                return "blocked"
+            may_send, original_key = reserve_followup(lead_idempotency_path, tenant_id, scope, lead, delivery_key)
+            if not original_key:
+                return "pending"
+            delivery_key = original_key
+            base = {"lead_id": lead.lead_id, "followup_id": lead.followup_id,
+                    "business_id": scope, "tenant_id": tenant_id, "user_id": lead.customer_id}
+            def record(fact):
+                return effects.track_event(decision_id=env.decision.decision_id,
+                    correlation_id=env.decision.correlation_id, user_id=lead.customer_id,
+                    event_type="sales_pipeline@v1", payload={**base, **fact})
+            recorded = record({"step": "followup_started", "delivery_key": delivery_key, "recipient": lead.customer_id})
+            if not isinstance(recorded, dict) or recorded.get("ok") is not True:
+                return "pending"
+            if not may_send:
+                from runtime.platform.delivery_state import get_receipt
+                fact = receipt_outcome(get_receipt(delivery_key), tenant_id=tenant_id,
+                    business_id=scope, recipient=lead.customer_id, delivery_key=delivery_key)
+                if fact is None:
+                    return "pending"
+                saved = record(fact)
+                return "settled" if isinstance(saved, dict) and saved.get("ok") is True else "pending"
+            try:
+                delivery = effects.send_message(decision_id=env.decision.decision_id,
+                    correlation_id=env.decision.correlation_id, tenant_id=tenant_id,
+                    business_id=scope, user_id=lead.customer_id, text=lead.followup_text,
+                    channel=lead.source, track_payload=native_context)
+            except Exception:
+                delivery = None
+            fact = outcome(delivery)
+            if fact.get("delivery_key") != delivery_key:
+                fact = {"step": "followup_pending", "reason": "receipt_key_unconfirmed",
+                        "delivery_key": delivery_key}
+            saved = record(fact)
+            return "settled" if (fact["step"] == "followup_settled" and
+                                 isinstance(saved, dict) and saved.get("ok") is True) else "pending"
+
+        return catalog_ops._followups(done, st, op, arg, now, tenant_id=tenant_id,
+                                      event_store=event_store, business_id=str(body.get("business_id") or ""),
+                                      dispatch=dispatch)
     try:
         if op == "add":
             ch = sl.add_lead(arg)
@@ -942,7 +1007,8 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
             ch = sl.apply_event(st, arg)
             return done(f"🎯 {st.leads[ch['lead_id']].name}: {sl.LABELS[sl.Stage(ch['stage'])]}", ch)
         if op in {"retention", "reactivate"}:
-            return _retention(done, st, op, arg, now, tenant_id=tenant_id, event_store=event_store)
+            return _retention(done, st, op, arg, now, tenant_id=tenant_id,
+                              event_store=event_store, business_id=business_id)
         if op == "reopen":
             ch = sl.reopen(st, arg)
             return done("🔄 Лид снова в работе", ch)

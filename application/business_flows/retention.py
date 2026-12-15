@@ -73,6 +73,7 @@ def prepare(sales: State, cands: list[Candidate], ref: str) -> tuple[dict[str, A
         "lead_id": lid,
         "name": f"Возврат: {c.customer_id}"[:80],
         "source": f"reactivation:{c.cohort}",
+        "customer_id": c.customer_id,
     }
     return fact, c
 

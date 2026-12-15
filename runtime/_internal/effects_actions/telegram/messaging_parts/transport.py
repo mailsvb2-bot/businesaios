@@ -15,6 +15,7 @@ def _stable_metadata(msg) -> dict[str, Any]:
     return {
         "channel": str(msg.channel),
         "tenant_id": str(msg.tenant_id),
+        "business_id": str(msg.business_id),
         "user_id": str(msg.user_id),
         "decision_id": str(msg.decision_id),
         "correlation_id": str(msg.correlation_id),
