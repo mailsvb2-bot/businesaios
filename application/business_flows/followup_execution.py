@@ -16,8 +16,8 @@ def _claim_key(tenant_id, business_id, lead):
 
 def reserve_followup(path, tenant_id, business_id, lead, delivery_key):
     """Return (may_send, original_receipt_key). Completed claims are never resent."""
-    from reliability.idempotency_store import JsonlIdempotencyStore
     from reliability.idempotency_contract import IdempotencyResolution
+    from reliability.idempotency_store import JsonlIdempotencyStore
 
     if not path or not business_id or not lead.followup_id or not delivery_key:
         return False, ""
