@@ -71,6 +71,39 @@ class CanonicalPaidProgramAccess:
             reversal_reader=self._reversal_reader,
         )
 
+    def outcome_attribution(self, *, tenant_id: str, business_id: str, order_id: str) -> dict:
+        from attribution.catalog import AttributionEngine
+        scope = dict(tenant_id=tenant_id, business_id=business_id, order_id=order_id)
+        order, link = self._purchases._read(**scope)
+        saved = self._checkouts._saved(**scope)
+        ready = self.order_readiness(**scope)
+        payment = self._purchases.invoices.verified_commercial_payment_id(
+            tenant_id=tenant_id, business_id=business_id, invoice_id=ready.invoice_id,
+            provider_name=saved.provider_name, external_reference=saved.external_reference,
+        ) if saved is not None and ready.external_payment_verified else None
+        receipt = link.get("fulfilment_evidence") or {}
+        receipt_bound = all(receipt.get(key) == value for key, value in {
+            **scope, "invoice_id": ready.invoice_id, "customer_id": link["customer_id"],
+            "program_id": link["program_id"],
+        }.items())
+        outcome = None
+        if receipt_bound and order.lifecycle_status.value == "fulfilled" and receipt.get("source") == "program_completion":
+            enrollment_scope = dict(tenant_id=tenant_id, business_id=business_id,
+                                    program_id=link["program_id"], enrollment_id=receipt["receipt_id"])
+            enrollment = self._purchases.programs.get_enrollment(**enrollment_scope)
+            if enrollment.get("commercial_order_id") == order_id and enrollment["customer_id"] == link["customer_id"]:
+                proof = self._purchases.programs.commercial_completion_evidence(**enrollment_scope)
+                if proof is not None:
+                    outcome = proof["receipt_id"]
+        result = AttributionEngine().attribute_canonical({
+            "tenant_id": tenant_id, "business_id": business_id, "customer_id": link["customer_id"],
+            "conversion_id": order_id, "payment_id": payment, "outcome_id": outcome,
+            "verified": bool(payment and outcome and ready.eligible),
+            "evidence_refs": tuple(x for x in (payment, outcome) if x),
+        })
+        return {**result, "payload": {**result["payload"], "current_payment_eligible": ready.eligible,
+                "learning_eligible": False, "learning_blockers": [*result["payload"]["missing_chain"], "canonical_reward_binding_unavailable"]}}
+
     def _eligible_orders(self, *, tenant_id: str, business_id: str, program_id: str,
                          customer_id: str, active_only: bool = False):
         scope = {"tenant_id": _required("tenant_id", tenant_id), "business_id": _required("business_id", business_id)}

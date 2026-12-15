@@ -596,7 +596,17 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
     assert ctx["orders"].get_order_specialization(
         **scope, order_id=order.order_id,
     )["fulfilment_evidence"]["receipt_id"] == enrollment["id"]
+    envelope = access.outcome_attribution(**scope, order_id=order.order_id)
+    assert envelope["kind"] == "attribution_result"
+    attribution = envelope["payload"]
+    assert attribution["chain"]["payment"] == "capture-proof"
+    assert attribution["chain"]["outcome"] == enrollment["id"]
+    assert attribution["verified"] is True
+    assert attribution["causality_level"] == "correlated"
+    assert attribution["learning_eligible"] is False
+    assert set(attribution["learning_blockers"]) == {"goal", "decision", "action", "interaction", "canonical_reward_binding_unavailable"}
     reversal["reversed"] = True
+    assert access.outcome_attribution(**scope, order_id=order.order_id)["payload"]["verified"] is False
     # Even if the generic customer/program entitlement reports another paid
     # purchase, the existing enrollment must use its original order.
     access.require_access = lambda **_: True

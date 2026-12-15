@@ -134,31 +134,16 @@ class CommercialSettlementReconciler:
                 provider_status=proof.status,
             )
 
-        def matches_recorded_capture() -> bool:
-            return (
-                self._purchases.invoices.has_verified_psp_payment_evidence(
-                    tenant_id=tenant_id, business_id=business_id,
-                    invoice_id=invoice.invoice_id, evidence_id=proof.evidence_id,
-                )
-                and self._purchases.invoices.has_verified_commercial_settlement(
-                    tenant_id=tenant_id, business_id=business_id,
-                    invoice_id=invoice.invoice_id, provider_name=proof.provider_name,
-                    external_reference=proof.external_reference,
-                )
-            )
-
-        if proof.status == "refunded" and invoice.status is InvoiceLifecycleStatus.PAID:
-            if not matches_recorded_capture():
-                raise RuntimeError("commercial_settlement_refunded_without_matching_proof")
+        if proof.status in {"refunded", "succeeded"} and invoice.status is InvoiceLifecycleStatus.PAID:
+            recorded = self._purchases.invoices.verified_commercial_payment_id(
+                tenant_id=tenant_id, business_id=business_id, invoice_id=invoice.invoice_id,
+                provider_name=proof.provider_name, external_reference=proof.external_reference)
+            if recorded != proof.evidence_id:
+                label = "refunded" if proof.status == "refunded" else "paid"
+                raise RuntimeError(f"commercial_settlement_{label}_without_matching_proof")
             return result(invoice, verified=True)
         if proof.status != "succeeded":
             return result(invoice, verified=False)
-        if invoice.status is InvoiceLifecycleStatus.PAID:
-            # A previously paid invoice cannot be re-labelled as verified
-            # by an unrelated PSP. Canonical evidence must already exist.
-            if not matches_recorded_capture():
-                raise RuntimeError("commercial_settlement_paid_without_matching_proof")
-            return result(invoice, verified=True)
         # PSP proof covers the *full* checkout amount. Applying it to an
         # already partially paid invoice would falsely turn mixed/manual money
         # into a verified customer entitlement and could double count receipts.
@@ -172,15 +157,10 @@ class CommercialSettlementReconciler:
             tenant_id + ":" + business_id + ":" + invoice.invoice_id + ":" +
             proof.provider_name + ":" + proof.external_reference
         )
-        remaining = invoice.total_minor - invoice.paid_minor
-        if remaining <= 0:
-            # On replay use the *original* requested total. The canonical
-            # invoice owner finds the already-written idempotent transition.
-            remaining = invoice.total_minor
         updated = self._purchases.invoices.record_payment(
             tenant_id=tenant_id, business_id=business_id,
             invoice_id=invoice.invoice_id, idempotency_key=key,
-            amount_minor=remaining,
+            amount_minor=invoice.total_minor,
             event_metadata={
                 "evidence_ids": (proof.evidence_id,),
                 "provenance": {

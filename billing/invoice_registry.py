@@ -197,6 +197,11 @@ class InvoiceProjector:
         self, *, tenant_id: str, business_id: str, invoice_id: str,
         provider_name: str, external_reference: str,
     ) -> bool:
+        return self.verified_commercial_payment_id(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+            provider_name=provider_name, external_reference=external_reference) is not None
+
+    def verified_commercial_payment_id(self, *, tenant_id: str, business_id: str, invoice_id: str,
+                                       provider_name: str, external_reference: str) -> str | None:
         """Verify a *whole* commercial invoice from canonical immutable facts.
 
         A manual PAID transition, partial payment mixed with a PSP payment,
@@ -207,7 +212,7 @@ class InvoiceProjector:
 
         invoice = self.get(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id)
         if invoice.status is not InvoiceLifecycleStatus.PAID or invoice.paid_minor != invoice.total_minor:
-            return False
+            return None
         if not isinstance(provider_name, str) or not provider_name.strip():
             raise ValueError("commercial_provider_name_required")
         if not isinstance(external_reference, str) or not external_reference.strip():
@@ -219,11 +224,11 @@ class InvoiceProjector:
             ) if fact["fact_type"] == INVOICE_PAYMENT_RECORDED
         ]
         if len(payments) != 1:
-            return False
+            return None
         fact = payments[0]
         evidence_ids = fact["evidence_ids"]
         provenance = fact["provenance"]
-        return bool(
+        return evidence_ids[0] if (
             fact["source"] == "invoice_registry"
             and len(evidence_ids) == 1
             and isinstance(evidence_ids[0], str)
@@ -234,7 +239,7 @@ class InvoiceProjector:
             and isinstance(provenance.get("merchant_digest"), str)
             and len(provenance["merchant_digest"]) == 64
             and fact["payload"].get("paid_minor") == invoice.total_minor
-        )
+        ) else None
 
     def list_for_business(self, *, tenant_id: str, business_id: str) -> tuple[CommercialInvoiceEnvelope, ...]:
         ids = sorted({str(row["entity_id"]) for row in self._facts(tenant_id=tenant_id, business_id=business_id)})
@@ -515,6 +520,27 @@ class InvoiceRegistry:
             event_metadata=event_metadata,
         )
 
+    def _terminal_transition(
+        self, *, tenant_id: str, business_id: str, invoice_id: str,
+        idempotency_key: str, operation: str, fact_type: str, transform: Any,
+        occurred_at_ms: int | None, event_metadata: dict[str, object] | None,
+    ) -> CommercialInvoiceEnvelope:
+        business_id = self._business_id(business_id)
+        replay = self._existing_transition(
+            tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+            operation=operation, idempotency_key=idempotency_key,
+            fact_type=fact_type, event_metadata=event_metadata,
+        )
+        if replay is not None:
+            before, durable = replay
+            return self._assert_replay_result(expected=transform(before), durable=durable)
+        current = self.get(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id)
+        return self._transition(
+            business_id=business_id, current=current, candidate=transform(current),
+            idempotency_key=idempotency_key, operation=operation, fact_type=fact_type,
+            occurred_at_ms=occurred_at_ms, event_metadata=event_metadata,
+        )
+
     def void(
         self,
         *,
@@ -525,31 +551,10 @@ class InvoiceRegistry:
         occurred_at_ms: int | None = None,
         event_metadata: dict[str, object] | None = None,
     ) -> CommercialInvoiceEnvelope:
-        business_id = self._business_id(business_id)
-        replay = self._existing_transition(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            invoice_id=invoice_id,
-            operation="void",
-            idempotency_key=idempotency_key,
-            fact_type=INVOICE_VOIDED,
-            event_metadata=event_metadata,
-        )
-        if replay is not None:
-            before, durable = replay
-            expected = self._lifecycle.void(before)
-            return self._assert_replay_result(expected=expected, durable=durable)
-        current = self.get(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id)
-        candidate = self._lifecycle.void(current)
-        return self._transition(
-            business_id=business_id,
-            current=current,
-            candidate=candidate,
-            idempotency_key=idempotency_key,
-            operation="void",
-            fact_type=INVOICE_VOIDED,
-            occurred_at_ms=occurred_at_ms,
-            event_metadata=event_metadata,
+        return self._terminal_transition(
+            tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+            idempotency_key=idempotency_key, operation="void", fact_type=INVOICE_VOIDED,
+            transform=self._lifecycle.void, occurred_at_ms=occurred_at_ms, event_metadata=event_metadata,
         )
 
     def credit(
@@ -562,31 +567,10 @@ class InvoiceRegistry:
         occurred_at_ms: int | None = None,
         event_metadata: dict[str, object] | None = None,
     ) -> CommercialInvoiceEnvelope:
-        business_id = self._business_id(business_id)
-        replay = self._existing_transition(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            invoice_id=invoice_id,
-            operation="credit",
-            idempotency_key=idempotency_key,
-            fact_type=INVOICE_CREDITED,
-            event_metadata=event_metadata,
-        )
-        if replay is not None:
-            before, durable = replay
-            expected = self._lifecycle.credit(before)
-            return self._assert_replay_result(expected=expected, durable=durable)
-        current = self.get(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id)
-        candidate = self._lifecycle.credit(current)
-        return self._transition(
-            business_id=business_id,
-            current=current,
-            candidate=candidate,
-            idempotency_key=idempotency_key,
-            operation="credit",
-            fact_type=INVOICE_CREDITED,
-            occurred_at_ms=occurred_at_ms,
-            event_metadata=event_metadata,
+        return self._terminal_transition(
+            tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+            idempotency_key=idempotency_key, operation="credit", fact_type=INVOICE_CREDITED,
+            transform=self._lifecycle.credit, occurred_at_ms=occurred_at_ms, event_metadata=event_metadata,
         )
 
     def mark_uncollectible(
@@ -599,31 +583,10 @@ class InvoiceRegistry:
         occurred_at_ms: int | None = None,
         event_metadata: dict[str, object] | None = None,
     ) -> CommercialInvoiceEnvelope:
-        business_id = self._business_id(business_id)
-        replay = self._existing_transition(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            invoice_id=invoice_id,
-            operation="mark_uncollectible",
-            idempotency_key=idempotency_key,
-            fact_type=INVOICE_UNCOLLECTIBLE,
-            event_metadata=event_metadata,
-        )
-        if replay is not None:
-            before, durable = replay
-            expected = self._lifecycle.mark_uncollectible(before)
-            return self._assert_replay_result(expected=expected, durable=durable)
-        current = self.get(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id)
-        candidate = self._lifecycle.mark_uncollectible(current)
-        return self._transition(
-            business_id=business_id,
-            current=current,
-            candidate=candidate,
-            idempotency_key=idempotency_key,
-            operation="mark_uncollectible",
-            fact_type=INVOICE_UNCOLLECTIBLE,
-            occurred_at_ms=occurred_at_ms,
-            event_metadata=event_metadata,
+        return self._terminal_transition(
+            tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+            idempotency_key=idempotency_key, operation="mark_uncollectible", fact_type=INVOICE_UNCOLLECTIBLE,
+            transform=self._lifecycle.mark_uncollectible, occurred_at_ms=occurred_at_ms, event_metadata=event_metadata,
         )
 
     def get(self, *, tenant_id: str, business_id: str, invoice_id: str) -> CommercialInvoiceEnvelope:
@@ -642,10 +605,13 @@ class InvoiceRegistry:
         self, *, tenant_id: str, business_id: str, invoice_id: str,
         provider_name: str, external_reference: str,
     ) -> bool:
-        return self._projector.has_verified_commercial_settlement(
-            tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
-            provider_name=provider_name, external_reference=external_reference,
-        )
+        return self.verified_commercial_payment_id(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+            provider_name=provider_name, external_reference=external_reference) is not None
+
+    def verified_commercial_payment_id(self, *, tenant_id: str, business_id: str, invoice_id: str,
+                                       provider_name: str, external_reference: str) -> str | None:
+        return self._projector.verified_commercial_payment_id(tenant_id=tenant_id, business_id=business_id,
+            invoice_id=invoice_id, provider_name=provider_name, external_reference=external_reference)
 
     def list_for_business(self, *, tenant_id: str, business_id: str) -> tuple[CommercialInvoiceEnvelope, ...]:
         return self._projector.list_for_business(tenant_id=tenant_id, business_id=business_id)

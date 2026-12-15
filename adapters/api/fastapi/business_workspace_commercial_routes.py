@@ -585,6 +585,9 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 tenant_id=tenant, business_id=business, order_id=order_id,
             )
             response = asdict(receipt)
+            if paid_access is not None:
+                response["outcome_attribution"] = paid_access.outcome_attribution(
+                    tenant_id=tenant, business_id=business, order_id=order_id)
             if receipt.provider_verified and receipt.evidence_id:
                 from attribution.catalog import AttributionEngine
 
