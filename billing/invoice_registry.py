@@ -647,10 +647,13 @@ class InvoiceRegistry:
         self, *, tenant_id: str, business_id: str, invoice_id: str,
         provider_name: str, external_reference: str,
     ) -> bool:
-        return self._projector.has_verified_commercial_settlement(
-            tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
-            provider_name=provider_name, external_reference=external_reference,
-        )
+        return self.verified_commercial_payment_id(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+            provider_name=provider_name, external_reference=external_reference) is not None
+
+    def verified_commercial_payment_id(self, *, tenant_id: str, business_id: str, invoice_id: str,
+                                       provider_name: str, external_reference: str) -> str | None:
+        return self._projector.verified_commercial_payment_id(tenant_id=tenant_id, business_id=business_id,
+            invoice_id=invoice_id, provider_name=provider_name, external_reference=external_reference)
 
     def list_for_business(self, *, tenant_id: str, business_id: str) -> tuple[CommercialInvoiceEnvelope, ...]:
         return self._projector.list_for_business(tenant_id=tenant_id, business_id=business_id)
