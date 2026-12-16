@@ -3,30 +3,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
+from contracts import _optional_text as _optional
+from contracts import _required_text as _required
+from contracts import _validate_archived_lifecycle
+
 CANON_CAMPAIGN_CONTRACT = True
 
 
 class CampaignLifecycleStatus(StrEnum):
     ACTIVE = "active"
     ARCHIVED = "archived"
-
-
-def _required(value: object, field_name: str, limit: int = 200) -> str:
-    text = str(value or "").strip()
-    if not text or len(text) > limit or any(ord(ch) < 32 for ch in text):
-        raise ValueError(f"invalid {field_name}")
-    return text
-
-
-def _optional(value: object, field_name: str, limit: int = 120) -> str | None:
-    if value is None:
-        return None
-    text = " ".join(str(value).replace("\x00", " ").split()).strip()
-    if not text:
-        return None
-    if len(text) > limit or any(ord(ch) < 32 for ch in text):
-        raise ValueError(f"invalid {field_name}")
-    return text
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,8 +34,8 @@ class Campaign:
     def __post_init__(self) -> None:
         for field_name in ("campaign_id", "tenant_id", "business_id"):
             object.__setattr__(self, field_name, _required(getattr(self, field_name), field_name))
-        object.__setattr__(self, "channel_key", _optional(self.channel_key, "channel_key"))
-        object.__setattr__(self, "objective_key", _optional(self.objective_key, "objective_key"))
+        object.__setattr__(self, "channel_key", _optional(self.channel_key, "channel_key", 120))
+        object.__setattr__(self, "objective_key", _optional(self.objective_key, "objective_key", 120))
         if self.budget_minor is not None and (isinstance(self.budget_minor, bool) or not isinstance(self.budget_minor, int)):
             raise ValueError("budget_minor must be an integer minor-unit value")
         budget = self.budget_minor
@@ -65,20 +51,7 @@ class Campaign:
         object.__setattr__(self, "budget_minor", budget)
         object.__setattr__(self, "currency", currency)
         object.__setattr__(self, "lifecycle_status", CampaignLifecycleStatus(self.lifecycle_status))
-        created, updated = int(self.created_at_ms), int(self.updated_at_ms)
-        if created < 0 or updated < created:
-            raise ValueError("campaign timestamps are invalid")
-        object.__setattr__(self, "created_at_ms", created)
-        object.__setattr__(self, "updated_at_ms", updated)
-        if self.archived_at_ms is not None:
-            archived = int(self.archived_at_ms)
-            if archived < created:
-                raise ValueError("archived_at_ms must be >= created_at_ms")
-            object.__setattr__(self, "archived_at_ms", archived)
-        if self.lifecycle_status is CampaignLifecycleStatus.ARCHIVED and self.archived_at_ms is None:
-            raise ValueError("archived campaign requires archived_at_ms")
-        if self.lifecycle_status is CampaignLifecycleStatus.ACTIVE and self.archived_at_ms is not None:
-            raise ValueError("active campaign cannot have archived_at_ms")
+        _validate_archived_lifecycle(self, "campaign", self.lifecycle_status)
 
 
 class CampaignNotFound(LookupError):

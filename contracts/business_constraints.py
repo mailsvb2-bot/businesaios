@@ -4,6 +4,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from math import isfinite
 
+from contracts import _optional_text as _optional
+from contracts import _required_text as _required
+from contracts import _validate_archived_lifecycle
+
 BUSINESS_CONSTRAINT_SCHEMA_VERSION = 1
 CANON_BUSINESS_CONSTRAINT_CONTRACT = True
 
@@ -21,24 +25,6 @@ class ConstraintLifecycleStatus(StrEnum):
 class ConstraintComparison(StrEnum):
     LTE = "lte"
     GTE = "gte"
-
-
-def _required(value: object, field_name: str, limit: int = 200) -> str:
-    text = str(value or "").strip()
-    if not text or len(text) > limit or any(ord(ch) < 32 for ch in text):
-        raise ValueError(f"invalid {field_name}")
-    return text
-
-
-def _optional(value: object, field_name: str, limit: int = 200) -> str | None:
-    if value is None:
-        return None
-    text = " ".join(str(value).replace("\x00", " ").split()).strip()
-    if not text:
-        return None
-    if len(text) > limit or any(ord(ch) < 32 for ch in text):
-        raise ValueError(f"invalid {field_name}")
-    return text
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,21 +82,7 @@ class BusinessConstraint:
             raise ValueError(f"unsupported business constraint schema_version: {self.schema_version}")
         object.__setattr__(self, "schema_version", BUSINESS_CONSTRAINT_SCHEMA_VERSION)
         object.__setattr__(self, "lifecycle_status", ConstraintLifecycleStatus(self.lifecycle_status))
-        created, updated = int(self.created_at_ms), int(self.updated_at_ms)
-        if created < 0 or updated < created:
-            raise ValueError("business constraint timestamps are invalid")
-        object.__setattr__(self, "created_at_ms", created)
-        object.__setattr__(self, "updated_at_ms", updated)
-        archived = self.archived_at_ms
-        if archived is not None:
-            archived = int(archived)
-            if archived < created:
-                raise ValueError("archived_at_ms must be >= created_at_ms")
-            object.__setattr__(self, "archived_at_ms", archived)
-        if self.lifecycle_status is ConstraintLifecycleStatus.ACTIVE and archived is not None:
-            raise ValueError("active constraint cannot have archived_at_ms")
-        if self.lifecycle_status is ConstraintLifecycleStatus.ARCHIVED and archived is None:
-            raise ValueError("archived constraint requires archived_at_ms")
+        _validate_archived_lifecycle(self, "business constraint", self.lifecycle_status, status_label="constraint")
 
 
 class BusinessConstraintNotFound(LookupError):
