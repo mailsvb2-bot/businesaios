@@ -108,3 +108,47 @@ def test_openai_cached_and_reasoning_tokens_are_preserved():
     assert usage is not None
     assert usage.cached_input_tokens == 40
     assert usage.reasoning_output_tokens == 8
+
+
+@pytest.mark.parametrize("provider,base", [
+    ("openai_compat", "https://api.openai.com/v1"),
+    ("anthropic", "https://api.anthropic.com"),
+    ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
+    ("deepseek", "https://api.deepseek.com/chat/completions"),
+    ("qwen", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions"),
+])
+def test_international_provider_requires_explicit_profile_and_allowlist(monkeypatch, provider, base):
+    monkeypatch.setenv("LLM_DEPLOYMENT_PROFILE", "international")
+    monkeypatch.setenv("LLM_ALLOW_FOREIGN_PROVIDERS", "1")
+    monkeypatch.setenv("LLM_INTERNATIONAL_PROVIDERS", provider)
+    calls = []
+    def transport(*args):
+        calls.append(args)
+        return {"output_text": "ok"}
+    client = build_runtime_llm_client(provider=provider, base_url=base, api_key="dummy", model="model",
+                                      openai_transport=transport, anthropic_transport=transport)
+    assert client.generate_sync(LLMRequest(messages=[LLMMessage(role="user", content="hello")], model="model")).content == "ok"
+    assert len(calls) == 1
+    monkeypatch.setenv("LLM_INTERNATIONAL_PROVIDERS", "yandexgpt")
+    with pytest.raises(RuntimeError, match="not_approved"):
+        build_runtime_llm_client(provider=provider, base_url=base, api_key="dummy", model="model",
+                                 openai_transport=transport, anthropic_transport=transport)
+
+
+def test_international_transport_rejects_unapproved_host_before_network(monkeypatch):
+    monkeypatch.setenv("LLM_DEPLOYMENT_PROFILE", "international")
+    monkeypatch.setenv("LLM_ALLOW_FOREIGN_PROVIDERS", "1")
+    monkeypatch.setenv("LLM_INTERNATIONAL_PROVIDERS", "openai_compat")
+    monkeypatch.setattr(llm_transport, "sync_post_json", lambda **_: pytest.fail("network must not execute"))
+    with pytest.raises(RuntimeError, match="endpoint_not_approved"):
+        llm_transport.llm_generate_openai_compat(base_url="https://api.openai.com.evil.example/v1", api_key="dummy", payload={})
+
+
+def test_anthropic_transport_does_not_duplicate_messages_path(monkeypatch):
+    monkeypatch.setenv("LLM_DEPLOYMENT_PROFILE", "international")
+    monkeypatch.setenv("LLM_ALLOW_FOREIGN_PROVIDERS", "1")
+    monkeypatch.setenv("LLM_INTERNATIONAL_PROVIDERS", "anthropic")
+    calls = []
+    monkeypatch.setattr(llm_transport, "sync_post_json", lambda **kw: calls.append(kw) or SimpleNamespace(status=200, json={"content": [{"text": "ok"}]}))
+    llm_transport.llm_generate_anthropic(base_url="https://api.anthropic.com/v1/messages", api_key="dummy", payload={})
+    assert calls[0]["url"] == "https://api.anthropic.com/v1/messages"

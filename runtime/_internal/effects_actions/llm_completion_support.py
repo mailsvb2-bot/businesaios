@@ -19,7 +19,7 @@ from runtime.platform.config.env_flags import env_int, env_str
 
 
 def _effective_provider_name(provider_override: str | None) -> str:
-    configured = str(provider_override or env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "openai_compat"))).strip()
+    configured = str(provider_override or env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "yandexgpt"))).strip()
     return normalize_provider(configured)
 
 

@@ -36,6 +36,12 @@ Transport = Callable[[str, str, dict[str, object], int], dict[str, object]]
 _PROVIDER_SETTINGS = {
     "openai_compat": ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL",
                       "https://api.openai.com/v1", "gpt-4.1-mini"),
+    "gemini": ("GEMINI_BASE_URL", "GEMINI_API_KEY", "GEMINI_MODEL",
+               "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", ""),
+    "deepseek": ("DEEPSEEK_BASE_URL", "DEEPSEEK_API_KEY", "DEEPSEEK_MODEL",
+                 "https://api.deepseek.com/chat/completions", ""),
+    "qwen": ("QWEN_BASE_URL", "QWEN_API_KEY", "QWEN_MODEL",
+             "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions", ""),
     "anthropic": ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL",
                   "https://api.anthropic.com", "claude-3-5-sonnet-latest"),
     "gigachat": ("GIGACHAT_BASE_URL", "GIGACHAT_API_KEY", "GIGACHAT_MODEL",
@@ -51,6 +57,8 @@ def normalize_provider(provider: str | None) -> str:
         "openai_compat": "openai_compat",
         "anthropic": "anthropic",
         "claude": "anthropic",
+        "google": "gemini",
+        "alibaba": "qwen",
         "giga": "gigachat",
         "gigachat": "gigachat",
         "yandex": "yandexgpt",
@@ -74,6 +82,8 @@ def resolve_runtime_llm_settings(
     """
 
     normalized = normalize_provider(provider)
+    if normalized not in _PROVIDER_SETTINGS:
+        raise ValueError("llm_provider_unsupported")
     base_key, api_key_key, model_key, default_url, default_model = _PROVIDER_SETTINGS[normalized]
     base_url = str(read_value(base_key, default_url) or "").strip()
     api_key = str(read_value(api_key_key, "") or "").strip()
@@ -90,6 +100,47 @@ def resolve_runtime_llm_settings(
         or "2023-06-01"
     )
     return normalized, base_url, api_key, model, anthropic_version
+
+
+def llm_deployment_profile() -> str:
+    profile = env_str("LLM_DEPLOYMENT_PROFILE", "sovereign").strip().lower()
+    if profile not in {"sovereign", "international"}:
+        raise RuntimeError("llm_deployment_profile_invalid")
+    return profile
+
+
+def validate_llm_endpoint(*, provider: str, url: str) -> None:
+    """Fail closed at client construction and immediately before sealed I/O."""
+    normalized = normalize_provider(provider)
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    if (parsed.scheme != "https" or not host or parsed.username or parsed.password
+            or parsed.query or parsed.fragment or parsed.port not in (None, 443)):
+        raise RuntimeError("llm_endpoint_invalid")
+    domestic = ("yandex.net", "yandexcloud.net", "yandex.ru", "cloud.ru", "sberbank.ru", "sber.ru")
+    extra = tuple(v.strip().lower() for v in env_str("LLM_SOVEREIGN_HOSTS", "").split(",") if v.strip())
+    if llm_deployment_profile() == "sovereign":
+        if normalized not in {"openai_compat", "yandexgpt", "gigachat"}:
+            raise RuntimeError("llm_provider_non_sovereign_host")
+        if not any(host == item or host.endswith("." + item) for item in domestic + extra):
+            raise RuntimeError("llm_provider_non_sovereign_host")
+        return
+    if env_str("LLM_ALLOW_FOREIGN_PROVIDERS", "0") != "1":
+        raise RuntimeError("llm_international_permission_required")
+    approved = {normalize_provider(v) for v in env_str("LLM_INTERNATIONAL_PROVIDERS", "").split(",") if v.strip()}
+    if normalized not in approved:
+        raise RuntimeError("llm_provider_not_approved")
+    hosts = {
+        "openai_compat": {"api.openai.com", "foundation-models.api.cloud.ru"},
+        "anthropic": {"api.anthropic.com"},
+        "gemini": {"generativelanguage.googleapis.com"},
+        "deepseek": {"api.deepseek.com"},
+        "qwen": {"dashscope-intl.aliyuncs.com", "dashscope.aliyuncs.com"},
+        "yandexgpt": {"llm.api.cloud.yandex.net"},
+        "gigachat": {"gigachat.devices.sberbank.ru"},
+    }
+    if host not in hosts.get(normalized, set()):
+        raise RuntimeError("llm_endpoint_not_approved")
 
 
 def build_runtime_llm_client(
@@ -115,23 +166,16 @@ def build_runtime_llm_client(
         raise RuntimeError("llm_api_key_missing")
     if not default_model:
         raise RuntimeError("llm_model_missing")
-    parsed = urlsplit(base)
-    hostname = (parsed.hostname or "").lower()
-    trusted = ("yandex.net", "yandexcloud.net", "yandex.ru", "cloud.ru", "sberbank.ru", "sber.ru")
-    extra = tuple(v.strip().lower() for v in env_str("LLM_SOVEREIGN_HOSTS", "").split(",") if v.strip())
-    if normalized == "anthropic":
-        raise RuntimeError("llm_provider_forbidden:anthropic")
-    if env_str("LLM_ALLOW_FOREIGN_PROVIDERS", "0") != "1" and (
-        parsed.scheme != "https" or not any(hostname == host or hostname.endswith("." + host) for host in trusted + extra)
-    ):
-        raise RuntimeError("llm_provider_non_sovereign_host")
+    validate_llm_endpoint(provider=normalized, url=base)
     if normalized == "yandexgpt" and not default_model.startswith("gpt://"):
         folder = env_str("YANDEXGPT_FOLDER_ID", "").strip() or env_str("YANDEX_FOLDER_ID", "").strip()
         if not folder:
             raise RuntimeError("llm_yandex_folder_id_missing")
         default_model = f"gpt://{folder}/{default_model.removesuffix('/latest')}/latest"
 
-    if normalized == "openai_compat":
+    if normalized in {"openai_compat", "gemini", "deepseek", "qwen"}:
+        if normalized != "openai_compat" and not base.rstrip("/").endswith("/chat/completions"):
+            raise RuntimeError("llm_chat_endpoint_required")
         if openai_transport is None:
             raise RuntimeError("llm_transport_missing:openai_compat")
         return build_openai_compat(
@@ -263,6 +307,8 @@ __all__ = [
     "RoutedLLMClient",
     "Transport",
     "normalize_provider",
+    "llm_deployment_profile",
+    "validate_llm_endpoint",
     "resolve_runtime_llm_settings",
     "build_runtime_llm_client",
     "has_durable_budget_store",
