@@ -24,13 +24,20 @@ CANON_PLATFORM_CONTROL_CENTER_REMEDIATION_WORKFLOW_ASSEMBLER = True
 @dataclass(frozen=True)
 class RemediationWorkflowAssembler:
     repo_root: Path
+    evidence_root: Path | None = None
+
+    def evidence_directory(self) -> Path:
+        return self.evidence_root or self.repo_root / "artifacts/ci/ruff_debt_reduction"
+
+    def evidence_boundary(self) -> Path:
+        return self.evidence_root.resolve() if self.evidence_root is not None else self.repo_root.resolve()
 
     def engineering_evidence(self) -> dict[str, Any]:
         """Project bounded local operator evidence; never execute or expose a patch."""
         unavailable = {"status": "unavailable", "applied_to_source": False}
-        directory = self.repo_root / "artifacts/ci/ruff_debt_reduction"
+        directory = self.evidence_directory()
         try:
-            if not directory.resolve().is_relative_to(self.repo_root.resolve()):
+            if directory.is_symlink() or not directory.resolve().is_relative_to(self.evidence_boundary()):
                 return unavailable
             def read(name: str, limit: int) -> bytes:
                 path = directory / name
@@ -48,7 +55,7 @@ class RemediationWorkflowAssembler:
                 if (attempt.get("schema") == "engineering_attempt.v1"
                         and attempt.get("status") in {"running", "rejected", "no_changes_required"}
                         and isinstance(base, str) and re.fullmatch(r"[0-9a-f]{40,64}", base)):
-                    return unavailable | {"status": "in_progress_or_interrupted" if attempt["status"] == "running" else "rejected", "base_sha": base,
+                    return unavailable | {"status": "in_progress_or_interrupted" if attempt["status"] == "running" else attempt["status"], "base_sha": base,
                                           "reason": attempt.get("reason") if isinstance(attempt.get("reason"), str) and re.fullmatch(r"repair_[a-z_]+", attempt["reason"]) else None,
                                           "current_head_verified": False, "provenance": "local_operator_artifact"}
                 return unavailable
@@ -67,9 +74,9 @@ class RemediationWorkflowAssembler:
     def architecture_evidence(self) -> dict[str, Any]:
         """Read only a bounded, revision-bound operator audit; never run it in HTTP."""
         unavailable = {"status": "unavailable"}
-        path = self.repo_root / "artifacts/ci/ruff_debt_reduction/engineering_current.json"
+        path = self.evidence_directory() / "engineering_current.json"
         try:
-            if path.is_symlink() or not path.resolve().is_relative_to(self.repo_root.resolve()):
+            if path.is_symlink() or not path.resolve().is_relative_to(self.evidence_boundary()):
                 return unavailable
             with path.open("rb") as stream:
                 raw = stream.read(16385)
@@ -90,10 +97,10 @@ class RemediationWorkflowAssembler:
             return unavailable
 
     def engineering_history(self) -> list[dict[str, Any]]:
-        directory = self.repo_root / "artifacts/ci/ruff_debt_reduction/history"
+        directory = self.evidence_directory() / "history"
         rows = []
         try:
-            if directory.is_symlink() or not directory.resolve().is_relative_to(self.repo_root.resolve()):
+            if directory.is_symlink() or not directory.resolve().is_relative_to(self.evidence_boundary()):
                 return rows
             for path in sorted(directory.glob("*.json"), reverse=True)[:100]:
                 try:

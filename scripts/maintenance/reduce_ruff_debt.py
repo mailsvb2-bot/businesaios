@@ -33,7 +33,10 @@ def repo_root() -> Path:
 
 
 def artifact_dir(root: Path) -> Path:
-    path = root / "artifacts" / "ci" / "ruff_debt_reduction"
+    configured = os.environ.get("BAIOS_ENGINEERING_EVIDENCE_DIR")
+    path = Path(configured) if configured else root / "artifacts" / "ci" / "ruff_debt_reduction"
+    if not path.is_absolute() or path.is_symlink():
+        raise RuntimeError("repair_invalid_evidence_directory")
     path.mkdir(parents=True, exist_ok=True)
     return path
 

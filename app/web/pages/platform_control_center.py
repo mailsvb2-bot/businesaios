@@ -157,7 +157,7 @@ class PlatformControlCenterPage:
                 'live_renderers': live_renderers,
                 'ui_schema': {
                     'sections': (
-                        'summary_cards', 'native_analytics', 'graphs', 'block_rows', 'risk_rows', 'provider_rows', 'dependency_rows', 'conflict_rows', 'ownership_rows', 'remediation_rows', 'patch_suggestions', 'stop_conditions', 'risk_diff', 'snapshot_diff_view', 'block_maturity_trends', 'canon_status', 'shell', 'workspace', 'forms', 'live_renderers', 'live_widget_bundle', 'dashboard_layout', 'visual_conflict_map',
+                        'summary_cards', 'engineering_evidence', 'architecture_evidence', 'engineering_history', 'native_analytics', 'graphs', 'block_rows', 'risk_rows', 'provider_rows', 'dependency_rows', 'conflict_rows', 'ownership_rows', 'remediation_rows', 'patch_suggestions', 'stop_conditions', 'risk_diff', 'snapshot_diff_view', 'block_maturity_trends', 'canon_status', 'shell', 'workspace', 'forms', 'live_renderers', 'live_widget_bundle', 'dashboard_layout', 'visual_conflict_map',
                     ),
                     'primary_buttons': primary_buttons,
                     'secondary_buttons': secondary_buttons,

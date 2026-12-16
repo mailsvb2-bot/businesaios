@@ -357,3 +357,19 @@ def test_engineering_history_is_bounded_and_excludes_invalid_records(tmp_path):
     rows = RemediationWorkflowAssembler(tmp_path).engineering_history()
     assert [row["status"] for row in rows] == ["no_changes_required", "passed"]
     assert all(row["base_sha"] == "a" * 40 for row in rows)
+
+def test_external_engineering_evidence_directory_projects_no_changes(tmp_path):
+    import json
+    from application.admin.platform_control_center.remediation_workflow_assembler import RemediationWorkflowAssembler
+
+    repo = tmp_path / "source"
+    repo.mkdir()
+    evidence = tmp_path / "reports"
+    evidence.mkdir()
+    (evidence / "repair_attempt.json").write_text(json.dumps({
+        "schema": "engineering_attempt.v1", "status": "no_changes_required", "base_sha": "a" * 40,
+    }))
+    result = RemediationWorkflowAssembler(repo, evidence).engineering_evidence()
+    assert result["status"] == "no_changes_required"
+    assert result["applied_to_source"] is False
+    assert result["current_head_verified"] is False
