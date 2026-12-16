@@ -7,7 +7,7 @@ from execution.inference_provider_contract import InferenceRequest
 
 
 def test_inference_dispatch_orchestrator_returns_verified_record():
-    registry = build_inference_provider_registry()
+    registry = build_inference_provider_registry(simulation=True)
     router = build_inference_capacity_router(registry=registry)
     orchestrator = build_inference_dispatch_orchestrator(registry=registry, router=router)
     record = orchestrator.dispatch(
@@ -33,7 +33,7 @@ def test_inference_dispatch_orchestrator_returns_verified_record():
 
 
 def test_inference_dispatch_orchestrator_applies_cold_start_guard():
-    registry = build_inference_provider_registry()
+    registry = build_inference_provider_registry(simulation=True)
     router = build_inference_capacity_router(registry=registry)
     orchestrator = build_inference_dispatch_orchestrator(registry=registry, router=router)
     record = orchestrator.dispatch(
@@ -57,7 +57,7 @@ def test_inference_dispatch_orchestrator_applies_cold_start_guard():
 
 
 def test_inference_dispatch_orchestrator_applies_budget_degradation():
-    registry = build_inference_provider_registry()
+    registry = build_inference_provider_registry(simulation=True)
     router = build_inference_capacity_router(registry=registry)
     orchestrator = build_inference_dispatch_orchestrator(registry=registry, router=router)
     record = orchestrator.dispatch(

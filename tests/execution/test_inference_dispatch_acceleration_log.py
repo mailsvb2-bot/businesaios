@@ -8,7 +8,7 @@ from observability.inference_acceleration_log import InferenceAccelerationLog
 
 
 def test_inference_dispatch_orchestrator_records_acceleration_log_event():
-    registry = build_inference_provider_registry()
+    registry = build_inference_provider_registry(simulation=True)
     router = build_inference_capacity_router(registry=registry)
     acceleration_log = InferenceAccelerationLog()
     orchestrator = InferenceDispatchOrchestrator(

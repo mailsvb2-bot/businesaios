@@ -26,7 +26,7 @@ CANON_INFERENCE_DISPATCH_ORCHESTRATOR = True
 
 
 class InferenceDispatchOrchestrator:
-    _replay_cache: dict[str, InferenceExecutionRecord]
+    _replay_cache: dict[tuple, InferenceExecutionRecord]
 
     @staticmethod
     def _safe_float(value: object, default: float = 0.0) -> float:
@@ -93,8 +93,11 @@ class InferenceDispatchOrchestrator:
     ) -> InferenceExecutionRecord:
         metadata = dict(request.metadata)
         replay_mode = str(metadata.get('replay_safe_dispatch', 'true')).strip().lower() in {'1', 'true', 'yes', 'on'}
-        if replay_mode and request.request_id in self._replay_cache:
-            return self._replay_cache[request.request_id]
+        replay_key = (policy_context.tenant_id, request.request_id, request.model, request.prompt,
+                      request.max_output_tokens, request.temperature, repr(sorted(metadata.items())),
+                      preferred_tier, policy_context)
+        if replay_mode and replay_key in self._replay_cache:
+            return self._replay_cache[replay_key]
         workload = self._classifier.classify(prompt=request.prompt, metadata=metadata)
         historical_executions = self._safe_int(metadata.get('historical_inference_executions'))
         cold_start = self._cold_start_policy.evaluate(
@@ -171,12 +174,25 @@ class InferenceDispatchOrchestrator:
                     policy_context=policy_context,
                 )
                 active_provider = self._providers[active_selection.provider_name]
+                if active_provider.name in attempted_providers:
+                    continue
+                active_verdict = self._policy_guard.evaluate(InferencePolicyEnvelope.from_payload({
+                    **metadata, 'tenant_id': policy_context.tenant_id,
+                    'inference_requested_tier': active_selection.tier.value,
+                    'inference_estimated_cost_usd': active_selection.estimated_cost_usd,
+                    'inference_distributed_enabled': policy_context.distributed_network_enabled,
+                    'inference_premium_enabled': policy_context.premium_cloud_enabled,
+                }))
+                if (not active_verdict.allowed or active_verdict.requires_human_review
+                        or active_selection.estimated_cost_usd > budget_cap_usd):
+                    continue
                 active_response = _run_with_provider(active_provider)
                 active_verification = self._verifier.verify(active_response)
                 if active_verification.accepted:
                     response = active_response
                     verification = active_verification
                     selection = active_selection
+                    policy_verdict = active_verdict
                     provider = active_provider
                     if index > 0:
                         fallback_reason = f'{fallback_trigger}_failover' if fallback_trigger != 'none' else 'fallback'
@@ -261,5 +277,5 @@ class InferenceDispatchOrchestrator:
             },
         )
         if replay_mode:
-            self._replay_cache[request.request_id] = record
+            self._replay_cache[replay_key] = record
         return record
