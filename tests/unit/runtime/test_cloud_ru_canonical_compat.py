@@ -27,13 +27,21 @@ def test_cloud_ru_sealed_endpoint_and_other_provider_backward_compat(monkeypatch
         return SimpleNamespace(status=200, json={"choices": [
             {"message": {"content": "ok"}, "finish_reason": "stop"}]}, text="")
     monkeypatch.setattr(llm_transport, "sync_post_json", post)
+    monkeypatch.setenv("LLM_DEPLOYMENT_PROFILE", "sovereign")
     for base in (
         "https://foundation-models.api.cloud.ru/v1",
         "https://foundation-models.api.cloud.ru/v1/chat/completions/",
-        "https://api.openai.com/v1",
     ):
         llm_transport.llm_generate_openai_compat(
             base_url=base, api_key="x", payload={"model": "m"})
+    import pytest
+
+    with pytest.raises(RuntimeError, match="non_sovereign"):
+        llm_transport.llm_generate_openai_compat(base_url="https://api.openai.com/v1", api_key="x", payload={})
+    monkeypatch.setenv("LLM_DEPLOYMENT_PROFILE", "international")
+    monkeypatch.setenv("LLM_ALLOW_FOREIGN_PROVIDERS", "1")
+    monkeypatch.setenv("LLM_INTERNATIONAL_PROVIDERS", "openai_compat")
+    llm_transport.llm_generate_openai_compat(base_url="https://api.openai.com/v1", api_key="x", payload={"model": "m"})
     assert urls == [
         "https://foundation-models.api.cloud.ru/v1/chat/completions",
         "https://foundation-models.api.cloud.ru/v1/chat/completions",

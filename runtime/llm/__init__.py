@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from threading import RLock
 from collections.abc import Callable, Mapping
 from dataclasses import replace
+from threading import RLock
 from urllib.parse import urlsplit
-
-from runtime.platform.config.env_flags import env_str
 
 from core.llm import (
     LLMClient,
@@ -32,6 +30,7 @@ from core.llm.budget import has_durable_budget_store
 from core.llm.contracts import LLMMessage, LLMRequest, LLMResponse
 from runtime.inference.providers.provider_circuit_breaker import ProviderCircuitBreaker
 from runtime.llm.accounted_gateway import AccountedSyncGateway, LLMProviderOutcomeUnknown
+from runtime.platform.config.env_flags import env_str
 from runtime.public_api_alias import install_public_api_alias
 
 Transport = Callable[[str, str, dict[str, object], int], dict[str, object]]
@@ -40,7 +39,7 @@ _PROVIDER_SETTINGS = {
     "openai_compat": ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL",
                       "https://api.openai.com/v1", "gpt-4.1-mini"),
     "gemini": ("GEMINI_BASE_URL", "GEMINI_API_KEY", "GEMINI_MODEL",
-               "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", ""),
+               "", ""),
     "deepseek": ("DEEPSEEK_BASE_URL", "DEEPSEEK_API_KEY", "DEEPSEEK_MODEL",
                  "https://api.deepseek.com/chat/completions", ""),
     "qwen": ("QWEN_BASE_URL", "QWEN_API_KEY", "QWEN_MODEL",
@@ -88,6 +87,10 @@ def resolve_runtime_llm_settings(
     if normalized not in _PROVIDER_SETTINGS:
         raise ValueError("llm_provider_unsupported")
     base_key, api_key_key, model_key, default_url, default_model = _PROVIDER_SETTINGS[normalized]
+    if normalized == "gemini":
+        from runtime.effects.llm_effects import gemini_endpoint
+
+        default_url = gemini_endpoint()
     base_url = str(read_value(base_key, default_url) or "").strip()
     api_key = str(read_value(api_key_key, "") or "").strip()
     model = str(model_override or read_value(model_key, default_model) or "").strip()
@@ -110,6 +113,12 @@ def llm_deployment_profile() -> str:
     if profile not in {"sovereign", "international"}:
         raise RuntimeError("llm_deployment_profile_invalid")
     return profile
+
+
+def _gemini_endpoint() -> str:
+    from runtime.effects.llm_effects import gemini_endpoint
+
+    return gemini_endpoint()
 
 
 def validate_llm_endpoint(*, provider: str, url: str) -> None:
@@ -136,7 +145,7 @@ def validate_llm_endpoint(*, provider: str, url: str) -> None:
     hosts = {
         "openai_compat": {"api.openai.com", "foundation-models.api.cloud.ru"},
         "anthropic": {"api.anthropic.com"},
-        "gemini": {"generativelanguage.googleapis.com"},
+        "gemini": {urlsplit(_gemini_endpoint()).hostname},
         "deepseek": {"api.deepseek.com"},
         "qwen": {"dashscope-intl.aliyuncs.com", "dashscope.aliyuncs.com"},
         "yandexgpt": {"llm.api.cloud.yandex.net"},

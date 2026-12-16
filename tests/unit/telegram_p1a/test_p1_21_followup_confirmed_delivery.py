@@ -36,7 +36,7 @@ def _track(flow):
 
 
 def _provider_send(flow, *, ok=True):
-    from runtime._internal.effects_actions.telegram.messaging_parts.message_factory import build_outbound_message
+    from runtime.messaging.outbound_message import build_outbound_message
     def send(**kw):
         flow.effects.sent.append(kw)
         if not kw.get("business_id") or not isinstance(kw.get("track_payload"), dict):

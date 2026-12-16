@@ -10,6 +10,10 @@ from runtime.observability.error_handling import swallow
 from runtime.platform.config.env_flags import env_str
 
 
+def gemini_endpoint() -> str:
+    return "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+
+
 def _raise_for_transport_failure(*, provider: str, url: str, response) -> None:
     status = int(getattr(response, 'status', 0) or 0)
     if 200 <= status < 300:

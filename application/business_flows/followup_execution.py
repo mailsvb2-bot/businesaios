@@ -39,7 +39,7 @@ def reserve_followup(path, tenant_id, business_id, lead, delivery_key):
 
 
 def expected_delivery_key(*, decision_id, correlation_id, tenant_id, business_id, lead, track_payload=None):
-    from runtime._internal.effects_actions.telegram.messaging_parts.message_factory import build_outbound_message
+    from runtime.messaging.outbound_message import build_outbound_message
 
     msg = build_outbound_message(decision_id=decision_id, correlation_id=correlation_id,
         tenant_id=tenant_id, business_id=business_id, user_id=lead.customer_id,
