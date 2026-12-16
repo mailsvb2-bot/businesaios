@@ -8,19 +8,13 @@ All network I/O is executed via runtime.effects -> sealed runtime/_internal.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from runtime.llm import (
     AccountedSyncGateway,
     LLMAgent,
     LLMAgentConfig,
-    ModelCapability,
-    ModelCapabilityRegistry,
-    ModelPolicy,
-    ModelProfile,
-    ModelRouter,
-    RoutedLLMClient,
+    build_routed_gateway,
     build_runtime_llm_client,
     has_durable_budget_store,
     normalize_provider,
@@ -101,35 +95,9 @@ def _build_llm_client(*, settings: Any, provider_settings=None):
 
 
 def _build_routed_gateway(*, settings: Any, event_store: Any, budget: Any):
-    raw = _setting_or_env(settings, "LLM_MODEL_PROFILES_JSON", "").strip()
-    rows = json.loads(raw)
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 16:
-        raise ValueError("LLM_MODEL_PROFILES_INVALID")
-    profiles, clients = [], {}
-    for row in rows:
-        provider = normalize_provider(row["provider"])
-        resolved = resolve_runtime_llm_settings(
-            provider=provider, read_value=lambda name, default: _setting_or_env(settings, name, default),
-            model_override=row["model"],
-        )
-        _, _, client = _build_llm_client(settings=settings, provider_settings=resolved)
-        profile = ModelProfile(
-            profile_id=row["profile_id"], provider=provider, model=row["model"],
-            model_version=row["model_version"],
-            capabilities=frozenset(ModelCapability(v) for v in row["capabilities"]),
-            input_cost_per_1k_tokens=float(row["input_cost_per_1k_tokens"]),
-            output_cost_per_1k_tokens=float(row["output_cost_per_1k_tokens"]),
-            max_context_tokens=int(row["max_context_tokens"]),
-            quality_score=float(row.get("quality_score", 0)),
-            typical_latency_ms=int(row.get("typical_latency_ms", 0)),
-            privacy_class=row.get("privacy_class", "internal"),
-            jurisdictions=frozenset(row["jurisdictions"]),
-        )
-        profiles.append(profile)
-        clients[profile.profile_id] = client
-    return RoutedLLMClient(
-        router=ModelRouter(ModelCapabilityRegistry(profiles)), clients_by_profile_id=clients,
-        policy=ModelPolicy(allowed_privacy_classes=frozenset({"public", "internal"})),
+    return build_routed_gateway(
+        read_value=lambda name, default: _setting_or_env(settings, name, default),
+        build_client=lambda resolved: _build_llm_client(settings=settings, provider_settings=resolved),
         event_store=event_store, budget=budget,
     )
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from threading import RLock
@@ -321,6 +322,41 @@ class RoutedLLMClient:
         return await asyncio.to_thread(self.generate_sync, req)
 
 
+def build_routed_gateway(*, read_value, build_client, event_store, budget):
+    raw = read_value("LLM_MODEL_PROFILES_JSON", "").strip()
+    rows = json.loads(raw)
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 16:
+        raise ValueError("LLM_MODEL_PROFILES_INVALID")
+    profiles, clients = [], {}
+    for row in rows:
+        provider = normalize_provider(row["provider"])
+        resolved = resolve_runtime_llm_settings(
+            provider=provider, read_value=read_value,
+            model_override=row["model"],
+        )
+        _, _, client = build_client(resolved)
+        profile = ModelProfile(
+            profile_id=row["profile_id"], provider=provider, model=row["model"],
+            model_version=row["model_version"],
+            capabilities=frozenset(ModelCapability(v) for v in row["capabilities"]),
+            input_cost_per_1k_tokens=float(row["input_cost_per_1k_tokens"]),
+            output_cost_per_1k_tokens=float(row["output_cost_per_1k_tokens"]),
+            max_context_tokens=int(row["max_context_tokens"]),
+            quality_score=float(row.get("quality_score", 0)),
+            typical_latency_ms=int(row.get("typical_latency_ms", 0)),
+            privacy_class=row.get("privacy_class", "internal"),
+            jurisdictions=frozenset(row["jurisdictions"]),
+        )
+        profiles.append(profile)
+        clients[profile.profile_id] = client
+    return RoutedLLMClient(
+        router=ModelRouter(ModelCapabilityRegistry(profiles)), clients_by_profile_id=clients,
+        policy=ModelPolicy(allowed_privacy_classes=frozenset({"public", "internal"})),
+        event_store=event_store, budget=budget,
+    )
+
+
+
 __all__ = [
     "CANON_RUNTIME_LLM_NAMESPACE",
     "LLMClient",
@@ -345,6 +381,7 @@ __all__ = [
     "validate_llm_endpoint",
     "resolve_runtime_llm_settings",
     "build_runtime_llm_client",
+    "build_routed_gateway",
     "has_durable_budget_store",
 ]
 

@@ -41,7 +41,7 @@ def test_llm_transport_fails_closed_on_non_2xx(monkeypatch) -> None:
 
     monkeypatch.setattr(module, "sync_post_json", lambda **kwargs: HTTPResponse(status=401, json={"error": "bad"}, text='{"error":"bad"}'))
     with pytest.raises(RuntimeError, match="llm_transport_failed"):
-        llm_post_json(provider="anthropic", url="https://example.com", api_key="k", payload={})
+        llm_post_json(provider="openai_compat", url="https://foundation-models.api.cloud.ru/v1/chat/completions", api_key="k", payload={})
 
 
 def test_recovery_global_scan_is_fail_closed() -> None:
