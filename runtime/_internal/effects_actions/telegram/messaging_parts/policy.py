@@ -87,11 +87,7 @@ def execute_with_policy(self, *, msg, channel_policy: dict, send_once):
     # No independently verified target is carried by PolicyPlan.
     safe_channels = tuple(ch for ch in plan.ordered_channels if ch == source_channel)
     if safe_channels != plan.ordered_channels:
-        native_fallback = any(
-            ch != source_channel and ch in {"telegram", "whatsapp", "vk", "max", "slack", "discord", "instagram", "messenger", "line", "viber", "wechat", "kakaotalk"}
-            for ch in plan.ordered_channels
-        )
-        reasons = (*plan.reason_codes, *(('scoped_recipient_fallback_blocked',) if native_fallback else ()))
+        reasons = (*plan.reason_codes, "scoped_recipient_fallback_blocked")
         plan = PolicyPlan(
             ordered_channels=safe_channels,
             reason_codes=tuple(dict.fromkeys(reasons)),

@@ -117,6 +117,7 @@ def test_policy_message_guard_is_rechecked_before_every_attempt(monkeypatch):
     assert ok is False
     assert attempted == ["telegram"]
     assert meta["policy"]["terminal_reason"] == "all_attempts_failed"
+    assert "scoped_recipient_fallback_blocked" in meta["policy"]["reason_codes"]
 
 
 def test_policy_without_approval_guard_uses_existing_resolver(monkeypatch):
