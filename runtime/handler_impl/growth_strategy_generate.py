@@ -3,8 +3,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
 from execution.verification.evidence_types import evidence_status_is_positive
-from runtime._internal.effects_actions import delivery_evidence as _delivery_evidence
 from runtime.execution.context import current_execution_business_id
 from runtime.growth import GROWTH_PARTNERSHIP_VISIBILITY_NOTE, GrowthGoalV1, GrowthStrategyService
 from runtime.ports.effects import EffectsPort

@@ -6,8 +6,8 @@ from typing import Any
 
 from core.events.event_types import REWARD_OBSERVE
 from core.events.log import EventLog
+from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
 from execution.verification.evidence_types import evidence_status_is_positive
-from runtime._internal.effects_actions import delivery_evidence as _delivery_evidence
 from runtime.actions import ACTION_REWARD_OBSERVE_V1
 from runtime.ads import RewardComputer, RewardWindow
 from runtime.decisioning import DecisionRouteViolation, extract_strict_route_from_envelope

@@ -7,8 +7,8 @@ from typing import Any
 
 from core.events.event_types import ADS_RL_TRAIN_COMPLETED
 from core.events.log import EventLog
+from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
 from execution.verification.evidence_types import evidence_status_is_positive
-from runtime._internal.effects_actions import delivery_evidence as _delivery_evidence
 from runtime.ads import (
     DatasetBuilder,
     OPEGate,

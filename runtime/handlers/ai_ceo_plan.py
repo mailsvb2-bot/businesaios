@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from runtime._internal.effects_actions import delivery_evidence as _delivery_evidence
+from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
 from runtime.actions import ACTION_AI_CEO_PLAN_V1
 from runtime.ai_ceo import render_plan_text
 from runtime.decisioning import DecisionRouteViolation

@@ -4,7 +4,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
-from runtime._internal.effects_actions import delivery_evidence as _delivery_evidence
+from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
 from runtime.ads import RLSuggester, bind_runtime_state, policy_store
 from runtime.governance import PolicyUpdateGate, PolicyUpdateGateError, ProfitMetricsService
 from runtime.handlers.delivery_contract import delivery_kwargs

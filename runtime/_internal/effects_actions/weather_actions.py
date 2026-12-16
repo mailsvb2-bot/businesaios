@@ -9,8 +9,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
 from runtime._internal.effect_types import EffectActionType
-from runtime._internal.effects_actions import delivery_evidence as _delivery_evidence
 from runtime.security.runtime_asserts import assert_called_from_executor
 
 

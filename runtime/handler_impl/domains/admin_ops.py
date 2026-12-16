@@ -5,7 +5,7 @@ from typing import Any
 
 from contracts.action_budget import ADMIN_ANALYTICS_ROUTES
 from core.admin import read_model
-from runtime._internal.effects_actions import delivery_evidence as _delivery_evidence
+from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
 from runtime.handler_impl.core.payloads import optional_dict, optional_str, require_mapping, required_str
 from runtime.handlers.delivery_contract import delivery_kwargs
 from runtime.tenancy import normalize_tenant_id
