@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+from threading import RLock
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from urllib.parse import urlsplit
@@ -28,7 +30,8 @@ from core.llm import (
 from core.llm.agent.agent import LLMAgent, LLMAgentConfig
 from core.llm.budget import has_durable_budget_store
 from core.llm.contracts import LLMMessage, LLMRequest, LLMResponse
-from runtime.llm.accounted_gateway import AccountedSyncGateway
+from runtime.inference.providers.provider_circuit_breaker import ProviderCircuitBreaker
+from runtime.llm.accounted_gateway import AccountedSyncGateway, LLMProviderOutcomeUnknown
 from runtime.public_api_alias import install_public_api_alias
 
 Transport = Callable[[str, str, dict[str, object], int], dict[str, object]]
@@ -224,6 +227,8 @@ class RoutedLLMClient:
         self._policy = policy
         self._event_store = event_store
         self._budget = budget
+        self._breaker = ProviderCircuitBreaker()
+        self._routing_lock = RLock()
 
     @staticmethod
     def _route_request(req: LLMRequest) -> ModelRouteRequest:
@@ -243,6 +248,11 @@ class RoutedLLMClient:
     @staticmethod
     def _request_for_profile(req: LLMRequest, decision: ModelRouteDecision) -> LLMRequest:
         metadata = dict(req.metadata or {})
+        if metadata.get("request_id") is None:
+            # Stable logical identity, independent of selected provider/model.
+            identity = tuple(str(metadata.get(k) or "").strip() for k in ("tenant_id", "user_id", "correlation_key", "task_type"))
+            if all(identity):
+                metadata["request_id"] = "llm-routed-" + hashlib.sha256("\0".join(identity).encode()).hexdigest()[:32]
         metadata.update({
             "model_profile_id": decision.profile.profile_id,
             "model_provider": decision.profile.provider,
@@ -275,15 +285,27 @@ class RoutedLLMClient:
             raise RuntimeError(f"model client is not registered for profile: {decision.profile.profile_id}") from exc
 
     def generate_sync(self, req: LLMRequest) -> LLMResponse:
-        decision = self._router.route(self._route_request(req), policy=self._policy)
+        with self._routing_lock:
+            decision = self._router.route(self._route_request(req), policy=self._policy,
+                                          excluded_providers=self._breaker.blocked_providers())
+            if not self._breaker.allows(decision.profile.provider):
+                raise RuntimeError("LLM_PROVIDER_CIRCUIT_OPEN")
         routed_request = self._request_for_profile(req, decision)
         gateway = AccountedSyncGateway(
             self._client_for(decision),
             event_store=self._event_store,
             provider=decision.profile.provider,
             budget=self._budget,
+            classify_provider_failure=True,
         )
-        response = gateway.generate_sync(routed_request)
+        try:
+            response = gateway.generate_sync(routed_request)
+        except LLMProviderOutcomeUnknown:
+            with self._routing_lock:
+                self._breaker.record_failure(decision.profile.provider)
+            raise
+        with self._routing_lock:
+            self._breaker.record_success(decision.profile.provider)
         return self._response_with_route(response, decision)
 
     async def generate(self, req: LLMRequest) -> LLMResponse:
