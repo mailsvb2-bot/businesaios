@@ -4,11 +4,12 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from runtime.business_autonomy.provider_transport_bindings import max_tls_ca_file
 from runtime.business_autonomy.provider_media import (
     ProviderMediaPreparationCoordinator,
     provider_media_file_digest,
 )
+from runtime.business_autonomy.provider_response_parsers import json_mapping as _json_mapping
+from runtime.business_autonomy.provider_transport_bindings import max_tls_ca_file
 from runtime.handler_loader import import_internal_attr
 
 CANON_PROVIDER_MAX_MEDIA_HTTP = True
@@ -47,18 +48,6 @@ def _single_audio_attachment(payload: Mapping[str, Any]) -> Mapping[str, Any] | 
     return {"media_type": "audio", "source": source, "source_digest": str(item.get("source_digest") or "").strip().lower()}
 
 
-def _json_mapping(result: Any) -> dict[str, Any]:
-    payload = getattr(result, "json", None)
-    if isinstance(payload, Mapping):
-        return dict(payload)
-    text = str(getattr(result, "text", "") or "").strip()
-    if not text:
-        return {}
-    try:
-        parsed = json.loads(text)
-    except Exception:
-        return {}
-    return dict(parsed) if isinstance(parsed, Mapping) else {}
 
 
 def _max_error_code(payload: Mapping[str, Any]) -> str:

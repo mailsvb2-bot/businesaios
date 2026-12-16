@@ -14,10 +14,10 @@ import importlib
 import json
 import logging
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from typing import Any
 
-from runtime._internal.http_transport import HttpTransport, build_http_transport
+from runtime._internal.http_transport import HttpTransport, _query_items, build_http_transport
 
 logger = logging.getLogger(__name__)
 
@@ -41,19 +41,6 @@ def safe_result(obj: Any) -> Any:
     return str(obj)[:200]
 
 
-def _query_items(params: Mapping[str, Any] | None) -> list[tuple[str, Any]]:
-    items: list[tuple[str, Any]] = []
-    for key, value in dict(params or {}).items():
-        if value is None:
-            continue
-        name = str(key)
-        if isinstance(value, Iterable) and not isinstance(value, str | bytes | bytearray | Mapping):
-            for item in value:
-                if item is not None:
-                    items.append((name, item))
-            continue
-        items.append((name, value))
-    return items
 
 
 def _url_with_params(url: str, params: Mapping[str, Any] | None) -> str:

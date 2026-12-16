@@ -184,54 +184,16 @@ def test_decision_agi_extraction_and_compaction_cover_fallbacks():
     }
 
 
-def test_orchestrator_helper_surface_matches_support_owner(monkeypatch):
-    monkeypatch.setattr(orchestrator, "_safe_dict_owner", lambda value: {"v": value})
-    monkeypatch.setattr(orchestrator, "_safe_int_owner", lambda value: 9)
-    monkeypatch.setattr(
-        orchestrator,
-        "_stable_reliability_trace_owner",
-        lambda **kwargs: {"trace_key": "trace"},
-    )
-    monkeypatch.setattr(
-        orchestrator, "_economic_event_id_owner", lambda **kwargs: "event"
-    )
-    monkeypatch.setattr(
-        orchestrator, "_apply_economic_history_to_state_owner", lambda **kwargs: "state"
-    )
-    monkeypatch.setattr(
-        orchestrator, "_build_recovery_summary_owner", lambda **kwargs: {"r": 1}
-    )
-    monkeypatch.setattr(
-        orchestrator, "_normalize_approval_context_owner", lambda **kwargs: {"a": 1}
-    )
-    monkeypatch.setattr(
-        orchestrator, "_build_approval_handoff_owner", lambda **kwargs: {"h": 1}
-    )
-
-    assert orchestrator._safe_dict("x") == {"v": "x"}
-    assert orchestrator._safe_list([1]) == [1]
-    assert orchestrator._safe_list((1,)) == [1]
-    assert orchestrator._safe_list({1}) == [1]
-    assert orchestrator._safe_list("x") == []
-    assert orchestrator._safe_int("9") == 9
-    assert orchestrator._stable_reliability_trace(
-        action={}, verification={}, execution_receipt={}
-    ) == {"trace_key": "trace"}
-    assert orchestrator._economic_event_id(
-        action={}, persisted_payload={}, reliability_trace={}
-    ) == "event"
-    assert orchestrator._apply_economic_history_to_state(
-        world_state={}, economic_feedback={}, roi_history={}, policy_snapshot={}
-    ) == "state"
-    assert orchestrator._build_recovery_summary(
-        execution_receipt={}, reliability_trace={}
-    ) == {"r": 1}
-    assert orchestrator._normalize_approval_context(
-        action={}, execution_receipt={}, approval_context={}
-    ) == {"a": 1}
-    assert orchestrator._build_approval_handoff(
-        action={}, approval_context={}, next_tier={}
-    ) == {"h": 1}
+def test_orchestrator_reuses_the_existing_support_helper_owner():
+    for name in (
+        "_safe_dict", "_safe_list", "_safe_int", "_stable_reliability_trace",
+        "_economic_event_id", "_apply_economic_history_to_state",
+        "_extract_inference_runtime_context", "_build_recovery_summary",
+        "_extract_decision_agi_payload", "_planning_ttl_from_horizon",
+        "_decrement_planning_ttl", "_compact_decision_agi_payload",
+        "_normalize_approval_context", "_build_approval_handoff",
+    ):
+        assert getattr(orchestrator, name) is getattr(support, name)
 
 
 def test_orchestrator_agi_helpers_cover_all_branches():

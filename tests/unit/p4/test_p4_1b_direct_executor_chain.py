@@ -9,8 +9,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-
-from connectors.platform.ads.vault_env import EnvSecretVault
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
@@ -18,6 +16,7 @@ import adapters.api.fastapi.business_workspace_acquisition_routes as routes
 import runtime.ads.connector_wiring as cw
 from application.business_flows import ad_proposals as ap
 from bootstrap.ads_write_gateway import AdsWriteGateway
+from connectors.platform.ads.vault_env import EnvSecretVault
 from interfaces.ads.read_service import AdsReadService
 from interfaces.ads.registry import CONNECTORS, AdsConnectorRegistry
 from interfaces.ads.yandex_direct_governed_execution import YandexDirectReadConnector
@@ -126,7 +125,8 @@ def test_full_chain_targets_creative_publish_readback(direct):
     assert "подтверждено кабинетом" in text
     assert [(c[0], c[1]) for c in direct.http.calls] == [("clients", "get"), ("campaigns", "get"), ("adgroups", "get"), ("ads", "add"), ("ads", "get")]
     assert all(c[2] == "acc" and c[3] == "Bearer secret-token" for c in direct.http.calls)
-    assert direct.sink.emit.call_args.kwargs["event_type"] == "ads_plan_applied"
+    assert [call.kwargs["event_type"] for call in direct.sink.emit.call_args_list] == ["ads_plan_acceptance_observed", "ads_publication_verified"]
+    assert all(call.kwargs["user_id"] is None for call in direct.sink.emit.call_args_list)
     assert "secret-token" not in repr(facts)  # token never enters a fact
     assert CONNECTORS["yandex_direct"]["production_ready"] is False
     assert ap.replay(facts)[fact["draft_id"]].status == "publish_authorized"
@@ -178,7 +178,7 @@ def test_build_ads_runtime_registers_sealed_transport_only_behind_flag(monkeypat
 
     paths = TenantPaths(tenant_id="t-boot", base_root=tmp_path)
     monkeypatch.delenv("BAI_ADS_PER_CONNECTION_READINESS_ENABLED", raising=False)
-    off = build_ads_runtime(tenant_paths=paths, event_store=None, event_log=None)
+    build_ads_runtime(tenant_paths=paths, event_store=None, event_log=None)
     assert cw.registered_ad_provider_transport("t-boot") is None
     monkeypatch.setenv("BAI_ADS_PER_CONNECTION_READINESS_ENABLED", "1")
     on = build_ads_runtime(tenant_paths=paths, event_store=None, event_log=None)

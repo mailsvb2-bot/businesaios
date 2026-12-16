@@ -62,9 +62,10 @@ def test_policy_drops_meta_fallback_without_channel_scoped_recipient(monkeypatch
         send_once=send_once,
     )
 
-    assert ok is True
-    assert attempts == [source, "email"]
+    assert ok is False
+    assert attempts == [source]
     assert target not in meta["policy"]["ordered_channels"]
+    assert "email" not in meta["policy"]["ordered_channels"]
     assert "scoped_recipient_fallback_blocked" in meta["policy"]["reason_codes"]
 
 

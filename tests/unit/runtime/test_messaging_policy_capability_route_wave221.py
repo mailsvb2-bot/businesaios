@@ -26,7 +26,7 @@ class _RecorderSelf(_Self):
     pass
 
 
-def test_execute_with_policy_applies_capability_and_health_filters():
+def test_capability_health_filter_cannot_rebind_unscoped_recipient():
     sent = []
 
     def send_once(msg):
@@ -51,6 +51,6 @@ def test_execute_with_policy_applies_capability_and_health_filters():
         send_once=send_once,
     )
 
-    assert ok is True
-    assert sent == ["email"]
-    assert meta["policy"]["selected_channel"] == "email"
+    assert ok is False
+    assert sent == []
+    assert meta["policy"]["terminal_reason"] == "no_eligible_channel_after_scoped_recipient_guard"

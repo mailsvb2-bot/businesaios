@@ -10,17 +10,8 @@ from collections.abc import Mapping
 from typing import Any
 
 from runtime._internal.effect_types import EffectActionType
+from runtime._internal.effects_actions import delivery_evidence as _delivery_evidence
 from runtime.security.runtime_asserts import assert_called_from_executor
-
-
-def _delivery_evidence(delivery: object) -> dict[str, Any] | None:
-    if not isinstance(delivery, Mapping):
-        return None
-    for key in ("router_evidence", "evidence", "verification"):
-        value = delivery.get(key)
-        if isinstance(value, Mapping) and str(value.get("source") or "").strip():
-            return dict(value)
-    return None
 
 
 class WeatherEffectsMixin:

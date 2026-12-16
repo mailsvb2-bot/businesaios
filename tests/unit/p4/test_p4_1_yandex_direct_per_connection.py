@@ -158,7 +158,8 @@ async def test_verified_connection_publishes_through_gateway_with_readback(conne
     out, calls, sink = await _run(connected)
     assert out["status"] == "verified" and out["provider_object_id"] == "109"
     assert calls == [("clients", "get"), ("campaigns", "get"), ("adgroups", "get"), ("ads", "add"), ("ads", "get")]
-    assert sink.emit.call_args.kwargs["event_type"] == "ads_plan_applied"  # same audited gateway
+    assert [call.kwargs["event_type"] for call in sink.emit.call_args_list] == ["ads_plan_acceptance_observed", "ads_publication_verified"]
+    assert all(call.kwargs["user_id"] is None for call in sink.emit.call_args_list)
     assert CONNECTORS["yandex_direct"]["production_ready"] is False
 
 

@@ -5,19 +5,10 @@ from typing import Any
 
 from contracts.action_budget import ADMIN_ANALYTICS_ROUTES
 from core.admin import read_model
+from runtime._internal.effects_actions import delivery_evidence as _delivery_evidence
 from runtime.handler_impl.core.payloads import optional_dict, optional_str, require_mapping, required_str
 from runtime.handlers.delivery_contract import delivery_kwargs
 from runtime.tenancy import normalize_tenant_id
-
-
-def _delivery_evidence(delivery: object) -> dict[str, Any] | None:
-    if not isinstance(delivery, Mapping):
-        return None
-    for key in ("router_evidence", "evidence", "verification"):
-        candidate = delivery.get(key)
-        if isinstance(candidate, Mapping) and str(candidate.get("source") or "").strip():
-            return dict(candidate)
-    return None
 
 
 def _card_outcome(*, delivery: Any, ok: bool, card: dict[str, Any] | None = None, reason: str = "") -> dict[str, Any]:
@@ -372,6 +363,7 @@ def _tz_scope(body, event_store, idempotency_path, env):
         if not business_id or not idempotency_path:
             raise ValueError("выберите бизнес: часовой пояс хранится в карточке организации")
         from pathlib import Path
+
         from reliability.idempotency_store import JsonlIdempotencyStore
 
         reg = orgr.OrganizationRegistry(event_store=event_store, idempotency_store=JsonlIdempotencyStore(Path(idempotency_path)))
@@ -386,8 +378,8 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None
     """Governed ad proposals (moved from business_catalog_ops next to _direct_ad_op, line cap): drafts, exact-cap consent via approvals, publish gated by connector truth."""
     from application.business_flows import ad_proposals as ap
     from interfaces.ads.registry import CONNECTORS
-    from runtime.platform.config.env_flags import env_str
     from runtime.handler_impl.domains.business_catalog_ops import _creatives_text, _trials
+    from runtime.platform.config.env_flags import env_str
     drafts = ap.replay(facts_)
     if op == "ad_draft":
         ch = ap.draft(arg)

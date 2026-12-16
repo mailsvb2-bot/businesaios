@@ -76,7 +76,7 @@ class AdsWriteGateway:
         ops = req.plan.get("ops")
         if not ops:
             return {"status": "skipped", "reason": "empty_plan"}
-        if not isinstance(ops, (list, tuple)) or not all(
+        if not isinstance(ops, list | tuple) or not all(
             isinstance(op, dict) and isinstance(op.get("account_id"), str)
             and op["account_id"].strip() and isinstance(op.get("object_type"), str)
             and op["object_type"].strip() and isinstance(op.get("payload"), dict)
@@ -124,6 +124,7 @@ class AdsWriteGateway:
         try:
             self._sink.emit(
                 tenant_id=req.tenant_id,
+                user_id=None,
                 event_type="ads_plan_acceptance_observed",
                 payload={
                     "platform": req.platform,
@@ -256,6 +257,25 @@ async def submit_reviewed_ad_publication(
                     "provider_status": str((evidence or {}).get("status") or "unknown") if isinstance(evidence, dict) else "unknown"}
         if evidence.get("object_id") != receipt["object_id"]:
             return {**blocked("provider_identity_mismatch"), "provider_object_id": provider_object_id}
+        try:
+            gateway._sink.emit(
+                tenant_id=request.tenant_id,
+                user_id=None,
+                event_type="ads_publication_verified",
+                payload={
+                    "business_id": request.business_id,
+                    "publication_job_id": request.publication_job_id,
+                    "platform": request.platform,
+                    "account_id": request.account_id,
+                    "object_type": request.object_type,
+                    "provider_object_id": receipt["object_id"],
+                    "execution_reference": request.execution_reference,
+                    "verification": {key: value for key, value in evidence.items() if key != "raw"},
+                },
+            )
+        except Exception:
+            return {**blocked("verification_evidence_persistence_failed"),
+                    "provider_object_id": receipt["object_id"]}
         return {
             "status": "verified", "publication_job_id": request.publication_job_id,
             "provider_object_id": receipt["object_id"],
