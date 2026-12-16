@@ -114,4 +114,10 @@ def test_policy_keeps_direct_meta_channel(monkeypatch, channel):
     assert ok is True
     assert attempts == [channel]
     assert meta["policy"]["selected_channel"] == channel
-    assert "scoped_recipient_fallback_blocked" not in meta["policy"]["reason_codes"]
+    # The plan records removed unsafe candidates; successful direct delivery is a separate outcome.
+    assert meta["policy"]["ordered_channels"] == [channel]
+    assert "scoped_recipient_fallback_blocked" in meta["policy"]["reason_codes"]
+    assert meta["policy"]["terminal_reason"] == ""
+    assert len(meta["policy"]["attempts"]) == 1
+    assert meta["policy"]["attempts"][0]["channel"] == channel
+    assert meta["policy"]["attempts"][0]["ok"] is True
