@@ -445,3 +445,26 @@ def test_boot_routed_gateway_accounts_only_selected_provider(monkeypatch):
     with pytest.raises(RuntimeError, match="LLM_BUDGET_BLOCKED"):
         gateway.generate_sync(req)
     assert clients["openai_compat"].calls == 1
+
+
+def test_llm_health_uses_real_accounted_events_and_is_tenant_scoped():
+    from runtime.inference.providers.provider_health_monitor import observed_llm_health
+
+    store = _BudgetContractEventStore()
+    client = Provider()
+    gateway = AccountedSyncGateway(client, event_store=store, provider="openai_compat")
+    assert observed_llm_health(event_store=store, tenant_id="tenant")["status"] == "unobserved"
+    gateway.generate_sync(request())
+    class Broken(Provider):
+        def generate_sync(self, request):
+            raise TimeoutError("unknown")
+
+    failing = AccountedSyncGateway(Broken(), event_store=store, provider="anthropic",
+                                   classify_provider_failure=True)
+    with pytest.raises(RuntimeError, match="LLM_PROVIDER_OUTCOME_UNKNOWN"):
+        failing.generate_sync(request(correlation_key="other-case"))
+    health = observed_llm_health(event_store=store, tenant_id="tenant")
+    providers = {row["provider"]: row for row in health["providers"]}
+    assert providers["openai_compat"]["completed"] == 1
+    assert providers["anthropic"]["unknown_outcomes"] == 1
+    assert observed_llm_health(event_store=store, tenant_id="other")["providers"] == []

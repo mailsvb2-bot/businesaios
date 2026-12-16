@@ -26,7 +26,11 @@ class AdminRouteHandlers:
     business_autonomy_routes: Any = field(default_factory=build_business_autonomy_route_handlers)
     platform_control_center: PlatformControlCenterService = field(default_factory=PlatformControlCenterService.for_repo)
 
+    llm_event_store: Any = None
+
     def __post_init__(self) -> None:
+        if self.llm_event_store is not None:
+            object.__setattr__(self, 'platform_control_center', replace(self.platform_control_center, llm_event_store=self.llm_event_store))
         stack = getattr(self.business_autonomy_routes, 'stack', {})
         store = getattr(stack.get('guarded_service'), '_platform_admin_snapshot_store', None)
         if store is not None and self.platform_control_center.snapshot_store is None:

@@ -16,6 +16,7 @@ from application.admin.platform_control_center import (
 )
 from runtime.business_autonomy.platform_admin_layout_store import FilePlatformAdminLayoutStore
 from runtime.business_autonomy.platform_admin_snapshot_store import FilePlatformAdminSnapshotStore
+from runtime.inference.providers.provider_health_monitor import observed_llm_health
 
 CANON_PLATFORM_CONTROL_CENTER_SERVICE = True
 PLATFORM_ADMIN_RUNTIME_MODE = "read_only_advisory"
@@ -27,6 +28,7 @@ class PlatformControlCenterService:
     layout_store: FilePlatformAdminLayoutStore | None = None
     snapshot_store: FilePlatformAdminSnapshotStore | None = None
     engineering_evidence_root: Path | None = None
+    llm_event_store: Any = None
 
     @classmethod
     def for_repo(cls, repo_root: str | Path | None = None) -> PlatformControlCenterService:
@@ -64,6 +66,7 @@ class PlatformControlCenterService:
         return {
             'tenant_id': tenant_id,
             'business_id': business_id,
+            'llm_health': observed_llm_health(event_store=self.llm_event_store, tenant_id=tenant_id),
             'engineering_evidence': engineering,
             'architecture_evidence': architecture,
             'engineering_history': history,

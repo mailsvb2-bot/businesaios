@@ -14,7 +14,7 @@ from core.llm.budget import (
     validated_llm_usage,
 )
 from core.marketing.llm_telemetry import append_event_sync
-from core.telemetry.event_types import LLM_BUDGET_BLOCKED, LLM_COMPLETED, LLM_REQUESTED
+from core.telemetry.event_types import LLM_BUDGET_BLOCKED, LLM_COMPLETED, LLM_FAILED, LLM_REQUESTED
 from core.telemetry.event_writer import TelemetryContext
 
 
@@ -84,6 +84,12 @@ class AccountedSyncGateway:
             response = self._provider_call(self._client, request)
         except Exception as exc:
             # Keep the durable reservation: the provider may already have billed.
+            try:
+                record(LLM_FAILED, {"ok": False, "error_code": "provider_outcome_unknown",
+                                    "latency_ms": max(0, int((time.monotonic() - started) * 1000)),
+                                    "outcome_unknown": True}, required=True)
+            except Exception as journal_exc:
+                raise RuntimeError("LLM_ACCOUNTING_FAILURE_WRITE_FAILED") from journal_exc
             if self._classify_provider_failure:
                 raise LLMProviderOutcomeUnknown("LLM_PROVIDER_OUTCOME_UNKNOWN") from exc
             raise

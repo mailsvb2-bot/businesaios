@@ -147,6 +147,7 @@ class PlatformControlCenterPage:
                 'dashboard_layout': dict(normalized.get('dashboard_layout') or {}),
                 'visual_conflict_map': dict(normalized.get('visual_conflict_map') or {}),
                 'actions': actions,
+                'llm_health': dict(normalized.get('llm_health') or {}),
                 'engineering_evidence': dict(normalized.get('engineering_evidence') or {}),
                 'architecture_evidence': dict(normalized.get('architecture_evidence') or {}),
                 'engineering_history': tuple(normalized.get('engineering_history') or ()),
@@ -157,7 +158,7 @@ class PlatformControlCenterPage:
                 'live_renderers': live_renderers,
                 'ui_schema': {
                     'sections': (
-                        'summary_cards', 'engineering_evidence', 'architecture_evidence', 'engineering_history', 'native_analytics', 'graphs', 'block_rows', 'risk_rows', 'provider_rows', 'dependency_rows', 'conflict_rows', 'ownership_rows', 'remediation_rows', 'patch_suggestions', 'stop_conditions', 'risk_diff', 'snapshot_diff_view', 'block_maturity_trends', 'canon_status', 'shell', 'workspace', 'forms', 'live_renderers', 'live_widget_bundle', 'dashboard_layout', 'visual_conflict_map',
+                        'summary_cards', 'llm_health', 'engineering_evidence', 'architecture_evidence', 'engineering_history', 'native_analytics', 'graphs', 'block_rows', 'risk_rows', 'provider_rows', 'dependency_rows', 'conflict_rows', 'ownership_rows', 'remediation_rows', 'patch_suggestions', 'stop_conditions', 'risk_diff', 'snapshot_diff_view', 'block_maturity_trends', 'canon_status', 'shell', 'workspace', 'forms', 'live_renderers', 'live_widget_bundle', 'dashboard_layout', 'visual_conflict_map',
                     ),
                     'primary_buttons': primary_buttons,
                     'secondary_buttons': secondary_buttons,
