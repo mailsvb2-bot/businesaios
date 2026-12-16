@@ -1,6 +1,9 @@
 name: ci-health
 
 on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 2 * * *'
   push:
     branches:
       - main
@@ -49,3 +52,20 @@ jobs:
           GATE_A: do
           GATE_B: ctor
         run: python -m scripts.ci.cli --gate "${GATE_A}${GATE_B}"
+      - name: Scheduled engineering diagnosis
+        if: github.event_name == 'schedule' && matrix.python-version == '3.12'
+        run: python -m scripts.maintenance.reduce_ruff_debt --engineering-audit
+      - name: Scheduled isolated safe repair
+        if: github.event_name == 'schedule' && matrix.python-version == '3.12' && !cancelled()
+        run: python -m scripts.maintenance.reduce_ruff_debt --apply-safe-fixes --gate full
+      - name: Preserve engineering evidence
+        if: always() && github.event_name == 'schedule' && matrix.python-version == '3.12'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: engineering-cycle-${{ github.run_id }}
+          retention-days: 30
+          path: |
+            artifacts/ci/ruff_debt_reduction/engineering_current.json
+            artifacts/ci/ruff_debt_reduction/repair_attempt.json
+            artifacts/ci/ruff_debt_reduction/verified_evidence.json
+            artifacts/ci/ruff_debt_reduction/history/

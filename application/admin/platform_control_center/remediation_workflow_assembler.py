@@ -46,7 +46,7 @@ class RemediationWorkflowAssembler:
                 attempt = json.loads(read("repair_attempt.json", 4096))
                 base = attempt.get("base_sha", "")
                 if (attempt.get("schema") == "engineering_attempt.v1"
-                        and attempt.get("status") in {"running", "rejected"}
+                        and attempt.get("status") in {"running", "rejected", "no_changes_required"}
                         and isinstance(base, str) and re.fullmatch(r"[0-9a-f]{40,64}", base)):
                     return unavailable | {"status": "in_progress_or_interrupted" if attempt["status"] == "running" else "rejected", "base_sha": base,
                                           "reason": attempt.get("reason") if isinstance(attempt.get("reason"), str) and re.fullmatch(r"repair_[a-z_]+", attempt["reason"]) else None,
@@ -88,6 +88,34 @@ class RemediationWorkflowAssembler:
                     "current_head_verified": matched, "provenance": "local_operator_artifact"}
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return unavailable
+
+    def engineering_history(self) -> list[dict[str, Any]]:
+        directory = self.repo_root / "artifacts/ci/ruff_debt_reduction/history"
+        rows = []
+        try:
+            if directory.is_symlink() or not directory.resolve().is_relative_to(self.repo_root.resolve()):
+                return rows
+            for path in sorted(directory.glob("*.json"), reverse=True)[:100]:
+                try:
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                    with path.open("rb") as stream:
+                        raw = stream.read(4097)
+                    if len(raw) > 4096:
+                        continue
+                    row = json.loads(raw)
+                    if (row.get("schema") != "engineering_cycle.v1"
+                            or not re.fullmatch(r"[0-9a-f]{40,64}", row["base_sha"])
+                            or row["mode"] not in {"audit", "repair"}
+                            or row["status"] not in {"passed", "findings", "rejected", "verified_candidate", "staged_candidate", "no_changes_required"}
+                            or not re.fullmatch(r"[0-9T:+.Z-]{20,40}", row["finished_at"])):
+                        continue
+                    rows.append({key: row[key] for key in ("base_sha", "mode", "status", "finished_at")})
+                except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                    continue
+        except OSError:
+            return []
+        return rows
 
     def file_meta(self, file_path: str) -> dict[str, Any]:
         target = self.repo_root / file_path

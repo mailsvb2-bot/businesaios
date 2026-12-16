@@ -61,6 +61,7 @@ class PlatformControlCenterService:
             'business_id': business_id,
             'engineering_evidence': engineering,
             'architecture_evidence': architecture,
+            'engineering_history': assembler.engineering_history(),
             'snapshot_capture_available': self.snapshot_store is not None,
             'runtime_mode': PLATFORM_ADMIN_RUNTIME_MODE,
             'summary_cards': [

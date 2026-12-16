@@ -149,6 +149,7 @@ class PlatformControlCenterPage:
                 'actions': actions,
                 'engineering_evidence': dict(normalized.get('engineering_evidence') or {}),
                 'architecture_evidence': dict(normalized.get('architecture_evidence') or {}),
+                'engineering_history': tuple(normalized.get('engineering_history') or ()),
                 'snapshot_capture_available': bool(normalized.get('snapshot_capture_available')),
                 'shell': shell,
                 'workspace': workspace,

@@ -343,3 +343,17 @@ def test_deep_audit_stale_is_not_passed(tmp_path):
     assert overview["architecture_evidence"]["status"] == "stale"
     assert not overview["architecture_evidence"]["current_head_verified"]
 
+
+def test_engineering_history_is_bounded_and_excludes_invalid_records(tmp_path):
+    import json
+    from scripts.maintenance.reduce_ruff_debt import record_cycle
+    from application.admin.platform_control_center.remediation_workflow_assembler import RemediationWorkflowAssembler
+
+    root = tmp_path / "artifacts/ci/ruff_debt_reduction"
+    root.mkdir(parents=True)
+    record_cycle(root, mode="audit", base_sha="a" * 40, status="passed")
+    record_cycle(root, mode="repair", base_sha="a" * 40, status="no_changes_required")
+    (root / "history" / "bad.json").write_text(json.dumps({"schema": "engineering_cycle.v1"}))
+    rows = RemediationWorkflowAssembler(tmp_path).engineering_history()
+    assert [row["status"] for row in rows] == ["no_changes_required", "passed"]
+    assert all(row["base_sha"] == "a" * 40 for row in rows)

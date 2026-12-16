@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -271,6 +272,22 @@ def repair_lock(artifacts: Path):
         yield
 
 
+def record_cycle(artifacts: Path, *, mode: str, base_sha: str, status: str) -> None:
+    """Persist bounded, immutable-per-run outcome metadata, without raw logs or patches."""
+    from uuid import uuid4
+
+    now = datetime.now(UTC)
+    history = artifacts / "history"
+    history.mkdir(exist_ok=True)
+    name = f"{now.strftime('%Y%m%dT%H%M%S%f')}-{uuid4().hex}.json"
+    write_text(history / name, json.dumps({
+        "schema": "engineering_cycle.v1", "base_sha": base_sha,
+        "mode": mode, "status": status, "finished_at": now.isoformat(),
+    }, sort_keys=True))
+    for old in sorted(history.glob("*.json"), reverse=True)[100:]:
+        old.unlink()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     root = repo_root()
@@ -294,7 +311,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "schema": "engineering_audit.v1", "base_sha": base.stdout.strip(),
                 **audit_summary(report),
             }))
-            return 0 if report["canon"]["passed"] and report["integrity"]["ok"] else 1
+            passed = report["canon"]["passed"] and report["integrity"]["ok"]
+            record_cycle(artifacts, mode="audit", base_sha=base.stdout.strip(),
+                         status="passed" if passed else "findings")
+            return 0 if passed else 1
         return run_attempt(args, root, artifacts)
 
 
@@ -310,7 +330,8 @@ def run_attempt(args, root: Path, artifacts: Path) -> int:
     try:
         with verified_fix_transaction(root, args.apply_safe_fixes) as candidate:
             result = _run_reduction(args, candidate, artifacts)
-        if result == 0 and args.stage_verified_fixes:
+        verified = (artifacts / "verified_evidence.json").is_file()
+        if result == 0 and args.stage_verified_fixes and verified:
             stage_verified_patch(root, artifacts)
     except BaseException as exc:
         if args.apply_safe_fixes:
@@ -319,10 +340,13 @@ def run_attempt(args, root: Path, artifacts: Path) -> int:
             for name in ("verified.patch", "verified_base.txt", "verified_evidence.json"):
                 (artifacts / name).unlink(missing_ok=True)
             write_text(artifacts / "repair_attempt.json", json.dumps(attempt))
+            record_cycle(artifacts, mode="repair", base_sha=attempt["base_sha"], status="rejected")
         raise
     if args.apply_safe_fixes:
-        attempt.update(status=("staged_candidate" if args.stage_verified_fixes else "verified_candidate") if result == 0 else "rejected")
+        status = "rejected" if result else ("staged_candidate" if args.stage_verified_fixes else "verified_candidate") if verified else "no_changes_required"
+        attempt.update(status=status)
         write_text(artifacts / "repair_attempt.json", json.dumps(attempt))
+        record_cycle(artifacts, mode="repair", base_sha=attempt["base_sha"], status=status)
     return result
 
 
@@ -383,6 +407,24 @@ def _run_reduction(args, root: Path, artifacts: Path) -> int:
 
     candidate_patch = None
     resolved_diagnostics = []
+    if args.apply_safe_fixes and not before_items and not after_items:
+        clean = run_command(["git", "status", "--porcelain", "--untracked-files=all"], cwd=root)
+        if clean.returncode or clean.stdout.strip():
+            raise RuntimeError("repair_unexpected_diff")
+        if not baseline_audit["canon"]["passed"] or not baseline_audit["integrity"]["ok"]:
+            raise RuntimeError("repair_non_ruff_findings_require_review")
+        gate = run_gate(root=root, gate="full", strict_ruff=bool(args.strict_gate_ruff), artifact_root=artifacts)
+        if gate.returncode:
+            raise RuntimeError("repair_verification_failed_rollback")
+        final = ruff_json_report(root=root, targets=targets, output_path=artifacts / "ruff_verified.json")
+        clean = run_command(["git", "status", "--porcelain", "--untracked-files=all"], cwd=root)
+        if final or clean.returncode or clean.stdout.strip():
+            raise RuntimeError("repair_post_gate_diagnostics_changed")
+        write_text(artifacts / "summary.json", json.dumps({
+            "status": "no_changes_required", "before": before, "after": after,
+            "gate": {"returncode": gate.returncode}, "unsafe_fixes_applied": False,
+        }))
+        return 0
     if args.apply_safe_fixes:
         resolved_diagnostics = verify_diagnostic_reduction(root, before_items, after_items)
         candidate_patch = run_command(["git", "diff", "--binary", "HEAD", "--"], cwd=root)
