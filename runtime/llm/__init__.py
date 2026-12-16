@@ -215,6 +215,7 @@ class RoutedLLMClient:
         clients_by_profile_id: Mapping[str, LLMClient],
         policy: ModelPolicy,
         event_store: object,
+        budget: object | None = None,
     ) -> None:
         if not has_durable_budget_store(event_store):
             raise RuntimeError("LLM_ACCOUNTING_UNAVAILABLE")
@@ -222,6 +223,7 @@ class RoutedLLMClient:
         self._clients = dict(clients_by_profile_id)
         self._policy = policy
         self._event_store = event_store
+        self._budget = budget
 
     @staticmethod
     def _route_request(req: LLMRequest) -> ModelRouteRequest:
@@ -229,8 +231,8 @@ class RoutedLLMClient:
         raw_capabilities = metadata.get("required_model_capabilities") or ()
         return ModelRouteRequest(
             required_capabilities=frozenset(ModelCapability(str(value)) for value in raw_capabilities),
-            context_tokens=int(metadata.get("context_tokens") or 0),
-            estimated_input_tokens=int(metadata.get("estimated_input_tokens") or 0),
+            context_tokens=max(int(metadata.get("context_tokens") or 0), sum(len(m.content.encode("utf-8")) for m in req.messages)),
+            estimated_input_tokens=max(int(metadata.get("estimated_input_tokens") or 0), sum(len(m.content.encode("utf-8")) for m in req.messages)),
             estimated_output_tokens=int(metadata.get("estimated_output_tokens") or req.max_tokens or 0),
             privacy_class=str(metadata.get("privacy_class") or "internal"),
             jurisdiction=str(metadata.get("jurisdiction") or "*"),
@@ -279,6 +281,7 @@ class RoutedLLMClient:
             self._client_for(decision),
             event_store=self._event_store,
             provider=decision.profile.provider,
+            budget=self._budget,
         )
         response = gateway.generate_sync(routed_request)
         return self._response_with_route(response, decision)
