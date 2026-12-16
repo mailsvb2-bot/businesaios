@@ -164,6 +164,7 @@ class InferenceDispatchOrchestrator:
         verification = None
         last_error: Exception | None = None
         fallback_trigger = 'none'
+        budget_denied = False
 
         candidate_tiers = (selection.tier,) + self._fallback_chain.failover_tiers(selection.tier)
         for index, candidate_tier in enumerate(candidate_tiers):
@@ -183,8 +184,10 @@ class InferenceDispatchOrchestrator:
                     'inference_distributed_enabled': policy_context.distributed_network_enabled,
                     'inference_premium_enabled': policy_context.premium_cloud_enabled,
                 }))
-                if (not active_verdict.allowed or active_verdict.requires_human_review
-                        or active_selection.estimated_cost_usd > budget_cap_usd):
+                if not active_verdict.allowed or active_verdict.requires_human_review:
+                    continue
+                if active_selection.estimated_cost_usd > budget_cap_usd:
+                    budget_denied = True
                     continue
                 active_response = _run_with_provider(active_provider)
                 active_verification = self._verifier.verify(active_response)
@@ -208,6 +211,8 @@ class InferenceDispatchOrchestrator:
                 continue
 
         if response is None or verification is None:
+            if budget_denied and not attempted_providers:
+                raise RuntimeError('inference_budget_exhausted')
             if last_error is not None:
                 raise last_error
             raise RuntimeError('inference dispatch exhausted all fallback tiers without producing a verified response')
