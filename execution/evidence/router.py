@@ -70,7 +70,7 @@ class PlatformsEvidenceVerifier(EvidenceVerifier):
 
 @dataclass(frozen=True)
 class SeoEvidenceVerifier(EvidenceVerifier):
-    action_prefixes: tuple[str, ...] = ('ACTION_SEO_', 'create_landing_page', 'publish_service_page')
+    action_prefixes: tuple[str, ...] = ('ACTION_SEO_', 'create_landing_page', 'publish_service_page', 'publish_article')
 
     def verify(self, request, action, action_result, connector_result) -> EvidenceResult:
         return self._verify_from_payload(
