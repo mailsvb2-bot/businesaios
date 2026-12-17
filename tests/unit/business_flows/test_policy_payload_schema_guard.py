@@ -48,6 +48,29 @@ def test_customer_free_text_router_to_schema_to_handler(flow) -> None:
     assert "lead_inbound" in steps
 
 
+def test_verified_telegram_route_reaches_scoped_sales_fact(flow) -> None:
+    from application.business_flows.sales import replay
+    from core.policies.telegram.unified_policy import UnifiedTelegramPolicyV3
+    from runtime.messaging.inbound_message import InboundMessage
+    from runtime.messaging.inbound_to_world_state import map_inbound_to_world_state
+
+    state = map_inbound_to_world_state(InboundMessage(
+        tenant_id="t1", user_id="42", channel="telegram", text="Хочу записаться на разбор",
+        transport_message_id="m1", metadata={"chat_id": "42"},
+        verified_business_id="b1", verified_provider_account_id="777",
+    ))
+    act = UnifiedTelegramPolicyV3().propose(state)
+    assert act.action == "sales_pipeline@v1"
+    build_schema_registry().validate(act.action, {"tenant_id": state.tenant_id, **act.payload})
+    flow.run(handle_sales_pipeline, **act.payload)
+    facts = [e["payload"] for e in flow.store.events if e["event_type"] == act.action]
+    assert len(facts) == 1 and facts[0]["business_id"] == "b1"
+    lead, = replay(facts).leads.values()
+    assert (lead.source, lead.customer_id, lead.conversation_ref, lead.provider_account_id) == (
+        "telegram", "42", "42", "777",
+    )
+
+
 def _literal_proposals():
     for d in SCAN_DIRS:
         for path in sorted((ROOT / d).rglob("*.py")):
