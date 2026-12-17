@@ -107,6 +107,7 @@ def reduce(current: Stage, event: str) -> Stage:
 
 def replay(payloads: list[dict[str, Any]]) -> State:
     st = State()
+    seen_inbound: set[tuple[str, str, str, str]] = set()
     for p in payloads:
         step, lid = p.get("step"), str(p.get("lead_id") or "")
         lead = st.leads.get(lid)
@@ -114,6 +115,13 @@ def replay(payloads: list[dict[str, Any]]) -> State:
             st.leads[lid] = Lead(lid, p["name"], p.get("source", ""),
                                  customer_id=str(p.get("customer_id") or ""))
         elif step == "lead_inbound":  # sales_inbound.record_message
+            # A replayed receipt is not a new reply and must not cancel a later plan.
+            key = str(p.get("dedupe_key") or "")
+            if key:
+                scoped_key = (str(p.get("business_id") or "").strip(), lid, str(p.get("source") or ""), key)
+                if scoped_key in seen_inbound:
+                    continue
+                seen_inbound.add(scoped_key)
             lead = lead or Lead(lid, p["name"], p.get("source", ""))
             stage = Stage.ENGAGED if lead.stage == Stage.DISCOVERED else lead.stage
             notes = (*lead.notes, p["note"])[-20:] if p.get("note") else lead.notes
