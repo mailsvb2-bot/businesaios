@@ -236,12 +236,13 @@ FOLLOWUP_OPS = frozenset({"followup", "followup_plan", "followup_cancel", "optou
 
 
 def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id="", dispatch):
-    """Per-lead follow-ups (sales_followups.py); delivery only via the guarded dispatch owner."""
     from application.business_flows import automation_policy as ap
     from application.business_flows import sales_followups as sf
     tz = business_timezone(event_store, tenant_id=tenant_id, business_id=business_id)
     try:
         if op == "followup":
+            if not arg:
+                return done(f"✉️ К отправке: {len(sf.due(st, now_ms=now))}. Откройте карточку лида для плана; /send_followups — обработать готовые.")
             lead = sl.pick(st, arg)
             return done(f"✉️ Напоминание клиенту {lead.name}\n\n{sf.status(lead)}")
         if op == "followup_plan":
