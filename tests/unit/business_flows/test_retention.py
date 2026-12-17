@@ -39,3 +39,17 @@ def test_reactivate_creates_lead_once_and_never_sends(flow) -> None:
     assert "уже есть" in sales(op="reactivate", arg="1")[1]
     assert len(flow.store.events) == n + 1
     assert "лид создан" in sales(op="retention")[1]
+
+
+def test_reactivation_code_does_not_change_recipient_after_the_cohort_reorders():
+    import pytest
+    from application.business_flows.sales import State
+
+    anna = rt.Candidate("anna", "repeat", 2, NOW - 60 * DAY, 60)
+    boris = rt.Candidate("boris", "winback", 1, NOW - 70 * DAY, 70)
+    code = rt.lead_id_for(anna)
+    assert f"/reactivate {code}" in rt.text([anna, boris], State(), inactive_days=45)
+    fact, selected = rt.prepare(State(), [boris, anna], code)
+    assert selected.customer_id == fact["customer_id"] == "anna"
+    with pytest.raises(ValueError, match="больше не подходит"):
+        rt.prepare(State(), [boris], code)

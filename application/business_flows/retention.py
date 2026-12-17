@@ -53,9 +53,10 @@ def lead_id_for(c: Candidate) -> str:
 def prepare(sales: State, cands: list[Candidate], ref: str) -> tuple[dict[str, Any] | None, Candidate]:
     """-> (lead_added fact or None if this cycle already exists, candidate). Won cycle fails closed."""
     ref = str(ref or "").strip()
-    if not (ref.isdigit() and 0 < int(ref) <= len(cands)):
-        raise ValueError("кандидат не найден или список изменился — /retention")
-    c = cands[int(ref) - 1]
+    c = (cands[int(ref) - 1] if ref.isdigit() and 0 < int(ref) <= len(cands)
+         else next((row for row in cands if lead_id_for(row) == ref), None))
+    if c is None:
+        raise ValueError("кандидат не найден или больше не подходит — /retention")
     lid = lead_id_for(c)
     existing = sales.leads.get(lid)
     if existing is not None:
@@ -76,9 +77,9 @@ def text(cands: list[Candidate], sales: State, *, inactive_days: int) -> str:
     rows = []
     for i, c in enumerate(cands, 1):
         mark = " · лид создан" if lead_id_for(c) in sales.leads else ""
-        rows.append(f"{i}. {c.customer_id} — {COHORTS[c.cohort]}, визитов {c.visits}, нет {c.inactive_days} дн.{mark}")
+        rows.append(f"{i}. {c.customer_id} — {COHORTS[c.cohort]}, визитов {c.visits}, нет {c.inactive_days} дн.{mark} · /reactivate {lead_id_for(c)}")
     return (
         f"🔁 Клиенты для возврата (нет визитов ≥ {inactive_days} дн., без будущих записей)\n"
         + ("\n".join(rows) or "Таких клиентов нет.")
-        + "\n\n/reactivate N — создать лид (сообщения сами не отправляются)"
+        + "\n\nВыберите код из строки клиента. Создаётся лид, сообщение не отправляется."
     )
