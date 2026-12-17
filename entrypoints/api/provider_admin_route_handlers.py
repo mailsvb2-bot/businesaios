@@ -328,33 +328,10 @@ class ProviderAdminRouteHandlers:
         followup = completion.get('sales_followup')
         if followup is not None:
             _reject(getattr(decision, 'action', '') != 'sales_pipeline@v1' or archived_payload.get('op') != 'followup_dispatch', 'sales_followup_approval_decision_mismatch')
-            from application.business_flows import sales, sales_followups
-            from application.business_flows.followup_execution import native_context
-            from application.business_flows.projection import flow_payloads
-            from application.organization.registry import business_timezone
-            from time import time
-            facts = flow_payloads(self.customer_event_store, tenant_id=tenant_id, business_id=business_id, event_type='sales_pipeline@v1')
-            lead = sales.replay(facts).leads.get(followup.get('lead_id')) if isinstance(followup, Mapping) else None
-            _reject(not lead or not lead.followup_id or lead.followup_id != followup.get('followup_id')
-                    or lead.followup_pending_id != lead.followup_id or lead.followup_pending_key != followup.get('delivery_key')
-                    or lead.followup_pending_recipient != followup.get('recipient') or not sales_followups.allowed(lead),
-                    'sales_followup_no_longer_eligible')
-            route = native_context(lead.source, business_id, lead.customer_id, lead.conversation_ref, lead.provider_account_id).get('_provider_native', {})
-            _reject(route.get('provider_key') != provider_key or provider_payload.get('provider_account_id') != route.get('provider_account_id')
-                    or provider_payload.get('peer_id' if lead.source == 'vk' else 'chat_id') != lead.conversation_ref
-                    or str(provider_payload.get('message') or provider_payload.get('text') or '') != lead.followup_text,
-                    'sales_followup_approved_route_mismatch')
-            now = int(time() * 1000)
-            _reject(now < lead.followup_due_ms or sales_followups.shift_out_of_night(now, business_timezone(
-                self.customer_event_store, tenant_id=tenant_id, business_id=business_id)) != now, 'sales_followup_outside_send_window')
+            from application.business_flows.followup_execution import validate_approved_followup
+            validate_approved_followup(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload, followup)
         execution = service.execute_queued_provider_sync(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key, operation='message_send', mode='live', payload=provider_payload, worker_id='provider-approval-resume', approval_completion_context=completion or None)
         result = dict(execution.get('result') or {})
-        if isinstance(followup, Mapping) and result.get('accepted') is True and result.get('status') == 'live_executed':
-            from runtime.platform.delivery_state import mark_accepted
-            external = str(dict(result.get('parsed_response') or {}).get('resource_id') or '').strip()
-            if external and external != followup['delivery_key']:
-                mark_accepted(followup['delivery_key'], external_id=external, metadata={'tenant_id': tenant_id,
-                    'business_id': business_id, 'user_id': followup['recipient'], 'sales_followup_accepted': True})
         delivered, ambiguous, terminal_non_delivery = provider_approval_completion_truth(provider_key=provider_key, result=result)
         if callable(self.approval_completion_handler) and (delivered or terminal_non_delivery or ambiguous):
             self.approval_completion_handler(tenant_id=str(tenant_id), approval_id=str(record.request.approval_id), dedup_key=str(completion.get('dedup_key') or ''), reservation_id=str(completion.get('reservation_id') or ''), delivered=delivered, ambiguous=ambiguous)

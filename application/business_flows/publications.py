@@ -1,11 +1,4 @@
-"""Owner content calendar: publication drafts, scheduling, publish marks, retirement.
-
-Ported from clientplatform ``admin_ops`` publications onto ``business_admin@v1`` facts.
-Nothing here posts anywhere: the owner publishes in his channel himself and marks the
-post as published (the donor also only flipped a status). A draft's id is a stable
-hash of channel+title+body, so repeating the same command never duplicates it.
-Retirement keeps history (the donor never erases delivery state).
-"""
+"""Calendar of drafts and owner-recorded publications, replayed from business_admin facts."""
 
 from __future__ import annotations
 

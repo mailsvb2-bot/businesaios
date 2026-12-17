@@ -66,6 +66,10 @@ _PROVIDER_JOB_TYPE = 'provider_sync.dispatch'
 def _queue_store_path() -> Path:
     from application.business_autonomy.persistence import business_autonomy_runtime_dir
     return business_autonomy_runtime_dir() / 'queue' / 'provider_sync_jobs.sqlite3'
+def _job_metadata(job):
+    return {} if job is None else {'job_state': job.state.value, 'job_attempts': int(job.attempts),
+        'job_max_attempts': int(job.max_attempts), 'job_last_error': job.last_error}
+
 @dataclass(frozen=True)
 class ProviderQueueDispatchResult:
     job_id: str
@@ -81,6 +85,7 @@ class ProviderQueueExecutionRuntime:
     idempotency_store: Any | None = None
     pacing_coordinator: ProviderPacingCoordinator | None = None
     media_preparation: ProviderMediaPreparationCoordinator | None = None
+    customer_event_store: Any | None = None
     def enqueue_sync(self, *, provider: ProviderDefinition, tenant_id: str, business_id: str, operation: str, mode: str = 'live', payload: Mapping[str, Any] | None = None, queue_name: str = _PROVIDER_QUEUE_NAME, approval_completion_context: Mapping[str, Any] | None = None) -> ProviderQueueDispatchResult:
         normalized_mode = str(mode or 'live').strip().lower() or 'live'
         normalized_operation = str(operation).strip()
@@ -117,8 +122,9 @@ class ProviderQueueExecutionRuntime:
                 metadata={'queue_name': str(queue_name), 'job_type': _PROVIDER_JOB_TYPE, 'provider_key': provider.provider_key, 'fail_closed_before_queue': True},
             )
         approval_fingerprint = str(dict(guard_decision.metadata.get('approval') or {}).get('subject_fingerprint') or '').strip()
+        followup = (approval_completion_context or {}).get('sales_followup') if guarded_message_send else None
         execution_identity = approval_fingerprint if guarded_message_send and approval_fingerprint else uuid4().hex
-        normalized_payload = {'provider_key': provider.provider_key, 'business_id': str(business_id), 'operation': normalized_operation, 'mode': normalized_mode, 'payload': canonical_payload}
+        normalized_payload = {'provider_key': provider.provider_key, 'business_id': str(business_id), 'operation': normalized_operation, 'mode': normalized_mode, 'payload': canonical_payload, **({'sales_followup': followup} if followup is not None else {})}
         job_id = f"provider-sync-{provider.provider_key}-{execution_identity[:32]}"
         pacing = None
         if guarded_message_send and provider.provider_key == 'max_messaging' and self.pacing_coordinator is not None:
@@ -140,25 +146,13 @@ class ProviderQueueExecutionRuntime:
         )
         dispatch = JobDispatcher(store=self.store, idempotency_store=self.idempotency_store).dispatch(req)
         job = dispatch.job
-        job_metadata = {} if job is None else {
-            'job_state': job.state.value,
-            'job_attempts': int(job.attempts),
-            'job_max_attempts': int(job.max_attempts),
-            'job_last_error': job.last_error,
-        }
-        return ProviderQueueDispatchResult(job_id='' if job is None else job.job_id, queued=dispatch.accepted, status='queued' if dispatch.reason == 'accepted' else dispatch.reason, metadata={'queue_name': str(queue_name), 'job_type': _PROVIDER_JOB_TYPE, 'provider_key': provider.provider_key, 'provider_write_guard': guard_decision.to_metadata(), 'idempotency_resolution': dispatch.idempotency_resolution, 'pacing': None if pacing is None else {'scheduled_at': pacing.scheduled_at.isoformat(), 'delay_ms': pacing.delay_ms, 'scope_key': pacing.scope_key}, **job_metadata})
+        return ProviderQueueDispatchResult(job_id='' if job is None else job.job_id, queued=dispatch.accepted, status='queued' if dispatch.reason == 'accepted' else dispatch.reason, metadata={'queue_name': str(queue_name), 'job_type': _PROVIDER_JOB_TYPE, 'provider_key': provider.provider_key, 'provider_write_guard': guard_decision.to_metadata(), 'idempotency_resolution': dispatch.idempotency_resolution, 'pacing': None if pacing is None else {'scheduled_at': pacing.scheduled_at.isoformat(), 'delay_ms': pacing.delay_ms, 'scope_key': pacing.scope_key}, **_job_metadata(job)})
     def tick(self, *, provider_registry: Mapping[str, ProviderDefinition], tenant_id: str, queue_name: str = _PROVIDER_QUEUE_NAME, worker_id: str = 'provider-runtime-worker', job_id: str | None = None) -> Mapping[str, Any]:
         scheduler = JobScheduler(store=self.store)
         worker = JobWorker(worker_id=str(worker_id).strip() or 'provider-runtime-worker', store=self.store, scheduler=scheduler, runner=self._runner(provider_registry))
         report = worker.tick(tenant_id=str(tenant_id), queue_name=str(queue_name), job_id=job_id)
         job = self.store.get(tenant_id=str(tenant_id), job_id=str(job_id)) if job_id else None
-        job_metadata = {} if job is None else {
-            'job_state': job.state.value,
-            'job_attempts': int(job.attempts),
-            'job_max_attempts': int(job.max_attempts),
-            'job_last_error': job.last_error,
-        }
-        return {**dict(report.__dict__), 'worker_id': str(worker_id).strip() or 'provider-runtime-worker', **job_metadata}
+        return {**dict(report.__dict__), 'worker_id': str(worker_id).strip() or 'provider-runtime-worker', **_job_metadata(job)}
     def list_jobs(self, *, tenant_id: str, business_id: str | None = None, provider_key: str, queue_name: str = _PROVIDER_QUEUE_NAME, limit: int = 50) -> tuple[dict[str, Any], ...]:
         rows = self.store.list_due(tenant_id=str(tenant_id), queue_name=str(queue_name), limit=int(limit))
         out = []
@@ -202,19 +196,23 @@ class ProviderQueueExecutionRuntime:
                     desired_policy = JobClaimExpiryPolicy.RETRY_IF_BUDGET if media_pre_final else JobClaimExpiryPolicy.DEAD_LETTER_AMBIGUOUS
                     if job.claim_expiry_policy is not desired_policy and job.lease is not None:
                         job = self.store.set_claim_expiry_policy(tenant_id=job.tenant_id, job_id=job.job_id, policy=desired_policy, owner_id=job.lease.owner_id, fencing_token=job.lease.fencing_token)
-            result: ProviderSyncRunResult = runtime.run(provider=provider, tenant_id=job.tenant_id, business_id=business_id, operation=operation, mode=mode, payload=source_payload, attempts=max(1, int(job.attempts)), _queue_job_id=job.job_id)
+            followup = payload.get('sales_followup')
+            if followup is not None:
+                from application.business_flows.followup_execution import accept_approved_followup, validate_approved_followup
+                try:
+                    validate_approved_followup(self.customer_event_store, job.tenant_id, business_id, provider_key, source_payload, followup)
+                except RuntimeError as exc:
+                    return JobResult(ok=False, status='sales_followup_blocked', job_id=job.job_id, tenant_id=job.tenant_id, attempts=job.attempts, error=f'NON_RETRYABLE:{exc}')
+            result: ProviderSyncRunResult = runtime.run(provider=provider, tenant_id=job.tenant_id, business_id=business_id, operation=operation, mode=mode, payload=source_payload, attempts=max(1, int(job.attempts)), _queue_job_id=job.job_id, **({'_approval_completion_context': {'sales_followup': followup}} if followup is not None else {}))
+            if followup is not None:
+                accept_approved_followup(followup, job.tenant_id, business_id, result)
             ok, retry = bool(result.accepted), dict(result.metadata.get('retry_policy') or {})
             retryable, category = bool(retry.get('retryable')), str(retry.get('category') or 'provider_runtime_error')
             if guarded_message_send:
                 retryable = retryable and self._guarded_send_retry_is_safe(provider_key=provider_key, result=result, media_pre_final=media_pre_final)
                 if not ok and retryable and provider_key in {'max_messaging', 'email_connector'} and job.lease is not None and job.claim_expiry_policy is not JobClaimExpiryPolicy.RETRY_IF_BUDGET:
-                    job = self.store.set_claim_expiry_policy(
-                        tenant_id=job.tenant_id,
-                        job_id=job.job_id,
-                        policy=JobClaimExpiryPolicy.RETRY_IF_BUDGET,
-                        owner_id=job.lease.owner_id,
-                        fencing_token=job.lease.fencing_token,
-                    )
+                    job = self.store.set_claim_expiry_policy(tenant_id=job.tenant_id, job_id=job.job_id,
+                        policy=JobClaimExpiryPolicy.RETRY_IF_BUDGET, owner_id=job.lease.owner_id, fencing_token=job.lease.fencing_token)
                 if not ok and not retryable and self._guarded_send_outcome_is_ambiguous(result=result):
                     category = 'ambiguous_delivery'
             return JobResult(ok=ok, status=result.status, job_id=job.job_id, tenant_id=job.tenant_id, attempts=job.attempts, output={'provider_key': result.provider_key, 'operation': result.operation, 'mode': result.mode, 'metadata': dict(result.metadata or {})}, error=None if ok else (category.upper() if retryable else f'NON_RETRYABLE:{category}'), retry_delay_seconds=int(retry.get('next_delay_seconds') or 0) if retryable else None)

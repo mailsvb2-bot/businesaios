@@ -1,10 +1,4 @@
-"""Retention cohorts and owner-approved reactivation (port of clientplatform ``retention``).
-
-Read-only cohort projection over booking facts; ``/reactivate N`` only materialises a sales
-lead (source ``reactivation:<cohort>``). It never queues or sends a customer message — any
-outreach stays behind the follow-up / approval boundary. Repeat payment is recorded via the
-normal ``/lead N paid`` + ``/pay`` path.
-"""
+"""Project booking cohorts and create reactivation leads; outreach stays behind sales approval."""
 
 from __future__ import annotations
 

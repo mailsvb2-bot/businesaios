@@ -287,11 +287,14 @@ def test_prepared_followup_uses_only_bound_provider_account_and_recipient(provid
 
 
 @pytest.mark.parametrize("provider_key", sorted(CASES))
-@pytest.mark.parametrize("cancelled", [False, True])
+@pytest.mark.parametrize("cancelled", [None, "before_approval", "after_enqueue"])
 def test_owner_approval_rechecks_followup_and_records_acceptance(provider_key, cancelled, flow, tmp_path, monkeypatch):
     from functools import partial
     from types import SimpleNamespace
 
+    from application.business_autonomy.provider_runtime_contract import ProviderSyncRunResult
+    from runtime.business_autonomy.provider_queue_execution import ProviderQueueExecutionRuntime
+    from runtime.queue.job_store_sqlite import SqliteJobStore
     from entrypoints.api.provider_admin_route_handlers import ProviderAdminRouteHandlers
     from runtime.handler_impl.domains.business_flow_ops import handle_sales_pipeline
     from runtime.messaging.outbound_message import build_outbound_message
@@ -338,13 +341,29 @@ def test_owner_approval_rechecks_followup_and_records_acceptance(provider_key, c
     assert "требуют сверки: 1" in dispatch(business_id=B, op="followup_dispatch")[1]
     pending = _state(flow)
     assert pending.followup_pending_id == ctx["followup_id"] and get_receipt(ctx["delivery_key"]) is None
-    if cancelled:
+    if cancelled == "before_approval":
         flow.run(partial(handle_sales_pipeline, now_ms=NOON + H), business_id=B, op="optout", arg="1 | подтвердить")
 
+    executed = []
+    def run(**kw):
+        executed.append(kw)
+        return ProviderSyncRunResult(provider_key, "message_send", "live", "live_executed", True,
+                                     {"parsed_response": {"resource_id": "accepted-by-provider"}})
+
+    queue_args = dict(secret_vault=InMemorySecretVault(), live_runtime=SimpleNamespace(run=run),
+                      customer_event_store=flow.store)
+    sqlite = tmp_path / "jobs.sqlite3"
     class Queue:
         def execute_queued_provider_sync(self, **kw):
-            requests.append(kw)
-            return {"result": {"accepted": True, "status": "live_executed", "parsed_response": {"resource_id": "accepted-by-provider"}}}
+            runtime = ProviderQueueExecutionRuntime(
+                **queue_args, store=SqliteJobStore(sqlite),
+                write_guard=SimpleNamespace(evaluate=lambda **_: SimpleNamespace(
+                    allowed=True, metadata={}, to_metadata=lambda: {})))
+            requests.append(runtime.enqueue_sync(
+                provider=provider_map()[kw["provider_key"]], tenant_id=kw["tenant_id"],
+                business_id=kw["business_id"], operation=kw["operation"], mode=kw["mode"],
+                payload=kw["payload"], approval_completion_context=kw["approval_completion_context"]))
+            return {"result": {"accepted": False, "status": "queued"}}
 
     approved_payload = {**address, "provider_account_id": account, "message" if is_vk else "text": "Напоминаю"}
     metadata = {"action_name": f"provider.{provider_key}.message_send", "decision_id": "d",
@@ -353,14 +372,23 @@ def test_owner_approval_rechecks_followup_and_records_acceptance(provider_key, c
     approval = SimpleNamespace(status="approved", request=SimpleNamespace(tenant_id="t1", subject_id="d", approval_id="ap-1", metadata=metadata))
     handler = ProviderAdminRouteHandlers(service_factory=lambda **_: Queue(), customer_event_store=flow.store,
         decision_loader=lambda **_: envelope, approval_store_factory=lambda: {"ap-1": approval})
-    if cancelled:
+    if cancelled == "before_approval":
         with pytest.raises(RuntimeError, match="sales_followup_no_longer_eligible"):
             handler.resume_approved_message(tenant_id="t1", approval_id="ap-1")
         assert requests == [] and get_receipt(ctx["delivery_key"]) is None
         return
 
     handler.resume_approved_message(tenant_id="t1", approval_id="ap-1")
-    assert len(requests) == 1
+    assert len(requests) == 1 and requests[0].queued
+    assert get_receipt(ctx["delivery_key"]) is None
+    if cancelled == "after_enqueue":
+        flow.run(partial(handle_sales_pipeline, now_ms=NOON + H), business_id=B, op="optout", arg="1 | подтвердить")
+    worker = ProviderQueueExecutionRuntime(**queue_args, store=SqliteJobStore(sqlite))
+    worker.tick(provider_registry=provider_map(), tenant_id="t1", job_id=requests[0].job_id)
+    if cancelled == "after_enqueue":
+        assert not executed and get_receipt(ctx["delivery_key"]) is None
+        return
+    assert len(executed) == 1 and executed[0]["_approval_completion_context"] == {"sales_followup": ctx}
     receipt = get_receipt(ctx["delivery_key"])
     assert receipt["delivery_phase"] == "accepted_for_delivery" and receipt["external_id"] == "accepted-by-provider"
     dispatch(business_id=B, op="followup_dispatch")
