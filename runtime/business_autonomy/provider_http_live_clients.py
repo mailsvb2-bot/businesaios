@@ -51,12 +51,17 @@ class VendorHttpLiveTransport:
         normalized_payload = self.normalizers.normalize_outbound(provider=provider, operation=operation, payload={k: v for k, v in payload.items() if not str(k).startswith('_')})
         account = str(payload.get("provider_account_id") or "").strip()
         secrets = None
-        if account and provider.provider_key == "telegram_bot" and operation == "message_send":
+        if account and operation == "message_send" and provider.provider_key in {"telegram_bot", "vk_messaging", "max_messaging"}:
             secrets = self._load_secrets(provider=provider, tenant_id=tenant_id, business_id=business_id)
-            token = str(secrets.get("bot_token") or "")
-            bot_id, separator, suffix = token.partition(":")
-            if not (separator and suffix and bot_id.isascii() and bot_id.isdecimal() and bot_id == account):
+            if provider.provider_key == "telegram_bot":
+                bot_id, separator, suffix = str(secrets.get("bot_token") or "").partition(":")
+                configured = bot_id if separator and suffix else ""
+            else:
+                configured = str(secrets.get("group_id" if provider.provider_key == "vk_messaging" else "bot_id") or "").strip()
+            if not (configured.isascii() and configured.isdecimal() and configured == account):
                 return {"_prepared_only": True, "network_capable": False, "reason": "provider_account_mismatch"}
+            if provider.provider_key == "max_messaging" and normalized_payload.get("chat_id"):
+                normalized_payload.pop("user_id", None)
         normalized_payload.pop("provider_account_id", None)
         prepared = self._prepare_request(provider=provider, tenant_id=tenant_id, business_id=business_id, operation=operation, payload=normalized_payload, binding=binding, secrets=secrets)
         public_request = _public_request_view(prepared)

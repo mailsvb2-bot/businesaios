@@ -1,6 +1,6 @@
 """Per-lead customer follow-ups (port of ClientPlatform sales follow-up interactions).
 
-Pure. A follow-up goes only through the lead's original channel (Telegram here), only
+Pure. A follow-up goes only through the lead's original channel, only
 after the owner's explicit command, never at night (shifted to 08:00 business time),
 and never after the customer asked not to be written to (opt-out is permanent).
 A customer reply cancels the pending follow-up (see ``sales.replay``).
@@ -17,7 +17,6 @@ from application.business_flows.projection import stable_id
 
 CANON_SALES_FOLLOWUPS = True
 HOURS = (1, 24, 72)
-CHANNELS = ("telegram",)
 CLOSED = (sl.Stage.WON, sl.Stage.LOST)
 MAX_ATTEMPTS = 3
 
@@ -26,7 +25,8 @@ def allowed(lead: sl.Lead) -> bool:
     return not assess_followup_constraints(FollowupConstraintContext(
         paid=lead.stage == sl.Stage.WON, lead_closed=lead.stage in CLOSED,
         opted_out=lead.followup_suppressed,
-        channel_available=lead.source in CHANNELS and bool(lead.customer_id),
+        channel_available=bool(lead.customer_id) and (lead.source == "telegram" or (
+            lead.source in {"vk", "max"} and bool(lead.conversation_ref and lead.provider_account_id))),
     )).blocked
 
 

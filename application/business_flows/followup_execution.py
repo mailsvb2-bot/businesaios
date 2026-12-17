@@ -5,7 +5,6 @@ from uuid import uuid4
 
 def _claim_key(tenant_id, business_id, lead):
     from reliability.idempotency_scope import build_idempotency_key
-
     return build_idempotency_key(tenant_id=tenant_id, namespace="sales_followup",
         operation="dispatch", key=f"{business_id}:{lead.lead_id}:{lead.followup_id}",
         semantic_scope={"business_id": business_id, "lead_id": lead.lead_id,
@@ -38,9 +37,18 @@ def reserve_followup(path, tenant_id, business_id, lead, delivery_key):
     return True, delivery_key
 
 
+def native_context(channel, business_id, recipient, chat, account):
+    route = {"telegram": ("telegram_bot", "chat_id"), "vk": ("vk_messaging", "peer_id"), "max": ("max_messaging", "chat_id")}.get(channel)
+    if not route or not business_id or (channel != "max" and chat != recipient) or not all(
+        value.isascii() and value.isdecimal() and value.strip("0") for value in (recipient, chat, account)
+    ):
+        return {}
+    provider, field = route
+    return {"_provider_native": {"provider_key": provider, "business_id": business_id, field: chat, "provider_account_id": account}}
+
+
 def expected_delivery_key(*, decision_id, correlation_id, tenant_id, business_id, lead, track_payload=None):
     from runtime.messaging.outbound_message import build_outbound_message
-
     msg = build_outbound_message(decision_id=decision_id, correlation_id=correlation_id,
         tenant_id=tenant_id, business_id=business_id, user_id=lead.customer_id,
         text=lead.followup_text, reply_markup=None, callback_query_id=None,
@@ -75,7 +83,7 @@ def receipt_outcome(receipt, *, tenant_id, business_id, recipient, delivery_key)
     expected = {"tenant_id": tenant_id, "business_id": business_id, "user_id": recipient}
     if any(not value or str(meta.get(key) or "") != str(value) for key, value in expected.items()):
         return None
-    if receipt.get("message_id") != delivery_key or receipt.get("delivery_phase") != "finalized":
+    if receipt.get("message_id") != delivery_key or not (receipt.get("delivery_phase") == "finalized" or meta.get("sales_followup_accepted") is True):
         return None
     ref = str(receipt.get("external_id") or "").strip()
     if not ref or ref == delivery_key:

@@ -82,7 +82,10 @@ class _NativeProviderQueueAdapter:
         payload["_approval"] = {"decision_id": str(msg.decision_id), "execution_id": str(msg.decision_id), **({"approval_id": str(context["approval_id"])} if context.get("approval_id") else {})}
         dedup_context = (msg.track_payload or {}).get("_alert_dedup") if isinstance(msg.track_payload, dict) else None
         completion_context = {key: str(dedup_context.get(key) or "").strip() for key in ("dedup_key", "reservation_id")} if isinstance(dedup_context, Mapping) else {}
-        outcome = service.execute_queued_provider_sync(tenant_id=msg.tenant_id, business_id=business_id, provider_key=self.provider_key, operation="message_send", mode="live", payload=payload, worker_id="provider-messaging-effect", approval_completion_context=completion_context if all(completion_context.values()) else None)
+        followup = (msg.track_payload or {}).get("_sales_followup")
+        if self.channel in {"vk", "max"} and isinstance(followup, Mapping):
+            completion_context = {"sales_followup": {**followup, "delivery_key": msg.delivery_key, "recipient": msg.user_id}}
+        outcome = service.execute_queued_provider_sync(tenant_id=msg.tenant_id, business_id=business_id, provider_key=self.provider_key, operation="message_send", mode="live", payload=payload, worker_id="provider-messaging-effect", approval_completion_context=completion_context if completion_context and all(completion_context.values()) else None)
         dispatch, result = dict(outcome.get("dispatch") or {}), outcome.get("result")
         if not bool(dispatch.get("queued")):
             guard = dict(dict(dispatch.get("metadata") or {}).get("provider_write_guard") or {})

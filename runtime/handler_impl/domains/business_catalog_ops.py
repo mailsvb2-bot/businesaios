@@ -197,24 +197,25 @@ def _slot_with_offering(bk, arg, now, *, tenant_id, event_store, tz):
         change["slot_id"] = bk.stable_id("slot", change["starts_at_ms"], title)
     return change
 
-def _sales_inbound(done, body, env, *, tenant_id, event_store):
+def _sales_inbound(done, body, env, *, tenant_id, event_store, effects):
     """Customer free text -> one lead_inbound fact (sales_intelligence); reply is the policy's text."""
     from application.business_flows import sales_inbound as si
-
     reply = str(body.get("reply") or "Спасибо, сообщение получено.")[:1000]
     scope = str(body.get("business_id") or "").strip() or None
     settings = ad.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=scope)).settings
     account = str(body.get("provider_account_id") or "").strip() if scope else ""
+    channel = str(body.get("channel") or "telegram").strip().lower()
+    chat = str(body.get("chat_id") or "").strip()
     ai = settings.get("sales_ai", "off").strip().casefold() in ("on", "1", "true")
     try:
         fact = si.record_message(
             flow_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1",
                           business_id=scope),
-            channel=str(body.get("channel") or "telegram").strip().lower(),
+            channel=channel,
             subject=str(body.get("user_id") or ""),
-            conversation_ref=str(body.get("chat_id") or "").strip() or None,
+            conversation_ref=chat or None,
             name=str(body.get("name") or ""),
-            source_ref=f"telegram-bot:{account}" if account else "managed_bot",
+            source_ref=f"{channel}-bot:{account}" if account else "managed_bot",
             provider_account_id=account or None,
             event_id=str(getattr(env.decision, "correlation_id", "") or getattr(env.decision, "decision_id", "")),
             text=body.get("arg"),
@@ -222,6 +223,13 @@ def _sales_inbound(done, body, env, *, tenant_id, event_store):
         )
     except ValueError:
         fact = None
+    if channel in {"vk", "max"} and scope:
+        if not fact or not account:
+            return {"ok": True}
+        user_id = str(body.get("user_id") or "")
+        return effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+            user_id=user_id, event_type="sales_pipeline@v1",
+            payload={**fact, "tenant_id": tenant_id, "business_id": scope, "user_id": user_id})
     return done(reply, fact)
 
 FOLLOWUP_OPS = frozenset({"followup", "followup_plan", "followup_cancel", "optout", "followup_dispatch"})
@@ -231,7 +239,6 @@ def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id=""
     """Per-lead follow-ups (sales_followups.py); delivery only via the guarded dispatch owner."""
     from application.business_flows import automation_policy as ap
     from application.business_flows import sales_followups as sf
-
     tz = business_timezone(event_store, tenant_id=tenant_id, business_id=business_id)
     try:
         if op == "followup":
@@ -269,7 +276,6 @@ def _destination(camp, *, tenant_id, event_store):
 def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, event_store, tz):
     """Slot promotions (donor ``promotions``): owner creates/refreshes, customer opens/books with attribution."""
     import secrets
-
 
     camps = pm.replay(facts)
     c = cg.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
@@ -919,7 +925,7 @@ def partner_quote_flow(op, arg, facts, known, partner_markup, *, tenant_id, even
 
 
 def dispatch_sales_followups(done, st, op, arg, now, *, body, effects, env, tenant_id, event_store, lead_idempotency_path):
-    from application.business_flows.followup_execution import expected_delivery_key, outcome, receipt_outcome, reserve_followup
+    from application.business_flows.followup_execution import expected_delivery_key, native_context, outcome, receipt_outcome, reserve_followup
 
     # Reconciliation is read-only at the provider boundary. Never dispatch
     # an operation whose previous acceptance is uncertain.
@@ -941,18 +947,15 @@ def dispatch_sales_followups(done, st, op, arg, now, *, body, effects, env, tena
                         "lead_id": lead.lead_id, "followup_id": lead.followup_pending_id})
 
     def dispatch(lead):
-        # No cross-provider guesses and no group-chat delivery. Legacy
-        # Telegram coordinates do not prove a specific provider account.
         scope = str(body.get("business_id") or "").strip()
-        if not scope or lead.source != "telegram" or not lead.customer_id.isdecimal():
+        route = native_context(lead.source, scope, lead.customer_id, lead.conversation_ref, lead.provider_account_id)
+        if not route:
             return "blocked"
-        if lead.conversation_ref != lead.customer_id or not lead.provider_account_id:
-            return "blocked"
-        native_context = {"_provider_native": {"provider_key": "telegram_bot", "business_id": scope,
-            "chat_id": lead.conversation_ref, "provider_account_id": lead.provider_account_id}}
+        if lead.source in {"vk", "max"}:
+            route["_sales_followup"] = {"lead_id": lead.lead_id, "followup_id": lead.followup_id}
         delivery_key = expected_delivery_key(decision_id=env.decision.decision_id,
             correlation_id=env.decision.correlation_id, tenant_id=tenant_id,
-            business_id=scope, lead=lead, track_payload=native_context)
+            business_id=scope, lead=lead, track_payload=route)
         if not delivery_key:
             return "blocked"
         may_send, original_key = reserve_followup(lead_idempotency_path, tenant_id, scope, lead, delivery_key)
@@ -980,7 +983,7 @@ def dispatch_sales_followups(done, st, op, arg, now, *, body, effects, env, tena
             delivery = effects.send_message(decision_id=env.decision.decision_id,
                 correlation_id=env.decision.correlation_id, tenant_id=tenant_id,
                 business_id=scope, user_id=lead.customer_id, text=lead.followup_text,
-                channel=lead.source, track_payload=native_context)
+                channel=lead.source, track_payload=route)
         except Exception:
             delivery = None
         fact = outcome(delivery)
