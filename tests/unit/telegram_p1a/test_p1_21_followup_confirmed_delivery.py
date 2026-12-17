@@ -103,3 +103,48 @@ def test_quiet_hours_and_optout_still_apply(flow):
     flow.run(partial(handle_sales_pipeline, now_ms=NOON), business_id="b1", op="optout", arg="1 | подтвердить")
     assert "Подтверждено провайдером: 0" in later(op="followup_dispatch")[1]
     assert not _state(flow).followup_id
+
+
+def test_verified_inbound_to_crm_followup_and_provider_receipt(flow, tmp_path):
+    """Use the real policy, schema, sales reducer and dispatcher; no live sends."""
+    from application.decision_runtime.flow import build_payload
+    from core.actions.catalog import build_schema_registry
+    from core.policies.telegram.unified_policy import UnifiedTelegramPolicyV3
+    from runtime.messaging.inbound_message import InboundMessage
+    from runtime.messaging.inbound_to_world_state import map_inbound_to_world_state
+
+    state = map_inbound_to_world_state(InboundMessage(
+        tenant_id="t1", user_id="123456", channel="telegram", text="Хочу записаться",
+        transport_message_id="m1", metadata={"chat_id": "123456"},
+        verified_business_id="b1", verified_provider_account_id="77",
+    ))
+    action = UnifiedTelegramPolicyV3().propose(state)
+    assert action.action == "sales_pipeline@v1"
+    _, payload = build_payload(state=state, out=action, pinned_world_model_meta={},
+                               tenant_id="t1", product_id=None, domain=None,
+                               product_version=None, actor_id="123456")
+    build_schema_registry().validate(action.action, payload)
+    path = str(tmp_path / "followup-idempotency.jsonl")
+    sales = partial(flow.run, partial(handle_sales_pipeline, now_ms=NOON, lead_idempotency_path=path))
+    sales(**payload)
+    sales(business_id="b1", op="followup_plan", arg="1 | 1 | Напоминаю о записи")
+    planned = _state(flow).followup_id
+    assert planned
+    sales(**payload)
+    assert _state(flow).followup_id == planned
+    assert sum(e["payload"].get("step") == "lead_inbound" for e in flow.store.events) == 1
+
+    _track(flow)
+    _provider_send(flow)
+    later = partial(flow.run, partial(handle_sales_pipeline, now_ms=NOON + 2 * H, lead_idempotency_path=path))
+    _, result = later(business_id="b1", op="followup_dispatch")
+    assert "Подтверждено провайдером: 1" in result
+    later(business_id="b1", op="followup_dispatch")
+    delivery, = [m for m in flow.effects.sent if m["text"] == "Напоминаю о записи"]
+    assert delivery["track_payload"]["_provider_native"] == {
+        "provider_key": "telegram_bot", "business_id": "b1",
+        "chat_id": "123456", "provider_account_id": "77",
+    }
+    assert not _state(flow).followup_id
+    settled, = [e["payload"] for e in flow.store.events if e["payload"].get("step") == "followup_settled"]
+    assert settled["delivery_ref"] == "provider-message-1"
