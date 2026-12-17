@@ -122,7 +122,7 @@ def test_full_chain_targets_creative_publish_readback(direct):
     direct.http.calls.clear()
     text, fact = _op(facts, approvals, "ad_publish", "1", fx)
     assert fact["step"] == "ad_publish_authorized" and fact["publication"] == {"status": "verified", "provider_object_id": "109"}
-    assert "подтверждено кабинетом" in text
+    assert "объявление принято и включено" in text and "Показы не проверены" in text
     assert [(c[0], c[1]) for c in direct.http.calls] == [("clients", "get"), ("campaigns", "get"), ("adgroups", "get"), ("ads", "add"), ("ads", "get")]
     assert all(c[2] == "acc" and c[3] == "Bearer secret-token" for c in direct.http.calls)
     assert [call.kwargs["event_type"] for call in direct.sink.emit.call_args_list] == ["ads_plan_acceptance_observed", "ads_publication_verified"]
@@ -262,3 +262,25 @@ def test_ui_and_telegram_use_the_executor_only():
     tg = (ROOT / "core/policies/telegram/routes/business_flow_routes.py").read_text(encoding="utf-8")
     for cmd in ("/ad_targets", "/ad_target", "/ad_creative", "/ad_status"):
         assert f'"{cmd}": ("business_admin@v1"' in tg
+
+
+def test_cabinet_projection_shows_only_its_drafts_and_verified_status():
+    copy = "Консультация | Запись | https://example.org/book"
+    a, b = [dict(ap.draft(copy, business_id=scope), business_id=scope) for scope in ("a", "b")]
+    checked = {"step": "ad_publication_checked", "publication": {"status": "verified", "provider_object_id": "109"}}
+    facts = [ap.draft(copy), a, b, dict(checked, draft_id=a["draft_id"], business_id="a")]
+    assert [(r["draft_id"], r["publication"]) for r in routes.direct_cabinet_view(facts, business_id="a")["drafts"]] == [
+        (a["draft_id"], checked["publication"]),
+    ]
+    assert [(r["draft_id"], r["publication"]) for r in routes.direct_cabinet_view(facts, business_id="b")["drafts"]] == [
+        (b["draft_id"], None),
+    ]
+
+
+def test_unconfirmed_provider_receipt_never_claims_publication_or_no_spend():
+    text, record = ap.publication_outcome({"result": {"status": "blocked", "reason": "publication_outcome_ambiguous"}})
+    assert record["status"] == "blocked" and "не подтверждена" in text and "Деньги не тратятся" not in text
+    text, record = ap.publication_outcome({"result": {"status": "blocked", "reason": "verification_evidence_persistence_failed",
+                                                    "provider_object_id": "109"}})
+    assert record["status"] == "pending" and record["provider_object_id"] == "109"
+    assert "/ad_status" in text

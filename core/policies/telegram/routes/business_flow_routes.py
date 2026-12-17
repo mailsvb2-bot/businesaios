@@ -274,9 +274,8 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     cap = 2400 if op in {"message_in", "send"} else (1200 if op in {"event_schedule", "quote", "ai_draft"} else 200)
     if op.startswith("xp_uiii_") and len(args) > cap:
         return None  # Reject rather than silently truncate public keys or rights.
-    # P4-1b: Direct ops run against one business-bound cabinet connection: same trusted scope as sales.
-    direct = op in {"ad_targets", "ad_target", "ad_creative", "ad_status", "ad_publish"}
-    scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or direct or op.startswith(("xp_", "post")) else {}
+    scoped = op.startswith(("ad_", "xp_", "post")) or op in {"adproject", "approvals", "approve", "reject", "revoke"}
+    scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or scoped else {}
     if action == "bookings@v1":  # P5-7: owner ops may use the stored selection; customer ops verified ingress only
         scope = trusted_sales_business_scope(ctx, owner=owner_only or op == "home_owner")
     partner_source = ({"channel": str(session.get("channel") or "telegram"),

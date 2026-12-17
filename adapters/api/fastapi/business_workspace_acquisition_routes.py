@@ -60,7 +60,7 @@ def direct_cabinet_view(payloads: list[dict[str, Any]], *, business_id: str) -> 
         elif p.get('business_id') == business_id and p.get('step') == 'ad_cabinet_groups':
             groups[f"{p['account_id']}|{p['campaign_id']}"] = list(p.get('ad_groups') or [])
     drafts = [{'draft_id': d.draft_id, 'title': d.title, 'status': d.status, 'target': d.target, 'creative': d.creative,
-               'publication': d.publication} for d in ap.replay(payloads).values()]
+               'publication': d.publication} for d in ap.replay(payloads, business_id=business_id).values()]
     return {'campaigns': campaigns, 'ad_groups': groups, 'drafts': drafts}
 
 
@@ -196,7 +196,7 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
             from headless.acquisition_execution import promotion_apply_plan
             try:
                 plan = promotion_apply_plan(preview=preview, ad=body.get('ad') or {},
-                                            min_weekly_minor=int(env_str('BUSINESAIOS_AD_MIN_WEEKLY_MINOR', '30000') or 30000),
+                                            min_weekly_minor=int(env_str('BUSINESAIOS_AD_MIN_WEEKLY_MINOR', '30000') or 30000), business_id=business_id,
                                             target=(body.get('target') or {}) if direct is not None else None,
                                             creative=(body.get('creative') or {}) if direct is not None else None)
             except ValueError as exc:

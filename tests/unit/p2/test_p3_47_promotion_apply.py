@@ -98,3 +98,16 @@ def test_ui_runs_steps_via_actions_execute_behind_flag():
     assert 'VITE_BAI_PROMOTION_APPLY === "true"' in ui and "onExecute" in ui and "owner_approves_exact_cap" in ui
     app = (ROOT / "frontend/src/App.jsx").read_text(encoding="utf-8")
     assert "onExecute={(body, key) => postJson(actionExecuteUrl" in app
+
+
+def test_promotion_plan_draft_id_matches_existing_owner_for_the_selected_business():
+    from headless.acquisition_execution import promotion_apply_plan
+
+    data = {"preview": {"provider": "yandex_direct", "weekly_cap_minor": 50_000},
+            "ad": {"title": "Семинар", "text": "Запись", "url": "https://example.org/book"},
+            "min_weekly_minor": 30_000}
+    a, b = [promotion_apply_plan(**data, business_id=scope) for scope in ("a", "b")]
+    assert a["draft_id"] != b["draft_id"] and a["approval_id"] != b["approval_id"]
+    assert a["draft_id"] == ap.draft(a["operations"][0]["arg"], business_id="a")["draft_id"]
+    assert a["operations"][-1]["arg"] == a["draft_id"]
+    assert not a["execution_allowed"] and not a["spend_authorized"] and not a["provider_contacted"]

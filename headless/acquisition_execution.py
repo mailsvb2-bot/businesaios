@@ -76,7 +76,7 @@ from application.business_flows.projection import stable_id  # noqa: E402
 
 
 def promotion_apply_plan(*, preview: Mapping[str, Any], ad: Mapping[str, Any], min_weekly_minor: int,
-                         target: Mapping[str, Any] | None = None, creative: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                         target: Mapping[str, Any] | None = None, creative: Mapping[str, Any] | None = None, business_id: str = "") -> dict[str, Any]:
     """P3-47: the governed apply plan; pure. Every step is a business_admin@v1 op that runs through
     /actions/execute -> DecisionCore -> executor: ad draft -> exact-cap approval request -> owner approve ->
     executor publish (publish_decision + the canonical reviewed ads gateway). Nothing is executed here."""
@@ -87,7 +87,7 @@ def promotion_apply_plan(*, preview: Mapping[str, Any], ad: Mapping[str, Any], m
     if not isinstance(ad, Mapping) or set(ad) != {'title', 'text', 'url'}:
         raise ValueError('promotion_ad_fields_invalid')
     title, text, url = (" ".join(str(ad[k] or '').split()) for k in ('title', 'text', 'url'))
-    drafted = ap.draft(f"{title} | {text} | {url}")
+    drafted = ap.draft(f"{title} | {text} | {url}", business_id=business_id)
     cap = int(preview['weekly_cap_minor'])
     if cap < int(min_weekly_minor):
         raise ValueError('promotion_weekly_cap_below_minimum')

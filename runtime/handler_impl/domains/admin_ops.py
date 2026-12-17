@@ -277,13 +277,8 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
                               "next_contact_at_ms": lead.next_contact_at_ms, "updated_at_ms": lead.updated_at_ms})
 
 
-DIRECT_OPS = frozenset({"ad_targets", "ad_target", "ad_creative", "ad_status"})
-
-
 def _direct_ad_op(body, effects, env, drafts, approvals, op, arg):
-    """P4-1: Yandex Direct steps of business_admin@v1 (after DecisionCore, in the executor). Reads go through
-    AdsReadService, the image upload and the publish through the executor ad provider -> the same AdsWriteGateway.
-    Returns (owner text, one business_admin fact or None). Flag BAI_ADS_PER_CONNECTION_READINESS_ENABLED."""
+    """Route cabinet reads and writes through the existing guarded ads runtime."""
     from application.business_flows import ad_proposals as ap
     from application.business_flows.projection import stable_id
 
@@ -380,11 +375,14 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None
     from interfaces.ads.registry import CONNECTORS
     from runtime.handler_impl.domains.business_catalog_ops import _creatives_text, _trials
     from runtime.platform.config.env_flags import env_str
-    drafts = ap.replay(facts_)
+    business = str(body.get("business_id") or "")
+    drafts = ap.replay(facts_, business_id=business)
+    if business and op in {"ad_consent", "ad_edit", "ad_stats", "ad_target", "ad_creative", "ad_status", "ad_publish"} and arg.partition("|")[0].strip() not in drafts:
+        raise ValueError("укажите код черновика из /ads")
     if op == "ad_draft":
-        ch = ap.draft(arg)
+        ch = ap.draft(arg, business_id=business)
         return done(
-            "📝 Черновик рекламы сохранён. Дальше: /ad_consent N | 5000 RUB", None if ch["draft_id"] in drafts else ch
+            f"📝 Черновик рекламы: {ch['draft_id']}. Дальше: /ad_consent {ch['draft_id']} | 5000 RUB", None if ch["draft_id"] in drafts else ch
         )
     if op == "ad_consent":
         floor = int(env_str("BUSINESAIOS_AD_MIN_WEEKLY_MINOR", "30000") or 30000)
@@ -398,11 +396,11 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None
         if op == "ad_stats":
             return done("📈 Статистика записана. /ad_report", aa.record(drafts, arg))
         leads = list(sl_replay().leads.values())
-        return done(aa.report(drafts, aa.replay(facts_), leads))
+        return done(aa.report(drafts, aa.replay(ap.business_facts(facts_, business)), leads, scoped=bool(business)))
     if op == "ad_creatives":  # advisory only: never changes provider budget/allocation
         return done(_creatives_text(arg))
     if op.startswith("ad_trial"):
-        return done(*_trials(op, arg, facts_))
+        return done(*_trials(op, arg, ap.business_facts(facts_, business)))
     from runtime.ads.connector_wiring import per_connection_readiness_enabled
 
     if (op in {"ad_targets", "ad_target", "ad_creative", "ad_status", "ad_publish"} and per_connection_readiness_enabled()
@@ -413,7 +411,7 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None
         ready = bool(truth["production_ready"]) and bool(truth["requires_human_approval"])
         text, ch = ap.publish_decision(ap.by_ref(drafts, arg), st.approvals, production_ready=ready)
         return done(text, ch)
-    return done(ap.list_text(drafts, st.approvals))
+    return done(ap.list_text(drafts, st.approvals, scoped=bool(business)))
 
 
 # --- P5-7: bookings@v1 in one trusted business (same stored selection key as main's sales gate). ---
