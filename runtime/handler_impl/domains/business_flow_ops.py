@@ -692,27 +692,17 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         if op.startswith("post"):
             from application.business_flows import publications as pb
 
-            pubs, now = ( pb.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")), now_ms or _now_ms(), )
-            tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))
-            if op == "posts":
-                due = pb.due(pubs, now_ms=now)
-                return done( "🗓 Календарь публикаций\n" + "\n".join(pb.calendar_lines(pubs, tz=tz))
-                    + (f"\n⏰ Пора опубликовать: {len(due)}" if due else "")
-                )
-            if op == "post_add":
-                ch = pb.draft(pubs, arg, now_ms=now)
-                return done("📝 Черновик сохранён" if ch else "📝 Такой черновик уже есть", ch)
-            if op == "post_schedule":
-                ch = pb.schedule(pubs, arg, now_ms=now, tz=tz)
-                return done(f"🗓 Запланировано на {pb.fmt_ts(ch['at_ms'], tz)} {bk.zone_label(tz)} (опубликуете вы сами — напомню в /posts)", ch)
-            ch = pb.transition(pubs, op.removeprefix("post_"), arg, now_ms=now)
-            return done( { "post_unschedule": "↩️ Снято с расписания", "post_publish": "✅ Отмечено как опубликованное",
-                    "post_retire": "🗄 В архиве",
-                }[op]
-                if ch
-                else "🗄 Уже в архиве",
-                ch,
-            )
+            bound, requested = current_execution_business_id(), str(body.get("business_id") or "").strip()
+            scope = bound or requested
+            if (bound and requested and bound != requested
+                    or not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage")
+                    or scope and scope not in member_businesses(event_store, tenant_id=tenant_id, actor=required_str(body, "user_id"))):
+                return {"ok": False, "status": "rejected", "reason": "publication_business_access_denied"}
+            if scope and op not in {"posts", "post_add"} and not arg.startswith("pub_"):
+                return done("Укажите код публикации из /posts, не порядковый номер.")
+            text, change = pb.handle(op, arg, admin_facts, business_id=scope, now_ms=now_ms or _now_ms(),
+                                     tz=business_timezone(event_store, tenant_id=tenant_id, business_id=scope))
+            return done(text, change)
         if op == "approvals":
             rows = [ad.format_approval(i, a) for i, a in enumerate(st.approvals.values(), 1)]
             return done("🧾 Действия автоматизации на подтверждение\n" + ("\n".join(rows) or "Нет запросов."))

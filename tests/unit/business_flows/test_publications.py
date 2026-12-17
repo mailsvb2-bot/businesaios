@@ -55,3 +55,38 @@ def test_audit_newest_first(flow) -> None:
     run(op="price", arg="Йога | 1500 RUB")
     text = run(op="audit", arg="")[1]
     assert text.index("price_set") < text.index("setting_set")
+
+
+def test_publication_calendar_is_scoped_and_transitions_use_stable_id(flow, monkeypatch):
+    from runtime.handler_impl.domains import business_flow_ops
+
+    monkeypatch.setattr(business_flow_ops, "member_businesses", lambda *_, **__: {"a": "A", "b": "B"})
+    run = partial(flow.run, partial(handle_business_admin, now_ms=NOW))
+    run(op="post_add", arg="telegram До выбора | старый черновик")
+    run(business_id="a", op="post_add", arg="vk Анонс А | текст")
+    run(business_id="b", op="post_add", arg="vk Анонс А | текст")
+    key_a = next(e["payload"]["pub_id"] for e in flow.store.events if e["payload"].get("business_id") == "a")
+    key_b = next(e["payload"]["pub_id"] for e in flow.store.events if e["payload"].get("business_id") == "b")
+    assert key_a != key_b
+    assert key_a in run(business_id="a", op="posts")[1]
+    assert key_b not in run(business_id="a", op="posts")[1]
+    assert "До выбора" not in run(business_id="a", op="posts")[1]
+    assert key_a not in run(op="posts")[1]
+    assert "не порядковый номер" in run(business_id="a", op="post_publish", arg="1")[1]
+    assert "Не получилось" in run(business_id="a", op="post_publish", arg=key_b)[1]
+    run(business_id="a", op="post_publish", arg=key_a)
+    assert "Отмечена владельцем" in run(business_id="a", op="posts")[1]
+    assert "Отмечена владельцем" not in run(business_id="b", op="posts")[1]
+    outcome, _ = run(business_id="other", op="post_add", arg="vk Закрыто | текст")
+    assert outcome == {"ok": False, "status": "rejected", "reason": "publication_business_access_denied"}
+
+
+def test_publication_command_uses_existing_owner_business_selection():
+    from types import SimpleNamespace
+
+    from core.policies.telegram.routes.business_flow_routes import handle_business_flow_routes
+
+    ctx = SimpleNamespace(cmd="/posts", args="", is_admin=True, callback_data="", callback_query_id="",
+                          settings={"sales:business": {"business_id": "biz-b"}})
+    action = handle_business_flow_routes(ctx, user_id="u1")
+    assert action.action == "business_admin@v1" and action.payload["business_id"] == "biz-b"
