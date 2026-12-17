@@ -928,27 +928,30 @@ def partner_quote_flow(op, arg, facts, known, partner_markup, *, tenant_id, even
 def dispatch_sales_followups(done, st, op, arg, now, *, body, effects, env, tenant_id, event_store, lead_idempotency_path):
     from application.business_flows.followup_execution import expected_delivery_key, native_context, outcome, receipt_outcome, reserve_followup
 
-    # Reconciliation is read-only at the provider boundary. Never dispatch
-    # an operation whose previous acceptance is uncertain.
-    if op == "followup_dispatch":
-        from runtime.platform.delivery_state import get_receipt
+    from runtime.platform.delivery_state import get_receipt
 
-        scope = str(body.get("business_id") or "").strip()
+    scope = str(body.get("business_id") or "").strip()
+
+    def reconciled(key, recipient):
+        return receipt_outcome(get_receipt(key), tenant_id=tenant_id,
+            business_id=scope, recipient=recipient, delivery_key=key)
+
+    def record(lead_id, followup_id, recipient, fact):
+        return effects.track_event(decision_id=env.decision.decision_id,
+            correlation_id=env.decision.correlation_id, user_id=recipient,
+            event_type="sales_pipeline@v1", payload={
+                "lead_id": lead_id, "followup_id": followup_id, "business_id": scope,
+                "tenant_id": tenant_id, "user_id": recipient, **fact})
+
+    # Read-only at the provider boundary. Never resend an uncertain operation.
+    if op == "followup_dispatch" and scope:
         for lead in st.leads.values():
-            if not scope or not lead.followup_pending_id or not lead.followup_pending_key or not lead.followup_pending_recipient:
-                continue
-            fact = receipt_outcome(get_receipt(lead.followup_pending_key),
-                tenant_id=tenant_id, business_id=scope, recipient=lead.followup_pending_recipient,
-                delivery_key=lead.followup_pending_key)
-            if fact is not None:
-                effects.track_event(decision_id=env.decision.decision_id,
-                    correlation_id=env.decision.correlation_id, user_id=lead.followup_pending_recipient,
-                    event_type="sales_pipeline@v1", payload={**fact, "business_id": scope,
-                        "tenant_id": tenant_id, "user_id": lead.followup_pending_recipient,
-                        "lead_id": lead.lead_id, "followup_id": lead.followup_pending_id})
+            if lead.followup_pending_id and lead.followup_pending_key and lead.followup_pending_recipient:
+                fact = reconciled(lead.followup_pending_key, lead.followup_pending_recipient)
+                if fact is not None:
+                    record(lead.lead_id, lead.followup_pending_id, lead.followup_pending_recipient, fact)
 
     def dispatch(lead):
-        scope = str(body.get("business_id") or "").strip()
         route = native_context(lead.source, scope, lead.customer_id, lead.conversation_ref, lead.provider_account_id)
         if not route:
             return "blocked"
@@ -963,22 +966,13 @@ def dispatch_sales_followups(done, st, op, arg, now, *, body, effects, env, tena
         if not original_key:
             return "pending"
         delivery_key = original_key
-        base = {"lead_id": lead.lead_id, "followup_id": lead.followup_id,
-                "business_id": scope, "tenant_id": tenant_id, "user_id": lead.customer_id}
-        def record(fact):
-            return effects.track_event(decision_id=env.decision.decision_id,
-                correlation_id=env.decision.correlation_id, user_id=lead.customer_id,
-                event_type="sales_pipeline@v1", payload={**base, **fact})
-        recorded = record({"step": "followup_started", "delivery_key": delivery_key, "recipient": lead.customer_id})
-        if not isinstance(recorded, dict) or recorded.get("ok") is not True:
+        identity = (lead.lead_id, lead.followup_id, lead.customer_id)
+        started = record(*identity, {"step": "followup_started", "delivery_key": delivery_key, "recipient": lead.customer_id})
+        if not isinstance(started, dict) or started.get("ok") is not True:
             return "pending"
         if not may_send:
-            from runtime.platform.delivery_state import get_receipt
-            fact = receipt_outcome(get_receipt(delivery_key), tenant_id=tenant_id,
-                business_id=scope, recipient=lead.customer_id, delivery_key=delivery_key)
-            if fact is None:
-                return "pending"
-            saved = record(fact)
+            fact = reconciled(delivery_key, lead.customer_id)
+            saved = record(*identity, fact) if fact is not None else None
             return "settled" if isinstance(saved, dict) and saved.get("ok") is True else "pending"
         try:
             delivery = effects.send_message(decision_id=env.decision.decision_id,
@@ -991,10 +985,9 @@ def dispatch_sales_followups(done, st, op, arg, now, *, body, effects, env, tena
         if fact.get("delivery_key") != delivery_key:
             fact = {"step": "followup_pending", "reason": "receipt_key_unconfirmed",
                     "delivery_key": delivery_key}
-        saved = record(fact)
+        saved = record(*identity, fact)
         return "settled" if (fact["step"] == "followup_settled" and
                              isinstance(saved, dict) and saved.get("ok") is True) else "pending"
 
     return _followups(done, st, op, arg, now, tenant_id=tenant_id,
-                      event_store=event_store, business_id=str(body.get("business_id") or ""),
-                      dispatch=dispatch)
+                      event_store=event_store, business_id=scope, dispatch=dispatch)
