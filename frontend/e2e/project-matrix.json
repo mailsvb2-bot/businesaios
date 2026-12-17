@@ -52,7 +52,7 @@
       "title": "event landing owner journey: draft stays private, publish becomes public, unpublish revokes access",
       "file": "event-landing-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "64975198383ec0d3a3c9d28c493489c4a307fb3172ebfca9ccb15ae1c5210b95"
+      "source_sha256": "6d3b8436fbe1373351b0eba76573e46262ab6f943b0565a552b627ca3bec4f8a"
     },
     {
       "id": "support_operator_claim_resolve",
