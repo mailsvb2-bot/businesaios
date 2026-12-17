@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from application.business_flows import sales as sl, sales_followups as sf
+from application.business_flows import sales as sl
+from application.business_flows import sales_followups as sf
 
 CANON_COCKPIT_SALES = True
 S = sl.Stage

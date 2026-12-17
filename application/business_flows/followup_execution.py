@@ -1,4 +1,5 @@
 """Executor-side reservation for sales follow-ups. A completed claim means reserved, not sent."""
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -98,7 +99,6 @@ def validate_approved_followup(event_store, tenant_id, business_id, provider_key
     from application.business_flows import sales, sales_followups
     from application.business_flows.projection import flow_payloads
     from application.organization.registry import business_timezone
-    from time import time
     facts = flow_payloads(event_store, tenant_id=tenant_id, business_id=business_id, event_type='sales_pipeline@v1')
     lead = sales.replay(facts).leads.get(followup.get('lead_id'))
     if (not lead or not lead.followup_id or lead.followup_id != followup.get('followup_id')
@@ -110,7 +110,7 @@ def validate_approved_followup(event_store, tenant_id, business_id, provider_key
             or provider_payload.get('peer_id' if lead.source == 'vk' else 'chat_id') != lead.conversation_ref
             or str(provider_payload.get('message') or provider_payload.get('text') or '') != lead.followup_text):
         raise RuntimeError('sales_followup_approved_route_mismatch')
-    now = int(time() * 1000)
+    now = int(time.time() * 1000)
     tz = business_timezone(event_store, tenant_id=tenant_id, business_id=business_id)
     if now < lead.followup_due_ms or sales_followups.shift_out_of_night(now, tz) != now:
         raise RuntimeError('sales_followup_outside_send_window')
