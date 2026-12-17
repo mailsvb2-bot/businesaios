@@ -170,7 +170,7 @@ def register_public_api_routes(
         business_memory_handlers=business_memory_handlers,
         governance_advanced_handlers=governance_advanced_handlers,
         enforce_public_security=enforce_public_security,
-        owner_action_draft_projector=owner_action_draft_projector,
+        owner_action_draft_projector=owner_action_draft_projector, auth_bundle=auth_bundle,
     )
     if dependency_container is not None:
         @router.get('/providers/webhook/{tenant_id}/{business_id}/{provider_key}', tags=['provider-runtime'])
@@ -405,7 +405,7 @@ def register_public_api_routes(
                 purchases=commercial_purchases, checkout=commercial_checkout,
                 context_reader=commercial_context, settlement=commercial_settlement,
                 paid_access=commercial_paid_access,
-                provider_handlers=provider_handlers, customers=canonical_customers,
+                provider_handlers=provider_handlers,
                 scene_agent=getattr(dependency_container, "marketing_llm_agent", lambda: None)(),
                 event_store=event_store,
                 partner_registry=PartnerRegistry(

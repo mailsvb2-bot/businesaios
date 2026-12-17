@@ -19,7 +19,7 @@ from application.business_flows import bookings as bk
 from application.business_flows import ladder as ld
 from application.business_flows import partners as pt
 from application.business_flows import admin as ad
-from application.business_flows import sales as sl
+from application.business_flows import followup_execution, sales as sl
 from application.organization.registry import active_businesses
 from core.admin import roles_read_model as rr
 from runtime.execution.context import current_execution_business_id
@@ -31,7 +31,6 @@ from runtime.handler_impl.domains.business_catalog_ops import (
     CHANNEL_OPS,
     COMMERCE_OPS,
     EVENT_OPS,
-    FOLLOWUP_OPS,
     PANEL_OPS,
     PROMO_OPS,
     XP_OPS,
@@ -916,8 +915,8 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
 
     if op == "inbound":
         return _sales_inbound(done, body, env, tenant_id=tenant_id, event_store=event_store, effects=effects)
-    if op in FOLLOWUP_OPS:
-        return catalog_ops.dispatch_sales_followups(done, st, op, arg, now, body=body, effects=effects,
+    if op in followup_execution.FOLLOWUP_OPS:
+        return followup_execution.dispatch_sales_followups(done, st, op, arg, now, body=body, effects=effects,
             env=env, tenant_id=tenant_id, event_store=event_store, lead_idempotency_path=lead_idempotency_path)
     try:
         if op == "add":

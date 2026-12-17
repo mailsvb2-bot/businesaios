@@ -51,14 +51,25 @@ function workKey() {
 }
 
 /** D1: lead work through DecisionCore + executor (sales_pipeline@v1 crm_* ops) into LeadRegistry. */
-function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone }) {
+function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFollowupApproval }) {
   const [assignee, setAssignee] = useState("");
   const [note, setNote] = useState("");
+  const [followup, setFollowup] = useState("");
+  const [acceptedFollowup, setAcceptedFollowup] = useState("");
   const [stage, setStage] = useState(lead.sales_stage || "new");
   const [nextAt, setNextAt] = useState("");
   const [status, setStatus] = useState("");
   const pending = useRef(null);
   const sending = useRef(false);
+  const checkFollowup = async (key) => {
+    try {
+      if (await findFollowupApproval(key, lead.lead_id)) {
+        setStatus("Запрос передан в «Согласования». Сообщение не отправлено.");
+        return;
+      }
+    } catch { /* The action was accepted; do not resubmit if the read failed. */ }
+    setStatus("Команда принята, но согласование ещё не подтверждено. Проверьте очередь.");
+  };
   const run = async (op, data) => {
     if (sending.current) return;
     sending.current = true;
@@ -70,6 +81,13 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone }) {
         payload: { tenant_id: work.tenant_id, user_id: work.actor_id, business_id: work.business_id, channel: "web", op,
           arg: JSON.stringify({ lead_id: lead.lead_id, ...data }) },
       }, { ...auth, "X-Idempotency-Key": pending.current.key, "X-Action-ID": pending.current.key });
+      if (op === "crm_followup" && outcome?.status === "accepted") {
+        const key = pending.current.key;
+        setAcceptedFollowup(key);
+        setStatus("Команда принята. Проверяем, появилось ли согласование.");
+        await checkFollowup(key);
+        return;
+      }
       const ok = String(outcome?.status || "").toLowerCase() === "ok" || outcome?.ok === true;
       setStatus(ok ? "Сохранено." : `Не сохранено: ${outcome?.reason || outcome?.status || "отказ"}`);
       pending.current = null;
@@ -80,6 +98,15 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone }) {
   };
   return (
     <div className="recovery-box" aria-label="Работа с лидом">
+      {work.ops.includes("crm_followup") && ["telegram", "vk", "max"].includes(lead.channel) ? (
+        <form onSubmit={(e) => { e.preventDefault(); if (followup.trim()) void run("crm_followup", { text: followup.trim() }); }}>
+          <label>Сообщение в исходный диалог<textarea value={followup} maxLength={1000} required disabled={Boolean(acceptedFollowup)}
+            onChange={(e) => setFollowup(e.target.value)} /></label>
+          <button type="submit" className="ghost" disabled={Boolean(acceptedFollowup)}>Запросить согласование</button>
+          {acceptedFollowup ? <button type="button" className="ghost" onClick={() => void checkFollowup(acceptedFollowup)}>Проверить очередь</button> : null}
+        </form>
+      ) : null}
+      {work.ops.includes("crm_take") ? <>
       <p>Ответственный: {lead.assignee || "не назначен"} · Следующий контакт: {lead.next_contact_at_ms ? new Date(lead.next_contact_at_ms).toLocaleString("ru-RU") : "не задан"}</p>
       <button type="button" className="primary" onClick={() => void run("crm_take", {})}>Взять в работу</button>
       <form onSubmit={(e) => { e.preventDefault(); void run("crm_assign", { assignee: assignee.trim() }); }}>
@@ -98,6 +125,7 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone }) {
         <button type="submit" className="ghost">{nextAt ? "Запланировать" : "Снять"}</button>
       </form>
       {(lead.notes || []).length ? <ul>{lead.notes.map((n, i) => <li key={i}><small>{new Date(n.at_ms).toLocaleString("ru-RU")} · {n.by || "—"}:</small> {n.text}</li>)}</ul> : null}
+      </> : null}
       {status ? <p role="status">{status}</p> : null}
     </div>
   );
@@ -105,7 +133,7 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone }) {
 
 /** Owner-side read/write journey; every money and delivery statement comes from canonical server owners. */
 export function CommercialSalesWorkspace({
-  apiBase, apiKey, tenantId, businessId, getJson, postJson
+  apiBase, apiKey, tenantId, businessId, getJson, postJson, findFollowupApproval
 }) {
   const endpoint = apiBase.replace(/\/$/, "") + commercialPath;
   const auth = useMemo(() => headersFor(apiKey), [apiKey]);
@@ -483,7 +511,7 @@ export function CommercialSalesWorkspace({
               <small> Клиент: {lead.customer_id} · Диалог: {lead.conversation_id}</small>
               {leadWork && lead.lifecycle_status === "active" && focusedLead === lead.lead_id ? (
                 <LeadWorkControls lead={lead} work={leadWork} apiBase={apiBase} auth={auth} postJson={postJson}
-                  onDone={() => void refresh()} />
+                  onDone={() => void refresh()} findFollowupApproval={findFollowupApproval} />
               ) : null}
               {focusedLead === lead.lead_id && leadContextError ? (
                 <div className="error-box inline-error" role="alert">{leadContextError}</div>

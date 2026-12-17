@@ -13,7 +13,7 @@ from application.business_flows import owner_panels as op_
 from application.business_flows import promotions as pm
 from application.business_flows import sales as sl
 from application.business_flows.projection import flow_payloads, flow_rows
-from application.organization.registry import OrganizationRegistry, business_organization, business_timezone
+from application.organization.registry import OrganizationRegistry, business_organization
 from runtime.messaging_policy_alert_subscriptions.settings_key import SETTING_KEY
 from runtime.messaging_policy_alert_subscriptions.settings_value_builder import canonical_alert_subscriptions_value
 from runtime.platform.config.env_flags import env_str
@@ -231,37 +231,6 @@ def _sales_inbound(done, body, env, *, tenant_id, event_store, effects):
             user_id=user_id, event_type="sales_pipeline@v1",
             payload={**fact, "tenant_id": tenant_id, "business_id": scope, "user_id": user_id})
     return done(reply, fact)
-
-FOLLOWUP_OPS = frozenset({"followup", "followup_plan", "followup_cancel", "optout", "followup_dispatch"})
-
-
-def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id="", dispatch):
-    from application.business_flows import automation_policy as ap
-    from application.business_flows import sales_followups as sf
-    tz = business_timezone(event_store, tenant_id=tenant_id, business_id=business_id)
-    try:
-        if op == "followup":
-            if not arg:
-                return done(f"✉️ К отправке: {len(sf.due(st, now_ms=now))}. Откройте карточку лида для плана; /send_followups — обработать готовые.")
-            lead = sl.pick(st, arg)
-            return done(f"✉️ Напоминание клиенту {lead.name}\n\n{sf.status(lead)}")
-        if op == "followup_plan":
-            return done("✉️ Напоминание запланировано", sf.plan(st, arg, now_ms=now, tz=tz))
-        if op == "followup_cancel":
-            return done("✖️ Напоминание отменено", sf.cancel(st, arg))
-        if op == "optout":
-            return done("🚫 Клиенту больше не пишем по этому каналу", sf.optout(st, arg))
-    except ValueError as exc:
-        return done(f"⚠️ Не получилось: {exc}")
-    if ap.in_quiet_hours(now, tz):
-        return done("🌙 Сейчас тихие часы (22:00–08:00), отправка отложена.")
-    due = sf.due(st, now_ms=now)
-    sent = pending = 0
-    for x in due:
-        result = dispatch(x)
-        sent += result == "settled"
-        pending += result == "pending"
-    return done(f"Подтверждено провайдером: {sent}; требуют сверки: {pending}; всего: {len(due)}.")
 
 PROMO_OPS = frozenset({"promote", "promotions", "promo_open", "promo_book"})
 
@@ -923,71 +892,3 @@ def partner_quote_flow(op, arg, facts, known, partner_markup, *, tenant_id, even
             return done(text, change, partner_markup)
         except (ValueError, LookupError, PermissionError) as exc:
             return done(f"🤝 Не получилось: {exc}", None, partner_markup)
-
-
-def dispatch_sales_followups(done, st, op, arg, now, *, body, effects, env, tenant_id, event_store, lead_idempotency_path):
-    from application.business_flows.followup_execution import expected_delivery_key, native_context, outcome, receipt_outcome, reserve_followup
-
-    from runtime.platform.delivery_state import get_receipt
-
-    scope = str(body.get("business_id") or "").strip()
-
-    def reconciled(key, recipient):
-        return receipt_outcome(get_receipt(key), tenant_id=tenant_id,
-            business_id=scope, recipient=recipient, delivery_key=key)
-
-    def record(lead_id, followup_id, recipient, fact):
-        return effects.track_event(decision_id=env.decision.decision_id,
-            correlation_id=env.decision.correlation_id, user_id=recipient,
-            event_type="sales_pipeline@v1", payload={
-                "lead_id": lead_id, "followup_id": followup_id, "business_id": scope,
-                "tenant_id": tenant_id, "user_id": recipient, **fact})
-
-    # Read-only at the provider boundary. Never resend an uncertain operation.
-    if op == "followup_dispatch" and scope:
-        for lead in st.leads.values():
-            if lead.followup_pending_id and lead.followup_pending_key and lead.followup_pending_recipient:
-                fact = reconciled(lead.followup_pending_key, lead.followup_pending_recipient)
-                if fact is not None:
-                    record(lead.lead_id, lead.followup_pending_id, lead.followup_pending_recipient, fact)
-
-    def dispatch(lead):
-        route = native_context(lead.source, scope, lead.customer_id, lead.conversation_ref, lead.provider_account_id)
-        if not route:
-            return "blocked"
-        if lead.source in {"vk", "max"}:
-            route["_sales_followup"] = {"lead_id": lead.lead_id, "followup_id": lead.followup_id}
-        delivery_key = expected_delivery_key(decision_id=env.decision.decision_id,
-            correlation_id=env.decision.correlation_id, tenant_id=tenant_id,
-            business_id=scope, lead=lead, track_payload=route)
-        if not delivery_key:
-            return "blocked"
-        may_send, original_key = reserve_followup(lead_idempotency_path, tenant_id, scope, lead, delivery_key)
-        if not original_key:
-            return "pending"
-        delivery_key = original_key
-        identity = (lead.lead_id, lead.followup_id, lead.customer_id)
-        started = record(*identity, {"step": "followup_started", "delivery_key": delivery_key, "recipient": lead.customer_id})
-        if not isinstance(started, dict) or started.get("ok") is not True:
-            return "pending"
-        if not may_send:
-            fact = reconciled(delivery_key, lead.customer_id)
-            saved = record(*identity, fact) if fact is not None else None
-            return "settled" if isinstance(saved, dict) and saved.get("ok") is True else "pending"
-        try:
-            delivery = effects.send_message(decision_id=env.decision.decision_id,
-                correlation_id=env.decision.correlation_id, tenant_id=tenant_id,
-                business_id=scope, user_id=lead.customer_id, text=lead.followup_text,
-                channel=lead.source, track_payload=route)
-        except Exception:
-            delivery = None
-        fact = outcome(delivery)
-        if fact.get("delivery_key") != delivery_key:
-            fact = {"step": "followup_pending", "reason": "receipt_key_unconfirmed",
-                    "delivery_key": delivery_key}
-        saved = record(*identity, fact)
-        return "settled" if (fact["step"] == "followup_settled" and
-                             isinstance(saved, dict) and saved.get("ok") is True) else "pending"
-
-    return _followups(done, st, op, arg, now, tenant_id=tenant_id,
-                      event_store=event_store, business_id=scope, dispatch=dispatch)

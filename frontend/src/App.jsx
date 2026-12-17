@@ -1685,7 +1685,13 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       <div className="route-group" data-route="finance" style={routeStyle("finance")}>
       <CommercialSalesWorkspace key={"commercial:" + data.tenant_id + ":" + data.business_id}
         apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id}
-        businessId={data.business_id} getJson={getJson} postJson={postJson} />
+        businessId={data.business_id} getJson={getJson} postJson={postJson}
+        findFollowupApproval={async (actionId, leadId) => {
+          const snapshot = await refreshOperations();
+          return snapshot.approvals.some((row) => row.approval_id &&
+            approvalMatchesDraftIdentity(row, data.tenant_id, actionId) &&
+            row.metadata?.approval_completion_context?.sales_followup?.crm_lead_id === leadId);
+        }} />
       </div>
 
       <div className="route-group" data-route="sales" style={routeStyle("sales")}>

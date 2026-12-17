@@ -66,6 +66,8 @@ class Lead:
     followup_id: str = ""
     followup_due_ms: int = 0
     followup_text: str = ""
+    crm_followup_lead_id: str = ""
+    crm_followup_inbound: str = ""
     followup_suppressed: bool = False
     assignee: str = ""
     followup_attempts: int = 0  # failed provider deliveries of the current follow-up (P1-21)
@@ -139,7 +141,7 @@ def replay(payloads: list[dict[str, Any]]) -> State:
                 followup_id="",
                 followup_due_ms=0,
                 followup_text="",
-                followup_attempts=0,
+                followup_attempts=0, crm_followup_lead_id="", crm_followup_inbound="",
             )
         elif lead is None:
             continue
@@ -165,11 +167,11 @@ def replay(payloads: list[dict[str, Any]]) -> State:
                                     followup_pending_key="", followup_pending_recipient="", followup_id="", followup_due_ms=0,
                                     followup_text="", followup_attempts=0)
         elif step == "followup_planned":
-            if lead.followup_pending_id:
+            if lead.followup_pending_id or (lead.followup_id and p.get("crm_followup_lead_id")):
                 continue
             st.leads[lid] = replace(
-                lead, followup_id=p["followup_id"], followup_due_ms=int(p["due_ms"]), followup_text=p["text"],
-                followup_attempts=0,
+                lead, followup_id=p["followup_id"], followup_due_ms=int(p["due_ms"]), followup_text=p["text"], crm_followup_lead_id=str(p.get("crm_followup_lead_id") or ""),
+                followup_attempts=0, crm_followup_inbound=str(p.get("crm_followup_inbound") or ""),
             )
         elif step in ("followup_cancelled", "followup_sent") and lead.followup_id == p.get("followup_id"):
             st.leads[lid] = replace(lead, followup_id="", followup_due_ms=0, followup_text="", followup_attempts=0)

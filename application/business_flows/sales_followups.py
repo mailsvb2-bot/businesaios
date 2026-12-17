@@ -63,24 +63,25 @@ def plan(st: sl.State, arg: str, *, now_ms: int, tz: str) -> dict[str, Any]:
     parts = [x.strip() for x in str(arg or "").split("|")]
     if len(parts) < 3 or not parts[2]:
         raise ValueError("формат: /lead_followup N | 24 | Текст клиенту")
-    lead = sl.pick(st, parts[0])
-    if lead.stage in CLOSED:
-        raise ValueError("обращение закрыто")
+    if not parts[1].isdigit() or int(parts[1]) not in HOURS:
+        raise ValueError("через сколько часов: 1, 24 или 72")
+    return plan_for_lead(sl.pick(st, parts[0]), parts[2], now_ms=now_ms, tz=tz, hours=int(parts[1]))
+
+
+def plan_for_lead(lead, text, *, now_ms, tz, hours):
     if not allowed(lead):
         raise ValueError("напоминание недоступно (нет исходного канала или клиент отказался)")
     if lead.followup_pending_id:
         raise ValueError("предыдущая отправка ожидает сверки; повтор запрещён")
     if lead.followup_id:
         raise ValueError("напоминание уже запланировано, сначала /lead_followup_cancel N")
-    if not parts[1].isdigit() or int(parts[1]) not in HOURS:
-        raise ValueError("через сколько часов: 1, 24 или 72")
-    due = shift_out_of_night(now_ms + int(parts[1]) * 3_600_000, tz)
+    due = shift_out_of_night(now_ms + hours * 3_600_000, tz)
     return {
         "step": "followup_planned",
         "lead_id": lead.lead_id,
         "followup_id": stable_id("fup", lead.lead_id, now_ms),
         "due_ms": due,
-        "text": parts[2][:1000],
+        "text": text[:1000],
     }
 
 

@@ -327,7 +327,7 @@ class ProviderAdminRouteHandlers:
         completion = dict(completion) if isinstance(completion, Mapping) else {}
         followup = completion.get('sales_followup')
         if followup is not None:
-            _reject(getattr(decision, 'action', '') != 'sales_pipeline@v1' or archived_payload.get('op') != 'followup_dispatch', 'sales_followup_approval_decision_mismatch')
+            _reject(getattr(decision, 'action', '') != 'sales_pipeline@v1' or archived_payload.get('op') not in {'followup_dispatch', 'crm_followup'}, 'sales_followup_approval_decision_mismatch')
             from application.business_flows.followup_execution import validate_approved_followup
             validate_approved_followup(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload, followup)
         execution = service.execute_queued_provider_sync(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key, operation='message_send', mode='live', payload=provider_payload, worker_id='provider-approval-resume', approval_completion_context=completion or None)

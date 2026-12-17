@@ -2,20 +2,17 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 from dataclasses import asdict
 
 from fastapi import APIRouter, HTTPException, Request
 
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
 from application.commerce.phase18_commercial_access import commercial_payment_projection
-from contracts.customer import CustomerNotFound, CustomerStatus
 
 CANON_PHASE18_COMMERCIAL_OWNER_API = True
 
 
-def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, customers=None, scene_agent=None, event_store=None, paid_access=None):
+def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, scene_agent=None, event_store=None, paid_access=None):
     def scope(request):
         _, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         return tenant, business
@@ -114,11 +111,11 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             for lead in leads
             if lead.customer_id and lead.conversation_id and lead.channel
         ]}
-        if work:
-            # Changes go through DecisionCore + executor (sales_pipeline@v1 crm_* ops) into LeadRegistry.
+        can_followup = provider_handlers is not None and "provider_control_plane" in tuple(getattr(principal, "scopes", ()) or ())
+        if work or can_followup:
             payload["work"] = {"endpoint": "/actions/execute", "action_type": "sales_pipeline@v1", "tenant_id": tenant,
                                "business_id": business, "actor_id": str(getattr(principal, "actor_id", "") or getattr(principal, "subject", "") or ""),
-                               "ops": ["crm_take", "crm_assign", "crm_note", "crm_stage", "crm_next"],
+                               "ops": (["crm_take", "crm_assign", "crm_note", "crm_stage", "crm_next"] if work else []) + (["crm_followup"] if can_followup else []),
                                "stages": ["new", "contacted", "qualified", "offer_presented", "won", "lost", "do_not_contact"]}
         return payload
 
@@ -282,140 +279,6 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             "net_revenue_not_computed": True,
             "external_payment_proof_required": True,
         }
-
-    @router.post("/business-workspace/commercial/leads/{lead_id}/approved-followups/{approval_id}/deliver", tags=["business-workspace"])
-    async def deliver_approved_followup(lead_id: str, approval_id: str, request: Request):
-        """Resume an archived, precisely bound human-approved commercial message.
-
-        No independent sender or scheduler. Only the canonical provider approval
-        resume can enqueue and observe a real provider result.
-        """
-        _, tenant, business = business_owner_scope(
-            request=request, auth_bundle=auth_bundle,
-            required_scope="provider_control_plane",
-        )
-        if context_reader is None or provider_handlers is None or customers is None:
-            raise HTTPException(status_code=503, detail="canonical_followup_execution_unavailable")
-        body = await json_body(request)
-        if body:
-            raise HTTPException(status_code=422, detail="approved_followup_accepts_no_mutable_payload")
-        try:
-            record = provider_handlers.approval_store_factory().get(approval_id)
-            if record is None:
-                raise LookupError("commercial_followup_approval_not_found")
-            req = record.request
-            if str(req.tenant_id) != tenant or str(getattr(record.status, "value", record.status)) != "approved":
-                raise PermissionError("commercial_followup_approval_denied")
-            metadata = dict(req.metadata or {})
-            decision_id = str(metadata.get("decision_id") or "").strip()
-            if not decision_id:
-                raise PermissionError("commercial_followup_decision_missing")
-            envelope = provider_handlers.decision_loader(
-                tenant_id=tenant, decision_id=decision_id,
-            )
-            decision = getattr(envelope, "decision", None)
-            if decision is None or getattr(decision, "decision_id", None) != decision_id:
-                raise PermissionError("commercial_followup_archive_invalid")
-            archived = dict(getattr(decision, "payload", None) or {})
-            binding = archived.get("commercial_followup")
-            if not isinstance(binding, dict) or any(
-                binding.get(name) != expected
-                for name, expected in (
-                    ("tenant_id", tenant), ("business_id", business),
-                    ("lead_id", lead_id),
-                )
-            ):
-                raise PermissionError("commercial_followup_archive_scope_mismatch")
-            current = context_reader.require_current(
-                tenant_id=tenant, business_id=business, lead_id=lead_id,
-                expected_fingerprint=str(binding.get("context_fingerprint") or ""),
-            )
-            if (binding.get("customer_id") != current.customer_id
-                    or binding.get("conversation_id") != current.conversation_id
-                    or binding.get("channel") != current.channel
-                    or current.orders or current.inbound_message_count < 1
-                    or current.sales_stage in {"lost", "closed", "do_not_contact"}):
-                raise PermissionError("commercial_followup_identity_or_order_changed")
-            approved_resume = metadata.get("approval_resume_context")
-            if not isinstance(approved_resume, dict):
-                raise PermissionError("commercial_followup_approved_payload_unbound")
-            provider_key = str(approved_resume.get("provider_key") or "")
-            provider_payload = approved_resume.get("payload")
-            if not provider_key or not isinstance(provider_payload, dict):
-                raise PermissionError("commercial_followup_payload_invalid")
-            destinations = {
-                "telegram_bot": ("telegram", ("chat_id", "user_id", "recipient")),
-                "vk_messaging": ("vk", ("peer_id", "user_id")),
-                "max_messaging": ("max", ("user_id", "chat_id")),
-                "whatsapp_cloud": ("whatsapp", ("to", "user_id")),
-                "email_connector": ("email", ("recipient", "to")),
-            }
-            if provider_key not in destinations:
-                raise PermissionError("commercial_followup_provider_not_supported")
-            channel, recipient_fields = destinations[provider_key]
-            recipients = {
-                str(provider_payload.get(field) or "").strip()
-                for field in recipient_fields
-                if str(provider_payload.get(field) or "").strip()
-            }
-            if channel != current.channel or len(recipients) != 1:
-                raise PermissionError("commercial_followup_recipient_ambiguous")
-            external_subject = next(iter(recipients))
-            recipient_record = customers.find_by_identity(
-                tenant_id=tenant, business_id=business,
-                channel=channel, external_subject=external_subject,
-            )
-            if (recipient_record.customer.customer_id != current.customer_id
-                    or recipient_record.customer.status is not CustomerStatus.ACTIVE):
-                raise PermissionError("commercial_followup_recipient_not_customer")
-            canonical_subject = {
-                "provider_key": provider_key, "payload": provider_payload,
-            }
-            fingerprint = hashlib.sha256(json.dumps(
-                canonical_subject, ensure_ascii=False, sort_keys=True,
-                separators=(",", ":"), allow_nan=False,
-            ).encode("utf-8")).hexdigest()
-            if binding.get("approved_provider_subject_sha256") != fingerprint:
-                raise PermissionError("commercial_followup_approved_subject_mismatch")
-            approved_business = provider_handlers.resolve_approved_message_business_id(
-                tenant_id=tenant, approval_id=approval_id,
-            )
-            if approved_business != business:
-                raise PermissionError("commercial_followup_provider_scope_mismatch")
-            # Critical: do not accept customer text, recipient or provider payload
-            # from this endpoint. The approval resume reads its archived subject.
-            result = provider_handlers.resume_approved_message(
-                tenant_id=tenant, approval_id=approval_id,
-            )
-            from application.business_autonomy.provider_delivery_truth import (
-                provider_approval_completion_truth,
-            )
-
-            outcome = dict(result.get("execution") or {}).get("result") or {}
-            delivered, ambiguous, terminal = provider_approval_completion_truth(
-                provider_key=provider_key, result=outcome,
-            )
-            delivery_state = (
-                "confirmed_delivered" if delivered else
-                "ambiguous" if ambiguous else
-                "terminal_non_delivery" if terminal else
-                "queued_or_unconfirmed"
-            )
-            return {
-                "tenant_id": tenant, "business_id": business, "lead_id": lead_id,
-                "approval_id": approval_id, "canonical_provider_execution": result,
-                "delivery_state": delivery_state,
-                "delivery_confirmed": delivered,
-                "delivery_status_from_provider_only": True,
-            }
-        except (LookupError, CustomerNotFound) as exc:
-            raise HTTPException(status_code=404, detail="commercial_followup_not_found") from exc
-        except (PermissionError, ValueError) as exc:
-            raise HTTPException(status_code=403, detail="commercial_followup_denied") from exc
-        except RuntimeError as exc:
-            if str(exc).startswith("commercial_context_"):
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
-            raise HTTPException(status_code=409, detail="approved_followup_not_executable") from exc
 
     @router.post("/business-workspace/commercial/leads/{lead_id}/engagement-review", tags=["business-workspace"])
     async def review_sales_engagement(lead_id: str, request: Request):
