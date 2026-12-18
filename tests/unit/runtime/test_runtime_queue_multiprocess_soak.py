@@ -13,7 +13,7 @@ from runtime.queue.job_store import SqlitePersistentJobStore
 from runtime.queue.job_worker import JobWorker
 
 
-def _worker_process(db_path: str, rounds: int) -> None:
+def _worker_process(db_path: str, rounds: int, ready, start) -> None:
     store = SqlitePersistentJobStore(path=db_path)
     scheduler = JobScheduler(store=store)
 
@@ -28,6 +28,9 @@ def _worker_process(db_path: str, rounds: int) -> None:
         retry_policy=JobRetryPolicy(base_delay_seconds=1, max_delay_seconds=1, jitter_seconds=0),
         lease_seconds=5,
     )
+    ready.set()
+    if not start.wait(timeout=20):
+        raise TimeoutError('multiprocess soak did not start')
     for _ in range(rounds):
         # Competing SQLite writers can temporarily reject BEGIN IMMEDIATE.
         # Retry only a lock-contention error, within a finite test deadline;
@@ -62,17 +65,36 @@ def test_runtime_queue_multiprocess_soak_finishes_all_jobs(tmp_path):
         )
 
     ctx = mp.get_context('spawn')
-    procs = [ctx.Process(target=_worker_process, args=(str(db_path), 120)) for _ in range(3)]
-    for proc in procs:
-        proc.start()
-    for _ in range(80):
-        janitor.tick(tenant_id='tenant-a', queue_name='ops')
-        if store.count(tenant_id='tenant-a', queue_name='ops', state=JobState.SUCCEEDED) == total_jobs:
-            break
-        time.sleep(0.01)
-    for proc in procs:
-        proc.join(timeout=10)
-        assert proc.exitcode == 0
+    start = ctx.Event()
+    ready = [ctx.Event() for _ in range(3)]
+    procs = [ctx.Process(target=_worker_process, args=(str(db_path), 120, signal, start)) for signal in ready]
+    started = []
+    try:
+        boot_deadline = time.monotonic() + 20
+        for proc in procs:
+            proc.start()
+            started.append(proc)
+        for proc, signal in zip(procs, ready, strict=True):
+            assert signal.wait(timeout=max(0, boot_deadline - time.monotonic())), (
+                f"{proc.name} did not initialize (exitcode={proc.exitcode})"
+            )
+
+        # Keep the janitor running while workers execute, not during spawn imports.
+        deadline = time.monotonic() + 10
+        start.set()
+        for _ in range(80):
+            janitor.tick(tenant_id='tenant-a', queue_name='ops')
+            if store.count(tenant_id='tenant-a', queue_name='ops', state=JobState.SUCCEEDED) == total_jobs:
+                break
+            time.sleep(0.01)
+        for proc in started:
+            proc.join(timeout=max(0, deadline - time.monotonic()))
+            assert proc.exitcode == 0, f"{proc.name} did not complete (exitcode={proc.exitcode})"
+    finally:
+        for proc in started:
+            if proc.is_alive():
+                proc.kill()
+            proc.join()
 
     assert store.count(tenant_id='tenant-a', queue_name='ops', state=JobState.SUCCEEDED) == total_jobs
     assert store.count(tenant_id='tenant-a', queue_name='ops', state=JobState.PENDING) == 0
