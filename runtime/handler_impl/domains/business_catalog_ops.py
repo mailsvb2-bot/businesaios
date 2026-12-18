@@ -176,10 +176,10 @@ def _retention(done, st, op, arg, now, *, tenant_id, event_store, business_id=No
     ))
     cands = rt.candidates(slots, now_ms=now, inactive_days=days)
     if op == "retention":
-        return done(rt.text(cands, st, inactive_days=days))
-    ch, cand = rt.prepare(st, cands, arg)
+        return done(rt.text(cands, st, inactive_days=days, tenant_id=tenant_id, business_id=scope))
+    ch, cand = rt.prepare(st, cands, arg, tenant_id=tenant_id, business_id=scope)
     return done(
-        f"🎯 Лид на возврат: {cand.customer_id}. Следующий шаг: {cand.next_action}. Отправка — только через /followups"
+        f"🎯 Лид на возврат: {cand.customer_id}. Следующий шаг: {cand.next_action}. Сообщение не отправлено. Канал для связи не подтверждён."
         if ch
         else "ℹ️ Лид на этот цикл уже есть: /leads",
         ch,

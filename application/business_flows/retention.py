@@ -50,13 +50,16 @@ def lead_id_for(c: Candidate) -> str:
     return stable_id("lead", f"reactivation:{c.customer_id}:{c.last_ms}")
 
 
-def prepare(sales: State, cands: list[Candidate], ref: str) -> tuple[dict[str, Any] | None, Candidate]:
-    """-> (lead_added fact or None if this cycle already exists, candidate). Won cycle fails closed."""
+def candidate_code(c: Candidate, *, tenant_id: str, business_id: str) -> str:
+    return stable_id("ret", (tenant_id, business_id, lead_id_for(c)))
+
+
+def prepare(sales: State, cands: list[Candidate], ref: str, *, tenant_id: str, business_id: str) -> tuple[dict[str, Any] | None, Candidate]:
+    """Resolve the current cycle without replacing an already persisted lead ID."""
     ref = str(ref or "").strip()
-    c = (cands[int(ref) - 1] if ref.isdigit() and 0 < int(ref) <= len(cands)
-         else next((row for row in cands if lead_id_for(row) == ref), None))
+    c = next((row for row in cands if candidate_code(row, tenant_id=tenant_id, business_id=business_id) == ref), None)
     if c is None:
-        raise ValueError("кандидат не найден или больше не подходит — /retention")
+        raise ValueError("кандидат не найден или больше не подходит — возьмите код из /retention")
     lid = lead_id_for(c)
     existing = sales.leads.get(lid)
     if existing is not None:
@@ -73,11 +76,11 @@ def prepare(sales: State, cands: list[Candidate], ref: str) -> tuple[dict[str, A
     return fact, c
 
 
-def text(cands: list[Candidate], sales: State, *, inactive_days: int) -> str:
+def text(cands: list[Candidate], sales: State, *, inactive_days: int, tenant_id: str, business_id: str) -> str:
     rows = []
-    for i, c in enumerate(cands, 1):
+    for c in cands:
         mark = " · лид создан" if lead_id_for(c) in sales.leads else ""
-        rows.append(f"{i}. {c.customer_id} — {COHORTS[c.cohort]}, визитов {c.visits}, нет {c.inactive_days} дн.{mark} · /reactivate {lead_id_for(c)}")
+        rows.append(f"• {c.customer_id} — {COHORTS[c.cohort]}, визитов {c.visits}, нет {c.inactive_days} дн.{mark} · /reactivate {candidate_code(c, tenant_id=tenant_id, business_id=business_id)}")
     return (
         f"🔁 Клиенты для возврата (нет визитов ≥ {inactive_days} дн., без будущих записей)\n"
         + ("\n".join(rows) or "Таких клиентов нет.")
