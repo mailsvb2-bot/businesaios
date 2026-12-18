@@ -118,16 +118,20 @@ def test_headless_article_cannot_complete_with_only_executor_success_or_fallback
     from contracts.action_result import ActionResult
 
     request = SimpleNamespace(goal="publish article", meta={"bounded_fallback_policy": {"enabled": True}})
-    action = SimpleNamespace(action_type="publish_article", action_id="a1")
     envelope = SimpleNamespace(decision=SimpleNamespace(decision_id="d1", action="publish_article", payload={}))
     reader = SimpleHeadlessFeedbackReader.default()
-    for evidence, expected in [
-        ({}, False),
-        ({"verify": {"ok": True}}, False),
-        ({"verify": {"ok": False, "payload": {"external_ref": "cms:42"}}}, False),
-        ({"dry_run": True, "verify": {"ok": True, "payload": {"external_ref": "cms:42"}}}, False),
-        ({"verify": {"ok": True, "payload": {"external_ref": "cms:42"}}}, True),
+    confirmed = {"verify": {"ok": True, "payload": {"external_ref": "cms:42"}}}
+    for evidence, dry_run, expected in [
+        ({}, False, False),
+        ({"verify": {"ok": True}}, False, False),
+        ({"verify": {"ok": False, "payload": {"external_ref": "cms:42"}}}, False, False),
+        ({**confirmed, "dry_run": True}, False, False),
+        ({"verify": {"ok": True, "payload": {"external_refs": [None, False, {}, 42, " "]}}}, False, False),
+        (confirmed, True, False),
+        ({"verify": {"ok": True, "payload": {"external_refs": ["cms:42"]}}}, False, True),
+        (confirmed, False, True),
     ]:
+        action = SimpleNamespace(action_type="publish_article", action_id="a1", payload={"dry_run": dry_run})
         effect = {"verified": True, "external_ref": "local-action-reference", "evidence": evidence}
         result = reader.read(
             request=request, state=None, envelope=envelope, executable_action=action,

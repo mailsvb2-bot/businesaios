@@ -79,8 +79,11 @@ class SeoEvidenceVerifier(EvidenceVerifier):
         evidence = _dictish(connector.get('evidence'))
         check = _dictish(evidence.get('verify', connector.get('verify')))
         receipt = _dictish(check.get('payload', check))
-        refs = _tuple_refs(receipt.get('external_ref'), receipt.get('external_refs'))
-        verified = bool(action_result.executed and check.get('ok') is True and refs and not evidence.get('dry_run'))
+        listed = receipt.get('external_refs')
+        candidates = (receipt.get('external_ref'), *(listed if isinstance(listed, list | tuple) else ()))
+        refs = _tuple_refs(*(ref for ref in candidates if isinstance(ref, str)))
+        dry_run = any(source.get('dry_run') for source in (_dictish(getattr(action, 'payload', {})), connector, evidence))
+        verified = bool(action_result.executed and check.get('ok') is True and refs and not dry_run)
         return EvidenceResult(verified, 'seo' if verified else 'unverified', float(verified), refs if verified else (),
                               code='verified' if verified else 'seo_readback_required',
                               message='publication verified' if verified else 'external publication not confirmed')
