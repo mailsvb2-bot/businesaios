@@ -110,3 +110,31 @@ def test_headless_goal_allows_verified_evidence() -> None:
     assert report.steps[0].external_ref == "ext-1"
     assert report.final_feedback["verification_confidence"] == 1.0
     assert report.final_feedback["external_refs"] == ["ext-1"]
+
+
+def test_headless_article_cannot_complete_with_only_executor_success_or_fallback() -> None:
+    from types import SimpleNamespace
+
+    from contracts.action_result import ActionResult
+
+    request = SimpleNamespace(goal="publish article", meta={"bounded_fallback_policy": {"enabled": True}})
+    action = SimpleNamespace(action_type="publish_article", action_id="a1")
+    envelope = SimpleNamespace(decision=SimpleNamespace(decision_id="d1", action="publish_article", payload={}))
+    reader = SimpleHeadlessFeedbackReader.default()
+    for evidence, expected in [
+        ({}, False),
+        ({"verify": {"ok": True}}, False),
+        ({"verify": {"ok": False, "payload": {"external_ref": "cms:42"}}}, False),
+        ({"dry_run": True, "verify": {"ok": True, "payload": {"external_ref": "cms:42"}}}, False),
+        ({"verify": {"ok": True, "payload": {"external_ref": "cms:42"}}}, True),
+    ]:
+        effect = {"verified": True, "external_ref": "local-action-reference", "evidence": evidence}
+        result = reader.read(
+            request=request, state=None, envelope=envelope, executable_action=action,
+            action_result=ActionResult(action_id="a1", status="accepted", payload={"effector": effect}),
+            result=SimpleNamespace(output={"terminal": True, "goal_reached": True}), step_index=0,
+        )
+        assert result["verified"] is expected
+        assert result["goal_reached"] is expected
+        assert result["external_refs"] == (["cms:42"] if expected else [])
+        assert result["bounded_fallback_used"] is False

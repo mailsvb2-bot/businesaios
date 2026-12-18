@@ -4,12 +4,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from crm.verification.crm_write_verifier import CrmWriteVerifier
-from execution.evidence.base import EvidenceVerifier
+from execution.evidence.base import EvidenceVerifier, _dictish, _tuple_refs
 from execution.evidence.market_intelligence import MarketIntelligenceEvidenceVerifier
 from execution.evidence.result import EvidenceResult
 
-
 CANON_EVIDENCE_ROUTER = True
+SEO_PUBLICATION_ACTIONS = ('create_landing_page', 'publish_service_page', 'publish_article')
 
 
 @dataclass(frozen=True)
@@ -70,16 +70,20 @@ class PlatformsEvidenceVerifier(EvidenceVerifier):
 
 @dataclass(frozen=True)
 class SeoEvidenceVerifier(EvidenceVerifier):
-    action_prefixes: tuple[str, ...] = ('ACTION_SEO_', 'create_landing_page', 'publish_service_page', 'publish_article')
+    action_prefixes: tuple[str, ...] = ('ACTION_SEO_', *SEO_PUBLICATION_ACTIONS)
 
     def verify(self, request, action, action_result, connector_result) -> EvidenceResult:
-        return self._verify_from_payload(
-            status='seo',
-            request=request,
-            action=action,
-            action_result=action_result,
-            connector_result=connector_result,
-        )
+        if action.action_type not in SEO_PUBLICATION_ACTIONS:
+            return self._verify_from_payload(status='seo', request=request, action=action, action_result=action_result, connector_result=connector_result)
+        connector = _dictish(connector_result)
+        evidence = _dictish(connector.get('evidence'))
+        check = _dictish(evidence.get('verify', connector.get('verify')))
+        receipt = _dictish(check.get('payload', check))
+        refs = _tuple_refs(receipt.get('external_ref'), receipt.get('external_refs'))
+        verified = bool(action_result.executed and check.get('ok') is True and refs and not evidence.get('dry_run'))
+        return EvidenceResult(verified, 'seo' if verified else 'unverified', float(verified), refs if verified else (),
+                              code='verified' if verified else 'seo_readback_required',
+                              message='publication verified' if verified else 'external publication not confirmed')
 
 
 @dataclass(frozen=True)
