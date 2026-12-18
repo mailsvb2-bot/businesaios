@@ -141,6 +141,11 @@ def crm_followup_target(event_store, *, scope, lead_id, leads):
     return matches[0], hashlib.sha256(json.dumps(inbound).encode()).hexdigest()
 
 
+class FollowupOutsideSendWindow(RuntimeError):
+    def __init__(self, delay_seconds: int):
+        super().__init__('sales_followup_outside_send_window')
+        self.delay_seconds = delay_seconds
+
 def validate_approved_followup(event_store, tenant_id, business_id, provider_key, provider_payload, followup):
     """The existing sales ledger is authoritative at approval and on each worker attempt."""
     if event_store is None or not isinstance(followup, dict):
@@ -169,8 +174,9 @@ def validate_approved_followup(event_store, tenant_id, business_id, provider_key
         raise RuntimeError('sales_followup_approved_route_mismatch')
     now = int(time.time() * 1000)
     tz = business_timezone(event_store, tenant_id=tenant_id, business_id=business_id)
-    if now < lead.followup_due_ms or sales_followups.shift_out_of_night(now, tz) != now:
-        raise RuntimeError('sales_followup_outside_send_window')
+    next_send = sales_followups.shift_out_of_night(max(now, lead.followup_due_ms), tz)
+    if next_send > now:
+        raise FollowupOutsideSendWindow((next_send - now + 999) // 1000)
 
 
 def accept_approved_followup(context, tenant_id, business_id, result):

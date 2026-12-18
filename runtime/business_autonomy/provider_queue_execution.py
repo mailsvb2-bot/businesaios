@@ -198,14 +198,17 @@ class ProviderQueueExecutionRuntime:
                         job = self.store.set_claim_expiry_policy(tenant_id=job.tenant_id, job_id=job.job_id, policy=desired_policy, owner_id=job.lease.owner_id, fencing_token=job.lease.fencing_token)
             followup = payload.get('sales_followup')
             if followup is not None:
-                from application.business_flows.followup_execution import accept_approved_followup, validate_approved_followup
+                from application.business_flows import followup_execution
                 try:
-                    validate_approved_followup(self.customer_event_store, job.tenant_id, business_id, provider_key, source_payload, followup)
+                    followup_execution.validate_approved_followup(self.customer_event_store, job.tenant_id, business_id, provider_key, source_payload, followup)
+                except followup_execution.FollowupOutsideSendWindow as exc:
+                    return JobResult(ok=False, status='sales_followup_deferred', job_id=job.job_id, tenant_id=job.tenant_id,
+                                     attempts=job.attempts, error=str(exc), retry_delay_seconds=exc.delay_seconds)
                 except RuntimeError as exc:
                     return JobResult(ok=False, status='sales_followup_blocked', job_id=job.job_id, tenant_id=job.tenant_id, attempts=job.attempts, error=f'NON_RETRYABLE:{exc}')
             result: ProviderSyncRunResult = runtime.run(provider=provider, tenant_id=job.tenant_id, business_id=business_id, operation=operation, mode=mode, payload=source_payload, attempts=max(1, int(job.attempts)), _queue_job_id=job.job_id, **({'_approval_completion_context': {'sales_followup': followup}} if followup is not None else {}))
             if followup is not None:
-                accept_approved_followup(followup, job.tenant_id, business_id, result)
+                followup_execution.accept_approved_followup(followup, job.tenant_id, business_id, result)
             ok, retry = bool(result.accepted), dict(result.metadata.get('retry_policy') or {})
             retryable, category = bool(retry.get('retryable')), str(retry.get('category') or 'provider_runtime_error')
             if guarded_message_send:

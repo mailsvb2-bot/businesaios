@@ -196,7 +196,7 @@ def test_verified_native_chat_dispatches_and_settles_one_followup(provider_key, 
     from core.policies.telegram.unified_policy import UnifiedTelegramPolicyV3
     from runtime.business_autonomy.provider_webhook_inbound_processor import ProviderWebhookInboundProcessor
     from runtime.handler_impl.domains.business_flow_ops import handle_sales_pipeline
-    from tests.unit.telegram_p1a.test_p1_21_followup_confirmed_delivery import H, NOON, _provider_send, _state, _track
+    from tests.unit.telegram_p1a.test_p1_21_followup_confirmed_delivery import NOON, H, _provider_send, _state, _track
 
     case = CASES[provider_key]
     channel = case["channel"]
@@ -287,19 +287,19 @@ def test_prepared_followup_uses_only_bound_provider_account_and_recipient(provid
 
 
 @pytest.mark.parametrize("provider_key", sorted(CASES))
-@pytest.mark.parametrize("cancelled", [None, "before_approval", "after_enqueue"])
+@pytest.mark.parametrize("cancelled", [None, "before_approval", "after_enqueue", "quiet", "quiet_then_optout"])
 def test_owner_approval_rechecks_followup_and_records_acceptance(provider_key, cancelled, flow, tmp_path, monkeypatch):
     from functools import partial
     from types import SimpleNamespace
 
     from application.business_autonomy.provider_runtime_contract import ProviderSyncRunResult
-    from runtime.business_autonomy.provider_queue_execution import ProviderQueueExecutionRuntime
-    from runtime.queue.job_store_sqlite import SqliteJobStore
     from entrypoints.api.provider_admin_route_handlers import ProviderAdminRouteHandlers
+    from runtime.business_autonomy.provider_queue_execution import ProviderQueueExecutionRuntime
     from runtime.handler_impl.domains.business_flow_ops import handle_sales_pipeline
     from runtime.messaging.outbound_message import build_outbound_message
     from runtime.platform.delivery_state import get_receipt
-    from tests.unit.telegram_p1a.test_p1_21_followup_confirmed_delivery import H, NOON, _state, _track
+    from runtime.queue.job_store_sqlite import SqliteJobStore
+    from tests.unit.telegram_p1a.test_p1_21_followup_confirmed_delivery import NOON, H, _state, _track
 
     channel = CASES[provider_key]["channel"]
     is_vk = channel == "vk"
@@ -384,8 +384,29 @@ def test_owner_approval_rechecks_followup_and_records_acceptance(provider_key, c
     if cancelled == "after_enqueue":
         flow.run(partial(handle_sales_pipeline, now_ms=NOON + H), business_id=B, op="optout", arg="1 | подтвердить")
     worker = ProviderQueueExecutionRuntime(**queue_args, store=SqliteJobStore(sqlite))
-    worker.tick(provider_registry=provider_map(), tenant_id="t1", job_id=requests[0].job_id)
-    if cancelled == "after_enqueue":
+    tick = partial(worker.tick, provider_registry=provider_map(), tenant_id="t1", job_id=requests[0].job_id)
+    if cancelled in {"quiet", "quiet_then_optout"}:
+        from datetime import UTC, datetime
+
+        from runtime.queue.job_contract import JobState
+
+        # Midnight local is quiet in both UTC and the default Moscow zone.
+        late = NOON + 15 * H
+        monkeypatch.setattr("time.time", lambda: late / 1000)
+        clock = datetime.fromtimestamp(late / 1000, UTC)
+        monkeypatch.setattr("runtime.queue.job_worker.normalize_now", lambda now=None: now or clock)
+        assert tick()["retried"] == 1
+        pending_job = worker.store.get(tenant_id="t1", job_id=requests[0].job_id)
+        assert pending_job.state is JobState.PENDING
+        assert pending_job.run_at > clock
+        assert tick()["claimed"] == 0
+        assert not executed and get_receipt(ctx["delivery_key"]) is None
+        clock = pending_job.run_at
+        monkeypatch.setattr("time.time", clock.timestamp)
+        if cancelled == "quiet_then_optout":
+            flow.run(partial(handle_sales_pipeline, now_ms=late), business_id=B, op="optout", arg="1 | подтвердить")
+    tick()
+    if cancelled in {"after_enqueue", "quiet_then_optout"}:
         assert not executed and get_receipt(ctx["delivery_key"]) is None
         return
     assert len(executed) == 1 and executed[0]["_approval_completion_context"] == {"sales_followup": ctx}
