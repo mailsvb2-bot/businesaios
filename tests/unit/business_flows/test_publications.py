@@ -90,3 +90,15 @@ def test_publication_command_uses_existing_owner_business_selection():
                           settings={"sales:business": {"business_id": "biz-b"}})
     action = handle_business_flow_routes(ctx, user_id="u1")
     assert action.action == "business_admin@v1" and action.payload["business_id"] == "biz-b"
+
+
+@pytest.mark.parametrize(("wall_time", "reason"), [
+    ("2027-03-28 02:30", "next_time_missing_by_tz_transition"),
+    ("2027-10-31 02:30", "next_time_ambiguous_by_tz_transition"),
+])
+def test_publication_schedule_rejects_non_unique_business_wall_time(wall_time, reason):
+    draft = pb.draft({}, "max Анонс | Текст", now_ms=NOW)
+    pubs = pb.replay([draft])
+    with pytest.raises(ValueError, match=reason):
+        pb.schedule(pubs, f"{draft['pub_id']} {wall_time}", now_ms=NOW, tz="Europe/Berlin")
+    assert pubs[draft["pub_id"]].status == "draft"

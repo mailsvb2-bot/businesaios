@@ -8,6 +8,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from application.business_flows.projection import stable_id
+from application.business_flows.sales import local_to_utc
 
 CHANNELS = {"telegram": "Telegram", "vk": "ВКонтакте", "max": "MAX", "other": "Другой канал"}
 STATUS = {
@@ -92,10 +93,10 @@ def schedule(pubs: dict[str, Publication], arg: str, *, now_ms: int, tz: str = "
         raise ValueError("post_schedule_format: /post_schedule КОД 2026-11-01 10:00")
     pub = _pick(pubs, parts[0], {"draft", "scheduled"})
     try:
-        at = datetime.strptime(f"{parts[1]} {parts[2]}", "%Y-%m-%d %H:%M").replace(tzinfo=ZoneInfo(tz))
+        local = datetime.strptime(f"{parts[1]} {parts[2]}", "%Y-%m-%d %H:%M")
     except ValueError as exc:
         raise ValueError("post_datetime_invalid") from exc
-    at_ms = int(at.timestamp() * 1000)
+    at_ms = int(local_to_utc(local, ZoneInfo(tz)).timestamp() * 1000)
     if at_ms <= now_ms:
         raise ValueError("post_in_past")
     return {"step": "pub_scheduled", "pub_id": pub.pub_id, "at_ms": at_ms}
