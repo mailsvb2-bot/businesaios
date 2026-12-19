@@ -79,3 +79,40 @@ def test_followup_advisory_blocks_closed_and_preserves_business_hours():
     for hour in (8, 21):
         ms = int(datetime(2027, 3, 1, hour, tzinfo=UTC).timestamp() * 1000)
         assert sf.shift_out_of_night(ms, "UTC") == ms
+
+
+@pytest.mark.parametrize("channel", ["telegram", "vk", "max"])
+def test_optout_suppresses_other_leads_on_the_same_proven_delivery_route(channel):
+    from application.business_flows.sales_inbound import record_message
+
+    def inbound(opportunity, *, business="b1", subject="42", account="91", chat="42"):
+        native = {} if channel == "telegram" else {"provider_account_id": account, "conversation_ref": chat}
+        return {**record_message([], channel=channel, subject=subject, name="А",
+                                 source_ref="account-91", event_id=opportunity, text="Запись",
+                                 ai_allowed=False, opportunity_key=opportunity, **native),
+                "business_id": business}
+
+    old, waiting, later = [inbound(label) for label in ("old", "waiting", "later")]
+    other_business = inbound("another-business", business="b2")
+    other_customer = inbound("another-person", subject="43", chat="43")
+    other_account = inbound("another-account", account="92") if channel != "telegram" else None
+    optout = {"step": "followup_optout", "lead_id": old["lead_id"], "business_id": "b1"}
+
+    plan = {"step": "followup_planned", "lead_id": waiting["lead_id"],
+            "followup_id": "scheduled", "due_ms": NOON, "text": "Подтвердите запись"}
+    state = sl.replay([old, waiting, plan, optout, later, other_business, other_customer,
+                       *([other_account] if other_account else [])])
+    for fact in (old, waiting, later):
+        lead = state.leads[fact["lead_id"]]
+        assert lead.followup_suppressed and not lead.followup_id
+    for fact in (other_business, other_customer, other_account):
+        if fact:
+            assert sf.allowed(state.leads[fact["lead_id"]])
+    assert not sf.due(state, now_ms=NOON)
+
+    started = {"step": "followup_started", "lead_id": waiting["lead_id"],
+               "followup_id": "scheduled", "delivery_key": "existing", "recipient": "42"}
+    uncertain = sl.replay([old, waiting, plan, started, optout]).leads[waiting["lead_id"]]
+    assert uncertain.followup_suppressed and not uncertain.followup_id
+    assert uncertain.followup_pending_id == "scheduled"
+    assert uncertain.followup_pending_key == "existing"
