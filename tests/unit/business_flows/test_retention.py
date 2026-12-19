@@ -24,6 +24,19 @@ def test_cohorts_exclude_recent_and_future_customers() -> None:
     assert [(c.customer_id, c.cohort) for c in got] == [("anna", "repeat"), ("boris", "winback")]
 
 
+def test_inactivity_uses_booking_end_and_excludes_an_ongoing_booking() -> None:
+    old = NOW - 60 * DAY
+    edge = NOW - 45 * DAY
+    slots = {
+        "a": Slot("a", "x", old, 60, "booked", "anna"),
+        "b": Slot("b", "x", NOW - 60_000, 60, "booked", "anna"),
+        "c": Slot("c", "x", edge, 60, "booked", "boris"),
+    }
+    assert not rt.candidates(slots, now_ms=NOW)
+    got = rt.candidates({"c": slots["c"]}, now_ms=NOW + 60 * 60_000)
+    assert [(c.customer_id, c.inactive_days, c.last_ms) for c in got] == [("boris", 45, edge)]
+
+
 def test_reactivate_creates_lead_once_and_never_sends(flow) -> None:
     then = NOW - 60 * DAY
     book = partial(flow.run, partial(handle_bookings, now_ms=then - DAY), business_id="b1")
@@ -31,7 +44,8 @@ def test_reactivate_creates_lead_once_and_never_sends(flow) -> None:
     book(op="book", arg="1", user_id="anna")
     sales = partial(flow.run, partial(handle_sales_pipeline, now_ms=NOW), business_id="b1")
     out, text = sales(op="retention")
-    assert "• anna" in text and "был один раз" in text
+    assert "• anna" in text and "прошлых записей: 1" in text
+    assert "Посещение по записи не подтверждено" in text
     code = text.split("/reactivate ", 1)[1].split()[0]
     n = len(flow.store.events)
     assert "код из /retention" in sales(op="reactivate", arg="1")[1]

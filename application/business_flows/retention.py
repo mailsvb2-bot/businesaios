@@ -9,14 +9,13 @@ from application.business_flows.projection import stable_id
 from application.business_flows.sales import Stage, State
 
 DAY_MS = 86_400_000
-COHORTS = {"repeat": "постоянный клиент пропал", "winback": "был один раз"}
 
 
 @dataclass(frozen=True)
 class Candidate:
     customer_id: str
     cohort: str
-    visits: int
+    past_bookings: int
     last_ms: int
     inactive_days: int
 
@@ -28,22 +27,24 @@ class Candidate:
 
 
 def candidates(slots: dict[str, Any], *, now_ms: int, inactive_days: int = 45) -> list[Candidate]:
-    seen: dict[str, list[int]] = {}
-    future: set[str] = set()
+    seen: dict[str, list[tuple[int, int]]] = {}
+    active: set[str] = set()
     for s in slots.values():
         if not s.customer_id or s.status != "booked":
             continue
-        if s.starts_at_ms > now_ms:
-            future.add(s.customer_id)
+        ends_at_ms = s.starts_at_ms + s.duration_min * 60_000
+        if ends_at_ms > now_ms:
+            active.add(s.customer_id)
         else:
-            seen.setdefault(s.customer_id, []).append(s.starts_at_ms)
+            seen.setdefault(s.customer_id, []).append((s.starts_at_ms, ends_at_ms))
     out = []
     for cid, times in seen.items():
-        idle = (now_ms - max(times)) // DAY_MS
-        if cid in future or idle < inactive_days:
+        idle = (now_ms - max(end for _, end in times)) // DAY_MS
+        if cid in active or idle < inactive_days:
             continue
-        out.append(Candidate(cid, "repeat" if len(times) > 1 else "winback", len(times), max(times), int(idle)))
-    return sorted(out, key=lambda c: (-c.visits, -c.inactive_days, c.customer_id))
+        last_start = max(start for start, _ in times)
+        out.append(Candidate(cid, "repeat" if len(times) > 1 else "winback", len(times), last_start, idle))
+    return sorted(out, key=lambda c: (-c.past_bookings, -c.inactive_days, c.customer_id))
 
 
 def lead_id_for(c: Candidate) -> str:
@@ -80,9 +81,12 @@ def text(cands: list[Candidate], sales: State, *, inactive_days: int, tenant_id:
     rows = []
     for c in cands:
         mark = " · лид создан" if lead_id_for(c) in sales.leads else ""
-        rows.append(f"• {c.customer_id} — {COHORTS[c.cohort]}, визитов {c.visits}, нет {c.inactive_days} дн.{mark} · /reactivate {candidate_code(c, tenant_id=tenant_id, business_id=business_id)}")
+        code = candidate_code(c, tenant_id=tenant_id, business_id=business_id)
+        rows.append(
+            f"• {c.customer_id} — прошлых записей: {c.past_bookings}, прошло {c.inactive_days} дн.{mark} · /reactivate {code}"
+        )
     return (
-        f"🔁 Клиенты для возврата (нет визитов ≥ {inactive_days} дн., без будущих записей)\n"
+        f"🔁 Клиенты для возврата (после окончания последней записи ≥ {inactive_days} дн., без текущих и будущих записей)\n"
         + ("\n".join(rows) or "Таких клиентов нет.")
-        + "\n\nВыберите код из строки клиента. Создаётся лид, сообщение не отправляется."
+        + "\n\nПосещение по записи не подтверждено. Выберите код из строки клиента. Создаётся лид, сообщение не отправляется."
     )
