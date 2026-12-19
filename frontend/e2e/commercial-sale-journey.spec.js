@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test";
-
 // Browser contract fixture only. The canonical payment/store HTTP implementation
 // is independently covered by Python integration tests; this is NOT live PSP proof.
 test("owner can quote, create and recover a canonical sale without inventing payment", async ({ page }, info) => {
@@ -212,9 +211,10 @@ test("owner can quote, create and recover a canonical sale without inventing pay
   await panel.getByRole("button", { name: "Обновить" }).click();
   await expect(panel.getByText("Оплата подтверждена, возврат не обнаружен")).toBeVisible();
   providerRefunded = true;
+  created[0].status = "fulfilled";
   await panel.getByRole("button", { name: "Сверить платёж с PSP" }).click();
   await expect(panel.getByRole("status")).toContainText("PSP подтвердил возврат");
-  await expect(panel.getByText("Платёж возвращён или оспорен")).toBeVisible();
+  await expect(panel.getByText("Отмечен исполненным · Платёж возвращён или оспорен")).toBeVisible();
   await expect(panel.getByText("Оплата подтверждена, возврат не обнаружен")).toHaveCount(0);
   expect(reconcileAttempts).toBe(3);
   expect(checkoutAttempts).toBe(2);

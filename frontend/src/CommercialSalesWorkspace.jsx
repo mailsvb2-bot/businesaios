@@ -266,13 +266,11 @@ export function CommercialSalesWorkspace({
     () => orders.find((item) => item.order_id === selectedId) || null,
     [orders, selectedId]
   );
-  const stateText = (o) => {
-    if (o.status === "cancelled") return "Отменён";
-    if (o.status === "fulfilled") return "Отмечен исполненным";
+  const paymentText = (o) => {
+    if (o.payment_readiness_reason === "payment_reversed_or_disputed") return "Платёж возвращён или оспорен";
     if (o.invoice_status === "credited") return "Кредитован или возвращён";
     if (o.invoice_status === "paid") {
       if (o.current_payment_eligible === true) return "Оплата подтверждена, возврат не обнаружен";
-      if (o.payment_readiness_reason === "payment_reversed_or_disputed") return "Платёж возвращён или оспорен";
       if (o.provider_verified === true) return "Платёж подтверждён PSP; актуальная готовность не подтверждена";
       return "Оплачен в Billing (PSP ещё не сверена)";
     }
@@ -556,7 +554,7 @@ export function CommercialSalesWorkspace({
                 aria-expanded={selectedId === order.order_id}
                 onClick={() => setSelectedId((current) =>
                   current === order.order_id ? "" : order.order_id)}>
-                {money(order.amount_minor, order.currency)} · {stateText(order)}
+                {money(order.amount_minor, order.currency)} · {order.status === "cancelled" ? "Отменён · " : order.status === "fulfilled" ? "Отмечен исполненным · " : ""}{paymentText(order)}
               </button>
               {selected?.order_id === order.order_id ? (
                 <div className="recovery-box">
