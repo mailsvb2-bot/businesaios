@@ -5,6 +5,9 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from contracts import _optional_text
+from contracts import _required_text as _required
+
 CANON_CUSTOMER_CONTRACT = True
 
 
@@ -38,13 +41,6 @@ class CustomerIdentityStatus(StrEnum):
     REVOKED = "revoked"
 
 
-def _required(value: object, field_name: str, limit: int = 512) -> str:
-    text = str(value or "").strip()
-    if not text or len(text) > limit or any(ord(ch) < 32 for ch in text):
-        raise ValueError(f"invalid {field_name}")
-    return text
-
-
 def normalize_customer_channel(value: object) -> str:
     channel = _required(value, "channel", 64).lower().replace("-", "_")
     if not re.fullmatch(r"[a-z0-9_]+", channel):
@@ -54,7 +50,7 @@ def normalize_customer_channel(value: object) -> str:
 
 def normalize_customer_subject(channel: object, value: object) -> tuple[str, str]:
     normalized_channel = normalize_customer_channel(channel)
-    subject = _required(value, "external_subject")
+    subject = _required(value, "external_subject", 512)
     if normalized_channel == "email":
         subject = subject.casefold()
     elif normalized_channel == "phone":
@@ -65,14 +61,7 @@ def normalize_customer_subject(channel: object, value: object) -> tuple[str, str
 
 
 def normalize_customer_optional_text(value: object, field_name: str, limit: int = 200) -> str | None:
-    if value is None:
-        return None
-    text = " ".join(str(value).replace("\x00", " ").split()).strip()
-    if not text:
-        return None
-    if len(text) > limit or any(ord(ch) < 32 for ch in text):
-        raise ValueError(f"invalid {field_name}")
-    return text
+    return _optional_text(value, field_name, limit)
 
 
 def _timestamp(value: object, field_name: str) -> int:

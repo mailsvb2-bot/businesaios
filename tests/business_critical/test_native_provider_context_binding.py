@@ -128,7 +128,7 @@ def test_policy_fallback_binds_native_context_after_final_channel_selection(monk
 
     def _send_once(msg):
         result = bridge.send(msg)
-        return result.ok, {"mode": result.mode, "channel": result.channel, **dict(result.detail or {})}
+        return result.ok, {**dict(result.detail or {}), "mode": result.mode, "channel": result.channel, "external_id": result.external_id}
 
     ok, meta = execute_policy_plan_with_events(
         plan=PolicyPlan(ordered_channels=("whatsapp", "slack"), reason_codes=("fallback",), terminal_reason=""),
@@ -170,7 +170,7 @@ def test_policy_fallback_rebinds_shared_channel_id_when_native_provider_changes(
 
     def _send_once(msg):
         result = bridge.send(msg)
-        return result.ok, {"mode": result.mode, "channel": result.channel, **dict(result.detail or {})}
+        return result.ok, {**dict(result.detail or {}), "mode": result.mode, "channel": result.channel, "external_id": result.external_id}
 
     ok, meta = execute_policy_plan_with_events(
         plan=PolicyPlan(ordered_channels=("slack", "discord"), reason_codes=("fallback",), terminal_reason=""),

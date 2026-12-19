@@ -19,6 +19,7 @@ class InboundMessage:
     external_user_ref: str = ""
     metadata: dict | None = None
     verified_business_id: str = ""
+    verified_provider_account_id: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "tenant_id", require_tenant_id(self.tenant_id))

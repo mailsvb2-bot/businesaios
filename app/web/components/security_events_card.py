@@ -1,30 +1,21 @@
-from __future__ import annotations
-
 """Security-focused redacted event card."""
 
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Iterable, Mapping
+from typing import Any
 
+from app.web.payload_builder import safe_int as _safe_int
 from core.tenancy.normalization import normalize_tenant_id, require_tenant_id
 from security.audit_redaction_policy import AuditRedactionPolicy
 from shared.kinded_payloads import build_kinded_payload
-
 
 CANON_WEB_SECURITY_EVENTS_CARD = True
 _MAX_LIMIT = 500
 
 
-def _safe_int(value: Any, *, default: int = 0, minimum: int | None = None, maximum: int | None = None) -> int:
-    try:
-        result = int(value)
-    except (TypeError, ValueError):
-        result = default
-    if minimum is not None:
-        result = max(minimum, result)
-    if maximum is not None:
-        result = min(maximum, result)
-    return result
 
 
 def _iso(value: Any) -> str | None:

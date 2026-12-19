@@ -3,11 +3,13 @@ from pathlib import Path
 
 def test_closed_loop_orchestrator_uses_economic_state_owner() -> None:
     source = Path("execution/closed_loop_orchestrator.py").read_text(encoding="utf-8")
-    assert "from execution.closed_loop_economic_state import (" in source
-    assert "def _stable_reliability_trace" in source
-    assert "return _stable_reliability_trace_owner(" in source
-    assert "return _economic_event_id_owner(" in source
-    assert "return _apply_economic_history_to_state_owner(" in source
+    support = Path("execution/closed_loop_orchestrator_support.py").read_text(encoding="utf-8")
+    assert "from execution.closed_loop_economic_state import (" in support
+    assert "from execution.closed_loop_orchestrator_support import (" in source
+    for name in ("stable_reliability_trace", "economic_event_id", "apply_economic_history_to_state"):
+        assert f"{name} as _{name}" in support
+        assert f"def _{name}(" not in support
+        assert f"_{name}(" in source
 
 
 def test_business_operating_memory_uses_store_support_owner() -> None:

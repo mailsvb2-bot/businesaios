@@ -209,9 +209,15 @@ def handle_free_text(ctx: TelegramCtx, *, user_id: str, msg: str, rerun) -> Prop
         reply = msg + ("\n\nЗаявка получена — с вами свяжутся." if kind == "lead" else "")
         from core.policies.telegram.context import trusted_sales_business_scope
 
+        session = getattr(ctx.state, "session", None) or {}
+        account = str(session.get("verified_provider_account_id") or "")
+        channel = session.get("channel")
+        coordinate = {"channel": channel} if channel in {"vk", "max"} else {}
+        if channel in {"telegram", "vk", "max"} and account.isascii() and account.isdecimal():
+            coordinate.update(provider_account_id=account, chat_id=str(session.get("chat_id") or ""))
         return propose("sales_pipeline@v1", {
             "user_id": user_id, "op": "inbound",
             "arg": str(ctx.text)[:4000], "reply": reply,
-            **trusted_sales_business_scope(ctx, owner=False),
+            **trusted_sales_business_scope(ctx, owner=False), **coordinate,
         })
     return None

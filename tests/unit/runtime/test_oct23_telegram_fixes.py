@@ -72,17 +72,22 @@ class _Stop(BaseException):
     pass
 
 
-def test_poison_update_is_retained_and_other_update_succeeds(monkeypatch, tmp_path):
+@pytest.mark.parametrize(("elapsed", "expected"), [(0.99, [1, 2]), (1.0, [1, 2, 1])])
+def test_poison_update_is_retained_and_other_update_succeeds(monkeypatch, tmp_path, elapsed, expected):
     """One poisoned update cannot starve unrelated chats or vanish on restart."""
     import runtime.platform.telegram_inbox as inbox_mod
 
     monkeypatch.setattr(inbox_mod, "_get_db_path", lambda: tmp_path / "delivery.db")
+    clock = [100.0]
+    monkeypatch.setattr(inbox_mod, "time", SimpleNamespace(time=lambda: clock[0]))
     executed = []
     polls = []
 
     def fake_http(method, url, payload=None, *, timeout_s=None):
         offset = (payload or {}).get("offset")
         polls.append(offset)
+        if len(polls) == 2:
+            clock[0] += elapsed
         if len(polls) > 2:
             raise _Stop()
         updates = [{"update_id": 1, "poison": True}, {"update_id": 2}]
@@ -105,7 +110,7 @@ def test_poison_update_is_retained_and_other_update_succeeds(monkeypatch, tmp_pa
     recovered = TelegramInbox("t")
     assert recovered.cursor() == 3
     assert recovered.pending_count() == 1
-    assert executed == [1, 2]
+    assert executed == expected
     assert polls[1] == 3
 
 

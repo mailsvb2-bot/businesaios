@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -15,6 +16,7 @@ from application.admin.platform_control_center import (
 )
 from runtime.business_autonomy.platform_admin_layout_store import FilePlatformAdminLayoutStore
 from runtime.business_autonomy.platform_admin_snapshot_store import FilePlatformAdminSnapshotStore
+from runtime.inference.providers.provider_health_monitor import observed_llm_health
 
 CANON_PLATFORM_CONTROL_CENTER_SERVICE = True
 PLATFORM_ADMIN_RUNTIME_MODE = "read_only_advisory"
@@ -25,10 +27,14 @@ class PlatformControlCenterService:
     repo_root: Path
     layout_store: FilePlatformAdminLayoutStore | None = None
     snapshot_store: FilePlatformAdminSnapshotStore | None = None
+    engineering_evidence_root: Path | None = None
+    llm_event_store: Any = None
 
     @classmethod
     def for_repo(cls, repo_root: str | Path | None = None) -> PlatformControlCenterService:
-        return cls(repo_root=Path(repo_root or '.').resolve())
+        configured = os.environ.get('BAIOS_ENGINEERING_EVIDENCE_DIR') if repo_root is None else None
+        return cls(repo_root=Path(repo_root or '.').resolve(),
+                   engineering_evidence_root=Path(configured) if configured and Path(configured).is_absolute() else None)
 
     def _scan(self):
         projection = RiskProjectionLayer(self.repo_root)
@@ -53,20 +59,24 @@ class PlatformControlCenterService:
         native = diagnostics()
         risk_rows = self._risk_rows(risks)
         stop_conditions = self.build_stop_conditions()
-        assembler = RemediationWorkflowAssembler(self.repo_root)
+        assembler = RemediationWorkflowAssembler(self.repo_root, self.engineering_evidence_root)
         engineering = assembler.engineering_evidence()
         architecture = assembler.architecture_evidence()
+        history = assembler.engineering_history()
         return {
             'tenant_id': tenant_id,
             'business_id': business_id,
+            'llm_health': observed_llm_health(event_store=self.llm_event_store, tenant_id=tenant_id),
             'engineering_evidence': engineering,
             'architecture_evidence': architecture,
+            'engineering_history': history,
             'snapshot_capture_available': self.snapshot_store is not None,
             'runtime_mode': PLATFORM_ADMIN_RUNTIME_MODE,
             'summary_cards': [
                 {'title': 'Architecture findings', 'value': len(risks), 'status': 'warning'},
                 {'title': 'Admin surface', 'value': 'advisory', 'status': 'warning'},
                 {'title': 'Engineering repair', 'value': engineering['status'], 'status': 'warning'},
+                {'title': 'Engineering cycles', 'value': len(history), 'status': 'ok' if history else 'warning'},
                 {'title': 'Full architecture audit', 'value': architecture['status'], 'status': 'warning'},
                 {'title': 'UIII native analytics', 'value': native['status'],
                  'status': 'ok' if native['status'] == 'native_verified' else 'warning'},

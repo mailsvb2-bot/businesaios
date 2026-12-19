@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test";
-
 // Browser contract fixture only. The canonical payment/store HTTP implementation
 // is independently covered by Python integration tests; this is NOT live PSP proof.
 test("owner can quote, create and recover a canonical sale without inventing payment", async ({ page }, info) => {
@@ -48,6 +47,7 @@ test("owner can quote, create and recover a canonical sale without inventing pay
   let providerRefunded = false;
   let reconcileAttempts = 0;
   let capturedAuthorization = 0;
+  const followupKeys = [];
   const json = (route, body, status = 200) => route.fulfill({
     status, contentType: "application/json", body: JSON.stringify(body)
   });
@@ -57,13 +57,44 @@ test("owner can quote, create and recover a canonical sale without inventing pay
     const owner = await ownerReady;
     return json(route, { programs: [{ ...program, tenant_id: owner.tenant_id, business_id: owner.business_id }] });
   });
+  await page.route("**/api/actions/execute", async (route) => {
+    const req = route.request();
+    const owner = await ownerReady;
+    const body = req.postDataJSON();
+    expect(body.action_type).toBe("sales_pipeline@v1");
+    expect(body.payload.business_id).toBe(owner.business_id);
+    expect(body.payload.op).toBe("crm_followup");
+    expect(JSON.parse(body.payload.arg)).toEqual({ lead_id: lead.lead_id, text: "Уточнить удобное время" });
+    followupKeys.push(req.headers()["x-idempotency-key"]);
+    if (followupKeys.length === 1) return json(route, { detail: "response_lost" }, 503);
+    return json(route, { status: "accepted", details: {
+      decision_id: "api-command:" + owner.tenant_id + ":" + followupKeys[0]
+    } });
+  });
+  await page.route("**/api/control-plane/approvals/open?*", async (route) => {
+    const owner = await ownerReady;
+    const records = followupKeys.length < 2 ? [] : [{
+      approval_id: "approval-fixture",
+      metadata: {
+        decision_id: "api-command:" + owner.tenant_id + ":" + followupKeys[0],
+        action_name: "provider.telegram_bot.message_send",
+        approval_resume_context: { business_id: owner.business_id },
+        approval_completion_context: { sales_followup: { crm_lead_id: lead.lead_id } }
+      }
+    }];
+    return json(route, { records });
+  });
   await page.route("**/api/business-workspace/commercial/**", async (route) => {
     const owner = await ownerReady;
     const req = route.request();
     if (req.headers()["x-api-key"] === owner.owner_session.api_key) capturedAuthorization++;
     const path = new URL(req.url()).pathname;
     if (path.endsWith("/leads") && req.method() === "GET")
-      return json(route, { leads: [lead] });
+      return json(route, { leads: [lead], work: { endpoint: "/actions/execute", action_type: "sales_pipeline@v1",
+        tenant_id: owner.tenant_id, business_id: owner.business_id, actor_id: "owner-fixture",
+        ops: ["crm_followup"], stages: [] } });
+    if (path.endsWith("/leads/" + lead.lead_id + "/context"))
+      return json(route, { lead_id: lead.lead_id, context_fingerprint: "fixture", orders: [], inbound_message_count: 1 });
     if (path.endsWith("/offers/" + program.id) && req.method() === "GET")
       return json(route, { program_id: program.id, offers: [offer] });
     if (path.endsWith("/orders") && req.method() === "GET")
@@ -129,6 +160,18 @@ test("owner can quote, create and recover a canonical sale without inventing pay
   const panel = page.getByRole("region", { name: "Заказы и платежи" });
   await expect(panel.getByLabel("Обращение клиента").locator("option", { hasText: lead.customer_id })).toHaveCount(1);
   await panel.getByRole("button", { name: "Обновить" }).click();
+  const leadButton = panel.getByRole("button", { name: /telegram · new/ });
+  await leadButton.click();
+  const work = panel.getByLabel("Работа с лидом");
+  await work.getByLabel("Сообщение в исходный диалог").fill("Уточнить удобное время");
+  const approve = work.getByRole("button", { name: "Запросить согласование" });
+  await approve.click();
+  await expect(work.getByRole("status")).toContainText("Результат неизвестен");
+  await approve.click();
+  await expect(work.getByRole("status")).toContainText("Сообщение не отправлено");
+  expect(followupKeys).toEqual([followupKeys[0], followupKeys[0]]);
+  expect(followupKeys[0]).toBeTruthy();
+  await leadButton.click();
   const submit = panel.getByRole("button", { name: "Создать заказ и счёт" });
   await expect(submit).toBeDisabled();
   await panel.getByLabel("Обращение клиента").selectOption(lead.lead_id);
@@ -168,9 +211,10 @@ test("owner can quote, create and recover a canonical sale without inventing pay
   await panel.getByRole("button", { name: "Обновить" }).click();
   await expect(panel.getByText("Оплата подтверждена, возврат не обнаружен")).toBeVisible();
   providerRefunded = true;
+  created[0].status = "fulfilled";
   await panel.getByRole("button", { name: "Сверить платёж с PSP" }).click();
   await expect(panel.getByRole("status")).toContainText("PSP подтвердил возврат");
-  await expect(panel.getByText("Платёж возвращён или оспорен")).toBeVisible();
+  await expect(panel.getByText("Отмечен исполненным · Платёж возвращён или оспорен")).toBeVisible();
   await expect(panel.getByText("Оплата подтверждена, возврат не обнаружен")).toHaveCount(0);
   expect(reconcileAttempts).toBe(3);
   expect(checkoutAttempts).toBe(2);

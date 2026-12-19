@@ -40,51 +40,14 @@ class Verdict:
         }
 
 
-def test_support_compatibility_delegates_to_canonical_owners(monkeypatch):
-    safe_dict = Mock(return_value={"safe": True})
-    safe_int = Mock(return_value=7)
-    stable = Mock(return_value={"trace_key": "trace"})
-    event_id = Mock(return_value="event-1")
-    apply_history = Mock(return_value="state")
-    recovery = Mock(return_value={"status": "recover"})
-    normalize = Mock(return_value={"approval_required": True})
-    handoff = Mock(return_value={"operator": True})
+def test_support_compatibility_delegates_to_canonical_owners():
+    from execution import closed_loop_economic_state, closed_loop_support
 
-    monkeypatch.setattr(support, "_safe_dict_owner", safe_dict)
-    monkeypatch.setattr(support, "_safe_int_owner", safe_int)
-    monkeypatch.setattr(support, "_stable_reliability_trace_owner", stable)
-    monkeypatch.setattr(support, "_economic_event_id_owner", event_id)
-    monkeypatch.setattr(support, "_apply_economic_history_to_state_owner", apply_history)
-    monkeypatch.setattr(support, "_build_recovery_summary_owner", recovery)
-    monkeypatch.setattr(support, "_normalize_approval_context_owner", normalize)
-    monkeypatch.setattr(support, "_build_approval_handoff_owner", handoff)
-
-    assert support._safe_dict("x") == {"safe": True}
-    assert support._safe_int("7") == 7
-    assert support._stable_reliability_trace(
-        action={"a": 1}, verification={"v": 1}, execution_receipt={"r": 1}
-    ) == {"trace_key": "trace"}
-    assert support._economic_event_id(
-        action={"a": 1}, persisted_payload={"p": 1}, reliability_trace={"t": 1}
-    ) == "event-1"
-    assert support._apply_economic_history_to_state(
-        world_state="old",
-        economic_feedback={"f": 1},
-        roi_history={"r": 1},
-        policy_snapshot={"p": 1},
-    ) == "state"
-    assert support._build_recovery_summary(
-        execution_receipt={"r": 1}, reliability_trace={"t": 1}
-    ) == {"status": "recover"}
-    assert support._normalize_approval_context(
-        action={"a": 1}, execution_receipt={"r": 1}, approval_context={"c": 1}
-    ) == {"approval_required": True}
-    assert support._build_approval_handoff(
-        action={"a": 1}, approval_context={"c": 1}, next_tier={"n": 1}
-    ) == {"operator": True}
-
-    safe_dict.assert_called_once_with("x")
-    safe_int.assert_called_once_with("7")
+    for name in ("safe_dict", "safe_int", "stable_reliability_trace",
+                 "economic_event_id", "apply_economic_history_to_state"):
+        assert getattr(support, "_" + name) is getattr(closed_loop_economic_state, name)
+    for name in ("build_recovery_summary", "normalize_approval_context", "build_approval_handoff"):
+        assert getattr(support, "_" + name) is getattr(closed_loop_support, name)
 
 
 def test_safe_list_and_inference_context_cover_all_input_shapes():
@@ -184,54 +147,16 @@ def test_decision_agi_extraction_and_compaction_cover_fallbacks():
     }
 
 
-def test_orchestrator_helper_surface_matches_support_owner(monkeypatch):
-    monkeypatch.setattr(orchestrator, "_safe_dict_owner", lambda value: {"v": value})
-    monkeypatch.setattr(orchestrator, "_safe_int_owner", lambda value: 9)
-    monkeypatch.setattr(
-        orchestrator,
-        "_stable_reliability_trace_owner",
-        lambda **kwargs: {"trace_key": "trace"},
-    )
-    monkeypatch.setattr(
-        orchestrator, "_economic_event_id_owner", lambda **kwargs: "event"
-    )
-    monkeypatch.setattr(
-        orchestrator, "_apply_economic_history_to_state_owner", lambda **kwargs: "state"
-    )
-    monkeypatch.setattr(
-        orchestrator, "_build_recovery_summary_owner", lambda **kwargs: {"r": 1}
-    )
-    monkeypatch.setattr(
-        orchestrator, "_normalize_approval_context_owner", lambda **kwargs: {"a": 1}
-    )
-    monkeypatch.setattr(
-        orchestrator, "_build_approval_handoff_owner", lambda **kwargs: {"h": 1}
-    )
-
-    assert orchestrator._safe_dict("x") == {"v": "x"}
-    assert orchestrator._safe_list([1]) == [1]
-    assert orchestrator._safe_list((1,)) == [1]
-    assert orchestrator._safe_list({1}) == [1]
-    assert orchestrator._safe_list("x") == []
-    assert orchestrator._safe_int("9") == 9
-    assert orchestrator._stable_reliability_trace(
-        action={}, verification={}, execution_receipt={}
-    ) == {"trace_key": "trace"}
-    assert orchestrator._economic_event_id(
-        action={}, persisted_payload={}, reliability_trace={}
-    ) == "event"
-    assert orchestrator._apply_economic_history_to_state(
-        world_state={}, economic_feedback={}, roi_history={}, policy_snapshot={}
-    ) == "state"
-    assert orchestrator._build_recovery_summary(
-        execution_receipt={}, reliability_trace={}
-    ) == {"r": 1}
-    assert orchestrator._normalize_approval_context(
-        action={}, execution_receipt={}, approval_context={}
-    ) == {"a": 1}
-    assert orchestrator._build_approval_handoff(
-        action={}, approval_context={}, next_tier={}
-    ) == {"h": 1}
+def test_orchestrator_reuses_the_existing_support_helper_owner():
+    for name in (
+        "_safe_dict", "_safe_list", "_safe_int", "_stable_reliability_trace",
+        "_economic_event_id", "_apply_economic_history_to_state",
+        "_extract_inference_runtime_context", "_build_recovery_summary",
+        "_extract_decision_agi_payload", "_planning_ttl_from_horizon",
+        "_decrement_planning_ttl", "_compact_decision_agi_payload",
+        "_normalize_approval_context", "_build_approval_handoff",
+    ):
+        assert getattr(orchestrator, name) is getattr(support, name)
 
 
 def test_orchestrator_agi_helpers_cover_all_branches():

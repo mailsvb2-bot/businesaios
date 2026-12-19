@@ -59,6 +59,8 @@ def record_message(
     surface: str = "messenger",
     opportunity_key: str | None = None,
     source_event_key: str | None = None,
+    conversation_ref: str | None = None,
+    provider_account_id: str | None = None,
 ) -> dict[str, Any] | None:
     """One ``lead_inbound`` fact: create-or-refresh lead + inbound transition; replays yield None.
 
@@ -81,6 +83,15 @@ def record_message(
     for field_name, value in (("opportunity_key", opp), ("source_event_key", key)):
         printable(value, field_name=field_name, maximum=240)
     if key in seen_keys(payloads):
+        # Never silently suppress an unrelated customer because a provider
+        # event identifier was reused with a different recipient or channel.
+        expected_lead = stable_id("lead", opp)
+        for previous in payloads:
+            if previous.get("step") == "lead_inbound" and previous.get("dedupe_key") == key:
+                if (previous.get("lead_id") != expected_lead
+                        or previous.get("source") != channel
+                        or str(previous.get("customer_id") or "") != subj):
+                    raise ValueError("sales_inbound_event_identity_conflict")
         return None
     fact = {
         "step": "lead_inbound",
@@ -91,6 +102,10 @@ def record_message(
         "customer_id": subj,
         "dedupe_key": key,
     }
+    if conversation_ref is not None:
+        fact["conversation_ref"] = printable(conversation_ref, field_name="conversation_ref", maximum=512)
+    if provider_account_id is not None:
+        fact["provider_account_id"] = printable(provider_account_id, field_name="provider_account_id", maximum=128)
     if ai_allowed:
         fact["note"] = ("💬 " + body)[:300]
     return fact

@@ -14,15 +14,20 @@ from core.llm.budget import (
     validated_llm_usage,
 )
 from core.marketing.llm_telemetry import append_event_sync
-from core.telemetry.event_types import LLM_BUDGET_BLOCKED, LLM_COMPLETED, LLM_REQUESTED
+from core.telemetry.event_types import LLM_BUDGET_BLOCKED, LLM_COMPLETED, LLM_FAILED, LLM_REQUESTED
 from core.telemetry.event_writer import TelemetryContext
+
+
+class LLMProviderOutcomeUnknown(RuntimeError):
+    """Provider invocation started; never retry the same logical request elsewhere."""
 
 
 class AccountedSyncGateway:
     """Single durable boundary for budget reservation, provider execution and usage."""
 
-    def __init__(self, client: Any, *, event_store: Any, provider: str, budget: Any = None) -> None:
+    def __init__(self, client: Any, *, event_store: Any, provider: str, budget: Any = None, classify_provider_failure: bool = False) -> None:
         self._client, self._store = client, event_store
+        self._classify_provider_failure = classify_provider_failure
         self._provider = str(provider or "").strip()
         if not self._provider:
             raise ValueError("LLM_PROVIDER_ID_REQUIRED")
@@ -75,7 +80,19 @@ class AccountedSyncGateway:
             raise RuntimeError("LLM_ACCOUNTING_REQUEST_WRITE_FAILED") from exc
 
         started = time.monotonic()
-        response = self._provider_call(self._client, request)
+        try:
+            response = self._provider_call(self._client, request)
+        except Exception as exc:
+            # Keep the durable reservation: the provider may already have billed.
+            try:
+                record(LLM_FAILED, {"ok": False, "error_code": "provider_outcome_unknown",
+                                    "latency_ms": max(0, int((time.monotonic() - started) * 1000)),
+                                    "outcome_unknown": True}, required=True)
+            except Exception as journal_exc:
+                raise RuntimeError("LLM_ACCOUNTING_FAILURE_WRITE_FAILED") from journal_exc
+            if self._classify_provider_failure:
+                raise LLMProviderOutcomeUnknown("LLM_PROVIDER_OUTCOME_UNKNOWN") from exc
+            raise
         usage_obj = getattr(response, "usage", None)
         usage = validated_llm_usage(usage_obj)
         if usage is None:

@@ -84,6 +84,7 @@ async def test_verified_provider_requires_one_durable_claim_and_matching_readbac
     class Gateway:
         def __init__(self):
             self.sent = []
+            self._sink = Mock()
 
         async def apply_plan(self, payload):
             self.sent.append(payload)
@@ -113,6 +114,7 @@ async def test_verified_provider_requires_one_durable_claim_and_matching_readbac
     )
     first = await submit_reviewed_ad_publication(**call)
     assert first["status"] == "verified"
+    assert gateway._sink.emit.call_args.kwargs["event_type"] == "ads_publication_verified"
     assert gateway.sent[0].plan["ops"][0]["payload"]["image"] == "media-hash-a"
     repeated = await submit_reviewed_ad_publication(**call)
     assert repeated["reason"] == "publication_execution_already_reserved"

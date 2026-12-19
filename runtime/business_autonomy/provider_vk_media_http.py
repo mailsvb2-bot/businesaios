@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -9,6 +8,7 @@ from runtime.business_autonomy.provider_media import (
     ProviderMediaPreparationCoordinator,
     provider_media_file_digest,
 )
+from runtime.business_autonomy.provider_response_parsers import json_mapping as _json_mapping
 from runtime.handler_loader import import_internal_attr
 
 CANON_PROVIDER_VK_MEDIA_HTTP = True
@@ -26,18 +26,6 @@ def _form(data: Mapping[str, Any]) -> bytes:
     return import_internal_attr("runtime._internal.http_transport", "form_urlencode")(dict(data))
 
 
-def _json_mapping(result: Any) -> dict[str, Any]:
-    payload = getattr(result, "json", None)
-    if isinstance(payload, Mapping):
-        return dict(payload)
-    text = str(getattr(result, "text", "") or "").strip()
-    if not text:
-        return {}
-    try:
-        parsed = json.loads(text)
-    except Exception:
-        return {}
-    return dict(parsed) if isinstance(parsed, Mapping) else {}
 
 
 def _vk_call(*, method: str, params: Mapping[str, Any], access_token: str, timeout_seconds: float, provider_base_url: str) -> dict[str, Any]:

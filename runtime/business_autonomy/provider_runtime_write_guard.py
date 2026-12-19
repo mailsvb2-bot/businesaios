@@ -72,7 +72,12 @@ class ProviderRuntimeWriteGuard:
         verdict = gate.evaluate(ctx=ctx, impact=impact, autonomy_tier="supervised", external_confirmation_mode="required", approval_policy={"force_human_approval": True, "allow_operator_override": False, "auto_submit_approval": True}, metadata={"decision_id": decision_id, "requires_manual_review": True, "tags": ["provider_outbound", provider.provider_key]}, approval_id=str(approval.get("approval_id") or "").strip() or None, requested_by="provider_runtime")
         evidence = verdict.to_dict()
         if verdict.allowed:
-            stored_fingerprint = '' if (record := (self.approval_store or build_default_approval_store()).get(str(verdict.approval_id or ''))) is None else str(dict(record.request.metadata).get('approval_request_fingerprint') or '').strip()
+            record = (self.approval_store or build_default_approval_store()).get(str(verdict.approval_id or ''))
+            stored = {} if record is None else dict(record.request.metadata)
+            stored_fingerprint = str(stored.get('approval_request_fingerprint') or '').strip()
+            bound = dict(stored.get('approval_completion_context') or {}).get('sales_followup')
+            if bound != (completion or {}).get('sales_followup'):
+                return {**evidence, "allowed": False, "status": PROVIDER_WRITE_BLOCK_STATUS, "reason": "sales_followup_approval_context_mismatch"}
             if not stored_fingerprint:
                 return {**evidence, "allowed": False, "status": PROVIDER_WRITE_BLOCK_STATUS, "reason": "approval_request_fingerprint_missing"}
             evidence['metadata'] = {**dict(evidence.get('metadata') or {}), 'approval_request_fingerprint': stored_fingerprint}

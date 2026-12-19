@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
 from runtime.actions import ACTION_AI_CEO_PLAN_V1
 from runtime.ai_ceo import render_plan_text
 from runtime.decisioning import DecisionRouteViolation
@@ -22,14 +23,6 @@ CANON_THIN_HANDLER = True
 ACTION_NAME = ACTION_AI_CEO_PLAN_V1
 
 
-def _delivery_evidence(delivery: object) -> dict[str, Any] | None:
-    if not isinstance(delivery, Mapping):
-        return None
-    for key in ("router_evidence", "evidence", "verification"):
-        candidate = delivery.get(key)
-        if isinstance(candidate, Mapping) and str(candidate.get("source") or "").strip():
-            return dict(candidate)
-    return None
 
 
 def _failed_delivery(*, delivery: Any, reason: str) -> dict[str, Any]:

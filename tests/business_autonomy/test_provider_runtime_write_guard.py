@@ -138,7 +138,7 @@ def test_queue_allows_dry_run_write_job() -> None:
     assert result.metadata["provider_write_guard"]["status"] == "allowed_non_live_mode"
 
 
-def _approved_native_guard(*, provider_key: str, business_id: str, message_payload: dict[str, object]):
+def _approved_native_guard(*, provider_key: str, business_id: str, message_payload: dict[str, object], completion=None):
     store = InMemoryApprovalStore()
     workflow = ApprovalWorkflow(store=store)
     gate = ApprovalExecutionGate(approval_policy_engine=ApprovalPolicyEngine(change_control_policy=ChangeControlPolicy()), approval_workflow=workflow)
@@ -146,7 +146,7 @@ def _approved_native_guard(*, provider_key: str, business_id: str, message_paylo
     provider = provider_map()[provider_key]
     approval = {'decision_id': f'dec-{provider_key}', 'execution_id': f'exec-{provider_key}'}
     payload = {**message_payload, '_approval': approval}
-    denied = guard.evaluate(provider=provider, operation='message_send', mode='live', tenant_id='tenant-a', business_id=business_id, payload=payload)
+    denied = guard.evaluate(provider=provider, operation='message_send', mode='live', tenant_id='tenant-a', business_id=business_id, payload=payload, approval_completion_context=completion)
     assert denied.allowed is False and denied.reason == 'approval_submitted_awaiting_operator'
     evidence = denied.metadata['approval']
     approval_id = str(evidence['approval_id'])
@@ -179,6 +179,20 @@ def test_native_messaging_live_write_requires_exact_approved_subject() -> None:
         changed = {**payload, 'text': 'changed after approval'}
         rejected = guard.evaluate(provider=provider, operation='message_send', mode='live', tenant_id='tenant-a', business_id=business_id, payload=changed)
         assert rejected.allowed is False and rejected.reason == 'approval_subject_mismatch'
+
+
+def test_followup_approval_cannot_be_replayed_as_an_unbound_provider_message():
+    context = {"sales_followup": {"lead_id": "lead-1", "followup_id": "fup-1",
+                                  "delivery_key": "test-key", "recipient": "42"}}
+    provider, guard, payload = _approved_native_guard(
+        provider_key="vk_messaging", business_id="vk-biz",
+        message_payload={"peer_id": 42, "text": "hello"}, completion=context)
+    args = dict(provider=provider, operation="message_send", mode="live", tenant_id="tenant-a",
+                business_id="vk-biz", payload=payload)
+    assert guard.evaluate(**args, approval_completion_context=context).allowed
+    for changed in (None, {"sales_followup": {**context["sales_followup"], "followup_id": "fup-2"}}):
+        rejected = guard.evaluate(**args, approval_completion_context=changed)
+        assert not rejected.allowed and rejected.reason == "sales_followup_approval_context_mismatch"
 
 
 def test_native_messaging_live_write_truth_is_guarded_not_publicly_unconditional() -> None:

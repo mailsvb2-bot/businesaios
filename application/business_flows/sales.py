@@ -66,9 +66,17 @@ class Lead:
     followup_id: str = ""
     followup_due_ms: int = 0
     followup_text: str = ""
+    crm_followup_lead_id: str = ""
+    crm_followup_inbound: str = ""
     followup_suppressed: bool = False
     assignee: str = ""
     followup_attempts: int = 0  # failed provider deliveries of the current follow-up (P1-21)
+    provider_account_id: str = ""
+    conversation_ref: str = ""  # provider conversation, not the CRM customer identifier
+    followup_pending_id: str = ""
+    followup_pending_reason: str = ""
+    followup_pending_key: str = ""
+    followup_pending_recipient: str = ""
 
 
 @dataclass
@@ -101,12 +109,21 @@ def reduce(current: Stage, event: str) -> Stage:
 
 def replay(payloads: list[dict[str, Any]]) -> State:
     st = State()
+    seen_inbound: set[tuple[str, str, str, str]] = set()
     for p in payloads:
         step, lid = p.get("step"), str(p.get("lead_id") or "")
         lead = st.leads.get(lid)
         if step == "lead_added":
-            st.leads[lid] = Lead(lid, p["name"], p.get("source", ""))
+            st.leads[lid] = Lead(lid, p["name"], p.get("source", ""),
+                                 customer_id=str(p.get("customer_id") or ""))
         elif step == "lead_inbound":  # sales_inbound.record_message
+            # A replayed receipt is not a new reply and must not cancel a later plan.
+            key = str(p.get("dedupe_key") or "")
+            if key:
+                scoped_key = (str(p.get("business_id") or "").strip(), lid, str(p.get("source") or ""), key)
+                if scoped_key in seen_inbound:
+                    continue
+                seen_inbound.add(scoped_key)
             lead = lead or Lead(lid, p["name"], p.get("source", ""))
             stage = Stage.ENGAGED if lead.stage == Stage.DISCOVERED else lead.stage
             notes = (*lead.notes, p["note"])[-20:] if p.get("note") else lead.notes
@@ -115,16 +132,46 @@ def replay(payloads: list[dict[str, Any]]) -> State:
                 lead,
                 stage=stage,
                 notes=notes,
-                customer_id=str(p.get("customer_id") or lead.customer_id),
+                source=str(p.get("source") or lead.source),
+                customer_id=str(p.get("customer_id") or (
+                    lead.customer_id if str(p.get("source") or lead.source) == lead.source else ""
+                )),
+                conversation_ref=str(p.get("conversation_ref") or ""),
+                provider_account_id=str(p.get("provider_account_id") or ""),
                 followup_id="",
                 followup_due_ms=0,
                 followup_text="",
+                followup_attempts=0, crm_followup_lead_id="", crm_followup_inbound="",
             )
         elif lead is None:
             continue
+        elif step == "followup_started" and lead.followup_id == p.get("followup_id"):
+            if lead.followup_pending_id:
+                continue
+            st.leads[lid] = replace(lead, followup_pending_id=lead.followup_id,
+                                    followup_pending_reason="execution_reserved",
+                                    followup_pending_key=str(p.get("delivery_key") or ""),
+                                    followup_pending_recipient=str(p.get("recipient") or lead.customer_id))
+        elif step == "followup_pending" and lead.followup_pending_id == p.get("followup_id"):
+            key = str(p.get("delivery_key") or "")
+            if lead.followup_pending_key and key and key != lead.followup_pending_key:
+                continue
+            st.leads[lid] = replace(lead, followup_pending_reason=str(p.get("reason") or "acceptance_unknown"),
+                                    followup_pending_key=lead.followup_pending_key or key)
+        elif step == "followup_settled" and lead.followup_pending_id == p.get("followup_id"):
+            if not p.get("delivery_ref") or p.get("delivery_ref") == p.get("delivery_key"):
+                continue
+            if lead.followup_pending_key and lead.followup_pending_key != p.get("delivery_key"):
+                continue
+            st.leads[lid] = replace(lead, followup_pending_id="", followup_pending_reason="",
+                                    followup_pending_key="", followup_pending_recipient="", followup_id="", followup_due_ms=0,
+                                    followup_text="", followup_attempts=0)
         elif step == "followup_planned":
+            if lead.followup_pending_id or (lead.followup_id and p.get("crm_followup_lead_id")):
+                continue
             st.leads[lid] = replace(
-                lead, followup_id=p["followup_id"], followup_due_ms=int(p["due_ms"]), followup_text=p["text"]
+                lead, followup_id=p["followup_id"], followup_due_ms=int(p["due_ms"]), followup_text=p["text"], crm_followup_lead_id=str(p.get("crm_followup_lead_id") or ""),
+                followup_attempts=0, crm_followup_inbound=str(p.get("crm_followup_inbound") or ""),
             )
         elif step in ("followup_cancelled", "followup_sent") and lead.followup_id == p.get("followup_id"):
             st.leads[lid] = replace(lead, followup_id="", followup_due_ms=0, followup_text="", followup_attempts=0)

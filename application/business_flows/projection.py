@@ -101,8 +101,8 @@ def bookings_business_scope_required() -> bool:
 
 
 def scoped_flow_events() -> tuple[str, ...]:
-    """Flow facts the executor tags with the trusted business_id (D2 sales; P5-7 bookings when on)."""
-    return ("sales_pipeline@v1", "bookings@v1") if bookings_business_scope_required() else ("sales_pipeline@v1",)
+    """Tag new sales and booking facts with a selected business; read gating remains independently controlled."""
+    return ("sales_pipeline@v1", "bookings@v1")
 
 
 def bookings_facts(payloads: list[dict[str, Any]], *, business_id: str) -> list[dict[str, Any]]:

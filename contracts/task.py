@@ -3,6 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
+from contracts import _optional_text as _optional
+from contracts import _required_text as _required
+
 CANON_DURABLE_TASK_CONTRACT = True
 
 
@@ -154,24 +157,6 @@ class TimeoutPolicy:
         )
 
 
-def _required(value: object, field_name: str, limit: int = 200) -> str:
-    text = str(value or "").strip()
-    if not text or len(text) > limit or any(ord(ch) < 32 for ch in text):
-        raise ValueError(f"invalid {field_name}")
-    return text
-
-
-def _optional(value: object, field_name: str, limit: int = 500) -> str | None:
-    if value is None:
-        return None
-    text = " ".join(str(value).replace("\x00", " ").split()).strip()
-    if not text:
-        return None
-    if len(text) > limit or any(ord(ch) < 32 for ch in text):
-        raise ValueError(f"invalid {field_name}")
-    return text
-
-
 @dataclass(frozen=True, slots=True)
 class WaitCondition:
     condition_id: str
@@ -185,7 +170,7 @@ class WaitCondition:
         object.__setattr__(
             self,
             "correlation_key",
-            _optional(self.correlation_key, "correlation_key"),
+            _optional(self.correlation_key, "correlation_key", 500),
         )
         if self.resume_at_ms is not None:
             resume_at_ms = int(self.resume_at_ms)
@@ -247,7 +232,7 @@ class DurableTask:
             object.__setattr__(self, field_name, _required(getattr(self, field_name), field_name))
         if self.goal_id is not None:
             object.__setattr__(self, "goal_id", _required(self.goal_id, "goal_id"))
-        object.__setattr__(self, "title", _optional(self.title, "title"))
+        object.__setattr__(self, "title", _optional(self.title, "title", 500))
         if isinstance(self.priority, bool):
             raise ValueError("task priority must be an integer")
         priority = int(self.priority)

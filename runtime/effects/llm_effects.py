@@ -13,6 +13,10 @@ def _effects_impl():
     return importlib.import_module("runtime._internal" + ".llm_transport")
 
 
+def gemini_endpoint() -> str:
+    return _effects_impl().gemini_endpoint()
+
+
 def llm_generate_openai_compat(*, base_url: str, api_key: str, payload: dict[str, object], timeout_s: int = 20) -> dict[str, object]:
     return _effects_impl().llm_generate_openai_compat(
         base_url=base_url,

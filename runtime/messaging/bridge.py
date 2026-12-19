@@ -38,7 +38,7 @@ def _bind_native_provider_context(msg: OutboundMessage) -> OutboundMessage:
     provider_key = f"{channel}_messaging"
     provider_changed = bool((source_provider := str(context.get("provider_key") or "").strip()) and source_provider != provider_key)
     if provider_changed:
-        for key in ("peer_id", "chat_id", "random_id", "channel_id", "recipient_id", "to", "receiver", "approval_id"):
+        for key in ("peer_id", "chat_id", "random_id", "channel_id", "recipient_id", "to", "receiver", "approval_id", "provider_account_id"):
             context.pop(key, None)
     context["provider_key"] = provider_key
     business_id = str(context.get("business_id") or msg.business_id or track_payload.get("business_id") or "").strip()

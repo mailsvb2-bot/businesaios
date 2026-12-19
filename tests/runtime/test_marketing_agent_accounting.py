@@ -420,3 +420,51 @@ def test_marketing_llm_components_build_one_composer_and_reuse_it(monkeypatch):
     assert [name for name, _ in calls] == ["composer", "agent"]
     assert calls[1][1]["composer"] is composer
     assert result == {"marketing_llm_composer": composer, "marketing_llm": agent}
+
+
+def test_boot_routed_gateway_accounts_only_selected_provider(monkeypatch):
+    import json
+
+    store = _BudgetContractEventStore()
+    clients = {"openai_compat": Provider(), "anthropic": Provider()}
+    monkeypatch.setattr(builder, "_build_llm_client", lambda *, settings, provider_settings:
+                        (provider_settings[0], provider_settings[3], clients[provider_settings[0]]))
+    rows = [{"profile_id": name, "provider": name, "model": name + "-model",
+             "model_version": "v1", "capabilities": ["structured_output"],
+             "input_cost_per_1k_tokens": cost, "output_cost_per_1k_tokens": cost,
+             "max_context_tokens": 8192, "jurisdictions": ["NL"]}
+            for name, cost in (("openai_compat", 0.01), ("anthropic", 0.02))]
+    budget = EventStoreDailyTokenBudget(event_store=store, caps=BudgetCaps())
+    gateway = builder._build_routed_gateway(settings=SimpleNamespace(LLM_MODEL_PROFILES_JSON=json.dumps(rows)),
+                                           event_store=store, budget=budget)
+    req = request(jurisdiction="NL", required_model_capabilities=["structured_output"], request_id="stable-request")
+    assert gateway.generate_sync(req).raw["model_route"]["provider"] == "openai_compat"
+    assert clients["openai_compat"].calls == 1
+    assert clients["anthropic"].calls == 0
+    assert store.count_events(tenant_id="tenant", event_type=LLM_COMPLETED) == 1
+    with pytest.raises(RuntimeError, match="LLM_BUDGET_BLOCKED"):
+        gateway.generate_sync(req)
+    assert clients["openai_compat"].calls == 1
+
+
+def test_llm_health_uses_real_accounted_events_and_is_tenant_scoped():
+    from runtime.inference.providers.provider_health_monitor import observed_llm_health
+
+    store = _BudgetContractEventStore()
+    client = Provider()
+    gateway = AccountedSyncGateway(client, event_store=store, provider="openai_compat")
+    assert observed_llm_health(event_store=store, tenant_id="tenant")["status"] == "unobserved"
+    gateway.generate_sync(request())
+    class Broken(Provider):
+        def generate_sync(self, request):
+            raise TimeoutError("unknown")
+
+    failing = AccountedSyncGateway(Broken(), event_store=store, provider="anthropic",
+                                   classify_provider_failure=True)
+    with pytest.raises(RuntimeError, match="LLM_PROVIDER_OUTCOME_UNKNOWN"):
+        failing.generate_sync(request(correlation_key="other-case"))
+    health = observed_llm_health(event_store=store, tenant_id="tenant")
+    providers = {row["provider"]: row for row in health["providers"]}
+    assert providers["openai_compat"]["completed"] == 1
+    assert providers["anthropic"]["unknown_outcomes"] == 1
+    assert observed_llm_health(event_store=store, tenant_id="other")["providers"] == []

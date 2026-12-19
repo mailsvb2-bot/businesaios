@@ -108,7 +108,7 @@ def _extract_usage(data: dict[str, Any]) -> LLMUsage | None:
     ct = u.get("completion_tokens", u.get("output_tokens"))
     tt = u.get("total_tokens", 0)
     prompt_details = u.get("prompt_tokens_details", u.get("input_tokens_details", {}))
-    completion_details = u.get("completion_tokens_details", {})
+    completion_details = u.get("completion_tokens_details", u.get("output_tokens_details", {}))
     if not isinstance(prompt_details, dict) or not isinstance(completion_details, dict):
         return None
     cached = prompt_details.get("cached_tokens", 0)

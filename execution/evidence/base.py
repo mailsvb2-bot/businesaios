@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from collections.abc import Mapping
 
 from execution.evidence.result import EvidenceResult
-
 
 CANON_EVIDENCE_BASE = True
 
@@ -20,15 +19,9 @@ def _tuple_refs(*parts: Any) -> tuple[str, ...]:
     for part in parts:
         if isinstance(part, str) and part.strip():
             refs.append(part.strip())
-        elif isinstance(part, (list, tuple, set)):
+        elif isinstance(part, list | tuple | set):
             refs.extend(str(item).strip() for item in part if str(item).strip())
-    seen: set[str] = set()
-    ordered: list[str] = []
-    for ref in refs:
-        if ref not in seen:
-            seen.add(ref)
-            ordered.append(ref)
-    return tuple(ordered)
+    return tuple(dict.fromkeys(refs))
 
 
 @dataclass(frozen=True)

@@ -10,6 +10,10 @@ from runtime.observability.error_handling import swallow
 from runtime.platform.config.env_flags import env_str
 
 
+def gemini_endpoint() -> str:
+    return "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+
+
 def _raise_for_transport_failure(*, provider: str, url: str, response) -> None:
     status = int(getattr(response, 'status', 0) or 0)
     if 200 <= status < 300:
@@ -63,6 +67,9 @@ def llm_post_json(*, provider: str, url: str, api_key: str, payload: dict[str, A
     key = str(api_key or "").strip()
     if not key:
         raise RuntimeError("LLM_API_KEY_MISSING")
+    from runtime.llm import validate_llm_endpoint
+
+    validate_llm_endpoint(provider=provider, url=target)
     body = dict(payload if isinstance(payload, dict) else {})
     extra_headers = body.pop("_headers", None)
     resp = sync_post_json(
@@ -77,8 +84,10 @@ def llm_post_json(*, provider: str, url: str, api_key: str, payload: dict[str, A
     return {"output_text": str(resp.text or ""), "status": int(resp.status or 0)}
 def llm_generate_openai_compat(*, base_url: str, api_key: str, payload: dict[str, Any], timeout_s: int = 20) -> dict[str, Any]:
     base = str(base_url or "").strip().rstrip("/")
+    provider = {"generativelanguage.googleapis.com": "gemini", "api.deepseek.com": "deepseek",
+                "dashscope-intl.aliyuncs.com": "qwen", "dashscope.aliyuncs.com": "qwen"}.get(urlsplit(base).hostname, "openai_compat")
     return llm_post_json(
-        provider="openai_compat",
+        provider=provider,
         url=(base if base.endswith("/chat/completions") else base + "/chat/completions")
         if (urlsplit(base).hostname == "foundation-models.api.cloud.ru"
             or base.endswith("/chat/completions")) else base + "/responses",
@@ -90,7 +99,7 @@ def llm_generate_anthropic(*, base_url: str, api_key: str, payload: dict[str, An
     base = str(base_url or "").strip().rstrip("/")
     return llm_post_json(
         provider="anthropic",
-        url=base + "/v1/messages",
+        url=base if base.endswith("/v1/messages") else base + "/v1/messages",
         api_key=api_key,
         payload=payload,
         timeout_s=timeout_s,

@@ -4,6 +4,10 @@ import re
 from dataclasses import dataclass
 from enum import StrEnum
 
+from contracts import _optional_text as _optional
+from contracts import _required_text as _required
+from contracts import _validate_archived_lifecycle
+
 CANON_ARTIFACT_CONTRACT = True
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
@@ -11,24 +15,6 @@ _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 class ArtifactStatus(StrEnum):
     ACTIVE = "active"
     ARCHIVED = "archived"
-
-
-def _required(value: object, field_name: str, limit: int = 200) -> str:
-    text = str(value or "").strip()
-    if not text or len(text) > limit or any(ord(ch) < 32 for ch in text):
-        raise ValueError(f"invalid {field_name}")
-    return text
-
-
-def _optional(value: object, field_name: str, limit: int) -> str | None:
-    if value is None:
-        return None
-    text = " ".join(str(value).replace("\x00", " ").split()).strip()
-    if not text:
-        return None
-    if len(text) > limit or any(ord(ch) < 32 for ch in text):
-        raise ValueError(f"invalid {field_name}")
-    return text
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,20 +48,7 @@ class Artifact:
             raise ValueError("content_sha256 must be a 64-character hexadecimal digest")
         object.__setattr__(self, "content_sha256", None if digest is None else digest.lower())
         object.__setattr__(self, "status", ArtifactStatus(self.status))
-        created, updated = int(self.created_at_ms), int(self.updated_at_ms)
-        if created < 0 or updated < created:
-            raise ValueError("artifact timestamps are invalid")
-        object.__setattr__(self, "created_at_ms", created)
-        object.__setattr__(self, "updated_at_ms", updated)
-        if self.archived_at_ms is not None:
-            archived = int(self.archived_at_ms)
-            if archived < created:
-                raise ValueError("archived_at_ms must be >= created_at_ms")
-            object.__setattr__(self, "archived_at_ms", archived)
-        if self.status is ArtifactStatus.ARCHIVED and self.archived_at_ms is None:
-            raise ValueError("archived artifact requires archived_at_ms")
-        if self.status is ArtifactStatus.ACTIVE and self.archived_at_ms is not None:
-            raise ValueError("active artifact cannot have archived_at_ms")
+        _validate_archived_lifecycle(self, "artifact", self.status)
 
 
 class ArtifactNotFound(LookupError):

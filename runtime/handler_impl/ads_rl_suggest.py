@@ -4,6 +4,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
+from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
 from runtime.ads import RLSuggester, bind_runtime_state, policy_store
 from runtime.governance import PolicyUpdateGate, PolicyUpdateGateError, ProfitMetricsService
 from runtime.handlers.delivery_contract import delivery_kwargs
@@ -18,14 +19,6 @@ ACTION_NAME = "ads_rl_suggest@v1"
 _SUGGEST_GATE = PolicyUpdateGate(cooldown_ms=10 * 60 * 1000)
 
 
-def _delivery_evidence(delivery: object) -> dict[str, Any] | None:
-    if not isinstance(delivery, Mapping):
-        return None
-    for key in ("router_evidence", "evidence", "verification"):
-        candidate = delivery.get(key)
-        if isinstance(candidate, Mapping) and str(candidate.get("source") or "").strip():
-            return dict(candidate)
-    return None
 
 
 def _outcome(*, delivery: Any, ok: bool, status: str, suggestion: dict[str, Any] | None = None, reason: str = "") -> dict[str, Any]:
