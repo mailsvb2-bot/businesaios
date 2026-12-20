@@ -47,7 +47,7 @@ from runtime.handler_impl.domains.business_catalog_ops import (
     notification_preferences,
     partner_quote_flow,
 )
-from runtime.handler_impl.domains.public_event_ops import MEDIA_OPS, PUB_OPS, _landing, media_op, public_event_op
+from runtime.handler_impl.domains.public_event_ops import MEDIA_OPS, PUB_OPS, VISUAL_OPS, _landing, media_op, public_event_op
 from runtime.handlers.delivery_contract import delivery_kwargs
 
 # Backward-compatible import; the only implementation is native_channels.messenger_connections.
@@ -456,16 +456,14 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
 
 def _actor_permits(body: dict, *, event_store, tenant_id: str, permission: str) -> bool:
     """Re-check a signed request against durable roles; ignore client UX roles."""
-    from core.admin.roles_read_model import roles_for_user
     from core.users.roles import permissions_for
-    from runtime.platform.config.env_flags import env_csv
 
     actor = str(body.get("user_id") or "").strip()
     if not actor or not tenant_id:
         return False
     try:
-        platform_admin = actor in set(env_csv("ADMIN_USER_IDS")) | set(env_csv("ADMIN_IDS"))
-        roles = roles_for_user(event_store, tenant_id=tenant_id, user_id=actor)
+        platform_admin = rr.platform_admin(actor)
+        roles = rr.roles_for_user(event_store, tenant_id=tenant_id, user_id=actor)
         return permission in permissions_for(
             is_platform_admin=platform_admin, roles=roles,
         )
@@ -741,17 +739,19 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
     def facts(event_type: str) -> list[dict]:
         return flow_payloads(event_store, tenant_id=tenant_id, event_type=event_type)
 
-    st, slots = es.replay(facts("event_series@v1")), bk.replay(facts("bookings@v1"))
-    tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))  # P5-3
-
-    def done(text, change=None):
-        return send_tracked( body, effects, env, text=text, event_type="event_series@v1" if change else None, event_payload=change )
+    def done(text, change=None, rows=None):
+        return send_tracked(body, effects, env, text=text, event_type="event_series@v1" if change else None,
+                            event_payload=change, reply_markup=_markup(rows) if rows else None)
 
     try:
         if op in PUB_OPS:
             return public_event_op(op, arg, body=body, effects=effects, env=env, facts=facts, done=done, now_ms=now)
         if op in MEDIA_OPS:
-            return media_op(op, arg, body=body, effects=effects, env=env, facts=facts, done=done, now_ms=now)
+            if op in VISUAL_OPS and not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage"):
+                return done("Недостаточно прав для управления визуалами.")
+            return media_op(op, arg, body=body, effects=effects, env=env, facts=facts, done=done, now_ms=now, event_store=event_store)
+        st, slots = es.replay(facts("event_series@v1")), bk.replay(facts("bookings@v1"))
+        tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))
         if op == "landing":
             return _landing(body, effects, env, facts, slots, arg, done, tz=tz)
         if op == "visual_publish":
@@ -833,8 +833,6 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
     except ValueError as exc:
         return done(f"⚠️ Не получилось: {exc}")
     return done("🗂 Сообщения серии\n\n" + "\n".join(es.previews(st)))
-
-
 
 
 def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | None = None, lead_idempotency_path=None):

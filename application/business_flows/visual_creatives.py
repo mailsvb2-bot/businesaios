@@ -571,7 +571,7 @@ def gen_prepare(
         if existing.status != "prepared" or same:
             return existing, []
         facts.append({"step": "gen_deleted", "id": existing.id})
-    rid = str(uuid.UUID(hashlib.sha256(f"gen|{member}|{ledger.serial}".encode()).hexdigest()[:32]))
+    rid = str(uuid.UUID(hashlib.sha256(f"gen|{business_id}|{member}|{ledger.serial}".encode()).hexdigest()[:32]))
     digest = hashlib.sha256(f"{business_id}|{rid}".encode()).hexdigest()
     at = _iso(now_ms)
     facts.append(

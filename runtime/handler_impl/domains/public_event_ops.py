@@ -16,8 +16,9 @@ PUB_OPS = frozenset({"pub_create", "pub_register", "pub_links", "pub_live", "pub
 # Real ad spend, business retirement and video: every op is owner-only (route flag) and OFF by default (dry run + event).
 SPEND_OPS = frozenset({"spend_sync", "spend_prepare", "spend_consent", "spend_launch", "spend_stop", "spend_status", "spend_process",
                        "goal_preview", "retire", "retire_confirm", "retire_cancel", "restore", "video", "event_ads"})
-MEDIA_OPS = frozenset({"asset_set", "asset_show", "asset_send", "stage_visual", "gen", "email_connect", "email_verify",
-                       "email_test", "adproject", "content_mode"}) | SPEND_OPS
+VISUAL_OPS = frozenset({"brand", "stage_visual", "gen", "content_mode"})
+MEDIA_OPS = frozenset({"asset_set", "asset_show", "asset_send", "email_connect", "email_verify",
+                       "email_test", "adproject"}) | SPEND_OPS | VISUAL_OPS
 EMAIL_ENV = "BAI_EMAIL_EFFECTS_ENABLED"  # real e-mail sends: off by default, like BAI_PHOTO_DELIVERY_ENABLED
 
 
@@ -316,19 +317,38 @@ def _adproject_render(v, p, projects, member, body, effects, env, done, now_ms, 
                "визуальный шлюз (в этом порте не подключено).", [])
 
 
-def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any, facts: Any, done: Any, now_ms: int) -> Any:
-    """Photo/e-mail/visual-asset ops of event_series@v1. Facts only; every send is an executor effect behind a flag."""
+def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any, facts: Any, done: Any, now_ms: int,
+             event_store: Any) -> Any:
+    """Keep the business on the tracked envelope, including multi-fact generation transitions."""
+    from application.business_flows import brand_discovery
     from application.business_flows import event_series as es
     from application.business_flows import visual_creatives as vc
+    from runtime.handler_impl.domains.admin_ops import member_businesses
 
-    member, business_id = str(body["user_id"]), str(body.get("business_id") or body["tenant_id"])
-    payloads = es.expand(facts("event_series@v1"))
+    member, tenant = str(body["user_id"]), str(body["tenant_id"])
+    business = str(body.get("business_id") or "").strip()
+    history = facts("event_series@v1")
+    if op in VISUAL_OPS:
+        choices = member_businesses(event_store, tenant_id=tenant, actor=member)
+        if not business and len(choices) == 1:
+            business = next(iter(choices))
+        if (business or choices or op == "brand") and business not in choices:
+            return done("Выберите доступный бизнес через /sales_business.")
+        history = [item for item in history if (item.get("business_id") or "") == business]
+    payloads = es.expand(history)
     st = es.replay(payloads)
 
     def put(text: str, fs: list[dict[str, Any]]) -> Any:
-        return done(text, *([] if not fs else [fs[0] if len(fs) == 1 else {"step": "batch", "facts": fs}]))
+        if not fs:
+            return done(text)
+        change = fs[0] if len(fs) == 1 else {"step": "batch", "facts": fs}
+        if op in VISUAL_OPS and business:
+            change = {**change, "business_id": business}
+        return done(text, change)
 
     try:
+        if op == "brand":
+            return done(*brand_discovery.brand_screen(history, business, member, arg))
         if op in SPEND_OPS:
             return spend_op(op, arg, body=body, effects=effects, env=env, payloads=payloads, put=put, now_ms=now_ms)
         if op in {"asset_set", "asset_show", "asset_send"}:  # ev | stage | slot [| kind | media_reference]
@@ -349,17 +369,18 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
             if mode == "text_with_video" and vc.video_generation_mode() != "motion":
                 raise ValueError(f"видео выключено: включите {vc.VIDEO_ENV} (только российский провайдер yandexart_motion)")
             ch = es.set_content_mode(ev, stage, mode)
-            return put(f"🧩 Формат сообщения этапа «{stage}»: {mode}", [ch])
+            hint = f"\n/event_visual_prep {ev} | {stage} | m1 | Заголовок | Текст" if mode in {"text_with_image", "text_in_image"} else ""
+            return put(f"🧩 Формат сообщения этапа «{stage}»: {mode}{hint}", [ch])
         if op == "stage_visual":  # ev | stage | message_key | title | text
             ev, stage, key, title, text = _parts(arg, 5)[:5]
             gens = vc.gen_replay(payloads)
             brand = [x for x in payloads if str(x.get("step", "")).startswith("brand")]
-            res, fs = es.prepare_stage_visual(st, gens, member, business_id=business_id, brand_facts=brand, event_id=ev,
+            res, fs = es.prepare_stage_visual(st, gens, member, business_id=business or tenant, brand_facts=brand, event_id=ev,
                                               stage=stage, message_key=key, event_title=title, message_text=text, now_ms=now_ms)
             if res is None:
                 return put("ℹ️ Для этого этапа выбран «только текст»: визуал не нужен.", [])
             return put(f"🧾 Заявка {res['receipt_id']} подготовлена. Генерация НЕ запускалась: нужно отдельное "
-                       "подтверждение владельца и исполнитель.", fs)
+                       f"подтверждение владельца. Возможны расходы.\n/gen submit {res['receipt_id']}", fs)
         if op == "gen":
             def send(**kw):
                 return effects.generate_visual_creative(**_ids(body, env), user_id=member, kind="image", **kw)

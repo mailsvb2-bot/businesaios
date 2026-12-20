@@ -7,6 +7,7 @@ module itself opens no sockets. Logos are evidence only and are never persisted.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import re
@@ -27,7 +28,7 @@ _VOCAB = (
     (("натурал", "natural", "organic"), "natural"), (("технолог", "tech", "digital"), "technology"),
     (("эксперт", "expert", "professional"), "expert"), (("дружелюб", "friendly", "human"), "human"),
 )
-FIELDS = ("display_name", "visual_keywords", "primary_color", "accent_color", "text_color")
+FIELDS = ("display_name", "visual_keywords", "primary_color", "accent_color", "text_color", "font_preset")
 
 
 class BrandDiscoveryError(ValueError):
@@ -42,6 +43,7 @@ class Brand:
     primary_color: str | None = None
     accent_color: str | None = None
     text_color: str | None = None
+    font_preset: str = "auto"
 
 
 class _Parser(HTMLParser):
@@ -278,7 +280,7 @@ def load_brand(facts: Iterable[dict[str, Any]], business_id: str) -> Brand:
             out = Brand(business_id=business_id, display_name=str(b.get("display_name") or ""),
                         visual_keywords=tuple(str(k) for k in b.get("visual_keywords") or ()),
                         primary_color=b.get("primary_color"), accent_color=b.get("accent_color"),
-                        text_color=b.get("text_color"))
+                        text_color=b.get("text_color"), font_preset=b.get("font_preset") or "auto")
     return out
 
 
@@ -286,5 +288,73 @@ def prompt_context(brand: Brand) -> str:
     parts = [f"Brand: {brand.display_name}." if brand.display_name else "",
              ("Visual keywords: " + ", ".join(brand.visual_keywords) + ".") if brand.visual_keywords else "",
              ("Palette: " + ", ".join(c for c in (brand.primary_color, brand.accent_color) if c) + ".")
-             if brand.primary_color or brand.accent_color else ""]
+             if brand.primary_color or brand.accent_color else "",
+             f"Text color: {brand.text_color}." if brand.text_color else "",
+             f"Typography: {brand.font_preset}." if brand.font_preset != "auto" else ""]
     return " ".join(p for p in parts if p) or "Brand: neutral."
+
+
+_FONTS = dict(zip(("авто", "современный", "строгий", "дружелюбный", "премиальный", "редакционный", "элегантный", "жирный рекламный"),
+                  ("auto", "modern", "strict", "friendly", "premium", "editorial", "elegant", "bold_ad"), strict=True))
+_LABELS = dict(zip(("название", "стиль", "основной", "акцент", "текст", "шрифт"), FIELDS, strict=True))
+_ALIASES = {"имя": "название", "визуальный стиль": "стиль", "основной цвет": "основной", "акцентный": "акцент",
+            "акцентный цвет": "акцент", "цвет текста": "текст", "шрифт по умолчанию": "шрифт"}
+
+
+def _manual(current: Brand, arg: str) -> Brand:
+    updates: dict[str, Any] = {}
+    for part in re.split(r"[|\n]", arg):
+        label, _, value = part.partition(":")
+        label, value = label.strip().casefold(), " ".join(value.split())
+        key = _LABELS.get(_ALIASES.get(label, label))
+        if not key or key in updates or not value or len(value) > 120 or "\x00" in value:
+            raise BrandDiscoveryError("Проверьте поля и значения в /brand")
+        if key.endswith("_color"):
+            if not _color(value):
+                raise BrandDiscoveryError("Укажите цвет в формате #112233")
+            value = value.upper()
+        if key == "font_preset":
+            value = _FONTS.get(value.casefold(), value.casefold())
+            if value not in _FONTS.values():
+                raise BrandDiscoveryError("Доступные шрифты — " + ", ".join(_FONTS))
+        updates[key] = value
+        if key == "visual_keywords":
+            words = tuple(dict.fromkeys(w.strip() for w in re.split("[,;]", value) if w.strip()))
+            if not 1 <= len(words) <= 12:
+                raise BrandDiscoveryError("Укажите от 1 до 12 характеристик стиля")
+            updates[key] = words
+    return replace(current, **updates)
+
+
+def _describe(brand: Brand) -> str:
+    values = save_brand(brand)["brand"]
+    values["visual_keywords"] = ", ".join(brand.visual_keywords)
+    return "\n".join(f"{label.capitalize()} — {values[key] or 'не задано'}" for label, key in _LABELS.items())
+
+
+def brand_screen(facts: list[dict], business: str, member: str, arg: str) -> tuple[str, dict | None, list]:
+    """One outstanding preview per owner. A confirmed edit invalidates all older previews."""
+    current = load_brand(facts, business)
+    rows = [[("⬅️ Управление", "cpm:manage")]]
+    if not arg:
+        return (f"🎨 Фирменный стиль · {business}\n{_describe(current)}\n\n"
+                "Измените нужные поля одной командой, например\n"
+                "/brand Название: Лада | Стиль: свет, минимализм | Основной: #112233 | "
+                "Акцент: #AABBCC | Текст: #FFFFFF | Шрифт: современный", None, rows)
+    last = next((f for f in reversed(facts) if f.get("business_id") == business and
+                 (f.get("step") == "brand_saved" or (f.get("member_id") == member and
+                  f.get("step") in {"brand_suggested", "brand_cancelled"}))), {})
+    verb, _, token = arg.partition(" ")
+    if verb in {"apply", "cancel"}:
+        if not token or last.get("step") != "brand_suggested" or last.get("token") != token:
+            raise BrandDiscoveryError("Предпросмотр устарел. Откройте /brand")
+        if verb == "cancel":
+            return "Изменения отменены.", {"step": "brand_cancelled", "business_id": business, "member_id": member}, rows
+        saved = save_brand(load_brand([{**last, "step": "brand_saved"}], business))
+        return "Стиль сохранён для новых изображений. Выберите формат через /event_content.", saved, rows
+    candidate = _manual(current, arg)
+    profile = save_brand(candidate)["brand"]
+    token = hashlib.sha256(json.dumps([business, member, len(facts), profile], sort_keys=True).encode()).hexdigest()[:20]
+    rows.insert(0, [("✅ Применить", f"cpb:apply:{token}"), ("Отмена", f"cpb:cancel:{token}")])
+    return (f"Предпросмотр · {business}\n{_describe(candidate)}",
+            {"step": "brand_suggested", "business_id": business, "member_id": member, "brand": profile, "token": token}, rows)

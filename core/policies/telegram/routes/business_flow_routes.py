@@ -114,6 +114,7 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
     "/event_asset_show": ("event_series@v1", "asset_show", True),
     "/event_asset_send": ("event_series@v1", "asset_send", True),
     "/event_visual_prep": ("event_series@v1", "stage_visual", True),
+    "/brand": ("event_series@v1", "brand", True),
     "/event_content": ("event_series@v1", "content_mode", True),
     "/gen": ("event_series@v1", "gen", True),
     "/email_connect": ("event_series@v1", "email_connect", True),
@@ -235,6 +236,12 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     data = str(getattr(ctx, "callback_data", "") or "")
     cbq = str(getattr(ctx, "callback_query_id", "") or "").strip()
     ack = {"callback_query_id": cbq} if cbq else {}  # stop the Telegram button spinner
+    if data.startswith("cpb:") and has_permission(ctx, "business_manage"):
+        if data == "cpb:open" or re.fullmatch(r"cpb:(apply|cancel):[a-f0-9]{20}", data):
+            arg = "" if data == "cpb:open" else data[4:].replace(":", " ")
+            return propose("event_series@v1", {"user_id": user_id, "op": "brand", "arg": arg,
+                                               **trusted_sales_business_scope(ctx), **ack})
+        return None
     if data.startswith("xp:") and has_permission(ctx, "business_manage"):
         parts = data.split(":")
         scope = trusted_sales_business_scope(ctx)
@@ -279,6 +286,11 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or direct or op.startswith("xp_") else {}
     if action == "bookings@v1":  # P5-7: owner ops may use the stored selection; customer ops verified ingress only
         scope = trusted_sales_business_scope(ctx, owner=owner_only or op == "home_owner")
+    if action == "event_series@v1" and op in {"brand", "stage_visual", "gen", "content_mode"}:
+        scope = trusted_sales_business_scope(ctx)
+        cap = 800
+        if len(args) > cap:
+            return propose("send_message@v1", {"user_id": user_id, "text": "Сократите сообщение до 800 символов."})
     partner_source = ({"channel": str(session.get("channel") or "telegram"),
                        "source_message_key": str(session.get("transport_message_id") or session.get("telegram_update_id") or "")[:120],
                        "source_chat_id": str(session.get("messaging_chat_id") or session.get("telegram_chat_id") or session.get("chat_id") or "")[:120]}

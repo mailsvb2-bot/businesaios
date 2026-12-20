@@ -65,3 +65,88 @@ def test_bd_save_load_brand_roundtrip():
     assert prompt_context(Brand(business_id="x")) == "Brand: neutral."
     with pytest.raises(BrandDiscoveryError):
         save_brand(Brand(business_id="b1", primary_color="red; x"))
+
+
+def _open_business(flow, business):
+    from application.organization.facts import ORGANIZATION_CREATED
+    from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
+
+    flow.store.events.append({"tenant_id": "t1", "user_id": "u1", "timestamp_ms": 1,
+                              "event_type": BUSINESS_FACT_EVENT_TYPE,
+                              "payload": {"business_id": business, "fact_type": ORGANIZATION_CREATED,
+                                          "entity_id": business, "payload": {"name": business}}})
+
+
+def _route(flow, value, business="a", member="u1"):
+    from core.policies.telegram.router import handle
+    from runtime.handler_impl.domains.business_flow_ops import handle_event_series
+    from tests.unit.telegram_p1a._support import make_ctx, validate_proposal_binding
+
+    cmd, _, arg = value.partition(" ")
+    update = ({"cmd": cmd, "args": arg, "text": value} if value.startswith("/") else
+              {"callback_data": value, "callback_query_id": "q"})
+    ctx = make_ctx(user_id=member, tenant="t1", roles=["owner"], product={"product_id": "organization_platform"},
+                   settings={"sales:business": {"business_id": business}}, **update)
+    action, payload = validate_proposal_binding(handle(ctx, default_price_rub=990), ctx)
+    assert action == "event_series@v1" and payload["business_id"] == business
+    text = flow.run(handle_event_series, **payload)[1]
+    if "callback_data" in update:
+        assert flow.effects.sent[-1]["callback_query_id"] == "q"
+    return text
+
+
+def _buttons(flow):
+    return [b["callback_data"] for b in flow.effects.sent[-1]["reply_markup"]["inline_keyboard"][0]]
+
+
+def test_brand_from_cockpit_to_frozen_generation(flow, monkeypatch):
+    from application.business_flows import cockpit
+
+    for business in ("a", "b"):
+        _open_business(flow, business)
+    _, rows = cockpit.render(cockpit.parse("cpm:manage"), cockpit.Snapshot(), is_owner=True)
+    button = next(cb for row in rows for label, cb in row if "Фирменный стиль" in label)
+    assert "/brand" in _route(flow, button)
+    assert "Предпросмотр" in _route(flow, "/brand Название: Север | Основной: #aabbcc | Шрифт: строгий")
+    apply, cancel = _buttons(flow)
+    assert "Север" not in _route(flow, button)
+    assert "устарел" in _route(flow, apply, "b")
+    assert "Недостаточно прав" in _route(flow, apply, member="u2")
+    monkeypatch.setenv("ADMIN_USER_IDS", "u1,u2")
+    assert "устарел" in _route(flow, apply, member="u2")
+    assert "сохранён" in _route(flow, apply)
+    assert "устарел" in _route(flow, cancel)
+    assert "Север" in _route(flow, button)
+    assert "Север" not in _route(flow, button, "b")
+    calls = []
+    flow.effects.generate_visual_creative = lambda **kw: calls.append(kw) or {"job": {"id": "j1", "status": "succeeded"}}
+    ids = []
+    for business in ("a", "b"):
+        assert "text_with_image" in _route(flow, "/event_content e | warmup | text_with_image", business)
+        text = _route(flow, "/event_visual_prep e | warmup | k | Курс | Встреча", business)
+        ids.append(text.split("Заявка ")[1].split()[0])
+    assert ids[0] != ids[1]
+    submit = "/gen submit " + ids[0]
+    _route(flow, submit, "b")
+    _route(flow, "/brand Название: Новое")
+    _route(flow, _buttons(flow)[0])
+    assert not calls
+    assert "j1" in _route(flow, submit)
+    _route(flow, submit)
+    assert len(calls) == 1
+    assert all(v in calls[0]["brand_context"] for v in ("Север", "#AABBCC", "strict"))
+    assert "Новое" not in calls[0]["prompt"]
+
+
+def test_brand_cancel_supersession_and_invalid_input(flow):
+    _open_business(flow, "a")
+    assert "Выберите" in _route(flow, "cpb:open", "missing")
+    assert "⚠" in _route(flow, "/brand Основной: красный")
+    _route(flow, "/brand Стиль: свет")
+    old = _buttons(flow)[0]
+    _route(flow, "/brand Стиль: тень")
+    apply, cancel = _buttons(flow)
+    assert "устарел" in _route(flow, old)
+    assert "отменены" in _route(flow, cancel)
+    assert "устарел" in _route(flow, apply)
+    assert "тень" not in _route(flow, "cpb:open")
