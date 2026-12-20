@@ -116,3 +116,37 @@ def test_optout_suppresses_other_leads_on_the_same_proven_delivery_route(channel
     assert uncertain.followup_suppressed and not uncertain.followup_id
     assert uncertain.followup_pending_id == "scheduled"
     assert uncertain.followup_pending_key == "existing"
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_optout_durability_does_not_depend_on_confirmation_delivery(saved):
+    from types import SimpleNamespace
+
+    from application.business_flows.followup_execution import dispatch_sales_followups
+
+    original = {"step": "lead_inbound", "lead_id": "lead_old", "business_id": "b1", "name": "А",
+                "source": "vk", "customer_id": "42", "provider_account_id": "91", "conversation_ref": "42"}
+    sibling = {**original, "lead_id": "lead_other"}
+    recorded = []
+    feedback = []
+
+    def store(**operation):
+        if saved:
+            recorded.append(operation["payload"])
+        return {"ok": saved}
+
+    def unavailable_confirmation(text, change=None):
+        feedback.append((text, change))
+        return {"ok": False}
+
+    dispatch_sales_followups(
+        unavailable_confirmation, sl.replay([original, sibling]), "optout", "lead_old | подтвердить", NOON,
+        body={"business_id": "b1", "user_id": "operator"}, effects=SimpleNamespace(track_event=store),
+        env=SimpleNamespace(decision=SimpleNamespace(decision_id="d", correlation_id="c")),
+        tenant_id="t1", event_store=None, lead_idempotency_path=None,
+    )
+    assert bool(recorded) is saved
+    assert feedback[0][1] is None
+    assert ("больше не пишем" in feedback[0][0]) is saved
+    state = sl.replay([original, sibling, *recorded])
+    assert state.leads["lead_other"].followup_suppressed is saved

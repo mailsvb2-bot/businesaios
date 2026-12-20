@@ -190,7 +190,7 @@ def accept_approved_followup(context, tenant_id, business_id, result):
 FOLLOWUP_OPS = frozenset({"followup", "followup_plan", "followup_cancel", "optout", "followup_dispatch", "crm_followup"})
 
 
-def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id="", dispatch):
+def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id="", dispatch, record, actor):
     from application.business_flows import automation_policy as ap
     from application.business_flows import sales_followups as sf
     tz = business_timezone(event_store, tenant_id=tenant_id, business_id=business_id)
@@ -205,13 +205,15 @@ def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id=""
         if op == "followup_cancel":
             return done("✖️ Напоминание отменено", sf.cancel(st, arg))
         if op == "optout":
-            return done("🚫 Клиенту больше не пишем по этому каналу", sf.optout(st, arg))
+            change = sf.optout(st, arg)
+            saved = record(change["lead_id"], "", actor, change)
+            return done("🚫 Клиенту больше не пишем по этому каналу" if isinstance(saved, dict) and saved.get("ok") is True
+                        else "⚠️ Запрет не подтверждён: повторите команду.")
     except ValueError as exc:
         return done(f"⚠️ Не получилось: {exc}")
     if ap.in_quiet_hours(now, tz):
         return done("🌙 Сейчас тихие часы (22:00–08:00), отправка отложена.")
-    due = sf.due(st, now_ms=now)
-    sent = pending = 0
+    due, sent, pending = sf.due(st, now_ms=now), 0, 0
     for x in due:
         result = dispatch(x)
         sent += result == "settled"
@@ -324,4 +326,4 @@ def dispatch_sales_followups(done, st, op, arg, now, *, body, effects, env, tena
         dispatch(target)
         return {"ok": bool(approval), "reason": "approval_requested" if approval else "approval_unconfirmed", **approval}
     return _followups(done, st, op, arg, now, tenant_id=tenant_id,
-                      event_store=event_store, business_id=scope, dispatch=dispatch)
+                      event_store=event_store, business_id=scope, dispatch=dispatch, record=record, actor=body["user_id"])
