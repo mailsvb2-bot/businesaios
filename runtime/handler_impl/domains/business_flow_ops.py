@@ -739,9 +739,8 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
 
     try:
         if op in public_event_ops.PUB_OPS:
-            if op in public_event_ops.OWNER_EVENTS and not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage"):
-                return done("Недостаточно прав для управления событием.")
-            return public_event_ops.public_event_op(op, arg, body=body, effects=effects, env=env, facts=facts, done=done, now_ms=now)
+            return public_event_ops.public_event_op(op, arg, body=body, effects=effects, env=env, facts=facts,
+                                                    done=done, now_ms=now, event_store=event_store, permits=_actor_permits)
         if op in public_event_ops.MEDIA_OPS:
             if op in public_event_ops.VISUAL_OPS and not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage"):
                 return done("Недостаточно прав для управления визуалами.")

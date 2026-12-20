@@ -109,9 +109,10 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     ack = {"callback_query_id": cbq} if cbq else {}  # stop the Telegram button spinner
     if re.fullmatch(r"pev:(live|room|links|leave|cancel|leave_yes|cancel_yes):[a-zA-Z0-9_-]{32}", data):
         _, verb, slug = data.split(":")
-        if verb in {"live", "cancel", "cancel_yes"} and not has_permission(ctx, "business_manage"):
+        owner = verb in {"live", "cancel", "cancel_yes"}
+        if owner and not has_permission(ctx, "business_manage"):
             return None
-        return propose("event_series@v1", {"user_id": user_id, "op": "pub_" + verb, "arg": slug, **ack})
+        return propose("event_series@v1", {"user_id": user_id, "op": "pub_" + verb, "arg": slug, **trusted_sales_business_scope(ctx, owner=owner), **ack})
     if data.startswith("prg:") and has_permission(ctx, "business_manage"):
         if re.fullmatch(r"prg:(list(:[0-9]{1,6})?|(open|publish|archive|view|up|down|remove|delete):[a-f0-9-]{36}:[0-9]{1,9}(:[0-9]{1,3})?)", data):
             arg = data[4:].replace(":", " ", 2).replace(":", " | ")
@@ -186,7 +187,9 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if op == "programs" or action == "event_series@v1" and op in {"brand", "studio", "studio_note", "stage_visual", "gen", "content_mode"}:
         scope = trusted_sales_business_scope(ctx)
         cap = 2400 if op == "programs" else 800
-    if len(args) > cap and owner_only:
+    if op.startswith("pub_"):
+        scope = trusted_sales_business_scope(ctx, owner=owner_only)
+    if len(args) > cap and (owner_only or op.startswith("pub_")):
         return propose("send_message@v1", {"user_id": user_id, "text": f"Сократите сообщение до {cap} символов."})
     partner_source = ({"channel": str(session.get("channel") or "telegram"),
                        "source_message_key": str(session.get("transport_message_id") or session.get("telegram_update_id") or "")[:120],

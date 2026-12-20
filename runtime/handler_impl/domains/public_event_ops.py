@@ -46,16 +46,6 @@ class _ExecutorCrm:
             raise CustomerIdentityConflict(str(r.get("reason")))
 
 
-def _subject(platform: str, user_id: str) -> str:
-    return f"{platform}:{user_id}"
-
-
-def _registered_by(payloads: list[dict[str, Any]], registration_id: str) -> str:
-    """Messenger subject that sent /event_register for this registration ('' for web/legacy registrations)."""
-    return next((str(p.get("registered_by") or "") for p in payloads
-                 if p.get("step") == "pub_registration" and p.get("registration_id") == registration_id), "")
-
-
 def _parts(arg: str, n: int) -> list[str]:
     p = [x.strip() for x in arg.split("|")]
     if len(p) < n or not all(p[:n]):
@@ -64,20 +54,30 @@ def _parts(arg: str, n: int) -> list[str]:
 
 
 def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any, facts: Any, done: Any,
-                    now_ms: int) -> Any:
+                    now_ms: int, event_store, permits) -> Any:
     from application.business_flows import event_channels as ec
     from application.business_flows import event_owner_flow as eo
     from application.business_flows import public_events as pe
+    from runtime.handler_impl.domains.admin_ops import member_businesses
 
     tenant_id, user_id = str(body["tenant_id"]), str(body["user_id"])
     platform = str(body.get("channel") or "telegram")
     now = datetime.fromtimestamp(now_ms / 1000, tz=UTC)
     payloads = facts("event_series@v1")
     b = pe.replay(payloads)
-    creators = {p["event_id"]: p.get("created_by_member_id") for p in payloads if p.get("step") == "pub_event_created"}
+    business, subject = str(body.get("business_id") or ""), f"{platform}:{user_id}"
+
+    def authorized(actor, scope):
+        if not actor or not permits({"user_id": actor}, event_store=event_store, tenant_id=tenant_id, permission="business_manage"):
+            return False
+        choices = member_businesses(event_store, tenant_id=tenant_id, actor=actor)
+        return scope in choices if scope else not choices
+
+    if op in OWNER_EVENTS and not authorized(user_id, business):
+        return done("Недостаточно прав для управления событием. Выберите бизнес через /sales_business.")
     if op == "pub_list":
         rows = [[(e.title[:45], f"pev:live:{e.slug}")] for e in b.events.values()
-                if creators.get(e.event_id) == user_id and e.status == "published"]
+                if e.creator == user_id and e.business_id == business and e.status == "published"]
         return done("Публичные события. Создать и опубликовать — /event_create Название | ГГГГ-ММ-ДД ЧЧ:ММ | Europe/Moscow",
                     rows=rows[-30:] + [[("К встречам", "cpm:events")]])
     if op == "pub_create":  # title | YYYY-MM-DD HH:MM | Europe/Moscow
@@ -88,10 +88,10 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
         except (KeyError, ValueError):
             return done("Проверьте дату и часовой пояс события.")
         created, published = eo.create_and_publish(title=title, starts_at=starts, timezone_name=tz, now=now,
-                                                   connections=[], notify=False)
+                                                   connections=[], notify=False, business_id=business)
         previous = b.events.get(created["event_id"])
         if previous:
-            if previous.status != "draft" or creators.get(previous.event_id) != user_id or not any(
+            if previous.status != "draft" or previous.creator != user_id or not any(
                 p.get("event_id") == previous.event_id and p.get("publish_on_create") for p in payloads
             ):
                 return done("Событие с таким названием и временем уже существует. Проверьте /events.")
@@ -105,23 +105,21 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     if op == "pub_register":  # slug | name | email   (consent = sending the command with email)
         slug, name, email = _parts(arg, 3)[:3]
         event = pe.by_slug(b, slug)
+        if business and event.business_id != business:
+            return done("Событие недоступно в этом бизнесе.")
         if any(r.event_id == event.event_id and r.status == "registered" and
-               _registered_by(payloads, r.registration_id) == _subject(platform, user_id) for r in b.registrations.values()):
+               r.registered_by == subject for r in b.registrations.values()):
             return done("ℹ️ Вы уже зарегистрированы.")
         fact, _token = pe.register(b, slug=slug, name=name, email=email, consent=True, now=now)
         if fact is None:
             return done("ℹ️ Вы уже зарегистрированы.")
-        fact = {**fact, "registered_by": _subject(platform, user_id)}  # owner of /event_links for this registration
+        fact = {**fact, "registered_by": subject}  # owner of /event_links for this registration
         result = done("✅ Регистрация сохранена.", fact, [[("Войти", f"pev:room:{slug}"), ("Отменить регистрацию", f"pev:leave:{slug}")]])
         if not result.get("ok"):
             return result
         b = pe.replay([*payloads, fact])
-        created = next((p for p in payloads if p.get("step") == "pub_event_created"
-                        and p.get("event_id") == fact["event_id"]), {})
-        creator = str(created.get("created_by_member_id") or "")
-        actor = pe.automation_actor([{"member_id": creator, "role": "owner", "status": "active"}] if creator else [],
-                                    business_active=True, created_by_member_id=creator or None)
-        business_id = str(body.get("business_id") or tenant_id)
+        actor = {"member_id": event.creator} if authorized(event.creator, event.business_id) else None
+        business_id = event.business_id or tenant_id
         try:
             cid, cf = pe.attach_registration_to_customer(_ExecutorCrm(effects, env), b, fact["registration_id"],
                                                          tenant_id=tenant_id, business_id=business_id,
@@ -133,7 +131,8 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
         return done("👤 Клиент привязан к регистрации. Напоминания в мессенджер: /event_links " + slug, cf[0],
                     [[("Напоминания", f"pev:links:{slug}")]])
     if op == "pub_verify":
-        active = {k: r for k, r in b.registrations.items() if b.events.get(r.event_id) and b.events[r.event_id].status == "published"}
+        active = {k: r for k, r in b.registrations.items() if (e := b.events.get(r.event_id)) and e.status == "published"
+                  and (not business or e.business_id == business)}
         ch = ec.consume(payloads, {}, token=ec.extract_token(arg) or "", platform=platform, external_subject=user_id,
                         now_ms=now_ms, registrations=active)
         return done(f"✅ {platform}: напоминания о событии придут сюда.", ch)
@@ -141,10 +140,12 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
 
     slug, _, target = arg.partition("|")
     ev = pe.by_slug(b, slug.strip())
+    if business and ev.business_id != business:
+        return done("Событие недоступно в этом бизнесе.")
     if ev.status != "published":
         return done("Событие отменено.")
     if op in OWNER_EVENTS:
-        if creators.get(ev.event_id) != user_id:
+        if ev.creator != user_id or ev.business_id != business:
             return done("Управление доступно только создателю события.")
         if op == "pub_target":
             if eo.sessions_of(payloads, ev.event_id):
@@ -160,7 +161,7 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
             return done("Событие отменено.", {"step": "batch", "facts": pe.cancel(b, ev.event_id)})
         return done(f"Отменить событие «{ev.title}» для всех?", rows=[[("Да, отменить", f"pev:cancel_yes:{ev.slug}"), ("Назад", f"pev:live:{ev.slug}")]])
     regs = [r for r in b.registrations.values() if r.event_id == ev.event_id and r.status == "registered"
-            and _registered_by(payloads, r.registration_id) == _subject(platform, user_id)]
+            and r.registered_by == subject]
     if len(regs) != 1:
         return done(f"На событие нет вашей привязанной регистрации. /event_register {ev.slug} | имя | email")
     reg, = regs

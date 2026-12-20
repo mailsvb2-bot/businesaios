@@ -451,3 +451,37 @@ def test_resume_interrupted_publication_preserves_slug(flow) -> None:
     flow.store.events[:] = [e for e in flow.store.events if e["payload"]["step"] != "pub_event_status"]
     assert f"/event_register {slug}" in _run(flow, "pub_create", arg)
     assert sum(e["payload"]["step"] == "pub_event_created" for e in flow.store.events) == 1
+
+
+def test_public_registration_projects_only_to_active_organizer_business(flow, monkeypatch):
+    from application.organization.facts import ORGANIZATION_CREATED
+    from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
+
+    for business in ("a", "b"):
+        flow.store.events.append({"tenant_id": "t1", "user_id": "u1", "timestamp_ms": 1,
+                                  "event_type": BUSINESS_FACT_EVENT_TYPE,
+                                  "payload": {"business_id": business, "fact_type": ORGANIZATION_CREATED,
+                                              "entity_id": business, "payload": {"name": business}}})
+    calls = []
+    flow.effects.ensure_customer_identity = lambda **kw: calls.append(kw) or {"ok": True, "customer_id": "c1"}
+
+    def send(op, arg, business="", uid="u1"):
+        return flow.run(partial(handle_event_series, now_ms=NOW), op=op, arg=arg, business_id=business, user_id=uid)[1]
+
+    meeting = "Вебинар | 2027-02-01 19:00 | Europe/Moscow"
+    assert "Выберите бизнес" in send("pub_create", meeting)
+    assert "Выберите бизнес" in send("pub_create", meeting, "other")
+    assert "Опубликовано" in send("pub_create", meeting, "a")
+    slug = _slug(flow)
+    assert "Опубликовано" in send("pub_create", meeting, "b")
+    assert "недоступно" in send("pub_cancel_yes", slug, "b")
+    arg = f"{slug} | Клиент | customer@example.org"
+    assert "недоступно" in send("pub_register", arg, "b", "u2")
+    assert "Клиент привязан" in send("pub_register", arg, uid="u2")
+    assert [call["business_id"] for call in calls] == ["a"]
+    token = send("pub_links", slug, uid="u2").split("/event_verify ")[1].split()[0]
+    assert "придут сюда" not in send("pub_verify", token, "b", "u2")
+    assert "придут сюда" in send("pub_verify", token, "a", "u2")
+    monkeypatch.setenv("ADMIN_USER_IDS", "u9")
+    assert "нет активного сотрудника" in send("pub_register", f"{slug} | Гость | guest@example.org", uid="u3")
+    assert len(calls) == 1

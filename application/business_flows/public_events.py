@@ -48,6 +48,8 @@ class PubEvent:
     join_url: str | None = None
     provider_key: str = "pending"
     offer_url: str | None = None
+    business_id: str = ""
+    creator: str = ""
 
     def accepts_registrations(self, now: datetime) -> bool:
         return self.status == "published" and _dt(self.starts_at) > now
@@ -65,6 +67,7 @@ class Registration:
     name: str
     status: str = "registered"
     customer_id: str | None = None
+    registered_by: str = ""
 
 
 @dataclass
@@ -106,15 +109,9 @@ def replay(payloads: list[dict[str, Any]]) -> Board:
         ev = b.events.get(eid)
         if s == "pub_event_created" and eid not in b.events:
             b.events[eid] = PubEvent(
-                eid,
-                p["title"],
-                p["kind"],
-                p["starts_at"],
-                p["timezone"],
-                p["slug"],
-                join_url=p.get("join_url"),
-                provider_key=p["provider_key"],
-                offer_url=p.get("offer_url"),
+                eid, p["title"], p["kind"], p["starts_at"], p["timezone"], p["slug"],
+                join_url=p.get("join_url"), provider_key=p["provider_key"], offer_url=p.get("offer_url"),
+                business_id=p.get("business_id") or "", creator=p.get("created_by_member_id") or "",
             )
         elif ev and s == "pub_event_status":
             b.events[eid] = replace(ev, status=p["status"])
@@ -122,7 +119,7 @@ def replay(payloads: list[dict[str, Any]]) -> Board:
             b.events[eid] = replace(ev, join_url=p["join_url"], provider_key=p["provider_key"])
         elif s == "pub_registration" and p["registration_id"] not in b.registrations:
             b.registrations[p["registration_id"]] = Registration(
-                p["registration_id"], eid, p["email_hash"], p["token_hash"], p["name"]
+                p["registration_id"], eid, p["email_hash"], p["token_hash"], p["name"], registered_by=p.get("registered_by") or ""
             )
         elif s == "pub_registration_cancelled" and p["registration_id"] in b.registrations:
             r = b.registrations[p["registration_id"]]
@@ -141,6 +138,7 @@ def create_event(
     join_url: str | None = None,
     provider: str | None = None,
     kind: str = "webinar",
+    business_id: str = "",
     offer_url: str | None = None,
     now: datetime,
 ) -> dict[str, Any]:
@@ -158,7 +156,8 @@ def create_event(
     offer = normalize_session_join_url(offer_url)
     return {
         "step": "pub_event_created",
-        "event_id": stable_id("pev", t, start.isoformat()),
+        "event_id": stable_id("pev", t, start.isoformat(), business_id) if business_id else stable_id("pev", t, start.isoformat()),
+        **({"business_id": business_id} if business_id else {}),
         "title": t,
         "kind": kind,
         "starts_at": start.isoformat(),
@@ -206,9 +205,7 @@ def cancel(b: Board, event_id: str) -> list[dict[str, Any]]:
     return [
         {"step": "pub_event_status", "event_id": ev.event_id, "status": "cancelled"},
         {
-            "step": "event_dispatch_cancelled",
-            "event_id": ev.event_id,
-            "registration_ids": regs,
+            "step": "event_dispatch_cancelled", "event_id": ev.event_id, "registration_ids": regs,
             "reason": "event_cancelled",
         },
     ]
@@ -283,9 +280,7 @@ def cancel_registration(r: Registration | None) -> list[dict[str, Any]]:
     return [
         {"step": "pub_registration_cancelled", "registration_id": r.registration_id, "event_id": r.event_id},
         {
-            "step": "event_dispatch_cancelled",
-            "event_id": r.event_id,
-            "registration_ids": [r.registration_id],
+            "step": "event_dispatch_cancelled", "event_id": r.event_id, "registration_ids": [r.registration_id],
             "reason": "event_registration_cancelled",
         },
         {"step": "event_commercial_consent_revoked", "registration_id": r.registration_id},
