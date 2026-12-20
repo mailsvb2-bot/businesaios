@@ -55,7 +55,7 @@ def _proposal(value, *, owner=True):
 
 def _execute(flow, value):
     action, payload = _proposal(value)
-    handlers = {"business_admin@v1": ops.handle_business_admin, "bookings@v1": ops.handle_bookings,
+    handlers = {"event_series@v1": ops.handle_event_series, "business_admin@v1": ops.handle_business_admin, "bookings@v1": ops.handle_bookings,
                 "business_ops_summary@v1": ops.handle_business_ops_summary, "partners@v1": ops.handle_partners,
                 "sales_pipeline@v1": ops.handle_sales_pipeline}
     start = len(flow.effects.sent)

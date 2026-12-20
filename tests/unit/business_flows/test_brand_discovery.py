@@ -77,9 +77,9 @@ def _open_business(flow, business):
                                           "entity_id": business, "payload": {"name": business}}})
 
 
-def _route(flow, value, business="a", member="u1"):
+def _route(flow, value, business="a", member="u1", *, admin=False):
     from core.policies.telegram.router import handle
-    from runtime.handler_impl.domains.business_flow_ops import handle_event_series
+    from runtime.handler_impl.domains.business_flow_ops import handle_business_admin, handle_event_series
     from tests.unit.telegram_p1a._support import make_ctx, validate_proposal_binding
 
     cmd, _, arg = value.partition(" ")
@@ -88,9 +88,9 @@ def _route(flow, value, business="a", member="u1"):
     ctx = make_ctx(user_id=member, tenant="t1", roles=["owner"], product={"product_id": "organization_platform"},
                    settings={"sales:business": {"business_id": business}}, **update)
     action, payload = validate_proposal_binding(handle(ctx, default_price_rub=990), ctx)
-    assert action == "event_series@v1" and payload["business_id"] == business
+    assert action == ("business_admin@v1" if admin else "event_series@v1") and payload["business_id"] == business
     start = len(flow.effects.sent)
-    text = flow.run(handle_event_series, **payload)[1]
+    text = flow.run(handle_business_admin if admin else handle_event_series, **payload)[1]
     if "callback_data" in update:
         assert [m.get("callback_query_id") for m in flow.effects.sent[start:]].count("q") == 1
     return text
@@ -402,3 +402,38 @@ def test_website_from_owner_input_to_brand_and_studio(flow, monkeypatch):
     _route(flow, _button(flow, "cpg:submit"))
     assert "#AABBCC" in submitted.call_args.kwargs["brand_context"]
     assert HTML not in str(flow.store.events)
+
+
+def test_ad_project_from_menu_uses_confirmed_business_brand_and_frozen_copy(flow):
+    for business in ("a", "b"):
+        _open_business(flow, business)
+    _route(flow, "/brand Основной: #aabbcc | Шрифт: строгий")
+    _route(flow, _button(flow, "cpb:apply"))
+    _route(flow, "/brand Основной: #ff0000")
+    copy = "/ad_draft Курс | Новая группа | https://example.org"
+    for business in ("a", "b"):
+        assert "Черновик" in _route(flow, copy, business, admin=True)
+    entry = "cp:section:adproject"
+    assert "Макеты" in _route(flow, entry)
+    create = _button(flow, "eap:create")
+    assert "Не получилось" in _route(flow, create, "b")
+    assert "Курс" in _route(flow, create)
+    show = _button(flow, "eap:show")
+    pid = show.split(":")[-1]
+    assert pid in _route(flow, create)
+    assert "Не получилось" in _route(flow, show, "b")
+    preview = _route(flow, show)
+    assert all(x in preview for x in ("Курс", "Новая группа", "#AABBCC", "strict"))
+    assert "#FF0000" not in preview
+    _route(flow, "/brand Основной: #00cc00")
+    _route(flow, _button(flow, "cpb:apply"))
+    _route(flow, entry)
+    assert _button(flow, "eap:show") == show and "#AABBCC" in _route(flow, show)
+    assert "r2" in _route(flow, f"/adproject edit {pid} | Интенсив | Текст | Войти | lower_card | premium")
+    assert "premium" in _route(flow, show)
+    _route(flow, entry, "b")
+    _route(flow, _button(flow, "eap:create"), "b")
+    other = _route(flow, _button(flow, "eap:show"), "b")
+    assert "#AABBCC" not in other and "strict" not in other and "Интенсив" not in other
+    steps = [e["payload"].get("step") for e in flow.store.events]
+    assert steps.count("eap_created") == 2 and "approval_requested" not in steps

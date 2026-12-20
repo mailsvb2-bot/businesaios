@@ -1,12 +1,4 @@
-"""Ad publication as governed proposals (port of clientplatform ad publication/spend consent).
-
-Nothing here spends money or calls a provider. Flow:
-``/ad_draft`` stores a draft; ``/ad_consent`` turns it into an owner approval with an
-exact weekly cap (existing ``business_admin`` approvals: /approve, /reject, /revoke);
-``/ad_publish`` is evaluated against the approval AND the connector truth
-(``production_ready``/``requires_human_approval``) and, while the connector is not
-production-ready, only records that publication is blocked.
-"""
+"""Replay ad draft facts and authorize publication through the existing reviewed gateway."""
 
 from __future__ import annotations
 
@@ -34,9 +26,13 @@ class AdDraft:
     publication: dict[str, Any] | None = None  # P4-1: actual cabinet status after the executor publish
 
 
-def replay(payloads: list[dict[str, Any]]) -> dict[str, AdDraft]:
+def business_facts(payloads, business_id):
+    return [p for p in payloads if str(p.get("business_id") or "").strip() == business_id]
+
+
+def replay(payloads: list[dict[str, Any]], *, business_id: str = "") -> dict[str, AdDraft]:
     out: dict[str, AdDraft] = {}
-    for p in payloads:
+    for p in business_facts(payloads, business_id):
         step, did = p.get("step"), p.get("draft_id")
         if step == "ad_drafted" and did not in out:
             out[did] = AdDraft(did, p["title"], p["text"], p["url"])
@@ -60,7 +56,7 @@ def replay(payloads: list[dict[str, Any]]) -> dict[str, AdDraft]:
     return out
 
 
-def draft(arg: str) -> dict[str, Any]:
+def draft(arg: str, *, business_id: str = "") -> dict[str, Any]:
     parts = [x.strip() for x in str(arg or "").split("|")]
     if len(parts) != 3 or not all(parts):
         raise ValueError("формат: /ad_draft Заголовок | Текст | https://ссылка")
@@ -71,7 +67,7 @@ def draft(arg: str) -> dict[str, Any]:
         raise ValueError("ссылка должна начинаться с https://")
     return {
         "step": "ad_drafted",
-        "draft_id": stable_id("addraft", title, text, url),
+        "draft_id": stable_id("addraft", *((business_id,) if business_id else ()), title, text, url),
         "title": title,
         "text": text,
         "url": url,
@@ -258,7 +254,7 @@ STATUS = {"draft": "черновик", "awaiting_approval": "ждёт согла
           "publish_authorized": "передано исполнителю, ждёт подтверждения кабинета"}
 
 
-def list_text(drafts: dict[str, AdDraft], approvals: dict[str, ad.Approval]) -> str:
+def list_text(drafts: dict[str, AdDraft], approvals: dict[str, ad.Approval], *, scoped: bool = False) -> str:
     rows = []
     for n, d in enumerate(drafts.values(), 1):
         st = STATUS[d.status]
@@ -267,5 +263,5 @@ def list_text(drafts: dict[str, AdDraft], approvals: dict[str, ad.Approval]) -> 
                 approvals[d.approval_id].status, st
             )
         cap = f" · кап {ad.money(d.weekly_cap_minor, d.currency)}/нед" if d.weekly_cap_minor else ""
-        rows.append(f"{n}. {d.title} — {st}{cap}")
+        rows.append(f"{d.draft_id if scoped else n}. {d.title} — {st}{cap}")
     return "📣 Реклама (только предложения, без расходов)\n" + ("\n".join(rows) or "Черновиков нет. /ad_draft")

@@ -358,10 +358,11 @@ def es_target(conns: dict[str, Any], connection_id: str, email: str) -> dict[str
 def _adproject_op(arg, *, body, effects, env, facts, done, now_ms, put):
     from application.business_flows import ad_media as am
     from application.business_flows import ad_proposals as ap
+    from application.business_flows.brand_discovery import load_brand
 
     member, verb, _, rest = str(body["user_id"]), *arg.partition(" ")
-    projects = am.eap_replay(facts("event_series@v1"))
-    drafts = ap.replay(facts("business_admin@v1"))
+    drafts = ap.replay(facts("business_admin@v1"), business_id=str(body.get("business_id") or ""))
+    projects = {k: v for k, v in am.eap_replay(facts("event_series@v1")).items() if v.publication_job_id in drafts}
 
     def pub(job_id: str) -> str | None:
         d = drafts.get(job_id)
@@ -369,20 +370,39 @@ def _adproject_op(arg, *, body, effects, env, facts, done, now_ms, put):
 
     p = [x.strip() for x in rest.split("|")]
     verb = verb.casefold()
+    if verb in {"", "list"}:
+        page = int(rest or 0)
+        if not 0 <= page <= 999999:
+            raise ValueError("номер страницы")
+        saved = {v.publication_job_id: v.id for v in projects.values() if v.member_id == member and v.kind == "image"}
+        rows = [[("✏️ " + d.title[:40], f"eap:show:{saved[d.draft_id]}") if d.draft_id in saved else
+                 ("＋ " + d.title[:40], f"eap:create:{d.draft_id}")] for d in list(drafts.values())[::-1][page*8:page*8+8]]
+        if page:
+            rows.append([("Назад", f"eap:list:{page-1}")])
+        if len(drafts) > page*8+8:
+            rows.append([("Далее", f"eap:list:{page+1}")])
+        return put("Макеты объявлений. ＋ создаёт макет из черновика и подтверждённого стиля. ✏️ открывает сохранённый. "
+                   "Новый черновик — /ad_draft Заголовок | Текст | https://example.org", [], rows + [[("К рекламе", "cpm:advertising")]])
     if verb == "create":  # pub_job | kind | headline | body [| cta | layout | font]
-        if len(p) < 4:
-            raise ValueError("формат: /adproject create draft_id | image | заголовок | текст [| CTA | lower_card | auto]")
+        if len(p) <= 2 and p[0] in drafts:
+            draft = drafts[p[0]]
+            p = [p[0], p[1] if len(p) == 2 else "image", draft.title, draft.text]
+        if not 4 <= len(p) <= 7:
+            raise ValueError("формат: /adproject create код [| image | заголовок | текст | CTA | lower_card | auto]")
+        brand = load_brand(facts("event_series@v1"), str(body.get("business_id") or ""))
         v, fs = am.create_project(projects, member, publication_job_id=p[0], publication_status=pub(p[0]), kind=p[1],
-                                  headline=p[2], body=p[3], brand={}, cta=p[4] if len(p) > 4 else "Записаться",
+                                  headline=p[2], body=p[3], brand={k: getattr(brand, k) for k in am.DEFAULT_BRAND}, cta=p[4] if len(p) > 4 else "Записаться",
                                   layout=p[5] if len(p) > 5 and p[5] else "lower_card",
-                                  preset=p[6] if len(p) > 6 and p[6] else "auto", now_ms=now_ms)
-        return put(f"🎨 Проект {v.id}: «{v.headline}» ({v.status}, r{v.revision})", fs)
+                                  preset=p[6] if len(p) > 6 and p[6] else brand.font_preset, now_ms=now_ms)
+        return put(f"🎨 Проект {v.id}: «{v.headline}» ({v.status}, r{v.revision})\n/adproject show {v.id}", fs, [[("Посмотреть макет", f"eap:show:{v.id}")]])
     pid = p[0]
     v = am.get_project(projects, member, pid)
     if verb == "show":
-        return put(f"🎨 Проект {v.id}: {v.status}, r{v.revision}, источник: {v.source_job_id or '—'}", [])
+        return put(f"🎨 Проект {v.id}: {v.status}, r{v.revision}, источник: {v.source_job_id or '—'}\n{v.headline}\n{v.body}\n"
+                   f"{v.cta} · {v.layout} · {v.font_preset} · {' '.join(v.brand().values())}\n"
+                   f"/adproject edit {v.id} | Заголовок | Текст | Кнопка | Макет | Шрифт", [])
     kw = {"publication_status": pub(v.publication_job_id), "now_ms": now_ms}
-    if verb == "edit":  # id | headline | body | cta | layout | font   (empty = keep)
+    if verb == "edit" and 2 <= len(p) <= 6:  # id | headline | body | cta | layout | font   (empty = keep)
         f = dict(zip(("headline", "body", "cta", "layout", "preset"), (x or None for x in p[1:6]), strict=False))
         v, fs = am.update_composition(projects, member, pid, **f, **kw)
     elif verb == "bind":

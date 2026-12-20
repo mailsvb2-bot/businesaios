@@ -526,6 +526,17 @@ def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: i
     return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None)
 
 
+def _bind_publication_business(body, event_store, tenant_id):
+    bound, requested = current_execution_business_id(), str(body.get("business_id") or "").strip()
+    scope = bound or requested
+    if (bound and requested and bound != requested
+            or not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage")
+            or scope and scope not in member_businesses(event_store, tenant_id=tenant_id, actor=required_str(body, "user_id"))):
+        return False
+    body["business_id"] = scope
+    return True
+
+
 def handle_business_admin(payload, effects, env, *, event_store, settings_gateway=None, organization_idempotency_path=None, now_ms: int | None = None, vault=None):
     """Owner admin ops (settings, autopilot, prices, recorded payments/refunds, approvals)."""
 
@@ -538,13 +549,19 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
     def done(text, change=None):
         return send_tracked( body, effects, env, text=text, event_type="business_admin@v1" if change else None, event_payload=change )
 
+    if op.startswith(("ad_", "post")) or op in {*ad.APPROVAL_NEXT, "approvals"}:
+        if not _bind_publication_business(body, event_store, tenant_id):
+            reason = "publication_business_access_denied" if op.startswith("post") else "advertising_business_access_denied"
+            return {"ok": False, "status": "rejected", "reason": reason}
+        scope = body["business_id"]
+        ad_scopes = {p["approval_id"]: str(p.get("business_id") or "") for p in admin_facts
+                     if p.get("step") == "approval_requested" and p.get("draft_id")}
+        st = replace(st, approvals={k: v for k, v in st.approvals.items() if ad_scopes.get(k, scope) == scope})
+
     if op in {"organization_show", "organization_create", "organization_name", "organization_type"}:
         text, markup = catalog_ops._organization_settings( event_store=event_store, idempotency_path=organization_idempotency_path,
-            body=body, tenant_id=tenant_id, op=op, arg=arg,
-            decision_id=env.decision.decision_id,
-        )
-        return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, reply_markup=markup)
-    if op in {"notifications_show", "notifications_toggle", "notifications_level"}:
+            body=body, tenant_id=tenant_id, op=op, arg=arg, decision_id=env.decision.decision_id)
+    elif op in {"notifications_show", "notifications_toggle", "notifications_level"}:
         if not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage"):
             return send_tracked(body, effects, env, text="Доступ запрещён.", event_type=None, event_payload=None, ok=False, reason="forbidden")
         try:
@@ -552,8 +569,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
                                                      user_id=required_str(body, "user_id"), operation=op)
         except (RuntimeError, ValueError):
             text, markup = "🔔 Настройки не сохранены. Попробуйте ещё раз.", None
-        return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, reply_markup=markup)
-    if op == "programs":
+    elif op == "programs":
         actor, scope = required_str(body, "user_id"), str(body.get("business_id") or "")
         allowed = member_businesses(event_store, tenant_id=tenant_id, actor=actor)
         if not scope and len(allowed) == 1:
@@ -563,6 +579,9 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
             return done("Выберите доступный бизнес через /sales_business.")
         text, markup = catalog_ops.program_screen(body, arg, event_store=event_store, actor=actor, scope=scope,
             decision_id=env.decision.decision_id)
+    else:
+        text = None
+    if text is not None:
         return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, reply_markup=markup)
     if op == "program_lesson_complete":
         return catalog_ops._program_lesson_complete(body, env, event_store=event_store, idempotency_path=organization_idempotency_path, arg=arg)
@@ -581,8 +600,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
             return send_tracked(body, effects, env, text=text, event_type="business_admin@v1" if change else None, event_payload=change, reply_markup=markup)
 
         try:
-            from runtime.handler_impl.domains.admin_ops import _external_products
-            return _external_products(xp_done, op, arg, admin_facts, tenant_id=tenant_id, body=body, now_ms=now_ms or _now_ms(), vault=vault)
+            return admin_ops._external_products(xp_done, op, arg, admin_facts, tenant_id=tenant_id, body=body, now_ms=now_ms or _now_ms(), vault=vault)
         except ValueError as exc:
             return done(f"🔌 Не получилось: {exc}")
     try:
@@ -592,7 +610,6 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
             ch = ad.set_setting(st, arg)
             return done(f"⚙️ {ch['key']} = {ch['value']}", ch)
         if op == "customer_archive":
-
             slots = bk.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1"))
             known = {x.customer_id for x in slots.values() if x.customer_id}
             ch = ad.archive_customer(st, arg, known)
@@ -629,12 +646,13 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
             )
         if op in ad.APPROVAL_NEXT:
             ch = ad.decide_approval(st, op, arg)
+            if scope and arg.isdigit() and ch["approval_id"] in ad_scopes:
+                return done("Укажите код согласования из /approvals, не порядковый номер.")
             return done(f"✅ Решение записано: {ch['status']}", ch)
         if op in {"invites", "invite_new", "join"}:
             from application.business_flows import invites as iv
 
-            facts_ = admin_facts
-            invs, now = iv.replay(facts_), now_ms or _now_ms()
+            invs, now = iv.replay(admin_facts), now_ms or _now_ms()
             if op == "invite_new":
                 import secrets
 
@@ -648,8 +666,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         if op.startswith("policy"):
             from application.business_flows import automation_policy as apol
 
-            facts_ = admin_facts
-            pols, now = apol.replay(facts_), now_ms or _now_ms()
+            pols, now = apol.replay(admin_facts), now_ms or _now_ms()
             if op == "policy_draft":
                 ch = apol.draft(pols, arg, now_ms=now)
                 return done(f"📝 Черновик политики v{ch['version']}. Подтвердить: /policy_approve", ch)
@@ -674,46 +691,26 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
                 return done(f"{label}: " + "; ".join(why) + ("\n/approvals" if verdict == "needs_approval" else ""), ch)
             return done(apol.render(pols, now_ms=now))
         if op in CATALOG_OPS:
-            facts_ = admin_facts
-            return catalog_ops._catalog(done, op, arg, facts_, now_ms or _now_ms(), **admin_ops._tz_scope(body, event_store, organization_idempotency_path, env))
+            return catalog_ops._catalog(done, op, arg, admin_facts, now_ms or _now_ms(), **admin_ops._tz_scope(body, event_store, organization_idempotency_path, env))
         if op in COMMERCE_OPS:
             return catalog_ops._commerce(done, body, st, op, arg, tenant_id=tenant_id, event_store=event_store)
         if op.startswith("ad_"):
-
-            return _ads( body, done, st, op, arg, flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"),
-                lambda: sl.replay(flow_payloads(event_store, tenant_id=tenant_id,
-                                               business_id=str(body.get("business_id") or "").strip() or None,
-                                               event_type="sales_pipeline@v1")), effects=effects, env=env,
-            )
+            return _ads(body, lambda text, change=None: done(text, {**change, "business_id": scope} if change and scope else change),
+                        st, op, arg, admin_facts, lambda: sl.replay(flow_payloads(event_store, tenant_id=tenant_id,
+                            business_id=scope or None, event_type="sales_pipeline@v1")), effects=effects, env=env)
         if op == "audit":
-            facts_ = admin_facts
-            return done( "🧾 Журнал действий владельца\n" + "\n".join(ad.audit_lines(facts_, limit=int(arg) if arg.isdigit() else 20)) )
+            return done( "🧾 Журнал действий владельца\n" + "\n".join(ad.audit_lines(admin_facts, limit=int(arg) if arg.isdigit() else 20)) )
         if op.startswith("post"):
             from application.business_flows import publications as pb
 
-            pubs, now = ( pb.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")), now_ms or _now_ms(), )
-            tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))
-            if op == "posts":
-                due = pb.due(pubs, now_ms=now)
-                return done( "🗓 Календарь публикаций\n" + "\n".join(pb.calendar_lines(pubs, tz=tz))
-                    + (f"\n⏰ Пора опубликовать: {len(due)}" if due else "")
-                )
-            if op == "post_add":
-                ch = pb.draft(pubs, arg, now_ms=now)
-                return done("📝 Черновик сохранён" if ch else "📝 Такой черновик уже есть", ch)
-            if op == "post_schedule":
-                ch = pb.schedule(pubs, arg, now_ms=now, tz=tz)
-                return done(f"🗓 Запланировано на {pb.fmt_ts(ch['at_ms'], tz)} {bk.zone_label(tz)} (опубликуете вы сами — напомню в /posts)", ch)
-            ch = pb.transition(pubs, op.removeprefix("post_"), arg, now_ms=now)
-            return done( { "post_unschedule": "↩️ Снято с расписания", "post_publish": "✅ Отмечено как опубликованное",
-                    "post_retire": "🗄 В архиве",
-                }[op]
-                if ch
-                else "🗄 Уже в архиве",
-                ch,
-            )
+            if scope and op not in {"posts", "post_add"} and not arg.startswith("pub_"):
+                return done("Укажите код публикации из /posts, не порядковый номер.")
+            text, change = pb.handle(op, arg, admin_facts, business_id=scope, now_ms=now_ms or _now_ms(),
+                                     tz=business_timezone(event_store, tenant_id=tenant_id, business_id=scope))
+            return done(text, change)
         if op == "approvals":
-            rows = [ad.format_approval(i, a) for i, a in enumerate(st.approvals.values(), 1)]
+            rows = [ad.format_approval(a.approval_id if scope and a.approval_id in ad_scopes else i, a)
+                    for i, a in enumerate(st.approvals.values(), 1)]
             return done("🧾 Действия автоматизации на подтверждение\n" + ("\n".join(rows) or "Нет запросов."))
     except ValueError as exc:
         return done(f"⚠️ Не получилось: {exc}")
@@ -729,6 +726,9 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
     body = require_mapping(payload or {})
     tenant_id, user_id = required_str(body, "tenant_id"), required_str(body, "user_id")
     op, arg, now = str(body.get("op") or "preview"), str(body.get("arg") or "").strip(), now_ms or _now_ms()
+
+    if op == "adproject" and not _bind_publication_business(body, event_store, tenant_id):
+        return {"ok": False, "status": "rejected", "reason": "advertising_business_access_denied"}
 
     def facts(event_type: str) -> list[dict]:
         return flow_payloads(event_store, tenant_id=tenant_id, event_type=event_type)

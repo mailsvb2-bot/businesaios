@@ -234,6 +234,10 @@
         "cp:section:ads"
       ],
       [
+        "Макеты объявлений",
+        "cp:section:adproject"
+      ],
+      [
         "Каналы",
         "cp:section:ad-channels"
       ],

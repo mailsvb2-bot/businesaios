@@ -465,19 +465,10 @@ def get_project(projects: dict[str, EditableAdProject], member: str, project_id:
 
 
 def create_project(
-    projects: dict[str, EditableAdProject],
-    member: str,
-    *,
-    publication_job_id: str,
-    publication_status: str | None,
-    kind: str,
-    headline: str,
-    body: str,
-    brand: dict[str, str],
-    cta: str = "Записаться",
-    layout: str = "lower_card",
-    preset: str = "auto",
-    now_ms: int,
+    projects: dict[str, EditableAdProject], member: str, *,
+    publication_job_id: str, publication_status: str | None, kind: str,
+    headline: str, body: str, brand: dict[str, str], cta: str = "Записаться",
+    layout: str = "lower_card", preset: str = "auto", now_ms: int,
 ) -> tuple[EditableAdProject, list[dict[str, Any]]]:
     _editable(publication_status)
     visual_kind = str(kind or "").strip().lower()
@@ -534,13 +525,9 @@ def advance_failed_source(
 
 
 def bind_source(
-    projects: dict[str, EditableAdProject],
-    member: str,
-    project_id: str,
+    projects: dict[str, EditableAdProject], member: str, project_id: str,
     source_job_id: str,
-    *,
-    publication_status: str | None,
-    now_ms: int,
+    *, publication_status: str | None, now_ms: int,
 ) -> tuple[EditableAdProject, list[dict[str, Any]]]:
     value = get_project(projects, member, project_id)
     _editable(publication_status)
@@ -556,12 +543,8 @@ def bind_source(
 
 
 def update_composition(
-    projects: dict[str, EditableAdProject],
-    member: str,
-    project_id: str,
-    *,
-    publication_status: str | None,
-    now_ms: int,
+    projects: dict[str, EditableAdProject], member: str, project_id: str,
+    *, publication_status: str | None, now_ms: int,
     headline: str | None = None,
     body: str | None = None,
     cta: str | None = None,

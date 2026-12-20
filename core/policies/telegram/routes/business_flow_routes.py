@@ -113,6 +113,9 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
         if owner and not has_permission(ctx, "business_manage"):
             return None
         return propose("event_series@v1", {"user_id": user_id, "op": "pub_" + verb, "arg": slug, **trusted_sales_business_scope(ctx, owner=owner), **ack})
+    if re.fullmatch(r"eap:(create:addraft_[a-f0-9]{16}|show:[a-f0-9-]{36}|list:[0-9]{1,6})", data) and has_permission(ctx, "business_manage"):
+        return propose("event_series@v1", {"user_id": user_id, "op": "adproject", "arg": data[4:].replace(":", " "),
+                                           **trusted_sales_business_scope(ctx), **ack})
     if data.startswith("prg:") and has_permission(ctx, "business_manage"):
         if re.fullmatch(r"prg:(list(:[0-9]{1,6})?|(open|publish|archive|view|up|down|remove|delete):[a-f0-9-]{36}:[0-9]{1,9}(:[0-9]{1,3})?)", data):
             arg = data[4:].replace(":", " ", 2).replace(":", " | ")
@@ -174,14 +177,13 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if owner_only and not has_permission(ctx, "business_manage"):
         return None
     cap = 2400 if op in {"message_in", "send"} else (1200 if op in {"event_schedule", "quote", "ai_draft"} else 200)
-    if op in {"pub_target", "pub_create", "post_add", "profile_details", "profile_set", "ad_draft", "ad_edit", "ad_trial", "direction_add",
+    if op in {"adproject", "pub_target", "pub_create", "post_add", "profile_details", "profile_set", "ad_draft", "ad_edit", "ad_trial", "direction_add",
               "direction_edit", "offering_add", "offering_rename", "policy_draft", "text", "ad_stats"}:
         cap = 4096
     if op.startswith("xp_uiii_") and len(args) > cap:
         return None  # Reject rather than silently truncate public keys or rights.
-    # P4-1b: Direct ops run against one business-bound cabinet connection: same trusted scope as sales.
-    direct = op in {"ad_targets", "ad_target", "ad_creative", "ad_status", "ad_publish"}
-    scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or direct or op.startswith("xp_") else {}
+    scoped = op.startswith(("ad_", "xp_", "post")) or op in {"adproject", "approvals", "approve", "reject", "revoke"}
+    scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or scoped else {}
     if action == "bookings@v1":  # P5-7: owner ops may use the stored selection; customer ops verified ingress only
         scope = trusted_sales_business_scope(ctx, owner=owner_only or op == "home_owner")
     if op == "programs" or action == "event_series@v1" and op in {"brand", "studio", "studio_note", "stage_visual", "gen", "content_mode"}:
@@ -353,7 +355,7 @@ def handle_clientplatform_callbacks(ctx: TelegramCtx, *, user_id: str, pm) -> Pr
                "cp:partner:rank": ("business_manage", "/partners"), "cp:partner:inbox": ("business_manage", "/partner_inbox")}
     targets.update({f"cp:section:{cmd}": ("business_manage", f"/{cmd}") for cmd in (
         "profile", "directions", "formats", "offerings", "invites", "commerce", "xp", "policy", "approvals", "audit",
-        "events", "posts", "ads", "ad_trials", "ad_report", "partners", "promotions", "ops", "attention", "journey", "outcomes",
+        "events", "posts", "ads", "adproject", "ad_trials", "ad_report", "partners", "promotions", "ops", "attention", "journey", "outcomes",
         "economics", "revenue_journey", "retention")})
     if ctx.callback_data in targets:
         permission, target = targets[ctx.callback_data]

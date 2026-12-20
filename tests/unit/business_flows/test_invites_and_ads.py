@@ -122,3 +122,36 @@ def test_ad_copy_edit_before_consent_only(flow) -> None:
     assert "нельзя редактировать" in text
     with pytest.raises(ValueError):
         ap.normalize_text("x" * 82)
+
+
+def test_advertising_keeps_drafts_approvals_and_facts_in_the_selected_business(flow, monkeypatch):
+    from runtime.handler_impl.domains import business_flow_ops
+
+    monkeypatch.setattr(business_flow_ops, "member_businesses", lambda *_, **__: {"a": "A", "b": "B"})
+    run = partial(flow.run, H)
+    copy = "Йога | Пробное | https://example.ru"
+    run(op="ad_draft", arg=copy)
+    for business in ("a", "b"):
+        run(business_id=business, op="ad_draft", arg=copy)
+        run(business_id=business, op="ad_draft", arg=copy)
+    facts = [e["payload"] for e in flow.store.events]
+    keys = {p.get("business_id", ""): p["draft_id"] for p in facts}
+    assert len(set(keys.values())) == len(facts) == 3
+    assert keys["b"] not in run(business_id="a", op="ad_list")[1]
+    assert keys[""] not in run(business_id="a", op="ad_list")[1]
+    assert keys["a"] not in run(op="ad_list")[1]
+    assert "код черновика" in run(business_id="a", op="ad_consent", arg=f"{keys['b']} | 5000 RUB")[1]
+    assert "код черновика" in run(business_id="a", op="ad_consent", arg="1 | 5000 RUB")[1]
+    run(business_id="a", op="ad_consent", arg=f"{keys['a']} | 5000 RUB")
+    approval = flow.store.events[-1]["payload"]["approval_id"]
+    assert approval in run(business_id="a", op="approvals")[1]
+    assert approval not in run(business_id="b", op="approvals")[1]
+    assert "approval_not_found" in run(business_id="b", op="approve", arg=approval)[1]
+    assert "не порядковый номер" in run(business_id="a", op="approve", arg="1")[1]
+    assert "approved" in run(business_id="a", op="approve", arg=approval)[1]
+    assert "публикация заблокирована" in run(business_id="a", op="ad_publish", arg=keys["a"])[1]
+    assert flow.store.events[-1]["payload"]["business_id"] == "a"
+    monkeypatch.setattr(business_flow_ops, "current_execution_business_id", lambda: "a")
+    out, _ = run(business_id="b", op="ad_publish", arg=keys["b"])
+    assert out == {"ok": False, "status": "rejected", "reason": "advertising_business_access_denied"}
+    assert not any(e["payload"].get("step") == "ad_publish_authorized" for e in flow.store.events)
