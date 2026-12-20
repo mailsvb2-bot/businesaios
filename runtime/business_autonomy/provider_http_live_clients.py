@@ -7,12 +7,15 @@ from typing import Any
 
 from application.business_autonomy.provider_admin_contract import ProviderDefinition
 from runtime.business_autonomy.provider_max_media_http import execute_max_media_message
-from runtime.business_autonomy.provider_transport_bindings import max_tls_ca_file
 from runtime.business_autonomy.provider_media import ProviderMediaPreparationCoordinator, public_provider_media_payload
 from runtime.business_autonomy.provider_payload_normalizers import ProviderPayloadNormalizers
 from runtime.business_autonomy.provider_response_parsers import ProviderResponseParsers
-from runtime.business_autonomy.provider_transport_bindings import META_GRAPH_API_VERSION, ProviderTransportBindings
-from runtime.business_autonomy.provider_vk_media_http import prepare_vk_audio_attachment
+from runtime.business_autonomy.provider_transport_bindings import (
+    META_GRAPH_API_VERSION,
+    ProviderTransportBindings,
+    max_tls_ca_file,
+)
+from runtime.business_autonomy.provider_vk_media_http import prepare_vk_attachment
 from runtime.handler_loader import import_internal_attr
 from security.secret_contract import SecretRef
 from security.secret_vault import SecretVault
@@ -62,24 +65,24 @@ class VendorHttpLiveTransport:
                 'provider_key': provider.provider_key,
                 'network_capable': True,
                 'request': public_request,
-                'normalized_payload': normalized_payload,
+                'normalized_payload': public_provider_media_payload(normalized_payload),
                 'transport_binding': binding,
                 'response_parser': self.response_parsers.describe(provider=provider),
             }
         if guarded_native_write and '{access_token}' in str(prepared):
-            return {'_prepared_only': True, 'provider_key': provider.provider_key, 'network_capable': False, 'request': public_request, 'normalized_payload': normalized_payload, 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider), 'reason': 'native_access_token_missing'}
+            return {'_prepared_only': True, 'provider_key': provider.provider_key, 'network_capable': False, 'request': public_request, 'normalized_payload': public_provider_media_payload(normalized_payload), 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider), 'reason': 'native_access_token_missing'}
         if provider.provider_key == 'telegram_bot' and '{bot_token}' in str(prepared):
-            return {'_prepared_only': True, 'provider_key': provider.provider_key, 'network_capable': False, 'request': public_request, 'normalized_payload': normalized_payload, 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider), 'reason': 'native_bot_token_missing'}
+            return {'_prepared_only': True, 'provider_key': provider.provider_key, 'network_capable': False, 'request': public_request, 'normalized_payload': public_provider_media_payload(normalized_payload), 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider), 'reason': 'native_bot_token_missing'}
         if provider.provider_key == 'whatsapp_cloud' and '{phone_number_id}' in str(prepared):
-            return {'_prepared_only': True, 'provider_key': provider.provider_key, 'network_capable': False, 'request': public_request, 'normalized_payload': normalized_payload, 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider), 'reason': 'native_phone_number_id_missing'}
+            return {'_prepared_only': True, 'provider_key': provider.provider_key, 'network_capable': False, 'request': public_request, 'normalized_payload': public_provider_media_payload(normalized_payload), 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider), 'reason': 'native_phone_number_id_missing'}
         if webhook_read_native and (('{channel_access_token}' in str(prepared)) or ('{auth_token}' in str(prepared))):
-            return {'_prepared_only': True, 'provider_key': provider.provider_key, 'network_capable': False, 'request': public_request, 'normalized_payload': normalized_payload, 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider), 'reason': 'native_probe_token_missing'}
+            return {'_prepared_only': True, 'provider_key': provider.provider_key, 'network_capable': False, 'request': public_request, 'normalized_payload': public_provider_media_payload(normalized_payload), 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider), 'reason': 'native_probe_token_missing'}
         if bot_token_native and '{bot_token}' in str(prepared):
-            return {'_prepared_only': True, 'provider_key': provider.provider_key, 'network_capable': False, 'request': public_request, 'normalized_payload': normalized_payload, 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider), 'reason': 'native_bot_token_missing'}
+            return {'_prepared_only': True, 'provider_key': provider.provider_key, 'network_capable': False, 'request': public_request, 'normalized_payload': public_provider_media_payload(normalized_payload), 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider), 'reason': 'native_bot_token_missing'}
         if outbound_only_native and ('{access_token}' in str(prepared) or any(token in str(prepared) for token in ('{ig_user_id}', '{page_id}'))):
-            return {'_prepared_only': True, 'provider_key': provider.provider_key, 'network_capable': False, 'request': public_request, 'normalized_payload': normalized_payload, 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider), 'reason': 'native_meta_credentials_missing'}
+            return {'_prepared_only': True, 'provider_key': provider.provider_key, 'network_capable': False, 'request': public_request, 'normalized_payload': public_provider_media_payload(normalized_payload), 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider), 'reason': 'native_meta_credentials_missing'}
         if bot_token_native and operation == 'message_read' and (((channel_id := str(normalized_payload.get('channel') or normalized_payload.get('channel_id') or '')) in {'', '{channel_id}'}) or (provider.provider_key == 'discord_messaging' and not (channel_id.isascii() and channel_id.isdigit()))):
-            return {'_prepared_only': True, 'provider_key': provider.provider_key, 'network_capable': False, 'request': public_request, 'normalized_payload': normalized_payload, 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider), 'reason': 'native_message_read_payload_invalid'}
+            return {'_prepared_only': True, 'provider_key': provider.provider_key, 'network_capable': False, 'request': public_request, 'normalized_payload': public_provider_media_payload(normalized_payload), 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider), 'reason': 'native_message_read_payload_invalid'}
         if native_write_approved and operation == 'message_send':
             channel_id = str(normalized_payload.get('channel') or normalized_payload.get('channel_id') or '')
             whatsapp_recipient = str(normalized_payload.get('to') or '').strip()
@@ -96,12 +99,12 @@ class VendorHttpLiveTransport:
             has_text = bool(str(next((item.get('text') for item in (normalized_payload.get('messages') or ()) if isinstance(item, Mapping) and item.get('text')), '') or normalized_payload.get('message') or nested_text or normalized_payload.get('text') or '').strip())
             has_attachments = isinstance(normalized_payload.get('attachments'), list) and bool(normalized_payload.get('attachments'))
             if invalid_recipient or not (has_text or has_attachments):
-                return {'_prepared_only': True, 'provider_key': provider.provider_key, 'network_capable': False, 'request': public_request, 'normalized_payload': normalized_payload, 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider), 'reason': 'native_message_send_payload_invalid'}
+                return {'_prepared_only': True, 'provider_key': provider.provider_key, 'network_capable': False, 'request': public_request, 'normalized_payload': public_provider_media_payload(normalized_payload), 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider), 'reason': 'native_message_send_payload_invalid'}
         if provider.provider_key == 'vk_messaging' and operation == 'message_send' and normalized_payload.get('attachments'):
             if self.media_preparation is None or not queue_job_id:
                 return {'_prepared_only': True, 'provider_key': provider.provider_key, 'network_capable': False, 'request': public_request, 'normalized_payload': {**normalized_payload, 'attachments': '[redacted-media-source]'}, 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider), 'reason': 'canonical_media_preparation_unavailable'}
             secrets = self._load_secrets(provider=provider, tenant_id=tenant_id, business_id=business_id)
-            attachment = prepare_vk_audio_attachment(tenant_id=tenant_id, business_id=business_id, queue_job_id=queue_job_id, peer_id=str(normalized_payload.get('peer_id') or ''), payload=normalized_payload, access_token=str(secrets.get('access_token') or ''), media_preparation=self.media_preparation, timeout_seconds=float(self.timeout_seconds), provider_base_url=str(binding.get('base_url') or ''))
+            attachment = prepare_vk_attachment(tenant_id=tenant_id, business_id=business_id, queue_job_id=queue_job_id, peer_id=str(normalized_payload.get('peer_id') or ''), payload=normalized_payload, access_token=str(secrets.get('access_token') or ''), media_preparation=self.media_preparation, timeout_seconds=float(self.timeout_seconds), provider_base_url=str(binding.get('base_url') or ''))
             if attachment:
                 normalized_payload = {k: v for k, v in normalized_payload.items() if k != 'attachments'}
                 normalized_payload['attachment'] = attachment

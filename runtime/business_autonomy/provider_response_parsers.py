@@ -11,6 +11,20 @@ from application.business_autonomy.provider_admin_contract import ProviderDefini
 CANON_PROVIDER_RESPONSE_PARSERS = True
 
 
+def json_mapping(result: Any) -> dict[str, Any]:
+    payload = getattr(result, "json", None)
+    if isinstance(payload, Mapping):
+        return dict(payload)
+    text = str(getattr(result, "text", "") or "").strip()
+    if not text:
+        return {}
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return {}
+    return dict(parsed) if isinstance(parsed, Mapping) else {}
+
+
 @dataclass(frozen=True)
 class ProviderResponseParsers:
     def parse(self, *, provider: ProviderDefinition, operation: str, response: Mapping[str, Any]) -> dict[str, Any]:

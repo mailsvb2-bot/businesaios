@@ -107,6 +107,8 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     data = str(getattr(ctx, "callback_data", "") or "")
     cbq = str(getattr(ctx, "callback_query_id", "") or "").strip()
     ack = {"callback_query_id": cbq} if cbq else {}  # stop the Telegram button spinner
+    native = {"channel": session["channel"]} if session.get("channel") in {"vk", "max"} else {}
+    ack.update(native)
     if re.fullmatch(r"pev:(live|room|links|leave|cancel|leave_yes|cancel_yes):[a-zA-Z0-9_-]{32}", data):
         _, verb, slug = data.split(":")
         owner = verb in {"live", "cancel", "cancel_yes"}
@@ -194,6 +196,8 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
         cap = 2400 if op == "programs" else 800
     if op.startswith("pub_"):
         scope = trusted_sales_business_scope(ctx, owner=owner_only)
+    if action in {"event_series@v1", "business_admin@v1"}:
+        scope.update(native)
     if len(args) > cap and (owner_only or op.startswith("pub_")):
         return propose("send_message@v1", {"user_id": user_id, "text": f"Сократите сообщение до {cap} символов."})
     partner_source = ({"channel": str(session.get("channel") or "telegram"),

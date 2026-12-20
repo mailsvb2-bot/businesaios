@@ -13,6 +13,8 @@ from contracts.owner_decision_provenance import normalize_owner_decision_provena
 from runtime.business_autonomy.provider_live_sync_runtime import ProviderLiveSyncRuntime
 from runtime.business_autonomy.provider_media import (
     ProviderMediaPreparationCoordinator,
+    native_media_descriptor,
+    photo_directory,
     provider_media_file_digest,
     public_provider_media_payload,
 )
@@ -29,32 +31,17 @@ CANON_PROVIDER_QUEUE_EXECUTION = True
 _PROVIDER_QUEUE_NAME = 'provider_sync'
 
 
-def _native_audio_descriptor(payload: Mapping[str, Any], *, provider_key: str) -> tuple[str, str, str] | None:
-    if provider_key not in {'vk_messaging', 'max_messaging'}:
-        return None
-    raw = payload.get('attachments')
-    if not isinstance(raw, list) or not raw:
-        return None
-    items = [dict(item) for item in raw if isinstance(item, Mapping)]
-    if len(items) != 1:
-        raise ValueError(f'{provider_key} canonical audio send requires exactly one attachment')
-    item = items[0]
-    media_type = str(item.get('kind') or item.get('type') or '').strip().casefold()
-    if media_type not in {'audio', 'voice'}:
-        raise ValueError(f'{provider_key} canonical media attachment type is unsupported')
-    source = str(item.get('source') or item.get('path') or '').strip()
-    if not source:
-        raise ValueError(f'{provider_key} canonical media attachment source is required')
-    return source, 'audio', str(item.get('source_digest') or '').strip().lower()
-
-
-def _bind_native_audio_digest(payload: Mapping[str, Any], *, provider_key: str) -> dict[str, Any]:
+def _bind_native_media_digest(payload: Mapping[str, Any], *, provider_key: str, tenant: str, business: str) -> dict[str, Any]:
     public = dict(payload or {})
-    descriptor = _native_audio_descriptor(public, provider_key=provider_key)
+    descriptor = native_media_descriptor(public, provider_key=provider_key)
     if descriptor is None:
         return public
     source, _media_type, supplied_digest = descriptor
+    if _media_type == "image" and (Path(source).parent != photo_directory(tenant, business) or Path(source).is_symlink()):
+        raise ValueError("unscoped photo source")
     actual_digest = provider_media_file_digest(source)
+    if _media_type == "image" and Path(source).name != actual_digest + ".jpg":
+        raise ValueError("unexpected photo digest")
     if supplied_digest and supplied_digest != actual_digest:
         raise ValueError('canonical media source digest mismatch')
     attachments = [dict(item) for item in public.get('attachments', ()) if isinstance(item, Mapping)]
@@ -95,7 +82,7 @@ class ProviderQueueExecutionRuntime:
         if provenance:
             source_payload['_decision_provenance'] = provenance
         try:
-            canonical_payload = _bind_native_audio_digest(source_payload, provider_key=provider.provider_key) if normalized_mode == 'live' and normalized_operation == 'message_send' else source_payload
+            canonical_payload = _bind_native_media_digest(source_payload, provider_key=provider.provider_key, tenant=tenant_id, business=business_id) if normalized_mode == 'live' and normalized_operation == 'message_send' else source_payload
         except (FileNotFoundError, OSError, ValueError) as exc:
             return ProviderQueueDispatchResult(
                 job_id='', queued=False, status='canonical_media_source_invalid',
@@ -109,7 +96,7 @@ class ProviderQueueExecutionRuntime:
             )
         truth = provider_truth_map().get(provider.provider_key)
         guarded_message_send = normalized_mode == 'live' and normalized_operation == 'message_send' and bool(truth and truth.write_supported and truth.approval_required)
-        native_media = _native_audio_descriptor(canonical_payload, provider_key=provider.provider_key) if guarded_message_send else None
+        native_media = native_media_descriptor(canonical_payload, provider_key=provider.provider_key) if guarded_message_send else None
         max_media = native_media if provider.provider_key == 'max_messaging' else None
         if native_media is not None and self.media_preparation is None:
             return ProviderQueueDispatchResult(
@@ -193,7 +180,7 @@ class ProviderQueueExecutionRuntime:
                 job = self.store.set_claim_expiry_policy(tenant_id=job.tenant_id, job_id=job.job_id, policy=JobClaimExpiryPolicy.DEAD_LETTER_AMBIGUOUS, owner_id=job.lease.owner_id, fencing_token=job.lease.fencing_token)
             media_pre_final = False
             if provider_key == 'max_messaging' and operation == 'message_send' and self.media_preparation is not None:
-                descriptor = _native_audio_descriptor(source_payload, provider_key=provider_key)
+                descriptor = native_media_descriptor(source_payload, provider_key=provider_key)
                 if descriptor is not None:
                     source, media_type, source_digest = descriptor
                     source_digest = source_digest or provider_media_file_digest(source)

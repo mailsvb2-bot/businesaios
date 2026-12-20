@@ -201,6 +201,8 @@ def _asset_send(body, effects, env, done, asset, caption, ids):
         return done("🔒 Отправка фото недоступна в этом исполнителе.")
     out = send(**ids, business_id=str(body.get("business_id") or body["tenant_id"]), user_id=str(body["user_id"]),
                path=str(asset["media_reference"]), caption=caption, channel=str(body.get("channel") or "telegram"))
+    if pending := _photo_pending(out):
+        return done(pending)
     if not isinstance(out, dict) or not out.get("ok"):
         return done("⚠️ Фото не отправлено: " + str((out or {}).get("reason") or "ошибка доставки"))
     if out.get("status") == "dry_run":
@@ -242,7 +244,7 @@ def _remember_job(gens, member, rid, now_ms, put, job):
                                      provider_error_code=str(job.get("error_code") or ""), now_ms=now_ms)
     hint = f"\n/gen refresh {rid}" if current.status in {"queued", "running"} else ""
     if current.status == "succeeded":
-        hint = f"\nПолучить изображение в Telegram — /gen receive {rid}"
+        hint = f"\nПолучить изображение — /gen receive {rid}"
     if job.get("status") == "failed" and current.status == "running":
         hint += f"\nПриём не подтверждён. Возможна оплата. Закрыть без повтора — /gen abandon_ambiguous {rid}"
     step = "receive" if current.status == "succeeded" else "refresh"
@@ -250,7 +252,16 @@ def _remember_job(gens, member, rid, now_ms, put, job):
     return put(f"🖼 Заявка {rid}: задача {job['id']} — {current.status}.{hint}", fs, rows)
 
 
-def _gen_op(arg, gens, member, now_ms, put, send, poll, receive):
+def _photo_pending(out):
+    mode = (out.get("meta") or {}).get("mode") if isinstance(out, dict) else None
+    if mode == "approval_required":
+        return "Требуется подтверждение отправки владельцем. Проверьте согласования."
+    if mode in {"queued", "accepted", "in_progress"}:
+        return "Запрос принят. Доставка изображения пока не подтверждена."
+    return None
+
+
+def _gen_op(arg, gens, member, now_ms, put, send, poll, receive, claim):
     from application.business_flows import visual_creatives as vc
 
     verb, _, rid = arg.partition(" ")
@@ -268,7 +279,7 @@ def _gen_op(arg, gens, member, now_ms, put, send, poll, receive):
         claimed, fs = vc.gen_claim_delivery(gens, member, rid, now_ms=now_ms)
         if not claimed or not r.source_job_id:
             return put("Заявка не готова или выдача уже запрошена.", [])
-        started = put("Подготавливаю изображение…", fs)
+        started = claim(fs)
         if not isinstance(started, dict) or not started.get("ok"):
             return started
         try:
@@ -278,6 +289,8 @@ def _gen_op(arg, gens, member, now_ms, put, send, poll, receive):
         ledger = vc.gen_replay(fs, into=gens)
         if not isinstance(out, dict):
             out = {}
+        if pending := _photo_pending(out):
+            return put(pending, [])
         if out.get("status") == "dry_run":
             return put("Выдача фото выключена.", vc.gen_authorize_redelivery(ledger, member, rid, now_ms=now_ms)[1])
         if out.get("status") != "verified" or not out.get("ok") or not (out.get("meta") or {}).get("delivery_finalized"):
@@ -419,21 +432,23 @@ def _adproject_op(arg, *, body, effects, env, facts, done, now_ms, put):
     if verb == "preview":
         if not body.get("business_id") or v.kind != "image" or len(p) != 3 or p[1] != str(v.revision) or p[2] not in am.GOAL_FORMATS:
             return put("Откройте актуальную версию макета.", [])
-        if (body.get("channel") or "telegram") != "telegram":
-            return put("Предпросмотр доступен в Telegram.", [])
-        started = put("Подготавливаю макет без публикации.", [])
-        if not started.get("ok"):
-            return started
+        channel = body.get("channel") or "telegram"
+        if channel not in {"telegram", "vk", "max"}:
+            return put("Предпросмотр недоступен в этом канале.", [])
+        if channel == "telegram":
+            started = put("Подготавливаю макет без публикации.", [])
+            if not started.get("ok"):
+                return started
         try:
             out = effects.send_photo(**_ids(body, env), user_id=member, business_id=body["business_id"], path="",
-                                     visual_job_id=v.source_job_id, render_preview=(v, p[2]), caption=f"{v.headline} · {p[2]}")
+                                     visual_job_id=v.source_job_id, channel=channel, render_preview=(v, p[2]), caption=f"{v.headline} · {p[2]}")
         except (OSError, ValueError, RuntimeError, TimeoutError):
             return put("Предпросмотр не подтверждён. Проверьте исходник и чат.", [])
         if isinstance(out, dict) and out.get("status") == "dry_run":
             return put("Выдача фото выключена.", [])
         if isinstance(out, dict) and out.get("status") == "verified" and out.get("ok") and (out.get("meta") or {}).get("delivery_finalized"):
             return put("Макет доставлен. Реклама не запускалась.", [])
-        return put("Доставка макета не подтверждена.", [])
+        return put(_photo_pending(out) or "Доставка макета не подтверждена.", [])
     kw = {"publication_status": pub(v.publication_job_id), "now_ms": now_ms}
     if verb == "edit" and 2 <= len(p) <= 6:  # id | headline | body | cta | layout | font   (empty = keep)
         f = dict(zip(("headline", "body", "cta", "layout", "preset"), (x or None for x in p[1:6]), strict=False))
@@ -557,8 +572,9 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
             return put(f"🧾 Заявка {res['receipt_id']} подготовлена. Генерация НЕ запускалась: нужно отдельное "
                        f"подтверждение владельца. Возможны расходы.\n/gen submit {res['receipt_id']}", fs)
         if op == "gen":
-            if arg.partition(" ")[0].casefold() == "receive" and (body.get("channel") or "telegram") != "telegram":
-                return done("Получить изображение можно в Telegram.")
+            if (arg.partition(" ")[0].casefold() == "receive" and (body.get("channel") or "telegram") != "telegram"
+                    and (body["channel"] not in {"vk", "max"} or not business)):
+                return done("Выберите бизнес в поддерживаемом канале.")
             def send(**kw):
                 return effects.generate_visual_creative(**_ids(body, env), user_id=member, kind="image", **kw)
 
@@ -572,7 +588,15 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
                 return effects.send_photo(**_ids(body, env), user_id=member, business_id=business or tenant, path="",
                                           visual_job_id=job_id, channel=body.get("channel") or "telegram")
 
-            return _gen_op(arg, vc.gen_replay(payloads), member, now_ms, put, send, poll, receive)
+            def claim(fs):
+                if (body.get("channel") or "telegram") == "telegram":
+                    return put("Подготавливаю изображение…", fs)
+                # Record the delivery claim before requesting the supervised native write.
+                return effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+                    user_id=member, event_type="event_series@v1",
+                    payload={"tenant_id": tenant, "user_id": member, "business_id": business, "step": "batch", "facts": fs})
+
+            return _gen_op(arg, vc.gen_replay(payloads), member, now_ms, put, send, poll, receive, claim)
         if op == "adproject":
             return _adproject_op(arg, body=body, effects=effects, env=env, facts=facts, done=done, now_ms=now_ms, put=put)
         return _email_op(op, arg, body=body, effects=effects, env=env, facts=facts, done=done, now_ms=now_ms, put=put)

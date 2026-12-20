@@ -532,3 +532,122 @@ def test_scoped_ad_preview_uses_existing_job_and_checks_render_before_photo(flow
     assert "устарел" in _route(flow, f"/adproject render {pid}")
     assert "устарел" in _route(flow, preview)
     flow.effects.send_photo.assert_called_once()
+
+
+@pytest.mark.parametrize("channel", ["vk", "max"])
+def test_native_studio_receive_keeps_the_approved_photo_for_the_worker(flow, tmp_path, monkeypatch, channel):
+    from io import BytesIO
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from PIL import Image
+
+    from application.business_autonomy.provider_catalog import provider_map
+    from core.policies.telegram.router import handle
+    from runtime._internal.effects_actions.telegram import media
+    from runtime._internal.effects_actions.telegram.messaging_parts import transport
+    from runtime.business_autonomy.provider_media import provider_media_file_digest, public_provider_media_payload
+    from runtime.business_autonomy.provider_queue_execution import _bind_native_media_digest
+    from runtime.handler_impl.domains.business_flow_ops import handle_business_admin, handle_event_series
+    from runtime.messaging.bootstrap import _NativeProviderQueueAdapter
+    from runtime.messaging.bridge import MultiChannelEffectsBridge
+    from runtime.messaging.inbound_message import InboundMessage
+    from runtime.messaging.inbound_to_world_state import map_inbound_to_world_state
+    from tests.unit.telegram_p1a._support import make_ctx, validate_proposal_binding
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ADMIN_USER_IDS", "77")
+    monkeypatch.setenv("VISUAL_GATEWAY_URL", "https://gateway.invalid")
+    monkeypatch.setenv("VISUAL_GATEWAY_TOKEN", "test-token")
+    monkeypatch.setenv(media.PHOTO_DELIVERY_ENV, "1")
+    monkeypatch.setattr(media, "assert_called_from_executor", lambda: None)
+    monkeypatch.setattr(media, "assert_event_log_tenant", lambda log, tenant_id, operation: tenant_id)
+    _open_business(flow, "a")
+    calls = []
+
+    def queue(**kw):
+        calls.append(kw)
+        return {"dispatch": {"queued": False, "metadata": {"provider_write_guard": {"metadata": {
+            "approval": {"approval_id": "approval-1", "reason": "approval_required"}}}}}}
+
+    service = SimpleNamespace(provider_registry=provider_map(), execute_queued_provider_sync=queue)
+    bridge = MultiChannelEffectsBridge()
+    bridge._dispatcher.adapters[channel] = _NativeProviderQueueAdapter(channel, service_factory=lambda: service)
+    monkeypatch.setattr(transport, "get_multichannel_effects_bridge", lambda: bridge)
+    monkeypatch.setattr(media, "telegram_send_photo_transport", lambda *_a, **_kw: pytest.fail("wrong channel"))
+    buf = BytesIO()
+    Image.new("RGB", (192, 128), "red").save(buf, "PNG")
+    flow.effects.event_log = Mock()
+    flow.effects.http_transport = SimpleNamespace(get_bytes=lambda **kw: buf.getvalue())
+    flow.effects.send_photo = lambda **kw: media.send_photo_effect(flow.effects, **kw)
+    flow.effects.track_event = lambda **kw: flow.effects.send_message(tenant_id="t1", user_id="77",
+        track_event_type=kw["event_type"], track_payload=kw["payload"])
+    flow.effects.generate_visual_creative = lambda **kw: {"job": {"id": "job1", "status": "succeeded"}}
+
+    def run(value, admin=False):
+        inbound = map_inbound_to_world_state(InboundMessage(tenant_id="t1", channel=channel, user_id="77",
+            text=value, verified_business_id="a", transport_message_id="m1"))
+        session = inbound.session
+        ctx = make_ctx(user_id="77", tenant="t1", roles=["owner"], product=inbound.product, session=session,
+                       cmd=session["command"], args=session["args"], text=value, callback_data=session["callback_data"])
+        action, payload = validate_proposal_binding(handle(ctx, default_price_rub=990), ctx)
+        assert action == ("business_admin@v1" if admin else "event_series@v1") and payload["channel"] == channel and payload["business_id"] == "a"
+        return flow.run(handle_business_admin if admin else handle_event_series, **payload)[1]
+
+    run("/studio Чашка кофе")
+    run(_button(flow, "cpg:submit"))
+    receive = _button(flow, "cpg:receive")
+    assert "подтверждение отправки" in run(receive)
+    assert "уже запрошена" in run(receive)
+    request, = calls
+    assert request["provider_key"] == channel + "_messaging" and request["business_id"] == "a"
+    payload = request["payload"]
+    if channel == "vk":
+        assert payload["peer_id"] == "77" and payload["random_id"] > 0
+    else:
+        assert payload["user_id"] == "77" and not payload["chat_id"]
+    scope = dict(provider_key=request["provider_key"], tenant="t1", business="a")
+    approved = _bind_native_media_digest(payload, **scope)
+    item, = approved["attachments"]
+    path = Path(item["source"])
+    assert item["source_digest"] == provider_media_file_digest(path)
+    assert str(path) not in str(public_provider_media_payload(approved))
+    with Image.open(path) as image:
+        assert image.format == "JPEG"
+    with pytest.raises(ValueError):
+        _bind_native_media_digest(approved, **{**scope, "business": "b"})
+    import hashlib
+
+    run("/ad_draft Курс | Материал | https://example.org", admin=True)
+    run("cp:section:adproject")
+    run(_button(flow, "eap:create"))
+    show = _button(flow, "eap:show")
+    run(f"/adproject bind {show.split(':')[-1]} | job1")
+    run(show)
+    preview = next(b["callback_data"] for row in flow.effects.sent[-1]["reply_markup"]["inline_keyboard"]
+                   for b in row if b["callback_data"].endswith(":square"))
+    rendered = BytesIO()
+    Image.new("RGB", (1080, 1080), "blue").save(rendered, "PNG")
+    content = rendered.getvalue()
+
+    async def render(**kw):
+        assert kw["data"]["source_job_id"] == "job1"
+        asset = dict(format_id="square", kind="image", asset_ready=True, width=1080, height=1080,
+                     mime_type="image/png", sha256=hashlib.sha256(content).hexdigest())
+        return SimpleNamespace(status=200, json=dict(id="pack1", scope_id="t1", source_job_id="job1",
+                                                     status="succeeded", assets=[asset]))
+
+    flow.effects.http_transport.post_json = render
+    flow.effects.http_transport.get_bytes = lambda **kw: content
+    service.execute_queued_provider_sync = Mock(return_value={"dispatch": {"queued": True, "job_id": "job"},
+        "result": {"accepted": True, "status": "live_executed", "parsed_response": {"resource_id": "mid"}}})
+    assert "Доставка изображения пока не подтверждена" in run(preview)
+    sent = service.execute_queued_provider_sync.call_args.kwargs
+    assert sent["provider_key"] == request["provider_key"] and sent["business_id"] == "a"
+    with Image.open(sent["payload"]["attachments"][0]["source"]) as image:
+        assert image.size == (1080, 1080) and image.format == "JPEG"
+
+    path.write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        _bind_native_media_digest(approved, **scope)

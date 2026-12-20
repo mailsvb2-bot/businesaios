@@ -223,3 +223,41 @@ def test_prepared_max_media_finishes_after_local_file_is_removed(tmp_path: Path,
     )
     assert result is not None and result["http_status"] == 200
     assert len(calls) == 1
+
+
+def test_max_image_uses_nested_upload_token_after_restart_without_second_upload(tmp_path, monkeypatch):
+    import json
+
+    source = tmp_path / "image.jpg"
+    source.write_bytes(b"image")
+    calls = []
+
+    def request(**kw):
+        if kw["url"].endswith("/uploads?type=image"):
+            calls.append("prepare")
+            return _http_result(200, {"url": "https://iu.oneme.ru/uploadImage?example=1"})
+        assert kw["url"].endswith("/messages?user_id=77")
+        assert json.loads(kw["body"]) == {"text": "Курс", "attachments": [{"type": "image", "payload": {"token": "private-photo"}}]}
+        calls.append("write")
+        return _http_result(200, {"message": {"body": {"mid": "photo-mid"}}})
+
+    def upload(**kw):
+        assert kw["field_name"] == "data" and kw["path"] == str(source)
+        assert kw["headers"] == {"Authorization": "test-token"}
+        calls.append("upload")
+        return _http_result(200, {"photos": {"photo-id": {"token": "private-photo"}}})
+
+    monkeypatch.setattr(max_media_http, "_sync_request", request)
+    monkeypatch.setattr(max_media_http, "_sync_multipart_file", upload)
+    digest = provider_media_file_digest(source)
+    params = dict(tenant_id="t", business_id="b", queue_job_id="job", access_token="test-token",
+                  timeout_seconds=10, provider_base_url=_MAX_BASE_URL, payload={"text": "Курс", "user_id": "77",
+                  "attachments": [{"kind": "photo", "source": str(source), "source_digest": digest}]})
+    db = tmp_path / "photos.sqlite3"
+    first = execute_max_media_message(**params, media_preparation=_coordinator(db))
+    assert first["parsed_response"]["retryable"] and first["media_preparation"]["media_type"] == "image"
+    assert calls == ["prepare", "upload"]
+    source.unlink()
+    final = execute_max_media_message(**params, media_preparation=_coordinator(db))
+    assert "private-photo" not in str(final) and final["media_preparation"]["status"] == "final_write"
+    assert calls == ["prepare", "upload", "write"]

@@ -26,6 +26,54 @@ def provider_media_file_digest(path: str | Path) -> str:
 
 
 
+def native_media_descriptor(payload: Mapping[str, Any], *, provider_key: str) -> tuple[str, str, str] | None:
+    raw = payload.get("attachments")
+    if provider_key not in {"vk_messaging", "max_messaging"} or not raw:
+        return None
+    if not isinstance(raw, list) or len(raw) != 1 or not isinstance(raw[0], Mapping):
+        raise ValueError("canonical media send requires exactly one attachment")
+    item = raw[0]
+    kind = str(item.get("kind") or item.get("type") or "").strip().casefold()
+    source = str(item.get("source") or item.get("path") or "").strip()
+    if not source or kind not in {"audio", "voice", "photo"}:
+        raise ValueError("invalid native media attachment")
+    return source, "image" if kind == "photo" else "audio", str(item.get("source_digest") or "").strip().lower()
+
+
+def photo_directory(tenant: str, business: str) -> Path:
+    from application.business_autonomy.persistence import business_autonomy_runtime_dir
+
+    scope = hashlib.sha256(f"{tenant!r}:{business!r}".encode()).hexdigest()
+    return business_autonomy_runtime_dir().resolve() / "queue" / "photos" / scope
+
+
+def stage_provider_photo(photo: Path, tenant: str, business: str) -> str:
+    """Keep approved bytes stable across a delayed worker or token refresh."""
+    import time
+    from tempfile import NamedTemporaryFile
+
+    folder = photo_directory(tenant, business)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    data = photo.read_bytes()
+    target = folder / (hashlib.sha256(data).hexdigest() + ".jpg")
+    with NamedTemporaryFile(dir=folder, delete=False) as handle:
+        temp = Path(handle.name)
+        try:
+            handle.write(data)
+            handle.close()
+            temp.replace(target)
+        finally:
+            temp.unlink(missing_ok=True)
+    cutoff = time.time() - 86400
+    for old in folder.glob("*.jpg"):
+        try:
+            if old != target and old.is_file() and old.stat().st_mtime < cutoff:
+                old.unlink(missing_ok=True)
+        except FileNotFoundError:
+            continue
+    return str(target)
+
+
 def public_provider_media_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Return an audit/control-plane-safe copy without local media paths or remote tokens."""
     public = dict(payload or {})
@@ -46,16 +94,7 @@ def public_provider_media_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     return public
 
 def _state_key(*, tenant_id: str, business_id: str, provider_key: str, job_id: str, media_type: str, source_digest: str) -> str:
-    seed = "|".join(
-        (
-            str(tenant_id).strip(),
-            str(business_id).strip(),
-            str(provider_key).strip(),
-            str(job_id).strip(),
-            str(media_type).strip(),
-            str(source_digest).strip(),
-        )
-    )
+    seed = "|".join(str(v).strip() for v in (tenant_id, business_id, provider_key, job_id, media_type, source_digest))
     return "provider-media:" + hashlib.sha256(seed.encode("utf-8")).hexdigest()
 
 
@@ -125,14 +164,9 @@ class ProviderMediaPreparationCoordinator:
         token = str(remote_token or "").strip()
         if not token:
             raise ValueError("prepared media token is required")
-        key = _state_key(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            provider_key=provider_key,
-            job_id=job_id,
-            media_type=media_type,
-            source_digest=source_digest,
-        )
+        scope = dict(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key,
+                     job_id=job_id, media_type=media_type, source_digest=source_digest)
+        key = _state_key(**scope)
         payload = {
             "status": "prepared",
             "provider_key": str(provider_key),
@@ -143,47 +177,15 @@ class ProviderMediaPreparationCoordinator:
         }
         for _ in range(8):
             current = self._cas.read(key=key)
-            if isinstance(current, dict) and str(current.get("status") or "") == "prepared":
-                existing = self.read(
-                    tenant_id=tenant_id,
-                    business_id=business_id,
-                    provider_key=provider_key,
-                    job_id=job_id,
-                    media_type=media_type,
-                    source_digest=source_digest,
-                )
-                if existing is not None:
+            if isinstance(current, dict) and current.get("status") == "prepared":
+                if (existing := self.read(**scope)) is not None:
                     return existing
-            if current is None:
-                if self._cas.create_if_absent(key=key, payload=payload, ttl_seconds=self._ttl_seconds):
-                    created = self.read(
-                        tenant_id=tenant_id,
-                        business_id=business_id,
-                        provider_key=provider_key,
-                        job_id=job_id,
-                        media_type=media_type,
-                        source_digest=source_digest,
-                    )
-                    assert created is not None
-                    return created
                 continue
-            version = int(current.get("version") or 0)
-            if self._cas.compare_and_swap(
-                key=key,
-                expected_version=version,
-                payload=payload,
-                ttl_seconds=self._ttl_seconds,
-            ):
-                updated = self.read(
-                    tenant_id=tenant_id,
-                    business_id=business_id,
-                    provider_key=provider_key,
-                    job_id=job_id,
-                    media_type=media_type,
-                    source_digest=source_digest,
-                )
-                assert updated is not None
-                return updated
+            write = dict(key=key, payload=payload, ttl_seconds=self._ttl_seconds)
+            saved = (self._cas.create_if_absent(**write) if current is None else
+                     self._cas.compare_and_swap(expected_version=int(current.get("version") or 0), **write))
+            if saved and (stored := self.read(**scope)) is not None:
+                return stored
         raise RuntimeError("provider media preparation CAS conflict")
 
     def invalidate(self, prepared: PreparedProviderMedia) -> bool:
