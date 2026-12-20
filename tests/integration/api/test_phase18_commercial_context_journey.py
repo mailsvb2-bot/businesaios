@@ -298,7 +298,7 @@ def test_canonical_inbound_count_does_not_include_outbound_messages():
     assert after.context_fingerprint != before.context_fingerprint
 
 
-def test_context_reads_durable_checkout_and_verified_capture_without_inventing_delivery():
+def test_context_reads_durable_checkout_and_verified_capture_without_inventing_delivery(monkeypatch):
     from application.commerce.phase18_commercial_checkout import CommercialCheckoutCoordinator
     from billing.payment_provider_contract import PaymentCheckoutSession
     from billing.phase18_commercial_settlement import CommercialSettlementReconciler, ProviderSettlementEvidence
@@ -397,6 +397,16 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
     assert attribution["causality_level"] == "correlated"
     assert attribution["learning_eligible"] is False
     assert set(attribution["learning_blockers"]) == {"goal", "decision", "action", "interaction", "canonical_reward_binding_unavailable"}
+    def absent_enrollment(**_):
+        raise KeyError("program_enrollment_not_found")
+
+    with monkeypatch.context() as missing:
+        missing.setattr(ctx["programs"], "get_enrollment", absent_enrollment)
+        missing_outcome = access.outcome_attribution(**scope, order_id=order.order_id)["payload"]
+        assert missing_outcome["chain"]["payment"] == "capture-proof"
+        assert not missing_outcome["chain"]["outcome"]
+        assert "outcome" in missing_outcome["learning_blockers"]
+        assert not missing_outcome["verified"] and not missing_outcome["learning_eligible"]
     reversal["reversed"] = True
     assert access.outcome_attribution(**scope, order_id=order.order_id)["payload"]["verified"] is False
     # Even if the generic customer/program entitlement reports another paid

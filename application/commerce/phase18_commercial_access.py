@@ -82,19 +82,18 @@ class CanonicalPaidProgramAccess:
             provider_name=saved.provider_name, external_reference=saved.external_reference,
         ) if saved is not None and ready.external_payment_verified else None
         receipt = link.get("fulfilment_evidence") or {}
-        receipt_bound = all(receipt.get(key) == value for key, value in {
-            **scope, "invoice_id": ready.invoice_id, "customer_id": link["customer_id"],
-            "program_id": link["program_id"],
-        }.items())
+        binding = dict(**scope, invoice_id=ready.invoice_id, customer_id=link["customer_id"], program_id=link["program_id"])
         outcome = None
-        if receipt_bound and order.lifecycle_status.value == "fulfilled" and receipt.get("source") == "program_completion":
-            enrollment_scope = dict(tenant_id=tenant_id, business_id=business_id,
-                                    program_id=link["program_id"], enrollment_id=receipt["receipt_id"])
-            enrollment = self._purchases.programs.get_enrollment(**enrollment_scope)
-            if enrollment.get("commercial_order_id") == order_id and enrollment["customer_id"] == link["customer_id"]:
-                proof = self._purchases.programs.commercial_completion_evidence(**enrollment_scope)
-                if proof is not None:
-                    outcome = proof["receipt_id"]
+        if (order.lifecycle_status.value == "fulfilled" and receipt.get("source") == "program_completion"
+                and all(receipt.get(key) == value for key, value in binding.items())):
+            enrollment_scope = dict(tenant_id=tenant_id, business_id=business_id, program_id=link["program_id"], enrollment_id=receipt["receipt_id"])
+            try:
+                enrollment = self._purchases.programs.get_enrollment(**enrollment_scope)
+                if enrollment.get("commercial_order_id") == order_id and enrollment["customer_id"] == link["customer_id"]:
+                    outcome = (self._purchases.programs.commercial_completion_evidence(**enrollment_scope) or {}).get("receipt_id")
+            except KeyError as exc:
+                if exc.args != ("program_enrollment_not_found",):
+                    raise
         result = AttributionEngine().attribute_canonical({
             "tenant_id": tenant_id, "business_id": business_id, "customer_id": link["customer_id"],
             "conversion_id": order_id, "payment_id": payment, "outcome_id": outcome,
