@@ -66,43 +66,25 @@ def _content(kind_value: object, ref_value: object, *, allow_audio: bool = True)
     return kind, ref
 
 
-def _materials(value: object) -> list[dict[str, object]]:
-    """P2-42: several videos/attachments per lesson (Программа -> Уроки -> Материалы урока).
-
-    Same validation as the lesson's main material; audio is not added here (audio courses are excluded).
-    """
-    if not isinstance(value, list) or not 1 <= len(value) <= 10:
-        raise ValueError("program_lesson_materials_count_invalid")
+def _lessons(value: object, *, allow_empty: bool = False, allow_materials: bool = True, nested=False) -> list[dict[str, object]]:
+    """One validation path for lessons and their ordered, non-recursive materials."""
+    field = "lesson_material" if nested else "lesson"
+    if not isinstance(value, list) or not (0 if allow_empty else 1) <= len(value) <= (10 if nested else 100):
+        raise ValueError(f"program_{field}s_count_invalid")
     rows = []
     for index, row in enumerate(value, 1):
-        if not isinstance(row, dict) or set(row) - {"position", "title", "content_kind", "content_ref"} or not {"title", "content_kind", "content_ref"} <= set(row):
-            raise ValueError("program_lesson_material_fields_invalid")
+        keys = set(row) if isinstance(row, dict) else set()
+        if allow_materials and not nested:
+            keys.discard("materials")
+        if keys - {"position"} != {"title", "content_kind", "content_ref"}:
+            raise ValueError(f"program_{field}_fields_invalid")
         if "position" in row and (type(row["position"]) is not int or row["position"] != index):
-            raise ValueError("program_lesson_material_position_invalid")
-        kind, ref = _content(row["content_kind"], row["content_ref"], allow_audio=False)
-        rows.append({"position": index, "title": _required(row["title"], "material_title"), "content_kind": kind, "content_ref": ref})
-    return rows
-
-
-def _lessons(value: object, *, allow_empty: bool = False, allow_materials: bool = True) -> list[dict[str, object]]:
-    """Readers always accept stored materials; writers pass allow_materials=_materials_enabled()."""
-    if not isinstance(value, list) or not (0 if allow_empty else 1) <= len(value) <= 100:
-        raise ValueError("program_lessons_count_invalid")
-    rows = []
-    for index, row in enumerate(value, 1):
-        base = set(row) - {"materials"} if isinstance(row, dict) else set()
-        if not isinstance(row, dict) or base not in (
-            {"title", "content_kind", "content_ref"},
-            {"position", "title", "content_kind", "content_ref"},
-        ) or ("materials" in row and not allow_materials):
-            raise ValueError("program_lesson_fields_invalid")
-        if "position" in row and (type(row["position"]) is not int or row["position"] != index):
-            raise ValueError("program_lesson_position_invalid")
-        title = _required(row["title"], "lesson_title")
-        kind, ref = _content(row["content_kind"], row["content_ref"])
-        lesson: dict[str, object] = {"position": index, "title": title, "content_kind": kind, "content_ref": ref}
+            raise ValueError(f"program_{field}_position_invalid")
+        title = _required(row["title"], "material_title" if nested else "lesson_title")
+        kind, ref = _content(row["content_kind"], row["content_ref"], allow_audio=not nested)
+        lesson = dict(position=index, title=title, content_kind=kind, content_ref=ref)
         if "materials" in row:
-            lesson["materials"] = _materials(row["materials"])
+            lesson["materials"] = _lessons(row["materials"], nested=True)
         rows.append(lesson)
     return rows
 
@@ -248,7 +230,9 @@ class ProgramPublicationRegistry:
         return rows
 
     def create_draft(self, *, tenant_id: str, business_id: str, actor_id: str,
-                     title: str, lessons: object, idempotency_key: str) -> dict[str, object]:
+                     title: str, lessons: object, idempotency_key: str, access_mode: str = "free") -> dict[str, object]:
+        if access_mode not in ("free", "paid"):
+            raise ValueError("program_access_mode_invalid")
         tenant_id, business_id, actor_id = (_required(tenant_id, "tenant_id"),
                                              _required(business_id, "business_id"),
                                              _required(actor_id, "actor_id"))
@@ -277,7 +261,7 @@ class ProgramPublicationRegistry:
             if len(initial_facts) != 1:
                 raise RuntimeError("program_durable_creation_invalid")
             initial = initial_facts[0]
-            if (initial.get("title") != title or initial.get("lessons") != lessons
+            if (initial.get("title") != title or initial.get("lessons") != lessons or initial.get("access_mode", "free") != access_mode
                     or initial.get("created_by_actor_id") != actor_id):
                 raise RuntimeError("program_idempotency_conflict")
             if not self._writer.repair_existing(
@@ -291,7 +275,7 @@ class ProgramPublicationRegistry:
         when = int(time.time() * 1000)
         row = {
             "id": draft_id, "tenant_id": tenant_id, "business_id": business_id,
-            "title": title, "status": "draft", "lessons": lessons,
+            "title": title, "status": "draft", "lessons": lessons, "access_mode": access_mode,
             "created_by_actor_id": actor_id, "created_at_ms": when,
             "updated_at_ms": when, "revision": 1, "published_at_ms": None,
         }
@@ -769,7 +753,19 @@ class ProgramPublicationRegistry:
 
     @staticmethod
     def supports_lesson_message(lesson):
-        return all(item["content_kind"] in {"text", "link"} for item in (lesson, *(lesson.get("materials") or [])))
+        # Only pass on owner-provided links. Never dereference a URL or expose an internal asset ID.
+        for item in (lesson, *(lesson.get("materials") or [])):
+            if item["content_kind"] == "text":
+                continue
+            ref = item["content_ref"]
+            try:
+                url = urlsplit(ref)
+                if (url.scheme != "https" or not url.hostname or "@" in url.netloc or url.port == 0
+                        or "\\" in ref or any(c.isspace() for c in ref)):
+                    return False
+            except ValueError:
+                return False
+        return True
 
     def lesson_send_plan(
         self, *, tenant_id: str, business_id: str, program_id: str,

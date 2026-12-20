@@ -1,11 +1,11 @@
 """Owner-scoped multi-lesson publication from ClientPlatform into canonical Business Facts."""
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
-from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
 from application.commerce.phase18_program_lesson_delivery import reconcile_program_lesson_provider_acceptance
+from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
 
 
 def register_business_workspace_program_routes(
@@ -106,15 +106,15 @@ def register_business_workspace_program_routes(
             raise
 
     @router.get("/business-workspace/programs/{program_id}/enrollments/{enrollment_id}/lessons/{lesson_position}/send-plan", tags=["business-workspace"])
-    async def program_lesson_send_plan(program_id: str, enrollment_id: str, lesson_position: int, request: Request, channel: str = ""):
+    async def program_lesson_send_plan(program_id: str, enrollment_id: str, lesson_position: int, request: Request, response: Response, channel: str = ""):
         tenant_id, business_id, _ = scope(request)
         try:
-            response = programs.lesson_send_plan(
+            response.headers["Cache-Control"] = "private, no-store"
+            return programs.lesson_send_plan(
                 tenant_id=tenant_id, business_id=business_id,
                 program_id=program_id, enrollment_id=enrollment_id,
                 lesson_position=lesson_position, channel=channel,
             )
-            return response
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
         except (ValueError, TypeError) as exc:
@@ -209,13 +209,13 @@ def register_business_workspace_program_routes(
     async def create_program_draft(request: Request):
         tenant_id, business_id, actor_id = scope(request)
         body = await json_body(request)
-        if set(body) != {"title", "lessons", "idempotency_key"}:
+        if set(body) - {"access_mode"} != {"title", "lessons", "idempotency_key"}:
             raise HTTPException(status_code=422, detail="program_draft_fields_invalid")
         try:
             return programs.create_draft(
                 tenant_id=tenant_id, business_id=business_id, actor_id=actor_id,
                 title=body["title"], lessons=body["lessons"],
-                idempotency_key=body["idempotency_key"],
+                idempotency_key=body["idempotency_key"], access_mode=body.get("access_mode", "free"),
             )
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

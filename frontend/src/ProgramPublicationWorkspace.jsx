@@ -23,7 +23,12 @@ const lessonPayload = (item) => {
 
 // P2-43: learner -> lesson -> send -> check result; approval IDs stay server-side (default OFF).
 const SIMPLE_LESSON_SEND = String(import.meta.env.VITE_BAI_SIMPLE_LESSON_SEND || "").trim().toLowerCase() === "true";
-const lessonSendable = (lesson) => ["text", "link"].includes(lesson.content_kind) && (lesson.materials || []).every((row) => ["text", "link"].includes(row.content_kind));
+const lessonSendable = (lesson) => [lesson, ...(lesson.materials || [])].every(({ content_kind, content_ref }) => {
+  if (content_kind === "text") return true;
+  const ref = content_ref.trim();
+  return /^https:\/\/[^/?#@\s\\]+(?:[/?#][^\s\\]*)?$/i.test(ref) && URL.canParse(ref) && new URL(ref).port !== "0";
+});
+const mediaHint = "Для отправки укажите текст или HTTPS-ссылку на каждый материал. Ученик получит ссылки. Внутренние идентификаторы останутся в каталоге.";
 const RESULT_COPY = {
   provider_accepted: "Провайдер принял сообщение. Доставка адресату провайдером не подтверждена.",
   awaiting_owner_approval: "Ждёт вашего подтверждения в Центре действий.",
@@ -86,7 +91,7 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
 
   const enroll = async (event) => {
     event.preventDefault();
-    if (busy || !apiKey || !customerId.trim() ||
+    if (program.access_mode === "paid" || busy || !apiKey || !customerId.trim() ||
         !activeCustomers.some((customer) => customer.customer_id === customerId)) return;
     setBusy(true);
     setError("");
@@ -189,7 +194,9 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
 
   return (
     <div>
-      <form onSubmit={enroll}>
+      {program.access_mode === "paid" ? (
+        <p className="muted-text">Ручное зачисление закрыто. Перед подготовкой урока для зачисленного ученика сервер повторно проверяет право доступа.</p>
+      ) : <form onSubmit={enroll}>
         <label>Выберите существующего клиента
           <select value={customerId}
             onChange={(event) => setCustomerId(event.target.value)}>
@@ -212,7 +219,7 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
           !activeCustomers.some((customer) => customer.customer_id === customerId)}>
           {busy ? "Зачисляем…" : "Зачислить без отправки материалов"}
         </button>
-      </form>
+      </form>}
       {error ? <p role="alert">{error}</p> : null}
       {preparedNotice ? <p role="status">{preparedNotice}</p> : null}
       <p className="muted-text">Зачислено: {enrollments.length}. Для отправки урока используйте Центр действий:
@@ -254,7 +261,7 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
               <li><label>2. Урок<select value={lesson.position} disabled={busy} onChange={(event) => setSimple((current) => ({ ...current, lessonPosition: event.target.value }))}>{program.lessons.map((item) => <option key={item.position} value={item.position}>{item.position}. {item.title}</option>)}</select></label>
                 {channels.length > 1 ? <label>Канал<select value={channel} disabled={busy} onChange={(event) => setDeliveryChoice((current) => ({ ...current, [key]: event.target.value }))}>{channels.map((item) => <option key={item} value={item}>{item}</option>)}</select></label> : null}</li>
               <li><button type="button" className="primary small" disabled={busy || !apiKey || proven || !channel || !lessonSendable(lesson)} onClick={() => prepareLesson(enrollment, lesson, channel)}>3. Отправить на подтверждение</button>
-                {!lessonSendable(lesson) ? <small>Для этого материала нет канонического медиамаршрута — отправка заблокирована.</small> : !channel ? <small>У ученика нет подключённого канала с подтверждением владельца.</small> : null}</li>
+                {!lessonSendable(lesson) ? <small>{mediaHint}</small> : !channel ? <small>У ученика нет подключённого канала с подтверждением владельца.</small> : null}</li>
               <li><button type="button" className="ghost small" disabled={busy || !apiKey || !approvalId} onClick={() => reconcileLesson(enrollment, lesson, channel, approvalId)}>4. Проверить результат</button>
                 <span role="status">{proven ? RESULT_COPY.provider_accepted : reconcileStatus[key] ? RESULT_COPY[reconcileStatus[key]] : approvalId ? "Можно проверить результат." : "Сначала подтвердите отправку в Центре действий."}</span></li>
             </ol>
@@ -319,7 +326,7 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
                       {reconcileStatus[key] === "awaiting_provider_evidence" ? <p>Выполнение ожидается; повторять отправку нельзя.</p> : null}
                       {reconcileStatus[key] === "provider_not_confirmed" ? <p>Отправка не подтверждена провайдером; результата доставки нет.</p> : null}
                     </>
-                  ) : !supported ? <p>Для этого типа материала требуется канонический медиамаршрут. Отправка заблокирована.</p> : null}
+                  ) : !supported ? <p>{mediaHint}</p> : null}
                 </div>
               );
             })}
@@ -383,6 +390,10 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
       if (position !== lessonIndex) return item;
       const materials = [...(item.materials || [])];
       if (field === "add") { if (materials.length < 10) materials.push(newRow); }
+      else if (field === "move") {
+        const to = materialIndex + value;
+        if (to >= 0 && to < materials.length) materials.splice(to, 0, ...materials.splice(materialIndex, 1));
+      }
       else if (field === null) materials.splice(materialIndex, 1);
       else materials[materialIndex] = { ...materials[materialIndex], [field]: value };
       return { ...item, materials };
@@ -424,7 +435,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
           ...payload, idempotency_key: pending.current.key,
         }, headers);
       if (!published || published.tenant_id !== tenantId ||
-          published.business_id !== businessId || published.status !== "active" ||
+          published.business_id !== businessId || published.status !== "active" || (published.access_mode ?? "free") !== accessMode ||
           published.title !== payload.title || !Array.isArray(published.lessons) ||
           published.lessons.length !== payload.lessons.length || !published.id) {
         throw new Error("Сервер не подтвердил публикацию; повтор сохранит номер операции.");
@@ -468,12 +479,17 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
 
   const continueDraft = (draft) => {
     if (busy || !draft || draft.status !== "draft") return;
+    if (!LESSON_MATERIALS && draft.lessons.some((item) => item.materials?.length)) {
+      setError("В этом черновике есть вложения. Включите редактор материалов, чтобы сохранить их при изменении уроков.");
+      return;
+    }
     const restoredLessons = (draft.lessons || []).map((item) => ({
       editor_id: crypto.randomUUID(), title: item.title, content_kind: item.content_kind, content_ref: item.content_ref,
       materials: (item.materials || []).map((row) => ({ editor_id: crypto.randomUUID(), title: row.title, content_kind: row.content_kind, content_ref: row.content_ref })),
     }));
     const normalized = { title: draft.title, lessons: restoredLessons.map(lessonPayload) };
     setTitle(draft.title);
+    setAccessMode(draft.access_mode ?? "free");
     setLessons(restoredLessons.length ? restoredLessons : [newLesson()]);
     setEditingDraft({ id: draft.id, revision: draft.revision, signature: JSON.stringify(normalized) });
     pending.current = null;
@@ -485,14 +501,14 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
   const saveDraft = async () => {
     if (!apiKey || busy || !title.trim()) return;
     const raw = lessons.map(lessonPayload);
-    const selected = raw.filter((item) => item.title || item.content_ref);
+    const selected = raw.filter((item) => item.title || item.content_ref || item.materials?.length);
     if (selected.some((item) => !item.title || !item.content_ref)) {
       setError("Укажите и название, и материал каждого добавленного урока.");
       return;
     }
     const payload = { title: title.trim(), lessons: selected };
     const signature = JSON.stringify(payload);
-    const requestSignature = (editingDraft?.id || "new") + ":" + signature;
+    const requestSignature = (editingDraft?.id || "new") + ":" + accessMode + ":" + signature;
     if (!draftPending.current || draftPending.current.signature !== requestSignature) {
       draftPending.current = {
         signature: requestSignature, key: "program-draft-" + crypto.randomUUID()
@@ -508,10 +524,10 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
           ...payload, idempotency_key: draftPending.current.key,
         }, headers)
         : await postJson(draftUrl, {
-          ...payload, idempotency_key: draftPending.current.key,
+          ...payload, access_mode: accessMode, idempotency_key: draftPending.current.key,
         }, headers);
       if (saved?.tenant_id !== tenantId || saved?.business_id !== businessId ||
-          saved?.status !== "draft" || saved?.title !== payload.title ||
+          saved?.status !== "draft" || (saved.access_mode ?? "free") !== accessMode || saved?.title !== payload.title ||
           !Array.isArray(saved?.lessons) || saved.lessons.length !== payload.lessons.length ||
           !Number.isInteger(saved?.revision) || saved.revision < 1 || !saved.id) {
         throw new Error("Сервер не подтвердил сохранение черновика.");
@@ -606,14 +622,14 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
             placeholder="Например: Четыре шага к результату" />
         </label>
         <label>Режим доступа
-          <select value={editingDraft ? "free" : accessMode}
+          <select value={accessMode}
             disabled={Boolean(busy) || Boolean(editingDraft)}
             onChange={(event) => { setAccessMode(event.target.value); pending.current = null; }}>
             <option value="free">Бесплатная программа</option>
             <option value="paid">Платная программа — только подтверждённое право доступа</option>
           </select>
         </label>
-        {accessMode === "paid" && !editingDraft ? (
+        {accessMode === "paid" ? (
           <p className="muted-text">Публикация платной программы сама не назначает цену
             и не подтверждает оплату. Пока PSP и право доступа не проверены,
             зачисление и выдача закрыты.</p>
@@ -636,6 +652,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
               <input type="text" maxLength={2048} value={item.content_ref}
                 onChange={(event) => changeLesson(index, "content_ref", event.target.value)} />
             </label>
+            {item.content_ref.trim() && !lessonSendable(item) ? <small>{mediaHint}</small> : null}
             {LESSON_MATERIALS ? <div className="lesson-materials">
               <h4>Материалы урока ({(item.materials || []).length} из 10)</h4>
               {(item.materials || []).map((material, materialIndex) => (
@@ -643,18 +660,31 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
                   <label>Название<input type="text" maxLength={200} value={material.title} onChange={(event) => changeMaterial(index, materialIndex, "title", event.target.value)} /></label>
                   <label>Тип<select value={material.content_kind} onChange={(event) => changeMaterial(index, materialIndex, "content_kind", event.target.value)}>{MATERIAL_KINDS.map(([kind, name]) => <option key={kind} value={kind}>{name}</option>)}</select></label>
                   <label>Ссылка HTTPS или идентификатор<input type="text" maxLength={2048} value={material.content_ref} onChange={(event) => changeMaterial(index, materialIndex, "content_ref", event.target.value)} /></label>
+                  {[-1, 1].map((step) => <button key={step} type="button" className="ghost small"
+                    disabled={materialIndex + step < 0 || materialIndex + step >= item.materials.length}
+                    onClick={() => changeMaterial(index, materialIndex, "move", step)}>
+                    {step < 0 ? "Материал выше" : "Материал ниже"}
+                  </button>)}
                   <button type="button" className="ghost small" onClick={() => changeMaterial(index, materialIndex, null)}>Убрать материал</button>
                 </div>
               ))}
               {(item.materials || []).length < 10 ? <button type="button" className="ghost small" onClick={() => changeMaterial(index, -1, "add")}>Добавить видео или вложение</button> : null}
             </div> : null}
-            {lessons.length > 1 ? (
-              <button type="button" className="ghost" onClick={() => {
-                pending.current = null;
-                draftPending.current = null;
-                setLessons((current) => current.filter((_, position) => position !== index));
-              }}>Удалить урок {index + 1}</button>
-            ) : null}
+            {lessons.length > 1 ? <div className="navigation-row">
+              {[-1, 1, 0].map((step) => <button key={step} type="button" className="ghost"
+                disabled={index + step < 0 || index + step >= lessons.length}
+                onClick={() => {
+                  if (!step && !window.confirm("Удалить урок «" + (item.title || index + 1) + "» со всеми материалами?")) return;
+                  pending.current = null;
+                  draftPending.current = null;
+                  setLessons((current) => {
+                    const next = [...current];
+                    const [lesson] = next.splice(index, 1);
+                    if (step) next.splice(index + step, 0, lesson);
+                    return next;
+                  });
+                }}>{step ? (step < 0 ? "Урок выше" : "Урок ниже") : "Удалить урок " + (index + 1)}</button>)}
+            </div> : null}
           </fieldset>
         ))}
         {lessons.length < 100 ? (
@@ -680,7 +710,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
         <ul>{drafts.map((draft) => (
           <li key={draft.id}>
             <strong>{draft.title}</strong>
-            <p>Уроков: {draft.lessons.length} · Версия: {draft.revision}</p>
+            <p>Уроков: {draft.lessons.length} · Версия: {draft.revision} · {draft.access_mode === "paid" ? "Платная" : "Бесплатная"}</p>
             <div className="navigation-row">
               <button type="button" className="ghost" disabled={Boolean(busy)}
                 onClick={() => continueDraft(draft)}>Продолжить черновик</button>
@@ -701,15 +731,10 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
             <ol>{item.lessons.map((lesson) => (
               <li key={lesson.position}>{lesson.title} · {lesson.content_kind}{lesson.materials?.length ? <ul className="lesson-material-list">{lesson.materials.map((material) => <li key={material.position}>{material.title} · {material.content_kind}</li>)}</ul> : null}</li>
             ))}</ol>
-            {item.access_mode === "paid" ? (
-              <p className="muted-text">Ручное зачисление и отправка платной программы
-                заблокированы до серверной проверки права доступа.</p>
-            ) : (
-              <ProgramEnrollmentForm key={item.id} program={item} url={url}
-                apiKey={apiKey} customers={customers} sendableProviders={sendableProviders}
-                suggestedApprovalIds={suggestedApprovalIds} onPrepareLessonSend={onPrepareLessonSend} onRefreshCustomers={onRefreshCustomers}
-                getJson={getJson} postJson={postJson} />
-            )}
+            <ProgramEnrollmentForm key={item.id} program={item} url={url}
+              apiKey={apiKey} customers={customers} sendableProviders={sendableProviders}
+              suggestedApprovalIds={suggestedApprovalIds} onPrepareLessonSend={onPrepareLessonSend} onRefreshCustomers={onRefreshCustomers}
+              getJson={getJson} postJson={postJson} />
           </li>
         ))}</ul>
       ) : <p className="muted-text">Программ пока нет.</p>}

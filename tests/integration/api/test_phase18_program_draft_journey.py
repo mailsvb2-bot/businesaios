@@ -249,6 +249,12 @@ def test_telegram_program_builder_to_workspace_api(tmp_path, monkeypatch):
         assert "Цвета онлайн" in route(f"/programs detach {pid} 12 | 2 | 1")
         preview = route(f"/programs view {pid} 13 | 2")
         assert "1. Справочник" in preview and "Заметка" not in preview and "/programs detach" in preview
+        assert "Цвета онлайн" in route(f"/programs attach {pid} 13 | 2 | Файл | document | asset-123")
+        assert "Проверьте" in route(f"/programs move {pid} 14 | 2 | 2 | 0")
+        assert "Цвета онлайн" in route(f"/programs replace {pid} 14 | 2 | 2 | Видео | video | https://example.org/v")
+        assert "Проверьте" in route(f"/programs replace {pid} 14 | 2 | 2 | Видео | video | https://example.org/stale")
+        assert "Цвета онлайн" in route(f"/programs move {pid} 15 | 2 | 2 | 1")
+        assert "1. Видео" in route(f"/programs view {pid} 16 | 2")
         assert "Цвета онлайн" in route(opened)
         publish = button("publish")
         assert "Опубликовано" in route(publish)
@@ -267,7 +273,35 @@ def test_telegram_program_builder_to_workspace_api(tmp_path, monkeypatch):
         plan = client.get(lessons_url + "/2/send-plan?channel=telegram", headers=headers).json()
         assert "https://example.org" in plan["text"] and "Цвета онлайн" in plan["text"]
         assert "Справочник: https://example.org/colors" in plan["text"] and "Освещение" not in plan["text"]
+        assert plan["text"].index("Видео: https://example.org/v") < plan["text"].index("Справочник:")
         assert plan["recipient"] == "123456789" and plan["execution_allowed"] is False
-        route("/programs new Другой")
+        assert "Платная программа" in route("/programs paid Другой")
+        draft, = client.get(drafts, headers=headers).json()["drafts"]
+        assert draft["access_mode"] == "paid"
         assert "В архиве" in route(button("archive"))
         assert client.get("/business-workspace/program-drafts", headers=headers).json()["drafts"] == []
+
+
+def test_paid_draft_mode_survives_reopen_and_publication_without_grant(tmp_path):
+    app, _, owner, _, _, customer = _workspace(tmp_path, with_customer=True)
+    base = "/business-workspace/program-drafts"
+    headers = {"X-API-Key": owner}
+    body = {"title": "Платный курс", "lessons": [], "access_mode": "paid", "idempotency_key": "new"}
+    with TestClient(app, base_url="https://testserver", headers=headers) as client:
+        assert client.post(base, json=dict(body, access_mode="unknown")).status_code == 422
+        draft = client.post(base, json=body).json()
+        assert draft["access_mode"] == "paid"
+        assert client.post(base, json=dict(body, access_mode="free")).status_code == 409
+        item = base + "/" + draft["id"]
+        save = dict(action="save", expected_revision=1, title=body["title"], idempotency_key="save",
+                    lessons=[dict(title="Обзор", content_kind="video", content_ref="https://example.org/v")])
+        assert client.post(item, json=dict(save, access_mode="free")).status_code == 422
+        assert client.post(item, json=save).json()["access_mode"] == "paid"
+        assert client.get(base).json()["drafts"][0]["access_mode"] == "paid"
+        publish = dict(action="publish", expected_revision=2, idempotency_key="publish")
+        assert client.post(item, json=publish).json()["access_mode"] == "paid"
+        assert client.post(base, json=body).json()["access_mode"] == "paid"
+        enroll = "/business-workspace/programs/" + draft["id"] + "/enrollments"
+        denied = client.post(enroll, json={"customer_id": customer})
+        assert denied.status_code == 503 and denied.json()["detail"] == "program_paid_access_authority_unavailable"
+        assert client.get(enroll).json() == {"enrollments": []}

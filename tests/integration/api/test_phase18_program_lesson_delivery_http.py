@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
@@ -24,7 +25,22 @@ from runtime.platform.event_store.memory_event_store import MemoryEventStore
 from security.secret_vault import InMemorySecretVault
 
 
-def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(tmp_path):
+@pytest.mark.parametrize(("channel", "provider", "target", "message"), [
+    ("telegram", "telegram_bot", "chat_id", "text"),
+    ("vk", "vk_messaging", "peer_id", "message"),
+    ("max", "max_messaging", "user_id", "text"),
+])
+@pytest.mark.parametrize("kind", ["link", "video", "image", "document", "audio", "task", "mixed"])
+def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
+    tmp_path, monkeypatch, kind, channel, provider, target, message,
+):
+    lesson = {"title": "Intro", "content_kind": kind, "content_ref": "https://example.org/material"}
+    if kind != "link":
+        monkeypatch.setenv("BAI_PROGRAM_LESSON_MATERIALS_ENABLED", "1")
+        lesson["materials"] = [
+            {"title": "Слайды", "content_kind": "document", "content_ref": "https://example.org/slides.pdf"},
+            {"title": "Разбор", "content_kind": "video", "content_ref": "https://example.org/video.mp4"},
+        ]
     event_store, claims = MemoryEventStore(), InMemoryIdempotencyStore()
     customers = CustomerRegistry(
         event_store=event_store, idempotency_store=claims,
@@ -32,7 +48,7 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
     )
     identity = customers.ensure_customer_identity(
         tenant_id="tenant", business_id="business",
-        channel="telegram", external_subject="123456789",
+        channel=channel, external_subject="123456789",
     )
     programs = ProgramPublicationRegistry(
         event_store=event_store, idempotency_store=claims,
@@ -59,7 +75,7 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
     history = {}
     class FakeProviderService:
         def find_provider_sync_history_jobs(self, *, tenant_id, business_id, provider_key, queue_job_ids):
-            assert (tenant_id, business_id, provider_key) == ("tenant", "business", "telegram_bot")
+            assert (tenant_id, business_id, provider_key) == ("tenant", "business", provider)
             return {key: history[key] for key in queue_job_ids if key in history}
 
     class FakeProviderAdmin:
@@ -102,8 +118,7 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
         assert client.get("/business-workspace/customers", headers=support).status_code == 403
         pub = client.post("/business-workspace/programs", headers=owner, json={
             "title": "Materials", "idempotency_key": "pub",
-            "lessons": [{"title": "Intro", "content_kind": "link",
-                         "content_ref": "https://example.org/material"}],
+            "lessons": [lesson],
         })
         assert pub.status_code == 200, pub.text
         program = pub.json()
@@ -125,40 +140,44 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
         lesson_path = (
             base_path + "/enrollments/" + enrollment["id"] + "/lessons/1"
         )
-        send_path = lesson_path + "/send-plan?channel=telegram"
+        send_path = lesson_path + f"/send-plan?channel={channel}"
         for headers, expected in (({}, 401), (support, 403), (stranger, 404)):
             assert client.get(send_path, headers=headers).status_code == expected
         plan_result = client.get(send_path, headers=owner)
         assert plan_result.status_code == 200, plan_result.text
+        assert "no-store" in plan_result.headers["cache-control"]
         plan = plan_result.json()
         assert plan["recipient"] == "123456789"
         assert plan["execution_allowed"] is False
         assert plan["next_boundary"] == "/actions/execute"
         assert "https://example.org/material" in plan["text"]
+        if kind != "link":
+            assert "Слайды: https://example.org/slides.pdf\nРазбор: https://example.org/video.mp4" in plan["text"]
+        assert client.get(send_path, headers=owner).json() == plan
         assert client.get(lesson_path + "/send-plan?channel=email", headers=owner).status_code == 409
         assert client.get(lesson_path + "/send-plan?channel=wrong", headers=owner).status_code == 422
 
         approval = SimpleNamespace(
             status="approved",
             request=SimpleNamespace(tenant_id="tenant", subject_fingerprint=subject_fingerprint, metadata={
-                "action_name": "provider.telegram_bot.message_send",
+                "action_name": f"provider.{provider}.message_send",
                 "decision_id": decision_id,
                 "approval_request_fingerprint": fingerprint,
                 "approval_resume_context": {
-                    "business_id": "business", "provider_key": "telegram_bot",
+                    "business_id": "business", "provider_key": provider,
                     "operation": "message_send",
-                    "payload": {"chat_id": plan["recipient"], "text": plan["text"]},
+                    "payload": {target: plan["recipient"], message: plan["text"]},
                 },
             }),
         )
         decision = SimpleNamespace(decision_id=decision_id, action="send_message@v1",
             payload={
-                "business_id": "business", "provider_key": "telegram_bot",
+                "business_id": "business", "provider_key": provider,
                 "user_id": plan["recipient"], "text": plan["text"],
             })
         rec_path = lesson_path + "/reconcile"
         outcomes_path = base_path + "/enrollments/" + enrollment["id"] + "/provider-outcomes"
-        body = {"channel": "telegram", "approval_id": approval_id}
+        body = {"channel": channel, "approval_id": approval_id}
         before = len(event_store)
         for headers, status in (({}, 401), (support, 403), (stranger, 404)):
             assert client.post(rec_path, headers=headers, json=body).status_code == status
@@ -167,7 +186,7 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
             **body, "delivered": True,
         }).status_code == 422
         assert client.post(rec_path, headers=owner, json={
-            "channel": "telegram", "approval_id": "not-owned",
+            "channel": channel, "approval_id": "not-owned",
         }).status_code == 404
         # Terminal rejection must not masquerade as an approval still pending.
         approval.status = "rejected"
@@ -188,10 +207,10 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
         assert pending.status_code == 200 and pending.json()["status"] == "awaiting_provider_evidence"
         assert len(event_store) == before
 
-        job_id = "provider-sync-telegram_bot-" + subject_fingerprint[:32]
+        job_id = f"provider-sync-{provider}-" + subject_fingerprint[:32]
         history[job_id] = {
             "tenant_id": "tenant", "business_id": "business",
-            "provider_key": "telegram_bot", "queue_job_id": job_id,
+            "provider_key": provider, "queue_job_id": job_id,
             "operation": "message_send", "mode": "live",
             "status": "live_executed", "accepted": True,
             "parsed_response": {"resource_id": "provider-ack-1"},
@@ -234,8 +253,7 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
         before_second_program = len(event_store)
         twin_response = client.post("/business-workspace/programs", headers=owner, json={
             "title": "Materials", "idempotency_key": "pub-identical-twin",
-            "lessons": [{"title": "Intro", "content_kind": "link",
-                         "content_ref": "https://example.org/material"}],
+            "lessons": [lesson],
         })
         assert twin_response.status_code == 200, twin_response.text
         twin = twin_response.json()
@@ -248,7 +266,7 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
             f'/business-workspace/programs/{twin["id"]}/enrollments/'
             f'{twin_enrolled.json()["id"]}/lessons/1'
         )
-        twin_plan = client.get(twin_lesson + "/send-plan?channel=telegram", headers=owner)
+        twin_plan = client.get(twin_lesson + f"/send-plan?channel={channel}", headers=owner)
         assert twin_plan.status_code == 200
         assert twin_plan.json()["recipient"] == plan["recipient"]
         assert twin_plan.json()["text"] != plan["text"]
