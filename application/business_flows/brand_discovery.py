@@ -173,7 +173,8 @@ def validate_public(url: str, resolve: Callable[[str], Iterable[str]]) -> str:
         raise BrandDiscoveryError("brand_website_dns_empty")
     for a in addrs:
         try:
-            ok = ipaddress.ip_address(a).is_global
+            ip = ipaddress.ip_address(a)
+            ok = ip.is_global and not ip.is_multicast and not getattr(ip, "ipv4_mapped", None)
         except ValueError as exc:
             raise BrandDiscoveryError("brand_website_dns_invalid") from exc
         if not ok:
@@ -335,7 +336,7 @@ def _describe(brand: Brand) -> str:
     return "\n".join(f"{label.capitalize()} — {values[key] or 'не задано'}" for label, key in _LABELS.items())
 
 
-def brand_screen(facts: list[dict], business: str, member: str, arg: str) -> tuple[str, dict | None, list]:
+def brand_screen(facts: list[dict], business: str, member: str, arg: str, *, discover_site=None) -> tuple[str, dict | None, list]:
     """One outstanding preview per owner. A confirmed edit invalidates all older previews."""
     current = load_brand(facts, business)
     rows = [[("🖼 Создать изображение", "cps:open"), ("⬅️ Управление", "cpm:manage")]]
@@ -345,6 +346,7 @@ def brand_screen(facts: list[dict], business: str, member: str, arg: str) -> tup
                  for label, font in _FONTS.items()]
         rows[:0] = [fonts[i:i+2] for i in range(0, len(fonts), 2)]
         return (f"🎨 Фирменный стиль · {business}\n{_describe(current)}\n\n"
+                "Получите предложение с сайта — /brand https://example.org\n"
                 "Измените нужные поля одной командой, например\n"
                 "/brand Название: Лада | Стиль: свет, минимализм | Основной: #112233 | "
                 "Акцент: #AABBCC | Текст: #FFFFFF | Шрифт: современный", None, rows)
@@ -364,7 +366,16 @@ def brand_screen(facts: list[dict], business: str, member: str, arg: str) -> tup
         if binding != scope:
             raise BrandDiscoveryError("Выбор устарел. Откройте /brand")
         arg = "Шрифт: " + font
-    candidate = _manual(current, arg)
+    if arg.lower().startswith("https://") and discover_site:
+        try:
+            proposal = discover_site(url=normalize_url(arg), current=current)
+        except (RuntimeError, ValueError, OSError):
+            return "Не удалось прочитать публичную страницу HTTPS. Проверьте адрес и доступ к сети или заполните /brand вручную.", None, rows
+        if not proposal.get("has_changes"):
+            return "Новых параметров стиля на странице не найдено.", None, rows
+        candidate = load_brand([{**proposal, "step": "brand_saved"}], business)
+    else:
+        candidate = _manual(current, arg)
     profile = save_brand(candidate)["brand"]
     token = hashlib.sha256(json.dumps([business, member, len(facts), profile], sort_keys=True).encode()).hexdigest()[:20]
     rows.insert(0, [("✅ Применить", f"cpb:apply:{token}"), ("Отмена", f"cpb:cancel:{token}")])

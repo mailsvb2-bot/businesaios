@@ -409,7 +409,9 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
                 arg = "@note " + arg
             return put(*vc.studio_screen(payloads, member, business, arg, now_ms))
         if op == "brand":
-            return done(*brand_discovery.brand_screen(history, business, member, arg))
+            def discover_site(**kwargs):
+                return effects.discover_visual_brand(**_ids(body, env), user_id=member, business_id=business, **kwargs)
+            return done(*brand_discovery.brand_screen(history, business, member, arg, discover_site=discover_site))
         if op in SPEND_OPS:
             return spend_op(op, arg, body=body, effects=effects, env=env, payloads=payloads, put=put, now_ms=now_ms)
         if op in {"asset_set", "asset_show", "asset_send"}:  # ev | stage | slot [| kind | media_reference]

@@ -76,6 +76,9 @@ class GuardedEffectsPort(EffectsPort):
     def answer_callback_query(self, **kwargs):  # type: ignore[override]
         return self._forward("answer_callback_query", **kwargs)
 
+    def discover_visual_brand(self, **kwargs):
+        return self._forward("discover_visual_brand", **kwargs)
+
     def generate_visual_creative(self, **kwargs):  # type: ignore[override]
         return self._forward("generate_visual_creative", **kwargs)
 

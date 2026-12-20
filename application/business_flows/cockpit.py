@@ -27,9 +27,9 @@ _ADD_TIME = ("🕒 Добавить свободное время", "cpm:bk-open
 # screen -> parent screen (donor _NATIVE_PARENT_COMMANDS, limited to screens this port renders)
 PARENTS = {
     **dict.fromkeys(("work", "growth", "manage"), "cpm:menu"),
-    **dict.fromkeys(("today", "bookings", "money", "calendar", "customers", "events"), "cpm:work"),
-    **dict.fromkeys(("growth-now", "partners", "ladder", "growth-an"), "cpm:growth"),
-    **dict.fromkeys(("messengers", "connections", "services", "automation", "settings", "team"), "cpm:manage"),
+    **dict.fromkeys(("content", "reports", "today", "bookings", "money", "calendar", "customers", "events"), "cpm:work"),
+    **dict.fromkeys(("distribution", "advertising", "growth-now", "partners", "ladder", "growth-an"), "cpm:growth"),
+    **dict.fromkeys(("catalog", "access", "control", "messengers", "connections", "services", "automation", "settings", "team"), "cpm:manage"),
     "switch": "cpm:messengers", "customer": "cpm:customers:0", "cust-time": "cpm:customers:0", "member": "cpm:team:0",
     **_cs.PARENTS, **_cb.PARENTS, **_cm.PARENTS, **_ce.PARENTS,
 }

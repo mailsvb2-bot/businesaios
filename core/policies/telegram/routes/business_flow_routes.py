@@ -40,7 +40,7 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
         "post_retire", "approve", "reject", "revoke", "invites", "invite_new", "policy", "policy_draft",
         "policy_approve", "policy_revoke", "policy_check", "ad_draft", "ad_consent", "ad_edit", "directions",
         "direction", "direction_add", "direction_edit", "direction_goal", "direction_archive", "direction_restore",
-        "offering_direction", "offerings", "offering_add", "offering_retire", "offering_restore",
+        "offering_direction", "offering_rename", "offerings", "offering_add", "offering_retire", "offering_restore",
         "offering_process", "offering_process_purge", "commerce", "commerce_check", "commerce_expand", "formats",
         "format_on", "format_off", "profile", "profile_set", "profile_details", "profile_confirm", "ad_stats",
         "ad_report", "ad_creatives", "ad_trial", "ad_trials", "ad_trial_view", "ad_trial_apply", "xp_add",
@@ -165,6 +165,9 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if owner_only and not has_permission(ctx, "business_manage"):
         return None
     cap = 2400 if op in {"message_in", "send"} else (1200 if op in {"event_schedule", "quote", "ai_draft"} else 200)
+    if op in {"post_add", "profile_details", "profile_set", "ad_draft", "ad_edit", "ad_trial", "direction_add",
+              "direction_edit", "offering_add", "offering_rename", "policy_draft", "text", "ad_stats"}:
+        cap = 4096
     if op.startswith("xp_uiii_") and len(args) > cap:
         return None  # Reject rather than silently truncate public keys or rights.
     # P4-1b: Direct ops run against one business-bound cabinet connection: same trusted scope as sales.
@@ -174,9 +177,9 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
         scope = trusted_sales_business_scope(ctx, owner=owner_only or op == "home_owner")
     if op == "programs" or action == "event_series@v1" and op in {"brand", "studio", "studio_note", "stage_visual", "gen", "content_mode"}:
         scope = trusted_sales_business_scope(ctx)
-        cap = 800
-        if len(args) > cap:
-            return propose("send_message@v1", {"user_id": user_id, "text": "Сократите сообщение до 800 символов."})
+        cap = 2400 if op == "programs" else 800
+    if len(args) > cap and owner_only:
+        return propose("send_message@v1", {"user_id": user_id, "text": f"Сократите сообщение до {cap} символов."})
     partner_source = ({"channel": str(session.get("channel") or "telegram"),
                        "source_message_key": str(session.get("transport_message_id") or session.get("telegram_update_id") or "")[:120],
                        "source_chat_id": str(session.get("messaging_chat_id") or session.get("telegram_chat_id") or session.get("chat_id") or "")[:120]}
@@ -333,20 +336,23 @@ def handle_clientplatform_callbacks(ctx: TelegramCtx, *, user_id: str, pm) -> Pr
             **({"callback_query_id": ctx.callback_query_id} if ctx.callback_query_id else {}),
         })
 
-    if ctx.callback_data in {"cp:section:customers", "cp:section:sales", "cp:section:partners", "cp:partner:quotes", "cp:partner:rank", "cp:partner:inbox", "cp:section:ad-channels"}:
-        permission = {"cp:section:customers": "customers", "cp:section:sales": "sales",
-                      "cp:section:partners": "business_manage", "cp:partner:quotes": "business_manage",
-                      "cp:partner:rank": "business_manage", "cp:partner:inbox": "business_manage",
-                      "cp:section:ad-channels": "marketing"}[ctx.callback_data]
+    # Only these read operations can be opened from owner navigation.
+    targets = {"cp:section:customers": ("customers", "cpm:customers"), "cp:section:sales": ("sales", "/leads"),
+               "cp:section:ad-channels": ("marketing", "/ad_channels"), "cp:partner:quotes": ("business_manage", "/partner_quotes"),
+               "cp:partner:rank": ("business_manage", "/partners"), "cp:partner:inbox": ("business_manage", "/partner_inbox")}
+    targets.update({f"cp:section:{cmd}": ("business_manage", f"/{cmd}") for cmd in (
+        "profile", "directions", "formats", "offerings", "invites", "commerce", "xp", "policy", "approvals", "audit",
+        "posts", "ads", "ad_trials", "ad_report", "partners", "promotions", "ops", "attention", "journey", "outcomes",
+        "economics", "revenue_journey", "retention")})
+    if ctx.callback_data in targets:
+        permission, target = targets[ctx.callback_data]
         if not has_permission(ctx, permission):
             return pm(text="Доступ к данным бизнеса запрещён.", reply_markup=kb_back_main())
-        target = {"cp:section:customers": "cpm:customers",
-                  "cp:section:sales": "/leads", "cp:section:partners": "/partners", "cp:partner:quotes": "/partner_quotes", "cp:partner:rank": "/partners", "cp:partner:inbox": "/partner_inbox", "cp:section:ad-channels": "/ad_channels"}[ctx.callback_data]
         route_ctx = (replace(ctx, callback_data=target) if target.startswith("cpm:") else
                      replace(ctx, callback_data="", cmd=target, args=""))
         outcome = handle_business_flow_routes(route_ctx, user_id=str(user_id))
         if outcome is None:
-            raise RuntimeError("clientplatform_canonical_owner_route_missing")
+            return pm(text="Раздел недоступен для этой роли.", reply_markup=kb_back_main())
         ack = {"callback_query_id": ctx.callback_query_id} if ctx.callback_query_id else {}
         return replace(outcome, payload={**outcome.payload, **ack})
     return None

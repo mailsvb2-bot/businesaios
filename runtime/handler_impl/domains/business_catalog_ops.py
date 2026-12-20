@@ -20,7 +20,7 @@ from runtime.platform.config.env_flags import env_str
 
 CATALOG_OPS = frozenset({
     "directions", "direction", "direction_add", "direction_edit", "direction_goal", "direction_archive", "direction_restore",
-    "offerings", "offering_add", "offering_retire", "offering_restore", "offering_direction", "offering_process",
+    "offerings", "offering_add", "offering_retire", "offering_restore", "offering_direction", "offering_rename", "offering_process",
     "offering_process_purge", "formats", "format_on", "format_off", "profile", "profile_set", "profile_details", "profile_confirm",
 })
 COMMERCE_OPS = frozenset({"commerce", "commerce_check", "commerce_expand"})
@@ -62,6 +62,9 @@ def _catalog(done, op, arg, facts_, now=None, *, tz, tz_write=None):
     if op == "offering_add":
         ch = cg.create_offering(c, arg)
         return done("✅ Предложение добавлено. /offerings" if ch else "Такое предложение уже есть.", ch)
+    if op == "offering_rename":
+        change = cg.rename_offering(c, arg)
+        return done("Название изменено. /offerings" if change else "Без изменений.", change)
     if op == "offering_retire":
         return done("🗄 Убрано из активных; история сохранена.", cg.retire_offering(c, arg, now_ms=now))
     if op == "offering_restore":

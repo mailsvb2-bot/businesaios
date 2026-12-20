@@ -165,19 +165,6 @@ def parse_ai(text: str) -> dict[str, str]:
 
 
 __all__ = [
-    "CANON_EVENT_LANDING",
-    "SECTIONS",
-    "THEMES",
-    "Landing",
-    "ai_prompt",
-    "effective",
-    "key_for",
-    "parse_ai",
-    "preview",
-    "publish",
-    "replay",
-    "reset",
-    "set_theme",
-    "template",
-    "update_section",
+    "CANON_EVENT_LANDING", "SECTIONS", "THEMES", "Landing", "ai_prompt", "effective", "key_for", "parse_ai",
+    "preview", "publish", "replay", "reset", "set_theme", "template", "update_section",
 ]

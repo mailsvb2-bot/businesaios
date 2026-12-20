@@ -256,19 +256,9 @@ def _norm(value: object) -> str:
 
 
 __all__ = [
-    "STATUSES",
-    "Fit",
-    "Partner",
-    "parse_partner",
-    "pitch",
-    "rank",
-    "referral_token",
-    "replay",
-    "resolve_referral",
-    "score",
-    "set_status",
-    "statuses",
-    "create_quote", "quote_states", "decision", "format_quote",
+    "STATUSES", "Fit", "Partner", "parse_partner", "pitch", "rank", "referral_token", "replay",
+    "resolve_referral", "score", "set_status", "statuses", "create_quote", "quote_states", "decision",
+    "format_quote",
 ]
 
 

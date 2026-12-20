@@ -284,18 +284,6 @@ def fmt(slot: Slot, tz: str = "Europe/Moscow") -> str:
 
 
 __all__ = [
-    "REMINDER_OFFSETS_MIN",
-    "Slot",
-    "book",
-    "cancel",
-    "due_reminders",
-    "edit",
-    "fmt",
-    "parse_sessions",
-    "parse_slot",
-    "reminder_plan",
-    "replay",
-    "reschedule",
-    "sent_reminders",
-    "upcoming",
+    "REMINDER_OFFSETS_MIN", "Slot", "book", "cancel", "due_reminders", "edit", "fmt", "parse_sessions",
+    "parse_slot", "reminder_plan", "replay", "reschedule", "sent_reminders", "upcoming",
 ]

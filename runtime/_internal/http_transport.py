@@ -304,6 +304,41 @@ def _upload_target(url: str) -> tuple[object, str]:
 
 
 
+def brand_page(url: str, *, business_id: str, current) -> dict:
+    """Pin each validated HTTPS hop to a numeric address, keeping the hostname for TLS."""
+    from application.business_flows.brand_discovery import MAX_HTML, discover
+
+    if runtime_network_mode() != "enabled":
+        raise RuntimeError("network_disabled_in_this_runtime")
+    socket, client = _socket_module(), _http_client()
+    pins = {}
+
+    def resolve(host):
+        addresses = [row[4][0] for row in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)]
+        pins[host] = addresses
+        return addresses
+
+    def fetch(target):
+        parsed = _urllib_parse().urlsplit(target)
+        if parsed.scheme != "https" or parsed.port not in (443, None):
+            raise ValueError("brand_https_required")
+        ip = pins[parsed.hostname][0]
+        conn = client.HTTPSConnection(parsed.hostname, 443, timeout=5)
+        conn._create_connection = lambda addr, timeout, source: socket.create_connection((ip, 443), timeout, source)
+        try:
+            path = _urllib_parse().urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+            conn.request("GET", path, headers={"Accept": "text/html", "Accept-Encoding": "identity"})
+            with conn.getresponse() as response:
+                return response.status, dict(response.getheaders()), response.read(MAX_HTML + 1) if response.status == 200 else b""
+        finally:
+            conn.close()
+
+    try:
+        return discover(business_id=business_id, website_url=url, current=current, fetch=fetch, resolve=resolve)
+    except (OSError, client.HTTPException, UnicodeError) as exc:
+        raise ValueError("brand_website_unavailable") from exc
+
+
 def validate_public_https_url(url: str) -> str:
     parsed, _ = _upload_target(str(url))
     return _urllib_parse().urlunsplit(parsed)

@@ -339,3 +339,66 @@ def test_font_buttons_bound_to_business_and_current_brand(flow):
     saved = _route(flow, "/brand")
     assert "Лес" in saved and "bold_ad" in saved
     assert "/studio" in _route(flow, "cps:open")
+
+
+def test_website_from_owner_input_to_brand_and_studio(flow, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, Mock
+
+    from runtime._internal import http_transport
+    from runtime._internal.effects_domains import marketing
+
+    _open_business(flow, "a")
+    fx = marketing.MarketingEffectsMixin()
+    monkeypatch.setattr(marketing, "assert_called_from_executor", lambda: None)
+    fx._visual_tenant = lambda tenant, op: tenant
+    flow.effects.discover_visual_brand = fx.discover_visual_brand
+    dns = {"site.example": "93.184.216.34", "cdn.example": "93.184.216.35", "private.example": "10.0.0.1"}
+    sockets = SimpleNamespace(SOCK_STREAM=1, create_connection=Mock(),
+                              getaddrinfo=Mock(side_effect=lambda host, port, type: [(0, 0, 0, "", (dns[host], port))]))
+    client = SimpleNamespace(HTTPSConnection=Mock(), HTTPException=OSError)
+    monkeypatch.setattr(http_transport, "_socket_module", lambda: sockets)
+    monkeypatch.setattr(http_transport, "_http_client", lambda: client)
+    seen = []
+
+    def connection(host, port, timeout):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.status = 302 if host == "site.example" else 200
+        response.getheaders.return_value = [("Location", location), ("Content-Type", "text/html")]
+        response.read.return_value = HTML.encode()
+        conn = Mock()
+        conn.getresponse.return_value = response
+
+        def request(method, path, headers):
+            seen.append((host, method, path))
+            conn._create_connection((host, port), timeout, None)
+            sockets.create_connection.assert_called_with((dns[host], 443), timeout, None)
+
+        conn.request.side_effect = request
+        return conn
+
+    client.HTTPSConnection.side_effect = connection
+    cmd = "/brand https://site.example"
+    monkeypatch.setenv("BUSINESAIOS_ALLOW_NETWORK", "0")
+    assert "Не удалось" in _route(flow, cmd)
+    monkeypatch.setenv("BUSINESAIOS_ALLOW_NETWORK", "1")
+    assert "Недостаточно прав" in _route(flow, cmd, member="u2")
+    sockets.getaddrinfo.assert_not_called()
+    location = "https://private.example/"
+    assert "Не удалось" in _route(flow, cmd)
+    assert seen == [("site.example", "GET", "/")]
+    location = "https://cdn.example/about"
+    preview = _route(flow, cmd)
+    assert "Предпросмотр" in preview and "Студия Лада" in preview and "#AABBCC" in preview
+    assert seen[-1] == ("cdn.example", "GET", "/about")
+    apply = _button(flow, "cpb:apply")
+    assert "Студия Лада" not in _route(flow, "/brand")
+    assert "сохранён" in _route(flow, apply)
+    assert "устарел" in _route(flow, apply)
+    _route(flow, "/studio Зелёная чашка")
+    submitted = Mock(return_value={"job": {"id": "job1", "status": "queued"}})
+    flow.effects.generate_visual_creative = submitted
+    _route(flow, _button(flow, "cpg:submit"))
+    assert "#AABBCC" in submitted.call_args.kwargs["brand_context"]
+    assert HTML not in str(flow.store.events)
