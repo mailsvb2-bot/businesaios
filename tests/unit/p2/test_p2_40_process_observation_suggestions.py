@@ -8,6 +8,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 import adapters.api.fastapi.business_workspace_process_routes as routes
+import application.process_discovery.canonical_adapters as process_adapters
 from application.process_discovery.canonical_adapters import CanonicalProcessEvidenceStore
 from application.process_discovery.workspace import CanonicalProcessWorkspace
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
@@ -62,13 +63,31 @@ def _client(monkeypatch, store):
 
 
 def test_route_is_off_by_default_and_read_only_when_on(monkeypatch):
+    clock = NOW + timedelta(days=30)
+
+    class RouteClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.astimezone(tz)
+
+    monkeypatch.setattr(process_adapters, "datetime", RouteClock)
     store = Store([_fact("deal.created", days_ago=0)])
     client = _client(monkeypatch, store)
     monkeypatch.delenv("BAI_PROCESS_AUTO_OBSERVATIONS_ENABLED", raising=False)
     assert client.get("/business-workspace/process-observations/suggestions").status_code == 404
     monkeypatch.setenv("BAI_PROCESS_AUTO_OBSERVATIONS_ENABLED", "1")
-    body = client.get("/business-workspace/process-observations/suggestions").json()
-    assert body["writes"] == "owner_confirms_each" and body["suggestions"][0]["process_key"] == "deal_followup"
+    response = client.get("/business-workspace/process-observations/suggestions")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["writes"] == "owner_confirms_each"
+    assert [row["process_key"] for row in body["suggestions"]] == ["deal_followup"]
+
+    clock += timedelta(milliseconds=1)
+    response = client.get("/business-workspace/process-observations/suggestions")
+    assert response.status_code == 200
+    assert response.json() == {
+        "business_id": "b1", "suggestions": [], "status": "no_confirmed_events", "writes": "owner_confirms_each",
+    }
     assert store.writes == []
 
 
