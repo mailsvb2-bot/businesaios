@@ -150,3 +150,19 @@ def test_brand_cancel_supersession_and_invalid_input(flow):
     assert "отменены" in _route(flow, cancel)
     assert "устарел" in _route(flow, apply)
     assert "тень" not in _route(flow, "cpb:open")
+
+
+def test_failed_submission_ack_does_not_call_paid_effect(flow):
+    _open_business(flow, "a")
+    _route(flow, "/event_content e | warmup | text_with_image")
+    text = _route(flow, "/event_visual_prep e | warmup | k | Курс | Встреча")
+    calls = []
+    flow.effects.generate_visual_creative = lambda **kw: calls.append(kw)
+
+    def rejected(**kw):
+        flow.effects.sent.append(kw)
+        return {"ok": False}
+
+    flow.effects.send_message = rejected
+    _route(flow, text.splitlines()[-1])
+    assert not calls

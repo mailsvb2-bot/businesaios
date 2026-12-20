@@ -17,6 +17,8 @@ from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
+from application.business_flows.ad_media import FONT_PRESETS, font_preset
+
 MAX_HTML = 524_288
 MAX_REDIRECTS = 3
 _COLOR = re.compile(r"#[0-9A-Fa-f]{6}")
@@ -263,6 +265,7 @@ def save_brand(brand: Brand) -> dict[str, Any]:
     """``brand_saved`` fact written only after owner confirmation of a suggestion."""
     if not str(brand.business_id or "").strip():
         raise BrandDiscoveryError("brand_business_required")
+    font_preset(brand.font_preset)
     for name in ("primary_color", "accent_color", "text_color"):
         value = getattr(brand, name)
         if value is not None and _color(value) is None:
@@ -295,7 +298,7 @@ def prompt_context(brand: Brand) -> str:
 
 
 _FONTS = dict(zip(("авто", "современный", "строгий", "дружелюбный", "премиальный", "редакционный", "элегантный", "жирный рекламный"),
-                  ("auto", "modern", "strict", "friendly", "premium", "editorial", "elegant", "bold_ad"), strict=True))
+                  FONT_PRESETS, strict=True))
 _LABELS = dict(zip(("название", "стиль", "основной", "акцент", "текст", "шрифт"), FIELDS, strict=True))
 _ALIASES = {"имя": "название", "визуальный стиль": "стиль", "основной цвет": "основной", "акцентный": "акцент",
             "акцентный цвет": "акцент", "цвет текста": "текст", "шрифт по умолчанию": "шрифт"}
@@ -351,7 +354,7 @@ def brand_screen(facts: list[dict], business: str, member: str, arg: str) -> tup
         if verb == "cancel":
             return "Изменения отменены.", {"step": "brand_cancelled", "business_id": business, "member_id": member}, rows
         saved = save_brand(load_brand([{**last, "step": "brand_saved"}], business))
-        return "Стиль сохранён для новых изображений. Выберите формат через /event_content.", saved, rows
+        return "Стиль сохранён для новых изображений. Для подготовки к вебинару замените ID события в команде\n/event_content ID | warmup | text_with_image", saved, rows
     candidate = _manual(current, arg)
     profile = save_brand(candidate)["brand"]
     token = hashlib.sha256(json.dumps([business, member, len(facts), profile], sort_keys=True).encode()).hexdigest()[:20]

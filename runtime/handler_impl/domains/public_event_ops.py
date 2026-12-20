@@ -164,7 +164,9 @@ def _gen_submit(gens, member, rid, now_ms, put, send):
     r, begin = vc.gen_begin_submission(gens, member, rid, now_ms=now_ms)
     if not begin:
         return put(f"ℹ️ Заявка {r.id} уже в состоянии «{r.status}»: повторная отправка не делается.", [])
-    put("⏳ Отправляю заявку в визуальный шлюз…", begin)
+    started = put("⏳ Отправляю заявку в визуальный шлюз…", begin)
+    if not isinstance(started, dict) or not started.get("ok"):
+        return started
     try:
         out = send(prompt=str(payload["brief"]["prompt"]), country_code=str(payload.get("country_code") or r.country_code),
                    brand_context=r.brand_context)
