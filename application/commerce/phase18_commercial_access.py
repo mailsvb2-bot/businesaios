@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from application.commerce.phase18_commercial_order import _KIND, _required
+from application.commerce.phase18_commercial_order import _KIND, _required, bound_program_completion
 
 CANON_PHASE18_PAID_PROGRAM_ACCESS_PROJECTION = True
 
@@ -86,14 +86,10 @@ class CanonicalPaidProgramAccess:
         outcome = None
         if (order.lifecycle_status.value == "fulfilled" and receipt.get("source") == "program_completion"
                 and all(receipt.get(key) == value for key, value in binding.items())):
-            enrollment_scope = dict(tenant_id=tenant_id, business_id=business_id, program_id=link["program_id"], enrollment_id=receipt["receipt_id"])
-            try:
-                enrollment = self._purchases.programs.get_enrollment(**enrollment_scope)
-                if enrollment.get("commercial_order_id") == order_id and enrollment["customer_id"] == link["customer_id"]:
-                    outcome = (self._purchases.programs.commercial_completion_evidence(**enrollment_scope) or {}).get("receipt_id")
-            except KeyError as exc:
-                if exc.args != ("program_enrollment_not_found",):
-                    raise
+            outcome = bound_program_completion(
+                self._purchases.programs, **scope, program_id=link["program_id"],
+                customer_id=link["customer_id"], enrollment_id=receipt["receipt_id"],
+            )
         result = AttributionEngine().attribute_canonical({
             "tenant_id": tenant_id, "business_id": business_id, "customer_id": link["customer_id"],
             "conversion_id": order_id, "payment_id": payment, "outcome_id": outcome,

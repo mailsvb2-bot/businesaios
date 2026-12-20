@@ -407,6 +407,15 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
         assert not missing_outcome["chain"]["outcome"]
         assert "outcome" in missing_outcome["learning_blockers"]
         assert not missing_outcome["verified"] and not missing_outcome["learning_eligible"]
+        missing_delivery = governed.read(**scope, lead_id=lead_id)
+        assert missing_delivery.orders[0].external_payment_verified
+        assert not missing_delivery.orders[0].delivery_verified
+        assert missing_delivery.context_fingerprint != fulfilled.context_fingerprint
+    with monkeypatch.context() as mismatch:
+        mismatch.setattr(ctx["programs"], "commercial_completion_evidence",
+                         lambda **_: {"receipt_id": "unrelated-enrollment"})
+        assert not governed.read(**scope, lead_id=lead_id).orders[0].delivery_verified
+        assert not access.outcome_attribution(**scope, order_id=order.order_id)["payload"]["chain"]["outcome"]
     reversal["reversed"] = True
     assert access.outcome_attribution(**scope, order_id=order.order_id)["payload"]["verified"] is False
     # Even if the generic customer/program entitlement reports another paid

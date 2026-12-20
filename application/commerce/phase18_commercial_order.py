@@ -35,6 +35,24 @@ def _required(name: str, value: object) -> str:
     return value.strip()
 
 
+def bound_program_completion(
+    programs: Any, *, tenant_id: str, business_id: str, program_id: str,
+    order_id: str, customer_id: str, enrollment_id: str,
+) -> str | None:
+    """Observe the receipt without promoting a missing or foreign enrollment."""
+    scope = dict(tenant_id=tenant_id, business_id=business_id, program_id=program_id, enrollment_id=enrollment_id)
+    try:
+        enrollment = programs.get_enrollment(**scope)
+        if enrollment.get("commercial_order_id") != order_id or enrollment["customer_id"] != customer_id:
+            return None
+        proof = programs.commercial_completion_evidence(**scope)
+    except KeyError as exc:
+        if exc.args != ("program_enrollment_not_found",):
+            raise
+        return None
+    return enrollment_id if proof and proof.get("receipt_id") == enrollment_id else None
+
+
 @dataclass(frozen=True)
 class PricedProgramOffer:
     catalog_id: str
@@ -323,14 +341,11 @@ class CommercialProgramPurchaseService:
             raise ValueError("commercial_fulfilment_delivery_evidence_required")
         for key in ("source", "receipt_id"):
             _required(key, evidence[key])
-        if evidence["source"] == "program_completion":
-            scope = dict(tenant_id=tenant_id, business_id=business_id, program_id=link["program_id"],
-                         enrollment_id=evidence["receipt_id"])
-            enrollment = self.programs.get_enrollment(**scope)
-            if (enrollment.get("commercial_order_id") != order_id
-                    or enrollment["customer_id"] != link["customer_id"]
-                    or self.programs.commercial_completion_evidence(**scope) is None):
-                raise ValueError("commercial_fulfilment_completion_binding_invalid")
+        if evidence["source"] == "program_completion" and not bound_program_completion(
+            self.programs, tenant_id=tenant_id, business_id=business_id, program_id=link["program_id"],
+            order_id=order_id, customer_id=link["customer_id"], enrollment_id=evidence["receipt_id"],
+        ):
+            raise ValueError("commercial_fulfilment_completion_binding_invalid")
         ready = self.execution_readiness(
             tenant_id=tenant_id, business_id=business_id, order_id=order_id,
             payment_evidence_reader=payment_evidence_reader, reversal_reader=reversal_reader,
