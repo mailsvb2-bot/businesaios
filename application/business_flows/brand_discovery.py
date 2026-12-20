@@ -338,8 +338,12 @@ def _describe(brand: Brand) -> str:
 def brand_screen(facts: list[dict], business: str, member: str, arg: str) -> tuple[str, dict | None, list]:
     """One outstanding preview per owner. A confirmed edit invalidates all older previews."""
     current = load_brand(facts, business)
-    rows = [[("⬅️ Управление", "cpm:manage")]]
+    rows = [[("🖼 Создать изображение", "cps:open"), ("⬅️ Управление", "cpm:manage")]]
+    scope = hashlib.sha256(json.dumps([business, member, save_brand(current)], sort_keys=True).encode()).hexdigest()[:20]
     if not arg:
+        fonts = [(("✓ " if font == current.font_preset else "") + label, f"cpb:font:{font}:{scope}")
+                 for label, font in _FONTS.items()]
+        rows[:0] = [fonts[i:i+2] for i in range(0, len(fonts), 2)]
         return (f"🎨 Фирменный стиль · {business}\n{_describe(current)}\n\n"
                 "Измените нужные поля одной командой, например\n"
                 "/brand Название: Лада | Стиль: свет, минимализм | Основной: #112233 | "
@@ -355,6 +359,11 @@ def brand_screen(facts: list[dict], business: str, member: str, arg: str) -> tup
             return "Изменения отменены.", {"step": "brand_cancelled", "business_id": business, "member_id": member}, rows
         saved = save_brand(load_brand([{**last, "step": "brand_saved"}], business))
         return "Стиль сохранён для новых изображений. Для подготовки к вебинару замените ID события в команде\n/event_content ID | warmup | text_with_image", saved, rows
+    if verb == "font":
+        font, _, binding = token.partition(" ")
+        if binding != scope:
+            raise BrandDiscoveryError("Выбор устарел. Откройте /brand")
+        arg = "Шрифт: " + font
     candidate = _manual(current, arg)
     profile = save_brand(candidate)["brand"]
     token = hashlib.sha256(json.dumps([business, member, len(facts), profile], sort_keys=True).encode()).hexdigest()[:20]

@@ -89,9 +89,10 @@ def _route(flow, value, business="a", member="u1"):
                    settings={"sales:business": {"business_id": business}}, **update)
     action, payload = validate_proposal_binding(handle(ctx, default_price_rub=990), ctx)
     assert action == "event_series@v1" and payload["business_id"] == business
+    start = len(flow.effects.sent)
     text = flow.run(handle_event_series, **payload)[1]
     if "callback_data" in update:
-        assert flow.effects.sent[-1]["callback_query_id"] == "q"
+        assert [m.get("callback_query_id") for m in flow.effects.sent[start:]].count("q") == 1
     return text
 
 
@@ -245,3 +246,96 @@ def test_generated_image_receipt_to_verified_telegram_photo(flow, monkeypatch):
     assert "уже запрошена" in _route(flow, receive)
     assert len(seen) == 1 and not seen[0].exists()
     assert [e["event_type"] for e in events] == ["photo_dry_run", "photo_sent"]
+
+
+def _button(flow, key):
+    rows = flow.effects.sent[-1]["reply_markup"]["inline_keyboard"]
+    callbacks = [b["callback_data"] for row in rows for b in row]
+    assert all(len(cb.encode()) <= 64 for cb in callbacks)
+    return next(cb for cb in callbacks if cb.startswith(key + ":"))
+
+
+@pytest.mark.parametrize("idea", ["Бариста у окна", "Бариста превращает молоко из жидкости в пену"])
+def test_studio_from_management_to_gateway_and_new_draft(flow, monkeypatch, idea):
+    from unittest.mock import Mock
+
+    from application.business_flows import cockpit
+    from runtime._internal.effects_domains import marketing
+
+    for business in ("a", "b"):
+        _open_business(flow, business)
+    requests = []
+
+    def gateway(method, path, payload, **kw):
+        requests.append((method, path, payload))
+        return {"id": "job1", "provider": "yandexart", "scope_id": "t1", "kind": "image",
+                "status": "queued" if method == "POST" else "succeeded", "asset_ready": method == "GET"}
+
+    monkeypatch.setattr(marketing, "visual_gateway_json", gateway)
+    monkeypatch.setattr(marketing, "assert_called_from_executor", lambda: None)
+    fx = marketing.MarketingEffectsMixin()
+    fx.http_transport, fx.event_log = None, Mock()
+    fx._visual_tenant = lambda tenant_id, op: tenant_id
+    flow.effects.generate_visual_creative = fx.generate_visual_creative
+    flow.effects.poll_visual_creative = fx.poll_visual_creative
+    flow.effects.send_photo = Mock(return_value={"ok": True, "status": "verified", "meta": {"delivery_finalized": True}})
+    _, rows = cockpit.render(cockpit.parse("cpm:manage"), cockpit.Snapshot(), is_owner=True)
+    entry = next(cb for row in rows for label, cb in row if "Студия изображений" in label)
+    assert "/studio" in _route(flow, entry)
+    _route(flow, "/studio " + idea)
+    old = _button(flow, "cpg:submit")
+    _route(flow, _button(flow, "cps:styles"))
+    assert "премиально" in _route(flow, _button(flow, "cps:premium"))
+    _route(flow, _button(flow, "cps:details"))
+    assert "тёплая" in _route(flow, _button(flow, "cps:color_temperature"))
+    assert "запомнен" in _route(flow, _button(flow, "cps:save"))
+    _route(flow, _button(flow, "cps:scenes"))
+    assert len({_button(flow, f"cps:v{i}") for i in range(1, 6)}) == 5
+    title = _route(flow, _button(flow, "cps:v2")).splitlines()[1]
+    rid = _button(flow, "cpg:submit").split(":")[-1]
+    preview = _route(flow, f"/studio_note {rid} синяя чашка")
+    assert title in preview and "синяя чашка" in preview
+    submit = _button(flow, "cpg:submit")
+    _route(flow, old)
+    _route(flow, submit, "b")
+    assert "Недостаточно прав" in _route(flow, submit, member="u2")
+    assert not requests
+    assert "queued" in _route(flow, submit)
+    refresh = _button(flow, "cpg:refresh")
+    assert "повторная" in _route(flow, submit)
+    assert "succeeded" in _route(flow, refresh)
+    assert [r[0] for r in requests] == ["POST", "GET"]
+    prompt = requests[0][2]["prompt"]
+    assert all(word in prompt for word in (idea, "cinematically", "синяя чашка", "премиально", "тёплая"))
+    receive = _button(flow, "cpg:receive")
+    assert "доставлено" in _route(flow, receive)
+    again = _button(flow, "cps:again")
+    assert "уже запрошена" in _route(flow, receive)
+    flow.effects.send_photo.assert_called_once()
+    assert flow.effects.send_photo.call_args.kwargs["visual_job_id"] == "job1"
+    assert title not in _route(flow, again)
+    assert "отменён" in _route(flow, _button(flow, "cps:cancel"))
+    assert "премиально" not in _route(flow, "/studio Чай", "b")
+    assert "премиально" in _route(flow, "/studio Чай")
+    assert "премиально" not in _route(flow, _button(flow, "cps:reset"))
+    assert "удалены" in _route(flow, _button(flow, "cps:forget"))
+    assert "премиально" not in _route(flow, "/studio Кофе")
+    assert len(requests) == 2
+
+
+def test_font_buttons_bound_to_business_and_current_brand(flow):
+    for business in ("a", "b"):
+        _open_business(flow, business)
+    _route(flow, "/brand Название: Лес")
+    _route(flow, _buttons(flow)[0])
+    _route(flow, "/brand")
+    choose = _button(flow, "cpb:font:bold_ad")
+    assert "устарел" in _route(flow, choose, "b")
+    assert "bold_ad" in _route(flow, choose)
+    apply = _button(flow, "cpb:apply")
+    assert "bold_ad" not in _route(flow, "/brand")
+    assert "сохранён" in _route(flow, apply)
+    assert "устарел" in _route(flow, choose)
+    saved = _route(flow, "/brand")
+    assert "Лес" in saved and "bold_ad" in saved
+    assert "/studio" in _route(flow, "cps:open")

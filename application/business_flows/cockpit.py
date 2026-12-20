@@ -228,6 +228,7 @@ def _screen(parsed: Parsed, s: Snapshot) -> tuple[str, list[list[tuple[str, str]
             ("🧾 Услуги и цены", "cpm:services"),
             ("🤖 Автоматизация", "cpm:automation"),
             ("🎨 Фирменный стиль", "cpb:open"),
+            ("🖼 Студия изображений", "cps:open"),
             ("🔧 Настройки", "cpm:settings"),
             ("👥 Команда", "cpm:team:0"),
         )

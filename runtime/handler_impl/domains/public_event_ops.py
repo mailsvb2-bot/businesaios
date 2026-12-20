@@ -16,7 +16,7 @@ PUB_OPS = frozenset({"pub_create", "pub_register", "pub_links", "pub_live", "pub
 # Real ad spend, business retirement and video: every op is owner-only (route flag) and OFF by default (dry run + event).
 SPEND_OPS = frozenset({"spend_sync", "spend_prepare", "spend_consent", "spend_launch", "spend_stop", "spend_status", "spend_process",
                        "goal_preview", "retire", "retire_confirm", "retire_cancel", "restore", "video", "event_ads"})
-VISUAL_OPS = frozenset({"brand", "stage_visual", "gen", "content_mode"})
+VISUAL_OPS = frozenset({"brand", "studio", "studio_note", "stage_visual", "gen", "content_mode"})
 MEDIA_OPS = frozenset({"asset_set", "asset_show", "asset_send", "email_connect", "email_verify",
                        "email_test", "adproject"}) | SPEND_OPS | VISUAL_OPS
 EMAIL_ENV = "BAI_EMAIL_EFFECTS_ENABLED"  # real e-mail sends: off by default, like BAI_PHOTO_DELIVERY_ENABLED
@@ -169,7 +169,7 @@ def _gen_submit(gens, member, rid, now_ms, put, send):
         return started
     try:
         out = send(prompt=str(payload["brief"]["prompt"]), country_code=str(payload.get("country_code") or r.country_code),
-                   brand_context=r.brand_context)
+                   brand_context=r.brand_context, **({"frozen_prompt": True} if r.studio else {}))
         job = out.get("job") if isinstance(out, dict) else None
     except Exception:  # noqa: BLE001 - outcome unknown: stay "submitting", never resubmit blindly
         job = None
@@ -188,7 +188,9 @@ def _remember_job(gens, member, rid, now_ms, put, job):
         hint = f"\nПолучить изображение в Telegram — /gen receive {rid}"
     if job.get("status") == "failed" and current.status == "running":
         hint += f"\nПриём не подтверждён. Возможна оплата. Закрыть без повтора — /gen abandon_ambiguous {rid}"
-    return put(f"🖼 Заявка {rid}: задача {job['id']} — {current.status}.{hint}", fs)
+    step = "receive" if current.status == "succeeded" else "refresh"
+    rows = [[("Получить изображение" if step == "receive" else "Проверить статус", f"cpg:{step}:{rid}")]] if hint else []
+    return put(f"🖼 Заявка {rid}: задача {job['id']} — {current.status}.{hint}", fs, rows)
 
 
 def _gen_op(arg, gens, member, now_ms, put, send, poll, receive):
@@ -223,7 +225,10 @@ def _gen_op(arg, gens, member, now_ms, put, send, poll, receive):
             return put("Выдача фото выключена.", vc.gen_authorize_redelivery(ledger, member, rid, now_ms=now_ms)[1])
         if out.get("status") != "verified" or not out.get("ok") or not (out.get("meta") or {}).get("delivery_finalized"):
             return put(f"Доставка не подтверждена. Проверьте чат. Разрешить повтор — /gen redeliver {rid}", [])
-        return put("Изображение доставлено.", vc.gen_mark_delivered(ledger, member, rid, now_ms=now_ms)[1])
+        rows = [[("Создать ещё", "cps:open"), ("К рекламе", "cpm:growth")]]
+        if r.studio:
+            rows.insert(0, [("Изменить стиль", f"cps:styles:{rid}"), ("Другой вариант", f"cps:again:{rid}")])
+        return put("Изображение доставлено.", vc.gen_mark_delivered(ledger, member, rid, now_ms=now_ms)[1], rows)
     if verb in {"refresh", "abandon_ambiguous"}:
         if not r.source_job_id or r.status not in {"queued", "running"}:
             return put(f"Заявка {rid}: {r.status}. Запрос не требуется.", [])
@@ -382,21 +387,27 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
         choices = member_businesses(event_store, tenant_id=tenant, actor=member)
         if not business and len(choices) == 1:
             business = next(iter(choices))
-        if (business or choices or op == "brand") and business not in choices:
+        if (business or choices or op in {"brand", "studio", "studio_note"}) and business not in choices:
             return done("Выберите доступный бизнес через /sales_business.")
         history = [item for item in history if (item.get("business_id") or "") == business]
     payloads = es.expand(history)
     st = es.replay(payloads)
 
-    def put(text: str, fs: list[dict[str, Any]]) -> Any:
+    def put(text: str, fs: list[dict[str, Any]], rows=None) -> Any:
         if not fs:
-            return done(text)
+            return done(text, rows=rows)
         change = fs[0] if len(fs) == 1 else {"step": "batch", "facts": fs}
         if op in VISUAL_OPS and business:
             change = {**change, "business_id": business}
-        return done(text, change)
+        return done(text, change, rows)
 
     try:
+        if op in {"studio", "studio_note"}:
+            if op == "studio_note":
+                if not arg.partition(" ")[2].strip():
+                    raise ValueError("Добавьте уточнение после номера заявки")
+                arg = "@note " + arg
+            return put(*vc.studio_screen(payloads, member, business, arg, now_ms))
         if op == "brand":
             return done(*brand_discovery.brand_screen(history, business, member, arg))
         if op in SPEND_OPS:

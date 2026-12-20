@@ -48,7 +48,7 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
         "xp_uiii_key_add", "xp_uiii_key_revoke", "xp_uiii_allow", "xp_uiii_deny", payments="summary", ads="ad_list",
         xp="xp_list"),
     **_owner_routes("event_series@v1", "warmup_days", "attendance", "followups", "landing", "visual",
-        "visual_publish", "brand", "gen", "email_connect", "email_verify", "email_test", "adproject", "event_ads",
+        "visual_publish", "brand", "studio", "studio_note", "gen", "email_connect", "email_verify", "email_test", "adproject", "event_ads",
         series="preview", series_text="text", series_reset="reset", send_series="dispatch",
         new_event="wizard_start", event_place="place", event_create="pub_create", event_live="pub_live",
         event_asset="asset_set", event_asset_show="asset_show", event_asset_send="asset_send",
@@ -104,8 +104,20 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     data = str(getattr(ctx, "callback_data", "") or "")
     cbq = str(getattr(ctx, "callback_query_id", "") or "").strip()
     ack = {"callback_query_id": cbq} if cbq else {}  # stop the Telegram button spinner
+    if data.startswith(("cps:", "cpg:")) and has_permission(ctx, "business_manage"):
+        if data == "cps:open":
+            op, arg = "studio", ""
+        elif re.fullmatch(r"cp[sg]:[a-z0-9_]{1,22}:[a-f0-9-]{36}", data):
+            prefix, verb, rid = data.split(":")
+            if prefix == "cpg" and verb not in {"submit", "refresh", "receive"}:
+                return None
+            op, arg = ("gen", f"{verb} {rid}") if prefix == "cpg" else ("studio", f"@{verb} {rid}")
+        else:
+            return None
+        return propose("event_series@v1", {"user_id": user_id, "op": op, "arg": arg,
+                                           **trusted_sales_business_scope(ctx), **ack})
     if data.startswith("cpb:") and has_permission(ctx, "business_manage"):
-        if data == "cpb:open" or re.fullmatch(r"cpb:(apply|cancel):[a-f0-9]{20}", data):
+        if data == "cpb:open" or re.fullmatch(r"cpb:(apply|cancel|font:[a-z_]{1,12}):[a-f0-9]{20}", data):
             arg = "" if data == "cpb:open" else data[4:].replace(":", " ")
             return propose("event_series@v1", {"user_id": user_id, "op": "brand", "arg": arg,
                                                **trusted_sales_business_scope(ctx), **ack})
@@ -154,7 +166,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or direct or op.startswith("xp_") else {}
     if action == "bookings@v1":  # P5-7: owner ops may use the stored selection; customer ops verified ingress only
         scope = trusted_sales_business_scope(ctx, owner=owner_only or op == "home_owner")
-    if action == "event_series@v1" and op in {"brand", "stage_visual", "gen", "content_mode"}:
+    if action == "event_series@v1" and op in {"brand", "studio", "studio_note", "stage_visual", "gen", "content_mode"}:
         scope = trusted_sales_business_scope(ctx)
         cap = 800
         if len(args) > cap:
