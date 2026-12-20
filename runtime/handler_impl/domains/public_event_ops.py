@@ -12,7 +12,8 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
-PUB_OPS = frozenset({"pub_create", "pub_register", "pub_links", "pub_live", "pub_verify"})
+OWNER_EVENTS = frozenset({"pub_create", "pub_list", "pub_live", "pub_target", "pub_cancel", "pub_cancel_yes"})
+PUB_OPS = OWNER_EVENTS | {"pub_register", "pub_links", "pub_verify", "pub_room", "pub_leave", "pub_leave_yes"}
 # Real ad spend, business retirement and video: every op is owner-only (route flag) and OFF by default (dry run + event).
 SPEND_OPS = frozenset({"spend_sync", "spend_prepare", "spend_consent", "spend_launch", "spend_stop", "spend_status", "spend_process",
                        "goal_preview", "retire", "retire_confirm", "retire_cancel", "restore", "video", "event_ads"})
@@ -73,21 +74,47 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     now = datetime.fromtimestamp(now_ms / 1000, tz=UTC)
     payloads = facts("event_series@v1")
     b = pe.replay(payloads)
+    creators = {p["event_id"]: p.get("created_by_member_id") for p in payloads if p.get("step") == "pub_event_created"}
+    if op == "pub_list":
+        rows = [[(e.title[:45], f"pev:live:{e.slug}")] for e in b.events.values()
+                if creators.get(e.event_id) == user_id and e.status == "published"]
+        return done("Публичные события. Создать и опубликовать — /event_create Название | ГГГГ-ММ-ДД ЧЧ:ММ | Europe/Moscow",
+                    rows=rows[-30:] + [[("К встречам", "cpm:events")]])
     if op == "pub_create":  # title | YYYY-MM-DD HH:MM | Europe/Moscow
         title, when, tz = _parts(arg, 3)[:3]
         from zoneinfo import ZoneInfo
-        starts = datetime.strptime(when, "%Y-%m-%d %H:%M").replace(tzinfo=ZoneInfo(tz))
+        try:
+            starts = datetime.strptime(when, "%Y-%m-%d %H:%M").replace(tzinfo=ZoneInfo(tz))
+        except (KeyError, ValueError):
+            return done("Проверьте дату и часовой пояс события.")
         created, published = eo.create_and_publish(title=title, starts_at=starts, timezone_name=tz, now=now,
                                                    connections=[], notify=False)
-        done(f"🗓 Событие создано: {title}", {**created, "created_by_member_id": user_id})
-        return done(f"📣 Опубликовано. Регистрация: /event_register {created['slug']} | имя | email", published)
+        previous = b.events.get(created["event_id"])
+        if previous:
+            if previous.status != "draft" or creators.get(previous.event_id) != user_id or not any(
+                p.get("event_id") == previous.event_id and p.get("publish_on_create") for p in payloads
+            ):
+                return done("Событие с таким названием и временем уже существует. Проверьте /events.")
+            created["slug"], published = previous.slug, eo.publish_draft(payloads, previous.event_id, now=now)
+        else:
+            result = done(f"🗓 Событие создано: {title}", {**created, "created_by_member_id": user_id, "publish_on_create": True})
+            if not result.get("ok"):
+                return result
+        return done(f"📣 Опубликовано. Регистрация: /event_register {created['slug']} | имя | email", published,
+                    [[("Управление событием", f"pev:live:{created['slug']}")]])
     if op == "pub_register":  # slug | name | email   (consent = sending the command with email)
         slug, name, email = _parts(arg, 3)[:3]
+        event = pe.by_slug(b, slug)
+        if any(r.event_id == event.event_id and r.status == "registered" and
+               _registered_by(payloads, r.registration_id) == _subject(platform, user_id) for r in b.registrations.values()):
+            return done("ℹ️ Вы уже зарегистрированы.")
         fact, _token = pe.register(b, slug=slug, name=name, email=email, consent=True, now=now)
         if fact is None:
             return done("ℹ️ Вы уже зарегистрированы.")
         fact = {**fact, "registered_by": _subject(platform, user_id)}  # owner of /event_links for this registration
-        done("✅ Регистрация сохранена.", fact)
+        result = done("✅ Регистрация сохранена.", fact, [[("Войти", f"pev:room:{slug}"), ("Отменить регистрацию", f"pev:leave:{slug}")]])
+        if not result.get("ok"):
+            return result
         b = pe.replay([*payloads, fact])
         created = next((p for p in payloads if p.get("step") == "pub_event_created"
                         and p.get("event_id") == fact["event_id"]), {})
@@ -103,27 +130,56 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
             return done(f"ℹ️ Карточка клиента не создана ({exc}); регистрация действует.")
         if not cid:
             return done("ℹ️ Карточка клиента не создана: нет активного сотрудника; регистрация действует.")
-        return done("👤 Клиент привязан к регистрации. Напоминания в мессенджер: /event_links " + slug, cf[0])
-    if op == "pub_links":  # slug
-        ev = pe.by_slug(b, arg.strip())
-        mine = _subject(platform, user_id)  # only the registrant's own registration, never another user's
-        regs = [r for r in b.registrations.values() if r.event_id == ev.event_id and r.status == "registered"
-                and r.customer_id and _registered_by(payloads, r.registration_id) == mine
-                and any(p.get("step") == "pub_registration_customer"
-                        and p.get("registration_id") == r.registration_id for p in payloads)]
-        if not regs:
-            raise ValueError("нет вашей привязанной регистрации на это событие: сначала /event_register " + arg.strip())
-        tokens, ch = ec.issue_for_registration(b, regs[-1].registration_id, now_ms=now_ms)
+        return done("👤 Клиент привязан к регистрации. Напоминания в мессенджер: /event_links " + slug, cf[0],
+                    [[("Напоминания", f"pev:links:{slug}")]])
+    if op == "pub_verify":
+        active = {k: r for k, r in b.registrations.items() if b.events.get(r.event_id) and b.events[r.event_id].status == "published"}
+        ch = ec.consume(payloads, {}, token=ec.extract_token(arg) or "", platform=platform, external_subject=user_id,
+                        now_ms=now_ms, registrations=active)
+        return done(f"✅ {platform}: напоминания о событии придут сюда.", ch)
+    from application.business_flows import event_consent as consent
+
+    slug, _, target = arg.partition("|")
+    ev = pe.by_slug(b, slug.strip())
+    if ev.status != "published":
+        return done("Событие отменено.")
+    if op in OWNER_EVENTS:
+        if creators.get(ev.event_id) != user_id:
+            return done("Управление доступно только создателю события.")
+        if op == "pub_target":
+            if eo.sessions_of(payloads, ev.event_id):
+                return done("Укажите комнаты отдельно для каждой сессии.")
+            return done("Ссылка обновлена.", pe.set_join_target(b, ev.event_id, target.strip()))
+        if op == "pub_live":
+            funnel = consent.funnel(payloads, ev.event_id)
+            return done(eo.live_text(eo.live_snapshot(payloads, ev.slug)) +
+                        f"\nРегистраций — {funnel.registered}. Переходов — {funnel.join_clicked}. Оплат — {funnel.paid}."
+                        f"\n/event_room_set {ev.slug} | https://адрес-комнаты\n/event_register {ev.slug} | имя | email",
+                        rows=[[("Отменить событие", f"pev:cancel:{ev.slug}"), ("События", "cp:section:events")]])
+        if op == "pub_cancel_yes":
+            return done("Событие отменено.", {"step": "batch", "facts": pe.cancel(b, ev.event_id)})
+        return done(f"Отменить событие «{ev.title}» для всех?", rows=[[("Да, отменить", f"pev:cancel_yes:{ev.slug}"), ("Назад", f"pev:live:{ev.slug}")]])
+    regs = [r for r in b.registrations.values() if r.event_id == ev.event_id and r.status == "registered"
+            and _registered_by(payloads, r.registration_id) == _subject(platform, user_id)]
+    if len(regs) != 1:
+        return done(f"На событие нет вашей привязанной регистрации. /event_register {ev.slug} | имя | email")
+    reg, = regs
+    if op == "pub_leave":
+        return done(f"Отменить свою регистрацию на «{ev.title}»?", rows=[[("Да, отменить", f"pev:leave_yes:{ev.slug}")]])
+    if op == "pub_leave_yes":
+        return done("Регистрация отменена.", {"step": "batch", "facts": pe.cancel_registration(reg)})
+    if op == "pub_room":
+        if not eo.join_ready(payloads, ev.event_id) or pe.is_managed(ev):
+            return done("Ссылка для входа пока недоступна.")
+        return done(eo.live_text(eo.live_snapshot(payloads, ev.slug)), consent.mark(reg.registration_id, "join_clicked"))
+    if op == "pub_links":
+        if not reg.customer_id:
+            raise ValueError("нет вашей привязанной регистрации на это событие")
+        tokens, ch = ec.issue_for_registration(b, reg.registration_id, now_ms=now_ms)
         if ch is None:
             raise ValueError("ссылки недоступны")
         rows = "\n".join(f"{p}: /event_verify {ec.PREFIX}{t}" for p, t in tokens.items())
         return done(f"🔗 Ссылки для напоминаний (1 час, одноразовые):\n{rows}", ch)
-    if op == "pub_live":  # slug -> owner's exact room links per session
-        return done(eo.live_text(eo.live_snapshot(payloads, arg.strip())))
-    if op == "pub_verify":
-        ch = ec.consume(payloads, {}, token=ec.extract_token(arg) or "", platform=platform, external_subject=user_id,
-                        now_ms=now_ms, registrations=b.registrations)
-        return done(f"✅ {platform}: напоминания о событии придут сюда.", ch)
     raise ValueError("unknown op")
 
 

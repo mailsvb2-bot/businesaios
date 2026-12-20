@@ -449,7 +449,7 @@ def _extra_screen(a: str, parsed: Parsed, s: Snapshot) -> tuple[str, list[list[t
             f"🎤 Встречи и серии\n\nПрогрев: за {days} дн.\nСогласны на предложения: {opted}\n"
             f"Прошедшие без отметки посещения: {unmarked} (/attendance)\n"
             "Новая встреча: /new_event Название · Тексты: /series"
-        ), _rows(("🎤 Отметить посещение", "cpm:ev-conduct"), ("✉️ Тексты прогрева", "cpm:ev-texts"))
+        ), _rows(("📢 Публичные события", "cp:section:events"), ("🎤 Отметить посещение", "cpm:ev-conduct"), ("✉️ Тексты прогрева", "cpm:ev-texts"))
     return None
 
 

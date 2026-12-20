@@ -25,27 +25,11 @@ from application.business_flows.projection import stable_id
 CONSENT_VERSION = "2026-09-online-event-v2"
 KINDS = frozenset({"webinar", "online_event", "workshop", "masterclass"})
 _KEY_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
-_HOSTS = (
-    ("zoom.us", "zoom"),
-    ("vk.com", "vk"),
-    ("vkvideo.ru", "vk"),
-    ("youtube.com", "youtube"),
-    ("youtu.be", "youtube"),
-    ("rutube.ru", "rutube"),
-    ("webinar.ru", "webinar_ru"),
-    ("mts-link.ru", "mts_link"),
-    ("telemost.yandex.ru", "yandex_telemost"),
-)
-_ALIASES = {
-    "webinar.ru": "webinar_ru",
-    "webinar-ru": "webinar_ru",
-    "mts-link": "mts_link",
-    "mts.link": "mts_link",
-    "yandex-telemost": "yandex_telemost",
-    "telemost": "yandex_telemost",
-    "vk_video": "vk",
-    "vk-video": "vk",
-}
+_HOSTS = (("zoom.us", "zoom"), ("vk.com", "vk"), ("vkvideo.ru", "vk"), ("youtube.com", "youtube"),
+          ("youtu.be", "youtube"), ("rutube.ru", "rutube"), ("webinar.ru", "webinar_ru"),
+          ("mts-link.ru", "mts_link"), ("telemost.yandex.ru", "yandex_telemost"))
+_ALIASES = {"webinar.ru": "webinar_ru", "webinar-ru": "webinar_ru", "mts-link": "mts_link", "mts.link": "mts_link",
+            "yandex-telemost": "yandex_telemost", "telemost": "yandex_telemost", "vk_video": "vk", "vk-video": "vk"}
 
 
 class EventUnavailable(ValueError):
@@ -114,8 +98,10 @@ def provider_key(value: object | None, *, join_url: str | None) -> str:
 
 
 def replay(payloads: list[dict[str, Any]]) -> Board:
+    from application.business_flows.event_series import expand
+
     b = Board()
-    for p in payloads:
+    for p in expand(payloads):
         s, eid = p.get("step"), str(p.get("event_id") or "")
         ev = b.events.get(eid)
         if s == "pub_event_created" and eid not in b.events:
@@ -288,7 +274,11 @@ def register(
 def cancel_registration_by_token(b: Board, token: str) -> list[dict[str, Any]]:
     th = _h(str(token or "").strip())
     r = next((r for r in b.registrations.values() if r.token_hash == th and r.status == "registered"), None)
-    if r is None:
+    return cancel_registration(r)
+
+
+def cancel_registration(r: Registration | None) -> list[dict[str, Any]]:
+    if r is None or r.status != "registered":
         raise EventUnavailable("registration is no longer active")
     return [
         {"step": "pub_registration_cancelled", "registration_id": r.registration_id, "event_id": r.event_id},

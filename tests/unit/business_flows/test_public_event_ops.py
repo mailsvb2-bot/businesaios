@@ -380,3 +380,74 @@ def test_event_ads_link_carries_ads_source(flow, monkeypatch) -> None:
     _run(flow, "pub_create", "Вебинар | 2027-02-01 19:00 | Europe/Moscow")
     out = _run(flow, "event_ads", _slug(flow))
     assert "source=ads" in out and "campaign_ref=" in out and "BAI_AD_SPEND_PROVIDER_ENABLED" in out
+
+
+def test_public_event_management_to_attendee_room_withdrawal_and_closure(flow, monkeypatch):
+    from application.business_flows import event_series, public_events
+    from core.policies.telegram.router import handle
+    from tests.unit.telegram_p1a._support import make_ctx, validate_proposal_binding
+
+    flow.effects.ensure_customer_identity = lambda **kw: {"ok": True, "customer_id": "cus1"}
+    monkeypatch.setenv("ADMIN_USER_IDS", "u1,u9")
+
+    def send(value, uid="u1"):
+        cmd, _, arg = value.partition(" ")
+        update = ({"cmd": cmd, "args": arg, "text": value} if value.startswith("/") else
+                  {"callback_data": value, "callback_query_id": "q"})
+        ctx = make_ctx(user_id=uid, tenant="t1", roles=["owner"] if uid in {"u1", "u9"} else [],
+                       product={"product_id": "organization_platform"}, **update)
+        action, payload = validate_proposal_binding(handle(ctx, default_price_rub=990), ctx)
+        assert action == "event_series@v1", (value, payload)
+        start = len(flow.effects.sent)
+        _, text = flow.run(partial(handle_event_series, now_ms=NOW), **payload)
+        if "callback_data" in update:
+            assert [x.get("callback_query_id") for x in flow.effects.sent[start:]].count("q") == 1
+        return text
+
+    def button(verb):
+        return next(b["callback_data"] for m in reversed(flow.effects.sent)
+                    for row in (m.get("reply_markup") or {}).get("inline_keyboard", []) for b in row
+                    if b["callback_data"].startswith(f"pev:{verb}:"))
+
+    assert "часовой пояс" in send("/event_create Встреча | 2027-02-01 19:00 | Invalid/Zone")
+    create = "/event_create Встреча | 2027-02-01 19:00 | Europe/Moscow"
+    assert "Опубликовано" in send(create)
+    assert "уже существует" in send(create)
+    slug = _slug(flow)
+    assert "Публичные события" in send("cp:section:events")
+    assert "ссылка не задана" in send(button("live"))
+    target = f"/event_room_set {slug} | https://telemost.yandex.ru/j/123"
+    assert "создателю" in send(target, "u9")
+    assert "Клиент привязан" in send(f"/event_register {slug} | Участник | user@example.org", "u2")
+    room = button("room")
+    assert "недоступна" in send(room, "u2")
+    assert "обновлена" in send(target)
+    assert "telemost" not in send(room, "u3")
+    assert "telemost" in send(room, "u2")
+    assert "Переходов — 1" in send(button("live"))
+    token = send(button("links"), "u2").split("/event_verify ")[1].split()[0]
+    assert "Отменить свою" in send(button("leave"), "u2")
+    assert "отменена" not in send(button("leave_yes"), "u3")
+    assert "отменена" in send(button("leave_yes"), "u2")
+    assert "telemost" not in send(room, "u2")
+    assert "напоминания о событии придут" not in send("/event_verify " + token, "u2")
+    assert "Регистраций — 0" in send(button("live"))
+    assert "Клиент привязан" in send(f"/event_register {slug} | Гость | guest@example.org", "u3")
+    token = send(button("links"), "u3").split("/event_verify ")[1].split()[0]
+    assert "для всех" in send(button("cancel"))
+    assert "создателю" in send(button("cancel_yes"), "u9")
+    assert "отменено" in send(button("cancel_yes"))
+    assert "отменено" in send(room, "u3")
+    assert "напоминания о событии придут" not in send("/event_verify " + token, "u3")
+    facts = [e["payload"] for e in flow.store.events]
+    assert public_events.by_slug(public_events.replay(facts), slug).status == "cancelled"
+    assert sum(x["step"] == "event_dispatch_cancelled" for x in event_series.expand(facts)) == 2
+
+
+def test_resume_interrupted_publication_preserves_slug(flow) -> None:
+    arg = "Вебинар | 2027-02-01 19:00 | Europe/Moscow"
+    assert "Опубликовано" in _run(flow, "pub_create", arg)
+    slug = _slug(flow)
+    flow.store.events[:] = [e for e in flow.store.events if e["payload"]["step"] != "pub_event_status"]
+    assert f"/event_register {slug}" in _run(flow, "pub_create", arg)
+    assert sum(e["payload"]["step"] == "pub_event_created" for e in flow.store.events) == 1
