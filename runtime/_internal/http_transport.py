@@ -51,37 +51,22 @@ class HTTPResponse:
     text: str
 
 class HttpTransport:
-    async def post_json(
-        self,
-        *,
-        url: str,
-        headers: dict[str, str] | None = None,
-        data: dict[str, Any] | None = None,
-        timeout_s: int = 30,
-    ) -> HTTPResponse:
+    async def post_json(self, *, url: str, headers: dict[str, str] | None = None,
+                        data: dict[str, Any] | None = None, timeout_s: int = 30) -> HTTPResponse:
         raise NotImplementedError
 
-    async def get_json(
-        self,
-        *,
-        url: str,
-        headers: dict[str, str] | None = None,
-        params: dict[str, Any] | None = None,
-        timeout_s: int = 30,
-    ) -> HTTPResponse:
+    async def get_json(self, *, url: str, headers: dict[str, str] | None = None,
+                       params: dict[str, Any] | None = None, timeout_s: int = 30) -> HTTPResponse:
         raise NotImplementedError
 
-    async def post_multipart_file(
-        self,
-        *,
-        url: str,
-        path: str | Path,
-        field_name: str,
-        fields: dict[str, Any] | None = None,
-        headers: dict[str, str] | None = None,
-        timeout_s: int = 120,
-    ) -> HTTPResponse:
+    async def post_multipart_file(self, *, url: str, path: str | Path, field_name: str,
+                                  fields: dict[str, Any] | None = None, headers: dict[str, str] | None = None,
+                                  timeout_s: int = 120) -> HTTPResponse:
         raise NotImplementedError
+
+    def get_bytes(self, *, url: str, headers: dict[str, str], limit: int) -> bytes:
+        raise RuntimeError("binary_download_disabled")
+
 
 @dataclass(frozen=True)
 class SyncHTTPResult:
@@ -190,64 +175,39 @@ class DisabledNetworkTransport(HttpTransport):
         raise RuntimeError("network_disabled_in_this_runtime")
 
 class UrllibHttpTransport(HttpTransport):
-    async def post_json(
-        self,
-        *,
-        url: str,
-        headers: dict[str, str] | None = None,
-        data: dict[str, Any] | None = None,
-        timeout_s: int = 30,
-    ) -> HTTPResponse:
+    def get_bytes(self, *, url: str, headers: dict[str, str], limit: int) -> bytes:
+        if not 0 < limit <= 20_000_000:
+            raise ValueError("invalid_download_limit")
+        request = _urllib_request().Request(_normalized_url(url), headers=headers, method="GET")
+        with _authenticated_urlopen(url)(request, timeout=30) as response:
+            data = response.read(limit + 1)
+            if response.status != 200 or not data or len(data) > limit:
+                raise RuntimeError("invalid_binary_response")
+            return data
+
+    async def post_json(self, *, url: str, headers: dict[str, str] | None = None,
+                        data: dict[str, Any] | None = None, timeout_s: int = 30) -> HTTPResponse:
         import asyncio
 
-        return await asyncio.to_thread(
-            sync_post_json,
-            url=str(url),
-            headers=dict(headers or {}),
-            data=dict(data or {}),
-            timeout_s=int(timeout_s or 30),
-        )
+        return await asyncio.to_thread(sync_post_json, url=str(url), headers=dict(headers or {}),
+                                       data=dict(data or {}), timeout_s=int(timeout_s or 30))
 
-    async def get_json(
-        self,
-        *,
-        url: str,
-        headers: dict[str, str] | None = None,
-        params: dict[str, Any] | None = None,
-        timeout_s: int = 30,
-    ) -> HTTPResponse:
+    async def get_json(self, *, url: str, headers: dict[str, str] | None = None,
+                       params: dict[str, Any] | None = None, timeout_s: int = 30) -> HTTPResponse:
         import asyncio
 
-        return await asyncio.to_thread(
-            sync_get,
-            url=str(url),
-            headers=dict(headers or {}),
-            params=dict(params or {}),
-            timeout_s=int(timeout_s or 30),
-        )
+        return await asyncio.to_thread(sync_get, url=str(url), headers=dict(headers or {}),
+                                       params=dict(params or {}), timeout_s=int(timeout_s or 30))
 
-    async def post_multipart_file(
-        self,
-        *,
-        url: str,
-        path: str | Path,
-        field_name: str,
-        fields: dict[str, Any] | None = None,
-        headers: dict[str, str] | None = None,
-        timeout_s: int = 120,
-    ) -> HTTPResponse:
+    async def post_multipart_file(self, *, url: str, path: str | Path, field_name: str,
+                                  fields: dict[str, Any] | None = None, headers: dict[str, str] | None = None,
+                                  timeout_s: int = 120) -> HTTPResponse:
         import asyncio
 
-        result = await asyncio.to_thread(
-            sync_multipart_file,
-            url=str(url),
-            path=path,
-            field_name=str(field_name),
-            fields=dict(fields or {}),
-            headers=dict(headers or {}),
-            timeout_s=float(timeout_s or 120),
-        )
+        result = await asyncio.to_thread(sync_multipart_file, url=str(url), path=path, field_name=str(field_name),
+                                         fields=dict(fields or {}), headers=dict(headers or {}), timeout_s=float(timeout_s or 120))
         return HTTPResponse(status=int(result.status or 0), json=result.json, text=result.text)
+
 
 def _normalized_url(url: str) -> str:
     value = str(url or "").strip()

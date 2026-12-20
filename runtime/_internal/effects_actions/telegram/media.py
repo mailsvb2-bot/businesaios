@@ -25,63 +25,18 @@ from runtime.platform.config.env_flags import env_bool
 from runtime.security.runtime_asserts import assert_called_from_executor
 
 
-def _mark_accepted(
-    state: Any,
-    *,
-    audio_id: str,
-    meta: Mapping[str, Any],
-    user_id: str,
-) -> None:
-    if state is None or not hasattr(state, "mark_accepted"):
-        return
+def _record_audio_receipt(state: Any, *, audio_id: str, meta: Mapping[str, Any], user_id: str, finalized: bool) -> None:
+    """Queued acceptance and final delivery share metadata, but only delivery records the provider id."""
     try:
-        state.mark_accepted(
-            str(audio_id),
-            payload_digest=(
-                None
-                if meta.get("payload_digest") is None
-                else str(meta.get("payload_digest"))
-            ),
-            metadata={
-                "method": "sendAudio",
-                "chat_id": str(user_id),
-                **dict(meta or {}),
-                "delivery_phase": "accepted_for_delivery",
-            },
-        )
-    except Exception:
-        return
-
-
-def _mark_delivered(
-    state: Any,
-    *,
-    audio_id: str,
-    meta: Mapping[str, Any],
-    user_id: str,
-) -> None:
-    if state is None or not hasattr(state, "mark_delivered"):
-        return
-    try:
-        state.mark_delivered(
-            str(audio_id),
-            external_id=(
-                None
-                if meta.get("external_id") is None
-                else str(meta.get("external_id"))
-            ),
-            payload_digest=(
-                None
-                if meta.get("payload_digest") is None
-                else str(meta.get("payload_digest"))
-            ),
-            metadata={
-                "method": "sendAudio",
-                "chat_id": str(user_id),
-                **dict(meta or {}),
-                "delivery_phase": "finalized",
-            },
-        )
+        digest, external = meta.get("payload_digest"), meta.get("external_id")
+        metadata = {"method": "sendAudio", "chat_id": str(user_id), **meta,
+                    "delivery_phase": "finalized" if finalized else "accepted_for_delivery"}
+        payload_digest = None if digest is None else str(digest)
+        if finalized:
+            state.mark_delivered(str(audio_id), external_id=None if external is None else str(external),
+                                 payload_digest=payload_digest, metadata=metadata)
+        else:
+            state.mark_accepted(str(audio_id), payload_digest=payload_digest, metadata=metadata)
     except Exception:
         return
 
@@ -262,21 +217,11 @@ def send_audio_effect(
             mode = str((meta or {}).get("mode") or "")
             finalized = bool(ok) and mode not in {"queued", "accepted", "noop"}
             meta = {**dict(meta or {}), "delivery_finalized": finalized}
-            if finalized:
-                _mark_delivered(
-                    effects.delivery_state,
-                    audio_id=audio_id,
-                    meta=meta,
-                    user_id=str(user_id),
-                )
-            elif bool(ok) and mode in {"queued", "accepted"}:
-                meta["delivery_phase"] = "accepted_for_delivery"
-                _mark_accepted(
-                    effects.delivery_state,
-                    audio_id=audio_id,
-                    meta=meta,
-                    user_id=str(user_id),
-                )
+            if finalized or (ok and mode in {"queued", "accepted"}):
+                if not finalized:
+                    meta["delivery_phase"] = "accepted_for_delivery"
+                _record_audio_receipt(effects.delivery_state, audio_id=audio_id, meta=meta,
+                                      user_id=str(user_id), finalized=finalized)
     else:
         ok, meta = _deliver()
 
@@ -315,6 +260,7 @@ def send_photo_effect(
     business_id: str = "",
     user_id: str,
     path: str,
+    visual_job_id: str = "",
     caption: str | None = None,
     channel: str = "telegram",
 ) -> dict[str, Any]:
@@ -334,7 +280,21 @@ def send_photo_effect(
     resolved = _resolve_business_scope(business_id)
     if selected != "telegram" and not resolved:
         return _result(ok=False, meta={**base, "error": "NATIVE_BUSINESS_ID_REQUIRED", "delivery_finalized": False}, action_type="messaging.send_photo")
-    if selected == "telegram":
+    if visual_job_id:
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from application.business_flows.visual_creatives import normalize_image
+        from runtime._internal.effects_clients.visual_gateway_client import visual_image_bytes
+
+        if selected != "telegram" or path or not resolved:
+            raise ValueError("invalid_visual_delivery_scope")
+        with TemporaryDirectory() as folder:
+            photo = Path(folder) / "preview.jpg"
+            photo.write_bytes(visual_image_bytes(visual_job_id, tenant, effects.http_transport))
+            normalize_image(photo, repair_blank_bands=False)
+            ok, meta = telegram_send_photo_transport(effects, chat_id=str(user_id), photo_url=str(photo), caption=caption)
+    elif selected == "telegram":
         ok, meta = telegram_send_photo_transport(effects, chat_id=str(user_id), photo_url=str(path), caption=caption, priority="normal")
     else:
         msg = build_outbound_message(decision_id=decision_id, correlation_id=correlation_id, user_id=user_id, text=str(caption or ""), tenant_id=tenant, business_id=resolved, attachments=({"kind": "photo", "source": str(path)},), reply_markup=None, callback_query_id=None, track_event_type=None, track_payload=None, channel=selected, priority="normal", critical=True)

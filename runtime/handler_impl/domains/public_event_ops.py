@@ -184,24 +184,46 @@ def _remember_job(gens, member, rid, now_ms, put, job):
     current, fs = vc.gen_remember_job(gens, member, rid, source_job_id=str(job["id"]), provider_status=str(job.get("status")),
                                      provider_error_code=str(job.get("error_code") or ""), now_ms=now_ms)
     hint = f"\n/gen refresh {rid}" if current.status in {"queued", "running"} else ""
+    if current.status == "succeeded":
+        hint = f"\nПолучить изображение в Telegram — /gen receive {rid}"
     if job.get("status") == "failed" and current.status == "running":
         hint += f"\nПриём не подтверждён. Возможна оплата. Закрыть без повтора — /gen abandon_ambiguous {rid}"
     return put(f"🖼 Заявка {rid}: задача {job['id']} — {current.status}.{hint}", fs)
 
 
-def _gen_op(arg, gens, member, now_ms, put, send, poll):
+def _gen_op(arg, gens, member, now_ms, put, send, poll, receive):
     from application.business_flows import visual_creatives as vc
 
     verb, _, rid = arg.partition(" ")
     verb, rid = verb.strip().casefold(), rid.strip().lower()
     if verb == "submit":
         return _gen_submit(gens, member, rid, now_ms, put, send)
-    if verb == "show" and not rid:
-        a = vc.gen_active(gens, member)
-        return put("🧾 Активной заявки на изображение нет." if a is None else f"🧾 Активная заявка {a.id}: {a.status}", [])
-    r = vc.gen_get(gens, member, rid)
     if verb == "show":
-        return put(f"🧾 Заявка {r.id}: {r.status}", [])
+        r = vc.gen_get(gens, member, rid) if rid else vc.gen_active(gens, member)
+        if not r:
+            return put("🧾 Активной заявки на изображение нет.", [])
+        step = {"queued": "refresh", "running": "refresh", "succeeded": "receive"}.get(r.status)
+        return put(f"🧾 Заявка {r.id}: {r.status}" + (f"\n/gen {step} {r.id}" if step else ""), [])
+    r = vc.gen_get(gens, member, rid)
+    if verb == "receive":
+        claimed, fs = vc.gen_claim_delivery(gens, member, rid, now_ms=now_ms)
+        if not claimed or not r.source_job_id:
+            return put("Заявка не готова или выдача уже запрошена.", [])
+        started = put("Подготавливаю изображение…", fs)
+        if not isinstance(started, dict) or not started.get("ok"):
+            return started
+        try:
+            out = receive(r.source_job_id)
+        except (OSError, ValueError, RuntimeError, TimeoutError):
+            out = {}
+        ledger = vc.gen_replay(fs, into=gens)
+        if not isinstance(out, dict):
+            out = {}
+        if out.get("status") == "dry_run":
+            return put("Выдача фото выключена.", vc.gen_authorize_redelivery(ledger, member, rid, now_ms=now_ms)[1])
+        if out.get("status") != "verified" or not out.get("ok") or not (out.get("meta") or {}).get("delivery_finalized"):
+            return put(f"Доставка не подтверждена. Проверьте чат. Разрешить повтор — /gen redeliver {rid}", [])
+        return put("Изображение доставлено.", vc.gen_mark_delivered(ledger, member, rid, now_ms=now_ms)[1])
     if verb in {"refresh", "abandon_ambiguous"}:
         if not r.source_job_id or r.status not in {"queued", "running"}:
             return put(f"Заявка {rid}: {r.status}. Запрос не требуется.", [])
@@ -217,7 +239,7 @@ def _gen_op(arg, gens, member, now_ms, put, send, poll):
         _, fs = vc.gen_mark_delivered(gens, member, rid, now_ms=now_ms)
         return put("✅ Доставка отмечена.", fs)
     if verb not in steps:
-        raise ValueError("формат: /gen show|submit|refresh|abandon_ambiguous|claim|redeliver|abandon|delivered [id]")
+        raise ValueError("формат: /gen show|submit|refresh|receive|abandon_ambiguous|claim|redeliver|abandon|delivered [id]")
     ok, fs = steps[verb]()
     return put("✅ Готово." if ok else "ℹ️ Без изменений: заявка в другом состоянии.", fs)
 
@@ -407,9 +429,14 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
                                               stage=stage, message_key=key, event_title=title, message_text=text, now_ms=now_ms)
             if res is None:
                 return put("ℹ️ Для этого этапа выбран «только текст»: визуал не нужен.", [])
+            active = vc.gen_active(gens, member)
+            if not fs and active and active.status != "prepared":
+                return put(f"Заявка {active.id} уже активна ({active.status}). Новую не создавал. /gen show", [])
             return put(f"🧾 Заявка {res['receipt_id']} подготовлена. Генерация НЕ запускалась: нужно отдельное "
                        f"подтверждение владельца. Возможны расходы.\n/gen submit {res['receipt_id']}", fs)
         if op == "gen":
+            if arg.partition(" ")[0].casefold() == "receive" and (body.get("channel") or "telegram") != "telegram":
+                return done("Получить изображение можно в Telegram.")
             def send(**kw):
                 return effects.generate_visual_creative(**_ids(body, env), user_id=member, kind="image", **kw)
 
@@ -419,7 +446,11 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
                     raise ValueError("Шлюз не подтвердил готовность изображения")
                 return job
 
-            return _gen_op(arg, vc.gen_replay(payloads), member, now_ms, put, send, poll)
+            def receive(job_id):
+                return effects.send_photo(**_ids(body, env), user_id=member, business_id=business or tenant, path="",
+                                          visual_job_id=job_id, channel=body.get("channel") or "telegram")
+
+            return _gen_op(arg, vc.gen_replay(payloads), member, now_ms, put, send, poll, receive)
         if op == "adproject":
             return _adproject_op(arg, body=body, effects=effects, env=env, facts=facts, done=done, now_ms=now_ms, put=put)
         return _email_op(op, arg, body=body, effects=effects, env=env, facts=facts, done=done, now_ms=now_ms, put=put)
@@ -441,6 +472,8 @@ class _ExecutorAdProvider:
     def _checked(self, out: dict[str, Any]) -> dict[str, Any]:
         from application.business_flows import ad_spend_guard as sg
 
+        if not isinstance(out, dict):
+            out = {}
         if out.get("status") == "dry_run":
             raise sg.ProviderReadError("provider_dry_run")
         if not out.get("ok"):

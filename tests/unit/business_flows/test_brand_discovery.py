@@ -197,3 +197,51 @@ def test_async_image_refresh_and_ambiguous_close(flow):
     assert "succeeded" in _route(flow, refresh)
     assert "succeeded" in _route(flow, "/gen show")
     assert len(calls) == 2
+
+
+def test_generated_image_receipt_to_verified_telegram_photo(flow, monkeypatch):
+    from io import BytesIO
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from runtime._internal.effects_actions.telegram import media
+
+    _open_business(flow, "a")
+    monkeypatch.setenv("VISUAL_GATEWAY_URL", "https://gateway.invalid")
+    monkeypatch.setenv("VISUAL_GATEWAY_TOKEN", "test-token")
+    monkeypatch.setattr(media, "assert_called_from_executor", lambda: None)
+    monkeypatch.setattr(media, "assert_event_log_tenant", lambda log, tenant_id, operation: tenant_id)
+    seen, events = [], []
+    flow.effects.event_log = SimpleNamespace(emit=lambda **kw: events.append(kw))
+    flow.effects.send_photo = lambda **kw: media.send_photo_effect(flow.effects, **kw)
+    flow.effects.generate_visual_creative = lambda **kw: {"job": {"id": "job1", "status": "succeeded"}}
+
+    def download(*, url, headers, limit):
+        assert url == "https://gateway.invalid/v1/creative/generations/job1/content?scope_id=t1"
+        assert headers["Authorization"] == "Bearer test-token"
+        buf = BytesIO()
+        Image.new("RGB", (192, 128), "red").save(buf, "PNG")
+        return buf.getvalue()
+
+    def upload(fx, *, chat_id, photo_url, caption):
+        assert chat_id == "u1"
+        seen.append(Path(photo_url))
+        with Image.open(photo_url) as image:
+            assert image.format == "JPEG" and image.size == (192, 128)
+        return True, {"external_id": "123", "delivery_finalized": True}
+
+    flow.effects.http_transport = SimpleNamespace(get_bytes=download)
+    monkeypatch.setattr(media, "telegram_send_photo_transport", upload)
+    _route(flow, "/event_content e | warmup | text_with_image")
+    submit = _route(flow, "/event_visual_prep e | warmup | k | Курс | Встреча").splitlines()[-1]
+    receive = _route(flow, submit).split(" — ")[-1]
+    assert receive.startswith("/gen receive")
+    monkeypatch.delenv(media.PHOTO_DELIVERY_ENV, raising=False)
+    assert "выключена" in _route(flow, receive) and not seen
+    monkeypatch.setenv(media.PHOTO_DELIVERY_ENV, "1")
+    assert "доставлено" in _route(flow, receive)
+    assert "уже запрошена" in _route(flow, receive)
+    assert len(seen) == 1 and not seen[0].exists()
+    assert [e["event_type"] for e in events] == ["photo_dry_run", "photo_sent"]

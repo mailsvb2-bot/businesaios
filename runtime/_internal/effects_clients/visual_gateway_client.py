@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from runtime._internal.effects_clients.http_client import _run_coroutine_sync
-from runtime._internal.http_transport import HttpTransport, build_http_transport
+from runtime._internal.http_transport import HttpTransport, build_http_transport, url_with_params
 from runtime.platform.config.env_flags import env_bool, env_str
 
 
@@ -41,4 +41,15 @@ def visual_gateway_json(method: str, path: str, payload: dict[str, Any] | None, 
     return dict(body)
 
 
-__all__ = ["visual_gateway_json"]
+def visual_image_bytes(job_id: str, tenant: str, transport: HttpTransport | None) -> bytes:
+    import re
+
+    if not tenant or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", job_id):
+        raise ValueError("invalid_visual_job")
+    base, headers = _gateway_config()
+    url = url_with_params(url=f"{base}/v1/creative/generations/{job_id}/content", params={"scope_id": tenant})
+    headers["Accept"] = "image/*"
+    return (transport or build_http_transport()).get_bytes(url=url, headers=headers, limit=10_000_000)
+
+
+__all__ = ["visual_gateway_json", "visual_image_bytes"]

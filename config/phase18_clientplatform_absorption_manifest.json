@@ -634,14 +634,22 @@
     },
     {
       "id": "content.production_workspace",
-      "status": "inventory",
-      "canonical_owner": null,
-      "source_of_truth": null,
-      "evidence": [],
+      "status": "mapped",
+      "canonical_owner": "application.business_flows.brand_discovery + event_series + visual_creatives + publications",
+      "source_of_truth": "event_series@v1 brand and generation receipts, business_admin@v1 publication facts",
+      "evidence": [
+        "application/business_flows/brand_discovery.py",
+        "application/business_flows/publications.py",
+        "runtime/handler_impl/domains/public_event_ops.py",
+        "tests/unit/business_flows/test_brand_discovery.py",
+        "tests/unit/business_flows/test_publications.py"
+      ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "inventory",
       "pr472_claimed_runtime_dependency_removed": false,
-      "integration_missing_evidence": []
+      "integration_missing_evidence": [
+        "Website brand import in owner UI, editable ad default composition and live channel delivery parity"
+      ]
     },
     {
       "id": "recovery.encrypted_backup_dr_evidence",

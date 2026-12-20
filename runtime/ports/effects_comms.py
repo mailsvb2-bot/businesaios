@@ -51,6 +51,7 @@ class EffectsCommsPort(Protocol):
         business_id: str = "",
         user_id: str,
         path: str,
+        visual_job_id: str = "",
         caption: str | None = None,
         channel: str = "telegram",
     ) -> Any: ...
