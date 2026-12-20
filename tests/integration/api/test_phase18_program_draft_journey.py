@@ -18,7 +18,7 @@ from reliability.idempotency_store import InMemoryIdempotencyStore
 from runtime.platform.event_store.memory_event_store import MemoryEventStore
 
 
-def _workspace(tmp_path, idempotency=None):
+def _workspace(tmp_path, idempotency=None, *, with_customer=False):
     keys = PersistentApiKeyStore(path=tmp_path / "keys.json", pepper="draft-pepper")
     auth_policy = ApiKeyPolicy(store=keys)
     _, owner_key = auth_policy.issue_owner_session(
@@ -33,7 +33,11 @@ def _workspace(tmp_path, idempotency=None):
         metadata={"business_id": "business-a", "principal_kind": "user"},
     )
     events, idempotency = MemoryEventStore(), idempotency or InMemoryIdempotencyStore()
-    registry = ProgramPublicationRegistry(event_store=events, idempotency_store=idempotency)
+    from crm.customer_registry import CustomerRegistry
+    from security.secret_vault import InMemorySecretVault
+
+    customers = CustomerRegistry(event_store=events, idempotency_store=idempotency, pii_vault=InMemorySecretVault())
+    registry = ProgramPublicationRegistry(event_store=events, idempotency_store=idempotency, customer_registry=customers)
     auth = AuthDependencyBundle(
         auth_policy=CompositeAuthPolicy(api_key_policy=auth_policy),
         security_guard=ApiSecurityOwnerBundle.default(
@@ -44,6 +48,10 @@ def _workspace(tmp_path, idempotency=None):
     register_business_workspace_program_routes(router=router, auth_bundle=auth, programs=registry)
     app = FastAPI()
     app.include_router(router)
+    if with_customer:
+        identity = customers.ensure_customer_identity(tenant_id="tenant-a", business_id="business-a",
+                                                      channel="telegram", external_subject="123456789")
+        return app, events, owner_key, other_key, support_key, identity.customer.customer_id
     return app, events, owner_key, other_key, support_key, idempotency
 
 
@@ -156,7 +164,7 @@ def test_telegram_program_builder_to_workspace_api(tmp_path, monkeypatch):
 
     path = tmp_path / "api.sqlite3"
     monkeypatch.setenv("APP_API_IDEMPOTENCY_PATH", str(path))
-    app, events, owner, other, _, _ = _workspace(tmp_path, SQLiteIdempotencyStore(path))
+    app, events, owner, other, _, customer = _workspace(tmp_path, SQLiteIdempotencyStore(path), with_customer=True)
     monkeypatch.setenv("ADMIN_USER_IDS", "owner-a")
     for bid in ("business-a", "business-b"):
         events.append({"tenant_id": "tenant-a", "user_id": "owner-a", "timestamp_ms": 1,
@@ -206,14 +214,25 @@ def test_telegram_program_builder_to_workspace_api(tmp_path, monkeypatch):
         stale = button("publish")
         assert "Тона" in route(f"/programs edit {pid} 2 | 1 | Тона | text | Синий и зелёный")
         assert "Проверьте" in route(stale)
-        route(f"/programs add {pid} 3 | Практика | task | Нарисуйте круг")
-        route(f"/programs remove {pid} 4 | 1")
-        route(f"/programs add {pid} 5 | Обзор | link | https://example.org")
-        assert "Цвета" in route(f"/programs rename {pid} 6 | Цвета")
+        assert "доставка уроков 2" in route(f"/programs add {pid} 3 | Практика | task | Нарисуйте круг")
+        assert "Синий и зелёный" in route(button("view"))
+        assert "Нарисуйте круг" in route(button("view"))
+        assert "1. Практика" in route(button("up"))
+        route(button("view"))
+        assert "1. Тона" in route(button("down"))
+        route(button("view"))
+        assert "Удалить урок" in route(button("remove"))
+        cancel, remove = button("view"), button("delete")
+        assert "Синий и зелёный" in route(cancel)
+        route(button("remove"))
+        assert "1. Практика" in route(button("delete"))
+        assert "Проверьте" in route(remove)
+        route(f"/programs add {pid} 7 | Обзор | link | https://example.org")
+        assert "Цвета" in route(f"/programs rename {pid} 8 | Цвета")
         old_publish = button("publish")
         drafts = "/business-workspace/program-drafts"
         lessons = client.get(drafts, headers=headers).json()["drafts"][0]["lessons"]
-        save = {"action": "save", "expected_revision": 7, "idempotency_key": "web-revision",
+        save = {"action": "save", "expected_revision": 9, "idempotency_key": "web-revision",
                 "title": "Цвета онлайн", "lessons": lessons}
         assert client.post(f"{drafts}/{pid}", headers=headers, json=save).status_code == 200
         assert "Проверьте" in route(old_publish)
@@ -226,6 +245,15 @@ def test_telegram_program_builder_to_workspace_api(tmp_path, monkeypatch):
         assert active["id"] == pid and active["title"] == "Цвета онлайн"
         assert [x["title"] for x in active["lessons"]] == ["Практика", "Обзор"]
         assert client.get(base, headers={"X-API-Key": other}).json()["programs"] == []
+        enrollments = f"{base}/{pid}/enrollments"
+        enrolled = client.post(enrollments, headers=headers, json={"customer_id": customer})
+        assert enrolled.status_code == 200, enrolled.text
+        lessons_url = f"{enrollments}/{enrolled.json()['id']}/lessons"
+        unsupported = client.get(lessons_url + "/1/send-plan?channel=telegram", headers=headers)
+        assert unsupported.status_code == 409 and unsupported.json()["detail"] == "program_lesson_media_delivery_not_connected"
+        plan = client.get(lessons_url + "/2/send-plan?channel=telegram", headers=headers).json()
+        assert "https://example.org" in plan["text"] and "Цвета онлайн" in plan["text"]
+        assert plan["recipient"] == "123456789" and plan["execution_allowed"] is False
         route("/programs new Другой")
         assert "В архиве" in route(button("archive"))
         assert client.get("/business-workspace/program-drafts", headers=headers).json()["drafts"] == []

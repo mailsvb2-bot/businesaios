@@ -226,16 +226,6 @@ def _grounded_text(owner: str, value: object, *, limit: int = _MAX_FIELD) -> str
     return None if len(text) > limit or not grounded_span(owner, text) else text
 
 
-_TOPOLOGY_EVIDENCE = {
-    "sequence": (["requested chronology visibly readable"], []),
-    "replacement": (
-        ["same environment across replacement", "replacement event and resulting object visibly connected"],
-        [],
-    ),
-    "comparison": (["compared subjects or states visibly distinguishable"], []),
-}
-
-
 def grounded_scene_contract_from_mapping(
     *, owner_request: str, semantic_flags: tuple[str, ...], value: dict[str, Any]
 ) -> VisualSceneContract | None:
@@ -273,8 +263,8 @@ def grounded_scene_contract_from_mapping(
                 "requested changed qualities visibly readable",
             ]
             forbidden.append("identical repeated portraits standing in for the requested change")
-    elif topology in _TOPOLOGY_EVIDENCE:
-        evidence += _TOPOLOGY_EVIDENCE[topology][0]
+    else:
+        evidence += studio_catalog()["topology_evidence"].get(topology, [])
     evidence += ["requested final-state evidence visible: " + s for s in res["final_state"][:3]]
     evidence += ["requested visible text present exactly: " + w for w in res["explicit_text"][:3]]
     return VisualSceneContract(
@@ -319,7 +309,7 @@ def plan_visual_scene_contract(
         )
     except Exception:  # provider failure never blocks generation
         return fallback, "deterministic"
-    value = _model_json(raw or "", strict=True)
+    value = model_json(raw or "", strict=True)
     planned = (
         None
         if value is None or set(value) != _PLANNER_KEYS
@@ -518,7 +508,7 @@ def _parse_variant_items(
     return tuple(out)
 
 
-def _model_json(raw: str, *, strict: bool = False) -> dict[str, Any] | None:
+def model_json(raw: str, *, strict: bool = False) -> dict[str, Any] | None:
     text = str(raw or "").strip()
     if text.startswith("```"):
         text = re.sub(r"\s*```$", "", re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE))
@@ -595,7 +585,7 @@ def _ask(client: ChatClient, payload: dict[str, object]) -> dict[str, Any] | Non
         )
     except Exception:  # provider failure never blocks generation
         return None
-    return _model_json(raw or "")
+    return model_json(raw or "")
 
 
 def build_visual_scene_bundle(

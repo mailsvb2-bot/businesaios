@@ -772,6 +772,10 @@ class ProgramPublicationRegistry:
         self._reconcile_paid_completion(**scope)
         return result
 
+    @staticmethod
+    def supports_lesson_message(lesson):
+        return all(item["content_kind"] in {"text", "link"} for item in (lesson, *(lesson.get("materials") or [])))
+
     def lesson_send_plan(
         self, *, tenant_id: str, business_id: str, program_id: str,
         enrollment_id: str, lesson_position: int, channel: str,
@@ -825,7 +829,7 @@ class ProgramPublicationRegistry:
             raise KeyError("program_lesson_not_found")
         lesson = matches[0]
         materials = list(lesson.get("materials") or [])
-        if lesson["content_kind"] not in {"text", "link"} or any(item["content_kind"] not in {"text", "link"} for item in materials):
+        if not self.supports_lesson_message(lesson):
             raise RuntimeError("program_lesson_media_delivery_not_connected")
         # The exact approved message is the immutable correlation carrier.
         # Even two identical lessons for one recipient must never share an

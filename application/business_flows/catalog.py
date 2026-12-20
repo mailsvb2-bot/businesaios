@@ -491,7 +491,7 @@ def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id)
         change = dict(**write, program_id=pid, expected_revision=int(version))
         if verb in {"publish", "archive"} and not fields:
             row = programs.change_draft(**change, action=verb)
-        elif verb in {"add", "edit", "remove", "rename"}:
+        elif verb in {"add", "edit", "remove", "rename", "delete", "view", "up", "down"}:
             lessons, title = list(row["lessons"]), row["title"]
             if verb == "rename":
                 title, = fields
@@ -499,8 +499,28 @@ def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id)
                 index = len(lessons) if verb == "add" else int(fields.pop(0) if fields else "0") - 1
                 if verb != "add" and not 0 <= index < len(lessons):
                     raise ValueError
-                if verb == "remove" and not fields:
+                if row.get("revision", 1) != int(version) or row["status"] == "archived":
+                    raise ValueError
+                if verb in {"view", "remove"} and not fields:
+                    item, ref = lessons[index], f"{pid}:{version}"
+                    back = [("К программе", f"prg:open:{ref}")]
+                    if verb == "remove":
+                        return f"Удалить урок «{item['title']}»?", [[("Удалить", f"prg:delete:{ref}:{index+1}"), ("Отмена", f"prg:view:{ref}:{index+1}")]]
+                    text = f"{index+1}. {item['title']}\n{item['content_kind']}\n{item['content_ref']}"
+                    moves = [("Назад", "view", index), ("Далее", "view", index+2)]
+                    rows = [[(label, f"prg:{op}:{ref}:{n}") for label, op, n in moves if 1 <= n <= len(lessons)]]
+                    if row["status"] == "draft":
+                        text += f"\n/programs edit {header} | {index+1} | Название | text | Содержание"
+                        rows.append([(label, f"prg:{op}:{ref}:{index+1}") for label, op, ok in
+                                     (("↑", "up", index > 0), ("↓", "down", index+1 < len(lessons)), ("Удалить", "remove", True)) if ok])
+                    return text, [r for r in rows if r] + [back]
+                if verb == "delete" and not fields:
                     lessons.pop(index)
+                elif verb in {"up", "down"} and not fields:
+                    target = index + (1 if verb == "down" else -1)
+                    if not 0 <= target < len(lessons):
+                        raise ValueError
+                    lessons[index], lessons[target] = lessons[target], lessons[index]
                 elif verb in {"add", "edit"}:
                     item = dict(zip(("title", "content_kind", "content_ref"), fields, strict=True))
                     lessons[index:index+1] = [{**(lessons[index] if verb == "edit" else {}), **item}]
@@ -512,6 +532,11 @@ def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id)
             raise ValueError
     lessons = row["lessons"]
     text = f"📚 {row['title']} · уроков {len(lessons)}\n" + "\n".join(f"{x['position']}. {x['title']}" for x in lessons)[:2700]
+    blocked = [str(x["position"]) for x in lessons if not programs.supports_lesson_message(x)]
+    if blocked:
+        text += "\n⚠️ Для отправки выберите text или link. Не поддерживается доставка уроков " + ", ".join(blocked)
+    if lessons and row["status"] != "archived":
+        nav.insert(0, [("Открыть уроки", f"prg:view:{row['id']}:{row.get('revision', 1)}:1")])
     if row["status"] != "draft":
         return text + ("\nВ архиве" if row["status"] == "archived" else "\nОпубликовано в каталоге. Рассылка не запускалась."), nav
     ref = f"{row['id']} {row['revision']}"

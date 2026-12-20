@@ -105,8 +105,9 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     cbq = str(getattr(ctx, "callback_query_id", "") or "").strip()
     ack = {"callback_query_id": cbq} if cbq else {}  # stop the Telegram button spinner
     if data.startswith("prg:") and has_permission(ctx, "business_manage"):
-        if re.fullmatch(r"prg:(list(:[0-9]{1,6})?|(open|publish|archive):[a-f0-9-]{36}:[0-9]{1,9})", data):
-            return propose("business_admin@v1", {"user_id": user_id, "op": "programs", "arg": data[4:].replace(":", " "),
+        if re.fullmatch(r"prg:(list(:[0-9]{1,6})?|(open|publish|archive|view|up|down|remove|delete):[a-f0-9-]{36}:[0-9]{1,9}(:[0-9]{1,3})?)", data):
+            arg = data[4:].replace(":", " ", 2).replace(":", " | ")
+            return propose("business_admin@v1", {"user_id": user_id, "op": "programs", "arg": arg,
                                                  **trusted_sales_business_scope(ctx), **ack})
         return None
     if data.startswith(("cps:", "cpg:")) and has_permission(ctx, "business_manage"):
