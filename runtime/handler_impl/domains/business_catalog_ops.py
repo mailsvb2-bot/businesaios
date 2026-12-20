@@ -18,31 +18,11 @@ from runtime.messaging_policy_alert_subscriptions.settings_key import SETTING_KE
 from runtime.messaging_policy_alert_subscriptions.settings_value_builder import canonical_alert_subscriptions_value
 from runtime.platform.config.env_flags import env_str
 
-CATALOG_OPS = frozenset(
-    {
-        "directions",
-        "direction",
-        "direction_add",
-        "direction_edit",
-        "direction_goal",
-        "direction_archive",
-        "direction_restore",
-        "offerings",
-        "offering_add",
-        "offering_retire",
-        "offering_restore",
-        "offering_direction",
-        "formats",
-        "format_on",
-        "format_off",
-        "profile",
-        "profile_set",
-        "profile_details",
-        "profile_confirm",
-        "offering_process",
-        "offering_process_purge",
-    }
-)
+CATALOG_OPS = frozenset({
+    "directions", "direction", "direction_add", "direction_edit", "direction_goal", "direction_archive", "direction_restore",
+    "offerings", "offering_add", "offering_retire", "offering_restore", "offering_direction", "offering_process",
+    "offering_process_purge", "formats", "format_on", "format_off", "profile", "profile_set", "profile_details", "profile_confirm",
+})
 COMMERCE_OPS = frozenset({"commerce", "commerce_check", "commerce_expand"})
 
 
@@ -109,6 +89,23 @@ def _catalog(done, op, arg, facts_, now=None, *, tz, tz_write=None):
         ch = cg.confirm_profile_details(c)
         return done("✅ Детали профиля подтверждены." if ch else "Уже подтверждено.", ch)
     return done(cg.offerings_text(c))
+
+
+def program_screen(body, arg, *, event_store, actor, scope, decision_id):
+    from application.business_flows.cockpit import markup
+    from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
+    from bootstrap.bootstrap_config_surface import build_bootstrap_config_surface
+    from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
+
+    # Telegram and HTTP must contend on the same revision claim.
+    claims = SQLiteIdempotencyStore(build_bootstrap_config_surface().api_idempotency_path)
+    programs = ProgramPublicationRegistry(event_store=event_store, idempotency_store=claims)
+    try:
+        text, rows = cg.program_editor(programs, arg, tenant_id=body["tenant_id"], business_id=scope,
+                                       actor=actor, decision_id=decision_id)
+    except (ValueError, KeyError, RuntimeError):
+        return "Проверьте поля и версию программы. Обновите список через /programs.", None
+    return text, markup(rows)
 
 
 def _program_lesson_complete(body, env, *, event_store, idempotency_path, arg):

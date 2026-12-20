@@ -33,19 +33,8 @@ from runtime.handler_impl.domains.business_catalog_ops import (
     EVENT_OPS,
     FOLLOWUP_OPS,
     PANEL_OPS,
-    PROMO_OPS,
-    XP_OPS,
-    _program_lesson_complete,
-    _retention,
-    _revenue_text,
-    _sales_ai,
-    _sales_inbound,
-    _slot_with_offering,
-    _visual,
-    _visual_publish,
-    channel_reminder_copies,
-    notification_preferences,
-    partner_quote_flow,
+    PROMO_OPS, XP_OPS, _program_lesson_complete, _retention, _revenue_text, _sales_ai, _sales_inbound,
+    _slot_with_offering, _visual, _visual_publish, channel_reminder_copies, notification_preferences, partner_quote_flow,
 )
 from runtime.handler_impl.domains.public_event_ops import MEDIA_OPS, PUB_OPS, VISUAL_OPS, _landing, media_op, public_event_op
 from runtime.handlers.delivery_contract import delivery_kwargs
@@ -383,19 +372,13 @@ def _viewer_id(body) -> int:
     return int(raw) if raw.isdigit() and len(raw) <= 19 else 0
 
 
-def _cat_replay(rows):
-    from application.business_flows import catalog as ct
-
-    return ct.replay(rows)
-
-
 def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=None, *, tz):
     """Owner cockpit screens (cpm:*) over the same projections; buttons re-enter this action."""
     # Keep this single import statement: each module is used only by the cockpit
     # projection, which has one canonical owner. Do not introduce ten imports.
     # isort: off
     from application.business_flows import (
-        admin as ad, bookings as bk, cockpit as cp,
+        admin as ad, bookings as bk, catalog as ct, cockpit as cp,
         cockpit_booking as cb, cockpit_events as ce, cockpit_money as cm,
         cockpit_sales as cs, event_series as es, partners as pt, sales as sl,
     )
@@ -414,7 +397,7 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
         external_product_facts=facts("business_admin@v1"),
         business_id=current_execution_business_id(),
         team=team or {},
-        catalog=_cat_replay(facts("business_admin@v1")),
+        catalog=ct.replay(facts("business_admin@v1")),
         timezone_name=tz,
         viewer_id=_viewer_id(body),
         connections=nc.messenger_connections(facts("business_admin@v1")),
@@ -565,6 +548,17 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         except (RuntimeError, ValueError):
             text, markup = "🔔 Настройки не сохранены. Попробуйте ещё раз.", None
         return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, reply_markup=markup)
+    if op == "programs":
+        actor, scope = required_str(body, "user_id"), str(body.get("business_id") or "")
+        allowed = member_businesses(event_store, tenant_id=tenant_id, actor=actor)
+        if not scope and len(allowed) == 1:
+            scope = next(iter(allowed))
+        if (scope not in allowed or current_execution_business_id() not in ("", None, scope)
+                or not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage")):
+            return done("Выберите доступный бизнес через /sales_business.")
+        text, markup = catalog_ops.program_screen(body, arg, event_store=event_store, actor=actor, scope=scope,
+            decision_id=env.decision.decision_id)
+        return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, reply_markup=markup)
     if op == "program_lesson_complete":
         return _program_lesson_complete(body, env, event_store=event_store, idempotency_path=organization_idempotency_path, arg=arg)
     if op in XP_OPS:
@@ -575,10 +569,10 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         from crm.customer_registry import CustomerRegistry
 
         def xp_done(text, change=None, markup=None):
-            if scope and change and (change.get("step") == "xp_bound" or change.get("step") == "xp_uiii_rights" and change.get("allowed") or change.get("observation")):
-                if not CustomerRegistry.is_active_customer(event_store, tenant_id=tenant_id, business_id=scope,
-                                                           customer_id=str(change.get("customer_id") or "")):
-                    return {"ok": False, "status": "rejected", "reason": "xp_customer_inactive"}
+            if (scope and change and (change.get("step") == "xp_bound" or change.get("step") == "xp_uiii_rights" and change.get("allowed") or change.get("observation"))
+                    and not CustomerRegistry.is_active_customer(event_store, tenant_id=tenant_id, business_id=scope,
+                                                           customer_id=str(change.get("customer_id") or ""))):
+                return {"ok": False, "status": "rejected", "reason": "xp_customer_inactive"}
             return send_tracked(body, effects, env, text=text, event_type="business_admin@v1" if change else None, event_payload=change, reply_markup=markup)
 
         try:
@@ -721,16 +715,11 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
     return done(ad.render_summary(st))
 
 
-def _markup(rows):
-    from application.business_flows import cockpit as cp
-
-    return cp.markup(rows)
-
-
 def handle_event_series(payload, effects, env, *, event_store, now_ms: int | None = None):
     """Warm-ups before booked events and opt-in sales follow-ups after them (event_series@v1)."""
     from application.business_flows import event_series as es
     from application.business_flows import event_wizard as wz
+    from application.business_flows.cockpit import markup as _markup
 
     body = require_mapping(payload or {})
     tenant_id, user_id = required_str(body, "tenant_id"), required_str(body, "user_id")
@@ -850,7 +839,12 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
     from config.env_flags import env_bool
 
     if op == "legacy_attribute":
-        from application.business_flows.projection import LEGACY_ATTRIBUTED, legacy_attribution, legacy_quarantine, legacy_quarantine_enabled
+        from application.business_flows.projection import (
+            LEGACY_ATTRIBUTED,
+            legacy_attribution,
+            legacy_quarantine,
+            legacy_quarantine_enabled,
+        )
         from application.business_flows.projection import flow_payloads as sales_payloads
         from core.admin.roles_read_model import tenant_owner
 

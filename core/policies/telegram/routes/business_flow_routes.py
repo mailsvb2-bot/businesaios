@@ -35,7 +35,7 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
     **_owner_routes("offer_ladder@v1", ladder_add="add", ladder="show"),
     **_owner_routes("business_ops_summary@v1", "cockpit", "outcomes", "economics", ops="show", attribution="trace",
         revenue_journey="journey"),
-    **_owner_routes("business_admin@v1", "setting", "customer_archive", "autopilot", "price", "pay", "refund",
+    **_owner_routes("business_admin@v1", "programs", "setting", "customer_archive", "autopilot", "price", "pay", "refund",
         "approvals", "posts", "audit", "post_add", "post_schedule", "post_unschedule", "post_publish",
         "post_retire", "approve", "reject", "revoke", "invites", "invite_new", "policy", "policy_draft",
         "policy_approve", "policy_revoke", "policy_check", "ad_draft", "ad_consent", "ad_edit", "directions",
@@ -104,6 +104,11 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     data = str(getattr(ctx, "callback_data", "") or "")
     cbq = str(getattr(ctx, "callback_query_id", "") or "").strip()
     ack = {"callback_query_id": cbq} if cbq else {}  # stop the Telegram button spinner
+    if data.startswith("prg:") and has_permission(ctx, "business_manage"):
+        if re.fullmatch(r"prg:(list(:[0-9]{1,6})?|(open|publish|archive):[a-f0-9-]{36}:[0-9]{1,9})", data):
+            return propose("business_admin@v1", {"user_id": user_id, "op": "programs", "arg": data[4:].replace(":", " "),
+                                                 **trusted_sales_business_scope(ctx), **ack})
+        return None
     if data.startswith(("cps:", "cpg:")) and has_permission(ctx, "business_manage"):
         if data == "cps:open":
             op, arg = "studio", ""
@@ -166,7 +171,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or direct or op.startswith("xp_") else {}
     if action == "bookings@v1":  # P5-7: owner ops may use the stored selection; customer ops verified ingress only
         scope = trusted_sales_business_scope(ctx, owner=owner_only or op == "home_owner")
-    if action == "event_series@v1" and op in {"brand", "studio", "studio_note", "stage_visual", "gen", "content_mode"}:
+    if op == "programs" or action == "event_series@v1" and op in {"brand", "studio", "studio_note", "stage_visual", "gen", "content_mode"}:
         scope = trusted_sales_business_scope(ctx)
         cap = 800
         if len(args) > cap:

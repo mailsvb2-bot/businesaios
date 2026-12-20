@@ -459,3 +459,65 @@ def process_text(view: dict[str, Any]) -> str:
     on = ", ".join(k for k, v in {**view["mechanics"], **view["ai_profile"]}.items() if v) or "—"
     tail = f"\nОчистка после: {view['purge_after_ms']} ms" if view["purge_after_ms"] else ""
     return f"⚙️ Процесс «{view['title']}»: {label[view['state']]}\nМеханики: {on}{tail}"
+
+
+def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id):
+    """Owner catalogue UI. Revisions and all mutations belong to ProgramPublicationRegistry."""
+    from hashlib import sha256
+
+    scope = dict(tenant_id=tenant_id, business_id=business_id)
+    key = sha256(f"{decision_id}|{arg}".encode()).hexdigest()
+    write = dict(**scope, actor_id=actor, idempotency_key=key)
+    verb, _, tail = (arg or "list").partition(" ")
+    nav = [[("📚 Программы", "prg:list"), ("Управление", "cpm:manage")]]
+    if verb == "list":
+        page = int(tail or 0)
+        if not 0 <= page <= 999999:
+            raise ValueError
+        items = programs.list_drafts(**scope) + programs.list_for_business(**scope, limit=100)
+        rows = [[(("✏️ " if x["status"] == "draft" else "📗 ") + x["title"][:45],
+                  f"prg:open:{x['id']}:{x.get('revision', 1)}")] for x in items[page * 8:page * 8 + 8]]
+        if page:
+            rows.append([("Назад", f"prg:list:{page-1}")])
+        if len(items) > page * 8 + 8:
+            rows.append([("Далее", f"prg:list:{page+1}")])
+        return f"📚 Программы · {business_id}\n✏️ Черновики и 📗 опубликованные\nСоздать — /programs new Название", rows + [nav[0][1:]]
+    if verb == "new":
+        row = programs.create_draft(**write, title=tail, lessons=[])
+    else:
+        header, *fields = (x.strip() for x in tail.split("|", 4 if verb == "edit" else 3))
+        pid, version = header.split()
+        row = programs.get(**scope, program_id=pid)
+        change = dict(**write, program_id=pid, expected_revision=int(version))
+        if verb in {"publish", "archive"} and not fields:
+            row = programs.change_draft(**change, action=verb)
+        elif verb in {"add", "edit", "remove", "rename"}:
+            lessons, title = list(row["lessons"]), row["title"]
+            if verb == "rename":
+                title, = fields
+            else:
+                index = len(lessons) if verb == "add" else int(fields.pop(0) if fields else "0") - 1
+                if verb != "add" and not 0 <= index < len(lessons):
+                    raise ValueError
+                if verb == "remove" and not fields:
+                    lessons.pop(index)
+                elif verb in {"add", "edit"}:
+                    item = dict(zip(("title", "content_kind", "content_ref"), fields, strict=True))
+                    lessons[index:index+1] = [{**(lessons[index] if verb == "edit" else {}), **item}]
+                else:
+                    raise ValueError
+                lessons = [dict(x, position=i) for i, x in enumerate(lessons, 1)]
+            row = programs.change_draft(**change, action="save", lessons=lessons, title=title)
+        elif verb != "open":
+            raise ValueError
+    lessons = row["lessons"]
+    text = f"📚 {row['title']} · уроков {len(lessons)}\n" + "\n".join(f"{x['position']}. {x['title']}" for x in lessons)[:2700]
+    if row["status"] != "draft":
+        return text + ("\nВ архиве" if row["status"] == "archived" else "\nОпубликовано в каталоге. Рассылка не запускалась."), nav
+    ref = f"{row['id']} {row['revision']}"
+    text += (f"\nЧерновик · /programs add {ref} | Урок | text | Содержание"
+             f"\n/programs rename {ref} | Название\nВиды материалов — text, link, video, image, document, task, mixed, audio.")
+    if lessons:
+        text += f"\n/programs edit {ref} | 1 | Урок | link | https://example.org\n/programs remove {ref} | 1"
+    actions = ([("Опубликовать", "publish")] if lessons else []) + [("В архив", "archive")]
+    return text, [[(label, f"prg:{op}:{row['id']}:{row['revision']}") for label, op in actions], *nav]

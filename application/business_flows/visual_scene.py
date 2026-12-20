@@ -25,28 +25,6 @@ _LIST_FIELDS = ("initial_state", "actions", "transition", "final_state", "explic
 _PLANNER_KEYS = {"topology", "primary_subject", "cause", *_LIST_FIELDS}
 _CONTRACT_KEYS = {"version", "required_evidence", "forbidden", *_PLANNER_KEYS}
 _ACTION_FLAGS = {"listening", "watching", "reading", "using", "holding", "eating_or_drinking", "generic_action"}
-_FLAG_ACTIONS = (
-    ("listening", "listening", "visible audio interaction"),
-    ("watching", "watching", "visible gaze connected to viewed source"),
-    ("reading", "reading", "visible readable-material interaction"),
-    ("using", "using requested object", "physical interaction with requested object"),
-    ("holding", "holding requested object", "requested object visibly held"),
-    ("eating_or_drinking", "eating or drinking", "requested consumption action visible"),
-)
-_PRIORITY = (
-    "requested presentation or style change visibly applied",
-    "subject and scene content preserved across presentation change",
-    "visual presentation transition readable within the same scene",
-    "subject shown once in one coherent scene",
-    "same subject identity across stages",
-    "requested changed qualities visibly readable",
-    "requested final state visibly different",
-    "causal action visible together with the changed qualities",
-    "causal action connected to change",
-    "same environment across replacement",
-    "replacement action or before/after relation visible",
-    "requested chronology visible",
-)
 
 
 class ChatClient(Protocol):
@@ -134,7 +112,8 @@ def _topology(flags: tuple[str, ...]) -> str:
 
 def _prioritized(evidence: list[str]) -> tuple[str, ...]:
     unique = list(dict.fromkeys(evidence))
-    ordered = [i for i in _PRIORITY if i in unique] + [i for i in unique if i not in _PRIORITY]
+    priority = studio_catalog()["priority"]
+    ordered = [i for i in priority if i in unique] + [i for i in unique if i not in priority]
     return tuple(ordered[:_MAX_ITEMS])
 
 
@@ -144,8 +123,8 @@ def fallback_scene_contract(*, request: str, semantic_flags: tuple[str, ...]) ->
     flags = set(semantic_flags)
     evidence: list[str] = []
     forbidden = ["unrelated subject", "unrequested readable text"]
-    actions = [a for f, a, _ in _FLAG_ACTIONS if f in flags]
-    evidence += [e for f, _, e in _FLAG_ACTIONS if f in flags]
+    actions = [a for f, a, _ in studio_catalog()["flag_actions"] if f in flags]
+    evidence += [e for f, _, e in studio_catalog()["flag_actions"] if f in flags]
     transition: list[str] = []
     if "presentation_change" in flags:
         evidence += [

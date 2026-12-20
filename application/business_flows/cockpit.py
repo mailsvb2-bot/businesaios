@@ -6,8 +6,11 @@ snapshots, normalise navigation (parent Back + Home). Delivery is the executor's
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
+from functools import cache
+from pathlib import Path
 from typing import Any
 
 from application.business_flows import cockpit_booking as _cb
@@ -22,35 +25,14 @@ HOME = ("🏠 Главное меню", "cpm:menu")
 _ADD_TIME = ("🕒 Добавить свободное время", "cpm:bk-open")
 
 # screen -> parent screen (donor _NATIVE_PARENT_COMMANDS, limited to screens this port renders)
-PARENTS: dict[str, str] = {
-    "work": "cpm:menu",
-    "today": "cpm:work",
-    "bookings": "cpm:work",
-    "growth": "cpm:menu",
-    "growth-now": "cpm:growth",
-    "partners": "cpm:growth",
-    "ladder": "cpm:growth",
-    "manage": "cpm:menu",
-    "messengers": "cpm:manage",
-    "connections": "cpm:manage",
-    "switch": "cpm:messengers",
-    "growth-an": "cpm:growth",
-    "money": "cpm:work",
-    "services": "cpm:manage",
-    "calendar": "cpm:work",
-    "customers": "cpm:work",
-    "customer": "cpm:customers:0",
-    "cust-time": "cpm:customers:0",
-    "events": "cpm:work",
-    "automation": "cpm:manage",
-    "settings": "cpm:manage",
-    "team": "cpm:manage",
-    "member": "cpm:team:0",
+PARENTS = {
+    **dict.fromkeys(("work", "growth", "manage"), "cpm:menu"),
+    **dict.fromkeys(("today", "bookings", "money", "calendar", "customers", "events"), "cpm:work"),
+    **dict.fromkeys(("growth-now", "partners", "ladder", "growth-an"), "cpm:growth"),
+    **dict.fromkeys(("messengers", "connections", "services", "automation", "settings", "team"), "cpm:manage"),
+    "switch": "cpm:messengers", "customer": "cpm:customers:0", "cust-time": "cpm:customers:0", "member": "cpm:team:0",
+    **_cs.PARENTS, **_cb.PARENTS, **_cm.PARENTS, **_ce.PARENTS,
 }
-PARENTS.update(_cs.PARENTS)
-PARENTS.update(_cb.PARENTS)
-PARENTS.update(_cm.PARENTS)
-PARENTS.update(_ce.PARENTS)
 
 
 @dataclass(frozen=True)
@@ -176,21 +158,19 @@ def today_metrics(s: Snapshot) -> list[tuple[str, str, int]]:
     return out
 
 
+@cache
+def _menus() -> dict:
+    return json.loads((Path(__file__).resolve().parents[2] / "config" / "cockpit_menus.json").read_text(encoding="utf-8"))
+
+
 def _screen(parsed: Parsed, s: Snapshot) -> tuple[str, list[list[tuple[str, str]]]]:
     a = parsed.action
+    if a in _menus():
+        title, buttons = _menus()[a]
+        return title, _rows(*buttons)
     if a == "menu":
         return f"🏠 {s.business}\n\nВыберите раздел.", _rows(
             ("📋 Работа", "cpm:work"), ("📈 Рост", "cpm:growth"), ("⚙️ Управление", "cpm:manage")
-        )
-    if a == "work":
-        return "📋 Работа\n\nСегодняшняя сводка и запись клиентов.", _rows(
-            ("📊 Что сегодня", "cpm:today"),
-            ("📅 Запись", "cpm:bookings:0"),
-            ("🗓 Календарь", "cpm:calendar"),
-            ("👥 Клиенты", "cpm:customers:0"),
-            ("🎤 Встречи и серии", "cpm:events"),
-            ("💳 Деньги", "cpm:money"),
-            ("💬 Продажи", "cpm:sales"),
         )
     if a == "today":
         booked = [x for x in s.slots if x.status == "booked"]
@@ -206,14 +186,6 @@ def _screen(parsed: Parsed, s: Snapshot) -> tuple[str, list[list[tuple[str, str]
             return "📅 Запись\n\nОткрытого времени нет. Добавьте слот: /add_slot", _rows(_ADD_TIME)
         lines, nav, foot = _paged(s.slots, page_number(parsed.args), "bookings", s.fmt_slot)
         return "📅 Запись\n\n" + "\n".join(lines) + foot, [*_rows(_ADD_TIME), *nav]
-    if a == "growth":
-        return "📈 Рост\n\nПартнёры и лестница предложений.", _rows(
-            ("🧭 Что делать сейчас", "cpm:growth-now"),
-            ("🤝 Партнёры", "cpm:partners:0"), ("🪜 Лестница предложений", "cpm:ladder"),
-            ("📈 Отчёт о росте", "cpm:growth-report"), ("📊 Аналитика 7/30 дн.", "cpm:growth-an:7"),
-            ("📣 Рекламные каналы", "cp:section:ad-channels"),
-            ("🧠 AI Growth Strategy", "growth:menu"),
-        )
     if a == "partners":
         if not s.partners:
             return "🤝 Партнёры\n\nБаза пуста. Добавьте: /partner_add", []
@@ -222,16 +194,6 @@ def _screen(parsed: Parsed, s: Snapshot) -> tuple[str, list[list[tuple[str, str]
     if a == "ladder":
         body = "\n".join(f"{i}. {x.title}" for i, x in enumerate(s.steps, 1)) or "Ступеней нет. Добавьте: /ladder_add"
         return "🪜 Лестница предложений\n\n" + body, []
-    if a == "manage":
-        return "⚙️ Управление", _rows(
-            ("💬 Мессенджеры", "cpm:messengers"),
-            ("🧾 Услуги и цены", "cpm:services"),
-            ("🤖 Автоматизация", "cpm:automation"),
-            ("🎨 Фирменный стиль", "cpb:open"),
-            ("🖼 Студия изображений", "cps:open"),
-            ("🔧 Настройки", "cpm:settings"),
-            ("👥 Команда", "cpm:team:0"),
-        )
     if a in _cs.PARENTS:
         return _cs.screen(a, parsed.args, s.sales, now_ms=s.now_ms)
     if a in _cb.PARENTS:
