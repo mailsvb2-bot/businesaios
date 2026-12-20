@@ -117,26 +117,17 @@ class ProgramPublicationRegistry:
         self._events = event_store
         self._customers = customer_registry
         self._paid_access_authority = paid_access_authority
-        self._writer = EventFactLifecycleWriter(
-            event_store=event_store, idempotency_store=idempotency_store,
-            namespace="phase18_program_publication", source=_SOURCE,
-            id_prefix="program-publication",
-        )
-        self._enrollment_writer = EventFactLifecycleWriter(
-            event_store=event_store, idempotency_store=idempotency_store,
-            namespace="phase18_program_enrollment", source=_ENROLL_SOURCE,
-            id_prefix="program-enrollment",
-        )
-        self._completion_writer = EventFactLifecycleWriter(
-            event_store=event_store, idempotency_store=idempotency_store,
-            namespace="phase18_program_lesson_completion", source=_COMPLETION_SOURCE,
-            id_prefix="program-lesson-completion",
-        )
-        self._delivery_writer = EventFactLifecycleWriter(
-            event_store=event_store, idempotency_store=idempotency_store,
-            namespace="phase18_program_lesson_provider_observation", source=_DELIVERY_SOURCE,
-            id_prefix="program-lesson-provider-outcome",
-        )
+
+        def writer(namespace, source, prefix):
+            return EventFactLifecycleWriter(event_store=event_store, idempotency_store=idempotency_store,
+                                            namespace=namespace, source=source, id_prefix=prefix)
+
+        self._writer = writer("phase18_program_publication", _SOURCE, "program-publication")
+        self._enrollment_writer = writer("phase18_program_enrollment", _ENROLL_SOURCE, "program-enrollment")
+        self._completion_writer = writer("phase18_program_lesson_completion", _COMPLETION_SOURCE, "program-lesson-completion")
+        self._delivery_writer = writer("phase18_program_lesson_provider_observation", _DELIVERY_SOURCE, "program-lesson-provider-outcome")
+
+    materials_enabled = staticmethod(_materials_enabled)
 
     def bind_paid_access_authority(self, authority: Any) -> None:
         """One-time server boot binding, before API routes become reachable.
@@ -497,6 +488,19 @@ class ProgramPublicationRegistry:
         if authority(**scope) is not True:
             raise RuntimeError("program_paid_entitlement_not_verified")
 
+    def _active_customer(self, tenant_id, business_id, customer_id):
+        if self._customers is None:
+            raise RuntimeError("enrollment_canonical_customer_owner_unavailable")
+        try:
+            customer = self._customers.get_customer(
+                tenant_id=tenant_id, business_id=business_id, customer_id=customer_id,
+            )
+        except CustomerNotFound as exc:
+            raise KeyError("enrollment_customer_not_found") from exc
+        if customer.customer.status is not CustomerStatus.ACTIVE:
+            raise RuntimeError("enrollment_customer_not_active")
+        return customer
+
     def enroll_customer(
         self, *, tenant_id: str, business_id: str, actor_id: str,
         program_id: str, customer_id: str,
@@ -516,16 +520,7 @@ class ProgramPublicationRegistry:
         program = self.get(**scope)
         if program["status"] != "active":
             raise RuntimeError("enrollment_program_not_active")
-        if self._customers is None:
-            raise RuntimeError("enrollment_canonical_customer_owner_unavailable")
-        try:
-            customer = self._customers.get_customer(
-                tenant_id=tenant_id, business_id=business_id, customer_id=customer_id,
-            )
-        except CustomerNotFound as exc:
-            raise KeyError("enrollment_customer_not_found") from exc
-        if customer.customer.status is not CustomerStatus.ACTIVE:
-            raise RuntimeError("enrollment_customer_not_active")
+        self._active_customer(tenant_id, business_id, customer_id)
         identity = str(uuid5(NAMESPACE_URL,
             f"businessaios:phase18:enrollment:{tenant_id}:{business_id}:{program_id}:{customer_id}",
         ))
@@ -800,17 +795,7 @@ class ProgramPublicationRegistry:
             tenant_id=tenant_id, business_id=business_id,
             program_id=program_id, customer_id=enrollment["customer_id"], enrollment=enrollment,
         )
-        if self._customers is None:
-            raise RuntimeError("enrollment_canonical_customer_owner_unavailable")
-        try:
-            customer = self._customers.get_customer(
-                tenant_id=tenant_id, business_id=business_id,
-                customer_id=enrollment["customer_id"],
-            )
-        except CustomerNotFound as exc:
-            raise KeyError("enrollment_customer_not_found") from exc
-        if customer.customer.status is not CustomerStatus.ACTIVE:
-            raise RuntimeError("enrollment_customer_not_active")
+        customer = self._active_customer(tenant_id, business_id, enrollment["customer_id"])
         identities = [
             identity for identity in customer.identities
             if identity.channel == channel

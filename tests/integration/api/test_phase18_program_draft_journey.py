@@ -236,6 +236,19 @@ def test_telegram_program_builder_to_workspace_api(tmp_path, monkeypatch):
                 "title": "Цвета онлайн", "lessons": lessons}
         assert client.post(f"{drafts}/{pid}", headers=headers, json=save).status_code == 200
         assert "Проверьте" in route(old_publish)
+        flag = "BAI_PROGRAM_LESSON_MATERIALS_ENABLED"
+        monkeypatch.setenv(flag, "0")
+        attach = f"/programs attach {pid} 10 | 2 | Заметка | text | Освещение"
+        assert "Проверьте" in route(attach)
+        monkeypatch.setenv(flag, "1")
+        assert "Проверьте" in route(attach.replace("text", "audio"))
+        assert "Цвета онлайн" in route(attach)
+        assert "Проверьте" in route(attach)
+        assert "Цвета онлайн" in route(f"/programs attach {pid} 11 | 2 | Справочник | link | https://example.org/colors")
+        assert "Проверьте" in route(f"/programs detach {pid} 12 | 2 | 0")
+        assert "Цвета онлайн" in route(f"/programs detach {pid} 12 | 2 | 1")
+        preview = route(f"/programs view {pid} 13 | 2")
+        assert "1. Справочник" in preview and "Заметка" not in preview and "/programs detach" in preview
         assert "Цвета онлайн" in route(opened)
         publish = button("publish")
         assert "Опубликовано" in route(publish)
@@ -253,6 +266,7 @@ def test_telegram_program_builder_to_workspace_api(tmp_path, monkeypatch):
         assert unsupported.status_code == 409 and unsupported.json()["detail"] == "program_lesson_media_delivery_not_connected"
         plan = client.get(lessons_url + "/2/send-plan?channel=telegram", headers=headers).json()
         assert "https://example.org" in plan["text"] and "Цвета онлайн" in plan["text"]
+        assert "Справочник: https://example.org/colors" in plan["text"] and "Освещение" not in plan["text"]
         assert plan["recipient"] == "123456789" and plan["execution_allowed"] is False
         route("/programs new Другой")
         assert "В архиве" in route(button("archive"))

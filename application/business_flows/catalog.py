@@ -485,13 +485,13 @@ def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id)
     if verb == "new":
         row = programs.create_draft(**write, title=tail, lessons=[])
     else:
-        header, *fields = (x.strip() for x in tail.split("|", 4 if verb == "edit" else 3))
+        header, *fields = (x.strip() for x in tail.split("|", 4 if verb in {"edit", "attach"} else 3))
         pid, version = header.split()
         row = programs.get(**scope, program_id=pid)
         change = dict(**write, program_id=pid, expected_revision=int(version))
         if verb in {"publish", "archive"} and not fields:
             row = programs.change_draft(**change, action=verb)
-        elif verb in {"add", "edit", "remove", "rename", "delete", "view", "up", "down"}:
+        elif verb in {"add", "edit", "remove", "rename", "delete", "view", "up", "down", "attach", "detach"}:
             lessons, title = list(row["lessons"]), row["title"]
             if verb == "rename":
                 title, = fields
@@ -507,10 +507,16 @@ def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id)
                     if verb == "remove":
                         return f"Удалить урок «{item['title']}»?", [[("Удалить", f"prg:delete:{ref}:{index+1}"), ("Отмена", f"prg:view:{ref}:{index+1}")]]
                     text = f"{index+1}. {item['title']}\n{item['content_kind']}\n{item['content_ref']}"
+                    for material in item.get("materials", []):
+                        text += f"\n+ {material['position']}. {material['title'][:45]} ({material['content_kind']})"
                     moves = [("Назад", "view", index), ("Далее", "view", index+2)]
                     rows = [[(label, f"prg:{op}:{ref}:{n}") for label, op, n in moves if 1 <= n <= len(lessons)]]
                     if row["status"] == "draft":
                         text += f"\n/programs edit {header} | {index+1} | Название | text | Содержание"
+                        if programs.materials_enabled():
+                            text += f"\n/programs attach {header} | {index+1} | Название | link | https://…"
+                            if item.get("materials"):
+                                text += f"\n/programs detach {header} | {index+1} | номер материала"
                         rows.append([(label, f"prg:{op}:{ref}:{index+1}") for label, op, ok in
                                      (("↑", "up", index > 0), ("↓", "down", index+1 < len(lessons)), ("Удалить", "remove", True)) if ok])
                     return text, [r for r in rows if r] + [back]
@@ -521,6 +527,19 @@ def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id)
                     if not 0 <= target < len(lessons):
                         raise ValueError
                     lessons[index], lessons[target] = lessons[target], lessons[index]
+                elif verb in {"attach", "detach"} and programs.materials_enabled():
+                    lesson = dict(lessons[index])
+                    materials = list(lesson.pop("materials", []))
+                    if verb == "attach":
+                        materials.append(dict(zip(("title", "content_kind", "content_ref"), fields, strict=True)))
+                    else:
+                        number, = fields
+                        if not 1 <= int(number) <= len(materials):
+                            raise ValueError
+                        materials.pop(int(number) - 1)
+                    if materials:
+                        lesson["materials"] = [dict(m, position=i) for i, m in enumerate(materials, 1)]
+                    lessons[index] = lesson
                 elif verb in {"add", "edit"}:
                     item = dict(zip(("title", "content_kind", "content_ref"), fields, strict=True))
                     lessons[index:index+1] = [{**(lessons[index] if verb == "edit" else {}), **item}]
