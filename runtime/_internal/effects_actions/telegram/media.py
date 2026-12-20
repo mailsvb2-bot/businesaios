@@ -77,14 +77,8 @@ def _resolve_business_scope(explicit_business_id: str) -> str:
 
 
 def send_audio_effect(
-    effects: Any,
-    *,
-    decision_id: str,
-    correlation_id: str,
-    tenant_id: str,
-    business_id: str = "",
-    user_id: str,
-    path: str,
+    effects: Any, *, decision_id: str, correlation_id: str, tenant_id: str,
+    business_id: str = "", user_id: str, path: str,
     kind: str = "voice",
     caption: str | None = None,
     callback_query_id: str | None = None,
@@ -252,15 +246,9 @@ def photo_delivery_enabled() -> bool:
 
 
 def send_photo_effect(
-    effects: Any,
-    *,
-    decision_id: str,
-    correlation_id: str,
-    tenant_id: str,
-    business_id: str = "",
-    user_id: str,
-    path: str,
-    visual_job_id: str = "",
+    effects: Any, *, decision_id: str, correlation_id: str, tenant_id: str,
+    business_id: str = "", user_id: str, path: str,
+    visual_job_id: str = "", render_preview: tuple[Any, str] | None = None,
     caption: str | None = None,
     channel: str = "telegram",
 ) -> dict[str, Any]:
@@ -280,7 +268,7 @@ def send_photo_effect(
     resolved = _resolve_business_scope(business_id)
     if selected != "telegram" and not resolved:
         return _result(ok=False, meta={**base, "error": "NATIVE_BUSINESS_ID_REQUIRED", "delivery_finalized": False}, action_type="messaging.send_photo")
-    if visual_job_id:
+    if visual_job_id or render_preview is not None:
         from pathlib import Path
         from tempfile import TemporaryDirectory
 
@@ -291,7 +279,7 @@ def send_photo_effect(
             raise ValueError("invalid_visual_delivery_scope")
         with TemporaryDirectory() as folder:
             photo = Path(folder) / "preview.jpg"
-            photo.write_bytes(visual_image_bytes(visual_job_id, tenant, effects.http_transport))
+            photo.write_bytes(visual_image_bytes(visual_job_id, tenant, effects.http_transport, render_preview))
             normalize_image(photo, repair_blank_bands=False)
             ok, meta = telegram_send_photo_transport(effects, chat_id=str(user_id), photo_url=str(photo), caption=caption)
     elif selected == "telegram":

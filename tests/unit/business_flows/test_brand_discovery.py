@@ -437,3 +437,98 @@ def test_ad_project_from_menu_uses_confirmed_business_brand_and_frozen_copy(flow
     assert "#AABBCC" not in other and "strict" not in other and "Интенсив" not in other
     steps = [e["payload"].get("step") for e in flow.store.events]
     assert steps.count("eap_created") == 2 and "approval_requested" not in steps
+
+
+@pytest.mark.parametrize(("fmt", "size"), [("square", (1080, 1080)), ("feed", (1080, 1350)),
+                                         ("story", (1080, 1920)), ("landscape", (1200, 628))])
+def test_scoped_ad_preview_uses_existing_job_and_checks_render_before_photo(flow, monkeypatch, fmt, size):
+    import hashlib
+    from io import BytesIO
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from PIL import Image
+
+    from runtime._internal.effects_actions.telegram import media
+
+    _open_business(flow, "a")
+    _open_business(flow, "b")
+    monkeypatch.setenv("VISUAL_GATEWAY_URL", "https://gateway.invalid")
+    monkeypatch.setenv("VISUAL_GATEWAY_TOKEN", "test-token")
+    monkeypatch.setattr(media, "assert_called_from_executor", lambda: None)
+    monkeypatch.setattr(media, "assert_event_log_tenant", lambda log, tenant_id, operation: tenant_id)
+    flow.effects.event_log = Mock()
+    flow.effects.send_photo = lambda **kw: media.send_photo_effect(flow.effects, **kw)
+    flow.effects.generate_visual_creative = Mock(return_value={"job": {"id": "job1", "status": "succeeded"}})
+    _route(flow, "/event_content e | warmup | text_with_image")
+    submit = _route(flow, "/event_visual_prep e | warmup | k | Курс | Встреча").splitlines()[-1]
+    assert "job1" in _route(flow, submit)
+    _route(flow, "/ad_draft Курс | Новая группа | https://example.org", admin=True)
+    _route(flow, "cp:section:adproject")
+    _route(flow, _button(flow, "eap:create"))
+    show = _button(flow, "eap:show")
+    pid = show.split(":")[-1]
+    assert "готовая задача" in _route(flow, f"/adproject bind {pid} | stranger")
+    _route(flow, f"/adproject bind {pid} | job1")
+    _route(flow, show)
+    def select():
+        return next(b["callback_data"] for row in flow.effects.sent[-1]["reply_markup"]["inline_keyboard"]
+                    for b in row if b["callback_data"].endswith(":" + fmt))
+
+    preview = select()
+    assert "Не получилось" in _route(flow, preview, "b")
+    monkeypatch.delenv(media.PHOTO_DELIVERY_ENV, raising=False)
+    assert "выключена" in _route(flow, preview)
+    monkeypatch.setenv(media.PHOTO_DELIVERY_ENV, "1")
+    rendered, uploaded, requests = BytesIO(), [], []
+    Image.new("RGB", size, "blue").save(rendered, "PNG")
+    content = rendered.getvalue()
+    asset = dict(format_id=fmt, kind="image", asset_ready=True, width=size[0], height=size[1], mime_type="image/png",
+                 sha256=hashlib.sha256(content).hexdigest())
+    pack = dict(id="pack1", scope_id="other", source_job_id="job1", status="succeeded", assets=[asset])
+
+    async def render(*, url, headers, data, timeout_s):
+        assert url == "https://gateway.invalid/v1/creative/render-packs"
+        assert data["source_job_id"] == "job1" and data["scope_id"] == "t1" and data["formats"] == [fmt]
+        requests.append(data)
+        return SimpleNamespace(status=200, json=pack)
+
+    def download(*, url, headers, limit):
+        assert url == f"https://gateway.invalid/v1/creative/render-packs/pack1/content/{fmt}?scope_id=t1"
+        return content
+
+    def send(fx, *, chat_id, photo_url, caption):
+        assert chat_id == "u1"
+        with Image.open(photo_url) as image:
+            assert image.format == "JPEG" and image.size == size
+        uploaded.append(Path(photo_url))
+        return True, {"external_id": "123", "delivery_finalized": True}
+
+    flow.effects.http_transport = SimpleNamespace(post_json=render, get_bytes=download)
+    monkeypatch.setattr(media, "telegram_send_photo_transport", send)
+    assert "не подтверждён" in _route(flow, preview)
+    pack.update(scope_id="t1", source_job_id="another")
+    assert "не подтверждён" in _route(flow, preview)
+    pack.update(source_job_id="job1")
+    asset["sha256"] = "0"*64
+    assert "не подтверждён" in _route(flow, preview) and not uploaded
+    asset["sha256"] = hashlib.sha256(content).hexdigest()
+    assert "Макет доставлен" in _route(flow, preview)
+    assert len({r["idempotency_key"] for r in requests}) == 1
+    assert requests[-1]["composition"]["headline"] == "Курс"
+    assert len(uploaded) == 1 and not uploaded[0].exists()
+    _route(flow, f"/adproject edit {pid} | Другой курс")
+    assert "актуальную" in _route(flow, preview)
+    _route(flow, show)
+    assert "Макет доставлен" in _route(flow, select())
+    assert requests[-1]["idempotency_key"] != requests[0]["idempotency_key"]
+    _route(flow, show)
+    flow.effects.send_photo = Mock(return_value={"ok": True, "status": "verified", "meta": {"delivery_finalized": False}})
+    assert "Доставка макета не подтверждена" in _route(flow, select())
+    flow.effects.generate_visual_creative.assert_called_once()
+    flow.effects.poll_visual_creative = lambda **kw: {"job": {"scope_id": "t1", "id": "job1", "status": "succeeded",
+                                                                "asset_ready": False, "kind": "image"}}
+    assert "устарел" in _route(flow, f"/adproject render {pid}")
+    assert "устарел" in _route(flow, preview)
+    flow.effects.send_photo.assert_called_once()

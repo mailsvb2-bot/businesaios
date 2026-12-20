@@ -113,6 +113,9 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
         if owner and not has_permission(ctx, "business_manage"):
             return None
         return propose("event_series@v1", {"user_id": user_id, "op": "pub_" + verb, "arg": slug, **trusted_sales_business_scope(ctx, owner=owner), **ack})
+    if re.fullmatch(r"eap:p:[a-f0-9-]{36}:[0-9]{1,9}:(square|feed|story|landscape)", data) and has_permission(ctx, "business_manage"):
+        return propose("event_series@v1", {"user_id": user_id, "op": "adproject", "arg": "preview " + data[6:].replace(":", " | "),
+                                           **trusted_sales_business_scope(ctx), **ack})
     if re.fullmatch(r"eap:(create:addraft_[a-f0-9]{16}|show:[a-f0-9-]{36}|list:[0-9]{1,6})", data) and has_permission(ctx, "business_manage"):
         return propose("event_series@v1", {"user_id": user_id, "op": "adproject", "arg": data[4:].replace(":", " "),
                                            **trusted_sales_business_scope(ctx), **ack})

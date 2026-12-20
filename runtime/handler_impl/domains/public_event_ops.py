@@ -397,16 +397,49 @@ def _adproject_op(arg, *, body, effects, env, facts, done, now_ms, put):
         return put(f"🎨 Проект {v.id}: «{v.headline}» ({v.status}, r{v.revision})\n/adproject show {v.id}", fs, [[("Посмотреть макет", f"eap:show:{v.id}")]])
     pid = p[0]
     v = am.get_project(projects, member, pid)
+    if verb in {"show", "preview"} and v.status == "source_expired":
+        return put(f"Проект {v.id}: source_expired. Источник устарел. /adproject new_source {v.id}", [])
     if verb == "show":
+        rows = [[(label, f"eap:p:{v.id}:{v.revision}:{fmt}") for label, fmt in group] for group in (
+            (("Квадрат", "square"), ("Лента", "feed")), (("История", "story"), ("Горизонтальный", "landscape"))
+        )] if v.kind == "image" and v.source_job_id else []
+        hint = "Предпросмотр без публикации" if rows else f"Источник из студии — /adproject bind {v.id} | код задачи"
         return put(f"🎨 Проект {v.id}: {v.status}, r{v.revision}, источник: {v.source_job_id or '—'}\n{v.headline}\n{v.body}\n"
                    f"{v.cta} · {v.layout} · {v.font_preset} · {' '.join(v.brand().values())}\n"
-                   f"/adproject edit {v.id} | Заголовок | Текст | Кнопка | Макет | Шрифт", [])
+                   f"/adproject edit {v.id} | Заголовок | Текст | Кнопка | Макет | Шрифт\n{hint}", [], rows + [[("К макетам", "cp:section:adproject")]])
+    if verb in {"bind", "preview"} and body.get("business_id"):
+        from application.business_flows import event_series as es
+        from application.business_flows import visual_creatives as vc
+
+        scoped = ap.business_facts(facts("event_series@v1"), body["business_id"])
+        job_id = p[1] if verb == "bind" and len(p) == 2 else v.source_job_id
+        if not job_id or not any(r.member_id == member and r.source_job_id == job_id and r.status in {"succeeded", "delivered"}
+                                 for r in vc.gen_replay(es.expand(scoped)).values()):
+            return put("Нужна готовая задача из вашей студии в этом бизнесе.", [])
+    if verb == "preview":
+        if not body.get("business_id") or v.kind != "image" or len(p) != 3 or p[1] != str(v.revision) or p[2] not in am.GOAL_FORMATS:
+            return put("Откройте актуальную версию макета.", [])
+        if (body.get("channel") or "telegram") != "telegram":
+            return put("Предпросмотр доступен в Telegram.", [])
+        started = put("Подготавливаю макет без публикации.", [])
+        if not started.get("ok"):
+            return started
+        try:
+            out = effects.send_photo(**_ids(body, env), user_id=member, business_id=body["business_id"], path="",
+                                     visual_job_id=v.source_job_id, render_preview=(v, p[2]), caption=f"{v.headline} · {p[2]}")
+        except (OSError, ValueError, RuntimeError, TimeoutError):
+            return put("Предпросмотр не подтверждён. Проверьте исходник и чат.", [])
+        if isinstance(out, dict) and out.get("status") == "dry_run":
+            return put("Выдача фото выключена.", [])
+        if isinstance(out, dict) and out.get("status") == "verified" and out.get("ok") and (out.get("meta") or {}).get("delivery_finalized"):
+            return put("Макет доставлен. Реклама не запускалась.", [])
+        return put("Доставка макета не подтверждена.", [])
     kw = {"publication_status": pub(v.publication_job_id), "now_ms": now_ms}
     if verb == "edit" and 2 <= len(p) <= 6:  # id | headline | body | cta | layout | font   (empty = keep)
         f = dict(zip(("headline", "body", "cta", "layout", "preset"), (x or None for x in p[1:6]), strict=False))
         v, fs = am.update_composition(projects, member, pid, **f, **kw)
-    elif verb == "bind":
-        v, fs = am.bind_source(projects, member, pid, p[1] if len(p) > 1 else "", **kw)
+    elif verb == "bind" and len(p) == 2:
+        v, fs = am.bind_source(projects, member, pid, p[1], **kw)
     elif verb == "new_source":
         v, fs = am.prepare_source(projects, member, pid, **kw)
     elif verb == "finish":
@@ -415,7 +448,7 @@ def _adproject_op(arg, *, body, effects, env, facts, done, now_ms, put):
         return _adproject_render(v, p, projects, member, body, effects, env, done, now_ms, put)
     else:
         raise ValueError("формат: /adproject create|show|edit|bind|new_source|finish|render ...")
-    return put(f"🎨 Проект {v.id}: {v.status}, r{v.revision}", fs)
+    return put(f"🎨 Проект {v.id}: {v.status}, r{v.revision}", fs, [[("Посмотреть макет", f"eap:show:{v.id}")]])
 
 
 def _poll_job(effects, body, env, job_id, kind):
@@ -445,8 +478,7 @@ def _adproject_render(v, p, projects, member, body, effects, env, done, now_ms, 
         return put(f"⚠️ Источник устарел ({exc}). Новый источник: /adproject new_source {v.id}", fs)
     except am.EditableAdError as exc:
         return put(f"⚠️ Рендер не готов: {exc}", [])
-    return put(f"🎨 Источник готов, ключ рендера {am.render_key(v, formats)[-12:]}. Наложение текста выполняет "
-               "визуальный шлюз (в этом порте не подключено).", [])
+    return put(f"🎨 Источник готов, ключ рендера {am.render_key(v, formats)[-12:]}. Открыть макет: /adproject show {v.id}", [])
 
 
 def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any, facts: Any, done: Any, now_ms: int,
