@@ -562,34 +562,20 @@ def gen_prepare(
     facts: list[dict] = []
     existing = gen_active(ledger, member)
     if existing is not None:
-        same = (
-            existing.request_text,
-            existing.brand_context,
-            existing.country_code,
-            existing.provider_payload_json,
-        ) == (request, brand, country, payload)
+        same = (existing.request_text, existing.brand_context, existing.country_code,
+                existing.provider_payload_json) == (request, brand, country, payload)
         if existing.status != "prepared" or same:
             return existing, []
         facts.append({"step": "gen_deleted", "id": existing.id})
     rid = str(uuid.UUID(hashlib.sha256(f"gen|{business_id}|{member}|{ledger.serial}".encode()).hexdigest()[:32]))
     digest = hashlib.sha256(f"{business_id}|{rid}".encode()).hexdigest()
     at = _iso(now_ms)
-    facts.append(
-        {
-            "step": "gen_prepared",
-            "id": rid,
-            "member_id": member,
-            "request_text": request,
-            "brand_context": brand,
-            "country_code": country,
-            "provider_payload_json": payload,
-            "idempotency_key": f"clientplatform:owner-image:{digest}",
-            "source_job_id": "",
-            "status": "prepared",
-            "created_at": at,
-            "updated_at": at,
-        }
-    )
+    facts.append({
+        "step": "gen_prepared", "id": rid, "member_id": member, "request_text": request,
+        "brand_context": brand, "country_code": country, "provider_payload_json": payload,
+        "idempotency_key": f"clientplatform:owner-image:{digest}", "source_job_id": "",
+        "status": "prepared", "created_at": at, "updated_at": at,
+    })
     return gen_get(gen_replay(facts, into=_copy_ledger(ledger)), member, rid), facts
 
 

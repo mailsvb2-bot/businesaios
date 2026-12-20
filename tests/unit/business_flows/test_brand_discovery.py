@@ -166,3 +166,34 @@ def test_failed_submission_ack_does_not_call_paid_effect(flow):
     flow.effects.send_message = rejected
     _route(flow, text.splitlines()[-1])
     assert not calls
+
+
+def test_async_image_refresh_and_ambiguous_close(flow):
+    _open_business(flow, "a")
+    calls = []
+    job = dict(id="real_job", kind="image", scope_id="t1", status="queued", asset_ready=False)
+    flow.effects.generate_visual_creative = lambda **kw: calls.append(kw) or {"job": dict(job)}
+    flow.effects.poll_visual_creative = lambda **kw: {"job": dict(job)}
+    _route(flow, "/event_content e | warmup | text_with_image")
+    prepare = "/event_visual_prep e | warmup | k | Курс | Встреча"
+    submit = _route(flow, prepare).splitlines()[-1]
+    refresh = _route(flow, submit).splitlines()[-1]
+    assert refresh.startswith("/gen refresh")
+    job.update(scope_id="elsewhere", status="succeeded", asset_ready=True)
+    assert "не подтвердил" in _route(flow, refresh)
+    job.update(scope_id="t1", id="wrong")
+    assert "не подтвердил" in _route(flow, refresh)
+    job.update(id="real_job", status="failed", asset_ready=False, error_code="visual_gateway_submit_ambiguous")
+    close = _route(flow, refresh).splitlines()[-1].split(" — ")[-1]
+    assert close.startswith("/gen abandon_ambiguous")
+    job.update(status="running")
+    assert "сохранена" in _route(flow, close)
+    job.update(status="failed")
+    assert "закрыта" in _route(flow, close)
+    assert len(calls) == 1
+    job.update(status="queued", error_code="", id="next_job")
+    refresh = _route(flow, _route(flow, prepare).splitlines()[-1]).splitlines()[-1]
+    job.update(status="succeeded", asset_ready=True)
+    assert "succeeded" in _route(flow, refresh)
+    assert "succeeded" in _route(flow, "/gen show")
+    assert len(calls) == 2

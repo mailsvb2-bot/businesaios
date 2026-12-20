@@ -175,12 +175,21 @@ def _gen_submit(gens, member, rid, now_ms, put, send):
         job = None
     if not isinstance(job, dict) or not job.get("id"):
         return put("⚠️ Шлюз не подтвердил приём: заявка остаётся «в отправке», повтор запрещён (возможна оплата).", [])
-    _, fs = vc.gen_remember_job(gens, member, rid, source_job_id=str(job["id"]), provider_status=str(job.get("status")),
-                                provider_error_code=str(job.get("error_code") or ""), now_ms=now_ms)
-    return put(f"🖼 Заявка {rid}: задача {job['id']} — {job.get('status')}.", fs)
+    return _remember_job(gens, member, rid, now_ms, put, job)
 
 
-def _gen_op(arg, gens, member, now_ms, put, send):
+def _remember_job(gens, member, rid, now_ms, put, job):
+    from application.business_flows import visual_creatives as vc
+
+    current, fs = vc.gen_remember_job(gens, member, rid, source_job_id=str(job["id"]), provider_status=str(job.get("status")),
+                                     provider_error_code=str(job.get("error_code") or ""), now_ms=now_ms)
+    hint = f"\n/gen refresh {rid}" if current.status in {"queued", "running"} else ""
+    if job.get("status") == "failed" and current.status == "running":
+        hint += f"\nПриём не подтверждён. Возможна оплата. Закрыть без повтора — /gen abandon_ambiguous {rid}"
+    return put(f"🖼 Заявка {rid}: задача {job['id']} — {current.status}.{hint}", fs)
+
+
+def _gen_op(arg, gens, member, now_ms, put, send, poll):
     from application.business_flows import visual_creatives as vc
 
     verb, _, rid = arg.partition(" ")
@@ -193,6 +202,14 @@ def _gen_op(arg, gens, member, now_ms, put, send):
     r = vc.gen_get(gens, member, rid)
     if verb == "show":
         return put(f"🧾 Заявка {r.id}: {r.status}", [])
+    if verb in {"refresh", "abandon_ambiguous"}:
+        if not r.source_job_id or r.status not in {"queued", "running"}:
+            return put(f"Заявка {rid}: {r.status}. Запрос не требуется.", [])
+        job = poll(r.source_job_id)
+        if verb == "abandon_ambiguous":
+            ok, fs = vc.gen_abandon_ambiguous(gens, member, rid, job_status=job["status"], job_error_code=job.get("error_code"))
+            return put("Заявка закрыта без повторной отправки." if ok else "Состояние не подтверждено. Заявка сохранена.", fs)
+        return _remember_job(gens, member, rid, now_ms, put, job)
     steps = {"claim": lambda: vc.gen_claim_delivery(gens, member, rid, now_ms=now_ms),
              "redeliver": lambda: vc.gen_authorize_redelivery(gens, member, rid, now_ms=now_ms),
              "abandon": lambda: vc.gen_abandon(gens, member, rid)}
@@ -200,7 +217,7 @@ def _gen_op(arg, gens, member, now_ms, put, send):
         _, fs = vc.gen_mark_delivered(gens, member, rid, now_ms=now_ms)
         return put("✅ Доставка отмечена.", fs)
     if verb not in steps:
-        raise ValueError("формат: /gen show|submit|claim|redeliver|abandon|delivered [id]")
+        raise ValueError("формат: /gen show|submit|refresh|abandon_ambiguous|claim|redeliver|abandon|delivered [id]")
     ok, fs = steps[verb]()
     return put("✅ Готово." if ok else "ℹ️ Без изменений: заявка в другом состоянии.", fs)
 
@@ -297,16 +314,25 @@ def _adproject_op(arg, *, body, effects, env, facts, done, now_ms, put):
     return put(f"🎨 Проект {v.id}: {v.status}, r{v.revision}", fs)
 
 
+def _poll_job(effects, body, env, job_id, kind):
+    poll = getattr(effects, "poll_visual_creative", None)
+    if not callable(poll) or not job_id:
+        raise ValueError("Источник не привязан или шлюз недоступен")
+    result = poll(**_ids(body, env), user_id=str(body["user_id"]), job_id=job_id)
+    job = result.get("job") if isinstance(result, dict) else None
+    if (not isinstance(job, dict) or job.get("scope_id") != body["tenant_id"] or job.get("id") != job_id
+            or job.get("kind") != kind or not job.get("status") or type(job.get("asset_ready")) is not bool):
+        raise ValueError("Шлюз не подтвердил состояние изображения")
+    return job
+
+
 def _adproject_render(v, p, projects, member, body, effects, env, done, now_ms, put):
     from application.business_flows import ad_media as am
 
     formats = am.render_formats(tuple(x for x in (p[1].split(",") if len(p) > 1 else ()) if x) or ("square",))
-    poll = getattr(effects, "poll_visual_creative", None)
     if v.status == "source_expired":
         raise ValueError(f"источник устарел: /adproject new_source {v.id}")
-    if not v.source_job_id or poll is None:
-        raise ValueError("источник изображения не привязан или шлюз недоступен")
-    job = poll(**_ids(body, env), user_id=str(body["user_id"]), job_id=v.source_job_id)
+    job = _poll_job(effects, body, env, v.source_job_id, v.kind)
     try:
         am.render_check(v, job_status=str(job.get("status")), asset_ready=bool(job.get("asset_ready")),
                         job_kind=str(job.get("kind")))
@@ -387,7 +413,13 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
             def send(**kw):
                 return effects.generate_visual_creative(**_ids(body, env), user_id=member, kind="image", **kw)
 
-            return _gen_op(arg, vc.gen_replay(payloads), member, now_ms, put, send)
+            def poll(job_id):
+                job = _poll_job(effects, body, env, job_id, "image")
+                if job["status"] == "succeeded" and not job["asset_ready"]:
+                    raise ValueError("Шлюз не подтвердил готовность изображения")
+                return job
+
+            return _gen_op(arg, vc.gen_replay(payloads), member, now_ms, put, send, poll)
         if op == "adproject":
             return _adproject_op(arg, body=body, effects=effects, env=env, facts=facts, done=done, now_ms=now_ms, put=put)
         return _email_op(op, arg, body=body, effects=effects, env=env, facts=facts, done=done, now_ms=now_ms, put=put)

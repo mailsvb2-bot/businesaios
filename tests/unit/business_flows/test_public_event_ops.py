@@ -221,11 +221,14 @@ def test_adproject_lifecycle_and_render_expiry(flow) -> None:
     assert "Не получилось" in _run(flow, "adproject", "create nodraft | image | A | B")
     assert "Не получилось" in _run(flow, "adproject", f"render {pid}")  # no source bound yet
     _run(flow, "adproject", f"bind {pid} | job1")
-    flow.effects.poll_visual_creative = lambda **kw: {"status": "succeeded", "asset_ready": False, "kind": "image"}
+    job = {"id": "job1", "scope_id": "t1", "status": "succeeded", "asset_ready": True, "kind": "image"}
+    flow.effects.poll_visual_creative = lambda **kw: {"ok": True, "job": dict(job)}
+    assert "Источник готов" in _run(flow, "adproject", f"render {pid}")
+    job["asset_ready"] = False
     assert "устарел" in _run(flow, "adproject", f"render {pid}")
     assert any(f.get("step") == "eap_set" for f in _facts(flow, "batch") + _facts(flow, "eap_set"))
     assert "source_expired" in _run(flow, "adproject", f"show {pid}")
-    flow.effects.poll_visual_creative = lambda **kw: {"status": "succeeded", "asset_ready": True, "kind": "image"}
+    job["asset_ready"] = True
     assert "Не получилось" in _run(flow, "adproject", f"render {pid}")  # expired source cannot render
     assert "r" in _run(flow, "adproject", f"new_source {pid}")
 
