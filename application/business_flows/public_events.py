@@ -108,11 +108,9 @@ def replay(payloads: list[dict[str, Any]]) -> Board:
         s, eid = p.get("step"), str(p.get("event_id") or "")
         ev = b.events.get(eid)
         if s == "pub_event_created" and eid not in b.events:
-            b.events[eid] = PubEvent(
-                eid, p["title"], p["kind"], p["starts_at"], p["timezone"], p["slug"],
+            b.events[eid] = PubEvent(eid, p["title"], p["kind"], p["starts_at"], p["timezone"], p["slug"],
                 join_url=p.get("join_url"), provider_key=p["provider_key"], offer_url=p.get("offer_url"),
-                business_id=p.get("business_id") or "", creator=p.get("created_by_member_id") or "",
-            )
+                business_id=p.get("business_id") or "", creator=p.get("created_by_member_id") or "")
         elif ev and s == "pub_event_status":
             b.events[eid] = replace(ev, status=p["status"])
         elif ev and s == "pub_event_join":
@@ -145,17 +143,12 @@ def create_event(*, title: str, starts_at: datetime, timezone_name: str, join_ur
         raise ValueError("title required")
     join = normalize_session_join_url(join_url)
     offer = normalize_session_join_url(offer_url)
-    return {
-        "step": "pub_event_created",
+    return {"step": "pub_event_created",
         "event_id": stable_id("pev", t, start.isoformat(), business_id) if business_id else stable_id("pev", t, start.isoformat()),
         **({"business_id": business_id} if business_id else {}),
         "title": t, "kind": kind, "starts_at": start.isoformat(), "timezone": timezone_name,
-        "slug": secrets.token_urlsafe(24),
-        "join_url": join,
-        "provider_key": provider_key(provider, join_url=join),
-        "offer_url": offer,
-        "consent_version": CONSENT_VERSION,
-    }
+        "slug": secrets.token_urlsafe(24), "join_url": join, "provider_key": provider_key(provider, join_url=join),
+        "offer_url": offer, "consent_version": CONSENT_VERSION}
 
 
 def _event(b: Board, event_id: str) -> PubEvent:
@@ -177,12 +170,8 @@ def set_join_target(b: Board, event_id: str, join_url: str, provider: str | None
     ev, join = _event(b, event_id), normalize_session_join_url(join_url)
     if join is None:
         raise ValueError("join_url required")
-    return {
-        "step": "pub_event_join",
-        "event_id": ev.event_id,
-        "join_url": join,
-        "provider_key": provider_key(provider, join_url=join),
-    }
+    return {"step": "pub_event_join", "event_id": ev.event_id, "join_url": join,
+        "provider_key": provider_key(provider, join_url=join)}
 
 
 def cancel(b: Board, event_id: str) -> list[dict[str, Any]]:
@@ -190,13 +179,9 @@ def cancel(b: Board, event_id: str) -> list[dict[str, Any]]:
     if ev.status not in {"draft", "published"}:
         raise EventUnavailable("event cannot be cancelled from its current state")
     regs = [r.registration_id for r in b.registrations.values() if r.event_id == ev.event_id]
-    return [
-        {"step": "pub_event_status", "event_id": ev.event_id, "status": "cancelled"},
-        {
+    return [{"step": "pub_event_status", "event_id": ev.event_id, "status": "cancelled"}, {
             "step": "event_dispatch_cancelled", "event_id": ev.event_id, "registration_ids": regs,
-            "reason": "event_cancelled",
-        },
-    ]
+            "reason": "event_cancelled"}]
 
 
 def clean_dimension(value: object | None, field: str, maximum: int) -> str | None:
@@ -220,10 +205,8 @@ def by_slug(b: Board, slug: str) -> PubEvent:
     return ev
 
 
-def register(
-    b: Board, *, slug: str, name: str, email: str, consent: bool, now: datetime,
-    source: object | None = None, campaign_ref: object | None = None,
-) -> tuple[dict[str, Any] | None, str | None]:
+def register(b: Board, *, slug: str, name: str, email: str, consent: bool, now: datetime,
+    source: object | None = None, campaign_ref: object | None = None) -> tuple[dict[str, Any] | None, str | None]:
     """(fact, raw_token). Repeat registration -> (None, None); the token is shown once, only its hash is kept."""
     if consent is not True:
         raise ValueError("consent is required")
@@ -240,20 +223,10 @@ def register(
             raise EventUnavailable("registration is closed")
         return None, None
     token = secrets.token_urlsafe(32)
-    return (
-        {
-            "step": "pub_registration",
-            "registration_id": stable_id("preg", ev.event_id, eh),
-            "event_id": ev.event_id,
-            "email_hash": eh,
-            "token_hash": _h(token),
-            "name": " ".join(str(name or "").split())[:120],
-            "consent_version": CONSENT_VERSION,
-            **{k: v for k, v in (("source", clean_dimension(source, "source", 160)),
-                                 ("campaign_ref", clean_dimension(campaign_ref, "campaign_ref", 200))) if v},
-        },
-        token,
-    )
+    return ({"step": "pub_registration", "registration_id": stable_id("preg", ev.event_id, eh), "event_id": ev.event_id,
+            "email_hash": eh, "token_hash": _h(token), "name": " ".join(str(name or "").split())[:120],
+            "consent_version": CONSENT_VERSION, **{k: v for k, v in (("source", clean_dimension(source, "source", 160)),
+                                 ("campaign_ref", clean_dimension(campaign_ref, "campaign_ref", 200))) if v}}, token)
 
 
 def cancel_registration_by_token(b: Board, token: str) -> list[dict[str, Any]]:
@@ -265,14 +238,10 @@ def cancel_registration_by_token(b: Board, token: str) -> list[dict[str, Any]]:
 def cancel_registration(r: Registration | None) -> list[dict[str, Any]]:
     if r is None or r.status != "registered":
         raise EventUnavailable("registration is no longer active")
-    return [
-        {"step": "pub_registration_cancelled", "registration_id": r.registration_id, "event_id": r.event_id},
-        {
+    return [{"step": "pub_registration_cancelled", "registration_id": r.registration_id, "event_id": r.event_id}, {
             "step": "event_dispatch_cancelled", "event_id": r.event_id, "registration_ids": [r.registration_id],
-            "reason": "event_registration_cancelled",
-        },
-        {"step": "event_commercial_consent_revoked", "registration_id": r.registration_id},
-    ]
+            "reason": "event_registration_cancelled"},
+        {"step": "event_commercial_consent_revoked", "registration_id": r.registration_id}]
 
 
 # --- managed (UCR) conference join planning (port of event_conference_join). Pure: returns the

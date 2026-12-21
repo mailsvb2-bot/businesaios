@@ -46,15 +46,12 @@ def _digest(token: str) -> str:
 def _link_fact(*, scope: dict[str, str], customer_id: str, platforms: Iterable[str],
                marketing: frozenset[str], now_ms: int, ttl_seconds: int) -> tuple[dict[str, str], dict[str, Any]]:
     tokens = {p: secrets.token_urlsafe(32) for p in platforms}
-    return tokens, {
-        "step": "channel_links_issued", **scope, "customer_id": customer_id,
+    return tokens, {"step": "channel_links_issued", **scope, "customer_id": customer_id,
         "expires_at_ms": now_ms + min(max(int(ttl_seconds), 60), 3600) * 1000,
-        "links": [{"platform": p, "digest": _digest(t), "marketing": p in marketing} for p, t in tokens.items()],
-    }
+        "links": [{"platform": p, "digest": _digest(t), "marketing": p in marketing} for p, t in tokens.items()]}
 
 
-def issue(
-    slot: Any, *, customer_id: str, marketing: Iterable[object] = (), now_ms: int, ttl_seconds: int = 3600
+def issue(slot: Any, *, customer_id: str, marketing: Iterable[object] = (), now_ms: int, ttl_seconds: int = 3600
 ) -> tuple[dict[str, str], dict[str, Any]]:
     """Return ({platform: token}, fact). Only an active booking of this customer can issue links."""
     wanted = marketing_platforms(marketing)
@@ -66,8 +63,7 @@ def issue(
 
 def issue_for_registration(
     b: Any, registration_id: str, *, now_ms: int, ttl_seconds: int = 3600, skip_platforms: Iterable[object] = (),
-    marketing: Iterable[object] = (),
-) -> tuple[dict[str, str], dict[str, Any] | None]:
+    marketing: Iterable[object] = ()) -> tuple[dict[str, str], dict[str, Any] | None]:
     """Donor ``event_reminder_channels``: reminder link tokens after a public registration.
 
     Only a registered, CRM-projected registration of a published event gets links; the participant must
@@ -105,8 +101,7 @@ def channels(payloads: list[dict[str, Any]]) -> dict[tuple[str, str, str], str]:
 
 def consume(
     payloads: list[dict[str, Any]], slots: dict[str, Any], *, token: str, platform: str, external_subject: str, now_ms: int,
-    registrations: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+    registrations: dict[str, Any] | None = None) -> dict[str, Any]:
     raw = str(token or "").strip()
     if not 20 <= len(raw) <= 160:
         raise LinkRejected("event messenger verification token is invalid")
@@ -115,11 +110,8 @@ def consume(
         raise LinkRejected("event messenger verification requires Telegram, VK or MAX")
     digest = _digest(raw)
     consumed = {str(p.get("digest")) for p in payloads if p.get("step") == "channel_verified"}
-    hit = next(
-        ((p, link) for p in payloads if p.get("step") == "channel_links_issued" for link in p.get("links") or []
-         if link.get("digest") == digest),
-        None,
-    )
+    hit = next(((p, link) for p in payloads if p.get("step") == "channel_links_issued" for link in p.get("links") or []
+         if link.get("digest") == digest), None)
     if hit is None:
         raise LinkRejected("event messenger verification token was not found")
     issued, link = hit
@@ -143,15 +135,8 @@ def consume(
     existing = channels(payloads).get(key)
     if existing is not None and existing != subject:
         raise LinkRejected("this booking is already verified to another messenger account")
-    return {
-        "step": "channel_verified",
-        scope_key: scope_id,
-        "customer_id": issued["customer_id"],
-        "platform": plat,
-        "external_subject": subject,
-        "digest": digest,
-        "marketing_consent": bool(link.get("marketing")),
-    }
+    return {"step": "channel_verified", scope_key: scope_id, "customer_id": issued["customer_id"], "platform": plat,
+        "external_subject": subject, "digest": digest, "marketing_consent": bool(link.get("marketing"))}
 
 
 __all__ = ["PLATFORMS", "PREFIX", "LinkRejected", "channels", "consume", "extract_token", "issue", "issue_for_registration", "marketing_platforms"]

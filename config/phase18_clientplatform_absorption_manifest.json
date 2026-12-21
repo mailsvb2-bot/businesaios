@@ -401,7 +401,7 @@
       "id": "messaging.broadcast_publication_cohorts",
       "status": "mapped",
       "canonical_owner": "application.business_flows.event_consent + public_events + event_channels + event_series",
-      "source_of_truth": "event_series@v1 registration, commercial consent, channel verification, attendance and payment facts. The owner sees aggregate unpaid cohorts. Public-event commercial batch dispatch and provider receipts remain unproven.",
+      "source_of_truth": "event_series@v1 registration, commercial consent, channel verification, attendance and payment facts. Owner previews and confirms unpaid cohort messages through event_series@v1. Guarded sends recheck consent and payment, count finalized receipts only. Live provider and concurrent multi-worker acceptance remain unproven.",
       "evidence": [
         "application/business_flows/event_consent.py",
         "application/business_flows/event_channels.py",

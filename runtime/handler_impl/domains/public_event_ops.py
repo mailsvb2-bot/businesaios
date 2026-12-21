@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
-OWNER_EVENTS = frozenset({"pub_create", "pub_list", "pub_live", "pub_target", "pub_cancel", "pub_cancel_yes"})
+OWNER_EVENTS = frozenset({"pub_message", "pub_send", "pub_create", "pub_list", "pub_live", "pub_target", "pub_cancel", "pub_cancel_yes"})
 PUB_OPS = OWNER_EVENTS | {"pub_offers", "pub_allow", "pub_revoke", "pub_register", "pub_links", "pub_verify", "pub_room", "pub_leave", "pub_leave_yes"}
 # Real ad spend, business retirement and video: every op is owner-only (route flag) and OFF by default (dry run + event).
 SPEND_OPS = frozenset({"spend_sync", "spend_prepare", "spend_consent", "spend_launch", "spend_stop", "spend_status", "spend_process",
@@ -147,17 +147,19 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     if op in OWNER_EVENTS:
         if ev.creator != user_id or ev.business_id != business:
             return done("Управление доступно только создателю события.")
+        if op in {"pub_message", "pub_send"}:
+            return _campaign(ev, op, target.strip(), payloads, now_ms, effects, env, tenant_id, facts, done, authorized)
         if op == "pub_target":
             if eo.sessions_of(payloads, ev.event_id):
                 return done("Укажите комнаты отдельно для каждой сессии.")
             return done("Ссылка обновлена.", pe.set_join_target(b, ev.event_id, target.strip()))
         if op == "pub_live":
             funnel = consent.funnel(payloads, ev.event_id)
-            groups = "\n".join(f"{label} — {n}, с согласием — {count}, канал подтверждён — {linked}"
-                               for label, n, count, linked in funnel.audiences)
+            groups = "\n".join(f"{i}. {label} — {n}, с согласием — {count}, канал подтверждён — {linked}"
+                               for i, (label, n, count, linked) in enumerate(funnel.audiences, 1))
             return done(eo.live_text(eo.live_snapshot(payloads, ev.slug)) +
                         f"\nРегистраций — {funnel.registered}. Переходов — {funnel.join_clicked}. Оплат — {funnel.paid}."
-                        f"\nБез оплаты по данным регистрации\n{groups}\n/event_room_set {ev.slug} | https://адрес-комнаты\n/event_register {ev.slug} | имя | email",
+                        f"\nБез оплаты по данным регистрации\n{groups}\n/event_message {ev.slug} | номер группы | текст\n/event_room_set {ev.slug} | https://адрес-комнаты\n/event_register {ev.slug} | имя | email",
                         rows=[[("Отменить событие", f"pev:cancel:{ev.slug}"), ("События", "cp:section:events")]])
         if op == "pub_cancel_yes":
             return done("Событие отменено.", {"step": "batch", "facts": pe.cancel(b, ev.event_id)})
@@ -186,6 +188,62 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
         rows = "\n".join(f"{p}: /event_verify {ec.PREFIX}{t}" for p, t in tokens.items())
         return done(f"🔗 Ссылки для напоминаний (1 час, одноразовые):\n{rows}", ch)
     raise ValueError("unknown op")
+
+
+def _campaign(ev, op, target, history, now, effects, env, tenant, facts, done, authorized):
+    from secrets import token_hex
+
+    from application.business_flows import event_consent as consent
+    from application.business_flows import public_events as pe
+    from runtime.handler_impl.domains.admin_ops import _card_outcome
+
+    preview = op == "pub_message"
+    if preview:
+        group, _, message = map(str.strip, target.partition("|"))
+    else:
+        draft = next((p for p in reversed(history) if p.get("step") == "event_preview" and p["key"] == target
+                      and p["event_id"] == ev.event_id and p["business_id"] == ev.business_id), None)
+        if not draft or not 0 <= now - draft["at"] < 900_000:
+            return done("Предпросмотр недоступен. Создайте новый через /event_message.")
+        group, message = draft["group"], draft["message"]
+    key, text, peers = consent.campaign(history, ev, group, message)
+    if not preview and target != key:
+        return done("Состав группы или бренд изменился. Обновите предпросмотр.")
+    if not peers:
+        return done("Нет подтверждённых получателей с актуальным согласием.")
+    if any(p.get("step") == "event_send_started" and p["key"] == key for p in history):
+        return done("Рассылка уже запускалась. Повтор заблокирован.")
+    if preview:
+        return done(f"Предпросмотр · группа {group} · получателей {len(peers)}\n{text}",
+                    {"step": "event_preview", "key": key, "event_id": ev.event_id, "business_id": ev.business_id,
+                     "group": group, "message": message, "at": now},
+                    [[("Подтвердить отправку", f"pev:send:{ev.slug}:{key}"), ("Назад", f"pev:live:{ev.slug}")]])
+    attempt = token_hex(16)
+    started = done("Запускаю рассылку.", {"step": "event_send_started", "key": key, "event_id": ev.event_id, "attempt": attempt})
+    if not started.get("ok"):
+        return started
+
+    def current():
+        fresh = facts("event_series@v1")
+        first = next((p["attempt"] for p in fresh if p.get("step") == "event_send_started" and p["key"] == key), None)
+        return (first == attempt and authorized(ev.creator, ev.business_id) and pe.replay(fresh).events.get(ev.event_id) == ev
+                and consent.campaign(fresh, ev, group, message)[0] == key)
+
+    confirmed = 0
+    for channel, peer in peers:
+        if not current():
+            break
+        def guard(msg, destination=(channel, peer)):
+            return "" if (msg.channel, msg.user_id) == destination and msg.text == text and current() else "event_changed"
+        try:
+            out = effects.send_message(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+                tenant_id=tenant, business_id=ev.business_id, channel=channel, user_id=peer, text=text,
+                transport_guard=guard, reply_markup={"inline_keyboard": [[{"text": "Отозвать согласие", "callback_data": f"pev:revoke:{ev.slug}"}]]})
+        except OSError:
+            break  # Ambiguous transport result. Never resend under the same confirmation.
+        confirmed += _card_outcome(delivery=out, ok=True)["ok"] and (out.get("meta") or {}).get("delivery_finalized") is True
+    return done(f"Подтверждено каналом — {confirmed} из {len(peers)}. Автоповтора нет.",
+                {"step": "event_send_result", "event_id": ev.event_id, "key": key, "confirmed": confirmed, "total": len(peers)})
 
 
 def _ids(body: dict[str, Any], env: Any) -> dict[str, str]:

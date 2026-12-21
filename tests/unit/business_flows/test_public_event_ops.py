@@ -506,7 +506,7 @@ def test_scoped_consent_callbacks_replay_and_withdrawal(flow, channel):
         inbound = map_inbound_to_world_state(InboundMessage(tenant_id="t1", channel=channel, user_id=uid,
             text=value, verified_business_id=scope, transport_message_id="m1"))
         session = inbound.session
-        ctx = make_ctx(user_id=uid, tenant="t1", roles=[], product=inbound.product, session=session,
+        ctx = make_ctx(user_id=uid, tenant="t1", roles=[], is_admin=uid == "u1", product=inbound.product, session=session,
                        cmd=session["command"], args=session["args"], text=value, callback_data=session["callback_data"])
         action, payload = validate_proposal_binding(handle(ctx, default_price_rub=990), ctx)
         assert action == "event_series@v1" and payload["business_id"] == scope
@@ -548,10 +548,15 @@ def test_scoped_consent_callbacks_replay_and_withdrawal(flow, channel):
     token = links.split(channel + ": /event_verify ")[1].split()[0]
     assert "придут сюда" in send("/event_verify " + token)
     assert "с согласием — 1, канал подтверждён — 1" in run(op="pub_live", business_id="a", arg=slug)[1]
+    command = f"/event_message {slug} | 4 | Начало занятий"
+    assert "получателей 1" in send(command, "u1")
+    stale_send = button("send")
+    assert "нет вашей" not in send("/event_offers " + slug)
     assert channel in send("/event_offers " + slug)
     revoke = button("revoke")
     assert "отозвано" in send(revoke)
     assert "отозвано" in send(revoke)
+    assert "изменился" in send(stale_send, "u1")
     assert "Академия" in send(allow)
     assert not ec.active_channels(history(), rid)
     assert "Без отметок — 1, с согласием — 0" in run(op="pub_live", business_id="a", arg=slug)[1]
@@ -560,7 +565,75 @@ def test_scoped_consent_callbacks_replay_and_withdrawal(flow, channel):
     assert "Академия" in send("/event_offers " + slug)
     fresh = button("allow")
     assert fresh != allow and "Согласие сохранено" in send(fresh)
+    assert "изменился" in send(stale_send, "u1")
+    assert "получателей 1" in send(command, "u1")
+    confirm = button("send")
+    original = flow.effects.send_message
+    delivered = []
+
+    def guarded(**kw):
+        if guard := kw.get("transport_guard"):
+            assert kw["user_id"] == "77" and kw["channel"] == channel and kw["business_id"] == "a"
+            assert guard(SimpleNamespace(**kw)) == ""
+            assert guard(SimpleNamespace(**{**kw, "user_id": "unverified"}))
+            delivered.append(kw["text"])
+            return {**original(**kw), "meta": {"delivery_finalized": True}}
+        return original(**kw)
+
+    flow.effects.send_message = guarded
+    assert "1 из 1" in send(confirm, "u1")
+    assert "заблокирован" in send(confirm, "u1")
+    assert len(delivered) == 1 and "Начало занятий" in delivered[0] and "/event_offers" in delivered[0]
     assert "отменено" in run(op="pub_cancel_yes", business_id="a", arg=slug)[1]
     assert "отменено" in send(fresh)
     assert "отозвано" in send(revoke)
     assert not ec.active_channels(history(), rid)
+
+
+def test_campaign_rechecks_payment_at_transport_and_counts_only_final_receipts(flow):
+    from application.business_flows import brand_discovery as bd
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+
+    _open_business(flow, "a")
+    run = partial(flow.run, partial(handle_event_series, now_ms=NOW), business_id="a")
+    def append(change):
+        flow.store.events.append(dict(tenant_id="t1", user_id="u1", timestamp_ms=len(flow.store.events),
+                                      event_type="event_series@v1", payload=change))
+
+    append(bd.save_brand(bd.Brand("a", display_name="Курсы")))
+    run(op="pub_create", arg="Семинар | 2027-02-01 19:00 | UTC")
+    slug = _slug(flow)
+    for channel, uid in (("telegram", "11"), ("vk", "22"), ("max", "33")):
+        flow.effects.ensure_customer_identity = lambda **kw: {"ok": True, "customer_id": "c" + uid}
+        client = partial(run, user_id=uid, channel=channel)
+        client(op="pub_register", arg=f"{slug} | Клиент | u{uid}@example.org")
+        client(op="pub_offers", arg=slug)
+        key = flow.effects.sent[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":")[-1]
+        client(op="pub_allow", arg=slug + "|" + key)
+        token = client(op="pub_links", arg=slug)[1].split(channel + ": /event_verify ")[1].split()[0]
+        client(op="pub_verify", arg=token)
+    assert "получателей 3" in run(op="pub_message", arg=slug + "|4|Занятия")[1]
+    key = _facts(flow, "event_preview")[-1]["key"]
+    arg = slug + "|" + key
+    assert "недоступен" in flow.run(partial(handle_event_series, now_ms=NOW + 900_000),
+                                     op="pub_send", business_id="a", arg=arg)[1]
+    original, attempted = flow.effects.send_message, []
+
+    def transport(**kw):
+        if not (guard := kw.get("transport_guard")):
+            return original(**kw)
+        msg = SimpleNamespace(**kw)
+        assert not guard(msg)
+        attempted.append((msg.channel, msg.user_id))
+        if len(attempted) == 2:
+            reg = next(p for p in _facts(flow, "pub_registration") if p["registered_by"] == f"{msg.channel}:{msg.user_id}")
+            append({"step": "event_payment_linked", "registration_id": reg["registration_id"],
+                    "event_id": reg["event_id"], "payment_ref": "test"})
+            assert guard(msg) == "event_changed"
+            return {"ok": False}
+        return {"ok": True, "meta": {"delivery_finalized": False}, "evidence": {"source": "ledger"}}
+
+    flow.effects.send_message = transport
+    assert "0 из 3" in run(op="pub_send", arg=arg)[1]
+    assert len(set(attempted)) == 2
+    assert "получателей 2" in run(op="pub_message", arg=slug + "|4|Занятия")[1]
