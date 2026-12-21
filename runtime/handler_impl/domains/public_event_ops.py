@@ -12,8 +12,8 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
-OWNER_EVENTS = frozenset({"pub_message", "pub_send", "pub_create", "pub_list", "pub_live", "pub_target", "pub_cancel", "pub_cancel_yes"})
-PUB_OPS = OWNER_EVENTS | {"pub_offers", "pub_allow", "pub_revoke", "pub_register", "pub_links", "pub_verify", "pub_room", "pub_leave", "pub_leave_yes"}
+OWNER_EVENTS = frozenset({"pub_set_offer", "pub_limits", "pub_message", "pub_send", "pub_create", "pub_list", "pub_live", "pub_target", "pub_cancel", "pub_cancel_yes"})
+PUB_OPS = OWNER_EVENTS | {"pub_offer", "pub_offers", "pub_allow", "pub_revoke", "pub_register", "pub_links", "pub_verify", "pub_room", "pub_leave", "pub_leave_yes"}
 # Real ad spend, business retirement and video: every op is owner-only (route flag) and OFF by default (dry run + event).
 SPEND_OPS = frozenset({"spend_sync", "spend_prepare", "spend_consent", "spend_launch", "spend_stop", "spend_status", "spend_process",
                        "goal_preview", "retire", "retire_confirm", "retire_cancel", "restore", "video", "event_ads"})
@@ -54,11 +54,11 @@ def _parts(arg: str, n: int) -> list[str]:
 
 
 def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any, facts: Any, done: Any,
-                    now_ms: int, event_store, permits) -> Any:
+                    now_ms: int, event_store) -> Any:
     from application.business_flows import event_channels as ec
+    from application.business_flows import event_consent as consent
     from application.business_flows import event_owner_flow as eo
     from application.business_flows import public_events as pe
-    from runtime.handler_impl.domains.admin_ops import member_businesses
 
     tenant_id, user_id = str(body["tenant_id"]), str(body["user_id"])
     platform = str(body.get("channel") or "telegram")
@@ -68,10 +68,7 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     business, subject = str(body.get("business_id") or ""), f"{platform}:{user_id}"
 
     def authorized(actor, scope):
-        if not actor or not permits({"user_id": actor}, event_store=event_store, tenant_id=tenant_id, permission="business_manage"):
-            return False
-        choices = member_businesses(event_store, tenant_id=tenant_id, actor=actor)
-        return scope in choices if scope else not choices
+        return consent.organizer_allowed(event_store, tenant_id, actor, scope)
 
     if op in OWNER_EVENTS and not authorized(user_id, business):
         return done("Недостаточно прав для управления событием. Выберите бизнес через /sales_business.")
@@ -98,7 +95,7 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
             created["slug"], published = previous.slug, eo.publish_draft(payloads, previous.event_id, now=now)
         else:
             result = done(f"🗓 Событие создано: {title}", {**created, "created_by_member_id": user_id, "publish_on_create": True})
-            if not result.get("ok"):
+            if not (result.get("ok") or result.get("event_recorded")):
                 return result
         return done(f"📣 Опубликовано. Регистрация: /event_register {created['slug']} | имя | email", published,
                     [[("Управление событием", f"pev:live:{created['slug']}")]])
@@ -115,7 +112,7 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
             return done("ℹ️ Вы уже зарегистрированы.")
         fact = {**fact, "registered_by": subject}  # owner of /event_links for this registration
         result = done("✅ Регистрация сохранена.", fact, [[("Войти", f"pev:room:{slug}"), ("Отменить регистрацию", f"pev:leave:{slug}")]])
-        if not result.get("ok"):
+        if not (result.get("ok") or result.get("event_recorded")):
             return result
         b = pe.replay([*payloads, fact])
         actor = {"member_id": event.creator} if authorized(event.creator, event.business_id) else None
@@ -136,8 +133,6 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
         ch = ec.consume(payloads, {}, token=ec.extract_token(arg) or "", platform=platform, external_subject=user_id,
                         now_ms=now_ms, registrations=active)
         return done(f"✅ {platform}: напоминания о событии придут сюда.", ch)
-    from application.business_flows import event_consent as consent
-
     slug, _, target = arg.partition("|")
     ev = pe.by_slug(b, slug.strip())
     if business and ev.business_id != business:
@@ -147,6 +142,11 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     if op in OWNER_EVENTS:
         if ev.creator != user_id or ev.business_id != business:
             return done("Управление доступно только создателю события.")
+        if op == "pub_limits":
+            return done(*consent.campaign_controls(payloads, ev, target.strip()))
+        if op == "pub_set_offer":
+            change = pe.set_offer(ev, target)
+            return done("Ссылка на предложение обновлена." if change["offer_url"] else "Предложение убрано.", change)
         if op in {"pub_message", "pub_send"}:
             return _campaign(ev, op, target.strip(), payloads, now_ms, effects, env, tenant_id, facts, done, authorized)
         if op == "pub_target":
@@ -154,13 +154,8 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
                 return done("Укажите комнаты отдельно для каждой сессии.")
             return done("Ссылка обновлена.", pe.set_join_target(b, ev.event_id, target.strip()))
         if op == "pub_live":
-            funnel = consent.funnel(payloads, ev.event_id)
-            groups = "\n".join(f"{i}. {label} — {n}, с согласием — {count}, канал подтверждён — {linked}"
-                               for i, (label, n, count, linked) in enumerate(funnel.audiences, 1))
-            return done(eo.live_text(eo.live_snapshot(payloads, ev.slug)) +
-                        f"\nРегистраций — {funnel.registered}. Переходов — {funnel.join_clicked}. Оплат — {funnel.paid}."
-                        f"\nБез оплаты по данным регистрации\n{groups}\n/event_message {ev.slug} | номер группы | текст\n/event_room_set {ev.slug} | https://адрес-комнаты\n/event_register {ev.slug} | имя | email",
-                        rows=[[("Отменить событие", f"pev:cancel:{ev.slug}"), ("События", "cp:section:events")]])
+            text, rows = eo.owner_screen(payloads, ev, consent.funnel(payloads, ev.event_id))
+            return done(text, rows=rows)
         if op == "pub_cancel_yes":
             return done("Событие отменено.", {"step": "batch", "facts": pe.cancel(b, ev.event_id)})
         return done(f"Отменить событие «{ev.title}» для всех?", rows=[[("Да, отменить", f"pev:cancel_yes:{ev.slug}"), ("Назад", f"pev:live:{ev.slug}")]])
@@ -169,8 +164,12 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     if len(regs) != 1:
         return done(f"На событие нет вашей привязанной регистрации. /event_register {ev.slug} | имя | email")
     reg, = regs
+    if op == "pub_offer":
+        if not ev.offer_url or target.strip() != ev.offer_stamp:
+            return done("Предложение недоступно или изменилось.")
+        return done(f"Предложение · {ev.title}\n{ev.offer_url}", consent.mark(reg.registration_id, "offer_clicked"))
     if op in {"pub_offers", "pub_allow", "pub_revoke"}:
-        return done(*consent.preference(b, payloads, reg, platform, op, target, now))
+        return done(*consent.preference(b, payloads, reg, platform, op, target.strip(), now))
     if op == "pub_leave":
         return done(f"Отменить свою регистрацию на «{ev.title}»?", rows=[[("Да, отменить", f"pev:leave_yes:{ev.slug}")]])
     if op == "pub_leave_yes":
@@ -201,49 +200,59 @@ def _campaign(ev, op, target, history, now, effects, env, tenant, facts, done, a
     if preview:
         group, _, message = map(str.strip, target.partition("|"))
     else:
-        draft = next((p for p in reversed(history) if p.get("step") == "event_preview" and p["key"] == target
-                      and p["event_id"] == ev.event_id and p["business_id"] == ev.business_id), None)
+        draft = consent.campaign_preview(history, ev, target)
         if not draft or not 0 <= now - draft["at"] < 900_000:
             return done("Предпросмотр недоступен. Создайте новый через /event_message.")
         group, message = draft["group"], draft["message"]
     key, text, peers = consent.campaign(history, ev, group, message)
     if not preview and target != key:
-        return done("Состав группы или бренд изменился. Обновите предпросмотр.")
+        return done("Предпросмотр изменился. Проверьте группу, настройки и бренд перед отправкой.")
     if not peers:
         return done("Нет подтверждённых получателей с актуальным согласием.")
     if any(p.get("step") == "event_send_started" and p["key"] == key for p in history):
         return done("Рассылка уже запускалась. Повтор заблокирован.")
     if preview:
-        return done(f"Предпросмотр · группа {group} · получателей {len(peers)}\n{text}",
+        counts = " · ".join(f"{c} — {sum(ch == c for ch, _ in peers)}" for c in sorted({ch for ch, _ in peers}))
+        url = f"\nКнопка «Открыть предложение» покажет {ev.offer_url}" if ev.offer_url else ""
+        return done(f"Предпросмотр · группа {group} · получателей {len(peers)}\n{counts}\n{text}{url}"
+                    f"\nПодтвердить в течение 15 минут — /event_send {ev.slug} | {key}",
                     {"step": "event_preview", "key": key, "event_id": ev.event_id, "business_id": ev.business_id,
                      "group": group, "message": message, "at": now},
                     [[("Подтвердить отправку", f"pev:send:{ev.slug}:{key}"), ("Назад", f"pev:live:{ev.slug}")]])
     attempt = token_hex(16)
-    started = done("Запускаю рассылку.", {"step": "event_send_started", "key": key, "event_id": ev.event_id, "attempt": attempt})
-    if not started.get("ok"):
+    binding = {"key": key, "event_id": ev.event_id, "attempt": attempt}
+    started = done("Запускаю рассылку.", {"step": "event_send_started", "decision_id": str(env.decision.decision_id), **binding})
+    if not (started.get("ok") or started.get("event_recorded")):
         return started
 
     def current():
         fresh = facts("event_series@v1")
         first = next((p["attempt"] for p in fresh if p.get("step") == "event_send_started" and p["key"] == key), None)
-        return (first == attempt and authorized(ev.creator, ev.business_id) and pe.replay(fresh).events.get(ev.event_id) == ev
-                and consent.campaign(fresh, ev, group, message)[0] == key)
+        try:
+            return (first == attempt and authorized(ev.creator, ev.business_id) and pe.replay(fresh).events.get(ev.event_id) == ev
+                    and consent.campaign(fresh, ev, group, message)[0] == key)
+        except ValueError:  # The organizer paused the campaign or removed the advertiser.
+            return False
 
-    confirmed = 0
+    confirmed = pending = 0
     for channel, peer in peers:
         if not current():
             break
         def guard(msg, destination=(channel, peer)):
             return "" if (msg.channel, msg.user_id) == destination and msg.text == text and current() else "event_changed"
+        route = {"_event_campaign": binding, "_provider_native": {"chat_id": ""} if channel == "max" else {"peer_id": peer}}
         try:
             out = effects.send_message(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
                 tenant_id=tenant, business_id=ev.business_id, channel=channel, user_id=peer, text=text,
-                transport_guard=guard, reply_markup={"inline_keyboard": [[{"text": "Отозвать согласие", "callback_data": f"pev:revoke:{ev.slug}"}]]})
+                track_payload=route if channel != "telegram" else None,
+                transport_guard=guard, reply_markup=consent.campaign_markup(ev))
         except OSError:
             break  # Ambiguous transport result. Never resend under the same confirmation.
-        confirmed += _card_outcome(delivery=out, ok=True)["ok"] and (out.get("meta") or {}).get("delivery_finalized") is True
-    return done(f"Подтверждено каналом — {confirmed} из {len(peers)}. Автоповтора нет.",
-                {"step": "event_send_result", "event_id": ev.event_id, "key": key, "confirmed": confirmed, "total": len(peers)})
+        meta = out.get("meta") or {}
+        confirmed += _card_outcome(delivery=out, ok=True)["ok"] and meta.get("delivery_finalized") is True
+        pending += meta.get("mode") in {"approval_required", "in_progress", "queued", "accepted"}
+    return done(f"Подтверждено каналом — {confirmed} из {len(peers)}. Ожидают согласования или доставки — {pending}.",
+                {"step": "event_send_result", "event_id": ev.event_id, "key": key, "confirmed": confirmed, "pending": pending, "total": len(peers)})
 
 
 def _ids(body: dict[str, Any], env: Any) -> dict[str, str]:

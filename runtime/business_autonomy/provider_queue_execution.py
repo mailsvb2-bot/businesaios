@@ -109,9 +109,9 @@ class ProviderQueueExecutionRuntime:
                 metadata={'queue_name': str(queue_name), 'job_type': _PROVIDER_JOB_TYPE, 'provider_key': provider.provider_key, 'fail_closed_before_queue': True},
             )
         approval_fingerprint = str(dict(guard_decision.metadata.get('approval') or {}).get('subject_fingerprint') or '').strip()
-        followup = (approval_completion_context or {}).get('sales_followup') if guarded_message_send else None
+        completion = {k: v for k, v in (approval_completion_context or {}).items() if guarded_message_send and k in ('sales_followup', 'event_campaign')}
         execution_identity = approval_fingerprint if guarded_message_send and approval_fingerprint else uuid4().hex
-        normalized_payload = {'provider_key': provider.provider_key, 'business_id': str(business_id), 'operation': normalized_operation, 'mode': normalized_mode, 'payload': canonical_payload, **({'sales_followup': followup} if followup is not None else {})}
+        normalized_payload = {'provider_key': provider.provider_key, 'business_id': str(business_id), 'operation': normalized_operation, 'mode': normalized_mode, 'payload': canonical_payload, **completion}
         job_id = f"provider-sync-{provider.provider_key}-{execution_identity[:32]}"
         pacing = None
         if guarded_message_send and provider.provider_key == 'max_messaging' and self.pacing_coordinator is not None:
@@ -183,7 +183,16 @@ class ProviderQueueExecutionRuntime:
                     desired_policy = JobClaimExpiryPolicy.RETRY_IF_BUDGET if media_pre_final else JobClaimExpiryPolicy.DEAD_LETTER_AMBIGUOUS
                     if job.claim_expiry_policy is not desired_policy and job.lease is not None:
                         job = self.store.set_claim_expiry_policy(tenant_id=job.tenant_id, job_id=job.job_id, policy=desired_policy, owner_id=job.lease.owner_id, fencing_token=job.lease.fencing_token)
-            followup = payload.get('sales_followup')
+            completion = {k: payload[k] for k in ('sales_followup', 'event_campaign') if k in payload}
+            if 'event_campaign' in completion:
+                from application.business_flows.event_consent import validate_approved_campaign
+                try:
+                    validate_approved_campaign(self.customer_event_store, job.tenant_id, business_id, provider_key,
+                                               source_payload, completion['event_campaign'])
+                except RuntimeError as exc:
+                    return JobResult(ok=False, status='event_campaign_blocked', job_id=job.job_id, tenant_id=job.tenant_id,
+                                     attempts=job.attempts, error=f'NON_RETRYABLE:{exc}')
+            followup = completion.get('sales_followup')
             if followup is not None:
                 from application.business_flows import followup_execution
                 try:
@@ -193,7 +202,7 @@ class ProviderQueueExecutionRuntime:
                                      attempts=job.attempts, error=str(exc), retry_delay_seconds=exc.delay_seconds)
                 except RuntimeError as exc:
                     return JobResult(ok=False, status='sales_followup_blocked', job_id=job.job_id, tenant_id=job.tenant_id, attempts=job.attempts, error=f'NON_RETRYABLE:{exc}')
-            result: ProviderSyncRunResult = runtime.run(provider=provider, tenant_id=job.tenant_id, business_id=business_id, operation=operation, mode=mode, payload=source_payload, attempts=max(1, int(job.attempts)), _queue_job_id=job.job_id, **({'_approval_completion_context': {'sales_followup': followup}} if followup is not None else {}))
+            result: ProviderSyncRunResult = runtime.run(provider=provider, tenant_id=job.tenant_id, business_id=business_id, operation=operation, mode=mode, payload=source_payload, attempts=max(1, int(job.attempts)), _queue_job_id=job.job_id, **({'_approval_completion_context': completion} if completion else {}))
             if followup is not None:
                 followup_execution.accept_approved_followup(followup, job.tenant_id, business_id, result)
             ok, retry = bool(result.accepted), dict(result.metadata.get('retry_policy') or {})

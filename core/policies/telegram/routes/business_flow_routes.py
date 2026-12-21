@@ -51,7 +51,8 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
         "visual_publish", "brand", "studio", "studio_note", "gen", "email_connect", "email_verify", "email_test", "adproject", "event_ads",
         series="preview", series_text="text", series_reset="reset", send_series="dispatch",
         new_event="wizard_start", event_place="place", event_create="pub_create", event_live="pub_live", events="pub_list",
-        event_message="pub_message", event_room_set="pub_target", event_cancel="pub_cancel",
+        event_message="pub_message", event_send="pub_send", event_limits="pub_limits", event_offer_set="pub_set_offer",
+        event_room_set="pub_target", event_cancel="pub_cancel",
         event_asset="asset_set", event_asset_show="asset_show", event_asset_send="asset_send",
         event_visual_prep="stage_visual", event_content="content_mode", ad_spend_prepare="spend_prepare",
         ad_spend_consent="spend_consent", ad_spend_launch="spend_launch", ad_spend_stop="spend_stop",
@@ -82,6 +83,9 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
     "/event_room": ("event_series@v1", "pub_room", False),
     "/event_leave": ("event_series@v1", "pub_leave", False),
     "/event_offers": ("event_series@v1", "pub_offers", False),
+    "/event_allow": ("event_series@v1", "pub_allow", False),
+    "/event_revoke": ("event_series@v1", "pub_revoke", False),
+    "/event_offer": ("event_series@v1", "pub_offer", False),
     "/event_links": ("event_series@v1", "pub_links", False),
     "/event_verify": ("event_series@v1", "pub_verify", False),
     "/join": ("business_admin@v1", "join", False),
@@ -110,10 +114,12 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     ack = {"callback_query_id": cbq} if cbq else {}  # stop the Telegram button spinner
     native = {"channel": session["channel"]} if session.get("channel") in {"vk", "max"} else {}
     ack.update(native)
-    if re.fullmatch(r"pev:(?:(live|room|links|offers|revoke|leave|cancel|leave_yes|cancel_yes):[a-zA-Z0-9_-]{32}|send:[a-zA-Z0-9_-]{32}:[a-f0-9]{20}|allow:[a-zA-Z0-9_-]{32}:[a-f0-9]{16})", data):
+    if re.fullmatch(r"pev:(?:(live|room|links|offers|revoke|leave|cancel|leave_yes|cancel_yes):[a-zA-Z0-9_-]{32}|"
+                    r"limits:[a-zA-Z0-9_-]{32}(?::(?:all|[1-4]|telegram|vk|max):[0-9]{1,9})?|"
+                    r"send:[a-zA-Z0-9_-]{32}:[a-f0-9]{20}|(?:allow|offer):[a-zA-Z0-9_-]{32}:[a-f0-9]{16})", data):
         _, verb, slug = data.split(":", 2)
         slug = slug.replace(":", "|")
-        owner = verb in {"live", "send", "cancel", "cancel_yes"}
+        owner = verb in {"live", "limits", "send", "cancel", "cancel_yes"}
         if owner and not has_permission(ctx, "business_manage"):
             return None
         return propose("event_series@v1", {"user_id": user_id, "op": "pub_" + verb, "arg": slug, **trusted_sales_business_scope(ctx, owner=owner), **ack})
@@ -184,7 +190,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if owner_only and not has_permission(ctx, "business_manage"):
         return None
     cap = 2400 if op in {"message_in", "send"} else (1200 if op in {"event_schedule", "quote", "ai_draft"} else 200)
-    if op in {"adproject", "asset_set", "pub_message", "pub_target", "pub_create", "post_add", "profile_details", "profile_set", "ad_draft", "ad_edit", "ad_trial", "direction_add",
+    if op in {"adproject", "asset_set", "pub_message", "pub_set_offer", "pub_target", "pub_create", "post_add", "profile_details", "profile_set", "ad_draft", "ad_edit", "ad_trial", "direction_add",
               "direction_edit", "offering_add", "offering_rename", "policy_draft", "text", "ad_stats"}:
         cap = 4096
     if op.startswith("xp_uiii_") and len(args) > cap:

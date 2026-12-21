@@ -58,6 +58,7 @@ class ProviderLiveSyncRuntime:
     incident_registry: FileProviderIncidentRegistry = field(default_factory=FileProviderIncidentRegistry)
     write_guard: ProviderRuntimeWriteGuard = field(default_factory=ProviderRuntimeWriteGuard)
     connector_quota_guard: ConnectorQuotaGuard | None = None
+    customer_event_store: Any | None = None
 
     def describe_runner(self, provider: ProviderDefinition) -> dict[str, Any]:
         planner = ProviderSyncRuntimePlanner().describe(provider)
@@ -170,6 +171,15 @@ class ProviderLiveSyncRuntime:
                     result=result,
                     payload=public_execution_payload,
                 )
+        if 'event_campaign' in (_approval_completion_context or {}):
+            from application.business_flows.event_consent import validate_approved_campaign
+            try:
+                validate_approved_campaign(self.customer_event_store, tenant_id, business_id, provider.provider_key,
+                                           caller_payload, _approval_completion_context['event_campaign'])
+            except RuntimeError:
+                result = ProviderSyncRunResult(provider.provider_key, normalized_operation, normalized_mode, 'event_campaign_blocked', False,
+                                               {'parsed_response': {'delivery_state': 'not_attempted'}, 'provider_write_guard': write_guard_decision.to_metadata()})
+                return self._finalize_result(tenant_id=tenant_id, business_id=business_id, provider=provider, operation=normalized_operation, mode=normalized_mode, result=result, payload=public_execution_payload)
         transport_started = perf_counter()
         try:
             transport_payload = {**caller_payload, '_allow_network': True, '_provider_write_approved': bool(write_guard_decision.allowed and write_guard_decision.is_write_operation), **({'_provider_queue_job_id': queue_job_id} if queue_job_id else {})}

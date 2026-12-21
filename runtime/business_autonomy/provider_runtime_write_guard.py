@@ -75,9 +75,10 @@ class ProviderRuntimeWriteGuard:
             record = (self.approval_store or build_default_approval_store()).get(str(verdict.approval_id or ''))
             stored = {} if record is None else dict(record.request.metadata)
             stored_fingerprint = str(stored.get('approval_request_fingerprint') or '').strip()
-            bound = dict(stored.get('approval_completion_context') or {}).get('sales_followup')
-            if bound != (completion or {}).get('sales_followup'):
-                return {**evidence, "allowed": False, "status": PROVIDER_WRITE_BLOCK_STATUS, "reason": "sales_followup_approval_context_mismatch"}
+            bound = dict(stored.get('approval_completion_context') or {})
+            for kind in ("sales_followup", "event_campaign"):
+                if bound.get(kind) != (completion or {}).get(kind):
+                    return {**evidence, "allowed": False, "status": PROVIDER_WRITE_BLOCK_STATUS, "reason": f"{kind}_approval_context_mismatch"}
             if not stored_fingerprint:
                 return {**evidence, "allowed": False, "status": PROVIDER_WRITE_BLOCK_STATUS, "reason": "approval_request_fingerprint_missing"}
             evidence['metadata'] = {**dict(evidence.get('metadata') or {}), 'approval_request_fingerprint': stored_fingerprint}

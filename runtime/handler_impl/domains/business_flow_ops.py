@@ -1,8 +1,7 @@
 """Handlers for event-sourced business flows (application.business_flows).
 
-Each handler replays the flow from the Event Store, applies one pure
-transition and records it as the tracked event of the delivered reply, so a
-transition exists iff the user-visible receipt exists.
+Delivery-dependent transitions require a receipt. A webinar command and its
+outbound acknowledgement have independent lifecycles on moderated channels.
 """
 
 from __future__ import annotations
@@ -23,7 +22,8 @@ from application.organization.registry import business_timezone
 # isort: split
 # Business access and scoped sales operations
 from application.business_flows import admin as ad
-from application.business_flows import followup_execution, sales as sl
+from application.business_flows import followup_execution
+from application.business_flows import sales as sl
 from application.organization.registry import active_businesses
 from core.admin import roles_read_model as rr
 from runtime.execution.context import current_execution_business_id
@@ -31,24 +31,13 @@ from runtime.handler_impl.core.payloads import require_mapping, required_str
 from runtime.handler_impl.domains import admin_ops, public_event_ops
 from runtime.handler_impl.domains import business_catalog_ops as catalog_ops
 from runtime.handler_impl.domains.admin_ops import _ads, member_businesses, render_admin_analytics
-from runtime.handler_impl.domains.business_catalog_ops import (
-    CATALOG_OPS,
-    CHANNEL_OPS,
-    COMMERCE_OPS,
-    EVENT_OPS,
-    PANEL_OPS,
-    PROMO_OPS,
-    XP_OPS,
-    _retention,
-    _sales_inbound,
-)
 from runtime.handlers.delivery_contract import delivery_kwargs
 
 # Backward-compatible import; the only implementation is native_channels.messenger_connections.
 _messenger_connections = nc.messenger_connections
 
 
-def send_tracked( body, effects, env, *, text: str, event_type: str | None, event_payload: dict[str, Any] | None, ok: bool = True,
+def send_tracked(body, effects, env, *, text: str, event_type: str | None, event_payload: dict[str, Any] | None, ok: bool = True,
     reason: str = "", to_user_id: str | None = None, reply_markup: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     tenant_id = required_str(body, "tenant_id")
@@ -61,10 +50,14 @@ def send_tracked( body, effects, env, *, text: str, event_type: str | None, even
         # Business-scoped facts for multi-business views (sales; bookings with P5-7); legacy facts never migrate silently.
         if (event_type in scoped_flow_events() or event_type == "event_series@v1") and str(body.get("business_id") or "").strip():
             tracked["business_id"] = str(body["business_id"]).strip()
+    public_event = str(body.get("op") or "") in public_event_ops.PUB_OPS
+    if public_event and body.get("channel") == "max":
+        tracked = {**(tracked or {}), "_provider_native": {"chat_id": ""}}
     delivery = effects.send_message(
         decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
         tenant_id=tenant_id, user_id=user_id, text=text,
         reply_markup=reply_markup, track_event_type=event_type, track_payload=tracked,
+        **({"business_id": body["business_id"]} if public_event and body.get("business_id") else {}),
         **({"callback_query_id": str(cbq)} if cbq else {}),
         **delivery_kwargs(body),
     )
@@ -105,15 +98,15 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     def done(text, change=None):
         return send_tracked( body, effects, env, text=text, event_type="bookings@v1" if change else None, event_payload=change, )
 
-    if op in PROMO_OPS | CHANNEL_OPS | PANEL_OPS | EVENT_OPS:
+    if op in catalog_ops.PROMO_OPS | catalog_ops.CHANNEL_OPS | catalog_ops.PANEL_OPS | catalog_ops.EVENT_OPS:
         try:
-            if op in PROMO_OPS:
+            if op in catalog_ops.PROMO_OPS:
                 return catalog_ops._promotions( done, bk, op, arg, now, slots, facts, user_id=user_id, tenant_id=tenant_id, event_store=event_store, tz=tz, )
-            if op in CHANNEL_OPS:
+            if op in catalog_ops.CHANNEL_OPS:
                 return catalog_ops._event_channels( done, bk, op, arg, now, slots, facts,
                     user_id=user_id, platform=str(body.get("platform") or "telegram"), tz=tz,
                 )
-            if op in PANEL_OPS:
+            if op in catalog_ops.PANEL_OPS:
                 return catalog_ops._panels( lambda text, _ch: done(text), bk, op, arg, now, slots, facts, tenant_id=tenant_id, event_store=event_store, business_id=str(body.get("business_id") or ""), tz=tz,
                 )
             return catalog_ops._events( done, lambda text, uid: send_tracked(
@@ -122,7 +115,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
                 bk, op, arg, now, slots, tenant_id=tenant_id, event_store=event_store, tz=tz,
             )
         except ValueError as exc:
-            marker = "📣" if op in PROMO_OPS else "🔗" if op in CHANNEL_OPS else "📅"
+            marker = "📣" if op in catalog_ops.PROMO_OPS else "🔗" if op in catalog_ops.CHANNEL_OPS else "📅"
             return done(f"{marker} Не получилось: {exc}")
     pick = {"book": open_slots, "cancel": mine}.get(op, [])
     chosen = pick[int(arg) - 1] if arg.isdigit() and 0 < int(arg) <= len(pick) else None
@@ -578,7 +571,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, reply_markup=markup)
     if op == "program_lesson_complete":
         return catalog_ops._program_lesson_complete(body, env, event_store=event_store, idempotency_path=organization_idempotency_path, arg=arg)
-    if op in XP_OPS:
+    if op in catalog_ops.XP_OPS:
         scope = current_execution_business_id()
         if (op.startswith("xp_uiii_") and not scope) or scope and (scope not in member_businesses(event_store, tenant_id=tenant_id, actor=required_str(body, "user_id"))
                       or not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage")):
@@ -690,9 +683,9 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
                     ch = None if ch["approval_id"] in st.approvals else ch
                 return done(f"{label}: " + "; ".join(why) + ("\n/approvals" if verdict == "needs_approval" else ""), ch)
             return done(apol.render(pols, now_ms=now))
-        if op in CATALOG_OPS:
+        if op in catalog_ops.CATALOG_OPS:
             return catalog_ops._catalog(done, op, arg, admin_facts, now_ms or _now_ms(), **admin_ops._tz_scope(body, event_store, organization_idempotency_path, env))
-        if op in COMMERCE_OPS:
+        if op in catalog_ops.COMMERCE_OPS:
             return catalog_ops._commerce(done, body, st, op, arg, tenant_id=tenant_id, event_store=event_store)
         if op.startswith("ad_"):
             return _ads(body, lambda text, change=None: done(text, {**change, "business_id": scope} if change and scope else change),
@@ -734,14 +727,29 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
         return flow_payloads(event_store, tenant_id=tenant_id, event_type=event_type, business_id=scope)
 
     def done(text, change=None, rows=None):
-        return send_tracked(body, effects, env, text=text, event_type="event_series@v1" if change else None,
-                            event_payload=change, reply_markup=_markup(rows) if rows else None)
+        def record():
+            return effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+                user_id=user_id, event_type="event_series@v1", payload={**change, "tenant_id": tenant_id, "user_id": user_id,
+                "business_id": str(body.get("business_id") or "")})
+        # A failed or delayed acknowledgement must never defer a participant's withdrawal or a campaign stop.
+        if change and op in {"pub_revoke", "pub_cancel_yes", "pub_leave_yes", "pub_limits"}:
+            if not (record() or {}).get("ok"):
+                return {"ok": False, "reason": "event_change_not_recorded"}
+            change = None
+        result = send_tracked(body, effects, env, text=text, event_type="event_series@v1" if change else None,
+                              event_payload=change, reply_markup=_markup(rows) if rows else None)
+        if change and op in public_event_ops.PUB_OPS and body.get("channel") in {"vk", "max"}:
+            delivery = result.get("delivery") or {}
+            meta = delivery.get("meta") or {}
+            if not delivery.get("ok") and meta.get("mode") == "approval_required" and meta.get("approval_id") and meta.get("approval_required"):
+                result["event_recorded"] = bool((record() or {}).get("ok"))
+        return result
 
     scope = None
     try:
         if op in public_event_ops.PUB_OPS:
             return public_event_ops.public_event_op(op, arg, body=body, effects=effects, env=env, facts=facts,
-                                                    done=done, now_ms=now, event_store=event_store, permits=_actor_permits)
+                                                    done=done, now_ms=now, event_store=event_store)
         if op in public_event_ops.MEDIA_OPS:
             if op in public_event_ops.VISUAL_OPS and not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage"):
                 return done("Недостаточно прав для управления визуалами.")
@@ -915,7 +923,7 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
         return send_tracked( body, effects, env, text=text, event_type="sales_pipeline@v1" if change else None, event_payload=change )
 
     if op == "inbound":
-        return _sales_inbound(done, body, env, tenant_id=tenant_id, event_store=event_store, effects=effects)
+        return catalog_ops._sales_inbound(done, body, env, tenant_id=tenant_id, event_store=event_store, effects=effects)
     if op in followup_execution.FOLLOWUP_OPS:
         return followup_execution.dispatch_sales_followups(done, st, op, arg, now, body=body, effects=effects,
             env=env, tenant_id=tenant_id, event_store=event_store, lead_idempotency_path=lead_idempotency_path)
@@ -929,7 +937,7 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
             ch = sl.apply_event(st, arg)
             return done(f"🎯 {st.leads[ch['lead_id']].name}: {sl.LABELS[sl.Stage(ch['stage'])]}", ch)
         if op in {"retention", "reactivate"}:
-            return _retention(done, st, op, arg, now, tenant_id=tenant_id,
+            return catalog_ops._retention(done, st, op, arg, now, tenant_id=tenant_id,
                               event_store=event_store, business_id=business_id)
         if op == "reopen":
             ch = sl.reopen(st, arg)

@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from application.business_autonomy.provider_admin_contract import ProviderCredentialSubmission
+from application.business_autonomy.provider_catalog import MESSAGING_GUARDED_WRITE_PROVIDER_KEYS, provider_map
 from application.business_autonomy.provider_delivery_truth import provider_approval_completion_truth
 from contracts.customer import CustomerNotFound
 from contracts.owner_decision_provenance import normalize_owner_decision_provenance
@@ -18,7 +19,8 @@ from runtime.wiring import load_archived_decision
 CANON_API_PROVIDER_ADMIN_ROUTE_HANDLERS = True
 # Backward-compatible symbol; canonical implementation lives in provider_delivery_truth.
 _approval_completion_truth = provider_approval_completion_truth
-_PROVIDER_MESSAGE_ACTIONS = {'provider.telegram_bot.message_send': 'telegram_bot', 'provider.whatsapp_cloud.message_send': 'whatsapp_cloud', 'provider.vk_messaging.message_send': 'vk_messaging', 'provider.max_messaging.message_send': 'max_messaging', 'provider.slack_messaging.message_send': 'slack_messaging', 'provider.discord_messaging.message_send': 'discord_messaging', 'provider.instagram_messaging.message_send': 'instagram_messaging', 'provider.messenger_messaging.message_send': 'messenger_messaging', 'provider.line_messaging.message_send': 'line_messaging', 'provider.viber_messaging.message_send': 'viber_messaging', 'provider.email_connector.message_send': 'email_connector'}
+_PROVIDER_MESSAGE_ACTIONS = {f"provider.{key}.message_send": key for key in MESSAGING_GUARDED_WRITE_PROVIDER_KEYS}
+
 
 def _reject(condition: bool, reason: str) -> None:
     if condition:
@@ -169,7 +171,6 @@ class ProviderAdminRouteHandlers:
         return ai_budget_overview(self.customer_event_store, tenant_id=tenant_id)
     def get_recovery(self, *, tenant_id: str, business_id: str, limit: int = 50) -> dict[str, Any]:
         """P1-36: provider actions that need recovery attention for this business, read-only."""
-        from application.business_autonomy.provider_delivery_truth import provider_approval_completion_truth
         from reliability.recovery_orchestrator import RECOVERY_ALLOWED_ACTIONS, classify_provider_recovery
 
         groups: dict[str, list[dict[str, Any]]] = {name: [] for name in RECOVERY_ALLOWED_ACTIONS}
@@ -309,7 +310,7 @@ class ProviderAdminRouteHandlers:
             provider_payload = dict(approved_payload)
             _reject(any(str(key).startswith('_') for key in provider_payload), 'provider_approval_resume_payload_contains_internal_controls')
         else:
-            expected_channel = {'telegram_bot': 'telegram', 'whatsapp_cloud': 'whatsapp', 'vk_messaging': 'vk', 'max_messaging': 'max', 'slack_messaging': 'slack', 'discord_messaging': 'discord', 'instagram_messaging': 'instagram', 'messenger_messaging': 'messenger', 'line_messaging': 'line', 'viber_messaging': 'viber', 'email_connector': 'email'}[provider_key]
+            expected_channel = provider_map()[provider_key].messaging_channel
             business_id = str(archived_payload.get('business_id') or '').strip()
             _reject(normalize_channel(str(archived_payload.get('channel') or '')) != expected_channel, 'provider_approval_resume_channel_mismatch')
             _reject(provider_key in {'slack_messaging', 'discord_messaging'} and not str(archived_payload.get('channel_id') or '').strip(), 'provider_approval_resume_channel_id_missing')
@@ -325,6 +326,10 @@ class ProviderAdminRouteHandlers:
         provider_payload = {**provider_payload, **({'_decision_provenance': decision_provenance} if decision_provenance else {}), '_approval': {'decision_id': decision_id, 'execution_id': str(record.request.subject_id), 'approval_id': str(record.request.approval_id)}}
         completion = request_metadata.get('approval_completion_context')
         completion = dict(completion) if isinstance(completion, Mapping) else {}
+        if 'event_campaign' in completion:
+            from application.business_flows.event_consent import validate_approved_campaign
+            validate_approved_campaign(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload,
+                                       completion['event_campaign'], decision=decision)
         followup = completion.get('sales_followup')
         if followup is not None:
             _reject(getattr(decision, 'action', '') != 'sales_pipeline@v1' or archived_payload.get('op') not in {'followup_dispatch', 'crm_followup'}, 'sales_followup_approval_decision_mismatch')

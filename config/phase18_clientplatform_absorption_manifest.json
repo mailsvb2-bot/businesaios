@@ -401,18 +401,28 @@
       "id": "messaging.broadcast_publication_cohorts",
       "status": "mapped",
       "canonical_owner": "application.business_flows.event_consent + public_events + event_channels + event_series",
-      "source_of_truth": "event_series@v1 registration, commercial consent, channel verification, attendance and payment facts. Owner previews and confirms unpaid cohort messages through event_series@v1. Guarded sends recheck consent and payment, count finalized receipts only. Live provider and concurrent multi-worker acceptance remain unproven.",
+      "source_of_truth": "event_series@v1 records registration, channel verification, commercial consent, attendance, offer requests, payments and business-wide pauses by cohort or channel. A registration-bound offer request counts once in the funnel and does not prove a site visit or purchase. The organizer previews and confirms unpaid cohorts. VK and MAX recheck eligibility on approval, queue retries and before provider writes. Telegram checks at dispatch. Pending messages are excluded from confirmed counts.",
       "evidence": [
         "application/business_flows/event_consent.py",
         "application/business_flows/event_channels.py",
+        "application/business_flows/public_events.py",
+        "application/business_flows/event_owner_flow.py",
         "runtime/handler_impl/domains/public_event_ops.py",
+        "entrypoints/api/provider_admin_route_handlers.py",
+        "runtime/business_autonomy/provider_runtime_write_guard.py",
+        "runtime/business_autonomy/provider_queue_execution.py",
+        "runtime/business_autonomy/provider_live_sync_runtime.py",
         "tests/unit/business_flows/test_event_consent.py",
+        "tests/unit/business_flows/test_event_campaign_delivery.py",
         "tests/unit/business_flows/test_public_event_ops.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "inventory",
       "pr472_claimed_runtime_dependency_removed": false,
-      "integration_missing_evidence": []
+      "integration_missing_evidence": [
+        "Live Telegram, VK and MAX delivery receipts for approved webinar campaigns",
+        "Concurrent withdrawal and dispatch with multiple PostgreSQL workers"
+      ]
     },
     {
       "id": "support.audited_access_session",
