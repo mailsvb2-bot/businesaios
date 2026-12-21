@@ -95,11 +95,14 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
   const [registrationSummary, setRegistrationSummary] = useState(null);
   const [registrationLinks, setRegistrationLinks] = useState(null);
   const [pages, setPages] = useState(null);
+  const [webinars, setWebinars] = useState(null);
+  const [webinar, setWebinar] = useState(false);
   const pending = useRef(null);
   const currentId = eventId.trim();
   const loaded = Boolean(snapshot && snapshot.event_id === currentId);
   const published = loaded && snapshot.status === "published";
-  const canPublish = loaded && !dirty && (!published || snapshot.has_unpublished_changes);
+  const unavailable = loaded && snapshot.webinar_available === false;
+  const canPublish = loaded && !unavailable && !dirty && (!published || snapshot.has_unpublished_changes);
   const endpoint = apiBase.replace(/\/$/, "") + "/business-workspace/event-landings/" + encodeURIComponent(currentId);
   const headers = apiKey ? { "X-API-Key": apiKey } : {};
   let previewContent = null;
@@ -107,6 +110,7 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
 
   const changeEventId = (value) => {
     setEventId(value);
+    setWebinar(false);
     setSnapshot(null);
     setRegistrationSummary(null);
     setRegistrationLinks(null);
@@ -136,6 +140,7 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
       const result = await getJson((apiBase.endsWith("/") ? apiBase.slice(0, -1) : apiBase) + "/business-workspace/event-landings/" + encodeURIComponent(requestedId), headers);
       if (result.event_id !== requestedId) throw new Error("Сервер вернул другое мероприятие.");
       setEventId(requestedId);
+      setWebinar(result.webinar === true);
       setSnapshot(result);
       setRegistrationSummary(null);
       setRegistrationLinks(null);
@@ -162,11 +167,13 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
     setBusy("list");
     setError("");
     try {
-      const result = await getJson((apiBase.endsWith("/") ? apiBase.slice(0, -1) : apiBase) + "/business-workspace/event-landings", headers);
+      const result = await getJson((apiBase.endsWith("/") ? apiBase.slice(0, -1) : apiBase) + "/business-workspace/event-landings?include_webinars=true", headers);
       if (result.tenant_id !== tenantId || result.business_id !== businessId || !Array.isArray(result.items)) {
         throw new Error("Сервер не подтвердил список вашего бизнеса.");
       }
       setPages(result.items);
+      const existing = new Set(result.items.map(item => item.event_id));
+      setWebinars((result.webinars || []).filter(item => !existing.has(item.event_id)));
     } catch (reason) {
       setError("Не удалось получить список мероприятий: " + (reason.message || "ошибка сети"));
     } finally {
@@ -185,6 +192,7 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
     try {
       payload = {
         action,
+        ...(action === "create" && webinar ? { webinar: true } : {}),
         ...(action === "create" || action === "save" ? { content: toPayload(editor), source: "manual" } : {}),
         ...(action === "create" ? {} : { expected_revision: snapshot.revision })
       };
@@ -220,6 +228,8 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
       pending.current = null;
       const names = { create: "Черновик создан", save: "Черновик сохранён", publish: "Опубликовано", unpublish: "Снято с публикации" };
       setNotice(names[action] + ". Подтверждено сервером (ревизия " + result.revision + ").");
+      setPages(null);
+      setWebinars(null);
     } catch (reason) {
       if (reason.httpStatus === 409) {
         setError("Конфликт: страница уже существует или её изменили в другом сеансе. Загрузите актуальную версию перед повторным действием.");
@@ -236,7 +246,7 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
     setBusy("registration-summary");
     setError("");
     try {
-      const result = await getJson(endpoint + "/registrations/summary", headers);
+      const result = await getJson(endpoint + "/registrations/summary?include_activity=true", headers);
       if (result.event_id !== currentId || !Number.isInteger(result.registrations)) {
         throw new Error("Неподтверждённая статистика.");
       }
@@ -319,13 +329,14 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
     <section className="panel event-landing-editor" aria-labelledby="business-event-landing-title">
       <div className="panel-title-row">
         <div><p className="eyebrow">Мероприятия</p><h2 id="business-event-landing-title">Страница мероприятия</h2></div>
-        <span className="privacy-badge">Ваш черновик · канонический Event Store</span>
+        <span className="privacy-badge">{webinar ? "Вебинар из бота" : "Страница для участников"}</span>
       </div>
       <p className="muted-text">Откройте мероприятие по его ID или создайте черновик. После сохранения можно опубликовать страницу, а затем снять её с публикации. Пока вы не нажали «Опубликовать», посетители не увидят черновик.</p>
       <div className="event-landing-id">
         <button type="button" className="ghost" disabled={!apiKey || Boolean(busy)} onClick={loadPages}>
           {busy === "list" ? "Загружаем мероприятия…" : "Мои мероприятия"}
         </button>
+        <span className="muted-text">Здесь можно выбрать опубликованный в боте вебинар и подготовить для него страницу.</span>
       </div>
       {pages ? <div className="event-landing-notice">
         {pages.length ? pages.map((page) => (
@@ -335,11 +346,25 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
             {page.title || page.event_id} · {page.status === "published" ? "опубликовано" : "черновик"}
           </button>
         )) : <p>Страниц мероприятий пока нет. Создайте первую ниже.</p>}
+        {webinars?.length ? <>
+          <h3>Вебинары без страницы</h3>
+          {webinars.map(item => <button type="button" className="ghost" key={item.event_id} disabled={Boolean(busy) || dirty}
+            onClick={() => {
+              changeEventId(item.event_id);
+              setWebinar(true);
+              setEditor(asEditor(item.content));
+              setDirty(true);
+            }}>{item.content.hero_title} · {item.when} · {item.timezone}</button>)}
+        </> : <p>Новые вебинары появятся здесь после публикации в боте через /event_create.</p>}
       </div> : null}
+      {unavailable ? <p role="status" className="event-landing-notice">Вебинар больше не доступен в боте. Регистрация и вход закрыты. Вы можете снять страницу с публикации или проверить заявки.</p>
+        : webinar ? <p className="event-landing-notice">Расписание, комната и предложение связаны с вебинаром в боте.
+        На личной странице участник получит доступ к актуальным ссылкам. Отмена вебинара закроет доступ.</p> : null}
       <div className="event-landing-id">
         <label>Идентификатор мероприятия
-          <input aria-label="ID мероприятия" maxLength={200} disabled={Boolean(busy)} value={eventId} onChange={(e) => changeEventId(e.target.value)} placeholder="Например, webinar-2026-10" />
+          <input aria-label="ID мероприятия" maxLength={200} disabled={Boolean(busy) || webinar} value={eventId} onChange={(e) => changeEventId(e.target.value)} placeholder="Например, webinar-2026-10" />
         </label>
+        {webinar ? <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => changeEventId("")}>Другая страница</button> : null}
         <button type="button" className="ghost" disabled={!apiKey || !currentId || Boolean(busy)} onClick={refresh}>{busy === "load" ? "Загружаем…" : "Загрузить"}</button>
       </div>
       {!apiKey ? <p className="error-box">Сначала восстановите доступ владельца к кабинету.</p> : null}
@@ -377,21 +402,26 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
         <button className="primary" type="button" disabled={!canPublish || Boolean(busy)} onClick={() => commit("publish")}>{busy === "publish" ? "Публикуем…" : "Опубликовать"}</button>
         <button className="ghost" type="button" disabled={!published || dirty || Boolean(busy)} onClick={() => commit("unpublish")}>Снять с публикации</button>
       </div>
-      {loaded && published ? <p className="event-landing-notice">Публичная ссылка: <a href={publicLink(tenantId, businessId, currentId)} target="_blank" rel="noopener noreferrer">{publicLink(tenantId, businessId, currentId)}</a></p> : null}
+      {published && !unavailable ? <p className="event-landing-notice">Публичная ссылка: <a href={publicLink(tenantId, businessId, currentId)} target="_blank" rel="noopener noreferrer">{publicLink(tenantId, businessId, currentId)}</a></p> : null}
       {loaded ? <div className="event-landing-notice">
         <button type="button" className="ghost" onClick={loadRegistrations} disabled={!apiKey || Boolean(busy)}>
           {busy === "registration-summary" ? "Считаем…" : "Показать заявки участников"}
         </button>
-        {registrationSummary ? <p role="status">Заявок на участие: {registrationSummary.registrations}.
-          Доставка уведомлений и оплаты не подтверждены.</p> : null}
-        {REGISTRATION_LINKS_ENABLED && registrationLinks ? <table className="event-registration-links">
+        {registrationSummary ? <div role="status" className="event-attendance-summary">
+          <span>Активных заявок <strong>{registrationSummary.registrations}</strong></span>
+          <span>Запросили вход <strong>{registrationSummary.joins}</strong></span>
+          <span>Запросили предложение <strong>{registrationSummary.offers}</strong></span>
+          <span>Отменили <strong>{registrationSummary.cancelled}</strong></span>
+          <small>Заявки с сайта. Запрос ссылки не подтверждает посещение или оплату.</small>
+        </div> : null}
+        {REGISTRATION_LINKS_ENABLED && registrationLinks?.length ? <div className="event-registration-table"><table className="event-registration-links">
           <thead><tr><th>Заявка</th><th>Обращение</th><th>Оплата</th><th>Напоминания</th><th>Посещение</th></tr></thead>
           <tbody>{registrationLinks.map((row) => <tr key={row.registration_id}>
             <td>{row.registration_id.slice(-8)}</td>
             <td>{row.inquiry.lead_id ? "Создано обращение" : "Без обращения"}</td>
             <td>{row.payment.status === "not_requested" ? "Не запрашивалась" : row.payment.status}</td>
             <td>{row.reminders.allowed ? <>Разрешены (согласие участника)
-                <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => prepareReminder(row.registration_id)}>Подготовить напоминание</button>
+                {published && !unavailable ? <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => prepareReminder(row.registration_id)}>Подготовить напоминание</button> : null}
                 <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => revokeReminder(row.registration_id)}>Удалить контакт</button>
               </> : (REMINDER_REASONS[row.reminders.reason] || "Недоступны: контакт не хранится")}</td>
             <td>{ATTENDANCE_LABELS[row.attendance.outcome] || row.attendance.outcome}
@@ -400,7 +430,7 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
                 <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => markAttendance(row.registration_id, "no_show")}>Не пришёл</button>
               </> : null}</td>
           </tr>)}</tbody>
-        </table> : null}
+        </table></div> : null}
       </div> : null}
       <details className="event-landing-preview" open={false}>
         <summary>Предпросмотр текущих полей (не публичная публикация)</summary>

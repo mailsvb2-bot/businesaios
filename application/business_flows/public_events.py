@@ -181,15 +181,18 @@ def set_join_target(b: Board, event_id: str, join_url: str, provider: str | None
         "provider_key": provider_key(provider, join_url=join)}
 
 
-def set_offer(ev, value):
+def event_destination(value):
     ref = value.strip()
-    if ref != "-":
-        url = urlsplit(ref)
-        if (url.scheme != "https" or not url.hostname or "@" in url.netloc or url.port == 0 or "\\" in ref
-                or len(ref) > 2048 or any(c.isspace() or ord(c) < 32 for c in ref)):
-            raise ValueError("Укажите HTTPS-ссылку на предложение или «-», чтобы убрать её.")
+    url = urlsplit(ref)
+    if (url.scheme != "https" or not url.hostname or "@" in url.netloc or url.port == 0 or "\\" in ref
+            or len(ref) > 2048 or any(c.isspace() or ord(c) < 32 for c in ref)):
+        raise ValueError("Укажите действующую HTTPS-ссылку.")
+    return ref
+
+
+def set_offer(ev, value):
     return {"step": "pub_event_offer", "event_id": ev.event_id, "business_id": ev.business_id,
-            "offer_url": None if ref == "-" else ref}
+            "offer_url": None if value.strip() == "-" else event_destination(value)}
 
 
 def cancel(b: Board, event_id: str) -> list[dict[str, Any]]:

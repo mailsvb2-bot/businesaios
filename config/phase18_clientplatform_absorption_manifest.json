@@ -110,10 +110,15 @@
       "id": "event.landing.lifecycle",
       "status": "mapped",
       "canonical_owner": "application.public_site.EventLandingRegistry",
-      "source_of_truth": "canonical Business Event Spine + EventFactLifecycleWriter + canonical idempotency owner",
+      "source_of_truth": "Business Event Spine and EventFactLifecycleWriter for pages and web registrations. Linked webinars read the same business's event_series@v1 schedule, room, offer and cancellation as the bot.",
       "evidence": [
         "application/public_site/event_landing_registry.py",
         "application/public_site/landing_content.py",
+        "application/business_flows/public_events.py",
+        "application/business_flows/event_owner_flow.py",
+        "application/business_flows/event_consent.py",
+        "runtime/handler_impl/domains/public_event_ops.py",
+        "tests/integration/api/test_phase18_webinar_participant_journey.py",
         "tests/unit/application/public_site/test_event_landing_registry_phase18.py"
       ],
       "runtime_dependency_removed": false,
@@ -125,7 +130,7 @@
       "id": "event.landing.owner_preview_publish",
       "status": "mapped",
       "canonical_owner": "application.public_site + authenticated owner Business Workspace",
-      "source_of_truth": "one EventLandingRegistry projected to authenticated owner routes and read-only public published snapshot",
+      "source_of_truth": "One EventLandingRegistry projects to authenticated owner routes, a read-only public snapshot and ticket-scoped registration actions. Web reminder consent is separate from commercial delivery.",
       "evidence": [
         "adapters/api/fastapi/business_workspace_event_landing_routes.py",
         "adapters/api/fastapi/public_site_routes.py",
@@ -135,6 +140,7 @@
         "frontend/src/EventLandingWorkspace.jsx",
         "frontend/src/PublicEventLanding.jsx",
         "frontend/src/EventLandingWorkspace.css",
+        "frontend/e2e/event-landing-journey.spec.js",
         "frontend/src/main.jsx",
         "tests/unit/application/test_frontend_owner_workspace_contract.py"
       ],

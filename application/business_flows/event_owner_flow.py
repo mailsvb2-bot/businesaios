@@ -214,5 +214,7 @@ def owner_screen(history, ev, funnel):
             f"\nПредложение — {ev.offer_url or 'не задано'}\n/event_offer_set {ev.slug} | https://ссылка или -"
             f"\nБез оплаты по данным регистрации\n{groups}\n/event_message {ev.slug} | номер группы | текст"
             f"\n/event_limits {ev.slug}\n/event_room_set {ev.slug} | https://адрес-комнаты\n/event_register {ev.slug} | имя | email")
+    if ev.business_id and ev.kind == "webinar" and ev.status == "published":
+        text += "\nДля регистрации через сайт откройте в кабинете «Страница мероприятия» → «Мои мероприятия»."
     return text, [[("Настройки рассылок", f"pev:limits:{ev.slug}")],
                   [("Отменить событие", f"pev:cancel:{ev.slug}"), ("События", "cp:section:events")]]

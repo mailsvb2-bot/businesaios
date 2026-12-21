@@ -154,7 +154,12 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
                 return done("Укажите комнаты отдельно для каждой сессии.")
             return done("Ссылка обновлена.", pe.set_join_target(b, ev.event_id, target.strip()))
         if op == "pub_live":
+            from application.public_site.event_landing_registry import web_funnel
             text, rows = eo.owner_screen(payloads, ev, consent.funnel(payloads, ev.event_id))
+            web = web_funnel(event_store, tenant_id, business, ev.event_id, webinar_only=True)
+            if web["active"] or web["cancelled"]:
+                text += (f"\nЗаявки с сайта — {web['active']}, отменено — {web['cancelled']}. "
+                         f"Запросов входа — {web['joins']}, предложения — {web['offers']}.")
             return done(text, rows=rows)
         if op == "pub_cancel_yes":
             return done("Событие отменено.", {"step": "batch", "facts": pe.cancel(b, ev.event_id)})

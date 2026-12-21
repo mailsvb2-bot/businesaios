@@ -4,6 +4,11 @@ from fastapi import HTTPException, Request, Response, status
 
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
 from application.public_site.cta_intake import CTALandingIntakeService, public_integration_marketplace
+from application.public_site.event_landing_registry import (
+    REMINDER_CONSENT_TEXT,
+    REMINDER_CONSENT_VERSION,
+    EventLandingRegistry,
+)
 from config.env_flags import env_bool
 from entrypoints.api.request_context import RequestContext
 from tenancy.tenant_registry import ensure_tenant_record
@@ -365,58 +370,68 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             raise
 
+    def event_scope(request, tenant_id, business_id, event_id, suffix=""):
+        # Never pass a participant key, ticket or e-mail to security telemetry.
+        scope = dict(tenant_id=tenant_id, business_id=business_id, event_id=event_id)
+        secure(request, '/public-site/events/{tenant_id}/{business_id}/{event_id}' + suffix, scope)
+        if event_landing_registry is None:
+            raise HTTPException(status_code=404, detail='event_landing_not_found')
+        return scope
+
     @router.get('/public-site/events/{tenant_id}/{business_id}/{event_id}', tags=['public-site'])
     async def public_event_landing(tenant_id: str, business_id: str, event_id: str, http_request: Request) -> dict:
-        secure(http_request, '/public-site/events/{tenant_id}/{business_id}/{event_id}', {'tenant_id': tenant_id, 'business_id': business_id, 'event_id': event_id})
-        if event_landing_registry is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='event_landing_not_found')
+        scope = event_scope(http_request, tenant_id, business_id, event_id)
         try:
-            state = event_landing_registry.get(tenant_id=tenant_id, business_id=business_id, event_id=event_id)
+            state = event_landing_registry.get(**scope)
+            extra = {"registration_open": event_landing_registry.registration_open(tenant_id, business_id, state)} if state.webinar else {}
         except KeyError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='event_landing_not_found') from exc
         published = state.public_content()
         if published is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='event_landing_not_published')
-        extra = {}
-        from application.public_site.event_landing_registry import REMINDER_CONSENT_TEXT, REMINDER_CONSENT_VERSION, EventLandingRegistry
         if EventLandingRegistry.reminder_consent_enabled():  # P3-45: the page ASKS; storing needs an explicit yes
-            extra = {'reminder_consent': {'version': REMINDER_CONSENT_VERSION, 'text': REMINDER_CONSENT_TEXT}}
+            extra['reminder_consent'] = {'version': REMINDER_CONSENT_VERSION, 'text': REMINDER_CONSENT_TEXT}
         return {'ok': True, 'event_id': event_id, 'revision': state.published_revision, 'content': published.to_payload(), **extra}
 
     @router.post('/public-site/events/{tenant_id}/{business_id}/{event_id}/registrations', tags=['public-site'])
     async def public_event_registration(tenant_id: str, business_id: str, event_id: str, http_request: Request) -> dict:
-        # Public security sees the scope, never the raw participant email.
-        secure(http_request, '/public-site/events/{tenant_id}/{business_id}/{event_id}',
-               {'tenant_id': tenant_id, 'business_id': business_id, 'event_id': event_id})
-        if event_landing_registry is None:
-            raise HTTPException(status_code=404, detail='event_landing_not_found')
+        scope = event_scope(http_request, tenant_id, business_id, event_id, '/registrations')
         body = await json_body(http_request)
-        if set(body) not in ({'email', 'consent'}, {'email', 'consent', 'reminder_consent', 'reminder_consent_version'}):
+        if set(body) - {'participant_key'} not in ({'email', 'consent'}, {'email', 'consent', 'reminder_consent', 'reminder_consent_version'}):
             raise HTTPException(status_code=422, detail='registration_fields_invalid')
         key = str(http_request.headers.get('x-idempotency-key') or '').strip()
         try:
-            return event_landing_registry.register( tenant_id=tenant_id, business_id=business_id, event_id=event_id, email=body['email'],
-        consent=body['consent'], idempotency_key=key, reminder_consent=body.get('reminder_consent') is True,
-        reminder_consent_version=str(body.get('reminder_consent_version') or ''))
+            return event_landing_registry.register(**scope,
+                email=body['email'], consent=body['consent'], idempotency_key=key, participant_key=body.get("participant_key", ""),
+                reminder_consent=body.get('reminder_consent') is True, reminder_consent_version=str(body.get('reminder_consent_version') or ''))
         except KeyError as exc:
             raise HTTPException(status_code=404, detail='event_landing_not_found') from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    @router.post('/public-site/events/{tenant_id}/{business_id}/{event_id}/participant', tags=['public-site'])
+    async def public_participant(tenant_id: str, business_id: str, event_id: str, http_request: Request, response: Response):
+        scope = event_scope(http_request, tenant_id, business_id, event_id, '/participant')
+        body = await json_body(http_request)
+        response.headers.update({"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"})
+        if set(body) not in ({"ticket", "action"}, {"ticket", "action", "position"}):
+            raise HTTPException(status_code=404, detail="registration_unavailable")
+        try:
+            return event_landing_registry.participant(**scope, **body)
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail="registration_unavailable") from exc
+
     @router.post('/public-site/events/{tenant_id}/{business_id}/{event_id}/reminder-consent/revoke', tags=['public-site'])
     async def public_event_reminder_revoke(tenant_id: str, business_id: str, event_id: str, http_request: Request) -> dict:
-        # P3-45: the participant withdraws reminder consent; the stored contact is deleted.
-        secure(http_request, '/public-site/events/{tenant_id}/{business_id}/{event_id}',
-               {'tenant_id': tenant_id, 'business_id': business_id, 'event_id': event_id})
-        from application.public_site.event_landing_registry import EventLandingRegistry
-        if event_landing_registry is None or not EventLandingRegistry.reminder_consent_enabled():
+        scope = event_scope(http_request, tenant_id, business_id, event_id, '/reminder-consent/revoke')
+        if not EventLandingRegistry.reminder_consent_enabled():
             raise HTTPException(status_code=404, detail='event_reminder_consent_disabled')
         body = await json_body(http_request)
         if set(body) != {'email'}:
             raise HTTPException(status_code=422, detail='revoke_fields_invalid')
         try:
-            rid = event_landing_registry.registration_for_email(tenant_id=tenant_id, business_id=business_id, event_id=event_id, email=str(body['email']))
-            event_landing_registry.revoke_reminder_consent(tenant_id=tenant_id, business_id=business_id, event_id=event_id, registration_id=rid, by='participant')
+            rid = event_landing_registry.registration_for_email(**scope, email=str(body['email']))
+            event_landing_registry.revoke_reminder_consent(**scope, registration_id=rid, by='participant')
         except KeyError:
             pass  # same answer for unknown addresses: no registration oracle
         return {'ok': True, 'status': 'revoked_if_present'}

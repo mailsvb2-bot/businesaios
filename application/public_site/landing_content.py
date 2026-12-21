@@ -60,29 +60,11 @@ def build_public_capabilities_payload(*, include_roadmap: bool = True) -> dict[s
     }
 
 def _capability_cards(capabilities: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    cards: list[dict[str, Any]] = []
-    for item in capabilities:
-        cards.append(
-            {
-                'id': item['id'],
-                'title': item['title'],
-                'surface': item['surface'],
-                'group': item['group'],
-                'status': item['status'],
-                'status_label': _status_label(item['status']),
-                'connectable': bool(item['connectable']),
-                'roadmap_only': bool(item['roadmap_only']),
-                'owner_text': item['owner_text'],
-                'next_required_step': item['next_required_step'],
-                'risk_level': item['risk_level'],
-                'requires_budget_guard': item['requires_budget_guard'],
-                'requires_consent': item['requires_consent'],
-                'requires_credentials': item['requires_credentials'],
-                'requires_admin_surface': item['requires_admin_surface'],
-                'evidence': item['evidence'],
-            }
-        )
-    return cards
+    visible = ("id", "title", "surface", "group", "status", "owner_text", "next_required_step", "risk_level",
+               "requires_budget_guard", "requires_consent", "requires_credentials", "requires_admin_surface", "evidence")
+    return [{**{key: item[key] for key in visible}, "status_label": _status_label(item["status"]),
+             "connectable": bool(item["connectable"]), "roadmap_only": bool(item["roadmap_only"])}
+            for item in capabilities]
 
 def build_landing_payload(*, include_roadmap: bool = True) -> dict[str, Any]:
     capability_payload = build_public_capabilities_payload(include_roadmap=include_roadmap)
@@ -146,11 +128,16 @@ __all__ = [
 
 @dataclass(frozen=True, slots=True)
 class EventLandingFacts:
-    title: str; description: str = ""; timezone_name: str = "UTC"; starts_at: tuple[datetime, ...] = ()
+    title: str
+    description: str = ""
+    timezone_name: str = "UTC"
+    starts_at: tuple[datetime, ...] = ()
 
 @dataclass(frozen=True, slots=True)
 class BusinessLandingFacts:
-    business_name: str = ""; activity_description: str = ""; confirmed_audiences: tuple[str, ...] = ()
+    business_name: str = ""
+    activity_description: str = ""
+    confirmed_audiences: tuple[str, ...] = ()
 
 def _sentences(value: object, *, maximum: int = 4) -> tuple[str, ...]:
     text = " ".join(str(value or "").split()).strip()
@@ -166,7 +153,9 @@ def _schedule(facts: EventLandingFacts) -> tuple[str, ...]:
     return tuple((f"День {i}: " if total > 1 else "") + dt.astimezone(zone).strftime("%d.%m.%Y · %H:%M")
                  for i, dt in enumerate(facts.starts_at, 1))
 
-def build_event_landing_template(*, event: EventLandingFacts, business: BusinessLandingFacts = BusinessLandingFacts()) -> EventLandingContent:
+_EMPTY_BUSINESS = BusinessLandingFacts()
+
+def build_event_landing_template(*, event: EventLandingFacts, business: BusinessLandingFacts = _EMPTY_BUSINESS) -> EventLandingContent:
     title = " ".join(event.title.split()).strip()
     if not title:
         raise ValueError("event title must not be empty")
@@ -184,7 +173,7 @@ def build_event_landing_template(*, event: EventLandingFacts, business: Business
         speaker_title="Организатор", speaker_text=speaker, faq_title="Частые вопросы",
         faq=(EventLandingFaq(question="Как зарегистрироваться?", answer="Заполните регистрационную форму мероприятия."),
              EventLandingFaq(question="Где будет ссылка на эфир?", answer="Используйте актуальную страницу участника или инструкции организатора.")),
-        cta_title="Зарегистрироваться", cta_text="Оставьте данные в канонической форме регистрации мероприятия.",
+        cta_title="Зарегистрироваться", cta_text="Заполните форму ниже и сохраните личную ссылку участника.",
         theme=EventLandingTheme.CALM,
     )
 
@@ -204,23 +193,37 @@ class EventLandingPublicationStatus(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class EventLandingState:
-    event_id: str; draft: EventLandingContent; draft_source: str
-    revision: int = 1; status: EventLandingPublicationStatus = EventLandingPublicationStatus.DRAFT
-    published_revision: int | None = None; published: EventLandingContent | None = None
+    event_id: str
+    draft: EventLandingContent
+    draft_source: str
+    revision: int = 1
+    status: EventLandingPublicationStatus = EventLandingPublicationStatus.DRAFT
+    published_revision: int | None = None
+    published: EventLandingContent | None = None
+    webinar: bool = False  # Immutable binding to the same event_id, never to a user-supplied room URL.
 
     def __post_init__(self) -> None:
         event_id, source, revision = str(self.event_id or "").strip(), str(self.draft_source or "").strip(), int(self.revision)
-        if not event_id or len(event_id) > 200: raise ValueError("event_id must be 1..200 characters")
-        if source not in {"template", "manual", "ai"}: raise ValueError("draft_source must be template, manual or ai")
-        if revision < 1: raise ValueError("revision must be >= 1")
-        object.__setattr__(self, "event_id", event_id); object.__setattr__(self, "draft_source", source); object.__setattr__(self, "revision", revision)
-        status = EventLandingPublicationStatus(self.status); object.__setattr__(self, "status", status)
+        if not event_id or len(event_id) > 200:
+            raise ValueError("event_id must be 1..200 characters")
+        if source not in {"template", "manual", "ai"}:
+            raise ValueError("draft_source must be template, manual or ai")
+        if revision < 1:
+            raise ValueError("revision must be >= 1")
+        object.__setattr__(self, "event_id", event_id)
+        object.__setattr__(self, "draft_source", source)
+        object.__setattr__(self, "revision", revision)
+        status = EventLandingPublicationStatus(self.status)
+        object.__setattr__(self, "status", status)
         if self.published_revision is not None:
             published_revision = int(self.published_revision)
-            if not 1 <= published_revision <= revision: raise ValueError("published_revision must be within the revision history")
+            if not 1 <= published_revision <= revision:
+                raise ValueError("published_revision must be within the revision history")
             object.__setattr__(self, "published_revision", published_revision)
-        if (self.published_revision is None) != (self.published is None): raise ValueError("published content and published_revision must exist together")
-        if status is EventLandingPublicationStatus.PUBLISHED and self.published is None: raise ValueError("published status requires a published snapshot")
+        if (self.published_revision is None) != (self.published is None):
+            raise ValueError("published content and published_revision must exist together")
+        if status is EventLandingPublicationStatus.PUBLISHED and self.published is None:
+            raise ValueError("published status requires a published snapshot")
 
     @property
     def is_published(self) -> bool: return self.status is EventLandingPublicationStatus.PUBLISHED
@@ -231,18 +234,19 @@ class EventLandingState:
     def preview(self) -> EventLandingContent: return self.draft
 
     def _checked(self, expected_revision: int) -> None:
-        if isinstance(expected_revision, bool) or int(expected_revision) != self.revision: raise RuntimeError("event_landing_revision_conflict")
+        if isinstance(expected_revision, bool) or int(expected_revision) != self.revision:
+            raise RuntimeError("event_landing_revision_conflict")
 
-    def save_draft(self, *, content: EventLandingContent, source: str, expected_revision: int) -> "EventLandingState":
+    def save_draft(self, *, content: EventLandingContent, source: str, expected_revision: int) -> EventLandingState:
         self._checked(expected_revision)
         return replace(self, draft=content, draft_source=source, revision=self.revision + 1)
 
-    def publish(self, *, expected_revision: int) -> "EventLandingState":
+    def publish(self, *, expected_revision: int) -> EventLandingState:
         self._checked(expected_revision)
         return replace(self, status=EventLandingPublicationStatus.PUBLISHED,
                        published_revision=self.revision, published=self.draft)
 
-    def unpublish(self, *, expected_revision: int) -> "EventLandingState":
+    def unpublish(self, *, expected_revision: int) -> EventLandingState:
         self._checked(expected_revision)
         return replace(self, status=EventLandingPublicationStatus.DRAFT, published_revision=None, published=None)
 
