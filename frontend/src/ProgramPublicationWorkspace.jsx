@@ -28,6 +28,32 @@ const lessonSendable = (lesson) => [lesson, ...(lesson.materials || [])].every((
   const ref = content_ref.trim();
   return /^https:\/\/[^/?#@\s\\]+(?:[/?#][^\s\\]*)?$/i.test(ref) && URL.canParse(ref) && new URL(ref).port !== "0";
 });
+function MaterialPreview({ item }) {
+  const [open, setOpen] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const { content_kind: kind, content_ref: value } = item;
+  const ref = value.trim();
+  if (!ref || (kind !== "text" && !lessonSendable({ content_kind: kind, content_ref: ref }))) return null;
+  const label = item.title.trim() || KINDS.find(([key]) => key === kind)?.[1];
+  const player = ["audio", "video", "image"].includes(kind);
+  const media = { src: ref, onError: () => setFailed(true), style: { maxWidth: "100%", maxHeight: "55vh" } };
+  return <div className="lesson-preview" style={{ overflowWrap: "anywhere" }}>
+    <button type="button" className="ghost small" aria-expanded={open}
+      onClick={() => { setOpen(!open); setFailed(false); }}>
+      {open ? "Закрыть просмотр" : "Предпросмотр"} · {label}
+    </button>
+    {open && (kind === "text" ? <p style={{ whiteSpace: "pre-wrap" }}>{ref}</p> : <>
+      {player && !failed && (kind === "image" ? <img {...media} alt={label} referrerPolicy="no-referrer" />
+        : kind === "video" ? <video {...media} aria-label={label} controls playsInline preload="metadata" />
+        : <audio {...media} aria-label={label} controls preload="metadata" />)}
+      {failed && <p role="status">Браузер не открыл материал. Проверьте ссылку и права доступа.</p>}
+      <p><a href={ref} rel="noreferrer noopener" target="_blank">Открыть на сайте {new URL(ref).hostname} ↗</a></p>
+    </>)}
+  </div>;
+}
+
+const preview = (item) => <MaterialPreview key={JSON.stringify([item.content_kind, item.content_ref])} item={item} />;
+
 const mediaHint = "Для отправки укажите текст или HTTPS-ссылку на каждый материал. Ученик получит ссылки. Внутренние идентификаторы останутся в каталоге.";
 const RESULT_COPY = {
   provider_accepted: "Провайдер принял сообщение. Доставка адресату провайдером не подтверждена.",
@@ -652,6 +678,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
               <input type="text" maxLength={2048} value={item.content_ref}
                 onChange={(event) => changeLesson(index, "content_ref", event.target.value)} />
             </label>
+            {preview(item)}
             {item.content_ref.trim() && !lessonSendable(item) ? <small>{mediaHint}</small> : null}
             {LESSON_MATERIALS ? <div className="lesson-materials">
               <h4>Материалы урока ({(item.materials || []).length} из 10)</h4>
@@ -660,6 +687,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
                   <label>Название<input type="text" maxLength={200} value={material.title} onChange={(event) => changeMaterial(index, materialIndex, "title", event.target.value)} /></label>
                   <label>Тип<select value={material.content_kind} onChange={(event) => changeMaterial(index, materialIndex, "content_kind", event.target.value)}>{MATERIAL_KINDS.map(([kind, name]) => <option key={kind} value={kind}>{name}</option>)}</select></label>
                   <label>Ссылка HTTPS или идентификатор<input type="text" maxLength={2048} value={material.content_ref} onChange={(event) => changeMaterial(index, materialIndex, "content_ref", event.target.value)} /></label>
+                  {preview(material)}
                   {[-1, 1].map((step) => <button key={step} type="button" className="ghost small"
                     disabled={materialIndex + step < 0 || materialIndex + step >= item.materials.length}
                     onClick={() => changeMaterial(index, materialIndex, "move", step)}>
@@ -729,7 +757,8 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
               · Доступ: {item.access_mode === "paid" ? "платный" : "бесплатный"}</p>
             <small>{item.id}</small>
             <ol>{item.lessons.map((lesson) => (
-              <li key={lesson.position}>{lesson.title} · {lesson.content_kind}{lesson.materials?.length ? <ul className="lesson-material-list">{lesson.materials.map((material) => <li key={material.position}>{material.title} · {material.content_kind}</li>)}</ul> : null}</li>
+              <li key={lesson.position}>{lesson.title} · {lesson.content_kind}{preview(lesson)}
+                {lesson.materials?.length ? <ul className="lesson-material-list">{lesson.materials.map((material) => <li key={material.position}>{material.title} · {material.content_kind}{preview(material)}</li>)}</ul> : null}</li>
             ))}</ol>
             <ProgramEnrollmentForm key={item.id} program={item} url={url}
               apiKey={apiKey} customers={customers} sendableProviders={sendableProviders}

@@ -184,7 +184,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if owner_only and not has_permission(ctx, "business_manage"):
         return None
     cap = 2400 if op in {"message_in", "send"} else (1200 if op in {"event_schedule", "quote", "ai_draft"} else 200)
-    if op in {"adproject", "pub_message", "pub_target", "pub_create", "post_add", "profile_details", "profile_set", "ad_draft", "ad_edit", "ad_trial", "direction_add",
+    if op in {"adproject", "asset_set", "pub_message", "pub_target", "pub_create", "post_add", "profile_details", "profile_set", "ad_draft", "ad_edit", "ad_trial", "direction_add",
               "direction_edit", "offering_add", "offering_rename", "policy_draft", "text", "ad_stats"}:
         cap = 4096
     if op.startswith("xp_uiii_") and len(args) > cap:

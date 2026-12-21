@@ -17,8 +17,8 @@ PUB_OPS = OWNER_EVENTS | {"pub_offers", "pub_allow", "pub_revoke", "pub_register
 # Real ad spend, business retirement and video: every op is owner-only (route flag) and OFF by default (dry run + event).
 SPEND_OPS = frozenset({"spend_sync", "spend_prepare", "spend_consent", "spend_launch", "spend_stop", "spend_status", "spend_process",
                        "goal_preview", "retire", "retire_confirm", "retire_cancel", "restore", "video", "event_ads"})
-VISUAL_OPS = frozenset({"brand", "studio", "studio_note", "stage_visual", "gen", "content_mode"})
-MEDIA_OPS = frozenset({"asset_set", "asset_show", "asset_send", "email_connect", "email_verify",
+VISUAL_OPS = frozenset({"asset_set", "asset_show", "asset_send", "brand", "studio", "studio_note", "stage_visual", "gen", "content_mode"})
+MEDIA_OPS = frozenset({"email_connect", "email_verify",
                        "email_test", "adproject"}) | SPEND_OPS | VISUAL_OPS
 EMAIL_ENV = "BAI_EMAIL_EFFECTS_ENABLED"  # real e-mail sends: off by default, like BAI_PHOTO_DELIVERY_ENABLED
 
@@ -256,6 +256,12 @@ def _asset_send(body, effects, env, done, asset, caption, ids):
     if asset is None:
         raise ValueError("визуал не найден: /event_asset ev | stage | slot | image | ref")
     if asset["kind"] != "image":
+        from urllib.parse import urlsplit
+        ref = asset["media_reference"]
+        url = urlsplit(ref)
+        if (url.scheme == "https" and url.hostname and url.port != 0 and "@" not in url.netloc and "\\" not in ref
+                and not any(c.isspace() or ord(c) < 32 for c in ref) and len(ref) <= 2048):
+            return done(f"🎬 Предпросмотр видео · ревизия {asset['revision']}\n{ref}")
         return done("ℹ️ Видео хранится как ссылка; отправка видеофайла в чат не подключена (нет исполнителя send_video). "
                     "Создать ролик: /event_video событие | описание.")
     send = getattr(effects, "send_photo", None)
@@ -572,7 +578,7 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
     if op in VISUAL_OPS:
         choices = member_businesses(event_store, tenant_id=tenant, actor=member)
         if not business and len(choices) == 1:
-            business = next(iter(choices))
+            business = body["business_id"] = next(iter(choices))
         if (business or choices or op in {"brand", "studio", "studio_note"}) and business not in choices:
             return done("Выберите доступный бизнес через /sales_business.")
         history = [item for item in history if (item.get("business_id") or "") == business]

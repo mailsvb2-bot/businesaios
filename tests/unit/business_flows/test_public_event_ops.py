@@ -637,3 +637,23 @@ def test_campaign_rechecks_payment_at_transport_and_counts_only_final_receipts(f
     assert "0 из 3" in run(op="pub_send", arg=arg)[1]
     assert len(set(attempted)) == 2
     assert "получателей 2" in run(op="pub_message", arg=slug + "|4|Занятия")[1]
+
+
+def test_event_video_owner_preview_replacement_and_scope(flow):
+    from tests.unit.business_flows.test_brand_discovery import _open_business, _route
+
+    for business in ("a", "b"):
+        _open_business(flow, business)
+        assert "ревизия 1" in _route(flow, "/event_asset e1 | warmup | k1 | video | https://example.org/" + business, business)
+    preview = "/event_asset_send e1 | warmup | k1"
+    assert "https://example.org/a" in _route(flow, preview, "a")
+    assert "https://example.org/b" in _route(flow, preview, "b")
+    assert "Недостаточно прав" in _route(flow, preview, "a", member="guest")
+    assert "Выберите доступный" in _route(flow, preview, "missing")
+    replacement = "https://example.org/" + "v" * 250
+    assert "ревизия 2" in _route(flow, "/event_asset e1 | warmup | k1 | video | " + replacement)
+    assert replacement in _route(flow, preview)
+    assert "https://example.org/b" in _route(flow, preview, "b")
+    for value in ("/internal/video", "https://user:pass@example.org/v", "http://example.org", "https://example.org/ bad"):
+        _route(flow, "/event_asset e1 | warmup | k1 | video | " + value)
+        assert value not in _route(flow, preview)
