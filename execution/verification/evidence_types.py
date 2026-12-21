@@ -169,7 +169,17 @@ class EvidenceItem:
             "observed_at": self.observed_at.isoformat(),
             "metadata": dict(self.metadata),
         }
+def delivery_evidence(delivery: object) -> dict[str, Any] | None:
+    if not isinstance(delivery, Mapping):
+        return None
+    for key in ("router_evidence", "evidence", "verification"):
+        candidate = delivery.get(key)
+        if isinstance(candidate, Mapping) and str(candidate.get("source") or "").strip():
+            return dict(candidate)
+    return None
+
 __all__ = [
+    "delivery_evidence",
     "CANON_VERIFICATION_EVIDENCE_TYPES",
     "EvidenceItem",
     "EVIDENCE_KIND_EXECUTION_RECEIPT",

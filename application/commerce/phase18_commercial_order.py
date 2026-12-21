@@ -35,6 +35,29 @@ def _required(name: str, value: object) -> str:
     return value.strip()
 
 
+def bound_fulfilment_receipt(programs: Any, evidence: object, **binding: str) -> str | None:
+    """Check the order binding and, for courses, the original completion proof."""
+    if not isinstance(evidence, dict) or any(evidence.get(k) != v for k, v in binding.items()):
+        return None
+    source, enrollment_id = evidence.get("source"), evidence.get("receipt_id")
+    if not all(isinstance(value, str) and value.strip() for value in (source, enrollment_id)):
+        return None
+    if source != "program_completion":
+        return enrollment_id
+    scope = {k: binding[k] for k in ("tenant_id", "business_id", "program_id")}
+    scope["enrollment_id"] = enrollment_id
+    try:
+        enrollment = programs.get_enrollment(**scope)
+        if enrollment.get("commercial_order_id") != binding["order_id"] or enrollment["customer_id"] != binding["customer_id"]:
+            return None
+        proof = programs.commercial_completion_evidence(**scope)
+    except KeyError as exc:
+        if exc.args != ("program_enrollment_not_found",):
+            raise
+        return None
+    return enrollment_id if proof and proof.get("receipt_id") == enrollment_id else None
+
+
 @dataclass(frozen=True)
 class PricedProgramOffer:
     catalog_id: str
@@ -323,14 +346,8 @@ class CommercialProgramPurchaseService:
             raise ValueError("commercial_fulfilment_delivery_evidence_required")
         for key in ("source", "receipt_id"):
             _required(key, evidence[key])
-        if evidence["source"] == "program_completion":
-            scope = dict(tenant_id=tenant_id, business_id=business_id, program_id=link["program_id"],
-                         enrollment_id=evidence["receipt_id"])
-            enrollment = self.programs.get_enrollment(**scope)
-            if (enrollment.get("commercial_order_id") != order_id
-                    or enrollment["customer_id"] != link["customer_id"]
-                    or self.programs.commercial_completion_evidence(**scope) is None):
-                raise ValueError("commercial_fulfilment_completion_binding_invalid")
+        if not bound_fulfilment_receipt(self.programs, evidence, **expected):
+            raise ValueError("commercial_fulfilment_completion_binding_invalid")
         ready = self.execution_readiness(
             tenant_id=tenant_id, business_id=business_id, order_id=order_id,
             payment_evidence_reader=payment_evidence_reader, reversal_reader=reversal_reader,

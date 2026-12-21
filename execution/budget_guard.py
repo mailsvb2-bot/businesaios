@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Mapping
 
 from execution.action_budget_engine import ActionBudgetEngine
 from execution.action_cost_model import ActionCostModel
-from execution.economic_signal_context import EconomicSignalContextBuilder
+from execution.economic_policy_snapshot import EconomicPolicySnapshotBuilder
 from execution.economic_risk_envelope import EconomicRiskEnvelopeBuilder
+from execution.economic_signal_context import EconomicSignalContextBuilder
 from execution.operational_budget import (
     BudgetWindowUsage,
     OperationalBudget,
@@ -18,11 +19,9 @@ from execution.revenue_verification import (
     RevenueVerificationExpectation,
     RevenueVerificationResult,
 )
-from execution.spend_limit_policy import SpendLimitPolicy
-from execution.economic_policy_snapshot import EconomicPolicySnapshotBuilder
+from execution.spend_limit_policy import SpendLimitPolicy, _economic_policy_config_from_sources
 from governance.economic.economic_policy_contract import EconomicPolicyConfig
 from governance.economic.economic_policy_engine import EconomicPolicyEngine
-
 
 CANON_BUDGET_GUARD = True
 
@@ -79,38 +78,6 @@ class BudgetGuardDecision:
 class _DecisionAdapter:
     action: str
     payload: dict[str, Any]
-
-
-def _economic_policy_config_from_sources(
-    *,
-    request: Any | None,
-    world_state: Any | None,
-    fallback: EconomicPolicyConfig | None,
-) -> EconomicPolicyConfig:
-    if fallback is not None:
-        return fallback
-
-    request_policy = _safe_dict(getattr(request, "economic_policy", {}))
-    if request_policy:
-        return EconomicPolicyConfig.from_mapping(request_policy)
-
-    if isinstance(world_state, Mapping):
-        world_state_dict = _safe_dict(world_state)
-        world_policy = _safe_dict(world_state_dict.get("economic_policy"))
-        if world_policy:
-            return EconomicPolicyConfig.from_mapping(world_policy)
-        economics_state = _safe_dict(world_state_dict.get("economics_state"))
-    else:
-        world_policy = _safe_dict(getattr(world_state, "economic_policy", {}))
-        if world_policy:
-            return EconomicPolicyConfig.from_mapping(world_policy)
-        economics_state = _safe_dict(getattr(world_state, "economics_state", {}))
-
-    economics_policy = _safe_dict(economics_state.get("economic_policy"))
-    if economics_policy:
-        return EconomicPolicyConfig.from_mapping(economics_policy)
-
-    return EconomicPolicyConfig()
 
 
 class BudgetGuard:

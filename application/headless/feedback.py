@@ -9,7 +9,7 @@ from execution.business_operating_memory import (
     project_business_memory_contract_bundle,
     project_business_memory_feedback_snapshot,
 )
-from execution.evidence.router import EvidenceRouter, build_evidence_router
+from execution.evidence.router import SEO_PUBLICATION_ACTIONS, EvidenceRouter, build_evidence_router
 from execution.outcome_normalizer import OutcomeNormalizer
 
 CANON_HEADLESS_FEEDBACK_READER = True
@@ -85,12 +85,13 @@ class SimpleHeadlessFeedbackReader:
         feedback_goal_reached = bool(normalized.get("goal_reached", False))
         attempted = bool(getattr(action_result, "attempted", False))
         executed = bool(getattr(action_result, "executed", False))
-        verified = bool(evidence.verified) or bool(getattr(action_result, "verified", False))
         operator_required = bool(getattr(action_result, "operator_required", False))
         action_type = str(getattr(executable_action, "action_type", "") or "")
         memory_bundle = project_business_memory_contract_bundle(_dictish(_dictish(getattr(request, "meta", {})).get("business_memory")))
         memory_context = dict(memory_bundle.get("evidence") or {})
-        fallback_allowed = _bounded_fallback_allows_goal_completion(
+        publication = action_type in SEO_PUBLICATION_ACTIONS
+        verified = bool(evidence.verified) or (not publication and bool(getattr(action_result, "verified", False)))
+        fallback_allowed = not publication and _bounded_fallback_allows_goal_completion(
             request=request,
             action_type=action_type,
             step_index=int(step_index),

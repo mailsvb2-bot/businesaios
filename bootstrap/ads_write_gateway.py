@@ -71,10 +71,23 @@ class AdsWriteGateway:
         # Contract alignment:
         # Interfaces AdsConnector exposes async write primitive: create_or_update(...)
         # Gateway applies a "plan" by executing a sequence of create_or_update operations.
-        ops = list((req.plan or {}).get("ops") or [])
+        if not isinstance(req.plan, dict):
+            return {"status": "blocked", "reason": "invalid_plan", "applied": 0, "results": []}
+        ops = req.plan.get("ops")
         if not ops:
             return {"status": "skipped", "reason": "empty_plan"}
+        if not isinstance(ops, list | tuple) or not all(
+            isinstance(op, dict) and isinstance(op.get("account_id"), str)
+            and op["account_id"].strip() and isinstance(op.get("object_type"), str)
+            and op["object_type"].strip() and isinstance(op.get("payload"), dict)
+            for op in ops
+        ):
+            return {"status": "blocked", "reason": "invalid_plan_operation", "applied": 0, "results": []}
 
+        # No durable per-operation reservation in this legacy batch gateway.
+        # Do not partially execute a batch that might be replayed as a whole.
+        if len(ops) != 1:
+            return {"status": "blocked", "reason": "batch_reservation_required", "applied": 0, "results": []}
         results = []
         for op in ops:
             try:
@@ -96,11 +109,23 @@ class AdsWriteGateway:
                 swallow(__name__, "ads_write_gateway.apply_plan")
                 results.append({"status": "error", "reason": "connector_error"})
 
-        out: Json = {"status": "ok" if all(isinstance(row, dict) and row.get("status") not in {"error", "skipped", "failed"} for row in results) else "blocked", "applied": len(results), "results": results}
+        # A missing/unknown provider status cannot count as execution. This is
+        # acceptance only; reviewed publication still requires provider readback.
+        accepted_statuses = {"ok", "accepted", "verified", "created", "updated", "applied", "success", "executed"}
+        accepted = sum(
+            isinstance(row, dict) and isinstance(row.get("status"), str)
+            and row["status"] in accepted_statuses and row.get("ok") is not False
+            and bool(str(row.get("object_id") or "").strip())
+            for row in results
+        )
+        # Provider readback is owned by submit_reviewed_ad_publication, not here.
+        out: Json = {"status": "ok" if accepted == len(ops) else "blocked",
+                     "accepted": accepted, "applied": 0, "verified": 0, "results": results}
         try:
             self._sink.emit(
                 tenant_id=req.tenant_id,
-                event_type="ads_plan_applied",
+                user_id=None,
+                event_type="ads_plan_acceptance_observed",
                 payload={
                     "platform": req.platform,
                     "correlation_key": req.correlation_key,
@@ -201,6 +226,7 @@ async def submit_reviewed_ad_publication(
         return blocked("publication_execution_already_reserved")
     # A subsequent exception or network ambiguity preserves the durable
     # reservation, preventing duplicate advertisements and spending.
+    provider_object_id = None
     try:
         action = AdsWriteRequest(
             tenant_id=request.tenant_id, platform=request.platform,
@@ -215,6 +241,7 @@ async def submit_reviewed_ad_publication(
         receipt = result["results"][0]
         if not isinstance(receipt, dict) or not receipt.get("object_id"):
             return blocked("provider_acceptance_ambiguous")
+        provider_object_id = receipt["object_id"]
         evidence = verify_provider(
             tenant_id=request.tenant_id, business_id=request.business_id,
             platform=request.platform, account_id=request.account_id,
@@ -229,11 +256,33 @@ async def submit_reviewed_ad_publication(
             return {**blocked("provider_publication_unconfirmed"), "provider_object_id": receipt["object_id"],
                     "provider_status": str((evidence or {}).get("status") or "unknown") if isinstance(evidence, dict) else "unknown"}
         if evidence.get("object_id") != receipt["object_id"]:
-            return blocked("provider_identity_mismatch")
+            return {**blocked("provider_identity_mismatch"), "provider_object_id": provider_object_id}
+        try:
+            gateway._sink.emit(
+                tenant_id=request.tenant_id,
+                user_id=None,
+                event_type="ads_publication_verified",
+                payload={
+                    "business_id": request.business_id,
+                    "publication_job_id": request.publication_job_id,
+                    "platform": request.platform,
+                    "account_id": request.account_id,
+                    "object_type": request.object_type,
+                    "provider_object_id": receipt["object_id"],
+                    "execution_reference": request.execution_reference,
+                    "verification": {key: value for key, value in evidence.items() if key != "raw"},
+                },
+            )
+        except Exception:
+            return {**blocked("verification_evidence_persistence_failed"),
+                    "provider_object_id": receipt["object_id"]}
         return {
             "status": "verified", "publication_job_id": request.publication_job_id,
             "provider_object_id": receipt["object_id"],
             "execution_reference": request.execution_reference,
         }
     except Exception:
-        return blocked("publication_outcome_ambiguous")
+        result = blocked("publication_outcome_ambiguous")
+        if provider_object_id is not None:
+            result["provider_object_id"] = provider_object_id
+        return result

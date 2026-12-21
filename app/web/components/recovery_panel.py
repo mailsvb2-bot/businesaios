@@ -1,33 +1,24 @@
-from __future__ import annotations
-
 """Operator recovery panel.
 
 Evidence-only renderer for canonical recovery surfaces.
 It does not perform recovery and does not decide policy.
 """
 
-from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping
+from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from app.web.payload_builder import safe_int as _safe_int
 from core.tenancy.normalization import require_tenant_id
 from security.payload_redaction import PayloadRedactor
 from shared.kinded_payloads import build_kinded_payload
-
 
 CANON_WEB_RECOVERY_PANEL = True
 _MAX_TRANSPORT_ROWS = 500
 
 
-def _safe_int(value: Any, *, default: int = 0, minimum: int | None = None, maximum: int | None = None) -> int:
-    try:
-        result = int(value)
-    except (TypeError, ValueError):
-        result = default
-    if minimum is not None:
-        result = max(minimum, result)
-    if maximum is not None:
-        result = min(maximum, result)
-    return result
 
 
 def _safe_bool(value: Any) -> bool:

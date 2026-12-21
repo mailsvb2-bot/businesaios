@@ -14,6 +14,7 @@ from runtime.llm import (
     AccountedSyncGateway,
     LLMAgent,
     LLMAgentConfig,
+    build_routed_gateway,
     build_runtime_llm_client,
     has_durable_budget_store,
     normalize_provider,
@@ -70,7 +71,7 @@ def _provider_settings(settings: Any) -> tuple[str, str, str, str, str | None]:
     )
 
 
-def _build_llm_client(*, settings: Any):
+def _build_llm_client(*, settings: Any, provider_settings=None):
     from runtime.effects import (
         llm_generate_anthropic,
         llm_generate_gigachat,
@@ -78,7 +79,7 @@ def _build_llm_client(*, settings: Any):
         llm_generate_yandexgpt,
     )
 
-    provider, base_url, api_key, model, anthropic_version = _provider_settings(settings)
+    provider, base_url, api_key, model, anthropic_version = provider_settings or _provider_settings(settings)
     return provider, model, build_runtime_llm_client(
         provider=provider,
         base_url=base_url,
@@ -90,6 +91,14 @@ def _build_llm_client(*, settings: Any):
         anthropic_transport=lambda bu, ak, payload, timeout_s: llm_generate_anthropic(base_url=bu, api_key=ak, payload=payload, timeout_s=int(timeout_s)),
         gigachat_transport=lambda bu, ak, payload, timeout_s: llm_generate_gigachat(base_url=bu, api_key=ak, payload=payload, timeout_s=int(timeout_s)),
         yandexgpt_transport=lambda bu, ak, payload, timeout_s: llm_generate_yandexgpt(base_url=bu, api_key=ak, payload=payload, timeout_s=int(timeout_s)),
+    )
+
+
+def _build_routed_gateway(*, settings: Any, event_store: Any, budget: Any):
+    return build_routed_gateway(
+        read_value=lambda name, default: _setting_or_env(settings, name, default),
+        build_client=lambda resolved: _build_llm_client(settings=settings, provider_settings=resolved),
+        event_store=event_store, budget=budget,
     )
 
 
@@ -125,10 +134,18 @@ def build_marketing_llm_composer(*, settings: Any, event_store: Any, logger: Any
     cfg = LLMComposerConfig(model=model, provider=provider, budget_source="event_store",
         global_rps=env_float("LLM_GLOBAL_RPS", 15.0), global_burst=env_int("LLM_GLOBAL_BURST", 20),
         tenant_rps=env_float("LLM_TENANT_RPS", 4.0), tenant_burst=env_int("LLM_TENANT_BURST", 6))
-    return MarketingLLMComposer(
-        llm, cfg, event_store=event_store,
-        accounted_gateway_factory=AccountedSyncGateway,
-    )
+    gateway_factory = AccountedSyncGateway
+    if _setting_or_env(settings, "LLM_MODEL_PROFILES_JSON", "").strip():
+        def gateway_factory(_client, *, event_store, provider, budget):
+            return _build_routed_gateway(settings=settings, event_store=event_store, budget=budget)
+    try:
+        return MarketingLLMComposer(
+            llm, cfg, event_store=event_store,
+            accounted_gateway_factory=gateway_factory,
+        )
+    except (AttributeError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+        logger.warning("LLM disabled: invalid model profile configuration", extra={"error": type(exc).__name__})
+        return None
 
 
 def build_marketing_llm_agent(*, settings: Any, composer: Any) -> Any | None:

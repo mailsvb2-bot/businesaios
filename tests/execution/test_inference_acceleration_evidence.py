@@ -7,7 +7,7 @@ from execution.inference_provider_contract import InferenceRequest
 
 
 def test_inference_dispatch_orchestrator_records_acceleration_evidence():
-    registry = build_inference_provider_registry()
+    registry = build_inference_provider_registry(simulation=True)
     providers = registry.as_dict()
     router = InferenceCapacityRouter(providers=providers)
     orchestrator = InferenceDispatchOrchestrator(providers=providers, router=router)

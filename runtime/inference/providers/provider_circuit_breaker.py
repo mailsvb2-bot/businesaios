@@ -29,12 +29,16 @@ class ProviderCircuitBreaker:
             return True
         return False
 
+    def blocked_providers(self) -> frozenset[str]:
+        now = time()
+        return frozenset(name for name, state in self._states.items() if now < state.open_until_ts)
+
     def record_success(self, provider_name: str) -> None:
         self._states[provider_name] = _ProviderCircuitBreakerState()
 
     def record_failure(self, provider_name: str) -> None:
         breaker_state = self._states.setdefault(provider_name, _ProviderCircuitBreakerState())
-        breaker_state.failure_count = 1 if breaker_state.half_open else breaker_state.failure_count + 1
+        breaker_state.failure_count = self._failure_threshold if breaker_state.half_open else breaker_state.failure_count + 1
         breaker_state.half_open = False
         if breaker_state.failure_count >= self._failure_threshold:
             breaker_state.open_until_ts = time() + self._open_seconds

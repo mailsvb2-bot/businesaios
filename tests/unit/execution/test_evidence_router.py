@@ -38,3 +38,14 @@ def test_evidence_router_requires_independent_verification_signal() -> None:
     assert result.verified is True
     assert result.status == "platforms"
     assert result.external_refs == ("listing-42",)
+
+
+
+def test_article_evidence_routes_to_the_existing_seo_verifier() -> None:
+    action = ExecutableAction(action_id="a1", action_type="publish_article", channel="seo", payload={},
+                              decision_id="d1", correlation_id="c1", objective_name="profit_adjusted_growth")
+    result = build_evidence_router().verify(
+        request=StubRequest(), action=action, action_result=ActionResult(action_id="a1", status="accepted"),
+        connector_result={"verify": {"ok": True, "external_ref": "cms:article:1"}},
+    )
+    assert result.verified and result.status == "seo" and result.external_refs == ("cms:article:1",)

@@ -5,19 +5,10 @@ from typing import Any
 
 from contracts.action_budget import ADMIN_ANALYTICS_ROUTES
 from core.admin import read_model
+from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
 from runtime.handler_impl.core.payloads import optional_dict, optional_str, require_mapping, required_str
 from runtime.handlers.delivery_contract import delivery_kwargs
 from runtime.tenancy import normalize_tenant_id
-
-
-def _delivery_evidence(delivery: object) -> dict[str, Any] | None:
-    if not isinstance(delivery, Mapping):
-        return None
-    for key in ("router_evidence", "evidence", "verification"):
-        candidate = delivery.get(key)
-        if isinstance(candidate, Mapping) and str(candidate.get("source") or "").strip():
-            return dict(candidate)
-    return None
 
 
 def _card_outcome(*, delivery: Any, ok: bool, card: dict[str, Any] | None = None, reason: str = "") -> dict[str, Any]:
@@ -286,13 +277,8 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
                               "next_contact_at_ms": lead.next_contact_at_ms, "updated_at_ms": lead.updated_at_ms})
 
 
-DIRECT_OPS = frozenset({"ad_targets", "ad_target", "ad_creative", "ad_status"})
-
-
 def _direct_ad_op(body, effects, env, drafts, approvals, op, arg):
-    """P4-1: Yandex Direct steps of business_admin@v1 (after DecisionCore, in the executor). Reads go through
-    AdsReadService, the image upload and the publish through the executor ad provider -> the same AdsWriteGateway.
-    Returns (owner text, one business_admin fact or None). Flag BAI_ADS_PER_CONNECTION_READINESS_ENABLED."""
+    """Route cabinet reads and writes through the existing guarded ads runtime."""
     from application.business_flows import ad_proposals as ap
     from application.business_flows.projection import stable_id
 

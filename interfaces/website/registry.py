@@ -1,23 +1,12 @@
-"""Honest website connector registry.
-
-SiteConnector remains the only named website contour. It now publishes a
-capability-aware registry entry instead of a flat implemented/not_implemented
-status.
-"""
+"""Declare website connector availability without advertising placeholder I/O."""
 
 from interfaces.common.registry_capability_contract import build_registry_entry
 
 CONNECTORS = {
     "site": build_registry_entry(
         name="site",
-        status="implemented",
-        read=True,
-        write=False,
-        verify=False,
-        supports_dry_run=False,
-        supports_idempotency=False,
-        production_ready=False,
-        action_types=("create_landing_page", "publish_service_page"),
+        status="not_implemented",
+        action_types=("create_landing_page", "publish_service_page", "publish_article"),
     ),
     "analytics": build_registry_entry(name="analytics", status="not_implemented"),
     "cms_shopify": build_registry_entry(name="cms_shopify", status="not_implemented"),

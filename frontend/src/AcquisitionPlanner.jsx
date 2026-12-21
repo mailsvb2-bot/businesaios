@@ -80,10 +80,10 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
   if (!DIRECT_CONNECTION_ENABLED || !direct) return null;
   const run = async (op, arg) => {
     if (!view?.action) return;
-    const key = `direct-${op}-${arg}`;
+    const key = `direct-${view.action.business_id}-${crypto.randomUUID()}`;
     const outcome = await onExecute({ action_type: view.action.action_type, payload: { tenant_id: view.action.tenant_id, user_id: view.action.actor_id,
       business_id: view.action.business_id, channel: "web", op, arg } }, key);
-    setNote(String(outcome?.text || outcome?.reason || outcome?.status || ""));
+    setNote(outcome?.status === "accepted" ? "Запрос принят. Результат появится после выполнения; обновите данные кабинета." : String(outcome?.text || outcome?.reason || outcome?.status || ""));
     await reload();
   };
   const connect = async () => {
@@ -114,6 +114,7 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
       {connected.length ? <p>Подключено: {connected.map((row) => row.account_id).join(", ")}. Публикация — только после проверки прав этого подключения.</p>
         : unavailable ? null : <button type="button" className="ghost" onClick={connect}>Подключить кабинет</button>}
       {connected.length ? <div>
+        <button type="button" className="ghost" onClick={reload}>Обновить данные кабинета</button>
         <button type="button" className="ghost" onClick={() => run("ad_targets", "")}>Загрузить кампании из кабинета</button>
         <select value={`${target.account_id}|${target.campaign_id}`} onChange={(e) => { const [account_id, campaign_id] = e.target.value.split("|"); pick({ account_id, campaign_id, ad_group_id: "" }); }}>
           <option value="|">Кампания…</option>
@@ -128,7 +129,7 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
         {creative ? <span>Изображение подготовлено ({Math.round(creative.size_bytes / 1024)} КБ); загрузка в кабинет — шагом исполнителя.</span> : null}
       </div> : null}
       {(view?.drafts || []).filter((row) => row.publication).map((row) => <p key={row.draft_id}>«{row.title}»: {row.publication.status === "verified"
-        ? `опубликовано, подтверждено кабинетом (ID ${row.publication.provider_object_id})` : `статус ${row.publication.status}`}
+        ? `принято и включено в кабинете (ID ${row.publication.provider_object_id}), показы не проверены` : `статус ${row.publication.status}`}
         {row.publication.status === "pending" ? <button type="button" className="ghost small" onClick={() => run("ad_status", row.draft_id)}>Проверить в кабинете</button> : null}</p>)}
     </div>
   );

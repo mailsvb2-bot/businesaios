@@ -14,7 +14,6 @@ from execution.market_intelligence_effector_catalog import (
     build_market_intelligence_effector,
 )
 
-
 CANON_EFFECTOR_CATALOG = True
 
 
@@ -26,7 +25,6 @@ _EFFECTOR_TYPES: dict[str, type[EffectorBase]] = {
     "request_review": RequestReviewEffector,
     "route_lead": RouteLeadEffector,
     "create_landing_page": CreateLandingPageEffector,
-    "publish_service_page": PublishServicePageEffector,
 }
 
 
@@ -34,6 +32,8 @@ def build_effector(action_type: str) -> EffectorBase:
     normalized = str(action_type or "").strip()
     if normalized in MARKET_INTELLIGENCE_ACTION_TYPES:
         return build_market_intelligence_effector(action_type=normalized)
+    if normalized in {"publish_service_page", "publish_article"}:
+        return PublishServicePageEffector(action_type=normalized, operation=normalized)
     effector_type = _EFFECTOR_TYPES.get(normalized)
     if effector_type is None:
         raise KeyError(f"unknown effector action_type: {normalized}")

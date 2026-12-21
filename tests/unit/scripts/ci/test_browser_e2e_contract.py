@@ -23,7 +23,7 @@ STEP_SHA = "8d6789a4b0d9d30fcc28c8577045cdc3731613c1296bae8c59ce437d8db6f8b1"
 SOURCE_SHA = "3e10803fab762fcd7f2fb13cc9bd28a058e00d15cb5642363cd359e63d2ec326"
 EVENT_TITLE = "event landing owner journey: draft stays private, publish becomes public, unpublish revokes access"
 EVENT_SPEC = "event-landing-journey.spec.js"
-EVENT_SOURCE_SHA = "64975198383ec0d3a3c9d28c493489c4a307fb3172ebfca9ccb15ae1c5210b95"
+EVENT_SOURCE_SHA = "6d3b8436fbe1373351b0eba76573e46262ab6f943b0565a552b627ca3bec4f8a"
 SUPPORT_TITLE = "support console rejects owner credentials and processes bounded cases without key persistence"
 SUPPORT_SPEC = "support-operator-journey.spec.js"
 SUPPORT_SOURCE_SHA = "c4c3e46f2acfc0c2837f3e05374ec8017c45a5a327ace1ef6ad7b178ddb6f318"
@@ -32,7 +32,7 @@ PROGRAM_SPEC = "program-publication-journey.spec.js"
 PROGRAM_SOURCE_SHA = "ac3861bc1e67161da09d6c4cf8684f9aa254c1920b803957364e25283c8e01d1"
 COMMERCIAL_TITLE = "owner can quote, create and recover a canonical sale without inventing payment"
 COMMERCIAL_SPEC = "commercial-sale-journey.spec.js"
-COMMERCIAL_SOURCE_SHA = "dee9092be94706661d0c8e7a3d8a56cb02d8a6be3b0d4dd12b4e211e44687d46"
+COMMERCIAL_SOURCE_SHA = "15d7247d470424a4e61afe9bf67e50d875f6186547076f83a38738cfab57ebe3"
 BROWSER_SCENARIOS = (
     (TITLE, SPEC), (NO_PROVIDER_TITLE, SPEC), (EVENT_TITLE, EVENT_SPEC), (SUPPORT_TITLE, SUPPORT_SPEC),
     (PROGRAM_TITLE, PROGRAM_SPEC), (COMMERCIAL_TITLE, COMMERCIAL_SPEC),

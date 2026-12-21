@@ -30,6 +30,11 @@ class FlowEffects:
     def __init__(self, store: FlowStore):
         self.store, self.sent = store, []
 
+    def track_event(self, *, event_type, payload, user_id, **_):
+        self.store.events.append({"tenant_id": payload["tenant_id"], "user_id": user_id, "event_type": event_type,
+                                  "timestamp_ms": len(self.store.events), "payload": dict(payload)})
+        return {"ok": True}
+
     def send_message(self, **kw):
         self.sent.append(kw)
         if kw.get("track_event_type"):

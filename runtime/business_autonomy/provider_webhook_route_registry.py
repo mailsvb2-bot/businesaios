@@ -60,6 +60,17 @@ class ProviderWebhookRouteRegistry:
         event_key = (event_hint or self._first(normalized_headers, route['event_key_headers'])) if provider.provider_key in {'line_messaging', 'viber_messaging'} else (self._first(normalized_headers, route['event_key_headers']) or event_hint)
         event_key = event_key or f"{provider.provider_key}:{hashlib.sha256(bytes(body)).hexdigest()[:24]}"
         ingress = messaging_ingress_to_metadata(resolve_provider_webhook_messaging_ingress(provider=provider, normalized_payload=raw_payload))
+        sales_account = ''
+        if provider.provider_key == 'vk_messaging' and raw_payload.get('type') == 'message_new':
+            obj = raw_payload.get('object')
+            msg = obj.get('message') if isinstance(obj, Mapping) else None
+            if isinstance(msg, Mapping) and msg.get('from_id') and msg.get('peer_id') == msg.get('from_id'):
+                sales_account = str(raw_payload.get('group_id') or '')
+        elif provider.provider_key == 'max_messaging' and raw_payload.get('update_type') == 'message_created':
+            msg = raw_payload.get('message')
+            recipient = msg.get('recipient') if isinstance(msg, Mapping) else None
+            if isinstance(recipient, Mapping) and recipient.get('chat_type') == 'dialog':
+                sales_account = str(recipient.get('user_id') or '')
         return {
             'event_key': event_key,
             'topic': self._first(normalized_headers, route['topic_headers']) or str(normalized_payload.get('topic') or ''),
@@ -67,6 +78,7 @@ class ProviderWebhookRouteRegistry:
             'resource_id': str(normalized_payload.get('resource_id') or ''),
             'payload_digest': hashlib.sha256(bytes(body)).hexdigest(),
             'messaging_ingress': ingress,
+            'sales_account': sales_account,
             'external_user_ref': ingress.get('external_user_ref') or None,
         }
 

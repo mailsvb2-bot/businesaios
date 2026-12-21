@@ -1,8 +1,4 @@
-"""Owner cockpit sales screens (donor native_member_interactions sales workspace).
-
-Pure: renders ``(text, rows)`` from the sales_pipeline projection and turns a stage
-button into the same ``lead_event`` fact ``/lead`` produces (one reducer: sales.reduce).
-"""
+"""Sales cockpit rendering and button-to-fact mapping over the existing sales reducer."""
 
 from __future__ import annotations
 
@@ -10,6 +6,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from application.business_flows import sales as sl
+from application.business_flows import sales_followups as sf
 
 CANON_COCKPIT_SALES = True
 S = sl.Stage
@@ -91,6 +88,12 @@ def screen(action: str, args: tuple[str, ...], st: Any, *, now_ms: int) -> tuple
             rows.append([("📝 Заметка", f"sales:in:note:{lead.lead_id}"),
                          ("⏰ Следующий контакт", f"sales:in:next:{lead.lead_id}")])
             rows.append([("👤 Назначить ответственного", f"sales:in:assign:{lead.lead_id}")])
+        if lead.followup_id or lead.followup_pending_id:
+            rows.append([("✉️ Статус напоминания", f"sales:do:followup:{lead.lead_id}")])
+            if lead.followup_id:
+                rows.append([("✖️ Отменить напоминание", f"sales:do:followup_cancel:{lead.lead_id}")])
+        elif sf.allowed(lead):
+            rows.append([("✉️ Запланировать напоминание", f"sales:in:followup_plan:{lead.lead_id}")])
         rows.append([("⋯ Ещё действия", f"cpm:sales-actions:{lead.lead_id}")])
         if lead.customer_id:
             rows.append([("👤 Карточка клиента", f"cpm:customer:{lead.customer_id[:40]}")])

@@ -52,7 +52,21 @@ class VendorHttpLiveTransport:
         binding = ProviderTransportBindings().describe(provider)
         queue_job_id = str(payload.get('_provider_queue_job_id') or '').strip()
         normalized_payload = self.normalizers.normalize_outbound(provider=provider, operation=operation, payload={k: v for k, v in payload.items() if not str(k).startswith('_')})
-        prepared = self._prepare_request(provider=provider, tenant_id=tenant_id, business_id=business_id, operation=operation, payload=normalized_payload, binding=binding)
+        account = str(payload.get("provider_account_id") or "").strip()
+        secrets = None
+        if account and operation == "message_send" and provider.provider_key in {"telegram_bot", "vk_messaging", "max_messaging"}:
+            secrets = self._load_secrets(provider=provider, tenant_id=tenant_id, business_id=business_id)
+            if provider.provider_key == "telegram_bot":
+                bot_id, separator, suffix = str(secrets.get("bot_token") or "").partition(":")
+                configured = bot_id if separator and suffix else ""
+            else:
+                configured = str(secrets.get("group_id" if provider.provider_key == "vk_messaging" else "bot_id") or "").strip()
+            if not (configured.isascii() and configured.isdecimal() and configured == account):
+                return {"_prepared_only": True, "network_capable": False, "reason": "provider_account_mismatch"}
+            if provider.provider_key == "max_messaging" and normalized_payload.get("chat_id"):
+                normalized_payload.pop("user_id", None)
+        normalized_payload.pop("provider_account_id", None)
+        prepared = self._prepare_request(provider=provider, tenant_id=tenant_id, business_id=business_id, operation=operation, payload=normalized_payload, binding=binding, secrets=secrets)
         public_request = _public_request_view(prepared)
         guarded_native_write = provider.provider_key in {'telegram_bot', 'whatsapp_cloud', 'vk_messaging', 'max_messaging', 'slack_messaging', 'discord_messaging', 'instagram_messaging', 'messenger_messaging', 'line_messaging', 'viber_messaging'}
         bot_token_native = provider.provider_key in {'slack_messaging', 'discord_messaging'}
@@ -156,8 +170,9 @@ class VendorHttpLiveTransport:
             response['error_kind'] = result.error_kind
             response['error_message'] = result.error_message or ''
         return response
-    def _prepare_request(self, *, provider: ProviderDefinition, tenant_id: str, business_id: str, operation: str, payload: Mapping[str, Any], binding: Mapping[str, Any]) -> Mapping[str, Any]:
-        secrets = self._load_secrets(provider=provider, tenant_id=tenant_id, business_id=business_id)
+    def _prepare_request(self, *, provider: ProviderDefinition, tenant_id: str, business_id: str, operation: str, payload: Mapping[str, Any], binding: Mapping[str, Any], secrets: Mapping[str, str] | None = None) -> Mapping[str, Any]:
+        if secrets is None:
+            secrets = self._load_secrets(provider=provider, tenant_id=tenant_id, business_id=business_id)
         url = self._render_url(provider=provider, operation=operation, payload=payload, binding=binding, secrets=secrets)
         headers = self._build_headers(provider=provider, secrets=secrets)
         if provider.provider_key in {'instagram_messaging', 'messenger_messaging'}:

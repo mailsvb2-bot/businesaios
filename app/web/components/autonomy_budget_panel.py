@@ -1,30 +1,23 @@
-from __future__ import annotations
-
 """Operator autonomy budget panel.
 
 Read-only visualization for tenant execution budget, quota, and runtime guard results.
 No policy decisions are made here.
 """
 
-from dataclasses import dataclass, field
-from typing import Any, Mapping
+from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from app.web.payload_builder import safe_int as _safe_int
 from core.tenancy.normalization import require_tenant_id
 from security.payload_redaction import PayloadRedactor
 from shared.kinded_payloads import build_kinded_payload
 
-
 CANON_WEB_AUTONOMY_BUDGET_PANEL = True
 
 
-def _safe_int(value: Any, *, default: int = 0, minimum: int | None = None) -> int:
-    try:
-        result = int(value)
-    except (TypeError, ValueError):
-        result = default
-    if minimum is not None:
-        result = max(minimum, result)
-    return result
 
 
 def _safe_float(value: Any, *, default: float = 0.0, minimum: float | None = None) -> float:

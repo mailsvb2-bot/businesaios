@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
 from execution.verification.evidence_types import evidence_status_is_positive
 from runtime.execution.context import current_execution_business_id
 from runtime.growth import GrowthStrategyService
@@ -28,14 +29,6 @@ def _business_id(payload: dict[str, Any]) -> str:
     return business
 
 
-def _delivery_evidence(delivery: object) -> dict[str, Any] | None:
-    if not isinstance(delivery, Mapping):
-        return None
-    for key in ("router_evidence", "evidence", "verification"):
-        value = delivery.get(key)
-        if isinstance(value, Mapping) and str(value.get("source") or "").strip():
-            return dict(value)
-    return None
 
 
 def _proof_is_positive(proof: Mapping[str, Any] | None) -> bool:

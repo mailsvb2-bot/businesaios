@@ -33,6 +33,14 @@ test("event landing owner journey: draft stays private, publish becomes public, 
 
   const panel = page.locator(".event-landing-editor");
   await expect(panel.getByRole("heading", { name: "Страница мероприятия" })).toBeVisible();
+  // Async analysis may expand by hundreds of pixels; it must not sit above write forms.
+  const analysisBelowWriteForms = await page.locator(".intelligence-panel").evaluate((analysis) =>
+    [".event-landing-editor", '[aria-labelledby="business-settings-title"]'].every((selector) => {
+      const form = document.querySelector(selector);
+      return form && Boolean(form.compareDocumentPosition(analysis) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }));
+  expect(analysisBelowWriteForms).toBe(true);
+
   // The editor must not create document-wide horizontal scrolling on
   // Mobile Chrome / Mobile Safari (same contract as owner onboarding).
   const measureHorizontalOverflow = async () => page.evaluate(() => ({

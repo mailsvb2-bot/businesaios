@@ -213,12 +213,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
 # --- «Продажи» as buttons (P1-16/20) ---
 # «Продажи» as buttons: the same sales_pipeline@v1 ops as /leads, /lead_add, ...
 #
-# Pure policy. A button either proposes the op directly (lists, claim, card) or,
-# for ops that need text, stores a short one-shot input session (user setting
-# ``sales:input``, 10 min). The next plain message becomes the op argument; the
-# executor clears the session in the same signed decision (``input_session``).
-# Leads are addressed by stable lead_id, not by list position.
-
+# Owner-only direct actions or one-shot text input bound to a stable lead ID.
 SALES_INPUT_KEY = "sales:input"
 SESSION_TTL_MS = 10 * 60 * 1000
 _LEAD_ID = re.compile(r"^lead_[0-9a-f]{16}$")
@@ -226,10 +221,11 @@ LIST_BUTTONS = {  # callback -> sales_pipeline op (same as the command)
     "sales:menu": "list", "sales:leads": "list", "sales:due": "due", "sales:followups": "followup",
     "sales:handoffs": "handoffs", "sales:closed": "closed",
 }
-LEAD_BUTTONS = {"claim": "claim", "card": "card", "take": "assign"}  # sales:do:<op>:<lead_id>
+LEAD_BUTTONS = {"claim": "claim", "card": "card", "take": "assign", "followup": "followup", "followup_cancel": "followup_cancel"}  # sales:do:<op>:<lead_id>
 INPUT_PROMPTS = {  # sales:in:<op>[:<lead_id>] -> prompt
     "add": "➕ Новый лид. Отправьте одним сообщением: Имя | источник\nНапример: Анна | Instagram",
     "note": "📝 Напишите текст заметки к лиду.",
+    "followup_plan": "✉️ Введите задержку и текст: 24 | Добрый день! (1, 24 или 72 ч). Это план, не отправка.",
     "next": "⏰ Следующий шаг. Отправьте: ГГГГ-ММ-ДД ЧЧ:ММ | что сделать\nНапример: 2027-01-20 10:00 | позвонить",
     "assign": "👤 Отправьте ID участника команды (см. /team) или «-», чтобы снять ответственного.",
 }
@@ -272,7 +268,7 @@ def _input_arg(op: str, lead: str, text: str) -> str:
         return text
     if op == "assign":
         return f"{lead} {text.split()[0] if text.split() else ''}".strip()
-    return f"{lead} | {text}"  # note, next
+    return f"{lead} | {text}"
 
 
 def handle_sales_buttons(ctx: TelegramCtx, *, user_id: str) -> ProposedAction | None:

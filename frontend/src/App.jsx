@@ -1336,27 +1336,6 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       </div>
 
       <div className="route-group" data-route="ai" style={routeStyle("ai")}>
-      <BusinessIntelligencePanel
-        key={data.business_id}
-        enabled={Boolean(apiKey)}
-        initialGoal={GOALS.find((goal) => goal.value === profile.goal)?.title || "Улучшить результаты бизнеса"}
-        onLoad={loadBusinessIntelligence}
-        onRunGoal={runAdvisoryGoal}
-        onPrepareAction={prepareDecisionAction}
-        onOpenSurface={openWorkspaceSection}
-        onLoadAdCabinet={() => getJson(baseApi + "/business-workspace/commercial/ad-cabinet", authHeaders)}
-        onSyncAdCabinet={() => {
-          const key = crypto.randomUUID();
-          return postJson(actionExecuteUrl, {
-            action_type: "event_series@v1", payload: {
-              user_id: data.user_id, business_id: data.business_id, op: "spend_sync", arg: ""
-            }
-          }, { ...authHeaders, "X-Idempotency-Key": key, "X-Action-ID": key });
-        }}
-        onOpenWorkflow={NEXT_STEP_WORKFLOW ? openWorkflow : undefined}
-        readinessFacts={readinessFacts}
-      />
-
       <DiscoverBuildMeasurePanel
         key={`dbm-${data.business_id}`}
         enabled={Boolean(apiKey)}
@@ -1375,6 +1354,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
           <span className="privacy-badge">По фактической готовности</span>
         </div>
         <p className="muted-text">Это не рекламный список. Статус каждой возможности приходит из единого реестра {PUBLIC_BRAND} и текущего состояния подключений. Если путь уже доказан, отсюда можно сразу перейти к существующей настройке.</p>
+        <button type="button" className="ghost small" onClick={() => revealSection("business-intelligence-title")}>Перейти к анализу и памяти</button>
         <div className="capability-summary">
           <article><strong>{actionableCapabilities.length}</strong><span>можно открыть или подключить</span></article>
           <article><strong>{capabilityRows.filter((item) => item.userState.provider?.connected).length}</strong><span>уже подключено</span></article>
@@ -1705,7 +1685,13 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       <div className="route-group" data-route="finance" style={routeStyle("finance")}>
       <CommercialSalesWorkspace key={"commercial:" + data.tenant_id + ":" + data.business_id}
         apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id}
-        businessId={data.business_id} getJson={getJson} postJson={postJson} />
+        businessId={data.business_id} getJson={getJson} postJson={postJson}
+        findFollowupApproval={async (actionId, leadId) => {
+          const snapshot = await refreshOperations();
+          return snapshot.approvals.some((row) => row.approval_id &&
+            approvalMatchesDraftIdentity(row, data.tenant_id, actionId) &&
+            row.metadata?.approval_completion_context?.sales_followup?.crm_lead_id === leadId);
+        }} />
       </div>
 
       <div className="route-group" data-route="sales" style={routeStyle("sales")}>
@@ -1721,7 +1707,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       <div className="route-group" data-route="ads" style={routeStyle("ads")}>
       <AdvertisingStudioWorkspace key={`ads:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} postJson={postJson} getJson={getJson} />
 
-      <AcquisitionPlanner enabled={Boolean(apiKey)} onEvaluate={(payload) => postJson(acquisitionUrl, payload, authHeaders)}
+      <AcquisitionPlanner enabled={Boolean(apiKey)} key={`acquisition:${data.tenant_id}:${data.business_id}`} onEvaluate={(payload) => postJson(acquisitionUrl, payload, authHeaders)}
         onLaunch={(payload) => postJson(`${acquisitionUrl}/launch`, payload, authHeaders)}
         onExecute={(body, key) => postJson(actionExecuteUrl, body, { ...authHeaders, "X-Idempotency-Key": key, "X-Action-ID": key })}
         direct={{ load: () => getJson(`${baseApi}/business-workspace/ads/yandex-direct`, authHeaders),
@@ -1737,6 +1723,29 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       </section>
 
       <details className="diagnostics"><summary>Техническая информация</summary><pre>{JSON.stringify({ intake_id: data.intake_id, tenant_id: data.tenant_id, business_id: data.business_id, status: data.onboarding_status, owner_session_expires_at: ownerSession.expires_at || null, live_sync_evidence: liveEvidence || null }, null, 2)}</pre></details>
+      </div>
+      {/* Late analytics must not move forms while a customer is interacting with them. */}
+      <div className="route-group" data-route="ai" style={routeStyle("ai")}>
+      <BusinessIntelligencePanel
+        key={data.business_id}
+        enabled={Boolean(apiKey)}
+        initialGoal={GOALS.find((goal) => goal.value === profile.goal)?.title || "Улучшить результаты бизнеса"}
+        onLoad={loadBusinessIntelligence}
+        onRunGoal={runAdvisoryGoal}
+        onPrepareAction={prepareDecisionAction}
+        onOpenSurface={openWorkspaceSection}
+        onLoadAdCabinet={() => getJson(baseApi + "/business-workspace/commercial/ad-cabinet", authHeaders)}
+        onSyncAdCabinet={() => {
+          const key = crypto.randomUUID();
+          return postJson(actionExecuteUrl, {
+            action_type: "event_series@v1", payload: {
+              user_id: data.user_id, business_id: data.business_id, op: "spend_sync", arg: ""
+            }
+          }, { ...authHeaders, "X-Idempotency-Key": key, "X-Action-ID": key });
+        }}
+        onOpenWorkflow={NEXT_STEP_WORKFLOW ? openWorkflow : undefined}
+        readinessFacts={readinessFacts}
+      />
       </div>
     </main>
   );

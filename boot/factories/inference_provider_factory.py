@@ -9,7 +9,11 @@ from runtime.inference.providers.private_gpu_pool_provider import PrivateGPUPool
 from runtime.inference.providers.provider_registry import InferenceProviderRegistry
 
 
-def build_inference_provider_registry() -> InferenceProviderRegistry:
+def build_inference_provider_registry(*, providers=None, simulation: bool = False) -> InferenceProviderRegistry:
+    if simulation and providers is not None:
+        raise ValueError('simulation and live providers are mutually exclusive')
+    if not simulation:
+        return InferenceProviderRegistry(list(providers or ()))
     return InferenceProviderRegistry(
         [
             CPUFallbackProvider(),

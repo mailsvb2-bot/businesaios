@@ -49,7 +49,7 @@ from entrypoints.api.request_context import RequestContext
 
 FRONTEND_RELEASE_MANIFEST = Path(__file__).resolve().parents[3] / 'frontend' / 'dist' / 'release-manifest.json'
 
-def register_public_core_routes(*, router, health_handler, handlers, headless_handlers, governance_handlers, business_memory_handlers, governance_advanced_handlers, enforce_public_security, owner_action_draft_projector=None) -> None:
+def register_public_core_routes(*, router, health_handler, handlers, headless_handlers, governance_handlers, business_memory_handlers, governance_advanced_handlers, enforce_public_security, owner_action_draft_projector=None, auth_bundle=None) -> None:
     @router.get('/release-manifest.json', tags=['system'])
     def release_manifest() -> Response:
         if not FRONTEND_RELEASE_MANIFEST.is_file():
@@ -91,6 +91,12 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=getattr(exc, 'status_code', 409), detail=str(getattr(exc, 'code', exc))) from exc
+        if request.action_type == "sales_pipeline@v1" and request.payload.get("op") == "crm_followup":
+            from adapters.api.fastapi.router_support import business_owner_scope
+
+            _, _, business = business_owner_scope(request=http_request, auth_bundle=auth_bundle, required_scope="provider_control_plane")
+            if request.payload.get("channel") != "web" or request.payload.get("business_id") != business:
+                raise HTTPException(status_code=403, detail="crm_followup_business_scope_required")
         # Stand finding: a business-bound owner key could submit another business's business_id within the tenant.
         principal_business = str(request_context.metadata.get('authenticated_business_id') or '').strip()
         claimed_business = str((request.payload or {}).get('business_id') or '').strip()

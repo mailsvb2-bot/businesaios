@@ -18,20 +18,6 @@ from advisory.funnel_intelligence.contracts import DerivedConversationStage as S
 from application.business_flows.projection import stable_id
 
 CANON_SALES_PIPELINE_FLOW = True
-RANK = {
-    s: i
-    for i, s in enumerate(
-        (
-            Stage.DISCOVERED,
-            Stage.ENGAGED,
-            Stage.NEED_KNOWN,
-            Stage.QUALIFIED,
-            Stage.OFFER_PRESENTED,
-            Stage.CHECKOUT,
-            Stage.WON,
-        )
-    )
-}
 TARGETS = {
     "contact": Stage.ENGAGED,
     "need": Stage.NEED_KNOWN,
@@ -39,6 +25,7 @@ TARGETS = {
     "offer": Stage.OFFER_PRESENTED,
     "checkout": Stage.CHECKOUT,
 }
+RANK = {stage: index for index, stage in enumerate((Stage.DISCOVERED, *TARGETS.values(), Stage.WON))}
 LABELS = {
     Stage.DISCOVERED: "новый",
     Stage.ENGAGED: "на связи",
@@ -66,9 +53,17 @@ class Lead:
     followup_id: str = ""
     followup_due_ms: int = 0
     followup_text: str = ""
+    crm_followup_lead_id: str = ""
+    crm_followup_inbound: str = ""
     followup_suppressed: bool = False
     assignee: str = ""
     followup_attempts: int = 0  # failed provider deliveries of the current follow-up (P1-21)
+    provider_account_id: str = ""
+    conversation_ref: str = ""  # provider conversation, not the CRM customer identifier
+    followup_pending_id: str = ""
+    followup_pending_reason: str = ""
+    followup_pending_key: str = ""
+    followup_pending_recipient: str = ""
 
 
 @dataclass
@@ -79,12 +74,10 @@ class State:
 
 def reduce(current: Stage, event: str) -> Stage:
     """Donor reducer semantics (sales_state_machine.reduce_sales_conversation)."""
-    if event in ("handoff", "resume"):
+    if current == Stage.WON or event in ("handoff", "resume"):
         return current
     if event == "paid":
         return Stage.WON
-    if current == Stage.WON:
-        return current
     if event in ("declined", "disqualified"):
         return Stage.LOST
     if current == Stage.LOST:
@@ -99,41 +92,89 @@ def reduce(current: Stage, event: str) -> Stage:
     return target
 
 
+def _followup_route(lead: Lead, business: str) -> tuple[str, str, str, str, str] | None:
+    if not business or not lead.customer_id:
+        return None  # Legacy leads without business attribution stay lead-scoped.
+    if lead.source == "telegram":
+        return business, lead.source, lead.customer_id, "", ""
+    if lead.source in ("vk", "max") and lead.conversation_ref and lead.provider_account_id:
+        return business, lead.source, lead.customer_id, lead.provider_account_id, lead.conversation_ref
+    return None
+
+
+def _stop_followup(lead: Lead, **changes: Any) -> Lead:
+    return replace(lead, followup_id="", followup_due_ms=0, followup_text="", followup_attempts=0, **changes)
+
+
 def replay(payloads: list[dict[str, Any]]) -> State:
     st = State()
+    seen_inbound: set[tuple[str, str, str, str]] = set()
+    inbound_businesses: dict[str, str] = {}
+    opted_out_routes: set[tuple[str, str, str, str, str]] = set()
     for p in payloads:
         step, lid = p.get("step"), str(p.get("lead_id") or "")
         lead = st.leads.get(lid)
         if step == "lead_added":
-            st.leads[lid] = Lead(lid, p["name"], p.get("source", ""))
+            inbound_businesses.pop(lid, None)
+            st.leads[lid] = Lead(lid, p["name"], p.get("source", ""),
+                                 customer_id=str(p.get("customer_id") or ""))
         elif step == "lead_inbound":  # sales_inbound.record_message
-            lead = lead or Lead(lid, p["name"], p.get("source", ""))
-            stage = Stage.ENGAGED if lead.stage == Stage.DISCOVERED else lead.stage
-            notes = (*lead.notes, p["note"])[-20:] if p.get("note") else lead.notes
-            # donor SalesFollowupRepository.stop_for_inbound: a reply cancels the pending follow-up
-            st.leads[lid] = replace(
-                lead,
-                stage=stage,
-                notes=notes,
-                customer_id=str(p.get("customer_id") or lead.customer_id),
-                followup_id="",
-                followup_due_ms=0,
-                followup_text="",
+            # A replayed receipt is not a new reply and must not cancel a later plan.
+            key, business = str(p.get("dedupe_key") or ""), str(p.get("business_id") or "").strip()
+            source = str(p.get("source") or "")
+            scoped_key = (business, lid, source, key)
+            if key and scoped_key in seen_inbound:
+                continue
+            if key:
+                seen_inbound.add(scoped_key)
+            inbound_businesses[lid] = business
+            lead = lead or Lead(lid, p["name"], source)
+            source = source or lead.source
+            # A reply cancels the queued plan, but never erases a delivery reservation.
+            st.leads[lid] = _stop_followup(
+                lead, stage=Stage.ENGAGED if lead.stage == Stage.DISCOVERED else lead.stage,
+                notes=(*lead.notes, p["note"])[-20:] if p.get("note") else lead.notes, source=source,
+                customer_id=str(p.get("customer_id") or (lead.customer_id if source == lead.source else "")),
+                conversation_ref=str(p.get("conversation_ref") or ""),
+                provider_account_id=str(p.get("provider_account_id") or ""), crm_followup_lead_id="", crm_followup_inbound="",
             )
         elif lead is None:
             continue
+        elif step == "followup_started" and lead.followup_id == p.get("followup_id"):
+            if lead.followup_pending_id:
+                continue
+            st.leads[lid] = replace(lead, followup_pending_id=lead.followup_id,
+                                    followup_pending_reason="execution_reserved",
+                                    followup_pending_key=str(p.get("delivery_key") or ""),
+                                    followup_pending_recipient=str(p.get("recipient") or lead.customer_id))
+        elif step == "followup_pending" and lead.followup_pending_id == p.get("followup_id"):
+            key = str(p.get("delivery_key") or "")
+            if lead.followup_pending_key and key and key != lead.followup_pending_key:
+                continue
+            st.leads[lid] = replace(lead, followup_pending_reason=str(p.get("reason") or "acceptance_unknown"),
+                                    followup_pending_key=lead.followup_pending_key or key)
+        elif step == "followup_settled" and lead.followup_pending_id == p.get("followup_id"):
+            ref, key = p.get("delivery_ref"), p.get("delivery_key")
+            if ref and ref != key and (not lead.followup_pending_key or lead.followup_pending_key == key):
+                st.leads[lid] = _stop_followup(lead, followup_pending_id="", followup_pending_reason="",
+                                              followup_pending_key="", followup_pending_recipient="")
         elif step == "followup_planned":
+            if lead.followup_pending_id or (lead.followup_id and p.get("crm_followup_lead_id")):
+                continue
             st.leads[lid] = replace(
-                lead, followup_id=p["followup_id"], followup_due_ms=int(p["due_ms"]), followup_text=p["text"]
+                lead, followup_id=p["followup_id"], followup_due_ms=int(p["due_ms"]), followup_text=p["text"], crm_followup_lead_id=str(p.get("crm_followup_lead_id") or ""),
+                followup_attempts=0, crm_followup_inbound=str(p.get("crm_followup_inbound") or ""),
             )
         elif step in ("followup_cancelled", "followup_sent") and lead.followup_id == p.get("followup_id"):
-            st.leads[lid] = replace(lead, followup_id="", followup_due_ms=0, followup_text="", followup_attempts=0)
+            st.leads[lid] = _stop_followup(lead)
         elif step == "followup_failed" and lead.followup_id == p.get("followup_id"):
             # Not delivered: stays queued for the next dispatch; the last allowed attempt drops it.
-            st.leads[lid] = (replace(lead, followup_id="", followup_due_ms=0, followup_text="", followup_attempts=0)
-                             if p.get("final") else replace(lead, followup_attempts=lead.followup_attempts + 1))
+            st.leads[lid] = _stop_followup(lead) if p.get("final") else replace(lead, followup_attempts=lead.followup_attempts + 1)
         elif step == "followup_optout":
-            st.leads[lid] = replace(lead, followup_suppressed=True, followup_id="", followup_due_ms=0, followup_text="")
+            business = inbound_businesses.get(lid, "")
+            if str(p.get("business_id") or "").strip() == business and (route := _followup_route(lead, business)):
+                opted_out_routes.add(route)
+            st.leads[lid] = _stop_followup(lead, followup_suppressed=True)
         elif step == "lead_event":
             if p["stage"] in (Stage.WON.value, Stage.LOST.value):
                 st.closed_order = [x for x in st.closed_order if x != lid] + [lid]
@@ -152,6 +193,13 @@ def replay(payloads: list[dict[str, Any]]) -> State:
             st.leads[lid] = replace(lead, next_action="", due_ms=0)
         elif step == "lead_note":
             st.leads[lid] = replace(lead, notes=(*lead.notes, p["text"])[-20:])
+    # CRM leads can be opened by different entry points for the same recipient.
+    # Preserve the opt-out on those aliases without inventing cross-channel
+    # identity. Keep reserved/uncertain sends for receipt reconciliation.
+    if opted_out_routes:
+        for lid, lead in st.leads.items():
+            if _followup_route(lead, inbound_businesses.get(lid, "")) in opted_out_routes:
+                st.leads[lid] = _stop_followup(lead, followup_suppressed=True)
     return st
 
 
@@ -206,10 +254,8 @@ def local_to_utc(local: datetime, zone: ZoneInfo) -> datetime:
         back = cand.astimezone(UTC).astimezone(zone)
         if back.replace(tzinfo=None) == local and back.fold == fold:
             hits.append(cand)
-    if not hits:
-        raise ValueError("next_time_missing_by_tz_transition")
-    if len(hits) > 1:
-        raise ValueError("next_time_ambiguous_by_tz_transition")
+    if len(hits) != 1:
+        raise ValueError("next_time_ambiguous_by_tz_transition" if hits else "next_time_missing_by_tz_transition")
     return hits[0].astimezone(UTC)
 
 
@@ -289,11 +335,11 @@ def due_actions(st: State, *, now_ms: int) -> list[Lead]:
 
 
 def render(st: State, *, now_ms: int) -> str:
-    rows = []
+    rows, due_ids = [], {lead.lead_id for lead in due_actions(st, now_ms=now_ms)}
     for i, x in enumerate(ordered(st), 1):
         flag = " 🙋 нужен человек" if x.handoff_open else ""
         flag += f" · ведёт {x.assignee}" if x.assignee else ""
-        due = " ⏰" if x in due_actions(st, now_ms=now_ms) else ""
+        due = " ⏰" if x.lead_id in due_ids else ""
         nxt = f" · дальше: {x.next_action}{due}" if x.next_action else ""
         rows.append(f"{i}. {x.name} — {LABELS[x.stage]}{flag}{nxt}")
     body = "\n".join(rows) or "Лидов нет. Добавить: /lead_add Имя | источник"

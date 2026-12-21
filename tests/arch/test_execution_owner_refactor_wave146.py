@@ -21,6 +21,9 @@ def test_closed_loop_support_owner_exists() -> None:
     text = Path('execution/closed_loop_support.py').read_text(encoding='utf-8')
     assert 'def build_recovery_summary' in text
     orchestrator_text = Path('execution/closed_loop_orchestrator.py').read_text(encoding='utf-8')
-    assert '_build_recovery_summary_owner' in orchestrator_text
-    assert '_normalize_approval_context_owner' in orchestrator_text
-    assert '_build_approval_handoff_owner' in orchestrator_text
+    support = Path('execution/closed_loop_orchestrator_support.py').read_text(encoding='utf-8')
+    assert 'from execution.closed_loop_orchestrator_support import (' in orchestrator_text
+    for name in ('build_recovery_summary', 'normalize_approval_context', 'build_approval_handoff'):
+        assert f'{name} as _{name}' in support
+        assert f'def _{name}(' not in support
+        assert f'_{name}(' in orchestrator_text

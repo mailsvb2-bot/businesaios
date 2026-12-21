@@ -29,6 +29,7 @@ class LLMTaskContext:
     context_critical_fields: tuple[str, ...] = ()
 
     correlation_key: str = ""
+    engineering: Json = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

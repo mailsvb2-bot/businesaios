@@ -23,7 +23,7 @@ from application.organization.registry import business_timezone
 # isort: split
 # Business access and scoped sales operations
 from application.business_flows import admin as ad
-from application.business_flows import sales as sl
+from application.business_flows import followup_execution, sales as sl
 from application.organization.registry import active_businesses
 from core.admin import roles_read_model as rr
 from runtime.execution.context import current_execution_business_id
@@ -36,7 +36,6 @@ from runtime.handler_impl.domains.business_catalog_ops import (
     CHANNEL_OPS,
     COMMERCE_OPS,
     EVENT_OPS,
-    FOLLOWUP_OPS,
     PANEL_OPS,
     PROMO_OPS,
     XP_OPS,
@@ -344,7 +343,6 @@ def handle_partners(payload, effects, env, *, event_store):
         event_payload=None,
         reply_markup=partner_markup,
     )
-
 
 
 def handle_offer_ladder(payload, effects, env, *, event_store):
@@ -882,7 +880,6 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
                             event_type="sales_pipeline@v1", event_payload=fact)
 
     if env_bool("BAI_SALES_BUSINESS_SCOPE_REQUIRED", False):
-
         choices = active_businesses(event_store, tenant_id=tenant_id) if op == "inbound" else member_businesses(event_store, tenant_id=tenant_id, actor=str(body.get("user_id") or ""))  # P5-5
         def pick(message: str):
             buttons = [[{"text": f"🏢 {name}"[:60], "callback_data": f"sales:biz:{bid}"}]
@@ -918,19 +915,10 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
         return send_tracked( body, effects, env, text=text, event_type="sales_pipeline@v1" if change else None, event_payload=change )
 
     if op == "inbound":
-        return _sales_inbound(done, body, env, tenant_id=tenant_id, event_store=event_store)
-    if op in FOLLOWUP_OPS:
-
-        def push(*, text, to_user_id, change):
-            out = send_tracked( body, effects, env, text=text, event_type="sales_pipeline@v1" if change else None, event_payload=change, to_user_id=to_user_id,
-            )
-            # The delivery-confirmed flow needs the full verified provider
-            # receipt; legacy flow historically only consumed a boolean.
-            from application.business_flows import sales_followups as sf
-
-            return out if sf.confirmed_delivery_enabled() else (out or {}).get("ok", True)
-
-        return catalog_ops._followups(done, push, st, op, arg, now, tenant_id=tenant_id, event_store=event_store, business_id=str(body.get("business_id") or ""))
+        return _sales_inbound(done, body, env, tenant_id=tenant_id, event_store=event_store, effects=effects)
+    if op in followup_execution.FOLLOWUP_OPS:
+        return followup_execution.dispatch_sales_followups(done, st, op, arg, now, body=body, effects=effects,
+            env=env, tenant_id=tenant_id, event_store=event_store, lead_idempotency_path=lead_idempotency_path)
     try:
         if op == "add":
             ch = sl.add_lead(arg)
@@ -941,7 +929,8 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
             ch = sl.apply_event(st, arg)
             return done(f"🎯 {st.leads[ch['lead_id']].name}: {sl.LABELS[sl.Stage(ch['stage'])]}", ch)
         if op in {"retention", "reactivate"}:
-            return _retention(done, st, op, arg, now, tenant_id=tenant_id, event_store=event_store)
+            return _retention(done, st, op, arg, now, tenant_id=tenant_id,
+                              event_store=event_store, business_id=business_id)
         if op == "reopen":
             ch = sl.reopen(st, arg)
             return done("🔄 Лид снова в работе", ch)

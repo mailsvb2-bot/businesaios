@@ -170,9 +170,6 @@ def publish_decision(
         raise PermissionError("live_ad_publication_not_wired")  # deliberate: live path needs a reviewed gateway binding
     if d.status == "publish_authorized":
         return "Публикация уже передана исполнителю.", None
-    # P3-47: executor-side handoff to the canonical reviewed gateway
-    # (bootstrap.ads_write_gateway.submit_reviewed_ad_publication): owner approval proof, durable
-    # reservation, provider add + authoritative read-back. Published only after that read-back.
     return (
         "✅ Одобренный лимит подтверждён. Публикация передана исполнителю; объявление считается "
         "опубликованным только после подтверждения рекламным кабинетом.",
@@ -183,8 +180,7 @@ def publish_decision(
 
 
 def approval_verifier(approvals: dict[str, ad.Approval], d: AdDraft):
-    """P4-1: owner-approval proof for the reviewed gateway: the approved exact-cap approval of THIS draft and
-    an unchanged copy (title/text/url). Returns ``True`` only; anything else fails closed."""
+    """Authorize only the approved limit and unchanged draft copy."""
     from application.business_flows.automation_policy import authorize
 
     def verify(*, approval_reference: str, payload: dict[str, Any], **_: Any) -> bool:
@@ -203,8 +199,7 @@ def approval_verifier(approvals: dict[str, ad.Approval], d: AdDraft):
 
 
 def target_fact(drafts: dict[str, AdDraft], arg: str, groups: list[dict[str, Any]]) -> dict[str, Any]:
-    """``N | account | campaign_id | ad_group_id`` -> selection fact, only if the cabinet read-back lists that
-    group under that campaign (IDs come from the owner's cabinet, never invented)."""
+    """Bind the draft to a campaign and group verified by cabinet readback."""
     parts = [x.strip() for x in str(arg or "").split("|")]
     if len(parts) != 4 or not all(parts) or not parts[2].isdecimal() or not parts[3].isdecimal():
         raise ValueError("формат: /ad_target N | логин кабинета | ID кампании | ID группы")
@@ -241,13 +236,13 @@ def publication_outcome(out: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         return "🔒 Провайдер рекламы в режиме без сети: публикация не выполнялась.", {"status": "dry_run"}
     if res.get("status") == "verified":
         oid = str(res.get("provider_object_id"))
-        return f"✅ Объявление опубликовано и подтверждено кабинетом (ID {oid}).", {"status": "verified", "provider_object_id": oid}
+        return f"✅ Кабинет подтвердил: объявление принято и включено (ID {oid}). Показы не проверены.", {"status": "verified", "provider_object_id": oid}
     reason = str(res.get("reason") or res.get("error") or out.get("error") or "provider_error")[:60]
     oid = str(res.get("provider_object_id") or "")
-    if reason == "provider_publication_unconfirmed" and oid:
-        return (f"⏳ Объявление создано (ID {oid}), кабинет ещё не подтвердил показ (статус {res.get('provider_status')}). "
-                "Проверить: /ad_status N", {"status": "pending", "provider_object_id": oid, "reason": reason})
-    return f"⛔ Публикация не выполнена: {reason}. Деньги не тратятся.", {"status": "blocked", "reason": reason}
+    if oid:
+        return (f"⏳ Кабинет вернул ID {oid}, но публикация не подтверждена. Проверить: /ad_status КОД",
+                {"status": "pending", "provider_object_id": oid, "reason": reason})
+    return f"⚠️ Публикация не подтверждена: {reason}. Сверьте результат и расходы в кабинете.", {"status": "blocked", "reason": reason}
 
 
 STATUS = {"draft": "черновик", "awaiting_approval": "ждёт согласия", "blocked": "одобрено, публикация заблокирована",

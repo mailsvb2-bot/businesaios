@@ -322,6 +322,19 @@ class CustomerRegistry:
                  if row["entity_id"] == customer_id}
         return _CUSTOMER_CREATED in kinds and _CUSTOMER_ARCHIVED not in kinds
 
+    @classmethod
+    def owns_active_identity(cls, event_store, *, tenant_id, business_id, customer_id, channel, external_subject):
+        """Check the canonical scoped binding without decrypting identities."""
+        channel, subject = normalize_customer_subject(channel, external_subject)
+        digest = _identity_digest(tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject)
+        facts = [row for row in cls._read_facts(event_store, tenant_id=tenant_id, business_id=business_id)
+                 if row["entity_id"] == customer_id]
+        kinds = {row["fact_type"] for row in facts}
+        return _CUSTOMER_CREATED in kinds and _CUSTOMER_ARCHIVED not in kinds and any(
+            row["fact_type"] == _IDENTITY_ATTACHED and row["payload"].get("subject_digest") == digest
+            for row in facts
+        )
+
     def get_customer(self, *, tenant_id: str, business_id: str, customer_id: str) -> CustomerRecord:
         return self._project(
             tenant_id=str(tenant_id).strip(), business_id=str(business_id).strip(), customer_id=str(customer_id).strip(),
