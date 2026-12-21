@@ -178,14 +178,7 @@ def followup_allowed(st: State, segment: str) -> bool:
 
 
 def followup_settings(st: State, arg: str) -> dict[str, Any]:
-    """Donor set_business_event_followups_enabled / _segment_enabled.
-
-    ``on|off`` toggles the whole series; ``<segment> on|off`` one audience group.
-    Turning something off takes effect immediately for every not-yet-sent message,
-    because due_messages consults these settings at dispatch time (donor cancels the
-    pending outbox rows). The last enabled group cannot be turned off while the series
-    is on — turn the series off instead.
-    """
+    """Toggle all or one segment at dispatch time. Keep at least one segment while enabled."""
     parts = str(arg or "").split()
     if len(parts) == 1 and parts[0] in ("on", "off"):
         on = parts[0] == "on"

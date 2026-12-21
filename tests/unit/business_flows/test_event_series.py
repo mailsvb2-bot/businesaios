@@ -206,3 +206,45 @@ def test_prepare_stage_visual_text_only_stage_has_no_receipt_and_visual_stage_is
     assert binding == {"type": "event_content", "event_id": "e1", "stage": "warmup", "slot_key": "w1", "kind": "image"}
     res2, facts2 = es.prepare_stage_visual(st, vcr.gen_replay(facts), "u1", **kw)
     assert facts2 == [] and res2["receipt_id"] == res["receipt_id"]  # idempotent
+
+
+def test_series_isolates_identical_booking_ids_consent_and_offers(flow, monkeypatch):
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+
+    monkeypatch.setenv("BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "1")
+    for bid in ("a", "b"):
+        _open_business(flow, bid)
+        flow.run(partial(handle_bookings, now_ms=NOW), op="add_slot", arg="2027-01-20 15:00 60 Разбор", business_id=bid)
+        flow.run(partial(handle_bookings, now_ms=NOW), op="book", arg="1", user_id="u2", business_id=bid)
+        flow.run(handle_business_admin, op="setting", arg="offer_url = https://example.org/" + bid, business_id=bid)
+    slots = [e["payload"] for e in flow.store.events if e["payload"].get("step") == "slot_opened"]
+    assert len(slots) == 2 and slots[0]["slot_id"] == slots[1]["slot_id"]
+    when = slots[0]["starts_at_ms"] + 2 * H
+    assert "Выберите бизнес" in _series(flow, when, op="dispatch")[1]
+    assert "Выберите бизнес" in _series(flow, when, op="offers_on", user_id="u2")[1]
+    for bid in ("a", "b"):
+        assert "Отмечено" in _series(flow, when, op="attendance", arg="1 attended", business_id=bid)[1]
+    _series(flow, when, op="offers_on", business_id="a", user_id="u2")
+    assert "0 из 0" in _series(flow, when, op="dispatch", business_id="b")[1]
+    assert "1 из 1" in _series(flow, when, op="dispatch", business_id="a")[1]
+    assert "0 из 0" in _series(flow, when, op="dispatch", business_id="a")[1]
+    _series(flow, when, op="offers_on", business_id="b", user_id="u2")
+    _series(flow, when, op="followups", arg="off", business_id="a")
+    assert "1 из 1" in _series(flow, when, op="dispatch", business_id="b")[1]
+    delivered = [m for m in flow.effects.sent if (m.get("track_payload") or {}).get("step") == "series_sent"]
+    assert [m["track_payload"]["business_id"] for m in delivered] == ["a", "b"]
+    for msg, bid in zip(delivered, ("a", "b"), strict=True):
+        assert msg["user_id"] == "u2" and f"https://example.org/{bid}" in msg["text"]
+
+
+@pytest.mark.parametrize("channel", ["vk", "max"])
+def test_operator_channel_cannot_retarget_booking_or_change_telegram_consent(flow, channel):
+    when = _book(flow)["starts_at_ms"] - 3 * D + 1
+    before = len(flow.store.events)
+    for op in ("offers_on", "offers_off", "dispatch"):
+        actor = "u1" if op == "dispatch" else "u2"
+        assert "Telegram" in _series(flow, when, op=op, user_id=actor, channel=channel)[1]
+        assert flow.effects.sent[-1]["user_id"] == actor
+        assert flow.effects.sent[-1]["channel"] == channel
+    assert len(flow.store.events) == before
+    assert "1 из 1" in _series(flow, when, op="dispatch")[1]

@@ -196,7 +196,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if op == "programs" or action == "event_series@v1" and op in {"brand", "studio", "studio_note", "stage_visual", "gen", "content_mode"}:
         scope = trusted_sales_business_scope(ctx)
         cap = 2400 if op == "programs" else 800
-    if op.startswith("pub_"):
+    if action == "event_series@v1" or op == "setting":
         scope = trusted_sales_business_scope(ctx, owner=owner_only)
     if action in {"event_series@v1", "business_admin@v1"}:
         scope.update(native)
