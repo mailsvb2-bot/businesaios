@@ -315,7 +315,7 @@
       "id": "commerce.program_builder_delivery",
       "status": "mapped",
       "canonical_owner": "application.commerce.phase18_program_publication_registry.ProgramPublicationRegistry + EventFactLifecycleWriter",
-      "source_of_truth": "BusinessFactV1 program.published/draft.* and program.enrollment_created in canonical EventStore; resumable owner drafts, atomic publication and idempotent customer-bound enrollment pending verified delivery. Provider delivery/progress completion remain unported",
+      "source_of_truth": "BusinessFactV1 program.published/draft.* and program.enrollment_created in canonical EventStore; resumable paid and free drafts, customer-bound enrollment, ordered HTTPS lesson links, provider acceptance and owner-attested completion. Private file ingestion and recipient delivery remain unproven",
       "evidence": [
         "application/commerce/phase18_program_publication_registry.py",
         "application/commerce/phase18_program_lesson_delivery.py",
@@ -399,10 +399,16 @@
     },
     {
       "id": "messaging.broadcast_publication_cohorts",
-      "status": "inventory",
-      "canonical_owner": null,
-      "source_of_truth": null,
-      "evidence": [],
+      "status": "mapped",
+      "canonical_owner": "application.business_flows.event_consent + public_events + event_channels + event_series",
+      "source_of_truth": "event_series@v1 registration, commercial consent, channel verification, attendance and payment facts. The owner sees aggregate unpaid cohorts. Public-event commercial batch dispatch and provider receipts remain unproven.",
+      "evidence": [
+        "application/business_flows/event_consent.py",
+        "application/business_flows/event_channels.py",
+        "runtime/handler_impl/domains/public_event_ops.py",
+        "tests/unit/business_flows/test_event_consent.py",
+        "tests/unit/business_flows/test_public_event_ops.py"
+      ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "inventory",
       "pr472_claimed_runtime_dependency_removed": false,

@@ -53,31 +53,28 @@ def text_sha256(label: object) -> str:
     return hashlib.sha256(consent_text(label).encode("utf-8")).hexdigest()
 
 
-def active_channels(payloads: list[dict[str, Any]], registration_id: str) -> tuple[str, ...]:
-    state: set[str] = set()
-    for p in payloads:
-        if p.get("registration_id") != registration_id:
-            continue
+def _permissions(payloads):
+    from application.business_flows.event_series import expand
+
+    state = {}
+    for p in expand(payloads):
         if p.get("step") == "event_commercial_consent_granted":
-            state |= set(p["channels"])
+            state.setdefault(p["registration_id"], set()).update(p["channels"])
         elif p.get("step") == "event_commercial_consent_revoked":
-            state.clear()
-    return tuple(sorted(state))
+            state.pop(p["registration_id"], None)
+    return {rid: values for rid, values in state.items() if values}
+
+
+def active_channels(payloads: list[dict[str, Any]], registration_id: str) -> tuple[str, ...]:
+    return tuple(sorted(_permissions(payloads).get(registration_id, ())))
 
 
 def is_authorized(payloads: list[dict[str, Any]], registration_id: str, platform: str) -> bool:
     return str(platform or "").strip().lower() in active_channels(payloads, registration_id)
 
 
-def grant(
-    b: pe.Board,
-    *,
-    registration_id: str,
-    channels: Iterable[object],
-    label: str,
-    expected_sha256: str | None = None,
-    now: datetime,
-) -> dict[str, Any]:
+def grant(b: pe.Board, *, registration_id: str, channels: Iterable[object], label: str,
+          expected_sha256: str | None = None, now: datetime) -> dict[str, Any]:
     chans = normalize_channels(channels)
     r = b.registrations.get(registration_id)
     if r is None or r.status != "registered":
@@ -87,9 +84,7 @@ def grant(
         raise ValueError("commercial consent text changed; reload the event page")
     return {
         "step": "event_commercial_consent_granted",
-        "registration_id": r.registration_id,
-        "event_id": r.event_id,
-        "channels": list(chans),
+        "registration_id": r.registration_id, "event_id": r.event_id, "channels": list(chans),
         "advertiser_label": " ".join(label.split()),
         "consent_text_version": VERSION,
         "consent_text_sha256": sha,
@@ -108,6 +103,10 @@ def revoke_by_token(b: pe.Board, payloads: list[dict[str, Any]], token: str) -> 
     r = next((x for x in b.registrations.values() if x.token_hash == th), None)
     if r is None:
         raise ValueError("event registration token is invalid")
+    return revoke(r, payloads)
+
+
+def revoke(r: pe.Registration, payloads):
     chans = active_channels(payloads, r.registration_id)
     revoked = ([{"step": "event_commercial_consent_revoked",
                  "registration_id": r.registration_id, "channels": list(chans)}] if chans else [])
@@ -115,7 +114,31 @@ def revoke_by_token(b: pe.Board, payloads: list[dict[str, Any]], token: str) -> 
                                               "event_commercial_consent_revoked")]
 
 
-# --- event funnel analytics & verified-payment linking (donor event_analytics) ---
+def preference(board, history, reg, platform, op, stamp, now):
+    """The caller has matched this registration to the authenticated messenger subject."""
+    from application.business_flows import brand_discovery, event_series
+
+    ev, rid = board.events[reg.event_id], reg.registration_id
+    history = event_series.expand(history)
+    active = active_channels(history, rid)
+    withdraw = [[("Отозвать по всем каналам", f"pev:revoke:{ev.slug}")]]
+    if op == "pub_revoke":
+        change = {"step": "batch", "facts": revoke(reg, history)} if active else None
+        return "Согласие отозвано. Регистрация не изменена.", change, []
+    rows = withdraw if active else []
+    label = brand_discovery.load_brand(history, ev.business_id).display_name if ev.business_id else ""
+    if platform in active or not label or platform not in CHANNELS or ev.status != "published":
+        return "Согласие на предложения — " + (", ".join(active) or "нет") + ".", None, rows
+    version = sum(p.get("registration_id") == rid and p.get("step") == "event_commercial_consent_revoked" for p in history)
+    key = pe._h(f"{rid}:{reg.registered_by}:{platform}:{version}:{VERSION}:{text_sha256(label)}")[:16]
+    if op == "pub_allow" and stamp == key:
+        fact = grant(board, registration_id=rid, channels=[platform], label=label, now=now)
+        return f"Согласие сохранено для {platform}.", fact, withdraw
+    text = consent_text(label) + f"\nКанал — {platform}. Отзыв — /event_offers {ev.slug}"
+    return text, None, rows + [[("Согласен получать предложения", f"pev:allow:{ev.slug}:{key}")]]
+
+
+
 
 MARKS = {
     "join_clicked": "pub_registration_join_clicked",
@@ -136,6 +159,7 @@ class Funnel:
     offer_clicked: int
     paid: int
     revenue: tuple[tuple[str, int], ...]
+    audiences: tuple[tuple[str, int, int, int], ...] = ()
 
     @property
     def join_click_rate(self) -> float:
@@ -161,11 +185,12 @@ def mark(registration_id: str, what: str) -> dict[str, Any]:
 
 
 def funnel(payloads: list[dict[str, Any]], event_id: str) -> Funnel:
-    regs = {
-        r.registration_id
-        for r in pe.replay(payloads).registrations.values()
-        if r.event_id == event_id and r.status == "registered"
-    }
+    from application.business_flows.event_channels import channels
+    from application.business_flows.event_series import expand
+    payloads = expand(payloads)
+    board, verified = pe.replay(payloads), channels(payloads)
+    regs = {r.registration_id for r in board.registrations.values()
+            if r.event_id == event_id and r.status == "registered"}
     seen: dict[str, set[str]] = {k: set() for k in MARKS}
     paid: set[str] = set()
     links: set[tuple[str, str]] = set()
@@ -184,26 +209,22 @@ def funnel(payloads: list[dict[str, Any]], event_id: str) -> Funnel:
             paid.add(rid)
             if p.get("amount_minor") is not None:
                 rev[p["currency"]] = rev.get(p["currency"], 0) + int(p["amount_minor"])
-    return Funnel(
-        len(regs),
-        len(seen["join_clicked"]),
-        len(seen["attendance_confirmed"]),
-        len(seen["offer_clicked"]),
-        len(paid),
-        tuple(sorted(rev.items())),
-    )
+    # Each unpaid participant appears once, strongest observed signal first.
+    eligible, permissions, groups = regs - paid, _permissions(payloads), []
+    linked = {rid for (rid, cid, channel), subject in verified.items() if rid in eligible and channel in permissions.get(rid, ())
+              and (reg := board.registrations[rid]).customer_id == cid and reg.registered_by == f"{channel}:{subject}"}
+    for label, signal in (("Открыли предложение", "offer_clicked"), ("Участвовали", "attendance_confirmed"),
+                          ("Открыли вход", "join_clicked"), ("Без отметок", None)):
+        members = eligible & seen[signal] if signal else eligible
+        groups.append((label, len(members), len(members & permissions.keys()), len(members & linked)))
+        eligible.difference_update(members)
+    return Funnel(len(regs), len(seen["join_clicked"]), len(seen["attendance_confirmed"]),
+                  len(seen["offer_clicked"]), len(paid), tuple(sorted(rev.items())), tuple(groups))
 
 
-def link_verified_payment(
-    payloads: list[dict[str, Any]],
-    *,
-    event_id: str,
-    registration_id: str,
-    payment_ref: str,
-    amount_minor: int | None,
-    currency: str | None,
-    occurred_at: datetime,
-) -> list[dict[str, Any]]:
+def link_verified_payment(payloads: list[dict[str, Any]], *, event_id: str, registration_id: str,
+                          payment_ref: str, amount_minor: int | None, currency: str | None,
+                          occurred_at: datetime) -> list[dict[str, Any]]:
     ref = str(payment_ref or "").strip()
     if not ref or len(ref) > 512:
         raise ValueError("payment_ref must be 1..512 characters")

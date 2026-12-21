@@ -485,3 +485,82 @@ def test_public_registration_projects_only_to_active_organizer_business(flow, mo
     monkeypatch.setenv("ADMIN_USER_IDS", "u9")
     assert "нет активного сотрудника" in send("pub_register", f"{slug} | Гость | guest@example.org", uid="u3")
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("channel", ["telegram", "vk", "max"])
+def test_scoped_consent_callbacks_replay_and_withdrawal(flow, channel):
+    from application.business_flows import brand_discovery as bd
+    from application.business_flows import event_consent as ec
+    from application.business_flows import event_series as es
+    from core.policies.telegram.router import handle
+    from runtime.messaging.inbound_message import InboundMessage
+    from runtime.messaging.inbound_to_world_state import map_inbound_to_world_state
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+    from tests.unit.telegram_p1a._support import make_ctx, validate_proposal_binding
+
+    _open_business(flow, "a")
+    flow.effects.ensure_customer_identity = lambda **kw: {"ok": True, "customer_id": "c1"}
+    run = partial(flow.run, partial(handle_event_series, now_ms=NOW))
+
+    def send(value, uid="77", scope="a"):
+        inbound = map_inbound_to_world_state(InboundMessage(tenant_id="t1", channel=channel, user_id=uid,
+            text=value, verified_business_id=scope, transport_message_id="m1"))
+        session = inbound.session
+        ctx = make_ctx(user_id=uid, tenant="t1", roles=[], product=inbound.product, session=session,
+                       cmd=session["command"], args=session["args"], text=value, callback_data=session["callback_data"])
+        action, payload = validate_proposal_binding(handle(ctx, default_price_rub=990), ctx)
+        assert action == "event_series@v1" and payload["business_id"] == scope
+        return run(**payload)[1]
+
+    def button(verb):
+        value = next(b["callback_data"] for row in flow.effects.sent[-1]["reply_markup"]["inline_keyboard"]
+                     for b in row if b["callback_data"].startswith(f"pev:{verb}:"))
+        assert len(value.encode()) <= 64
+        return value
+
+    def brand(label):
+        flow.store.events.append(dict(tenant_id="t1", user_id="u1", timestamp_ms=len(flow.store.events),
+            event_type="event_series@v1", payload=bd.save_brand(bd.Brand("a", display_name=label))))
+
+    def history():
+        return [e["payload"] for e in flow.store.events if e["event_type"] == "event_series@v1"]
+
+    brand("Школа")
+    assert "Опубликовано" in run(op="pub_create", arg="Урок | 2027-02-01 19:00 | UTC", business_id="a")[1]
+    slug = _slug(flow)
+    assert "Клиент привязан" in send(f"/event_register {slug} | Ольга | o@example.org")
+    rid = _facts(flow, "pub_registration")[0]["registration_id"]
+    assert not ec.active_channels(history(), rid)
+    assert "Школа" in send(button("offers"))
+    stale = button("allow")
+    assert "нет вашей" in send(stale, "78")
+    assert "недоступно" in send(stale, scope="b")
+    brand("Академия")
+    assert "Академия" in send(stale)
+    assert not ec.active_channels(history(), rid)
+    allow = button("allow")
+    assert "Согласие сохранено" in send(allow)
+    assert ec.active_channels(history(), rid) == (channel,)
+    assert channel in send(allow)
+    assert len(_facts(flow, "event_commercial_consent_granted")) == 1
+    assert "с согласием — 1, канал подтверждён — 0" in run(op="pub_live", business_id="a", arg=slug)[1]
+    links = send("/event_links " + slug)
+    token = links.split(channel + ": /event_verify ")[1].split()[0]
+    assert "придут сюда" in send("/event_verify " + token)
+    assert "с согласием — 1, канал подтверждён — 1" in run(op="pub_live", business_id="a", arg=slug)[1]
+    assert channel in send("/event_offers " + slug)
+    revoke = button("revoke")
+    assert "отозвано" in send(revoke)
+    assert "отозвано" in send(revoke)
+    assert "Академия" in send(allow)
+    assert not ec.active_channels(history(), rid)
+    assert "Без отметок — 1, с согласием — 0" in run(op="pub_live", business_id="a", arg=slug)[1]
+    cancelled = [p for p in es.expand(history()) if p["step"] == "event_dispatch_cancelled"]
+    assert len(cancelled) == 1 and cancelled[0]["scope"] == "commercial" and cancelled[0]["registration_ids"] == [rid]
+    assert "Академия" in send("/event_offers " + slug)
+    fresh = button("allow")
+    assert fresh != allow and "Согласие сохранено" in send(fresh)
+    assert "отменено" in run(op="pub_cancel_yes", business_id="a", arg=slug)[1]
+    assert "отменено" in send(fresh)
+    assert "отозвано" in send(revoke)
+    assert not ec.active_channels(history(), rid)

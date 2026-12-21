@@ -81,6 +81,7 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
     "/event_register": ("event_series@v1", "pub_register", False),
     "/event_room": ("event_series@v1", "pub_room", False),
     "/event_leave": ("event_series@v1", "pub_leave", False),
+    "/event_offers": ("event_series@v1", "pub_offers", False),
     "/event_links": ("event_series@v1", "pub_links", False),
     "/event_verify": ("event_series@v1", "pub_verify", False),
     "/join": ("business_admin@v1", "join", False),
@@ -109,8 +110,9 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     ack = {"callback_query_id": cbq} if cbq else {}  # stop the Telegram button spinner
     native = {"channel": session["channel"]} if session.get("channel") in {"vk", "max"} else {}
     ack.update(native)
-    if re.fullmatch(r"pev:(live|room|links|leave|cancel|leave_yes|cancel_yes):[a-zA-Z0-9_-]{32}", data):
-        _, verb, slug = data.split(":")
+    if re.fullmatch(r"pev:(?:(live|room|links|offers|revoke|leave|cancel|leave_yes|cancel_yes):[a-zA-Z0-9_-]{32}|allow:[a-zA-Z0-9_-]{32}:[a-f0-9]{16})", data):
+        _, verb, slug = data.split(":", 2)
+        slug = slug.replace(":", "|")
         owner = verb in {"live", "cancel", "cancel_yes"}
         if owner and not has_permission(ctx, "business_manage"):
             return None

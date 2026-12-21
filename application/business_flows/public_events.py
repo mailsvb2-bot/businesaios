@@ -130,18 +130,9 @@ def replay(payloads: list[dict[str, Any]]) -> Board:
     return b
 
 
-def create_event(
-    *,
-    title: str,
-    starts_at: datetime,
-    timezone_name: str,
-    join_url: str | None = None,
-    provider: str | None = None,
-    kind: str = "webinar",
-    business_id: str = "",
-    offer_url: str | None = None,
-    now: datetime,
-) -> dict[str, Any]:
+def create_event(*, title: str, starts_at: datetime, timezone_name: str, join_url: str | None = None,
+                 provider: str | None = None, kind: str = "webinar", business_id: str = "",
+                 offer_url: str | None = None, now: datetime) -> dict[str, Any]:
     start = _dt(starts_at)
     if start <= _dt(now):
         raise ValueError("event must start in the future")
@@ -158,10 +149,7 @@ def create_event(
         "step": "pub_event_created",
         "event_id": stable_id("pev", t, start.isoformat(), business_id) if business_id else stable_id("pev", t, start.isoformat()),
         **({"business_id": business_id} if business_id else {}),
-        "title": t,
-        "kind": kind,
-        "starts_at": start.isoformat(),
-        "timezone": timezone_name,
+        "title": t, "kind": kind, "starts_at": start.isoformat(), "timezone": timezone_name,
         "slug": secrets.token_urlsafe(24),
         "join_url": join,
         "provider_key": provider_key(provider, join_url=join),

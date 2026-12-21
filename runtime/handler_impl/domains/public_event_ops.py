@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 OWNER_EVENTS = frozenset({"pub_create", "pub_list", "pub_live", "pub_target", "pub_cancel", "pub_cancel_yes"})
-PUB_OPS = OWNER_EVENTS | {"pub_register", "pub_links", "pub_verify", "pub_room", "pub_leave", "pub_leave_yes"}
+PUB_OPS = OWNER_EVENTS | {"pub_offers", "pub_allow", "pub_revoke", "pub_register", "pub_links", "pub_verify", "pub_room", "pub_leave", "pub_leave_yes"}
 # Real ad spend, business retirement and video: every op is owner-only (route flag) and OFF by default (dry run + event).
 SPEND_OPS = frozenset({"spend_sync", "spend_prepare", "spend_consent", "spend_launch", "spend_stop", "spend_status", "spend_process",
                        "goal_preview", "retire", "retire_confirm", "retire_cancel", "restore", "video", "event_ads"})
@@ -129,7 +129,7 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
         if not cid:
             return done("ℹ️ Карточка клиента не создана: нет активного сотрудника; регистрация действует.")
         return done("👤 Клиент привязан к регистрации. Напоминания в мессенджер: /event_links " + slug, cf[0],
-                    [[("Напоминания", f"pev:links:{slug}")]])
+                    [[("Напоминания", f"pev:links:{slug}"), ("Предложения", f"pev:offers:{slug}")]])
     if op == "pub_verify":
         active = {k: r for k, r in b.registrations.items() if (e := b.events.get(r.event_id)) and e.status == "published"
                   and (not business or e.business_id == business)}
@@ -142,7 +142,7 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     ev = pe.by_slug(b, slug.strip())
     if business and ev.business_id != business:
         return done("Событие недоступно в этом бизнесе.")
-    if ev.status != "published":
+    if ev.status != "published" and op not in {"pub_revoke", "pub_offers"}:
         return done("Событие отменено.")
     if op in OWNER_EVENTS:
         if ev.creator != user_id or ev.business_id != business:
@@ -153,9 +153,11 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
             return done("Ссылка обновлена.", pe.set_join_target(b, ev.event_id, target.strip()))
         if op == "pub_live":
             funnel = consent.funnel(payloads, ev.event_id)
+            groups = "\n".join(f"{label} — {n}, с согласием — {count}, канал подтверждён — {linked}"
+                               for label, n, count, linked in funnel.audiences)
             return done(eo.live_text(eo.live_snapshot(payloads, ev.slug)) +
                         f"\nРегистраций — {funnel.registered}. Переходов — {funnel.join_clicked}. Оплат — {funnel.paid}."
-                        f"\n/event_room_set {ev.slug} | https://адрес-комнаты\n/event_register {ev.slug} | имя | email",
+                        f"\nБез оплаты по данным регистрации\n{groups}\n/event_room_set {ev.slug} | https://адрес-комнаты\n/event_register {ev.slug} | имя | email",
                         rows=[[("Отменить событие", f"pev:cancel:{ev.slug}"), ("События", "cp:section:events")]])
         if op == "pub_cancel_yes":
             return done("Событие отменено.", {"step": "batch", "facts": pe.cancel(b, ev.event_id)})
@@ -165,6 +167,8 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     if len(regs) != 1:
         return done(f"На событие нет вашей привязанной регистрации. /event_register {ev.slug} | имя | email")
     reg, = regs
+    if op in {"pub_offers", "pub_allow", "pub_revoke"}:
+        return done(*consent.preference(b, payloads, reg, platform, op, target, now))
     if op == "pub_leave":
         return done(f"Отменить свою регистрацию на «{ev.title}»?", rows=[[("Да, отменить", f"pev:leave_yes:{ev.slug}")]])
     if op == "pub_leave_yes":
