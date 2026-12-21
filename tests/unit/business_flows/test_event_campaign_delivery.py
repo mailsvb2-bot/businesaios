@@ -191,12 +191,25 @@ def test_native_inbound_actions_survive_pending_acknowledgements_without_deliver
 @pytest.mark.parametrize("channel", ["vk", "max"])
 @pytest.mark.parametrize("stop", [
     "before_approval", "revoke", "paid", "leave", "cancel", "role", "brand", "channel", "group", "all",
-    "retry", "offer", "after_probe", "wrong_action", "mismatched_peer", "missing_store", None,
+    "retry", "regrant", "offer", "after_probe", "wrong_action", "mismatched_peer", "missing_store",
+    "other_channel", "other_withdrawal", None,
 ])
 def test_native_campaign_replays_approval_and_rechecks_at_write(flow, tmp_path, monkeypatch, channel, stop):
     monkeypatch.setenv("BAI_MAX_NATIVE_BUTTONS_ENABLED", "1")
     slug, owner, guest = _webinar(flow, channel)
-    assert "получателей 1" in owner(op="pub_message", arg=f"{slug}|4|Приглашение")[1]
+    mixed = stop in {"other_channel", "other_withdrawal"}
+    if mixed:
+        other_channel = "vk" if channel == "max" else "max"
+        other = partial(owner, user_id="78", channel=other_channel)
+        flow.effects.ensure_customer_identity = lambda **_: {"ok": True, "customer_id": "c2"}
+        other(op="pub_register", arg=f"{slug}|Анна|a@example.org")
+        other(op="pub_offers", arg=slug)
+        grant = _button(flow, "pev:allow:").rsplit(":", 1)[1]
+        other(op="pub_allow", arg=f"{slug}|{grant}")
+        token = other(op="pub_links", arg=slug)[1].split(other_channel + ": /event_verify ")[1].split()[0]
+        other(op="pub_verify", arg=token)
+    count = 2 if mixed else 1
+    assert f"получателей {count}" in owner(op="pub_message", arg=f"{slug}|4|Приглашение")[1]
     arg = _button(flow, "pev:send:").removeprefix("pev:send:").replace(":", "|")
     decision = flow.env.decision
     decision.action = "event_series@v1"
@@ -242,6 +255,8 @@ def test_native_campaign_replays_approval_and_rechecks_at_write(flow, tmp_path, 
 
     bridge = MultiChannelEffectsBridge()
     bridge._dispatcher.register_adapter(channel, _NativeProviderQueueAdapter(channel, service_factory=Service))
+    if mixed:
+        bridge._dispatcher.register_adapter(other_channel, _NativeProviderQueueAdapter(other_channel, service_factory=Service))
     send = flow.effects.send_message
 
     def send_message(**kwargs):
@@ -251,14 +266,15 @@ def test_native_campaign_replays_approval_and_rechecks_at_write(flow, tmp_path, 
         assert not msg.transport_guard(msg)
         result = bridge.send(msg)
         assert result.mode == "approval_required", result
-        requested.append(result.detail["approval_id"])
+        requested.append((msg.channel, result.detail["approval_id"]))
         return {"ok": False, "meta": {"mode": result.mode, **result.detail}}
 
     flow.effects.send_message = send_message
     summary = owner(op="pub_send", arg=arg)[1]
-    assert "0 из 1" in summary and "согласования или доставки — 1" in summary
+    assert f"0 из {count}" in summary and f"согласования или доставки — {count}" in summary
     assert not enqueued and not calls
-    approval, = requested
+    assert len(dict(requested)) == count and len(requested) == count
+    approval = dict(requested)[channel]
     metadata = approvals.get(approval).request.metadata
     binding = metadata["approval_completion_context"]["event_campaign"]
     assert binding["recipient"] == "77"
@@ -269,6 +285,8 @@ def test_native_campaign_replays_approval_and_rechecks_at_write(flow, tmp_path, 
     resume = partial(api.resume_approved_message, tenant_id="t1", approval_id=approval)
     if stop == "before_approval":
         guest(op="pub_revoke", arg=slug)
+    if stop == "other_channel":
+        owner(op="pub_limits", arg=f"{slug}|{other_channel}|0")
     if stop == "wrong_action":
         decision.payload["op"] = "pub_message"
     if stop in {"before_approval", "wrong_action"}:
@@ -294,6 +312,13 @@ def test_native_campaign_replays_approval_and_rechecks_at_write(flow, tmp_path, 
     if stop == "revoke":
         flow.effects.send_message = lambda **_: {"ok": False}
         guest(op="pub_revoke", arg=slug)
+    elif stop == "other_withdrawal":
+        other(op="pub_revoke", arg=slug)
+    elif stop == "regrant":
+        guest(op="pub_revoke", arg=slug)
+        guest(op="pub_offers", arg=slug)
+        fresh = _button(flow, "pev:allow:").rsplit(":", 1)[1]
+        assert "сохранено" in guest(op="pub_allow", arg=f"{slug}|{fresh}")[1]
     elif stop == "retry":
         outcome = worker.tick(provider_registry=providers, tenant_id="t1", job_id=job_id)
         assert len(calls) == 1 and outcome["retried"] == 1, (outcome, get_job().last_error)
@@ -339,12 +364,19 @@ def test_native_campaign_replays_approval_and_rechecks_at_write(flow, tmp_path, 
         worker = replace(worker, customer_event_store=None)
     for _ in range(2):
         worker.tick(provider_registry=providers, tenant_id="t1", job_id=job_id)
-    if stop:
+    if stop and not mixed:
         assert calls == [] and get_job().state is JobState.DEAD_LETTER, get_job()
         if stop == "retry":
             assert get_job().attempts == 2 and "event_campaign_no_longer_eligible" in get_job().last_error
         return
     assert get_job().state is JobState.SUCCEEDED, get_job().last_error
+    if mixed:
+        second = dict(requested)[other_channel]
+        workflow.evaluate(ApprovalDecision(approval_id=second, tenant_id="t1", actor_id="reviewer", role_id=RoleId.OWNER,
+                                            outcome=ApprovalOutcome.APPROVE, rationale="verified"))
+        with pytest.raises(RuntimeError, match="event_campaign_no_longer_eligible"):
+            api.resume_approved_message(tenant_id="t1", approval_id=second)
+        assert enqueued == [job_id]
     call, = calls
     if channel == "max":
         assert parse_qs(urlsplit(call["url"]).query) == {"user_id": ["77"]}

@@ -315,11 +315,17 @@ def validate_approved_campaign(store, tenant, business, provider, payload, conte
         history = flow_payloads(store, tenant_id=tenant, event_type="event_series@v1")
         ev = pe.replay(history).events[context["event_id"]]
         key, peer = context["key"], context["recipient"]
-        draft = campaign_preview(history, ev, key)
-        first = next(p for p in history if p.get("step") == "event_send_started" and p["key"] == key)
-        current, text, peers = campaign(history, ev, draft["group"], draft["message"])
+        pos, first = next((i, p) for i, p in enumerate(history) if p.get("step") == "event_send_started" and p["key"] == key)
+        # Freeze who was confirmed at launch. A different participant leaving cannot invalidate this delivery.
+        original = history[:pos]
+        draft = campaign_preview(original, ev, key)
+        group, message = draft["group"], draft["message"]
+        approved, text, peers = campaign(original, ev, group, message)
+        _, current_text, eligible = campaign(history, ev, group, message)
         channel, coordinate, field = {"vk_messaging": ("vk", "peer_id", "message"), "max_messaging": ("max", "user_id", "text")}[provider]
-        if (ev.status != "published" or not business or ev.business_id != business or key != current
+        _, changes = _limits(expand(history[pos + 1:]), business, targets={"all", group, channel})
+        if (ev.status != "published" or not business or ev.business_id != business or key != approved or changes
+                or text != current_text or peers.get((channel, peer)) != eligible.get((channel, peer))
                 or first["attempt"] != context["attempt"] or first["event_id"] != ev.event_id or first["user_id"] != ev.creator
                 or first["business_id"] != business or first["decision_id"] != payload["_approval"]["decision_id"]
                 or (channel, peer) not in peers or payload[coordinate] != peer or payload[field] != text
