@@ -279,214 +279,6 @@ def test_sales_engagement_never_exposes_foreign_business_context():
 
 
 
-def test_commercial_followup_approved_subject_hash_binding_is_stable():
-    import hashlib
-    import json
-
-    payload = {
-        "provider_key": "telegram_bot",
-        "payload": {"chat_id": "user-a", "text": "Approved follow-up"},
-    }
-    subject = hashlib.sha256(json.dumps(
-        payload, ensure_ascii=False, sort_keys=True,
-        separators=(",", ":"), allow_nan=False,
-    ).encode("utf-8")).hexdigest()
-    assert len(subject) == 64
-    assert hashlib.sha256(json.dumps(
-        {"provider_key": payload["provider_key"], "payload": {
-            **payload["payload"], "text": "Tampered follow-up",
-        }},
-        ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
-    ).encode("utf-8")).hexdigest() != subject
-
-
-
-def test_owner_approved_followup_routes_to_canonical_provider_and_blocks_replay_tampering(tmp_path):
-    import hashlib
-    import json
-    from types import SimpleNamespace
-
-    from fastapi import APIRouter, FastAPI
-    from fastapi.testclient import TestClient
-
-    from adapters.api.fastapi.auth_dependencies import AuthDependencyBundle, CompositeAuthPolicy
-    from adapters.api.fastapi.business_workspace_commercial_routes import (
-        register_business_workspace_commercial_routes,
-    )
-    from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
-    from entrypoints.api.security_owner_bundle import ApiSecurityOwnerBundle
-
-    ctx = _build()
-    policy = ApiKeyPolicy(store=PersistentApiKeyStore(
-        path=tmp_path / "keys.json", pepper="followup-approval-test",
-    ))
-    _, owner = policy.issue_owner_session(
-        tenant_id="tenant-a", business_id="business-a", subject="owner-a",
-    )
-    _, alien = policy.issue_owner_session(
-        tenant_id="tenant-a", business_id="business-b", subject="owner-b",
-    )
-    auth = AuthDependencyBundle(
-        auth_policy=CompositeAuthPolicy(api_key_policy=policy),
-        security_guard=ApiSecurityOwnerBundle.default(
-            audit_path=tmp_path / "audit.jsonl",
-        ).api_surface_guard,
-    )
-    before = ctx["context"].read(**ctx["scope"], lead_id=ctx["lead"].lead_id)
-    subject = {
-        "provider_key": "telegram_bot",
-        "payload": {"chat_id": "123", "text": "A reviewed followup"},
-    }
-    digest = hashlib.sha256(json.dumps(
-        subject, sort_keys=True, ensure_ascii=False,
-        separators=(",", ":"), allow_nan=False,
-    ).encode()).hexdigest()
-    binding = {
-        **ctx["scope"], "lead_id": ctx["lead"].lead_id,
-        "customer_id": before.customer_id,
-        "conversation_id": before.conversation_id,
-        "channel": before.channel,
-        "context_fingerprint": before.context_fingerprint,
-        "approved_provider_subject_sha256": digest,
-    }
-    metadata = {
-        "decision_id": "decision-a",
-        "action_name": "provider.telegram_bot.message_send",
-        "approval_resume_context": {**subject, "business_id": "business-a",
-                                     "operation": "message_send"},
-    }
-    from application.business_autonomy.provider_catalog import provider_map
-    from runtime.business_autonomy.provider_queue_execution import ProviderQueueExecutionRuntime
-    from runtime.queue.job_contract import JobState
-    from runtime.queue.job_store_sqlite import SqliteJobStore
-    from security.secret_vault import InMemorySecretVault
-
-    calls = []
-    durable_store = SqliteJobStore(tmp_path / "real-provider-queue.sqlite3")
-
-    class ApprovedGuard:
-        def evaluate(self, **kwargs):
-            return SimpleNamespace(
-                allowed=True, status="allowed_live_write_operation",
-                metadata={"approval": {"subject_fingerprint": digest}},
-                to_metadata=lambda: {"approval": {"subject_fingerprint": digest}},
-            )
-
-    queue = ProviderQueueExecutionRuntime(
-        secret_vault=InMemorySecretVault(),
-        live_runtime=SimpleNamespace(),
-        store=durable_store, write_guard=ApprovedGuard(),
-    )
-
-    class Provider:
-        def approval_store_factory(self):
-            return SimpleNamespace(get=lambda key: SimpleNamespace(
-                status=SimpleNamespace(value="approved"),
-                request=SimpleNamespace(tenant_id="tenant-a", metadata=metadata),
-            ) if key == "approval-a" else None)
-
-        def decision_loader(self, **kwargs):
-            return SimpleNamespace(decision=SimpleNamespace(
-                decision_id="decision-a", action="send_message@v1",
-                payload={"commercial_followup": binding},
-            ))
-
-        def resolve_approved_message_business_id(self, **kwargs):
-            return "business-a"
-
-        def resume_approved_message(self, **kwargs):
-            calls.append(kwargs)
-            accepted = queue.enqueue_sync(
-                provider=provider_map()["telegram_bot"],
-                tenant_id=kwargs["tenant_id"], business_id="business-a",
-                operation="message_send", mode="live",
-                payload=metadata["approval_resume_context"]["payload"],
-            )
-            return {"execution": {
-                "dispatch": {"queued": accepted.queued, "job_id": accepted.job_id},
-                "result": {"accepted": False, "status": "durably_queued"},
-            }}
-
-    router = APIRouter()
-    register_business_workspace_commercial_routes(
-        router=router, auth_bundle=auth, purchases=ctx["purchase"],
-        context_reader=ctx["context"], provider_handlers=Provider(),
-        customers=ctx["customers"],
-    )
-    app = FastAPI()
-    app.include_router(router)
-    path = "/business-workspace/commercial/leads/canonical-lead/approved-followups/approval-a/deliver"
-    with TestClient(app, base_url="https://testserver") as client:
-        assert client.post(path).status_code == 401
-        assert client.post(path, headers={"X-API-Key": alien}).status_code == 403
-        assert client.post(path, headers={"X-API-Key": owner},
-                           json={"text": "tampered"}).status_code == 422
-        assert calls == []
-        response = client.post(path, headers={"X-API-Key": owner})
-        assert response.status_code == 200, response.text
-        assert response.json()["canonical_provider_execution"]["execution"]["result"]["accepted"] is False
-        assert response.json()["delivery_confirmed"] is False
-        assert response.json()["delivery_state"] == "queued_or_unconfirmed"
-        assert calls == [{"tenant_id": "tenant-a", "approval_id": "approval-a"}]
-        job_id = response.json()["canonical_provider_execution"]["execution"]["dispatch"]["job_id"]
-        assert durable_store.get(tenant_id="tenant-a", job_id=job_id).state is JobState.PENDING
-        reopened = SqliteJobStore(tmp_path / "real-provider-queue.sqlite3")
-        assert reopened.get(tenant_id="tenant-a", job_id=job_id).state is JobState.PENDING
-        duplicate = client.post(path, headers={"X-API-Key": owner})
-        assert duplicate.status_code == 200
-        assert duplicate.json()["canonical_provider_execution"]["execution"]["dispatch"]["job_id"] == job_id
-        assert reopened.count(tenant_id="tenant-a", queue_name="provider_sync", state=JobState.PENDING) == 1
-        assert len(calls) == 2
-        metadata["approval_resume_context"]["payload"]["chat_id"] = "not-this-customer"
-        assert client.post(path, headers={"X-API-Key": owner}).status_code == 404
-        assert len(calls) == 2
-        metadata["approval_resume_context"]["payload"]["chat_id"] = "123"
-        metadata["approval_resume_context"]["payload"]["chat_id"] = "123"
-        metadata["approval_resume_context"]["payload"]["text"] = "tampered"
-        assert client.post(path, headers={"X-API-Key": owner}).status_code == 403
-        assert len(calls) == 2
-
-        metadata["approval_resume_context"]["payload"]["text"] = "A reviewed followup"
-        ctx["leads"].update(**ctx["scope"], lead_id=ctx["lead"].lead_id,
-                            status="qualified", idempotency_key="after-approval")
-        assert client.post(path, headers={"X-API-Key": owner}).status_code == 409
-        assert len(calls) == 2
-        ctx["leads"].update(**ctx["scope"], lead_id=ctx["lead"].lead_id,
-                            status="do_not_contact", idempotency_key="after-optout")
-        newest = ctx["context"].read(**ctx["scope"], lead_id=ctx["lead"].lead_id)
-        binding["context_fingerprint"] = newest.context_fingerprint
-        assert client.post(path, headers={"X-API-Key": owner}).status_code == 403
-        assert len(calls) == 2
-
-    from application.business_autonomy.provider_runtime_contract import ProviderSyncRunResult
-
-    def accepted_transport(**kwargs):
-        return ProviderSyncRunResult(
-            provider_key=kwargs["provider"].provider_key,
-            operation=kwargs["operation"], mode=kwargs["mode"],
-            status="live_executed", accepted=True,
-            metadata={"parsed_response": {"resource_id": "provider-receipt-123"}},
-        )
-
-    after_restart = ProviderQueueExecutionRuntime(
-        secret_vault=InMemorySecretVault(),
-        live_runtime=SimpleNamespace(run=accepted_transport),
-        store=SqliteJobStore(tmp_path / "real-provider-queue.sqlite3"),
-        write_guard=ApprovedGuard(),
-    )
-    report = after_restart.tick(
-        provider_registry={"telegram_bot": provider_map()["telegram_bot"]},
-        tenant_id="tenant-a", worker_id="followup-restart-worker",
-        job_id=job_id,
-    )
-    assert report["succeeded"] == 1
-    assert after_restart.store.get(
-        tenant_id="tenant-a", job_id=job_id,
-    ).state is JobState.SUCCEEDED
-
-
-
-
 def test_canonical_inbound_count_does_not_include_outbound_messages():
     ctx = _build()
     scope = ctx["scope"]
@@ -506,7 +298,7 @@ def test_canonical_inbound_count_does_not_include_outbound_messages():
     assert after.context_fingerprint != before.context_fingerprint
 
 
-def test_context_reads_durable_checkout_and_verified_capture_without_inventing_delivery():
+def test_context_reads_durable_checkout_and_verified_capture_without_inventing_delivery(monkeypatch):
     from application.commerce.phase18_commercial_checkout import CommercialCheckoutCoordinator
     from billing.payment_provider_contract import PaymentCheckoutSession
     from billing.phase18_commercial_settlement import CommercialSettlementReconciler, ProviderSettlementEvidence
@@ -605,6 +397,25 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
     assert attribution["causality_level"] == "correlated"
     assert attribution["learning_eligible"] is False
     assert set(attribution["learning_blockers"]) == {"goal", "decision", "action", "interaction", "canonical_reward_binding_unavailable"}
+    def absent_enrollment(**_):
+        raise KeyError("program_enrollment_not_found")
+
+    with monkeypatch.context() as missing:
+        missing.setattr(ctx["programs"], "get_enrollment", absent_enrollment)
+        missing_outcome = access.outcome_attribution(**scope, order_id=order.order_id)["payload"]
+        assert missing_outcome["chain"]["payment"] == "capture-proof"
+        assert not missing_outcome["chain"]["outcome"]
+        assert "outcome" in missing_outcome["learning_blockers"]
+        assert not missing_outcome["verified"] and not missing_outcome["learning_eligible"]
+        missing_delivery = governed.read(**scope, lead_id=lead_id)
+        assert missing_delivery.orders[0].external_payment_verified
+        assert not missing_delivery.orders[0].delivery_verified
+        assert missing_delivery.context_fingerprint != fulfilled.context_fingerprint
+    with monkeypatch.context() as mismatch:
+        mismatch.setattr(ctx["programs"], "commercial_completion_evidence",
+                         lambda **_: {"receipt_id": "unrelated-enrollment"})
+        assert not governed.read(**scope, lead_id=lead_id).orders[0].delivery_verified
+        assert not access.outcome_attribution(**scope, order_id=order.order_id)["payload"]["chain"]["outcome"]
     reversal["reversed"] = True
     assert access.outcome_attribution(**scope, order_id=order.order_id)["payload"]["verified"] is False
     # Even if the generic customer/program entitlement reports another paid
@@ -658,3 +469,117 @@ def test_program_completion_preserves_canonical_provider_receipt_lineage():
              if event.get("source") == "phase18_program_lesson_completion"]
     assert len(facts) == 1
     assert facts[0]["evidence_ids"] == ["history-1"]
+
+
+@pytest.mark.parametrize("channel,route", [("telegram", "123"), ("vk", "123"), ("max", "197")])
+@pytest.mark.parametrize("cancel", [None, "optout", "incoming"])
+def test_web_crm_submits_real_provider_approval(tmp_path, monkeypatch, channel, route, cancel):
+    import json
+    from datetime import UTC, datetime
+
+    from application.business_autonomy.provider_catalog import provider_map
+    from application.business_autonomy.provider_runtime_contract import ProviderSyncRunResult
+    from entrypoints.api.provider_admin_route_handlers import ProviderAdminRouteHandlers
+    from execution.approval_execution_gate import ApprovalExecutionGate
+    from execution.approval_policy_engine import ApprovalPolicyEngine
+    from governance.approval_contract import ApprovalDecision, ApprovalOutcome
+    from governance.approval_store import InMemoryApprovalStore
+    from governance.approval_workflow import ApprovalWorkflow
+    from governance.change_control_policy import ChangeControlPolicy
+    from governance.rbac_contract import RoleId
+    from runtime.business_autonomy.provider_queue_execution import ProviderQueueExecutionRuntime
+    from runtime.business_autonomy.provider_runtime_write_guard import ProviderRuntimeWriteGuard
+    from runtime.handler_impl.domains.business_flow_ops import handle_sales_pipeline
+    from runtime.messaging.bootstrap import _NativeProviderQueueAdapter
+    from runtime.messaging.outbound_message import build_outbound_message
+    from runtime.queue.job_store_sqlite import SqliteJobStore
+
+    now = int(datetime(2027, 3, 1, 10, tzinfo=UTC).timestamp() * 1000)
+    monkeypatch.setattr("time.time", lambda: now / 1000)
+    monkeypatch.setenv("DELIVERY_STATE_DB_PATH", str(tmp_path / "receipt.sqlite3"))
+    ctx = _build()
+    scope, events = ctx["scope"], ctx["events"]
+    customer = ctx["customers"].ensure_customer_identity(**scope, channel=channel, external_subject="123").customer
+    conv = ctx["conversations"].ensure_ingress(**scope, customer_id=customer.customer_id,
+        channel=channel, route_ref=route, contact_id="test-inbound")
+    ctx["leads"].create(**scope, lead_id="verified", idempotency_key="native-lead",
+        customer_id=customer.customer_id, conversation_id=conv.conversation_id, channel=channel)
+    def inbound(message_id):
+        ctx["messages"].record(identity=MessageIdentity(message_id=message_id, **scope, channel=channel,
+            direction=MessageDirection.INBOUND), customer_id=customer.customer_id, conversation_id=conv.conversation_id)
+    inbound("test-inbound")
+    store = InMemoryApprovalStore()
+    workflow = ApprovalWorkflow(store=store)
+    gate = ApprovalExecutionGate(approval_policy_engine=ApprovalPolicyEngine(change_control_policy=ChangeControlPolicy()),
+                                 approval_workflow=workflow)
+    guard = ProviderRuntimeWriteGuard(approval_gate=gate, approval_store=store)
+    sent, enqueued = [], []
+    def transport(**kw):
+        sent.append(kw)
+        return ProviderSyncRunResult(kw["provider"].provider_key, "message_send", "live", "live_executed", True,
+                                     {"parsed_response": {"resource_id": "external-test-id"}})
+
+    queue_args = dict(secret_vault=InMemorySecretVault(), live_runtime=SimpleNamespace(run=transport),
+                      write_guard=guard, customer_event_store=events)
+    sqlite = tmp_path / "queue.sqlite3"
+
+    class Service:
+        provider_registry = SimpleNamespace(get=lambda key: provider_map()[key])
+        def execute_queued_provider_sync(self, **kw):
+            runtime = ProviderQueueExecutionRuntime(**queue_args, store=SqliteJobStore(sqlite))
+            dispatch = runtime.enqueue_sync(provider=self.provider_registry.get(kw.pop("provider_key")),
+                                            **{key: val for key, val in kw.items() if key != "worker_id"})
+            if dispatch.queued:
+                enqueued.append(dispatch.job_id)
+            return {"dispatch": {"queued": dispatch.queued, "metadata": dispatch.metadata}, "result": None}
+
+    def track_event(**kw):
+        events.append_event({"tenant_id": scope["tenant_id"], "event_type": kw["event_type"],
+            "timestamp_ms": now + len(events), "payload": kw["payload"]})
+        return {"ok": True}
+
+    def send_message(**kw):
+        if kw.get("track_event_type"):
+            return track_event(event_type=kw["track_event_type"], payload=kw["track_payload"])
+        msg = build_outbound_message(**kw, reply_markup=None, callback_query_id=None,
+            track_event_type=None, priority="normal", critical=True)
+        result = _NativeProviderQueueAdapter(channel, service_factory=Service).send(msg)
+        return {"ok": result.ok, "meta": {**result.detail, "mode": result.mode, "delivery_key": msg.delivery_key}}
+
+    effects = SimpleNamespace(track_event=track_event, send_message=send_message)
+    track_event(event_type="sales_pipeline@v1", payload={
+        **scope, "step": "lead_inbound", "lead_id": "native", "name": "Test",
+        "source": channel, "customer_id": "123", "conversation_ref": route, "provider_account_id": "77",
+    })
+    base = {**scope, "user_id": "owner-a", "op": "crm_followup", "channel": "web"}
+    def execute(lead, text):
+        payload = {**base, "arg": json.dumps({"lead_id": lead, "text": text})}
+        decision = SimpleNamespace(decision_id="crm-request", correlation_id="crm-request",
+                                   action="sales_pipeline@v1", payload=payload)
+        result = handle_sales_pipeline(payload, effects, SimpleNamespace(decision=decision),
+            event_store=events, now_ms=now, lead_idempotency_path=str(tmp_path / "claims.jsonl"))
+        return result, decision
+
+    assert not execute("canonical-lead", "Wrong or unverified")[0]["ok"]
+    result, archived = execute("verified", "Approved test follow-up")
+    assert result["ok"] and result["reason"] == "approval_requested", result
+    assert sent == enqueued == []
+    approval_id = result["approval_id"]
+    assert store.get(approval_id).request.metadata["approval_completion_context"]["sales_followup"]["crm_lead_id"] == "verified"
+    assert not execute("verified", "A competing message")[0]["ok"]
+    workflow.evaluate(ApprovalDecision(approval_id=approval_id, tenant_id=scope["tenant_id"],
+        actor_id="owner-reviewer", role_id=RoleId.OWNER, outcome=ApprovalOutcome.APPROVE, rationale="verified"))
+    handler = ProviderAdminRouteHandlers(service_factory=lambda **_: Service(), customer_event_store=events,
+        decision_loader=lambda **_: SimpleNamespace(decision=archived), approval_store_factory=lambda: store)
+    handler.resume_approved_message(tenant_id=scope["tenant_id"], approval_id=approval_id)
+    assert len(enqueued) == 1 and not sent
+    if cancel == "incoming":
+        inbound("new-reply")
+    elif cancel == "optout":
+        ctx["leads"].update(**scope, lead_id="verified", status="do_not_contact", idempotency_key="no-contact")
+    worker = ProviderQueueExecutionRuntime(**queue_args, store=SqliteJobStore(sqlite))
+    worker.tick(provider_registry=provider_map(), tenant_id=scope["tenant_id"], job_id=enqueued[0])
+    worker.tick(provider_registry=provider_map(), tenant_id=scope["tenant_id"], job_id=enqueued[0])
+    assert len(sent) == (0 if cancel else 1)
+    if not cancel:
+        assert sent[0]["payload"]["peer_id" if channel == "vk" else "chat_id"] == route

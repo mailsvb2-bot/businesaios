@@ -13,7 +13,32 @@ def _execution_pending(meta: object) -> str:
     if not isinstance(meta, dict):
         return ""
     mode = str(meta.get("mode") or "").strip().casefold()
-    return mode if mode in {"approval_required", "in_progress"} else ""
+    if mode in {"approval_required", "in_progress", "queued", "guarded_inflight"}:
+        return mode
+    if mode == "accepted" and not meta.get("external_id"):
+        return "acceptance_unknown"
+    if meta.get("delivery_phase") == "accepted_for_delivery" and not meta.get("external_id"):
+        return "acceptance_unknown"
+    # The provider may already have accepted the request. A second channel
+    # is not a reconciliation mechanism and may duplicate the side effect.
+    if mode in {"acceptance_unknown", "ambiguous_delivery"}:
+        return "acceptance_unknown"
+    for key in ("delivery_state", "execution_state", "delivery_disposition"):
+        if str(meta.get(key) or "").strip().casefold() in {
+            "unknown", "acceptance_unknown", "ambiguous_delivery"
+        }:
+            return "acceptance_unknown"
+    reason = str(meta.get("reason") or "").strip().casefold()
+    if reason in {
+        "ambiguous_delivery", "provider_receipt_missing", "provider_receipt_not_external",
+        "provider_response_too_large", "provider_transport_error", "smtp_transport_error",
+        "smtp_send_outcome_ambiguous",
+    }:
+        return "acceptance_unknown"
+    status = meta.get("status_code")
+    if isinstance(status, int) and not isinstance(status, bool) and (status == 408 or 500 <= status <= 599):
+        return "acceptance_unknown"
+    return ""
 
 
 
@@ -66,6 +91,8 @@ def execute_policy_plan_with_events(
             recorder.record_attempt(msg=msg, ok=bool(ok), meta=meta)
 
         pending_mode = _execution_pending(meta)
+        if not ok and meta.get("accepted") is True:
+            pending_mode = pending_mode or "acceptance_unknown"
         if pending_mode:
             if recorder is not None:
                 recorder.record_finished(

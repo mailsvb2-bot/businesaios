@@ -4,6 +4,9 @@ import math
 from dataclasses import dataclass
 from enum import StrEnum
 
+from contracts import _optional_text as _optional
+from contracts import _required_text as _required
+
 BUSINESS_GOAL_SCHEMA_VERSION = 1
 CANON_BUSINESS_GOAL_CONTRACT = True
 
@@ -13,24 +16,6 @@ class GoalLifecycleStatus(StrEnum):
     COMPLETED = "completed"
     CANCELLED = "cancelled"
     ARCHIVED = "archived"
-
-
-def _required(value: object, field_name: str, limit: int = 200) -> str:
-    text = str(value or "").strip()
-    if not text or len(text) > limit or any(ord(ch) < 32 for ch in text):
-        raise ValueError(f"invalid {field_name}")
-    return text
-
-
-def _optional(value: object, field_name: str, limit: int = 200) -> str | None:
-    if value is None:
-        return None
-    text = " ".join(str(value).replace("\x00", " ").split()).strip()
-    if not text:
-        return None
-    if len(text) > limit or any(ord(ch) < 32 for ch in text):
-        raise ValueError(f"invalid {field_name}")
-    return text
 
 
 @dataclass(frozen=True, slots=True)

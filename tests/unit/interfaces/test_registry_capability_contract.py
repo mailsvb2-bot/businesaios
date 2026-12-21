@@ -60,4 +60,4 @@ def test_registry_maps_publish_capability_surface() -> None:
     assert CRM_CONNECTORS["hubspot"]["status"] == "implemented"
     assert PLATFORM_CONNECTORS["google_maps"]["status"] == "implemented"
     assert REVIEW_CONNECTORS["google_reviews"]["action_types"] == ["request_review"]
-    assert WEBSITE_CONNECTORS["site"]["action_types"] == ["create_landing_page", "publish_service_page"]
+    assert WEBSITE_CONNECTORS["site"]["action_types"] == ["create_landing_page", "publish_service_page", "publish_article"]

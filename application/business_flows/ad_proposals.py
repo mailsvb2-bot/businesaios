@@ -1,12 +1,4 @@
-"""Ad publication as governed proposals (port of clientplatform ad publication/spend consent).
-
-Nothing here spends money or calls a provider. Flow:
-``/ad_draft`` stores a draft; ``/ad_consent`` turns it into an owner approval with an
-exact weekly cap (existing ``business_admin`` approvals: /approve, /reject, /revoke);
-``/ad_publish`` is evaluated against the approval AND the connector truth
-(``production_ready``/``requires_human_approval``) and, while the connector is not
-production-ready, only records that publication is blocked.
-"""
+"""Replay ad draft facts and authorize publication through the existing reviewed gateway."""
 
 from __future__ import annotations
 
@@ -34,9 +26,13 @@ class AdDraft:
     publication: dict[str, Any] | None = None  # P4-1: actual cabinet status after the executor publish
 
 
-def replay(payloads: list[dict[str, Any]]) -> dict[str, AdDraft]:
+def business_facts(payloads, business_id):
+    return [p for p in payloads if str(p.get("business_id") or "").strip() == business_id]
+
+
+def replay(payloads: list[dict[str, Any]], *, business_id: str = "") -> dict[str, AdDraft]:
     out: dict[str, AdDraft] = {}
-    for p in payloads:
+    for p in business_facts(payloads, business_id):
         step, did = p.get("step"), p.get("draft_id")
         if step == "ad_drafted" and did not in out:
             out[did] = AdDraft(did, p["title"], p["text"], p["url"])
@@ -60,7 +56,7 @@ def replay(payloads: list[dict[str, Any]]) -> dict[str, AdDraft]:
     return out
 
 
-def draft(arg: str) -> dict[str, Any]:
+def draft(arg: str, *, business_id: str = "") -> dict[str, Any]:
     parts = [x.strip() for x in str(arg or "").split("|")]
     if len(parts) != 3 or not all(parts):
         raise ValueError("формат: /ad_draft Заголовок | Текст | https://ссылка")
@@ -71,7 +67,7 @@ def draft(arg: str) -> dict[str, Any]:
         raise ValueError("ссылка должна начинаться с https://")
     return {
         "step": "ad_drafted",
-        "draft_id": stable_id("addraft", title, text, url),
+        "draft_id": stable_id("addraft", *((business_id,) if business_id else ()), title, text, url),
         "title": title,
         "text": text,
         "url": url,
@@ -174,9 +170,6 @@ def publish_decision(
         raise PermissionError("live_ad_publication_not_wired")  # deliberate: live path needs a reviewed gateway binding
     if d.status == "publish_authorized":
         return "Публикация уже передана исполнителю.", None
-    # P3-47: executor-side handoff to the canonical reviewed gateway
-    # (bootstrap.ads_write_gateway.submit_reviewed_ad_publication): owner approval proof, durable
-    # reservation, provider add + authoritative read-back. Published only after that read-back.
     return (
         "✅ Одобренный лимит подтверждён. Публикация передана исполнителю; объявление считается "
         "опубликованным только после подтверждения рекламным кабинетом.",
@@ -187,8 +180,7 @@ def publish_decision(
 
 
 def approval_verifier(approvals: dict[str, ad.Approval], d: AdDraft):
-    """P4-1: owner-approval proof for the reviewed gateway: the approved exact-cap approval of THIS draft and
-    an unchanged copy (title/text/url). Returns ``True`` only; anything else fails closed."""
+    """Authorize only the approved limit and unchanged draft copy."""
     from application.business_flows.automation_policy import authorize
 
     def verify(*, approval_reference: str, payload: dict[str, Any], **_: Any) -> bool:
@@ -207,8 +199,7 @@ def approval_verifier(approvals: dict[str, ad.Approval], d: AdDraft):
 
 
 def target_fact(drafts: dict[str, AdDraft], arg: str, groups: list[dict[str, Any]]) -> dict[str, Any]:
-    """``N | account | campaign_id | ad_group_id`` -> selection fact, only if the cabinet read-back lists that
-    group under that campaign (IDs come from the owner's cabinet, never invented)."""
+    """Bind the draft to a campaign and group verified by cabinet readback."""
     parts = [x.strip() for x in str(arg or "").split("|")]
     if len(parts) != 4 or not all(parts) or not parts[2].isdecimal() or not parts[3].isdecimal():
         raise ValueError("формат: /ad_target N | логин кабинета | ID кампании | ID группы")
@@ -245,20 +236,20 @@ def publication_outcome(out: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         return "🔒 Провайдер рекламы в режиме без сети: публикация не выполнялась.", {"status": "dry_run"}
     if res.get("status") == "verified":
         oid = str(res.get("provider_object_id"))
-        return f"✅ Объявление опубликовано и подтверждено кабинетом (ID {oid}).", {"status": "verified", "provider_object_id": oid}
+        return f"✅ Кабинет подтвердил: объявление принято и включено (ID {oid}). Показы не проверены.", {"status": "verified", "provider_object_id": oid}
     reason = str(res.get("reason") or res.get("error") or out.get("error") or "provider_error")[:60]
     oid = str(res.get("provider_object_id") or "")
-    if reason == "provider_publication_unconfirmed" and oid:
-        return (f"⏳ Объявление создано (ID {oid}), кабинет ещё не подтвердил показ (статус {res.get('provider_status')}). "
-                "Проверить: /ad_status N", {"status": "pending", "provider_object_id": oid, "reason": reason})
-    return f"⛔ Публикация не выполнена: {reason}. Деньги не тратятся.", {"status": "blocked", "reason": reason}
+    if oid:
+        return (f"⏳ Кабинет вернул ID {oid}, но публикация не подтверждена. Проверить: /ad_status КОД",
+                {"status": "pending", "provider_object_id": oid, "reason": reason})
+    return f"⚠️ Публикация не подтверждена: {reason}. Сверьте результат и расходы в кабинете.", {"status": "blocked", "reason": reason}
 
 
 STATUS = {"draft": "черновик", "awaiting_approval": "ждёт согласия", "blocked": "одобрено, публикация заблокирована",
           "publish_authorized": "передано исполнителю, ждёт подтверждения кабинета"}
 
 
-def list_text(drafts: dict[str, AdDraft], approvals: dict[str, ad.Approval]) -> str:
+def list_text(drafts: dict[str, AdDraft], approvals: dict[str, ad.Approval], *, scoped: bool = False) -> str:
     rows = []
     for n, d in enumerate(drafts.values(), 1):
         st = STATUS[d.status]
@@ -267,5 +258,5 @@ def list_text(drafts: dict[str, AdDraft], approvals: dict[str, ad.Approval]) -> 
                 approvals[d.approval_id].status, st
             )
         cap = f" · кап {ad.money(d.weekly_cap_minor, d.currency)}/нед" if d.weekly_cap_minor else ""
-        rows.append(f"{n}. {d.title} — {st}{cap}")
+        rows.append(f"{d.draft_id if scoped else n}. {d.title} — {st}{cap}")
     return "📣 Реклама (только предложения, без расходов)\n" + ("\n".join(rows) or "Черновиков нет. /ad_draft")

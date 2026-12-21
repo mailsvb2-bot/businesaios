@@ -12,7 +12,7 @@ CANON_PROVIDER_WEBHOOK_INBOUND_HANDOFF = True
 def build_provider_webhook_inbound_handoff(
     *, tenant_id: str, business_id: str, provider_key: str,
     messaging_ingress: Mapping[str, Any] | None,
-    route_metadata: Mapping[str, Any] | None = None,
+    route_metadata: Mapping[str, Any] | None = None, verified_provider_account_id: str = "",
 ) -> dict[str, Any]:
     ingress = dict(messaging_ingress or {})
     if not ingress:
@@ -48,6 +48,7 @@ def build_provider_webhook_inbound_handoff(
             'correlation_id': world_state_input.correlation_id,
             'transport_message_id': world_state_input.transport_message_id,
         },
+        'verified_provider_account_id': verified_provider_account_id,
         'ingress_owner': 'runtime.messaging.inbound_entrypoint',
         'provider_key': str(provider_key),
         'business_id': str(business_id),

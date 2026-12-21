@@ -4,23 +4,19 @@ from typing import Any
 from collections.abc import Mapping
 
 from execution.closed_loop_support import (
-    build_approval_handoff as _build_approval_handoff_owner,
-    build_recovery_summary as _build_recovery_summary_owner,
-    normalize_approval_context as _normalize_approval_context_owner,
+    build_approval_handoff as _build_approval_handoff,
+    build_recovery_summary as _build_recovery_summary,
+    normalize_approval_context as _normalize_approval_context,
 )
 from execution.closed_loop_economic_state import (
-    apply_economic_history_to_state as _apply_economic_history_to_state_owner,
-    economic_event_id as _economic_event_id_owner,
-    safe_dict as _safe_dict_owner,
-    safe_int as _safe_int_owner,
-    stable_reliability_trace as _stable_reliability_trace_owner,
+    apply_economic_history_to_state as _apply_economic_history_to_state,
+    economic_event_id as _economic_event_id,
+    safe_dict as _safe_dict,
+    safe_int as _safe_int,
+    stable_reliability_trace as _stable_reliability_trace,
 )
 
 CANON_CLOSED_LOOP_ORCHESTRATOR_SUPPORT = True
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return _safe_dict_owner(value)
-
 
 def _safe_list(value: object) -> list[Any]:
     if isinstance(value, list):
@@ -30,28 +26,6 @@ def _safe_list(value: object) -> list[Any]:
     if isinstance(value, set):
         return list(value)
     return []
-
-
-def _safe_int(value: object) -> int | None:
-    return _safe_int_owner(value)
-
-
-def _stable_reliability_trace(*, action: Mapping[str, Any], verification: Mapping[str, Any], execution_receipt: Mapping[str, Any]) -> dict[str, Any]:
-    return _stable_reliability_trace_owner(action=action, verification=verification, execution_receipt=execution_receipt)
-
-
-def _economic_event_id(*, action: Mapping[str, Any], persisted_payload: Mapping[str, Any], reliability_trace: Mapping[str, Any]) -> str:
-    return _economic_event_id_owner(action=action, persisted_payload=persisted_payload, reliability_trace=reliability_trace)
-
-
-def _apply_economic_history_to_state(*, world_state: Any, economic_feedback: Mapping[str, Any], roi_history: Mapping[str, Any], policy_snapshot: Mapping[str, Any]) -> Any:
-    return _apply_economic_history_to_state_owner(
-        world_state=world_state,
-        economic_feedback=economic_feedback,
-        roi_history=roi_history,
-        policy_snapshot=policy_snapshot,
-    )
-
 
 
 def _extract_inference_runtime_context(*, action: Mapping[str, Any], execution_receipt: Mapping[str, Any]) -> dict[str, Any]:
@@ -68,10 +42,6 @@ def _extract_inference_runtime_context(*, action: Mapping[str, Any], execution_r
             'verification_mode': source_payload.get('inference_verification_mode'),
         }
     return {}
-
-def _build_recovery_summary(*, execution_receipt: Mapping[str, Any], reliability_trace: Mapping[str, Any]) -> dict[str, Any]:
-    return _build_recovery_summary_owner(execution_receipt=execution_receipt, reliability_trace=reliability_trace)
-
 
 def _extract_decision_agi_payload(world_state: object) -> dict[str, Any]:
     if isinstance(world_state, Mapping):
@@ -135,24 +105,6 @@ def _compact_decision_agi_payload(payload: Mapping[str, Any] | None) -> dict[str
         "no_second_brain": True,
     }
     return {key: value for key, value in out.items() if value not in ("", None) and value != []}
-
-
-def _normalize_approval_context(
-    *,
-    action: Mapping[str, Any],
-    execution_receipt: Mapping[str, Any],
-    approval_context: Mapping[str, Any] | None,
-) -> dict[str, Any]:
-    return _normalize_approval_context_owner(
-        action=action,
-        execution_receipt=execution_receipt,
-        approval_context=approval_context,
-    )
-
-
-def _build_approval_handoff(*, action: Mapping[str, Any], approval_context: Mapping[str, Any], next_tier: Mapping[str, Any]) -> dict[str, Any]:
-    return _build_approval_handoff_owner(action=action, approval_context=approval_context, next_tier=next_tier)
-
 
 
 __all__ = ['CANON_CLOSED_LOOP_ORCHESTRATOR_SUPPORT', '_safe_dict', '_safe_list', '_safe_int', '_stable_reliability_trace', '_economic_event_id', '_apply_economic_history_to_state', '_extract_inference_runtime_context', '_build_recovery_summary', '_extract_decision_agi_payload', '_planning_ttl_from_horizon', '_decrement_planning_ttl', '_compact_decision_agi_payload', '_normalize_approval_context', '_build_approval_handoff']

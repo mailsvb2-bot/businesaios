@@ -66,6 +66,7 @@ class ProviderAdminService:
     audit_recorder: ProviderRuntimeAuditRecorder = field(default_factory=ProviderRuntimeAuditRecorder.in_memory)
     runtime_observability: ProviderRuntimeObservability = field(default_factory=ProviderRuntimeObservability)
     connector_quota_guard: ConnectorQuotaGuard | None = None
+    customer_event_store: Any | None = None
     def _live_transports(self):
         if self.provider_media is None:
             return build_provider_vendor_transports(self.secret_vault)
@@ -520,15 +521,15 @@ class ProviderAdminService:
         ack_safe = bool(metadata.get('batch_transport_ack_safe')) if 'batch_transport_ack_safe' in metadata else ingress.transport_ack_safe(result)
         route_extract = metadata.get('route') or next((dict(row.get('metadata') or {}).get('route') for row in metadata.get('batch_results', ()) if dict(row.get('metadata') or {}).get('route')), {})
         return {'provider_key': result.provider_key, 'event_key': result.event_key, 'accepted': result.accepted, 'status': result.status, 'transport_ack_safe': ack_safe, 'response_body': ingress.webhook_runtime.response_body(provider=provider, tenant_id=tenant_id, business_id=business_id, body=body) if result.status != 'invalid_signature' and ack_safe else None, 'metadata': {**metadata, 'route_extract': route_extract}}
+    def _provider_queue(self, *, idempotency_store=None):
+        return ProviderQueueExecutionRuntime(self.secret_vault, live_runtime=self._live_sync_runtime(), idempotency_store=idempotency_store, pacing_coordinator=self.provider_pacing, media_preparation=self.provider_media, customer_event_store=self.customer_event_store)
     def enqueue_provider_sync(self, *, tenant_id: str, business_id: str, provider_key: str, operation: str, mode: str = 'live', payload: Mapping[str, Any] | None = None, approval_completion_context: Mapping[str, Any] | None = None) -> dict[str, Any]:
         provider = self.provider_registry.get(provider_key)
-        runtime = self._live_sync_runtime()
-        queue_runtime = ProviderQueueExecutionRuntime(self.secret_vault, live_runtime=runtime, idempotency_store=self.idempotency_store, pacing_coordinator=self.provider_pacing, media_preparation=self.provider_media)
+        queue_runtime = self._provider_queue(idempotency_store=self.idempotency_store)
         result = queue_runtime.enqueue_sync(provider=provider, tenant_id=require_tenant_id(tenant_id), business_id=str(business_id).strip(), operation=str(operation).strip(), mode=str(mode or 'live').strip() or 'live', payload=dict(payload or {}), approval_completion_context=approval_completion_context)
         return {'job_id': result.job_id, 'queued': result.queued, 'status': result.status, 'metadata': dict(result.metadata)}
     def tick_provider_sync_queue(self, *, tenant_id: str, worker_id: str = 'provider-runtime-worker', job_id: str | None = None) -> dict[str, Any]:
-        runtime = self._live_sync_runtime()
-        queue_runtime = ProviderQueueExecutionRuntime(self.secret_vault, live_runtime=runtime, pacing_coordinator=self.provider_pacing, media_preparation=self.provider_media)
+        queue_runtime = self._provider_queue()
         registry = {item.provider_key: item for item in self.provider_registry.list()}
         return queue_runtime.tick(provider_registry=registry, tenant_id=require_tenant_id(tenant_id), worker_id=worker_id, job_id=job_id)
     @staticmethod
@@ -561,8 +562,7 @@ class ProviderAdminService:
             worker = {'worker_id': worker_id, 'replayed_from_history': 'queue_state' not in result}
         return {'dispatch': dispatch, 'worker': worker, 'result': result}
     def list_provider_queue_jobs(self, *, tenant_id: str, business_id: str | None = None, provider_key: str, limit: int = 50) -> tuple[dict[str, Any], ...]:
-        runtime = self._live_sync_runtime()
-        queue_runtime = ProviderQueueExecutionRuntime(self.secret_vault, live_runtime=runtime, pacing_coordinator=self.provider_pacing, media_preparation=self.provider_media)
+        queue_runtime = self._provider_queue()
         return queue_runtime.list_jobs(tenant_id=require_tenant_id(tenant_id), business_id=None if business_id in {None, ''} else str(business_id).strip(), provider_key=str(provider_key).strip(), limit=limit)
     def describe_provider_live_client(self, *, provider_key: str) -> dict[str, Any]:
         provider = self.provider_registry.get(provider_key)

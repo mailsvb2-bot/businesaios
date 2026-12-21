@@ -116,7 +116,8 @@ def test_policy_message_guard_is_rechecked_before_every_attempt(monkeypatch):
     ok, meta = delivery_policy.execute_with_policy(SimpleNamespace(settings_gateway=object()), msg=msg, channel_policy={"contact_basis": "existing_customer", "fallback_channels": ["email"]}, send_once=send_once)
     assert ok is False
     assert attempted == ["telegram"]
-    assert meta == {}
+    assert meta["policy"]["terminal_reason"] == "all_attempts_failed"
+    assert "scoped_recipient_fallback_blocked" in meta["policy"]["reason_codes"]
 
 
 def test_policy_without_approval_guard_uses_existing_resolver(monkeypatch):
@@ -130,7 +131,8 @@ def test_policy_without_approval_guard_uses_existing_resolver(monkeypatch):
     monkeypatch.setattr(delivery_policy, "execute_policy_plan_with_events", lambda **kwargs: kwargs["plan"])
     msg = OutboundMessage(decision_id="d", correlation_id="c", tenant_id="tenant-a", user_id="u", channel="telegram", text="ordinary", critical=False)
     plan = delivery_policy.execute_with_policy(SimpleNamespace(settings_gateway=object()), msg=msg, channel_policy={"contact_basis": "existing_customer"}, send_once=lambda _msg: (True, {}))
-    assert plan.ordered_channels == ("telegram", "email")
+    assert plan.ordered_channels == ("telegram",)
+    assert "scoped_recipient_fallback_blocked" in plan.reason_codes
     assert msg.transport_guard is None
 
 

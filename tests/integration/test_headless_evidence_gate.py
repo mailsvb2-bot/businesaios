@@ -110,3 +110,39 @@ def test_headless_goal_allows_verified_evidence() -> None:
     assert report.steps[0].external_ref == "ext-1"
     assert report.final_feedback["verification_confidence"] == 1.0
     assert report.final_feedback["external_refs"] == ["ext-1"]
+
+
+def test_headless_article_cannot_complete_with_only_executor_success_or_fallback() -> None:
+    from types import SimpleNamespace
+
+    from contracts.action_result import ActionResult
+
+    request = SimpleNamespace(goal="publish article", meta={"bounded_fallback_policy": {"enabled": True}})
+    envelope = SimpleNamespace(decision=SimpleNamespace(decision_id="d1", action="publish_article", payload={}))
+    reader = SimpleHeadlessFeedbackReader.default()
+    confirmed = {"verify": {"ok": True, "payload": {"external_ref": "cms:42"}}}
+    for evidence, dry_run, expected_refs in [
+        ({}, False, []),
+        ({"verify": {"ok": True}}, False, []),
+        ({"verify": {"ok": False, "payload": {"external_ref": "cms:42"}}}, False, []),
+        ({**confirmed, "dry_run": True}, False, []),
+        ({"verify": {"ok": True, "payload": {"external_refs": [None, False, {}, 42, " "]}}}, False, []),
+        (confirmed, True, []),
+        ({"verify": {"ok": True, "payload": {"external_refs": ["cms:42"]}}}, False, ["cms:42"]),
+        (confirmed, False, ["cms:42"]),
+        ({"verify": {"ok": True, "payload": {
+            "external_ref": " cms:42 ",
+            "external_refs": [False, "cms:42", " cms:43 ", "cms:42", "cms:41"],
+        }}}, False, ["cms:42", "cms:43", "cms:41"]),
+    ]:
+        action = SimpleNamespace(action_type="publish_article", action_id="a1", payload={"dry_run": dry_run})
+        effect = {"verified": True, "external_ref": "local-action-reference", "evidence": evidence}
+        result = reader.read(
+            request=request, state=None, envelope=envelope, executable_action=action,
+            action_result=ActionResult(action_id="a1", status="accepted", payload={"effector": effect}),
+            result=SimpleNamespace(output={"terminal": True, "goal_reached": True}), step_index=0,
+        )
+        assert result["verified"] is bool(expected_refs)
+        assert result["goal_reached"] is bool(expected_refs)
+        assert result["external_refs"] == expected_refs
+        assert result["bounded_fallback_used"] is False

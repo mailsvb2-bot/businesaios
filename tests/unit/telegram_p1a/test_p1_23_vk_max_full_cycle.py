@@ -32,11 +32,11 @@ from security.secret_vault import InMemorySecretVault
 T, B, SECRET = "tenant-a", "biz-a", "bridge-secret-0123456789"
 
 
-def _vault(provider_key: str) -> InMemorySecretVault:
+def _vault(provider_key: str, *, tenant_id: str = T) -> InMemorySecretVault:
     vault, provider = InMemorySecretVault(), provider_map()[provider_key]
     for name, value in (("webhook_secret", SECRET), ("access_token", "provider-token"),
                         ("group_id", "1"), ("bot_id", "100100")):
-        ref = SecretRef(tenant_id=T, connector_id=provider.connector_id, scope=B,
+        ref = SecretRef(tenant_id=tenant_id, connector_id=provider.connector_id, scope=B,
                         secret_name=f"{provider.connector_id}.{name}")
         vault.put(SecretRecord(ref=ref, ciphertext=b"pending", source=SecretSource.CONNECTOR), plaintext=value.encode())
     return vault
@@ -184,3 +184,234 @@ def test_signed_foreign_recipient_does_not_reach_decision(provider_key):
                             topic=case["topic"], owner_id="provider_admin")
     assert result.status == "invalid_signature" and not result.accepted
     assert not decision.handoffs and not list(events)
+
+
+@pytest.mark.parametrize("provider_key", sorted(CASES))
+def test_verified_native_chat_dispatches_and_settles_one_followup(provider_key, flow, tmp_path):
+    from dataclasses import replace
+    from functools import partial
+    from types import SimpleNamespace
+
+    from core.actions.catalog import build_schema_registry
+    from core.policies.telegram.unified_policy import UnifiedTelegramPolicyV3
+    from runtime.business_autonomy.provider_webhook_inbound_processor import ProviderWebhookInboundProcessor
+    from runtime.handler_impl.domains.business_flow_ops import handle_sales_pipeline
+    from tests.unit.telegram_p1a.test_p1_21_followup_confirmed_delivery import NOON, H, _provider_send, _state, _track
+
+    case = CASES[provider_key]
+    channel = case["channel"]
+    service, _, _, _ = _wired(provider_key)
+    captured = []
+
+    class Core:
+        def issue(self, state):
+            captured.append(state)
+            return SimpleNamespace(decision=SimpleNamespace(decision_id="d1", correlation_id="c1"))
+
+    service = replace(service, inbound_processor=ProviderWebhookInboundProcessor(Core()))
+    def ingest():
+        body = case["body"](SECRET)
+        if channel == "max":
+            body["message"]["recipient"]["chat_id"] = 171717
+        headers = case["headers"](SECRET) if callable(case["headers"]) else case["headers"]
+        return service.ingest(provider=provider_map()[provider_key], tenant_id="t1", business_id=B,
+                              headers=headers, body=json.dumps(body).encode(), event_key="", topic=case["topic"])
+
+    # Use the same scoped vault as the real verifier; the FlowStore uses t1 by default.
+    service = replace(service, webhook_runtime=ProviderWebhookRuntime(_vault(provider_key, tenant_id="t1")))
+    assert ingest().accepted
+    state, = captured
+    act = UnifiedTelegramPolicyV3().propose(state)
+    assert act.action == "sales_pipeline@v1"
+    payload = {"tenant_id": state.tenant_id, **act.payload}
+    build_schema_registry().validate(act.action, payload)
+    path = str(tmp_path / "followups.jsonl")
+    sales = partial(flow.run, partial(handle_sales_pipeline, now_ms=NOON, lead_idempotency_path=path))
+    _track(flow)
+    envelope = SimpleNamespace(decision=SimpleNamespace(decision_id="d1", correlation_id="c1"))
+    inbound = partial(handle_sales_pipeline, effects=flow.effects, env=envelope, event_store=flow.store)
+    assert inbound(payload)["ok"]
+    sales(business_id=B, op="followup_plan", arg="1 | 1 | Напоминаю о записи")
+    planned = _state(flow).followup_id
+    assert planned and not ingest().accepted and len(captured) == 1
+    assert inbound(payload)["ok"]
+    assert _state(flow).followup_id == planned
+    _provider_send(flow)
+    dispatch = partial(flow.run, partial(handle_sales_pipeline, now_ms=NOON + 2 * H, lead_idempotency_path=path))
+    assert "Подтверждено провайдером: 1" in dispatch(business_id=B, op="followup_dispatch")[1]
+    dispatch(business_id=B, op="followup_dispatch")
+    send, = [m for m in flow.effects.sent if m["text"] == "Напоминаю о записи"]
+    assert send["channel"] == channel
+    assert send["track_payload"]["_provider_native"] == {
+        "provider_key": provider_key, "business_id": B,
+        **({"peer_id": "700001", "provider_account_id": "1"} if channel == "vk" else
+           {"chat_id": "171717", "provider_account_id": "100100"}),
+    }
+    assert not _state(flow).followup_id
+
+
+@pytest.mark.parametrize("provider_key", sorted(CASES))
+def test_group_chat_never_becomes_followup_coordinate(provider_key):
+    from runtime.business_autonomy.provider_webhook_route_registry import ProviderWebhookRouteRegistry
+
+    body = CASES[provider_key]["body"](SECRET)
+    if provider_key == "vk_messaging":
+        body["object"]["message"]["peer_id"] = 2000000111
+    else:
+        body["message"]["recipient"]["chat_type"] = "chat"
+    route, = ProviderWebhookRouteRegistry().extract_many(provider_map()[provider_key], {}, json.dumps(body).encode())
+    assert route["messaging_ingress"]["chat_id"]
+    assert not route["sales_account"]
+
+
+@pytest.mark.parametrize("provider_key", sorted(CASES))
+def test_prepared_followup_uses_only_bound_provider_account_and_recipient(provider_key):
+    from urllib.parse import parse_qs, urlsplit
+
+    is_vk = provider_key == "vk_messaging"
+    account, address = ("1", {"peer_id": "700001"}) if is_vk else ("100100", {"chat_id": "171717"})
+    provider = provider_map()[provider_key]
+    client = VendorHttpLiveTransport(_vault(provider_key), provider_key)
+    payload = {"user_id": "700001", "text": "Напоминание", **address}
+    rejected = client.execute(provider=provider, tenant_id=T, business_id=B,
+                              operation="message_send", payload={**payload, "provider_account_id": "900"})
+    assert rejected["reason"] == "provider_account_mismatch" and not rejected["network_capable"]
+    prepared = client.execute(provider=provider, tenant_id=T, business_id=B,
+                              operation="message_send", payload={**payload, "provider_account_id": account})
+    assert prepared["_prepared_only"]
+    request = prepared["request"]
+    if is_vk:
+        assert request["form_body"]["peer_id"] == "700001"
+    else:
+        assert parse_qs(urlsplit(request["url"]).query) == {"chat_id": ["171717"]}
+
+
+@pytest.mark.parametrize("provider_key", sorted(CASES))
+@pytest.mark.parametrize("cancelled", [None, "before_approval", "after_enqueue", "quiet", "quiet_then_optout"])
+def test_owner_approval_rechecks_followup_and_records_acceptance(provider_key, cancelled, flow, tmp_path, monkeypatch):
+    from functools import partial
+    from types import SimpleNamespace
+
+    from application.business_autonomy.provider_runtime_contract import ProviderSyncRunResult
+    from entrypoints.api.provider_admin_route_handlers import ProviderAdminRouteHandlers
+    from runtime.business_autonomy.provider_queue_execution import ProviderQueueExecutionRuntime
+    from runtime.handler_impl.domains.business_flow_ops import handle_sales_pipeline
+    from runtime.messaging.outbound_message import build_outbound_message
+    from runtime.platform.delivery_state import get_receipt
+    from runtime.queue.job_store_sqlite import SqliteJobStore
+    from tests.unit.telegram_p1a.test_p1_21_followup_confirmed_delivery import NOON, H, _state, _track
+
+    channel = CASES[provider_key]["channel"]
+    is_vk = channel == "vk"
+    account, address = ("1", {"peer_id": "700001"}) if is_vk else ("100100", {"chat_id": "171717"})
+    ctx, requests = {}, []
+    monkeypatch.setenv("DELIVERY_STATE_DB_PATH", str(tmp_path / "receipt.db"))
+    monkeypatch.setattr("time.time", lambda: (NOON + 2 * H) / 1000)
+    _track(flow)
+    path = str(tmp_path / "followups.jsonl")
+    sales = partial(handle_sales_pipeline, event_store=flow.store, lead_idempotency_path=path)
+    envelope = SimpleNamespace(decision=SimpleNamespace(decision_id="d", correlation_id="c", action="sales_pipeline@v1", payload={"tenant_id": "t1", "op": "followup_dispatch"}))
+    assert sales({"tenant_id": "t1", "business_id": B, "user_id": "700001", "op": "inbound",
+                  "arg": "Хочу записаться", "channel": channel, "provider_account_id": account,
+                  "chat_id": next(iter(address.values()))}, flow.effects, envelope, now_ms=NOON)["ok"]
+    flow.run(partial(handle_sales_pipeline, now_ms=NOON), business_id=B, op="followup_plan", arg="1 | 1 | Напоминаю")
+
+    class ApprovalQueue:
+        provider_registry = SimpleNamespace(get=lambda key: provider_map()[key])
+
+        def execute_queued_provider_sync(self, **kw):
+            ctx.update(kw["approval_completion_context"]["sales_followup"])
+            return {"dispatch": {"queued": False, "metadata": {"provider_write_guard": {
+                "metadata": {"approval": {"approval_id": "ap-1"}}}}}}
+
+    def send(**kw):
+        if kw.get("text") != "Напоминаю":
+            return original_send(**kw)
+        flow.effects.sent.append(kw)
+        msg = build_outbound_message(**{k: kw[k] for k in (
+            "decision_id", "correlation_id", "tenant_id", "business_id", "user_id", "text", "track_payload", "channel")},
+            reply_markup=None, callback_query_id=None, track_event_type=None, priority="normal", critical=True)
+        delivery = _NativeProviderQueueAdapter(channel, service_factory=ApprovalQueue).send(msg)
+        assert delivery.mode == "approval_required"
+        return {"ok": delivery.ok, "meta": {"delivery_key": msg.delivery_key, "mode": delivery.mode}}
+
+    original_send = flow.effects.send_message
+    flow.effects.send_message = send
+    dispatch = partial(flow.run, partial(handle_sales_pipeline, now_ms=NOON + 2 * H, lead_idempotency_path=path))
+    assert "требуют сверки: 1" in dispatch(business_id=B, op="followup_dispatch")[1]
+    pending = _state(flow)
+    assert pending.followup_pending_id == ctx["followup_id"] and get_receipt(ctx["delivery_key"]) is None
+    if cancelled == "before_approval":
+        flow.run(partial(handle_sales_pipeline, now_ms=NOON + H), business_id=B, op="optout", arg="1 | подтвердить")
+
+    executed = []
+    def run(**kw):
+        executed.append(kw)
+        return ProviderSyncRunResult(provider_key, "message_send", "live", "live_executed", True,
+                                     {"parsed_response": {"resource_id": "accepted-by-provider"}})
+
+    queue_args = dict(secret_vault=InMemorySecretVault(), live_runtime=SimpleNamespace(run=run),
+                      customer_event_store=flow.store)
+    sqlite = tmp_path / "jobs.sqlite3"
+    class Queue:
+        def execute_queued_provider_sync(self, **kw):
+            runtime = ProviderQueueExecutionRuntime(
+                **queue_args, store=SqliteJobStore(sqlite),
+                write_guard=SimpleNamespace(evaluate=lambda **_: SimpleNamespace(
+                    allowed=True, metadata={}, to_metadata=lambda: {})))
+            requests.append(runtime.enqueue_sync(
+                provider=provider_map()[kw["provider_key"]], tenant_id=kw["tenant_id"],
+                business_id=kw["business_id"], operation=kw["operation"], mode=kw["mode"],
+                payload=kw["payload"], approval_completion_context=kw["approval_completion_context"]))
+            return {"result": {"accepted": False, "status": "queued"}}
+
+    approved_payload = {**address, "provider_account_id": account, "message" if is_vk else "text": "Напоминаю"}
+    metadata = {"action_name": f"provider.{provider_key}.message_send", "decision_id": "d",
+                "approval_resume_context": {"provider_key": provider_key, "business_id": B, "operation": "message_send", "payload": approved_payload},
+                "approval_completion_context": {"sales_followup": ctx}}
+    approval = SimpleNamespace(status="approved", request=SimpleNamespace(tenant_id="t1", subject_id="d", approval_id="ap-1", metadata=metadata))
+    handler = ProviderAdminRouteHandlers(service_factory=lambda **_: Queue(), customer_event_store=flow.store,
+        decision_loader=lambda **_: envelope, approval_store_factory=lambda: {"ap-1": approval})
+    if cancelled == "before_approval":
+        with pytest.raises(RuntimeError, match="sales_followup_no_longer_eligible"):
+            handler.resume_approved_message(tenant_id="t1", approval_id="ap-1")
+        assert requests == [] and get_receipt(ctx["delivery_key"]) is None
+        return
+
+    handler.resume_approved_message(tenant_id="t1", approval_id="ap-1")
+    assert len(requests) == 1 and requests[0].queued
+    assert get_receipt(ctx["delivery_key"]) is None
+    if cancelled == "after_enqueue":
+        flow.run(partial(handle_sales_pipeline, now_ms=NOON + H), business_id=B, op="optout", arg="1 | подтвердить")
+    worker = ProviderQueueExecutionRuntime(**queue_args, store=SqliteJobStore(sqlite))
+    tick = partial(worker.tick, provider_registry=provider_map(), tenant_id="t1", job_id=requests[0].job_id)
+    if cancelled in {"quiet", "quiet_then_optout"}:
+        from datetime import UTC, datetime
+
+        from runtime.queue.job_contract import JobState
+
+        # Midnight local is quiet in both UTC and the default Moscow zone.
+        late = NOON + 15 * H
+        monkeypatch.setattr("time.time", lambda: late / 1000)
+        clock = datetime.fromtimestamp(late / 1000, UTC)
+        monkeypatch.setattr("runtime.queue.job_worker.normalize_now", lambda now=None: now or clock)
+        assert tick()["retried"] == 1
+        pending_job = worker.store.get(tenant_id="t1", job_id=requests[0].job_id)
+        assert pending_job.state is JobState.PENDING
+        assert pending_job.run_at > clock
+        assert tick()["claimed"] == 0
+        assert not executed and get_receipt(ctx["delivery_key"]) is None
+        clock = pending_job.run_at
+        monkeypatch.setattr("time.time", clock.timestamp)
+        if cancelled == "quiet_then_optout":
+            flow.run(partial(handle_sales_pipeline, now_ms=late), business_id=B, op="optout", arg="1 | подтвердить")
+    tick()
+    if cancelled in {"after_enqueue", "quiet_then_optout"}:
+        assert not executed and get_receipt(ctx["delivery_key"]) is None
+        return
+    assert len(executed) == 1 and executed[0]["_approval_completion_context"] == {"sales_followup": ctx}
+    receipt = get_receipt(ctx["delivery_key"])
+    assert receipt["delivery_phase"] == "accepted_for_delivery" and receipt["external_id"] == "accepted-by-provider"
+    dispatch(business_id=B, op="followup_dispatch")
+    assert not _state(flow).followup_pending_id
+    assert len([m for m in flow.effects.sent if m["text"] == "Напоминаю"]) == 1

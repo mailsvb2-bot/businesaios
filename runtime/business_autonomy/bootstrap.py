@@ -718,6 +718,7 @@ def build_business_autonomy_guarded_service(*, business_id: str = 'external_busi
         activation_store=activation_store,
         route_state=distributed['region_state'],
         idempotency_store=distributed['idempotency'],
+        customer_event_store=ontology_event_store,
         customer_registry=customer_registry,
         conversation_registry=getattr(service, '_conversation_registry', None),
         message_registry=getattr(service, '_message_registry', None),

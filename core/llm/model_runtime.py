@@ -284,10 +284,11 @@ class ModelRouter:
         request: ModelRouteRequest,
         *,
         policy: ModelPolicy,
+        excluded_providers: frozenset[str] = frozenset(),
     ) -> ModelRouteDecision:
         if request.pinned_profile_id:
             profile = self._registry.get(request.pinned_profile_id)
-            if not self._is_eligible(profile, request, policy):
+            if profile.provider in excluded_providers or not self._is_eligible(profile, request, policy):
                 raise RuntimeError(
                     f"pinned model profile is not eligible: {request.pinned_profile_id}"
                 )
@@ -301,7 +302,7 @@ class ModelRouter:
         eligible = [
             profile
             for profile in self._registry.profiles()
-            if self._is_eligible(profile, request, policy)
+            if profile.provider not in excluded_providers and self._is_eligible(profile, request, policy)
         ]
         if not eligible:
             raise RuntimeError("no eligible model profile")

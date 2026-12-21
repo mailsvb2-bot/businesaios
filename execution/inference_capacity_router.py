@@ -59,9 +59,13 @@ class InferenceCapacityRouter:
                 continue
             if limits.max_output_tokens < requirement.required_output_tokens:
                 continue
-            if limits.max_batch_items < requirement.required_batch_items:
+            if (limits.max_batch_items < requirement.required_batch_items
+                    or limits.max_parallel_jobs < requirement.required_parallelism
+                    or (requirement.multimodal and not provider.profile.supports_multimodal)):
                 continue
             health = provider.health()
+            if not health.healthy:
+                continue
             candidates.append(
                 _ProviderCandidate(
                     provider=provider,
@@ -76,8 +80,15 @@ class InferenceCapacityRouter:
                 (item for item in self._providers.values() if item.profile.tier == InferenceCapacityTier.CPU_FALLBACK),
                 None,
             )
-            if cpu_provider is None:
-                raise NoInferenceProviderAvailableError('CPU fallback provider is required but not registered.')
+            if (cpu_provider is None
+                    or not self._capacity_policy.allows(policy_context, cpu_provider.profile.tier)
+                    or not cpu_provider.health().healthy
+                    or cpu_provider.profile.limits.max_context_tokens < requirement.required_context_tokens
+                    or cpu_provider.profile.limits.max_output_tokens < requirement.required_output_tokens
+                    or cpu_provider.profile.limits.max_batch_items < requirement.required_batch_items
+                    or cpu_provider.profile.limits.max_parallel_jobs < requirement.required_parallelism
+                    or (requirement.multimodal and not cpu_provider.profile.supports_multimodal)):
+                raise NoInferenceProviderAvailableError('No eligible inference provider.')
             return InferenceCapacitySelection(
                 tier=cpu_provider.profile.tier,
                 provider_name=cpu_provider.name,

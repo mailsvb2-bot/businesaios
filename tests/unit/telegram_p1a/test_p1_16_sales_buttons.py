@@ -119,3 +119,49 @@ def test_executor_runs_the_op_clears_session_and_list_has_buttons():
     cbs = _cbs(effects.sent[-1]["reply_markup"])
     assert {"sales:leads", "sales:in:add", "sales:due", "sales:followups", "cpm:sales"} <= set(cbs)
     assert all(len(c.encode()) <= 64 for c in cbs)
+
+
+def test_owner_can_plan_and_cancel_followup_from_a_verified_lead_card():
+    from application.business_flows import cockpit_sales, sales
+
+    business = "business-a"
+    store = FlowStore()
+    effects = _Effects(store)
+    from tests.unit.telegram_p1a.test_p1_21_followup_confirmed_delivery import _track
+    _track(SimpleNamespace(store=store, effects=effects))
+    env = SimpleNamespace(decision=SimpleNamespace(decision_id="d", correlation_id="native-inbound"))
+    handle_sales_pipeline({"tenant_id": "t1", "business_id": business, "user_id": "700001",
+                           "op": "inbound", "channel": "vk", "chat_id": "700001",
+                           "provider_account_id": "42", "arg": "Сколько стоит?"}, effects, env,
+                          event_store=store, now_ms=NOW)
+
+    def state():
+        return sales.replay([e["payload"] for e in store.events])
+
+    lead_id = next(iter(state().leads))
+    _, rows = cockpit_sales.screen("sales-lead", (lead_id,), state(), now_ms=NOW)
+    button = next(cb for row in rows for _, cb in row if "followup_plan" in cb)
+    ctx = make_ctx(user_id="1001", callback_data=button, callback_query_id="cb-plan",
+                   roles=["owner"], timestamp_ms=NOW)
+    action, proposal = validate_proposal_binding(handle(ctx, default_price_rub=990), ctx)
+    assert action == "set_user_setting@v1" and proposal["value"]["lead_id"] == lead_id
+    typed = make_ctx(user_id="1001", text="24 | Подскажите, остались ли вопросы?",
+                     roles=["owner"], settings={"sales:input": proposal["value"]}, timestamp_ms=NOW)
+    act, draft = validate_proposal_binding(handle(typed, default_price_rub=990), typed)
+    assert act == "sales_pipeline@v1" and draft["op"] == "followup_plan"
+    base = {"tenant_id": "t1", "business_id": business, "user_id": "1001"}
+    handle_sales_pipeline({**draft, **base}, effects, env, event_store=store, now_ms=NOW)
+    lead = state().leads[lead_id]
+    assert lead.followup_text == "Подскажите, остались ли вопросы?"
+    assert all(str(item.get("user_id")) != "700001" for item in effects.sent)
+
+    _, rows = cockpit_sales.screen("sales-lead", (lead_id,), state(), now_ms=NOW)
+    button = next(cb for row in rows for _, cb in row if "followup_cancel" in cb)
+    ctx = make_ctx(user_id="1001", callback_data=button, callback_query_id="cb-cancel",
+                   roles=["owner"], timestamp_ms=NOW)
+    act, cancel = validate_proposal_binding(handle(ctx, default_price_rub=990), ctx)
+    assert act == "sales_pipeline@v1" and cancel["op"] == "followup_cancel"
+    handle_sales_pipeline({**cancel, **base}, effects, env, event_store=store, now_ms=NOW + 1)
+    assert not state().leads[lead_id].followup_id
+    guest = make_ctx(user_id="9000", callback_data=button, timestamp_ms=NOW)
+    assert handle(guest, default_price_rub=990).action != "sales_pipeline@v1"

@@ -13,7 +13,7 @@ from application.business_flows import owner_panels as op_
 from application.business_flows import promotions as pm
 from application.business_flows import sales as sl
 from application.business_flows.projection import flow_payloads, flow_rows
-from application.organization.registry import OrganizationRegistry, business_organization, business_timezone
+from application.organization.registry import OrganizationRegistry, business_organization
 from runtime.messaging_policy_alert_subscriptions.settings_key import SETTING_KEY
 from runtime.messaging_policy_alert_subscriptions.settings_value_builder import canonical_alert_subscriptions_value
 from runtime.platform.config.env_flags import env_str
@@ -162,20 +162,24 @@ def _creatives_text(arg):
             f"{e['variant_id']} {e['current_allocation_bps'] / 100:.0f}%→{e['proposed_allocation_bps'] / 100:.0f}%"
             for e in r["evidence"]))
     return "\n".join(rows)
-def _retention(done, st, op, arg, now, *, tenant_id, event_store):
+def _retention(done, st, op, arg, now, *, tenant_id, event_store, business_id=None):
     """/retention cohorts and /reactivate -> sales lead; never sends (retention.py)."""
     from application.business_flows import bookings as bk
     from application.business_flows import retention as rt
-
-    settings = ad.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")).settings
+    scope = str(business_id or "").strip()
+    if not scope:
+        return done("Выберите бизнес для просмотра клиентов.")
+    settings = ad.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=scope)).settings
     days = int(settings.get("retention_days", "45")) if settings.get("retention_days", "45").isdigit() else 45
-    slots = bk.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1"))
+    slots = bk.replay(flow_payloads(
+        event_store, tenant_id=tenant_id, event_type="bookings@v1", business_id=scope,
+    ))
     cands = rt.candidates(slots, now_ms=now, inactive_days=days)
     if op == "retention":
-        return done(rt.text(cands, st, inactive_days=days))
-    ch, cand = rt.prepare(st, cands, arg)
+        return done(rt.text(cands, st, inactive_days=days, tenant_id=tenant_id, business_id=scope))
+    ch, cand = rt.prepare(st, cands, arg, tenant_id=tenant_id, business_id=scope)
     return done(
-        f"🎯 Лид на возврат: {cand.customer_id}. Следующий шаг: {cand.next_action}. Отправка — только через /followups"
+        f"🎯 Лид на возврат: {cand.customer_id}. Следующий шаг: {cand.next_action}. Сообщение не отправлено. Канал для связи не подтверждён."
         if ch
         else "ℹ️ Лид на этот цикл уже есть: /leads",
         ch,
@@ -193,74 +197,40 @@ def _slot_with_offering(bk, arg, now, *, tenant_id, event_store, tz):
         change["slot_id"] = bk.stable_id("slot", change["starts_at_ms"], title)
     return change
 
-def _sales_inbound(done, body, env, *, tenant_id, event_store):
+def _sales_inbound(done, body, env, *, tenant_id, event_store, effects):
     """Customer free text -> one lead_inbound fact (sales_intelligence); reply is the policy's text."""
     from application.business_flows import sales_inbound as si
-
     reply = str(body.get("reply") or "Спасибо, сообщение получено.")[:1000]
-    settings = ad.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")).settings
+    scope = str(body.get("business_id") or "").strip() or None
+    settings = ad.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=scope)).settings
+    account = str(body.get("provider_account_id") or "").strip() if scope else ""
+    channel = str(body.get("channel") or "telegram").strip().lower()
+    chat = str(body.get("chat_id") or "").strip()
     ai = settings.get("sales_ai", "off").strip().casefold() in ("on", "1", "true")
     try:
         fact = si.record_message(
             flow_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1",
-                          business_id=str(body.get("business_id") or "").strip() or None),
-            channel="telegram",
+                          business_id=scope),
+            channel=channel,
             subject=str(body.get("user_id") or ""),
+            conversation_ref=chat or None,
             name=str(body.get("name") or ""),
-            source_ref="managed_bot",
+            source_ref=f"{channel}-bot:{account}" if account else "managed_bot",
+            provider_account_id=account or None,
             event_id=str(getattr(env.decision, "correlation_id", "") or getattr(env.decision, "decision_id", "")),
             text=body.get("arg"),
             ai_allowed=ai,
         )
     except ValueError:
         fact = None
+    if channel in {"vk", "max"} and scope:
+        if not fact or not account:
+            return {"ok": True}
+        user_id = str(body.get("user_id") or "")
+        return effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+            user_id=user_id, event_type="sales_pipeline@v1",
+            payload={**fact, "tenant_id": tenant_id, "business_id": scope, "user_id": user_id})
     return done(reply, fact)
-
-FOLLOWUP_OPS = frozenset({"followup", "followup_plan", "followup_cancel", "optout", "followup_dispatch"})
-
-
-def _followups(done, push, st, op, arg, now, *, tenant_id, event_store, business_id=""):
-    """Per-lead follow-ups (sales_followups.py); delivery only via ``push`` to the lead's Telegram id."""
-    from application.business_flows import automation_policy as ap
-    from application.business_flows import sales_followups as sf
-
-    tz = business_timezone(event_store, tenant_id=tenant_id, business_id=business_id)
-    try:
-        if op == "followup":
-            lead = sl.pick(st, arg)
-            return done(f"✉️ Напоминание клиенту {lead.name}\n\n{sf.status(lead)}")
-        if op == "followup_plan":
-            return done("✉️ Напоминание запланировано", sf.plan(st, arg, now_ms=now, tz=tz))
-        if op == "followup_cancel":
-            return done("✖️ Напоминание отменено", sf.cancel(st, arg))
-        if op == "optout":
-            return done("🚫 Клиенту больше не пишем по этому каналу", sf.optout(st, arg))
-    except ValueError as exc:
-        return done(f"⚠️ Не получилось: {exc}")
-    if ap.in_quiet_hours(now, tz):
-        return done("🌙 Сейчас тихие часы (22:00–08:00), отправка отложена.")
-    due = sf.due(st, now_ms=now)
-    if sf.confirmed_delivery_enabled():
-        # P1-21: customer message first (untracked); the fact follows the provider's answer.
-        sent = 0
-        for x in due:
-            fact = sf.delivery_fact(x, push(text=x.followup_text, to_user_id=x.customer_id, change=None))
-            sent += fact["step"] == "followup_sent"
-            done(f"✅ Напоминание доставлено: {x.name}" if fact["step"] == "followup_sent" else
-                 f"⚠️ Не доставлено: {x.name} (попытка {fact['attempt']} из {sf.MAX_ATTEMPTS}"
-                 + (", напоминание снято)" if fact["final"] else ", повтор при следующей отправке)"), fact)
-        return done(f"✉️ Напоминаний доставлено: {sent} из {len(due)}.")
-    sent = sum(
-        bool(
-            push(
-                text=x.followup_text,
-                to_user_id=x.customer_id,
-                change={"step": "followup_sent", "lead_id": x.lead_id, "followup_id": x.followup_id},
-            )
-        )
-        for x in due
-    )
-    return done(f"✉️ Напоминаний отправлено: {sent} из {len(due)}.")
 
 PROMO_OPS = frozenset({"promote", "promotions", "promo_open", "promo_book"})
 
@@ -276,7 +246,6 @@ def _destination(camp, *, tenant_id, event_store):
 def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, event_store, tz):
     """Slot promotions (donor ``promotions``): owner creates/refreshes, customer opens/books with attribution."""
     import secrets
-
 
     camps = pm.replay(facts)
     c = cg.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))

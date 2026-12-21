@@ -233,9 +233,10 @@ def create_api_router(*, application_service: object, dependency_container: Fast
     rate_limit_bundle = RateLimitDependencyBundle(tenant_quota_guard=tenant_quota_guard)
     audit_handlers = AuditRouteHandlers(action_audit_log=shared_action_audit_log, decision_audit_log=shared_decision_audit_log)
     approval_handlers = ApprovalRouteHandlers()
-    admin_handlers = AdminRouteHandlers(tenant_registry=tenant_registry, tenant_policy_store=tenant_policy_store)
-    connector_admin_handlers = ConnectorAdminRouteHandlers()
     runtime_infra = _resolve_runtime_infra(dependency_container.boot_result) if dependency_container is not None else None
+    admin_handlers = AdminRouteHandlers(tenant_registry=tenant_registry, tenant_policy_store=tenant_policy_store,
+                                        llm_event_store=getattr(runtime_infra, 'event_store', None))
+    connector_admin_handlers = ConnectorAdminRouteHandlers()
     approval_completion_handler = None
     if runtime_infra is not None and getattr(runtime_infra, 'settings_gateway', None) is not None:
         from runtime.messaging_policy_alert_dedup_persistent.tenant_mark_sent_service import (

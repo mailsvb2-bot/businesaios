@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from time import time
@@ -61,6 +62,23 @@ class LLMAgent:
         *,
         model: str | None = None,
     ) -> LLMTaskResult:
+        if task == TaskType.ENGINEERING_DIAGNOSE:
+            # Only bounded machine identifiers may cross this boundary. Raw logs,
+            # source, credentials and arbitrary user text are deliberately excluded.
+            data = ctx.engineering
+            refs = ctx.context_evidence_ids.get("engineering", ())
+            if (
+                not ctx.tenant_id or not ctx.user_id or not ctx.correlation_key
+                or set(data) != {"base_sha", "finding_codes", "owner_ids"}
+                or not isinstance(data["base_sha"], str)
+                or not re.fullmatch(r"[0-9a-f]{40,64}", data["base_sha"])
+                or not isinstance(refs, (tuple, list)) or not 1 <= len(refs) <= 32
+                or any(not isinstance(v, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", v) for v in refs)
+                or any(not isinstance(data[k], (tuple, list)) or not 1 <= len(data[k]) <= 32
+                       or any(not isinstance(v, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", v) for v in data[k])
+                       for k in ("finding_codes", "owner_ids"))
+            ):
+                raise ValueError("engineering_evidence_invalid")
         system_prompt_version, task_prompt_version = prompt_versions_for(task)
         context_bundle = build_context_bundle(
             task,
@@ -72,6 +90,10 @@ class LLMAgent:
         )
         sys = build_system_prompt(task, ctx.locale)
         user = build_user_prompt(task, ctx, context_bundle=context_bundle)
+        if task == TaskType.ENGINEERING_DIAGNOSE:
+            if not context_bundle.facts:
+                raise ValueError("engineering_evidence_missing")
+            user += "\nEvidence IDs: " + ", ".join(refs)
 
         metadata: dict[str, Any] = {
             "task_type": str(task.value),
@@ -121,6 +143,17 @@ class LLMAgent:
             "context_tokens": context_bundle.estimated_tokens,
             "context_provenance": context_bundle.provenance(),
         }
+        if task == TaskType.ENGINEERING_DIAGNOSE:
+            cited = json_data.get("evidence_ids")
+            fields = ("root_cause_hypothesis", "suggested_owner", "next_check")
+            if (not isinstance(cited, list) or not cited
+                    or any(not isinstance(v, str) or v not in refs for v in cited)
+                    or set(json_data) != set(fields) | {"evidence_ids"}
+                    or any(not isinstance(json_data.get(k), str) or not 0 < len(json_data[k]) <= 2000 for k in fields)
+                    or json_data["suggested_owner"] not in data["owner_ids"]):
+                raise ValueError("engineering_diagnosis_unbound")
+            meta.update(advisory_only=True, verified=False, base_sha=data["base_sha"])
+            rest_text = raw_text = ""
         return LLMTaskResult(
             text=(rest_text or raw_text).strip(),
             json=json_data,

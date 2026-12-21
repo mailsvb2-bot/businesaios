@@ -91,7 +91,7 @@ class ProviderLiveSyncRuntime:
         next_delay = provider_delay if decision.retryable and provider_delay else decision.next_delay_seconds
         return {'retry_policy': {'category': decision.category, 'retryable': decision.retryable, 'next_delay_seconds': next_delay, 'max_attempts': decision.max_attempts, 'metadata': {**dict(decision.metadata), 'retry_after_source': 'provider' if provider_delay else 'policy'}}}
 
-    def run(self, *, provider: ProviderDefinition, tenant_id: str, business_id: str, operation: str, mode: str = 'dry_run', payload: Mapping[str, Any] | None = None, attempts: int = 1, _queue_job_id: str | None = None) -> ProviderSyncRunResult:
+    def run(self, *, provider: ProviderDefinition, tenant_id: str, business_id: str, operation: str, mode: str = 'dry_run', payload: Mapping[str, Any] | None = None, attempts: int = 1, _queue_job_id: str | None = None, _approval_completion_context: Mapping[str, Any] | None = None) -> ProviderSyncRunResult:
         planner = ProviderSyncRuntimePlanner().describe(provider)
         normalized_mode = str(mode or 'dry_run').strip().lower() or 'dry_run'
         normalized_operation = str(operation or '').strip()
@@ -113,7 +113,7 @@ class ProviderLiveSyncRuntime:
         request_base = {'provider_key': provider.provider_key, 'operation': normalized_operation, 'tenant_id': str(tenant_id), 'business_id': str(business_id), 'payload': dict(public_caller_payload), 'domain': provider.domain, 'adapter_key': provider.adapter_key, 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider)}
         if normalized_mode == 'live' and normalized_operation in planner.read_operations and not bool(binding.get('live_read_ready', binding.get('live_ready'))):
             return self._finalize_result(tenant_id=tenant_id, business_id=business_id, provider=provider, operation=normalized_operation, mode=normalized_mode, result=ProviderSyncRunResult(provider_key=provider.provider_key, operation=normalized_operation, mode=normalized_mode, status='live_read_unsupported', accepted=False, metadata={'request_envelope': request_base, 'reason': 'live_read_transport_not_ready'}), payload=public_execution_payload)
-        write_guard_decision = self.write_guard.evaluate(provider=provider, operation=normalized_operation, mode=normalized_mode, tenant_id=str(tenant_id), business_id=str(business_id), payload=execution_payload)
+        write_guard_decision = self.write_guard.evaluate(provider=provider, operation=normalized_operation, mode=normalized_mode, tenant_id=str(tenant_id), business_id=str(business_id), payload=execution_payload, approval_completion_context=_approval_completion_context)
         if not write_guard_decision.allowed:
             result = ProviderSyncRunResult(provider_key=provider.provider_key, operation=normalized_operation, mode=normalized_mode, status=write_guard_decision.status, accepted=False, metadata={'provider_write_guard': write_guard_decision.to_metadata(), 'request_envelope': request_base})
             return self._finalize_result(tenant_id=tenant_id, business_id=business_id, provider=provider, operation=normalized_operation, mode=normalized_mode, result=result, payload=public_execution_payload)

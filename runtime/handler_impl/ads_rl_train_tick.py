@@ -7,6 +7,7 @@ from typing import Any
 
 from core.events.event_types import ADS_RL_TRAIN_COMPLETED
 from core.events.log import EventLog
+from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
 from execution.verification.evidence_types import evidence_status_is_positive
 from runtime.ads import (
     DatasetBuilder,
@@ -37,14 +38,6 @@ def _required_text(payload: dict[str, Any], field: str) -> str:
     return value
 
 
-def _delivery_evidence(delivery: object) -> dict[str, Any] | None:
-    if not isinstance(delivery, Mapping):
-        return None
-    for key in ("router_evidence", "evidence", "verification"):
-        candidate = delivery.get(key)
-        if isinstance(candidate, Mapping) and str(candidate.get("source") or "").strip():
-            return dict(candidate)
-    return None
 
 
 def _proof_is_positive(proof: Mapping[str, Any] | None) -> bool:
@@ -106,7 +99,8 @@ def _report_payload(report: Any) -> dict[str, Any]:
         source = report
         read = source.get
     else:
-        read = lambda key, default=None: getattr(report, key, default)
+        def read(key, default=None):
+            return getattr(report, key, default)
     return {
         "ok": bool(read("ok", False)),
         "reason": str(read("reason", "")),

@@ -324,10 +324,12 @@ class UcrGatewayClient:
             raise
         except (TimeoutError, OSError) as exc:
             raise UcrGatewayUnavailable("UCR gateway request failed") from exc
+        if not isinstance(body, bytes) or len(body) > self.config.max_response_bytes:
+            raise UcrGatewayProtocolError("UCR gateway response exceeded the configured limit")
         response = _decode_response(body)
         if status in {401, 403, 409, 422}:
             raise UcrGatewayRejected(_safe_error_code(response))
-        if status == 429 or 500 <= status <= 599:
+        if status in {408, 429} or 500 <= status <= 599:
             raise UcrGatewayUnavailable(_safe_error_code(response))
         if status < 200 or status >= 300:
             raise UcrGatewayProtocolError(_safe_error_code(response))
@@ -377,7 +379,13 @@ def ucr_gateway_config(environment: Mapping[str, str] | None = None) -> UcrGatew
 
 def _normalize_base_url(value: str) -> str:
     raw = str(value or "").strip()
-    parsed = urlsplit(raw)
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in raw) or "\\" in raw:
+        raise UcrGatewayConfigurationError("UCR gateway URL contains invalid characters")
+    try:
+        parsed = urlsplit(raw)
+        _ = parsed.port
+    except ValueError as exc:
+        raise UcrGatewayConfigurationError("UCR gateway URL authority is invalid") from exc
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise UcrGatewayConfigurationError("UCR gateway URL must be absolute HTTP(S)")
     if parsed.username is not None or parsed.password is not None:
@@ -436,9 +444,21 @@ def _encode_request(payload: Mapping[str, Any]) -> bytes:
 
 
 def _decode_response(body: bytes) -> dict[str, Any]:
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+
+    def reject_constant(value: str) -> Any:
+        raise ValueError("non-finite JSON constant")
+
     try:
-        decoded = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        decoded = json.loads(body.decode("utf-8"), object_pairs_hook=unique_object,
+                             parse_constant=reject_constant)
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise UcrGatewayProtocolError("UCR gateway returned invalid JSON") from exc
     if not isinstance(decoded, dict):
         raise UcrGatewayProtocolError("UCR gateway response must be a JSON object")

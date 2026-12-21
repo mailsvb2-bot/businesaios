@@ -184,11 +184,17 @@ def event_messenger_target(connections: list[dict[str, Any]], *, platform: str, 
         hit = next((i for i in idents if i["id"] == last_sent.get("customer_identity_id")), None)
         if hit is not None:
             subj = str(hit.get("external_subject") or "").strip()
+            bound = str(hit.get("connection_id") or "")
+            if not bound or bound != str(last_sent["connection_id"]):
+                return None
             return EventTarget(platform, str(last_sent["connection_id"]), "customer_identity", hit["id"], subj) if subj else None
-    if len(idents) != 1 or len(eligible) != 1:
+    pairs = [(i, c) for i in idents for c in eligible
+             if i.get("connection_id") and str(i["connection_id"]) == str(c["id"])]
+    if len(pairs) != 1:
         return None
-    subj = str(idents[0].get("external_subject") or "").strip()
-    return EventTarget(platform, str(eligible[0]["id"]), "customer_identity", idents[0]["id"], subj) if subj else None
+    ident, conn = pairs[0]
+    subj = str(ident.get("external_subject") or "").strip()
+    return EventTarget(platform, str(conn["id"]), "customer_identity", ident["id"], subj) if subj else None
 
 
 def event_organizational_targets(connections: list[dict[str, Any]], *, notification_connection_id: str | None,

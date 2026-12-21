@@ -1,11 +1,4 @@
-"""Owner content calendar: publication drafts, scheduling, publish marks, retirement.
-
-Ported from clientplatform ``admin_ops`` publications onto ``business_admin@v1`` facts.
-Nothing here posts anywhere: the owner publishes in his channel himself and marks the
-post as published (the donor also only flipped a status). A draft's id is a stable
-hash of channel+title+body, so repeating the same command never duplicates it.
-Retirement keeps history (the donor never erases delivery state).
-"""
+"""Calendar of drafts and owner-recorded publications, replayed from business_admin facts."""
 
 from __future__ import annotations
 
@@ -15,12 +8,13 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from application.business_flows.projection import stable_id
+from application.business_flows.sales import local_to_utc
 
 CHANNELS = {"telegram": "Telegram", "vk": "ВКонтакте", "max": "MAX", "other": "Другой канал"}
 STATUS = {
     "draft": ("📝", "Черновик"),
     "scheduled": ("🗓", "Запланирована"),
-    "published": ("✅", "Опубликована"),
+    "published": ("✅", "Отмечена владельцем"),
     "retired": ("🗄", "В архиве"),
 }
 MAX_TITLE, MAX_BODY = 180, 4000
@@ -52,11 +46,11 @@ def replay(payloads: list[dict[str, Any]]) -> dict[str, Publication]:
         pub = out.get(pid)
         if pub is None or pub.status == "retired":
             continue
-        if step == "pub_scheduled":
+        if step == "pub_scheduled" and pub.status in {"draft", "scheduled"}:
             pub.status, pub.scheduled_ms = "scheduled", int(p["at_ms"])
-        elif step == "pub_unscheduled":
+        elif step == "pub_unscheduled" and pub.status == "scheduled":
             pub.status, pub.scheduled_ms = "draft", None
-        elif step == "pub_published":
+        elif step == "pub_published" and pub.status != "published":
             pub.status, pub.published_ms = "published", int(p["at_ms"])
         elif step == "pub_retired":
             pub.status = "retired"
@@ -67,7 +61,7 @@ def ordered(pubs: dict[str, Publication]) -> list[Publication]:
     return sorted(pubs.values(), key=lambda x: (x.status == "retired", x.effective_ms))
 
 
-def draft(pubs: dict[str, Publication], arg: str, *, now_ms: int) -> dict[str, Any] | None:
+def draft(pubs: dict[str, Publication], arg: str, *, now_ms: int, business_id: str = "") -> dict[str, Any] | None:
     """``[канал] Заголовок | текст``; None when that exact draft already exists."""
     head, sep, body = str(arg or "").partition("|")
     words = head.split()
@@ -76,33 +70,33 @@ def draft(pubs: dict[str, Publication], arg: str, *, now_ms: int) -> dict[str, A
     body = body.strip()
     if not sep or not title or not body or len(title) > MAX_TITLE or len(body) > MAX_BODY:
         raise ValueError("post_format: /post_add [telegram|vk|max|other] Заголовок | текст")
-    pid = stable_id("pub", channel, title, body)
-    if pid in pubs:
+    pid = stable_id("pub", *((business_id,) if business_id else ()), channel, title, body)
+    if pid in pubs or any((row.channel, row.title, row.body) == (channel, title, body) for row in pubs.values()):
         return None
     return {"step": "pub_draft", "pub_id": pid, "channel": channel, "title": title, "body": body, "at_ms": now_ms}
 
 
 def _pick(pubs: dict[str, Publication], n: str, allowed: set[str]) -> Publication:
     items = ordered(pubs)
-    if not n.isdigit() or not 0 < int(n) <= len(items):
-        raise ValueError("post_number_invalid: номер из /posts")
-    pub = items[int(n) - 1]
+    pub = pubs.get(n) or (items[int(n) - 1] if n.isdigit() and 0 < int(n) <= len(items) else None)
+    if pub is None:
+        raise ValueError("post_reference_invalid: код из /posts")
     if pub.status not in allowed:
         raise ValueError(f"post_status_{pub.status}")
     return pub
 
 
 def schedule(pubs: dict[str, Publication], arg: str, *, now_ms: int, tz: str = "Europe/Moscow") -> dict[str, Any]:
-    """Donor schedule_publication: business-local ``N YYYY-MM-DD HH:MM``, future only."""
+    """Donor schedule_publication: business-local ``КОД YYYY-MM-DD HH:MM``, future only."""
     parts = str(arg or "").split()
     if len(parts) != 3:
-        raise ValueError("post_schedule_format: /post_schedule N 2026-11-01 10:00")
+        raise ValueError("post_schedule_format: /post_schedule КОД 2026-11-01 10:00")
     pub = _pick(pubs, parts[0], {"draft", "scheduled"})
     try:
-        at = datetime.strptime(f"{parts[1]} {parts[2]}", "%Y-%m-%d %H:%M").replace(tzinfo=ZoneInfo(tz))
+        local = datetime.strptime(f"{parts[1]} {parts[2]}", "%Y-%m-%d %H:%M")
     except ValueError as exc:
         raise ValueError("post_datetime_invalid") from exc
-    at_ms = int(at.timestamp() * 1000)
+    at_ms = int(local_to_utc(local, ZoneInfo(tz)).timestamp() * 1000)
     if at_ms <= now_ms:
         raise ValueError("post_in_past")
     return {"step": "pub_scheduled", "pub_id": pub.pub_id, "at_ms": at_ms}
@@ -112,7 +106,7 @@ def transition(pubs: dict[str, Publication], verb: str, n: str, *, now_ms: int) 
     allowed = {
         "unschedule": ({"scheduled"}, "pub_unscheduled"),
         "publish": ({"draft", "scheduled"}, "pub_published"),
-        "retire": ({"draft", "scheduled", "published", "retired"}, "pub_retired"),
+        "retire": ({"draft", "scheduled", "published", "verified", "retired"}, "pub_retired"),
     }[verb]
     pub = _pick(pubs, str(n or "").strip(), allowed[0])
     if pub.status == "retired":
@@ -135,11 +129,36 @@ def calendar_lines(pubs: dict[str, Publication], *, tz: str = "Europe/Moscow", m
     if not items:
         return ["• Публикаций пока нет."]
     rows = []
-    for i, p in enumerate(items, 1):
+    for p in items:
         icon, label = STATUS[p.status]
         title = p.title if len(p.title) <= 48 else p.title[:47].rstrip() + "…"
-        rows.append(f"{i}. {icon} {fmt_ts(p.effective_ms, tz)} · {CHANNELS[p.channel]} · {label} · {title}")
+        rows.append(f"{p.pub_id} · {icon} {fmt_ts(p.effective_ms, tz)} · {CHANNELS[p.channel]} · {label} · {title}")
     return rows
+
+
+def handle(op, arg, facts, *, business_id, now_ms, tz):
+    from application.business_flows.bookings import zone_label
+
+    pubs = replay([fact for fact in facts if str(fact.get("business_id") or "").strip() == business_id])
+    if op == "posts":
+        overdue = due(pubs, now_ms=now_ms)
+        return ("🗓 Календарь публикаций\n" + "\n".join(calendar_lines(pubs, tz=tz))
+                + (f"\n⏰ Пора опубликовать: {len(overdue)}" if overdue else "")), None
+    if op == "post_add":
+        change = draft(pubs, arg, now_ms=now_ms, business_id=business_id)
+        text = "📝 Черновик сохранён" if change else "📝 Такой черновик уже есть"
+    elif op == "post_schedule":
+        change = schedule(pubs, arg, now_ms=now_ms, tz=tz)
+        text = f"🗓 Запланировано на {fmt_ts(change['at_ms'], tz)} {zone_label(tz)} (опубликуете вы сами — напомню в /posts)"
+    else:
+        messages = {"post_unschedule": "↩️ Снято с расписания",
+                    "post_publish": "✅ Отмечено владельцем, внешняя публикация не проверена",
+                    "post_retire": "🗄 В архиве"}
+        if op not in messages:
+            raise ValueError("publication_operation_unknown")
+        change = transition(pubs, op.removeprefix("post_"), arg, now_ms=now_ms)
+        text = messages[op] if change else "🗄 Уже в архиве"
+    return text, {**change, "business_id": business_id} if change and business_id else change
 
 
 __all__ = ["Publication", "calendar_lines", "draft", "due", "ordered", "replay", "schedule", "transition"]

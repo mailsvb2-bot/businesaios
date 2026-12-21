@@ -14,6 +14,7 @@ import sqlite3
 import time
 from collections.abc import Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -35,8 +36,10 @@ def _default_db_path() -> Path:
     return runtime_data_dir() / "delivery_state.db"
 
 
+_delivery_db_override: ContextVar[Path | None] = ContextVar("delivery_db_override", default=None)
+
 def _get_db_path() -> Path:
-    return env_path("DELIVERY_STATE_DB_PATH", str(_default_db_path()))
+    return _delivery_db_override.get() or env_path("DELIVERY_STATE_DB_PATH", str(_default_db_path()))
 
 
 def _ensure_db(db_path: Path) -> None:
@@ -183,6 +186,7 @@ def mark_accepted(
     conn = _open_connection(db_path)
     now_ms = int(time.time() * 1000)
     try:
+        conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute("SELECT metadata_json FROM delivery_state WHERE message_id = ?", (str(message_id),)).fetchone()
         merged_metadata = _merge_metadata(existing[0] if existing is not None else None, {**dict(metadata or {}), "delivery_phase": ACCEPTED_PHASE})
         metadata_json = _metadata_json(merged_metadata)
@@ -233,6 +237,7 @@ def mark_recovery_queued(
     conn = _open_connection(db_path)
     moment_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
     try:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT metadata_json, accepted_at_ms, external_id, payload_digest, delivery_phase, finalized_at_ms FROM delivery_state WHERE message_id = ?",
             (str(message_id),),
@@ -287,6 +292,7 @@ def mark_delivered(
     conn = _open_connection(db_path)
     now_ms = int(time.time() * 1000)
     try:
+        conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute("SELECT metadata_json, accepted_at_ms FROM delivery_state WHERE message_id = ?", (str(message_id),)).fetchone()
         merged_metadata = _merge_metadata(existing[0] if existing is not None else None, {**dict(metadata or {}), "delivery_phase": FINALIZED_PHASE})
         metadata_json = _metadata_json(merged_metadata)
@@ -334,12 +340,11 @@ class DeliveryState:
     def _call(self, fn_name: str, *args: Any, **kwargs: Any) -> Any:
         path = self._path()
         _ensure_db(path)
-        original = _get_db_path
+        token = _delivery_db_override.set(path)
         try:
-            globals()["_get_db_path"] = lambda: path
             return globals()[fn_name](*args, **kwargs)
         finally:
-            globals()["_get_db_path"] = original
+            _delivery_db_override.reset(token)
 
     def is_delivered(self, message_id: str) -> bool:
         return bool(self._call("is_delivered", message_id))

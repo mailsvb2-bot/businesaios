@@ -7,7 +7,7 @@ from execution.inference_provider_contract import InferenceRequest
 
 
 def test_inference_runtime_end_to_end_distributed_allowed_path_records_policy_fields():
-    registry = build_inference_provider_registry()
+    registry = build_inference_provider_registry(simulation=True)
     router = build_inference_capacity_router(registry=registry)
     orchestrator = build_inference_dispatch_orchestrator(registry=registry, router=router)
     record = orchestrator.dispatch(

@@ -260,3 +260,40 @@ def test_routed_client_async_uses_the_same_accounted_gateway() -> None:
     completed = list(store.iter_events(tenant_id="tenant-a", event_type=LLM_COMPLETED))
     assert len(completed) == 1
     assert completed[0]["payload"]["total_tokens"] == 5
+
+
+def test_routed_provider_failure_blocks_replay_and_future_requests_fail_over():
+    from runtime.llm.accounted_gateway import LLMProviderOutcomeUnknown
+
+    class Broken(_CaptureClient):
+        calls = 0
+
+        def generate_sync(self, req):
+            self.calls += 1
+            raise TimeoutError("ambiguous provider response")
+
+    broken, healthy = Broken(), _CaptureClient()
+    store = _BudgetMarkedMemoryStore()
+    routed = RoutedLLMClient(
+        router=ModelRouter(ModelCapabilityRegistry([
+            _profile("cheap", provider="a", model="a-v1", cost=0.01),
+            _profile("backup", provider="b", model="b-v1", cost=0.02),
+        ])),
+        clients_by_profile_id={"cheap": broken, "backup": healthy},
+        policy=ModelPolicy(), event_store=store,
+    )
+
+    def request(i):
+        return LLMRequest(model="default", messages=[LLMMessage(role="user", content="hello")],
+                          metadata={"tenant_id": "tenant", "user_id": "operator",
+                                    "correlation_key": f"case-{i}", "task_type": "engineering.diagnose"})
+
+    for i in range(5):
+        with pytest.raises(LLMProviderOutcomeUnknown):
+            routed.generate_sync(request(i))
+        assert healthy.request is None
+    with pytest.raises(RuntimeError, match="LLM_BUDGET_BLOCKED"):
+        routed.generate_sync(request(0))
+    assert healthy.request is None
+    assert routed.generate_sync(request(6)).raw["model_route"]["provider"] == "b"
+    assert broken.calls == 5

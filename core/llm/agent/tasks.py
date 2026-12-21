@@ -16,3 +16,5 @@ class TaskType(str, Enum):
 
     LANDING_COPY_GENERATE = "landing.copy.generate"
     LANDING_COPY_IMPROVE = "landing.copy.improve"
+
+    ENGINEERING_DIAGNOSE = "engineering.diagnose"

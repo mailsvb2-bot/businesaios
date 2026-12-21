@@ -6,6 +6,7 @@ from typing import Any
 
 from core.events.event_types import REWARD_OBSERVE
 from core.events.log import EventLog
+from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
 from execution.verification.evidence_types import evidence_status_is_positive
 from runtime.actions import ACTION_REWARD_OBSERVE_V1
 from runtime.ads import RewardComputer, RewardWindow
@@ -23,14 +24,6 @@ ACTION_NAME = ACTION_REWARD_OBSERVE_V1
 _OBSERVATION_NAMESPACE = uuid.UUID("ff81e66e-0d46-4e7a-8637-cf0f38de747d")
 
 
-def _delivery_evidence(delivery: object) -> dict[str, Any] | None:
-    if not isinstance(delivery, Mapping):
-        return None
-    for key in ("router_evidence", "evidence", "verification"):
-        candidate = delivery.get(key)
-        if isinstance(candidate, Mapping) and str(candidate.get("source") or "").strip():
-            return dict(candidate)
-    return None
 
 
 def _proof_is_positive(proof: Mapping[str, Any] | None) -> bool:

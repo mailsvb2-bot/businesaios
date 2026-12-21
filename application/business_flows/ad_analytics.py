@@ -61,20 +61,22 @@ def unit_cost(cost_minor: int, n: int, currency: str) -> str:
     return ad.money(round(cost_minor / n), currency) if n else "—"
 
 
-def attribution(leads: list[Lead], n: int) -> tuple[int, int, int]:
-    mine = [lead for lead in leads if lead.source.casefold() == f"ad{n}"]
+def attribution(leads: list[Lead], ref: int | str) -> tuple[int, int, int]:
+    source = f"ad{ref}" if isinstance(ref, int) else ref
+    mine = [lead for lead in leads if lead.source.casefold() == source]
     return len(mine), sum(lead.stage in BOOKED for lead in mine), sum(lead.stage == Stage.WON for lead in mine)
 
 
-def report(drafts: dict[str, AdDraft], stats: dict[str, Stats], leads: list[Lead]) -> str:
+def report(drafts: dict[str, AdDraft], stats: dict[str, Stats], leads: list[Lead], *, scoped: bool = False) -> str:
     rows = []
     for n, d in enumerate(drafts.values(), 1):
         s = stats.get(d.draft_id)
         if s is None:
             continue
-        nl, nb, nw = attribution(leads, n)
+        ref = d.draft_id if scoped else n
+        nl, nb, nw = attribution(leads, ref)
         rows.append(
-            f"{n}. {d.title}: показы {s.impressions}, клики {s.clicks}, CTR {percent(s.clicks, s.impressions)}, "
+            f"{ref}. {d.title}: показы {s.impressions}, клики {s.clicks}, CTR {percent(s.clicks, s.impressions)}, "
             f"расход {ad.money(s.cost_minor, s.currency)}\n   CPC {unit_cost(s.cost_minor, s.clicks, s.currency)} · "
             f"лиды {nl}, CPL {unit_cost(s.cost_minor, nl, s.currency)} · записи {nb}, "
             f"стоимость записи {unit_cost(s.cost_minor, nb, s.currency)} · клиенты {nw}, CAC {unit_cost(s.cost_minor, nw, s.currency)}"

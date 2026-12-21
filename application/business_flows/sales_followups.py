@@ -1,6 +1,6 @@
 """Per-lead customer follow-ups (port of ClientPlatform sales follow-up interactions).
 
-Pure. A follow-up goes only through the lead's original channel (Telegram here), only
+Pure. A follow-up goes only through the lead's original channel, only
 after the owner's explicit command, never at night (shifted to 08:00 business time),
 and never after the customer asked not to be written to (opt-out is permanent).
 A customer reply cancels the pending follow-up (see ``sales.replay``).
@@ -17,37 +17,16 @@ from application.business_flows.projection import stable_id
 
 CANON_SALES_FOLLOWUPS = True
 HOURS = (1, 24, 72)
-CHANNELS = ("telegram",)
 CLOSED = (sl.Stage.WON, sl.Stage.LOST)
 MAX_ATTEMPTS = 3
-
-
-def confirmed_delivery_enabled() -> bool:
-    """P1-21 (default OFF): a follow-up counts as sent only after the provider confirmed it."""
-    import os
-
-    return str(os.getenv("BAI_SALES_FOLLOWUP_CONFIRMED_DELIVERY", "")).strip().lower() in {"1", "true", "yes", "on"}
-
-
-def delivery_fact(lead: sl.Lead, delivery: Any) -> dict[str, Any]:
-    """``followup_sent`` only on a confirmed provider delivery, else ``followup_failed`` (retry, then drop)."""
-    out = delivery if isinstance(delivery, dict) else {}
-    base = {"lead_id": lead.lead_id, "followup_id": lead.followup_id}
-    evidence = out.get("evidence") or out.get("router_evidence") or {}
-    ref = str((evidence if isinstance(evidence, dict) else {}).get("message_id") or "")
-    if out.get("ok") is True and ref:
-        return {"step": "followup_sent", **base, "delivery_ref": ref}
-    attempt = lead.followup_attempts + 1
-    meta = out.get("meta") if isinstance(out.get("meta"), dict) else {}
-    reason = str(meta.get("reason") or out.get("reason") or "provider_not_confirmed")[:80]
-    return {"step": "followup_failed", **base, "attempt": attempt, "reason": reason, "final": attempt >= MAX_ATTEMPTS}
 
 
 def allowed(lead: sl.Lead) -> bool:
     return not assess_followup_constraints(FollowupConstraintContext(
         paid=lead.stage == sl.Stage.WON, lead_closed=lead.stage in CLOSED,
         opted_out=lead.followup_suppressed,
-        channel_available=lead.source in CHANNELS and bool(lead.customer_id),
+        channel_available=bool(lead.customer_id) and (lead.source == "telegram" or (
+            lead.source in {"vk", "max"} and bool(lead.conversation_ref and lead.provider_account_id))),
     )).blocked
 
 
@@ -64,6 +43,8 @@ def status(lead: sl.Lead) -> str:
         return "Обращение закрыто."
     if lead.followup_suppressed:
         return "Клиент попросил больше не писать по этому каналу."
+    if lead.followup_pending_id:
+        return "Предыдущая отправка ожидает сверки; повтор запрещён."
     if lead.followup_id:
         day = datetime.fromtimestamp(lead.followup_due_ms / 1000, UTC).strftime("%d.%m %H:%M UTC")
         failed = (f"\nНе доставлено попыток: {lead.followup_attempts} из {MAX_ATTEMPTS}, повтор при следующей отправке."
@@ -82,22 +63,25 @@ def plan(st: sl.State, arg: str, *, now_ms: int, tz: str) -> dict[str, Any]:
     parts = [x.strip() for x in str(arg or "").split("|")]
     if len(parts) < 3 or not parts[2]:
         raise ValueError("формат: /lead_followup N | 24 | Текст клиенту")
-    lead = sl.pick(st, parts[0])
-    if lead.stage in CLOSED:
-        raise ValueError("обращение закрыто")
-    if not allowed(lead):
-        raise ValueError("напоминание недоступно (нет исходного канала или клиент отказался)")
-    if lead.followup_id:
-        raise ValueError("напоминание уже запланировано, сначала /lead_followup_cancel N")
     if not parts[1].isdigit() or int(parts[1]) not in HOURS:
         raise ValueError("через сколько часов: 1, 24 или 72")
-    due = shift_out_of_night(now_ms + int(parts[1]) * 3_600_000, tz)
+    return plan_for_lead(sl.pick(st, parts[0]), parts[2], now_ms=now_ms, tz=tz, hours=int(parts[1]))
+
+
+def plan_for_lead(lead, text, *, now_ms, tz, hours):
+    if not allowed(lead):
+        raise ValueError("напоминание недоступно (нет исходного канала или клиент отказался)")
+    if lead.followup_pending_id:
+        raise ValueError("предыдущая отправка ожидает сверки; повтор запрещён")
+    if lead.followup_id:
+        raise ValueError("напоминание уже запланировано, сначала /lead_followup_cancel N")
+    due = shift_out_of_night(now_ms + hours * 3_600_000, tz)
     return {
         "step": "followup_planned",
         "lead_id": lead.lead_id,
         "followup_id": stable_id("fup", lead.lead_id, now_ms),
         "due_ms": due,
-        "text": parts[2][:1000],
+        "text": text[:1000],
     }
 
 
@@ -122,8 +106,8 @@ def due(st: sl.State, *, now_ms: int) -> list[sl.Lead]:
     return [
         x
         for x in st.leads.values()
-        if x.followup_id and x.followup_due_ms <= now_ms and allowed(x)
+        if x.followup_id and not x.followup_pending_id and x.followup_due_ms <= now_ms and allowed(x)
     ]
 
 
-__all__ = ["CANON_SALES_FOLLOWUPS", "MAX_ATTEMPTS", "allowed", "confirmed_delivery_enabled", "delivery_fact", "cancel", "due", "optout", "plan", "shift_out_of_night", "status"]
+__all__ = ["CANON_SALES_FOLLOWUPS", "MAX_ATTEMPTS", "allowed", "cancel", "due", "optout", "plan", "shift_out_of_night", "status"]

@@ -132,7 +132,11 @@ async def test_canonical_gateway_requires_owner_approval_and_durable_claim(monke
     monkeypatch.setitem(registry.CONNECTORS, "yandex_direct", {
         **registry.CONNECTORS["yandex_direct"],
         "implemented": True, "write": True, "verify": True, "production_ready": True})
+    from unittest.mock import Mock
+
     class Gateway:
+        _sink = Mock()
+
         async def apply_plan(self, req):
             op = req.plan["ops"][0]
             result = await adapter.create_or_update(
@@ -162,6 +166,7 @@ async def test_canonical_gateway_requires_owner_approval_and_durable_claim(monke
         **{**args, "verify_approval": lambda **kw: True})
     assert first["status"] == "verified"
     assert first["provider_object_id"] == "109"
+    assert args["gateway"]._sink.emit.call_args.kwargs["event_type"] == "ads_publication_verified"
     assert [x[0] for x in calls] == ["add", "get"]
     retry = await submit_reviewed_ad_publication(
         **{**args, "verify_approval": lambda **kw: True})

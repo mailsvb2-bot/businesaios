@@ -50,3 +50,28 @@ def test_own_or_absent_business_id_and_unbound_principals_pass_through():
     service, service_calls = _client("")
     assert _post(service, "biz-b").status_code == 200  # principals without a bound business keep tenant-level rules
     assert len(calls) == 2 and len(service_calls) == 1
+
+
+def test_crm_followup_uses_owner_and_exact_business_before_action_execution(monkeypatch):
+    from adapters.api.fastapi import router_support
+
+    seen = []
+    def owner_scope(*, request, auth_bundle, required_scope):
+        from fastapi import HTTPException
+        seen.append(required_scope)
+        if request.headers.get("x-owner") != "yes":
+            raise HTTPException(403, "owner_business_scope_required")
+        return None, "t1", "biz-a"
+
+    monkeypatch.setattr(router_support, "business_owner_scope", owner_scope)
+    client, calls = _client("biz-a")
+    payload = {"tenant_id": "t1", "business_id": "biz-a", "op": "crm_followup", "channel": "web"}
+    def execute(body, *, owner):
+        return client.post("/actions/execute", headers={"X-Owner": owner},
+                           json={"action_type": "sales_pipeline@v1", "payload": body})
+    assert execute(payload, owner="no").status_code == 403
+    assert execute({**payload, "business_id": "biz-b"}, owner="yes").status_code == 403
+    assert execute({**payload, "channel": "telegram"}, owner="yes").status_code == 403
+    assert calls == []
+    assert execute(payload, owner="yes").status_code == 200
+    assert calls == [payload] and seen == ["provider_control_plane"] * 4

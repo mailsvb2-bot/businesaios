@@ -16,3 +16,15 @@ class KindedPayloadBuilder:
 
     def build(self, payload: dict[str, Any]) -> dict[str, Any]:
         return {'kind': self.KIND, 'payload': dict(payload)}
+
+
+def safe_int(value: Any, *, default: int = 0, minimum: int | None = None, maximum: int | None = None) -> int:
+    try:
+        result = int(value)
+    except (TypeError, ValueError):
+        result = default
+    if minimum is not None:
+        result = max(minimum, result)
+    if maximum is not None:
+        result = min(maximum, result)
+    return result

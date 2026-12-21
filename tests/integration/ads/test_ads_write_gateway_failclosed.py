@@ -49,7 +49,9 @@ async def test_provider_decline_never_reports_ok(provider_result):
 
 @pytest.mark.asyncio
 async def test_mixed_operations_never_report_whole_plan_success():
+    calls = []
     async def create_or_update(**kwargs):
+        calls.append(kwargs)
         return {"status": "accepted", "object_id": "provider-id"}
     result = await gateway(SimpleNamespace(create_or_update=create_or_update)).apply_plan(AdsWriteRequest(
         tenant_id="t", platform="yandex_direct",
@@ -59,4 +61,5 @@ async def test_mixed_operations_never_report_whole_plan_success():
         ]},
     ))
     assert result["status"] == "blocked"
-    assert result["applied"] == 2
+    assert result["applied"] == 0
+    assert not calls

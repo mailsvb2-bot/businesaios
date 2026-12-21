@@ -250,7 +250,7 @@ def _approval_by_ref(st: State, arg: str) -> Approval:
     raise ValueError("approval_not_found")
 
 
-def format_approval(n: int, ap: Approval) -> str:
+def format_approval(n: int | str, ap: Approval) -> str:
     status = {"pending": "ждёт решения", "approved": "одобрено", "rejected": "отклонено", "revoked": "отозвано"}
     return f"{n}. {ap.title} — {money(ap.amount_minor, ap.currency)} · {status[ap.status]}"
 

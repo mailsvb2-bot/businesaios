@@ -55,8 +55,9 @@ def test_registry_entries_are_capability_aware_and_honest() -> None:
     assert PLATFORM_CONNECTORS["google_maps"]["production_ready"] is False
     assert PLATFORM_CONNECTORS["amazon"]["status"] == "not_implemented"
 
-    assert WEBSITE_CONNECTORS["site"]["status"] == "implemented"
-    assert WEBSITE_CONNECTORS["site"]["action_types"] == ["create_landing_page", "publish_service_page"]
+    assert WEBSITE_CONNECTORS["site"]["status"] == "not_implemented"
+    assert all(not WEBSITE_CONNECTORS["site"][k] for k in ("read", "write", "verify", "production_ready"))
+    assert WEBSITE_CONNECTORS["site"]["action_types"] == ["create_landing_page", "publish_service_page", "publish_article"]
     assert WEBSITE_CONNECTORS["cms_wordpress"]["status"] == "not_implemented"
 
     for registry in (CRM_CONNECTORS, PLATFORM_CONNECTORS, WEBSITE_CONNECTORS):

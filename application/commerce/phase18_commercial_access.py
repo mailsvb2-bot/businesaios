@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from application.commerce.phase18_commercial_order import _KIND, _required
+from application.commerce.phase18_commercial_order import _KIND, _required, bound_fulfilment_receipt
 
 CANON_PHASE18_PAID_PROGRAM_ACCESS_PROJECTION = True
 
@@ -82,19 +82,10 @@ class CanonicalPaidProgramAccess:
             provider_name=saved.provider_name, external_reference=saved.external_reference,
         ) if saved is not None and ready.external_payment_verified else None
         receipt = link.get("fulfilment_evidence") or {}
-        receipt_bound = all(receipt.get(key) == value for key, value in {
-            **scope, "invoice_id": ready.invoice_id, "customer_id": link["customer_id"],
-            "program_id": link["program_id"],
-        }.items())
-        outcome = None
-        if receipt_bound and order.lifecycle_status.value == "fulfilled" and receipt.get("source") == "program_completion":
-            enrollment_scope = dict(tenant_id=tenant_id, business_id=business_id,
-                                    program_id=link["program_id"], enrollment_id=receipt["receipt_id"])
-            enrollment = self._purchases.programs.get_enrollment(**enrollment_scope)
-            if enrollment.get("commercial_order_id") == order_id and enrollment["customer_id"] == link["customer_id"]:
-                proof = self._purchases.programs.commercial_completion_evidence(**enrollment_scope)
-                if proof is not None:
-                    outcome = proof["receipt_id"]
+        outcome = bound_fulfilment_receipt(
+            self._purchases.programs, receipt, **scope, invoice_id=ready.invoice_id,
+            customer_id=link["customer_id"], program_id=link["program_id"],
+        ) if order.lifecycle_status.value == "fulfilled" and receipt.get("source") == "program_completion" else None
         result = AttributionEngine().attribute_canonical({
             "tenant_id": tenant_id, "business_id": business_id, "customer_id": link["customer_id"],
             "conversion_id": order_id, "payment_id": payment, "outcome_id": outcome,
@@ -109,9 +100,8 @@ class CanonicalPaidProgramAccess:
         scope = {"tenant_id": _required("tenant_id", tenant_id), "business_id": _required("business_id", business_id)}
         program_id, customer_id = _required("program_id", program_id), _required("customer_id", customer_id)
         for order in self._purchases.orders.list_for_business(**scope):
-            if order.order_kind != _KIND or (active_only and order.lifecycle_status.value != "active"):
-                continue
-            if self.require_bound_access(**scope, program_id=program_id, customer_id=customer_id, order_id=order.order_id):
+            if order.order_kind == _KIND and (not active_only or order.lifecycle_status.value == "active") and self.require_bound_access(
+                **scope, program_id=program_id, customer_id=customer_id, order_id=order.order_id):
                 yield order.order_id
 
     def enrollment_order(self, *, tenant_id: str, business_id: str, program_id: str, customer_id: str) -> str:

@@ -19,7 +19,7 @@ from application.business_flows import bookings as bk
 from application.business_flows import ladder as ld
 from application.business_flows import partners as pt
 from application.business_flows import admin as ad
-from application.business_flows import sales as sl
+from application.business_flows import followup_execution, sales as sl
 from application.organization.registry import active_businesses
 from core.admin import roles_read_model as rr
 from runtime.execution.context import current_execution_business_id
@@ -31,7 +31,6 @@ from runtime.handler_impl.domains.business_catalog_ops import (
     CHANNEL_OPS,
     COMMERCE_OPS,
     EVENT_OPS,
-    FOLLOWUP_OPS,
     PANEL_OPS,
     PROMO_OPS,
     XP_OPS,
@@ -354,7 +353,6 @@ def handle_partners(payload, effects, env, *, event_store):
     )
 
 
-
 def handle_offer_ladder(payload, effects, env, *, event_store):
     """Owner offer ladder: add steps, show next eligible offers for an evidence score (no auto-selling)."""
 
@@ -540,6 +538,17 @@ def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: i
     return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None)
 
 
+def _bind_publication_business(body, event_store, tenant_id):
+    bound, requested = current_execution_business_id(), str(body.get("business_id") or "").strip()
+    scope = bound or requested
+    if (bound and requested and bound != requested
+            or not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage")
+            or scope and scope not in member_businesses(event_store, tenant_id=tenant_id, actor=required_str(body, "user_id"))):
+        return False
+    body["business_id"] = scope
+    return True
+
+
 def handle_business_admin(payload, effects, env, *, event_store, settings_gateway=None, organization_idempotency_path=None, now_ms: int | None = None, vault=None):
     """Owner admin ops (settings, autopilot, prices, recorded payments/refunds, approvals)."""
 
@@ -551,6 +560,15 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
 
     def done(text, change=None):
         return send_tracked( body, effects, env, text=text, event_type="business_admin@v1" if change else None, event_payload=change )
+
+    if op.startswith(("ad_", "post")) or op in {*ad.APPROVAL_NEXT, "approvals"}:
+        if not _bind_publication_business(body, event_store, tenant_id):
+            reason = "publication_business_access_denied" if op.startswith("post") else "advertising_business_access_denied"
+            return {"ok": False, "status": "rejected", "reason": reason}
+        scope = body["business_id"]
+        ad_scopes = {p["approval_id"]: str(p.get("business_id") or "") for p in admin_facts
+                     if p.get("step") == "approval_requested" and p.get("draft_id")}
+        st = replace(st, approvals={k: v for k, v in st.approvals.items() if ad_scopes.get(k, scope) == scope})
 
     if op in {"organization_show", "organization_create", "organization_name", "organization_type"}:
         text, markup = catalog_ops._organization_settings( event_store=event_store, idempotency_path=organization_idempotency_path,
@@ -632,6 +650,8 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
             )
         if op in ad.APPROVAL_NEXT:
             ch = ad.decide_approval(st, op, arg)
+            if scope and arg.isdigit() and ch["approval_id"] in ad_scopes:
+                return done("Укажите код согласования из /approvals, не порядковый номер.")
             return done(f"✅ Решение записано: {ch['status']}", ch)
         if op in {"invites", "invite_new", "join"}:
             from application.business_flows import invites as iv
@@ -682,41 +702,23 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         if op in COMMERCE_OPS:
             return catalog_ops._commerce(done, body, st, op, arg, tenant_id=tenant_id, event_store=event_store)
         if op.startswith("ad_"):
-
-            return _ads( body, done, st, op, arg, flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"),
-                lambda: sl.replay(flow_payloads(event_store, tenant_id=tenant_id,
-                                               business_id=str(body.get("business_id") or "").strip() or None,
-                                               event_type="sales_pipeline@v1")), effects=effects, env=env,
-            )
+            return _ads(body, lambda text, change=None: done(text, {**change, "business_id": scope} if change and scope else change),
+                        st, op, arg, admin_facts, lambda: sl.replay(flow_payloads(event_store, tenant_id=tenant_id,
+                            business_id=scope or None, event_type="sales_pipeline@v1")), effects=effects, env=env)
         if op == "audit":
             facts_ = admin_facts
             return done( "🧾 Журнал действий владельца\n" + "\n".join(ad.audit_lines(facts_, limit=int(arg) if arg.isdigit() else 20)) )
         if op.startswith("post"):
             from application.business_flows import publications as pb
 
-            pubs, now = ( pb.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")), now_ms or _now_ms(), )
-            tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))
-            if op == "posts":
-                due = pb.due(pubs, now_ms=now)
-                return done( "🗓 Календарь публикаций\n" + "\n".join(pb.calendar_lines(pubs, tz=tz))
-                    + (f"\n⏰ Пора опубликовать: {len(due)}" if due else "")
-                )
-            if op == "post_add":
-                ch = pb.draft(pubs, arg, now_ms=now)
-                return done("📝 Черновик сохранён" if ch else "📝 Такой черновик уже есть", ch)
-            if op == "post_schedule":
-                ch = pb.schedule(pubs, arg, now_ms=now, tz=tz)
-                return done(f"🗓 Запланировано на {pb.fmt_ts(ch['at_ms'], tz)} {bk.zone_label(tz)} (опубликуете вы сами — напомню в /posts)", ch)
-            ch = pb.transition(pubs, op.removeprefix("post_"), arg, now_ms=now)
-            return done( { "post_unschedule": "↩️ Снято с расписания", "post_publish": "✅ Отмечено как опубликованное",
-                    "post_retire": "🗄 В архиве",
-                }[op]
-                if ch
-                else "🗄 Уже в архиве",
-                ch,
-            )
+            if scope and op not in {"posts", "post_add"} and not arg.startswith("pub_"):
+                return done("Укажите код публикации из /posts, не порядковый номер.")
+            text, change = pb.handle(op, arg, admin_facts, business_id=scope, now_ms=now_ms or _now_ms(),
+                                     tz=business_timezone(event_store, tenant_id=tenant_id, business_id=scope))
+            return done(text, change)
         if op == "approvals":
-            rows = [ad.format_approval(i, a) for i, a in enumerate(st.approvals.values(), 1)]
+            rows = [ad.format_approval(a.approval_id if scope and a.approval_id in ad_scopes else i, a)
+                    for i, a in enumerate(st.approvals.values(), 1)]
             return done("🧾 Действия автоматизации на подтверждение\n" + ("\n".join(rows) or "Нет запросов."))
     except ValueError as exc:
         return done(f"⚠️ Не получилось: {exc}")
@@ -737,6 +739,9 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
     body = require_mapping(payload or {})
     tenant_id, user_id = required_str(body, "tenant_id"), required_str(body, "user_id")
     op, arg, now = str(body.get("op") or "preview"), str(body.get("arg") or "").strip(), now_ms or _now_ms()
+
+    if op == "adproject" and not _bind_publication_business(body, event_store, tenant_id):
+        return {"ok": False, "status": "rejected", "reason": "advertising_business_access_denied"}
 
     def facts(event_type: str) -> list[dict]:
         return flow_payloads(event_store, tenant_id=tenant_id, event_type=event_type)
@@ -835,8 +840,6 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
     return done("🗂 Сообщения серии\n\n" + "\n".join(es.previews(st)))
 
 
-
-
 def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | None = None, lead_idempotency_path=None):
     """Owner sales pipeline (sales_pipeline@v1): leads, stages, next actions, notes, handoff."""
 
@@ -883,7 +886,6 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
                             event_type="sales_pipeline@v1", event_payload=fact)
 
     if env_bool("BAI_SALES_BUSINESS_SCOPE_REQUIRED", False):
-
         choices = active_businesses(event_store, tenant_id=tenant_id) if op == "inbound" else member_businesses(event_store, tenant_id=tenant_id, actor=str(body.get("user_id") or ""))  # P5-5
         def pick(message: str):
             buttons = [[{"text": f"🏢 {name}"[:60], "callback_data": f"sales:biz:{bid}"}]
@@ -919,19 +921,10 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
         return send_tracked( body, effects, env, text=text, event_type="sales_pipeline@v1" if change else None, event_payload=change )
 
     if op == "inbound":
-        return _sales_inbound(done, body, env, tenant_id=tenant_id, event_store=event_store)
-    if op in FOLLOWUP_OPS:
-
-        def push(*, text, to_user_id, change):
-            out = send_tracked( body, effects, env, text=text, event_type="sales_pipeline@v1" if change else None, event_payload=change, to_user_id=to_user_id,
-            )
-            # The delivery-confirmed flow needs the full verified provider
-            # receipt; legacy flow historically only consumed a boolean.
-            from application.business_flows import sales_followups as sf
-
-            return out if sf.confirmed_delivery_enabled() else (out or {}).get("ok", True)
-
-        return catalog_ops._followups(done, push, st, op, arg, now, tenant_id=tenant_id, event_store=event_store, business_id=str(body.get("business_id") or ""))
+        return _sales_inbound(done, body, env, tenant_id=tenant_id, event_store=event_store, effects=effects)
+    if op in followup_execution.FOLLOWUP_OPS:
+        return followup_execution.dispatch_sales_followups(done, st, op, arg, now, body=body, effects=effects,
+            env=env, tenant_id=tenant_id, event_store=event_store, lead_idempotency_path=lead_idempotency_path)
     try:
         if op == "add":
             ch = sl.add_lead(arg)
@@ -942,7 +935,8 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
             ch = sl.apply_event(st, arg)
             return done(f"🎯 {st.leads[ch['lead_id']].name}: {sl.LABELS[sl.Stage(ch['stage'])]}", ch)
         if op in {"retention", "reactivate"}:
-            return _retention(done, st, op, arg, now, tenant_id=tenant_id, event_store=event_store)
+            return _retention(done, st, op, arg, now, tenant_id=tenant_id,
+                              event_store=event_store, business_id=business_id)
         if op == "reopen":
             ch = sl.reopen(st, arg)
             return done("🔄 Лид снова в работе", ch)

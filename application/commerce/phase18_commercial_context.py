@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from application.commerce.phase18_commercial_access import commercial_payment_projection
+from application.commerce.phase18_commercial_order import bound_fulfilment_receipt
 from contracts.customer import CustomerStatus
 from contracts.lead import LeadLifecycleStatus
 from contracts.messaging_event_identity import MessageDirection
@@ -134,19 +135,11 @@ class CommercialJourneyContextReader:
                 raise RuntimeError("commercial_context_order_invoice_mismatch")
             opened, verified, eligible, readiness_reason = commercial_payment_projection(
                 invoices=self._invoices, checkouts=self._checkouts, paid_access=self._paid_access, order=order, invoice=invoice)
-            delivery = ref.get("fulfilment_evidence")
-            delivery_verified = (
-                order.lifecycle_status.value == "fulfilled"
-                and isinstance(delivery, dict)
-                and delivery.get("tenant_id") == tenant_id
-                and delivery.get("business_id") == business_id
-                and delivery.get("order_id") == order.order_id
-                and delivery.get("invoice_id") == invoice.invoice_id
-                and delivery.get("customer_id") == lead.customer_id
-                and delivery.get("program_id") == ref["program_id"]
-                and all(isinstance(delivery.get(key), str) and delivery[key].strip()
-                        for key in ("source", "receipt_id"))
-            )
+            delivery_verified = order.lifecycle_status.value == "fulfilled" and bound_fulfilment_receipt(
+                self._programs, ref.get("fulfilment_evidence"), tenant_id=tenant_id, business_id=business_id,
+                order_id=order.order_id, invoice_id=invoice.invoice_id, customer_id=lead.customer_id,
+                program_id=ref["program_id"],
+            ) is not None
             linked_orders.append(CommercialOrderSummary(
                 order_id=order.order_id,
                 invoice_id=invoice.invoice_id,

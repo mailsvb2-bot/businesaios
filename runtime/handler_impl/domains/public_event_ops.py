@@ -256,8 +256,8 @@ def _adproject_op(arg, *, body, effects, env, facts, done, now_ms, put):
     from application.business_flows import ad_proposals as ap
 
     member, verb, _, rest = str(body["user_id"]), *arg.partition(" ")
-    projects = am.eap_replay(facts("event_series@v1"))
-    drafts = ap.replay(facts("business_admin@v1"))
+    drafts = ap.replay(facts("business_admin@v1"), business_id=str(body.get("business_id") or ""))
+    projects = {k: v for k, v in am.eap_replay(facts("event_series@v1")).items() if v.publication_job_id in drafts}
 
     def pub(job_id: str) -> str | None:
         d = drafts.get(job_id)
