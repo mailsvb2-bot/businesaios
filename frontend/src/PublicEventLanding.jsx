@@ -160,7 +160,7 @@ function ParticipantPage({ endpoint, ticket, receipt, title }) {
       <div className="event-ticket-actions">
         {details.reminders ? <button type="button" className="ghost" disabled={busy} onClick={() => request("revoke")}>Отозвать согласие на напоминания</button> : null}
         {cancel ? <>
-          <p>Отменить регистрацию и отключить напоминания по этой заявке?</p>
+          <p>Отменить регистрацию и отключить напоминания по этой заявке? Личная ссылка перестанет открывать и вебинар, и покупки. Если вы оплатили курс, сначала уточните у организатора другой способ доступа. Отмена участия не оформляет возврат денег.</p>
           <button type="button" className="primary" disabled={busy} onClick={() => request("cancel")}>Да, отменить регистрацию</button>
           <button type="button" className="ghost" disabled={busy} onClick={() => setCancel(false)}>Остаться</button>
         </> : <button type="button" className="ghost" disabled={busy} onClick={() => setCancel(true)}>Отменить участие</button>}
