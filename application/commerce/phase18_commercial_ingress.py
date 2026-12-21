@@ -28,7 +28,7 @@ class CommercialIngressReceipt:
 
 
 class CommercialIngressCoordinator:
-    """Read existing canonical facts, write ONLY through LeadRegistry."""
+    """Bind inbound activity through the customer, conversation, message and lead owners."""
 
     def __init__(self, *, customers, conversations, messages, leads):
         self._customers = customers
@@ -45,6 +45,19 @@ class CommercialIngressCoordinator:
             NAMESPACE_URL, ":".join(("businessaios", "sales-lead", tenant_id,
                                      business_id, customer_id, conversation_id)),
         ))
+
+    def register_web_inquiry(self, *, tenant_id, business_id, reference):
+        """One private web registration is one conversation. Never merge by unverified email."""
+        from contracts.messaging_event_identity import MessageDirection, MessageIdentity
+
+        scope = dict(tenant_id=tenant_id, business_id=business_id, channel="event_registration")
+        customer = self._customers.ensure_customer_identity(**scope, external_subject=reference).customer
+        conversation = self._conversations.ensure_ingress(**scope, customer_id=customer.customer_id,
+                                                          route_ref=reference, contact_id=reference)
+        parties = dict(customer_id=customer.customer_id, conversation_id=conversation.conversation_id)
+        identity = MessageIdentity(**scope, message_id=reference, direction=MessageDirection.INBOUND)
+        msg = self._messages.record(identity=identity, **parties)
+        return self.ensure_verified_ingress(**scope, **parties, message_id=msg.message_id).lead_id
 
     def ensure_verified_ingress(self, *, tenant_id: str, business_id: str,
                                 customer_id: str, conversation_id: str,

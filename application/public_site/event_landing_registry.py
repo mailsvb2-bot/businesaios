@@ -67,6 +67,7 @@ def web_funnel(store, tenant_id, business_id, event_id, *, webinar_only=False):
 
 class EventLandingRegistry:
     def __init__(self, *, event_store: Any, idempotency_store, lead_registry: Any = None, pii_vault: Any = None) -> None:
+        self.commercial_context = self.commercial_ingress = None
         self._events=event_store
         self._vault=pii_vault  # P3-45: encrypted PII vault (the one CustomerRegistry uses); contact only with consent
         self._leads=lead_registry  # P2-45: canonical inquiry owner (LeadRegistry), optional
@@ -247,6 +248,13 @@ class EventLandingRegistry:
             raise KeyError("registration_not_found")
         if action == "revoke" and self._vault is not None:
             return self.revoke_reminder_consent(**scope, registration_id=rid, by="participant")
+        if action == "purchases":
+            lead = next((r.get("lead_id") for r in self._registration_facts(**scope)
+                         if r["registration_id"] == rid and r.get("commercial")), None)
+            if not lead or not self.commercial_context:
+                return {"orders": []}
+            return {"orders": list(self.commercial_context.participant_orders(
+                tenant_id=tenant_id, business_id=business_id, lead_id=lead))}
         if action in ("view", "settings"):
             reminders = self.reminder_consent(tenant_id=tenant_id, business_id=business_id, registration_id=rid)["allowed"]
             if action == "settings":
@@ -310,8 +318,12 @@ class EventLandingRegistry:
         if reg is None:
             payload = {"event_id": event_id, "email_fingerprint": identifier, "consent_version": pe.CONSENT_VERSION,
                        "registration_id": entity_id, **({"token_hash": token_hash} if token_hash else {})}
-            lead_id = self._link_inquiry(tenant_id=tenant_id, business_id=business_id, event_id=event_id,
-                                         registration_id=entity_id, idempotency_key=idempotency_key)
+            if state.webinar and token_hash and self.commercial_ingress and self._links_enabled():
+                lead_id = self.commercial_ingress.register_web_inquiry(
+                    tenant_id=tenant_id, business_id=business_id, reference="web-" + pe._h(entity_id))
+                payload["commercial"] = True
+            else:
+                lead_id = self._link_inquiry(**scope, registration_id=entity_id, idempotency_key=idempotency_key)
             if lead_id:
                 payload["lead_id"] = lead_id
             try:
@@ -505,10 +517,14 @@ class EventLandingRegistry:
             if not rid or rid in rows:
                 continue
             outcome = attendance.get(rid)
+            payment = "not_requested"
+            if fact.get("commercial") and self.commercial_context:
+                ctx = self.commercial_context.read(tenant_id=tenant_id, business_id=business_id, lead_id=fact["lead_id"])
+                if ctx.orders:
+                    payment = "paid" if any(o.current_payment_eligible and o.external_payment_verified for o in ctx.orders) else "unconfirmed"
             rows[rid] = {"registration_id": rid, "consent_version": str(fact.get("consent_version") or ""),
                          "inquiry": {"lead_id": fact["lead_id"], "status": "linked"} if fact.get("lead_id") else {"lead_id": None, "status": "not_linked"},
-                         # Events have no price contract in main: no payment is requested or invented.
-                         "payment": {"status": "not_requested"},
+                         "payment": {"status": payment},
                          # P3-45: reminders only with explicit reminder consent within retention; else fingerprint only.
                          "reminders": self._reminder_row(tenant_id, business_id, rid, str(fact.get("consent_version") or "")),
                          "attendance": {"outcome": outcome["outcome"] if outcome else "unknown", "source": outcome.get("source") if outcome else None}}

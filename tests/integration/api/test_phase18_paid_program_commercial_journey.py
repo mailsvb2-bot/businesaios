@@ -89,7 +89,7 @@ class ServerSettlementVerifier:
         return self.evidence
 
 
-def environment():
+def environment(web=None):
     scope = dict(tenant_id="tenant-a", business_id="business-a")
     events, idem = MemoryEventStore(), InMemoryIdempotencyStore()
     customers = CustomerRegistry(
@@ -119,8 +119,12 @@ def environment():
         leads=leads, customers=customers, programs=programs,
         offers=Catalog(), orders=orders, invoices=invoices,
     )
+    lead_id = "lead-one"
+    if web:
+        lead_id = web(events, idem, purchases)
+        customer = customers.get_customer(**scope, customer_id=leads.get(**scope, lead_id=lead_id).customer_id).customer
     order = purchases.prepare_purchase(
-        **scope, lead_id="lead-one", customer_id=customer.customer_id,
+        **scope, lead_id=lead_id, customer_id=customer.customer_id,
         program_id=program["id"], offer_id="course", idempotency_key="buyer-one",
     )
     psp = SandboxCheckout()
@@ -263,30 +267,7 @@ def test_wrong_psp_proof_cross_business_and_missing_reversal_are_fail_closed():
 
 def test_authenticated_settlement_route_denies_forged_money_and_reads_canonical_status(tmp_path):
     e = environment()
-    keys = PersistentApiKeyStore(path=tmp_path / "keys.json", pepper="commercial-phase18")
-    policy = ApiKeyPolicy(store=keys)
-    _, owner = policy.issue_owner_session(
-        tenant_id="tenant-a", business_id="business-a", subject="owner-a",
-    )
-    _, alien = policy.issue_owner_session(
-        tenant_id="tenant-a", business_id="business-b", subject="owner-b",
-    )
-    auth = AuthDependencyBundle(
-        auth_policy=CompositeAuthPolicy(api_key_policy=policy),
-        security_guard=ApiSecurityOwnerBundle.default(
-            audit_path=tmp_path / "security-audit.jsonl",
-        ).api_surface_guard,
-    )
-    router = APIRouter()
-    register_business_workspace_commercial_routes(
-        router=router, auth_bundle=auth, purchases=e.purchases,
-        checkout=e.checkout, settlement=e.settlement,
-    )
-    register_business_workspace_program_routes(
-        router=router, auth_bundle=auth, programs=e.programs,
-    )
-    app = FastAPI()
-    app.include_router(router)
+    app, owner, alien = commercial_app(tmp_path, e)
     base = "/business-workspace/commercial/orders/" + e.order.order_id
     program_base = "/business-workspace/programs/" + e.program["id"]
     with TestClient(app, base_url="https://testserver") as client:
@@ -331,3 +312,100 @@ def test_authenticated_settlement_route_denies_forged_money_and_reads_canonical_
         )
         assert denied_plan.status_code == 409
         assert denied_plan.json()["detail"] == "program_paid_entitlement_not_verified"
+
+
+def test_private_webinar_registration_checkout_and_revocable_lessons(monkeypatch, tmp_path):
+    from application.commerce.phase18_commercial_context import CommercialJourneyContextReader
+    from application.public_site.event_landing_registry import EventLandingRegistry
+    from runtime.messaging.conversation_registry import ConversationRegistry
+    from runtime.messaging.message_registry import MessageRegistry
+    from tests.integration.api.test_phase18_webinar_participant_journey import (
+        create_webinar,
+        owner_access,
+        owner_commands,
+    )
+    from tests.unit.application.public_site.test_event_landing_registry_phase18 import _content
+
+    monkeypatch.setenv("BAI_EVENT_REGISTRATION_LINKS_ENABLED", "1")
+    monkeypatch.setenv("API_CONTROL_PLANE_API_KEY_PEPPER", "webinar-test-private-pepper")
+    scope = dict(tenant_id="tenant-a", business_id="business-a")
+    tickets = []
+    def setup(events, idem, purchases):
+        nonlocal registry, event_id, context
+        owner_access(events, "tenant-a", "business-a", True)
+        route = owner_commands(events, idem, "tenant-a", "business-a")
+        event_id = create_webinar(route, events, "tenant-a", "business-a").event_id
+        registry = EventLandingRegistry(event_store=events, idempotency_store=idem, lead_registry=purchases.leads)
+        context = dict(leads=purchases.leads, customers=purchases.customers, programs=purchases.programs,
+            invoices=purchases.invoices, orders=purchases.orders,
+            conversations=ConversationRegistry(event_store=events, idempotency_store=idem, customer_registry=purchases.customers),
+            messages=MessageRegistry(event_store=events, idempotency_store=idem))
+        from application.commerce.phase18_commercial_ingress import CommercialIngressCoordinator
+        registry.commercial_ingress = CommercialIngressCoordinator(**{k: context[k] for k in ("customers","leads","messages","conversations")})
+        registry.commercial_context = CommercialJourneyContextReader(**context)
+        registry.create(**scope, event_id=event_id, webinar=True, content=_content("Webinar"),
+                        source="manual", actor_id="owner-a", idempotency_key="page")
+        registry.transition(**scope, event_id=event_id, action="publish", expected_revision=1,
+                            actor_id="owner-a", idempotency_key="publish")
+        for char in ("a", "b"):
+            receipt = registry.register(**scope, event_id=event_id, email=char+"@example.org",
+                                        participant_key=char*64, consent=True, idempotency_key=char)
+            tickets.append(receipt["registration_id"].split(":")[1]+"."+char*64)
+        return next(r["inquiry"]["lead_id"] for r in registry.registration_links(**scope, event_id=event_id)
+                    if r["registration_id"].endswith(tickets[0][:64]))
+
+    registry = event_id = context = None
+    e = environment(setup)
+    registry.commercial_context = CommercialJourneyContextReader(**context, checkouts=e.checkout, paid_access=e.paid_access)
+    app, owner, alien = commercial_app(tmp_path, e, registry)
+    with TestClient(app, base_url="https://testserver") as client:
+        endpoint = "/public-site/events/tenant-a/business-a/" + event_id + "/participant"
+        def orders(index=0):
+            return client.post(endpoint, json={"ticket": tickets[index], "action": "purchases"}).json()["orders"]
+        assert orders(1) == []
+        assert orders()[0]["checkout_url"] == e.session.checkout_url
+        assert "lessons" not in orders()[0]
+        headers = {"X-API-Key": owner}
+        base = "/business-workspace/commercial/orders/" + e.order.order_id
+        assert client.post(base + "/reconcile", headers=headers, json={}).json()["provider_verified"]
+        assert orders()[0]["status"] == "paid"
+        enroll = "/business-workspace/programs/" + e.program["id"] + "/enrollments"
+        payload = {"customer_id": e.customer.customer_id, "order_id": e.order.order_id}
+        assert client.post(enroll, headers=headers, json={**payload, "order_id":"wrong"}).status_code == 409
+        assert not e.programs.list_enrollments(**scope, program_id=e.program["id"])
+        assert client.post(enroll, headers=headers, json=payload).json()["commercial_order_id"] == e.order.order_id
+        assert orders()[0]["lessons"][0]["content_ref"] == "Lesson text"
+        assert orders(1) == []
+        e.reversal["reversed"] = True
+        assert "lessons" not in orders()[0] and "checkout_url" not in orders()[0]
+
+
+def commercial_app(tmp_path, e, registry=None):
+    from adapters.api.fastapi.public_site_routes import register_public_site_routes
+    keys = PersistentApiKeyStore(path=tmp_path / "keys.json", pepper="commercial-phase18")
+    policy = ApiKeyPolicy(store=keys)
+    _, owner = policy.issue_owner_session(
+        tenant_id="tenant-a", business_id="business-a", subject="owner-a",
+    )
+    _, alien = policy.issue_owner_session(
+        tenant_id="tenant-a", business_id="business-b", subject="owner-b",
+    )
+    auth = AuthDependencyBundle(
+        auth_policy=CompositeAuthPolicy(api_key_policy=policy),
+        security_guard=ApiSecurityOwnerBundle.default(
+            audit_path=tmp_path / "security-audit.jsonl",
+        ).api_surface_guard,
+    )
+    router = APIRouter()
+    register_business_workspace_commercial_routes(
+        router=router, auth_bundle=auth, purchases=e.purchases,
+        checkout=e.checkout, settlement=e.settlement,
+    )
+    register_business_workspace_program_routes(
+        router=router, auth_bundle=auth, programs=e.programs,
+    )
+    if registry:
+        register_public_site_routes(router=router, enforce_public_security=lambda **kw: None, event_landing_registry=registry)
+    app = FastAPI()
+    app.include_router(router)
+    return app, owner, alien

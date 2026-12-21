@@ -398,6 +398,11 @@ def register_public_api_routes(
                 checkouts=commercial_checkout,
                 paid_access=commercial_paid_access,
             )
+            from application.commerce.phase18_commercial_ingress import CommercialIngressCoordinator
+            event_landing_registry.commercial_context = commercial_context
+            event_landing_registry.commercial_ingress = CommercialIngressCoordinator(
+                customers=canonical_customers, leads=commercial_purchases.leads,
+                conversations=commercial_context._conversations, messages=commercial_context._messages)
             from application.partner.registry import PartnerRegistry
 
             register_business_workspace_commercial_routes(

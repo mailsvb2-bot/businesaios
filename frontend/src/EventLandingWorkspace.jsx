@@ -418,8 +418,8 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
           <thead><tr><th>Заявка</th><th>Обращение</th><th>Оплата</th><th>Напоминания</th><th>Посещение</th></tr></thead>
           <tbody>{registrationLinks.map((row) => <tr key={row.registration_id}>
             <td>{row.registration_id.slice(-8)}</td>
-            <td>{row.inquiry.lead_id ? "Создано обращение" : "Без обращения"}</td>
-            <td>{row.payment.status === "not_requested" ? "Не запрашивалась" : row.payment.status}</td>
+            <td>{row.inquiry.lead_id ? <>Создано обращение <small>№ {row.inquiry.lead_id.slice(-8)}</small></> : "Без обращения"}</td>
+            <td>{({not_requested:"Не запрашивалась", paid:"Подтверждена", unconfirmed:"Не подтверждена"})[row.payment.status] || "Требует проверки"}</td>
             <td>{row.reminders.allowed ? <>Разрешены (согласие участника)
                 {published && !unavailable ? <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => prepareReminder(row.registration_id)}>Подготовить напоминание</button> : null}
                 <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => revokeReminder(row.registration_id)}>Удалить контакт</button>

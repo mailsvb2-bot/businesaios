@@ -52,6 +52,49 @@ async function participantRequest(endpoint, ticket, action, position) {
   return response.json();
 }
 
+function Material({ item }) {
+  const ref = item.content_ref;
+  if (!ref) return <p>Материал выдаёт организатор.</p>;
+  if (["text", "task"].includes(item.content_kind)) return <p style={{whiteSpace: "pre-wrap"}}>{ref}</p>;
+  return /^https:\/\//i.test(ref) ? <a href={ref} target="_blank" rel="noopener noreferrer">Открыть материал</a> : null;
+}
+
+function Purchases({ endpoint, ticket }) {
+  const [orders, setOrders] = useState(null);
+  const [status, setStatus] = useState("");
+  async function load() {
+    setOrders(null);
+    setStatus("Проверяем доступ…");
+    try {
+      const result = await participantRequest(endpoint, ticket, "purchases");
+      setOrders(result.orders);
+      setStatus(result.orders.length ? "" : "Для этой регистрации пока нет заказов.");
+    } catch { setStatus("Не удалось проверить покупки. Попробуйте ещё раз."); }
+  }
+  useEffect(() => {
+    const clear = () => { if (document.hidden) setOrders(null); };
+    document.addEventListener("visibilitychange", clear);
+    return () => document.removeEventListener("visibilitychange", clear);
+  }, []);
+  return <section className="event-ticket-actions">
+    <button type="button" className="ghost" disabled={status === "Проверяем доступ…"} onClick={load}>
+      {orders ? "Обновить покупки" : "Мои покупки и уроки"}
+    </button>
+    {status && <span role="status">{status}</span>}
+    {orders?.map((order, i) => <section key={i} style={{width: "100%"}}>
+      <h3>{order.title} · {order.amount_minor / (order.currency === "XTR" ? 1 : 100)} {order.currency}</h3>
+      {order.checkout_url ? <a href={order.checkout_url} target="_blank" rel="noopener noreferrer">Оплатить заказ</a>
+        : <p>{{pending:"Ждём подтверждения оплаты.", paid:"Оплата подтверждена. Организатор ещё не открыл уроки.",
+          available:"Доступ открыт", unavailable:"Доступ к заказу закрыт или требует проверки."}[order.status]}</p>}
+      {order.lessons?.map(lesson => <details key={lesson.position}>
+        <summary>{lesson.position}. {lesson.title}</summary>
+        <Material item={lesson} />
+        {lesson.materials.map(m => <div key={m.position}><strong>{m.title}</strong><Material item={m} /></div>)}
+      </details>)}
+    </section>)}
+  </section>;
+}
+
 function ParticipantPage({ endpoint, ticket, receipt, title }) {
   const [details, setDetails] = useState(null);
   const [error, setError] = useState("");
@@ -113,6 +156,7 @@ function ParticipantPage({ endpoint, ticket, receipt, title }) {
       </> : <p>Организатор сообщит подробности участия.</p>}
       {details.offer ? <button className="ghost" type="button" disabled={busy} onClick={() => request("offer")}>Посмотреть предложение</button> : null}
       {link ? <p role="status"><a href={link.url} referrerPolicy="no-referrer" rel="noopener noreferrer" target="_blank">{link.title}</a></p> : null}
+      <Purchases endpoint={endpoint} ticket={ticket} />
       <div className="event-ticket-actions">
         {details.reminders ? <button type="button" className="ghost" disabled={busy} onClick={() => request("revoke")}>Отозвать согласие на напоминания</button> : null}
         {cancel ? <>

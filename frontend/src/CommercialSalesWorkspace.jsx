@@ -371,6 +371,21 @@ export function CommercialSalesWorkspace({
     }
   };
 
+  const enrollBuyer = async (order) => {
+    if (busy || !order.current_payment_eligible || !order.provider_verified) return;
+    setBusy(true);
+    setNotice("");
+    setError("");
+    try {
+      const enrollment = await postJson(apiBase.replace(/\/$/, "") + "/business-workspace/programs/" +
+        encodeURIComponent(order.program_id) + "/enrollments", { customer_id: order.customer_id, order_id: order.order_id }, auth);
+      if (enrollment.commercial_order_id !== order.order_id || enrollment.customer_id !== order.customer_id ||
+          enrollment.program_id !== order.program_id) throw new Error();
+      setNotice("Клиент зачислен. Уроки доступны по личной ссылке участника в разделе «Мои покупки и уроки».");
+    } catch { setError("Зачисление по этому заказу не подтверждено. Проверьте оплату и действующие зачисления."); }
+    finally { setBusy(false); }
+  };
+
   const reconcilePayment = async (order) => {
     if (!apiKey || busy || !receiptIsOrder(order) ||
         (!checkoutLinks[order.order_id] && order.provider_verified !== true)) return;
@@ -448,7 +463,7 @@ export function CommercialSalesWorkspace({
               <option value="">Выберите реальное обращение</option>
               {leads.filter((lead) => lead.lifecycle_status === "active").map((lead) => (
                 <option key={lead.lead_id} value={lead.lead_id}>
-                  {lead.channel} · {lead.customer_id} · {lead.sales_stage || "новый"}
+                  {lead.channel === "event_registration" ? "Вебинар № " + lead.lead_id.slice(-8) : lead.channel} · {lead.customer_id} · {lead.sales_stage || "новый"}
                 </option>
               ))}
             </select>
@@ -588,6 +603,11 @@ export function CommercialSalesWorkspace({
                     <button type="button" className="ghost" disabled={busy}
                       onClick={() => void reconcilePayment(order)}>Сверить платёж с PSP</button>
                   ) : null}
+                  {order.provider_verified && order.current_payment_eligible && order.status === "active" &&
+                    leads.some(l => l.lead_id === order.lead_id && l.channel === "event_registration") ?
+                    <button className="primary" type="button" disabled={busy} onClick={() => enrollBuyer(order)}>
+                      Открыть участнику уроки
+                    </button> : null}
                   <p>Пока сервер не подтвердил PSP и исполнение, продажа не считается завершённой.</p>
                 </div>
               ) : null}

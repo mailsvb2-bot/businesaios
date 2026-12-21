@@ -81,12 +81,14 @@ def register_business_workspace_program_routes(
     async def enroll_program_customer(program_id: str, request: Request):
         tenant_id, business_id, actor_id = scope(request)
         body = await json_body(request)
-        if set(body) != {"customer_id"} or not isinstance(body.get("customer_id"), str):
+        if (set(body) - {"order_id"} != {"customer_id"} or not isinstance(body.get("customer_id"), str)
+                or ("order_id" in body and (not isinstance(body["order_id"], str) or not body["order_id"]))):
             raise HTTPException(status_code=422, detail="enrollment_fields_invalid")
         try:
             return programs.enroll_customer(
                 tenant_id=tenant_id, business_id=business_id, actor_id=actor_id,
                 program_id=program_id, customer_id=body["customer_id"],
+                **({"expected_order_id": body["order_id"]} if "order_id" in body else {}),
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
@@ -94,6 +96,7 @@ def register_business_workspace_program_routes(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except RuntimeError as exc:
             if str(exc) in {
+                "enrollment_order_mismatch", "commercial_enrollment_order_missing_or_ambiguous",
                 "enrollment_program_not_active", "enrollment_customer_not_active",
                 "enrollment_creation_in_progress", "program_paid_entitlement_not_verified",
             }:

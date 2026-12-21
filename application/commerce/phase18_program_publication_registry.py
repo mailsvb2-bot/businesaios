@@ -487,7 +487,7 @@ class ProgramPublicationRegistry:
 
     def enroll_customer(
         self, *, tenant_id: str, business_id: str, actor_id: str,
-        program_id: str, customer_id: str,
+        program_id: str, customer_id: str, expected_order_id: str | None = None,
     ) -> dict[str, object]:
         # No phantom customers or fabricated message delivery. Resolve the
         # customer through the existing canonical customer lifecycle owner.
@@ -510,6 +510,8 @@ class ProgramPublicationRegistry:
         ))
         for row in self._enrollments(**scope):
             if row["id"] == identity:
+                if expected_order_id is not None and row.get("commercial_order_id") != expected_order_id:
+                    raise RuntimeError("enrollment_order_mismatch")
                 self._require_program_access(**access_scope, program=program, enrollment=row)
                 return row
         self._require_program_access(**access_scope, program=program)
@@ -525,6 +527,8 @@ class ProgramPublicationRegistry:
         bind_order = getattr(self._paid_access_authority, "enrollment_order", None)
         if program.get("access_mode") == "paid" and callable(bind_order):
             row["commercial_order_id"] = bind_order(**access_scope)
+        if expected_order_id is not None and row.get("commercial_order_id") != expected_order_id:
+            raise RuntimeError("enrollment_order_mismatch")
         key = hash_scope_seed(
             "phase18_program_enrollment", tenant_id, business_id, program_id, customer_id,
         )
