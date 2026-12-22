@@ -116,7 +116,7 @@ def test_sales_ai_redacts_before_truncation_and_refuses_unapproved_modes():
             sa.parse_analysis(json.dumps({**GOOD, "reply": reply}))
 
 
-def test_scoped_consent_and_actual_inbound_to_owner_draft_button(flow, monkeypatch):
+def test_scoped_consent_and_actual_inbound_to_owner_draft_button(flow, monkeypatch, tmp_path):
     from application.business_flows import cockpit_sales, sales
     from application.business_flows.projection import flow_payloads
     from core.policies.telegram.router import handle
@@ -147,12 +147,16 @@ def test_scoped_consent_and_actual_inbound_to_owner_draft_button(flow, monkeypat
                    settings={"sales:business":{"business_id":"a"}}, callback_data=cb, callback_query_id="q")
     action,payload = validate_proposal_binding(handle(ctx,default_price_rub=990),ctx)
     assert action=="sales_pipeline@v1" and payload["op"]=="ai" and payload["business_id"]=="a"
-    assert "не отправлен клиенту" in flow.run(handle_sales_pipeline,**payload)[1]
+    handler = partial(handle_sales_pipeline, lead_idempotency_path=str(tmp_path/"lead-idempotency.jsonl"))
+    assert "не отправлен клиенту" in flow.run(handler,**payload)[1]
     assert len(calls)==1 and "записаться" in calls[0]["user"] and "a@example.org" not in calls[0]["user"]
     assert flow.effects.sent[-1]["track_payload"]["business_id"]=="a"
+    assert "уже сохранённый черновик" in flow.run(handler,**payload)[1]
+    assert len(calls)==1
+    assert flow.effects.sent[-1].get("track_payload") is None
     assert "выключен" in flow.run(handle_sales_pipeline,op="ai",arg=b[0]["lead_id"],business_id="b")[1]
     flow.run(handle_business_admin,op="setting",arg="sales_ai = off",business_id="a")
-    assert "выключен" in flow.run(handle_sales_pipeline,**payload)[1]
+    assert "выключен" in flow.run(handler,**payload)[1]
     assert len(calls)==1
 
 
@@ -192,3 +196,35 @@ def test_latest_inbound_never_falls_back_to_old_consent_or_owner_note():
     assert sa.normalize_setting("sales_ai","TRUE")=="on"
     with pytest.raises(ValueError):
         sa.normalize_setting("sales_ai_mode","unrestricted")
+
+
+def test_one_retained_message_claimed_once_by_concurrent_owners(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from application.business_flows.sales_ai_execution import reserve_source_draft
+    path = str(tmp_path/"lead-idempotency.jsonl")
+    def reserve(_):
+        return reserve_source_draft(path,"tenant","business","lead","a"*64)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert sum(pool.map(reserve, range(16)))==1
+    assert not reserve_source_draft(path,"tenant","business","lead","a"*64)
+    assert reserve_source_draft(path,"tenant","business","lead","b"*64)
+    assert reserve_source_draft(path,"tenant","another","lead","a"*64)
+    assert not reserve_source_draft(None,"tenant","business","lead","c"*64)
+
+
+def test_unknown_ai_outcome_is_not_replayed_from_same_inbound(flow,monkeypatch,tmp_path):
+    monkeypatch.setenv("LLM_PROVIDER","gigachat")
+    flow.run(handle_business_admin,op="setting",arg="sales_ai = on")
+    handler=partial(handle_sales_pipeline,lead_idempotency_path=str(tmp_path/"lead-idempotency.jsonl"))
+    flow.env.decision.correlation_id="message1"
+    flow.run(handler,op="inbound",arg="Хочу записаться",user_id="customer")
+    calls=[]
+    flow.effects.marketing_llm_complete=lambda **kw:(calls.append(kw) or {"ok":False})
+    assert "недоступен" in flow.run(handler,op="ai",arg="1")[1]
+    assert "Повтор автоматически не отправляется" in flow.run(handler,op="ai",arg="1")[1]
+    assert len(calls)==1
+    flow.env.decision.correlation_id="message2"
+    flow.run(handler,op="inbound",arg="Подскажите время",user_id="customer")
+    assert "недоступен" in flow.run(handler,op="ai",arg="1")[1]
+    assert len(calls)==2

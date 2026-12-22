@@ -970,7 +970,7 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
             ch = sl.add_note(st, arg)
             return done("📝 Заметка сохранена", ch)
         if op == "ai":
-            return catalog_ops._sales_ai(done, body, effects, st, arg, decision=env.decision, tenant_id=tenant_id, event_store=event_store)
+            return catalog_ops._sales_ai(done, body, effects, st, arg, decision=env.decision, tenant_id=tenant_id, event_store=event_store, lead_idempotency_path=lead_idempotency_path)
         if op == "card":
             lead = sl.pick(st, arg)
             notes = "\n".join(f"• {n}" for n in lead.notes) or "Заметок нет."

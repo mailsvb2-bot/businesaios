@@ -713,50 +713,10 @@ def partner_ai_draft(arg, known, settings, body, effects, env, *, send):
                  + ("\\n\\nКонтакты скрыты перед ИИ." if redacted else "")) if draft_text else "⚠️ ИИ не вернул текст.")
 
 
-def _sales_ai(send, body, effects, st, arg, *, decision, tenant_id, event_store):
-    """/lead_ai N | текст клиента -> draft reply note + optional stage button (never sent to the customer)."""
-    from application.business_flows import cockpit as cp
-    from application.business_flows import cockpit_sales as cs
-    ref, sep, text = (x.strip() for x in arg.partition("|"))
-    lead = sl.pick(st, ref)
-    scope = str(body.get("business_id") or "") or None
-    settings = sa.scoped_settings(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"), scope)
-    provider = env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
-    try:
-        mode = sa.egress_permit(settings, provider)
-    except PermissionError as exc:
-        return send(f"🔒 {exc}")
-    if not sep:
-        facts = projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1", business_id=scope)
-        text = sa.latest_customer_excerpt(facts if scope else [p for p in facts if not p.get("business_id")], lead.lead_id)
-        if not text:
-            return send("Последнего доступного сообщения клиента нет. Введите текст: /lead_ai ID | сообщение.")
-    clean, redacted = sa.prepare_text(text, mode=mode)
-    system, user = sa.prompt(lead, clean)
-    dec = decision
-    out = effects.marketing_llm_complete(
-        decision_id=str(dec.decision_id),
-        correlation_id=str(dec.correlation_id),
-        admin_id=str(body.get("user_id") or "owner"),
-        system=system,
-        user=user,
-    )
-    if not (isinstance(out, dict) and out.get("ok")):
-        return send("⚠️ ИИ сейчас недоступен, попробуйте позже.")
-    analysis = sa.parse_analysis(str(out.get("text") or ""))
-    note, event = sa.suggestion(lead, analysis)
-    rows = [[(cs.EVENT_LABELS[event], f"cpm:sales-ev:{lead.lead_id}:{event}")]] if event else []
-    rows.append([("💬 Карточка лида", f"cpm:sales-lead:{lead.lead_id}")])
-    from application.business_flows import ladder as ld
-
-    facts = projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="offer_ladder@v1", business_id=scope)
-    steps, _ = ld.replay(facts if scope else [p for p in facts if not p.get("business_id")])
-    offer = sa.verified_offer(steps, analysis)
-    flag = (f"\n\n🪜 Подходящий шаг лестницы: {offer['title']}" if offer else "") + (
-        "\n(контакты скрыты перед отправкой в ИИ)" if redacted else ""
-    )
-    text = f"🤖 {lead.name}: черновик ответа (не отправлен клиенту)\n\n{analysis['reply']}{flag}"
-    return send(text, note, cp.markup(rows))
+def _sales_ai(send, body, effects, st, arg, *, decision, tenant_id, event_store, lead_idempotency_path=None):
+    from application.business_flows.sales_ai_execution import draft_reply
+    return draft_reply(send, body, effects, st, arg, decision=decision, tenant_id=tenant_id,
+                       event_store=event_store, idempotency_path=lead_idempotency_path)
 
 
 def _commerce(done, body, st, op, arg, *, tenant_id, event_store):

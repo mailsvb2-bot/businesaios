@@ -10,6 +10,7 @@ Pure policy around one LLM call that the executor makes through the existing
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from typing import Any
@@ -52,13 +53,28 @@ def normalize_setting(key: str, value: str) -> str:
     raise ValueError("sales_ai: on | off; sales_ai_mode: redacted | standard | no_cloud")
 
 
-def latest_customer_excerpt(facts: list[dict[str, Any]], lead_id: str) -> str:
-    """Never use owner notes, another lead, or a previous opted-out message."""
+def latest_customer_evidence(facts: list[dict[str, Any]], lead_id: str) -> tuple[str, str]:
+    """The latest inbound only, with an opaque receipt bound to this lead."""
     for fact in reversed(facts):
         if fact.get("step") == "lead_inbound" and fact.get("lead_id") == lead_id:
             note = str(fact.get("note") or "")
-            return note.removeprefix("💬 ").strip() if note.startswith("💬 ") else ""
-    return ""
+            key = str(fact.get("dedupe_key") or "")
+            digest = hashlib.sha256(f"{lead_id}:{key}".encode()).hexdigest() if key else ""
+            return (note.removeprefix("💬 ").strip() if note.startswith("💬 ") else ""), digest
+    return "", ""
+
+
+def latest_customer_excerpt(facts: list[dict[str, Any]], lead_id: str) -> str:
+    """Never use owner notes, another lead, or a previous opted-out message."""
+    return latest_customer_evidence(facts, lead_id)[0]
+
+
+def prior_source_draft(facts: list[dict[str, Any]], lead_id: str, receipt: str) -> str:
+    if not receipt:
+        return ""
+    return next((str(f.get("ai_draft_reply") or "") for f in reversed(facts)
+                 if f.get("step") == "lead_note" and f.get("lead_id") == lead_id
+                 and f.get("ai_source_digest") == receipt), "")
 
 
 def egress_permit(settings: dict[str, str], provider: str) -> str:
