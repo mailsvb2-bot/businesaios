@@ -114,3 +114,81 @@ def test_sales_ai_redacts_before_truncation_and_refuses_unapproved_modes():
     for reply in (42, "https://example.test"):
         with pytest.raises(ValueError):
             sa.parse_analysis(json.dumps({**GOOD, "reply": reply}))
+
+
+def test_scoped_consent_and_actual_inbound_to_owner_draft_button(flow, monkeypatch):
+    from application.business_flows import cockpit_sales, sales
+    from application.business_flows.projection import flow_payloads
+    from core.policies.telegram.router import handle
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+    from tests.unit.telegram_p1a._support import make_ctx, validate_proposal_binding
+
+    _open_business(flow, "a")
+    _open_business(flow, "b")
+    monkeypatch.setenv("LLM_PROVIDER", "yandexgpt")
+    monkeypatch.setenv("BAI_SALES_BUSINESS_SCOPE_REQUIRED", "1")
+    calls = []
+    flow.effects.marketing_llm_complete = lambda **kw: (calls.append(kw) or {"ok": True, "text":json.dumps(GOOD)})
+    flow.run(handle_business_admin, op="setting", arg="sales_ai = on", business_id="a")
+    flow.run(handle_business_admin, op="setting", arg="sales_ai = off", business_id="b")
+    assert "sales_ai = on" in flow.run(handle_business_admin, op="setting", arg="", business_id="a")[1]
+    assert "sales_ai = off" in flow.run(handle_business_admin, op="setting", arg="", business_id="b")[1]
+    for business, uid, content in (("a","customer-a","Хочу записаться, a@example.org"),
+                                  ("b","customer-b","Личное сообщение второго бизнеса")):
+        flow.env.decision.correlation_id = "inbound-" + business
+        flow.run(handle_sales_pipeline, op="inbound", arg=content, user_id=uid, business_id=business)
+    a = flow_payloads(flow.store,tenant_id="t1",event_type="sales_pipeline@v1",business_id="a")
+    b = flow_payloads(flow.store,tenant_id="t1",event_type="sales_pipeline@v1",business_id="b")
+    assert "note" in a[0] and "note" not in b[0]
+    lead = a[0]["lead_id"]
+    _, rows = cockpit_sales.screen("sales-lead",(lead,),sales.replay(a),now_ms=NOW)
+    cb = next(value for row in rows for _, value in row if "sales:do:ai:" in value)
+    ctx = make_ctx(user_id="u1",tenant="t1",roles=["owner"], product={"product_id":"organization_platform"},
+                   settings={"sales:business":{"business_id":"a"}}, callback_data=cb, callback_query_id="q")
+    action,payload = validate_proposal_binding(handle(ctx,default_price_rub=990),ctx)
+    assert action=="sales_pipeline@v1" and payload["op"]=="ai" and payload["business_id"]=="a"
+    assert "не отправлен клиенту" in flow.run(handle_sales_pipeline,**payload)[1]
+    assert len(calls)==1 and "записаться" in calls[0]["user"] and "a@example.org" not in calls[0]["user"]
+    assert flow.effects.sent[-1]["track_payload"]["business_id"]=="a"
+    assert "выключен" in flow.run(handle_sales_pipeline,op="ai",arg=b[0]["lead_id"],business_id="b")[1]
+    flow.run(handle_business_admin,op="setting",arg="sales_ai = off",business_id="a")
+    assert "выключен" in flow.run(handle_sales_pipeline,**payload)[1]
+    assert len(calls)==1
+
+
+def test_stale_ai_button_and_consent_write_after_role_revocation_fail_closed(flow, monkeypatch):
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+
+    _open_business(flow,"a")
+    _open_business(flow,"b")
+    monkeypatch.setenv("BAI_BUSINESS_ROLE_BINDINGS_ENABLED","1")
+    monkeypatch.setenv("BAI_SALES_BUSINESS_SCOPE_REQUIRED","1")
+    monkeypatch.setenv("LLM_PROVIDER","gigachat")
+    flow.run(handle_business_admin,op="setting",arg="sales_ai = on",business_id="a")
+    flow.run(handle_sales_pipeline,op="add",arg="Клиент | сайт",business_id="a")
+    calls=[]
+    flow.effects.marketing_llm_complete=lambda **kw: (calls.append(kw) or {"ok":True,"text":json.dumps(GOOD)})
+    def grant(enabled):
+        flow.store.events.append({"tenant_id":"t1","user_id":"u1","timestamp_ms":len(flow.store.events),
+                                  "event_type":"admin_role_set","payload":{"target_user_id":"employee",
+                                  "role":"owner","business_id":"a","enabled":enabled}})
+    grant(True)
+    assert "не отправлен клиенту" in flow.run(handle_sales_pipeline,user_id="employee",op="ai",
+        arg="1 | Нужен звонок",business_id="a")[1]
+    grant(False)
+    assert "не отправлен клиенту" not in flow.run(handle_sales_pipeline,user_id="employee",op="ai",
+        arg="1 | Нужен звонок",business_id="a")[1]
+    assert "Выберите" in flow.run(handle_business_admin,user_id="employee",op="setting",arg="sales_ai = off",business_id="a")[1]
+    assert len(calls)==1
+    assert "sales_ai = on" in flow.run(handle_business_admin,op="setting",arg="",business_id="a")[1]
+
+
+def test_latest_inbound_never_falls_back_to_old_consent_or_owner_note():
+    facts=[{"step":"lead_inbound","lead_id":"a","note":"💬 old customer text"},
+           {"step":"lead_note","lead_id":"a","text":"owner note"},
+           {"step":"lead_inbound","lead_id":"b","note":"💬 other customer"}]
+    assert sa.latest_customer_excerpt(facts,"a")=="old customer text"
+    assert sa.latest_customer_excerpt([*facts,{"step":"lead_inbound","lead_id":"a"}],"a")==""
+    assert sa.normalize_setting("sales_ai","TRUE")=="on"
+    with pytest.raises(ValueError):
+        sa.normalize_setting("sales_ai_mode","unrestricted")

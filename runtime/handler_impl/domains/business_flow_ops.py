@@ -24,6 +24,7 @@ from application.organization.registry import business_timezone
 from application.business_flows import admin as ad
 from application.business_flows import followup_execution
 from application.business_flows import sales as sl
+from application.business_flows import sales_ai as sa
 from application.organization.registry import active_businesses
 from core.admin import roles_read_model as rr
 from runtime.execution.context import current_execution_business_id
@@ -265,50 +266,12 @@ def handle_partners(payload, effects, env, *, event_store):
         [{"text": "⬅️ Главное меню", "callback_data": "menu_main"}],
     ]}
     if op == "ai_draft":
-        # Owner-initiated draft only; no partner send, no price acceptance.
-        from application.business_flows import admin as admin_flows
-        from application.business_flows import sales_ai as sales_ai_policy
-        from runtime.platform.config.env_flags import env_str
-
-        ref, sep, incoming = arg.partition("|")
-        ref, incoming = ref.strip(), incoming.strip()
-        if ref not in known or not sep or not incoming:
-            return send_tracked(body, effects, env,
-                                text="Формат: /partner_ai ID | сообщение партнёра",
-                                event_type=None, event_payload=None, reply_markup=partner_markup)
-        settings = admin_flows.replay(flow_payloads(
-            event_store, tenant_id=tenant_id, event_type="business_admin@v1"
-        )).settings
-        provider = env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
-        try:
-            mode = sales_ai_policy.egress_permit(settings, provider)
-            clean, redacted = sales_ai_policy.prepare_text(incoming, mode=mode)
-        except PermissionError as exc:
-            return send_tracked(body, effects, env, text=f"🔒 {exc}",
-                                event_type=None, event_payload=None, reply_markup=partner_markup)
-        candidate = known[ref]
-        system = (
-            "Ты помощник владельца бизнеса по партнёрствам. Подготовь один краткий "
-            "вежливый черновик ответа на русском языке. Никогда не обещай деньги, "
-            "процент, скидку, публикацию или заключение сделки. Не утверждай, "
-            "что цена одобрена. Если спрашивают о цене, запроси точные условия "
-            "и скажи, что решение принимает владелец. Не выдумывай факты."
-        )
-        result = effects.marketing_llm_complete(
-            decision_id=str(env.decision.decision_id),
-            correlation_id=str(env.decision.correlation_id),
-            admin_id=str(body.get("user_id") or "owner"),
-            system=system,
-            user=f"Кандидат: {candidate.name[:120]}\nВходящее сообщение: {clean[:1000]}",
-        )
-        if not isinstance(result, dict) or not result.get("ok"):
-            message = "⚠️ ИИ-провайдер недоступен. Письмо не отправлено."
-        else:
-            draft_text = str(result.get("text") or "").strip()[:2500]
-            message = ("🤖 Черновик ответа партнёру (НЕ отправлен):\\n\\n" + draft_text
-                       + ("\\n\\nКонтакты скрыты перед ИИ." if redacted else "")) if draft_text else "⚠️ ИИ не вернул текст."
-        return send_tracked(body, effects, env, text=message,
-                            event_type=None, event_payload=None, reply_markup=partner_markup)
+        scope = _sales_ai_scope(body, event_store, tenant_id)
+        settings = sa.scoped_settings(flow_payloads(event_store, tenant_id=tenant_id,
+            event_type="business_admin@v1"), scope) if scope is not None else {}
+        return catalog_ops.partner_ai_draft(arg, known, settings, body, effects, env,
+            send=lambda text: send_tracked(body, effects, env, text=text,
+                event_type=None, event_payload=None, reply_markup=partner_markup))
     if op in {"quote", "quotes", "approve_quote", "reject_quote"}:
         return catalog_ops.partner_quote_flow(
             op, arg, facts, known, partner_markup, tenant_id=tenant_id,
@@ -530,6 +493,20 @@ def _bind_publication_business(body, event_store, tenant_id):
     return True
 
 
+def _sales_ai_scope(body, event_store, tenant_id):
+    """Reuse the signed business and current role authority; empty is legacy only."""
+    active = active_businesses(event_store, tenant_id=tenant_id)
+    requested = str(body.get("business_id") or current_execution_business_id() or "").strip()
+    if active and not requested:
+        allowed = member_businesses(event_store, tenant_id=tenant_id, actor=required_str(body, "user_id"))
+        requested = next(iter(allowed)) if len(allowed) == 1 else ""
+    body["business_id"] = requested
+    if not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage"):
+        return None
+    return requested if (requested in member_businesses(event_store, tenant_id=tenant_id, actor=required_str(body, "user_id"))
+                         if active else not requested) else None
+
+
 def handle_business_admin(payload, effects, env, *, event_store, settings_gateway=None, organization_idempotency_path=None, now_ms: int | None = None, vault=None):
     """Owner admin ops (settings, autopilot, prices, recorded payments/refunds, approvals)."""
 
@@ -597,13 +574,24 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
             return done(f"🔌 Не получилось: {exc}")
     try:
         if op == "setting":
+            key = arg.partition("=")[0].strip().casefold()
+            if key in sa.SALES_AI_SETTINGS or "=" not in arg:
+                scope = _sales_ai_scope(body, event_store, tenant_id)
+                settings = sa.scoped_settings(admin_facts, scope) if scope is not None else {}
+                if key in sa.SALES_AI_SETTINGS and "=" in arg:
+                    if scope is None:
+                        return done("Выберите доступный бизнес через /sales_business.")
+                    ch = ad.set_setting(st, arg)
+                    ch["value"] = sa.normalize_setting(ch["key"], ch["value"])
+                    return done(f"⚙️ {ch['key']} = {ch['value']}", {**ch, **({"business_id": scope} if scope else {})})
             if projection.bookings_business_scope_required() and ("=" not in arg or arg.partition("=")[0].strip().casefold() == "offer_url"):
                 if gate := _booking_gate(body, effects, env, event_store, op):
                     return gate
                 scope = body["business_id"]
                 st = ad.replay([p for p in admin_facts if p.get("key") != "offer_url" or p.get("business_id") == scope])
             if "=" not in arg:
-                return done("\n".join(f"{k} = {v}" for k, v in sorted(st.settings.items())) or "⚙️ Настроек пока нет.")
+                visible = {**{k: v for k, v in st.settings.items() if k not in sa.SALES_AI_SETTINGS}, **settings}
+                return done("\n".join(f"{k} = {v}" for k, v in sorted(visible.items())) or "⚙️ Настроек пока нет.")
             ch = ad.set_setting(st, arg)
             if ch["key"] == "offer_url" and body.get("business_id"):
                 ch["business_id"] = body["business_id"]
@@ -918,7 +906,14 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
             return pick("Выберите бизнес для продаж:") if op != "inbound" else send_tracked(
                 body, effects, env, text=str(body.get("reply") or "Спасибо, сообщение получено.")[:1000],
                 event_type=None, event_payload=None)
-    st = sl.replay(flow_payloads(event_store, tenant_id=tenant_id, business_id=business_id, event_type="sales_pipeline@v1"))
+    if op == "ai":
+        scope = _sales_ai_scope(body, event_store, tenant_id)
+        if scope is None or not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="sales"):
+            return send_tracked(body, effects, env, text="ИИ недоступен: выберите бизнес с правом продаж.",
+                                event_type=None, event_payload=None)
+        business_id = scope or None
+    sales_facts = flow_payloads(event_store, tenant_id=tenant_id, business_id=business_id, event_type="sales_pipeline@v1")
+    st = sl.replay([p for p in sales_facts if not p.get("business_id")] if op == "ai" and not business_id else sales_facts)
     if body.pop("input_session", None) is True:  # one-shot «Продажи» button input: consumed by this decision
         effects.set_user_setting(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
                                  tenant_id=tenant_id, user_id=required_str(body, "user_id"), key="sales:input", value={})

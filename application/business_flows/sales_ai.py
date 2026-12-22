@@ -34,6 +34,33 @@ SYSTEM = (
 )
 
 
+SALES_AI_SETTINGS = frozenset({"sales_ai", "sales_ai_mode"})
+
+
+def scoped_settings(facts: list[dict[str, Any]], business_id: str | None) -> dict[str, str]:
+    """The existing durable setting facts are the only consent source."""
+    return {str(p["key"]): str(p["value"]) for p in facts if p.get("step") == "setting_set"
+            and p.get("key") in SALES_AI_SETTINGS and str(p.get("business_id") or "") == (business_id or "")}
+
+
+def normalize_setting(key: str, value: str) -> str:
+    value = value.strip().casefold()
+    if key == "sales_ai" and value in {"on", "1", "true", "off", "0", "false"}:
+        return "on" if value in {"on", "1", "true"} else "off"
+    if key == "sales_ai_mode" and value in MODES:
+        return value
+    raise ValueError("sales_ai: on | off; sales_ai_mode: redacted | standard | no_cloud")
+
+
+def latest_customer_excerpt(facts: list[dict[str, Any]], lead_id: str) -> str:
+    """Never use owner notes, another lead, or a previous opted-out message."""
+    for fact in reversed(facts):
+        if fact.get("step") == "lead_inbound" and fact.get("lead_id") == lead_id:
+            note = str(fact.get("note") or "")
+            return note.removeprefix("💬 ").strip() if note.startswith("💬 ") else ""
+    return ""
+
+
 def egress_permit(settings: dict[str, str], provider: str) -> str:
     """Donor sales_ai_analysis_egress_permit: returns data mode or raises PermissionError."""
     if settings.get("sales_ai", "off").strip().casefold() not in ("on", "1", "true"):

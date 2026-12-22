@@ -87,7 +87,7 @@ def screen(action: str, args: tuple[str, ...], st: Any, *, now_ms: int) -> tuple
         if lead.stage not in CLOSED:  # «Продажи» input flow (same /lead_note, /lead_next, /lead_assign ops)
             rows.append([("📝 Заметка", f"sales:in:note:{lead.lead_id}"),
                          ("⏰ Следующий контакт", f"sales:in:next:{lead.lead_id}")])
-            rows.append([("👤 Назначить ответственного", f"sales:in:assign:{lead.lead_id}")])
+            rows.append([("👤 Назначить ответственного", f"sales:in:assign:{lead.lead_id}"), ("🤖 ИИ-черновик", f"sales:do:ai:{lead.lead_id}")])
         if lead.followup_id or lead.followup_pending_id:
             rows.append([("✉️ Статус напоминания", f"sales:do:followup:{lead.lead_id}")])
             if lead.followup_id:

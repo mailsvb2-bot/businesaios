@@ -212,7 +212,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if op == "programs" or action == "event_series@v1" and op in {"brand", "studio", "studio_note", "stage_visual", "gen", "content_mode"}:
         scope = trusted_sales_business_scope(ctx)
         cap = 2400 if op == "programs" else 800
-    if action == "event_series@v1" or op == "setting":
+    if action == "event_series@v1" or op in {"setting", "ai_draft"}:
         scope = trusted_sales_business_scope(ctx, owner=owner_only)
     if action in {"event_series@v1", "business_admin@v1"}:
         scope.update(native)
@@ -237,7 +237,7 @@ LIST_BUTTONS = {  # callback -> sales_pipeline op (same as the command)
     "sales:menu": "list", "sales:leads": "list", "sales:due": "due", "sales:followups": "followup",
     "sales:handoffs": "handoffs", "sales:closed": "closed",
 }
-LEAD_BUTTONS = {"claim": "claim", "card": "card", "take": "assign", "followup": "followup", "followup_cancel": "followup_cancel"}  # sales:do:<op>:<lead_id>
+LEAD_BUTTONS = {"ai": "ai", "claim": "claim", "card": "card", "take": "assign", "followup": "followup", "followup_cancel": "followup_cancel"}  # sales:do:<op>:<lead_id>
 INPUT_PROMPTS = {  # sales:in:<op>[:<lead_id>] -> prompt
     "add": "➕ Новый лид. Отправьте одним сообщением: Имя | источник\nНапример: Анна | Instagram",
     "note": "📝 Напишите текст заметки к лиду.",
