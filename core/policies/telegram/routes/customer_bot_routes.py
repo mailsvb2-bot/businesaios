@@ -12,7 +12,7 @@ from typing import Any
 
 from core.policies.telegram.context import TelegramCtx, trusted_sales_business_scope
 from core.policies.telegram.helpers import ProposedAction, propose, propose_message
-from core.policies.telegram.routes.business_flow_routes import BUSINESS_FLOW_COMMANDS
+from core.policies.telegram.routes.business_flow_routes import BUSINESS_FLOW_COMMANDS, booking_deeplink
 
 # Literal mirror of application.business_flows.bot_gateway.SESSION_SOURCE (core must not import application).
 CUSTOMER_SOURCE = "customer_bot_update"
@@ -26,12 +26,6 @@ _MENU_HINTS = {"/slots": "свободные слоты", "/book": "записа
 
 def is_customer_session(session: Any) -> bool:
     return isinstance(session, dict) and session.get("source") == CUSTOMER_SOURCE
-
-
-def _bot(ctx: TelegramCtx) -> dict[str, Any]:
-    session = getattr(getattr(ctx, "state", None), "session", None) or {}
-    bot = session.get("customer_bot") if isinstance(session, dict) else None
-    return bot if isinstance(bot, dict) else {}
 
 
 def customer_menu_text(bot: dict[str, Any]) -> str:
@@ -51,17 +45,17 @@ def customer_menu_text(bot: dict[str, Any]) -> str:
 
 def handle_customer_bot(ctx: TelegramCtx, *, user_id: str) -> ProposedAction:
     """Always returns an action: a customer bot never falls through to the owner brain."""
-    bot = _bot(ctx)
+    session = getattr(getattr(ctx, "state", None), "session", None) or {}
+    bot = session.get("customer_bot") if isinstance(session, dict) else {}
+    bot = bot if isinstance(bot, dict) else {}
     cmd = str(ctx.cmd or "")
     args = str(ctx.args or "").strip()
 
     def pm(text: str) -> ProposedAction:
         return propose_message(user_id=user_id, text=text, callback_query_id=ctx.callback_query_id)
 
-    if cmd == "/start" and args.startswith("cpa_"):
-        return propose("bookings@v1", {"user_id": user_id, "op": "promo_open", "arg": args[:64], **trusted_sales_business_scope(ctx, owner=False)})
-    if cmd == "/start" and args.startswith("ecv_"):
-        return propose("bookings@v1", {"user_id": user_id, "op": "channel_verify", "arg": args[:200], **trusted_sales_business_scope(ctx, owner=False)})
+    if cmd == "/start" and args.startswith(("cpa_", "ecv_")):
+        return booking_deeplink(ctx, user_id, args, {})
     route = BUSINESS_FLOW_COMMANDS.get(cmd)
     if route is not None:
         action, op, owner_only = route
@@ -70,7 +64,6 @@ def handle_customer_bot(ctx: TelegramCtx, *, user_id: str) -> ProposedAction:
         if action == "partners@v1" and op in {"join", "message_in", "stop"}:
             if len(args) > 2000:
                 return pm("Сообщение слишком длинное (максимум 2000 символов). Не сохранено.")
-            session = getattr(ctx.state, "session", None) or {}
             return propose(action, {"user_id": user_id, "op": op, "arg": args,
                                    "channel": str(session.get("channel") or "telegram"),
                                    "source_chat_id": str(session.get("messaging_chat_id") or

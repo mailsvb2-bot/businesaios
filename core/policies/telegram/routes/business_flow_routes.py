@@ -97,6 +97,12 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
 }
 
 
+def booking_deeplink(ctx, user_id, args, route):
+    promo = args.startswith("cpa_")
+    return propose("bookings@v1", {"user_id": user_id, "op": "promo_open" if promo else "channel_verify",
+                                  "arg": args[:64 if promo else 200], **trusted_sales_business_scope(ctx, owner=False), **route})
+
+
 def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAction | None:
     session = getattr(getattr(ctx, "state", None), "session", None) or {}
     if session.get("source") == "external_product_webhook":  # pre-authenticated HTTP ingress
@@ -114,6 +120,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     ack = {"callback_query_id": cbq} if cbq else {}  # stop the Telegram button spinner
     native = {"channel": session["channel"]} if session.get("channel") in {"vk", "max"} else {}
     ack.update(native)
+    booking_route = {"channel": str(session["channel"]), "provider_account_id": str(session.get("verified_provider_account_id") or "")} if session.get("channel") not in (None, "", "telegram") else {}
     if re.fullmatch(r"pev:(?:(live|room|links|offers|revoke|leave|cancel|leave_yes|cancel_yes):[a-zA-Z0-9_-]{32}|"
                     r"limits:[a-zA-Z0-9_-]{32}(?::(?:all|[1-4]|telegram|vk|max):[0-9]{1,9})?|"
                     r"send:[a-zA-Z0-9_-]{32}:[a-f0-9]{20}|(?:allow|offer):[a-zA-Z0-9_-]{32}:[a-f0-9]{16})", data):
@@ -179,10 +186,8 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
             "business_ops_summary@v1",
             {"user_id": user_id, "op": "cockpit", "arg": f"cpm:customers:{q}" if q else "cpm:customers"},
         )
-    if ctx.cmd == "/start" and args.startswith("cpa_"):  # promotion deep link -> verified opened touch
-        return propose("bookings@v1", {"user_id": user_id, "op": "promo_open", "arg": args[:64], **trusted_sales_business_scope(ctx, owner=False)})
-    if ctx.cmd == "/start" and args.startswith("ecv_"):  # booking messenger verification link
-        return propose("bookings@v1", {"user_id": user_id, "op": "channel_verify", "arg": args[:200], **trusted_sales_business_scope(ctx, owner=False)})
+    if ctx.cmd == "/start" and args.startswith(("cpa_", "ecv_")):
+        return booking_deeplink(ctx, user_id, args, booking_route)
     if ctx.cmd == "/delete_my_data" and session.get("channel") not in (None, "", "telegram"):
         return None  # External identities require verified account linkage before erasure.
     route = BUSINESS_FLOW_COMMANDS.get(str(ctx.cmd or ""))
@@ -203,6 +208,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or scoped else {}
     if action == "bookings@v1":  # P5-7: owner ops may use the stored selection; customer ops verified ingress only
         scope = trusted_sales_business_scope(ctx, owner=owner_only or op == "home_owner")
+        scope.update(booking_route)
     if op == "programs" or action == "event_series@v1" and op in {"brand", "studio", "studio_note", "stage_visual", "gen", "content_mode"}:
         scope = trusted_sales_business_scope(ctx)
         cap = 2400 if op == "programs" else 800

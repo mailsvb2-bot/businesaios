@@ -12,7 +12,7 @@ from application.business_flows import native_channels as nc
 from application.business_flows import owner_panels as op_
 from application.business_flows import promotions as pm
 from application.business_flows import sales as sl
-from application.business_flows.projection import flow_payloads, flow_rows
+from application.business_flows.projection import bookings_business_scope_required, flow_payloads, flow_rows
 from application.organization.registry import OrganizationRegistry, business_organization
 from runtime.messaging_policy_alert_subscriptions.settings_key import SETTING_KEY
 from runtime.messaging_policy_alert_subscriptions.settings_value_builder import canonical_alert_subscriptions_value
@@ -448,10 +448,14 @@ def channel_reminder_copies(effects, env, body, facts, bk, slot, minutes, label,
     tenant_id = str(body.get("tenant_id") or "")
     business_id = str(body.get("business_id") or tenant_id)
     for (sid, cid, plat), subject in sorted(ec.channels(facts).items()):
-        if sid != slot.slot_id or cid != slot.customer_id or plat not in ("vk", "max"):
+        if sid != slot.slot_id or cid != slot.customer_id or plat not in ("vk", "max") or subject == slot.customer_id or (bk.booking_native_route(cid) and not bookings_business_scope_required()):
             continue
-        subject = subject.split(":", 1)[1] if subject.startswith(plat + ":") else subject
-        native = {"provider_key": f"{plat}_messaging", "business_id": business_id}
+        route = bk.booking_native_route(subject)
+        if (route and (route[0] != plat or not (body.get("business_id") and bookings_business_scope_required()))) or (not route and subject.count(":") >= 2):
+            continue
+        subject = route[2] if route else (subject.split(":", 1)[1] if subject.startswith(plat + ":") else subject)
+        native = {"provider_key": f"{plat}_messaging", "business_id": business_id,
+                  **({"provider_account_id": route[1], **({"chat_id": ""} if plat == "max" else {})} if route else {})}
         if plat == "vk":
             seed = f"{slot.slot_id}:{minutes}:{subject}".encode()
             native.update(peer_id=subject, random_id=int(hashlib.sha256(seed).hexdigest()[:8], 16))

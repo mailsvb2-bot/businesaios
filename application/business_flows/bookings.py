@@ -7,6 +7,7 @@ this module never schedules or sends anything itself.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -99,29 +100,27 @@ def upcoming(
     return sorted(rows, key=lambda s: (s.starts_at_ms, s.slot_id))
 
 
+def _parse_start(parts: list[str], tz: str) -> int:
+    try:
+        return int(datetime.strptime(" ".join(parts[:2]), "%Y-%m-%d %H:%M").replace(tzinfo=ZoneInfo(tz)).timestamp() * 1000)
+    except ValueError as exc:
+        raise ValueError("slot_datetime_invalid") from exc
+
+
 def parse_slot(arg: str, *, now_ms: int, tz: str = "Europe/Moscow") -> dict[str, Any]:
     """``YYYY-MM-DD HH:MM [minutes] title`` in the business timezone."""
     parts = str(arg or "").split()
     if len(parts) < 3:
         raise ValueError("slot_format: /add_slot 2026-10-30 15:00 60 Название")
-    try:
-        start = datetime.strptime(f"{parts[0]} {parts[1]}", "%Y-%m-%d %H:%M").replace(tzinfo=ZoneInfo(tz))
-    except ValueError as exc:
-        raise ValueError("slot_datetime_invalid") from exc
+    starts_at_ms = _parse_start(parts, tz)
     duration, rest = (int(parts[2]), parts[3:]) if parts[2].isdigit() else (60, parts[2:])
     title = " ".join(rest).strip()[:120]
-    starts_at_ms = int(start.timestamp() * 1000)
     if not title or not 5 <= duration <= MAX_DURATION_MIN:
         raise ValueError("slot_title_or_duration_invalid")
     if starts_at_ms <= now_ms:
         raise ValueError("slot_in_past")
-    return {
-        "step": "slot_opened",
-        "slot_id": stable_id("slot", starts_at_ms, title),
-        "title": title,
-        "starts_at_ms": starts_at_ms,
-        "duration_min": duration,
-    }
+    return dict(step="slot_opened", slot_id=stable_id("slot", starts_at_ms, title), title=title,
+                starts_at_ms=starts_at_ms, duration_min=duration)
 
 
 def parse_sessions(arg: str, *, now_ms: int, tz: str = "Europe/Moscow") -> list[dict[str, Any]]:
@@ -134,20 +133,9 @@ def parse_sessions(arg: str, *, now_ms: int, tz: str = "Europe/Moscow") -> list[
         raise ValueError("sessions_count_invalid")
     first = parse_slot(" ".join(parts[:3] + parts[4:]), now_ms=now_ms, tz=tz)
     series = stable_id("series", first["starts_at_ms"], first["title"], count)
-    out = []
-    for i in range(count):
-        at = first["starts_at_ms"] + i * 86_400_000
-        out.append(
-            dict(
-                first,
-                slot_id=stable_id("slot", at, first["title"], series),
-                starts_at_ms=at,
-                series_id=series,
-                position=i + 1,
-                session_count=count,
-            )
-        )
-    return out
+    times = (first["starts_at_ms"] + i * 86_400_000 for i in range(count))
+    return [dict(first, slot_id=stable_id("slot", at, first["title"], series), starts_at_ms=at,
+                 series_id=series, position=i+1, session_count=count) for i, at in enumerate(times)]
 
 
 def edit(slot: Slot | None, arg: str) -> dict[str, Any]:
@@ -171,23 +159,29 @@ def reschedule(slot: Slot | None, arg: str, *, now_ms: int, tz: str = "Europe/Mo
     parts = str(arg or "").split()
     if len(parts) != 2:
         raise ValueError("reschedule_format: /reschedule_slot N 2026-10-30 15:00")
-    try:
-        start = datetime.strptime(f"{parts[0]} {parts[1]}", "%Y-%m-%d %H:%M").replace(tzinfo=ZoneInfo(tz))
-    except ValueError as exc:
-        raise ValueError("slot_datetime_invalid") from exc
-    at = int(start.timestamp() * 1000)
+    at = _parse_start(parts, tz)
     if at <= now_ms:
         raise ValueError("slot_in_past")
     if at == slot.starts_at_ms:
         raise ValueError("slot_time_unchanged")
-    return {
-        "step": "slot_rescheduled",
-        "slot_id": slot.slot_id,
-        "starts_at_ms": at,
-        "previous_starts_at_ms": slot.starts_at_ms,
-        "revision": slot.revision + 1,
-        "reminders_at_ms": [ms for ms, _ in reminder_plan(replace(slot, starts_at_ms=at), now_ms=now_ms)],
-    }
+    return dict(step="slot_rescheduled", slot_id=slot.slot_id, starts_at_ms=at,
+                previous_starts_at_ms=slot.starts_at_ms, revision=slot.revision+1,
+                reminders_at_ms=[ms for ms, _ in reminder_plan(replace(slot, starts_at_ms=at), now_ms=now_ms)])
+
+
+_NATIVE_BOOKING_ID = re.compile(r"(vk|max):([1-9][0-9]*):([1-9][0-9]*)")
+
+
+def booking_customer_key(user_id: str, channel: str, account: str = "") -> str:
+    """Provider-scoped identity, retaining historical Telegram ownership."""
+    key = user_id if channel in ("", "telegram") else f"{channel}:{account}:{user_id}"
+    if channel in ("", "telegram") and key.startswith(("vk:", "max:", "cp:")) or channel not in ("", "telegram") and not booking_native_route(key):
+        raise ValueError("booking_identity_unverified")
+    return key
+
+
+def booking_native_route(customer_id: str) -> tuple[str, str, str] | None:
+    return match.groups() if (match := _NATIVE_BOOKING_ID.fullmatch(customer_id)) else None
 
 
 def book(slots: dict[str, Slot], slot: Slot | None, *, customer_id: str, now_ms: int) -> dict[str, Any]:
@@ -195,37 +189,29 @@ def book(slots: dict[str, Slot], slot: Slot | None, *, customer_id: str, now_ms:
         raise ValueError("slot_unavailable")
     if any(s.customer_id == customer_id and s.starts_at_ms == slot.starts_at_ms for s in slots.values()):
         raise ValueError("booking_time_conflict")
-    return {
-        "step": "booked",
-        "slot_id": slot.slot_id,
-        "customer_id": customer_id,
-        "reminders_at_ms": [ms for ms, _ in reminder_plan(slot, now_ms=now_ms)],
-    }
+    return dict(step="booked", slot_id=slot.slot_id, customer_id=customer_id,
+                reminders_at_ms=[ms for ms, _ in reminder_plan(slot, now_ms=now_ms)])
 
 
-def cancel(slot: Slot | None, *, customer_id: str, now_ms: int) -> dict[str, Any]:
-    if slot is None or slot.status != "booked" or slot.customer_id != customer_id:
-        raise ValueError("booking_not_found")
-    if slot.starts_at_ms <= now_ms:
-        raise ValueError("booking_already_started")
-    return {"step": "booking_cancelled", "slot_id": slot.slot_id, "customer_id": customer_id}
-
-
-def customer_booking(
-    slots: dict[str, Slot], slot_id: str, *, customer_id: str, now_ms: int, is_member: bool = False
-) -> Slot:
-    """Donor bookings.get_customer_booking: own booked slot, only while its start is still future.
-
-    Staff (active members) are not customers of their own business (customer_role_guard).
-    """
-    if is_member:
-        raise ValueError("customer_role_required")
-    slot = slots.get(slot_id)
+def _owned_booking(slot: Slot | None, customer_id: str, now_ms: int) -> Slot:
     if slot is None or slot.status != "booked" or slot.customer_id != customer_id:
         raise ValueError("booking_not_found")
     if slot.starts_at_ms <= now_ms:
         raise ValueError("booking_already_started")
     return slot
+
+
+def cancel(slot: Slot | None, *, customer_id: str, now_ms: int) -> dict[str, Any]:
+    return {"step": "booking_cancelled", "slot_id": _owned_booking(slot, customer_id, now_ms).slot_id, "customer_id": customer_id}
+
+
+def customer_booking(
+    slots: dict[str, Slot], slot_id: str, *, customer_id: str, now_ms: int, is_member: bool = False
+) -> Slot:
+    """Return only the participant's upcoming booked slot (never staff)."""
+    if is_member:
+        raise ValueError("customer_role_required")
+    return _owned_booking(slots.get(slot_id), customer_id, now_ms)
 
 
 def customer_businesses(
@@ -261,7 +247,7 @@ def due_reminders(
         if not ready:
             continue
         minutes, label = min(ready)
-        if not any((slot.slot_id, m, slot.revision) in sent for m, _ in ready if m <= minutes):
+        if (slot.slot_id, minutes, slot.revision) not in sent:
             out.append((slot, minutes, label))
     return out
 
@@ -282,7 +268,7 @@ def zone_label(tz: str) -> str:
 def fmt(slot: Slot, tz: str = "Europe/Moscow") -> str:
     when = datetime.fromtimestamp(slot.starts_at_ms / 1000, ZoneInfo(tz)).strftime("%d.%m %H:%M")
     day = f" · день {slot.position}/{slot.session_count}" if slot.session_count > 1 else ""
-    return f"{when} МСК · {slot.title} ({slot.duration_min} мин){day}"
+    return f"{when} {zone_label(tz)} · {slot.title} ({slot.duration_min} мин){day}"
 
 
 __all__ = [

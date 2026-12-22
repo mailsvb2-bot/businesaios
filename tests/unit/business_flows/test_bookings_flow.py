@@ -60,3 +60,80 @@ def test_pull_reminder_delivered_once_when_due(flow) -> None:
 def test_invalid_slots_rejected(arg) -> None:
     with pytest.raises(ValueError):
         bk.parse_slot(arg, now_ms=NOW)
+
+
+def test_verified_native_booking_customer_journey_never_aliases_telegram(flow, monkeypatch):
+    from core.actions.catalog import build_schema_registry
+    from core.policies.telegram.unified_policy import UnifiedTelegramPolicyV3
+    from runtime.messaging.inbound_message import InboundMessage
+    from runtime.messaging.inbound_to_world_state import map_inbound_to_world_state
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+
+    monkeypatch.setenv("BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "1")
+    for bid in ("b1", "b2"):
+        _open_business(flow, bid)
+    run = partial(flow.run, partial(handle_bookings, now_ms=NOW))
+    for day, title in ((20, "Telegram appointment"), (21, "VK appointment"), (22, "MAX appointment")):
+        run(op="add_slot", arg=f"2027-01-{day} 15:00 60 {title}", business_id="b1")
+    run(op="add_slot", arg="2027-01-23 15:00 60 Other business", business_id="b2")
+    run(op="book", arg="1", user_id="77", business_id="b1")
+
+    def native(channel, account, command, *, business="b1", user="77", now=NOW):
+        state = map_inbound_to_world_state(InboundMessage(
+            tenant_id="t1", user_id=user, channel=channel, text=command,
+            transport_message_id="m-1", metadata={"chat_id": "77" if channel=="vk" else "700"},
+            verified_business_id=business, verified_provider_account_id=account,
+        ))
+        act = UnifiedTelegramPolicyV3().propose(state)
+        assert act.action == "bookings@v1"
+        build_schema_registry().validate(act.action, {"tenant_id": "t1", **act.payload})
+        return handle_bookings({"tenant_id": "t1", **act.payload}, flow.effects, flow.env, event_store=flow.store, now_ms=now)
+
+    import re
+    _, link_text = run(op="link_channels", arg="1", user_id="77", business_id="b1")
+    token = re.search(r"vk: /start ecv_(\S+)", link_text).group(1)
+    assert native("vk", "900", "/start ecv_"+token)["ok"]
+    assert flow.store.events[-1]["payload"]["step"]=="channel_verified"
+    assert flow.store.events[-1]["payload"]["external_subject"]=="vk:900:77"
+    native("vk", "900", "/slots")
+    assert "VK appointment" in flow.effects.sent[-1]["text"]
+    assert "Other business" not in flow.effects.sent[-1]["text"]
+    native("vk", "900", "/my_bookings")
+    assert "Пока пусто" in flow.effects.sent[-1]["text"]
+    assert native("vk", "900", "/book 1")["ok"]
+    msg = flow.effects.sent[-1]
+    assert msg["channel"] == "vk" and msg["business_id"]=="b1" and msg["user_id"]=="77"
+    assert msg["track_payload"]["_provider_native"] == {"provider_account_id":"900","peer_id":"77"}
+    assert msg["track_payload"]["customer_id"] == "vk:900:77"
+    native("max", "901", "/my_bookings")
+    assert "Пока пусто" in flow.effects.sent[-1]["text"]
+    assert native("max", "901", "/book 1")["ok"]
+    msg = flow.effects.sent[-1]
+    assert msg["channel"] == "max" and msg["track_payload"]["customer_id"] == "max:901:77"
+    assert msg["track_payload"]["_provider_native"] == {"provider_account_id":"901","chat_id":""}
+    flow.effects.sent.clear()
+    run(op="reschedule_slot", arg="3 2027-01-23 15:00", business_id="b1")
+    notification = next(m for m in flow.effects.sent if "Время изменено" in m["text"])
+    assert notification["channel"]=="max" and notification["user_id"]=="77"
+    assert notification["track_payload"]["_provider_native"]["provider_account_id"]=="901"
+    native("vk", "900", "/my_bookings")
+    assert "VK appointment" in flow.effects.sent[-1]["text"]
+    assert "Telegram appointment" not in flow.effects.sent[-1]["text"]
+    native("vk", "999", "/cancel_booking 1")
+    assert "Не получилось" in flow.effects.sent[-1]["text"]
+    assert flow.effects.sent[-1]["track_event_type"] is None
+    original_count = len(flow.effects.sent)
+    blocked = native("vk", "", "/my_bookings")
+    assert not blocked["ok"] and len(flow.effects.sent)==original_count
+    monkeypatch.setenv("BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "0")
+    blocked = native("vk", "900", "/my_bookings")
+    assert not blocked["ok"] and len(flow.effects.sent)==original_count
+    monkeypatch.setenv("BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "1")
+    assert "Telegram appointment" in run(op="mine", user_id="77", business_id="b1")[1]
+    vk_slot = next(s for s in bk.replay([e["payload"] for e in flow.store.events if e["event_type"]=="bookings@v1"]).values() if s.customer_id=="vk:900:77")
+    flow.run(partial(handle_bookings, now_ms=vk_slot.starts_at_ms-60*60_000), op="dispatch", business_id="b1")
+    reminder = next(m for m in flow.effects.sent if (m.get("track_payload") or {}).get("step")=="reminder_sent" and m["channel"]=="vk")
+    assert reminder["user_id"]=="77" and reminder["track_payload"]["_provider_native"]["provider_account_id"]=="900"
+    assert native("vk", "900", "/cancel_booking 1")["ok"]
+    native("max", "901", "/my_bookings")
+    assert "MAX appointment" in flow.effects.sent[-1]["text"]
