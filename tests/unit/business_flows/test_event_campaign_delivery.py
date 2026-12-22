@@ -461,3 +461,115 @@ def test_scoped_offer_click_moves_one_registration_without_claiming_payment(flow
     assert "получателей 1" in owner(op="pub_message", arg=f"{slug}|1|Вопросы")[1]
     guest(op="pub_leave_yes", arg=slug)
     assert link not in click(updated)
+
+
+@pytest.mark.parametrize("channel", ["vk", "max"])
+@pytest.mark.parametrize("stop", ["before_approval", "cancel", "rebook", "reschedule", "revoke", None])
+def test_booking_reminder_approval_cannot_outlive_booking(flow, tmp_path, monkeypatch, channel, stop):
+    from time import time
+    from runtime.handler_impl.domains.business_flow_ops import handle_bookings
+    monkeypatch.setenv("BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "1")
+    _open_business(flow, "a")
+    now = int(time()*1000)
+    def record(step, **values):
+        flow.effects.track_event(event_type="bookings@v1", user_id="u1", payload={
+            "tenant_id": "t1", "business_id": "a", "slot_id": "slot-test", "step": step, **values})
+    record("slot_opened", starts_at_ms=now+7200000, title="Встреча", duration_min=60)
+    record("booked", customer_id="77", revision=1)
+    record("channel_verified", customer_id="77", platform=channel, external_subject="78")
+    decision = flow.env.decision
+    decision.action = "bookings@v1"
+    decision.payload = dict(tenant_id="t1", business_id="a", user_id="u1", op="dispatch")
+    approvals = InMemoryApprovalStore()
+    workflow = ApprovalWorkflow(store=approvals)
+    gate = ApprovalExecutionGate(approval_policy_engine=ApprovalPolicyEngine(change_control_policy=ChangeControlPolicy()),
+                                 approval_workflow=workflow)
+    guard = ProviderRuntimeWriteGuard(approval_gate=gate, approval_store=approvals)
+    providers = provider_map()
+    provider = providers[channel+"_messaging"]
+    vault = InMemorySecretVault()
+    for name in ("webhook_secret", "access_token", "bot_id", "group_id"):
+        vault.seed_plaintext(ref=SecretRef(tenant_id="t1", connector_id=provider.connector_id, scope="a",
+            secret_name=f"{provider.connector_id}.{name}"), plaintext="123456")
+    calls, enqueued, requested, sent = [], [], [], []
+    def request(**kwargs):
+        calls.append(kwargs)
+        response = '{"response":777}' if channel == "vk" else '{"message":{"body":{"mid":"mid.777"}}}'
+        return SimpleNamespace(status=200, text=response, headers={}, error_kind=None)
+    monkeypatch.setattr(http, "_sync_request", request)
+    store = SqliteJobStore(tmp_path/"reminders.db")
+    claims = InMemoryIdempotencyStore()
+    runtime = ProviderLiveSyncRuntime(vault, transports={provider.provider_key: http.VendorHttpLiveTransport(
+        vault, provider.provider_key, bind_live_network=True)}, write_guard=guard, customer_event_store=flow.store)
+    worker = ProviderQueueExecutionRuntime(vault, runtime, store=store, idempotency_store=claims,
+        write_guard=guard, customer_event_store=flow.store)
+    class Service:
+        provider_registry = providers
+        def execute_queued_provider_sync(self, *, provider_key, worker_id, **kwargs):
+            result = worker.enqueue_sync(provider=providers[provider_key], **kwargs)
+            if result.queued:
+                enqueued.append(result.job_id)
+            return {"dispatch": vars(result), "result": None}
+    bridge = MultiChannelEffectsBridge()
+    bridge._dispatcher.register_adapter(channel, _NativeProviderQueueAdapter(channel, service_factory=Service))
+    send = flow.effects.send_message
+    def submit(**kwargs):
+        if kwargs.get("channel") != channel:
+            return send(**kwargs)
+        kwargs.pop("channel_policy", None)
+        sent.append(dict(kwargs))
+        result = bridge.send(OutboundMessage(**kwargs))
+        assert result.mode == "approval_required", result
+        requested.append(result.detail["approval_id"])
+        return {"ok": False, "meta": {"mode": result.mode, **result.detail}}
+    flow.effects.send_message = submit
+    flow.run(partial(handle_bookings, now_ms=now), user_id="u1", business_id="a", op="dispatch")
+    approval, = requested
+    assert not calls and not enqueued
+    binding = approvals.get(approval).request.metadata["approval_completion_context"]["booking_reminder"]
+    assert binding["recipient"] == "78" and binding["revision"] == 1
+    workflow.evaluate(ApprovalDecision(approval_id=approval, tenant_id="t1", actor_id="reviewer", role_id=RoleId.OWNER,
+                                        outcome=ApprovalOutcome.APPROVE, rationale="verified"))
+    api = ProviderAdminRouteHandlers(service_factory=lambda **_: Service(), customer_event_store=flow.store,
+        decision_loader=lambda **_: flow.env, approval_store_factory=lambda: approvals)
+    resume = partial(api.resume_approved_message, tenant_id="t1", approval_id=approval)
+    if stop == "before_approval":
+        record("booking_cancelled", customer_id="77", revision=1)
+        with pytest.raises(RuntimeError, match="booking_reminder"):
+            resume()
+        assert not calls and not enqueued
+        return
+    resume()
+    job_id, = enqueued
+    job = store.get(tenant_id="t1", job_id=job_id)
+    assert job.payload["booking_reminder"] == binding
+    denied = guard.evaluate(provider=provider, operation="message_send", mode="live", tenant_id="t1", business_id="a",
+        payload=job.payload["payload"], approval_completion_context={"booking_reminder": {**binding, "revision": 2}})
+    assert not denied.allowed
+    if stop in ("cancel", "rebook"):
+        record("booking_cancelled", customer_id="77", revision=1)
+    if stop == "rebook":
+        record("booked", customer_id="77", revision=2)
+        record("channel_verified", customer_id="77", platform=channel, external_subject="78")
+    elif stop == "reschedule":
+        record("slot_rescheduled", starts_at_ms=now+3600000, revision=2)
+    elif stop == "revoke":
+        record("channel_revoked", customer_id="77", platform=channel)
+    worker.tick(provider_registry=providers, tenant_id="t1", job_id=job_id)
+    if stop is None:
+        # A separate owner approval cannot enqueue a second copy of this exact reminder.
+        decision.decision_id = "second-dispatch"
+        submit(**{**sent[0], "decision_id": decision.decision_id})
+        second = requested[-1]
+        assert second != approval
+        workflow.evaluate(ApprovalDecision(approval_id=second, tenant_id="t1", actor_id="reviewer", role_id=RoleId.OWNER,
+                                            outcome=ApprovalOutcome.APPROVE, rationale="verified"))
+        api.resume_approved_message(tenant_id="t1", approval_id=second)
+        assert enqueued == [job_id, job_id]
+        worker.tick(provider_registry=providers, tenant_id="t1", job_id=job_id)
+    if stop:
+        assert not calls
+        assert store.get(tenant_id="t1", job_id=job_id).state != JobState.SUCCEEDED
+    else:
+        assert len(calls) == 1
+        assert store.get(tenant_id="t1", job_id=job_id).state == JobState.SUCCEEDED

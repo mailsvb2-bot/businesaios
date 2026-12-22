@@ -33,11 +33,11 @@ def test_reschedule_voids_unsent_and_rematerializes(flow) -> None:
     assert "за 24 часа" in _run(flow, start - 23 * H, op="mine", user_id="cust")[1]
     sent_before = len(flow.effects.sent)
     _, text = _run(flow, start - 22 * H, op="reschedule_slot", arg="1 2027-01-18 12:00")
-    assert "Перенесено" in text and "ревизия 1" in text
+    assert "Перенесено" in text and "ревизия 2" in text
     notice = flow.effects.sent[sent_before]
     assert notice["user_id"] == "cust" and "Время изменено" in notice["text"]
     slot = bk.replay([e["payload"] for e in flow.store.events])[flow.store.events[0]["payload"]["slot_id"]]
-    assert slot.revision == 1 and slot.status == "booked" and slot.customer_id == "cust"
+    assert slot.revision == 2 and slot.status == "booked" and slot.customer_id == "cust"
     new_start = slot.starts_at_ms
     assert "Напоминание" not in _run(flow, start - 21 * H, op="mine", user_id="cust")[1]
     assert "за 24 часа" in _run(flow, new_start - 23 * H, op="mine", user_id="cust")[1]

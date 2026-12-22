@@ -55,6 +55,8 @@ def send_tracked(body, effects, env, *, text: str, event_type: str | None, event
     if native_booking or public_event and body.get("channel") == "max":
         tracked = {**(tracked or {}), "_provider_native": ({"provider_account_id": body["provider_account_id"],
             **({"chat_id": ""} if body["channel"] == "max" else {"peer_id": user_id})} if native_booking else {"chat_id": ""})}
+    if tracked and tracked.get("step") == "reminder_sent" and body.get("channel") in {"vk", "max"}:
+        tracked["_provider_booking_reminder"] = {key: tracked[key] for key in ("slot_id", "customer_id", "minutes", "revision")}
     delivery = effects.send_message(
         decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
         tenant_id=tenant_id, user_id=user_id, text=text,
@@ -81,7 +83,7 @@ def _booking_gate(body, effects, env, event_store, op):
 
 
 def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = None):
-    """Slots/bookings with pull reminders: due 24h/1h reminders ride on the participant's next reply."""
+    """Booking state and due reminders use one canonical facts owner."""
 
     body = require_mapping(payload or {})
     tenant_id, user_id = required_str(body, "tenant_id"), required_str(body, "user_id")
@@ -104,8 +106,8 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     mine = bk.upcoming(slots, now_ms=now, customer_id=customer_id)
     tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))  # P5-3
     if op == "dispatch":
-        return _dispatch_reminders(body, effects, env, bk, slots, facts, now, tz)
-    done = partial(_flow_send, "bookings@v1", body, effects, env)
+        return catalog_ops.dispatch_booking_reminders(partial(_participant_send, body, effects, env), partial(send_tracked, body, effects, env), body, effects, env, bk, slots, facts, now, tz)
+    done = partial(catalog_ops.booking_reply, partial(_flow_send, "bookings@v1", body, effects, env), body, effects, env, event_store)
 
     if op in catalog_ops.PROMO_OPS | catalog_ops.CHANNEL_OPS | catalog_ops.PANEL_OPS | catalog_ops.EVENT_OPS:
         try:
@@ -155,7 +157,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     if due and change is None:
         slot, minutes, label = due[0]
         text = f"⏰ Напоминание ({label}): {bk.fmt(slot, tz)}\n\n" + text
-        change = {"step": "reminder_sent", "slot_id": slot.slot_id, "minutes": minutes, "revision": slot.revision}
+        change = {"step": "reminder_sent", "slot_id": slot.slot_id, "customer_id": slot.customer_id, "minutes": minutes, "revision": slot.revision}
     return done(text, change)
 
 
@@ -168,19 +170,6 @@ def _participant_send(body, effects, env, text, customer_id, *, event_type=None,
     elif customer_id.startswith(("vk:", "max:", "cp:")):
         return {"ok": False, "reason": "booking_recipient_unverified"}
     return send_tracked(body, effects, env, text=text, event_type=event_type, event_payload=event_payload, to_user_id=route[2] if route else customer_id)
-
-
-def _dispatch_reminders(body, effects, env, bk, slots, facts, now, tz):
-    """Push every due 24h/3h/15m reminder to its participant; each delivery records its own idempotent fact."""
-    due = bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts))
-    delivered = 0
-    for slot, minutes, label in due:
-        rtext = catalog_ops.channel_reminder_copies(effects, env, body, facts, bk, slot, minutes, label, tz)
-        out = _participant_send(body, effects, env, rtext, slot.customer_id, event_type="bookings@v1", event_payload={
-            "step": "reminder_sent", "slot_id": slot.slot_id, "minutes": minutes, "revision": slot.revision, "push": True})
-        delivered += bool((out or {}).get("ok", True))
-    text = f"⏰ Напоминаний отправлено: {delivered} из {len(due)}."
-    return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None)
 
 
 def handle_partners(payload, effects, env, *, event_store):

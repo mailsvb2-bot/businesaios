@@ -104,12 +104,12 @@ def test_verified_native_booking_customer_journey_never_aliases_telegram(flow, m
     msg = flow.effects.sent[-1]
     assert msg["channel"] == "vk" and msg["business_id"]=="b1" and msg["user_id"]=="77"
     assert msg["track_payload"]["_provider_native"] == {"provider_account_id":"900","peer_id":"77"}
-    assert msg["track_payload"]["customer_id"] == "vk:900:77"
+    assert flow.store.events[-1]["payload"]["customer_id"] == "vk:900:77" and msg["track_event_type"] is None
     native("max", "901", "/my_bookings")
     assert "Пока пусто" in flow.effects.sent[-1]["text"]
     assert native("max", "901", "/book 1")["ok"]
     msg = flow.effects.sent[-1]
-    assert msg["channel"] == "max" and msg["track_payload"]["customer_id"] == "max:901:77"
+    assert msg["channel"] == "max" and flow.store.events[-1]["payload"]["customer_id"] == "max:901:77" and msg["track_event_type"] is None
     assert msg["track_payload"]["_provider_native"] == {"provider_account_id":"901","chat_id":""}
     flow.effects.sent.clear()
     run(op="reschedule_slot", arg="3 2027-01-23 15:00", business_id="b1")
@@ -137,3 +137,41 @@ def test_verified_native_booking_customer_journey_never_aliases_telegram(flow, m
     assert native("vk", "900", "/cancel_booking 1")["ok"]
     native("max", "901", "/my_bookings")
     assert "MAX appointment" in flow.effects.sent[-1]["text"]
+
+
+def test_native_booking_and_cancellation_survive_pending_ack(flow, monkeypatch):
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+
+    monkeypatch.setenv("BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "1")
+    _open_business(flow, "b1")
+    run = partial(flow.run, partial(handle_bookings, now_ms=NOW))
+    run(op="add_slot", arg="2027-01-20 15:00 60 Consultation", business_id="b1")
+    def pending(**kwargs):
+        flow.effects.sent.append(kwargs)
+        return {"ok": False, "meta": {"mode": "approval_required", "approval_id": "approval-1"}}
+    monkeypatch.setattr(flow.effects, "send_message", pending)
+    ctx = dict(tenant_id="t1", user_id="77", channel="vk", provider_account_id="900", business_id="b1")
+    def command(op, arg=""):
+        return handle_bookings({**ctx, "op": op, "arg": arg}, flow.effects, flow.env, event_store=flow.store, now_ms=NOW)
+    assert not command("book", "1")["ok"]
+    slot, = bk.replay([e["payload"] for e in flow.store.events if e["event_type"]=="bookings@v1"]).values()
+    assert slot.customer_id=="vk:900:77" and slot.status=="booked"
+    assert flow.effects.sent[-1]["track_event_type"] is None
+    assert "Consultation" in (command("mine") and flow.effects.sent[-1]["text"])
+    assert not command("cancel", "1")["ok"]
+    slot, = bk.replay([e["payload"] for e in flow.store.events if e["event_type"]=="bookings@v1"]).values()
+    assert slot.status=="open" and not slot.customer_id
+    assert flow.effects.sent[-1]["track_event_type"] is None
+
+
+def test_stale_booking_and_cancellation_facts_cannot_replace_current_participant():
+    base = dict(step="slot_opened", slot_id="s", title="T", starts_at_ms=NOW+H, duration_min=60)
+    opened = bk.replay([base])
+    first = bk.book(opened, opened["s"], customer_id="vk:9:1", now_ms=NOW)
+    stale = bk.book(opened, opened["s"], customer_id="max:9:1", now_ms=NOW)
+    assert bk.replay([base, first, stale])["s"].customer_id == first["customer_id"]
+    cancel = bk.cancel(bk.replay([base, first])["s"], customer_id=first["customer_id"], now_ms=NOW)
+    reopened = bk.replay([base, first, cancel])
+    fresh = bk.book(reopened, reopened["s"], customer_id="max:9:1", now_ms=NOW)
+    current = bk.replay([base, first, cancel, fresh, cancel])["s"]
+    assert current.status == "booked" and current.customer_id == fresh["customer_id"] and current.revision == 2

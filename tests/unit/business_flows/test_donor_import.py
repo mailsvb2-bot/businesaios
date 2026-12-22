@@ -315,6 +315,13 @@ def test_verified_donor_booking_reaches_real_scoped_customer_handler(tmp_path, m
 
         def run(user, op="mine", arg="", business="target-a", now=1790000000000):
             fx = Effects()
+            def record(**kw):
+                from application.business_flows.projection import flow_rows
+                from core.events.log import EventLog
+                cursor = max((ts for ts, _ in flow_rows(store, tenant_id="t1", event_type="bookings@v1")), default=0)
+                EventLog(store, tenant="t1").emit(**kw, source="test-tracking", timestamp_ms=cursor + 1)
+                return {"ok": True}
+            fx.track_event = record
             handle_bookings({"tenant_id":"t1","business_id":business,"user_id":user,"op":op,"arg":arg},
                             fx, ENV, event_store=store, now_ms=now)
             return fx.sent
@@ -327,8 +334,9 @@ def test_verified_donor_booking_reaches_real_scoped_customer_handler(tmp_path, m
         assert "Пока пусто" in run("123456789", business="target-b")[0]["text"]
         assert run("987654321", "cancel", "1")[0]["track_event_type"] is None
         cancel = run("123456789", "cancel", "1")[0]
-        assert cancel["track_payload"]["step"] == "booking_cancelled"
-        assert cancel["track_payload"]["business_id"] == "target-a"
+        assert cancel["track_event_type"] is None
+        assert any(p.get("step") == "booking_cancelled" and p.get("customer_id") == "123456789" for p in facts())
+        assert any(p.get("step") == "booking_cancelled" and p.get("business_id") == "target-a" for p in facts())
         # Conflicting independently verified owners must not silently get merged.
         crm.ensure_customer_identity(tenant_id="t1", business_id="target-a", channel="vk", external_subject="456")
         with sqlite3.connect(donor) as conn:

@@ -76,7 +76,7 @@ class ProviderRuntimeWriteGuard:
             stored = {} if record is None else dict(record.request.metadata)
             stored_fingerprint = str(stored.get('approval_request_fingerprint') or '').strip()
             bound = dict(stored.get('approval_completion_context') or {})
-            for kind in ("sales_followup", "event_campaign"):
+            for kind in ("sales_followup", "event_campaign", "booking_reminder"):
                 if bound.get(kind) != (completion or {}).get(kind):
                     return {**evidence, "allowed": False, "status": PROVIDER_WRITE_BLOCK_STATUS, "reason": f"{kind}_approval_context_mismatch"}
             if not stored_fingerprint:

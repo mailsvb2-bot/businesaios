@@ -1,8 +1,6 @@
 """Event bookings: owner opens slots, participants book/cancel, reminder plan.
 
-Tenant-wide projection over ``bookings@v1`` facts. Reminders are a pure plan
-(24h and 1h before start); dispatch stays with the existing provider queue -
-this module never schedules or sends anything itself.
+Projection over bookings@v1 facts; delivery stays with the provider queue.
 """
 
 from __future__ import annotations
@@ -16,11 +14,7 @@ from zoneinfo import ZoneInfo
 from application.business_flows.projection import stable_id
 
 # Donor event_notifications offsets: 24h / 3h / 15m before each session.
-REMINDER_OFFSETS_MIN: tuple[tuple[int, str], ...] = (
-    (24 * 60, "за 24 часа"),
-    (3 * 60, "за 3 часа"),
-    (15, "за 15 минут"),
-)
+REMINDER_OFFSETS_MIN: tuple[tuple[int, str], ...] = ((24 * 60, "за 24 часа"), (3 * 60, "за 3 часа"), (15, "за 15 минут"))
 REMINDER_KIND = {24 * 60: "24h", 3 * 60: "3h", 15: "15m"}
 MAX_SESSIONS = 14
 MAX_DURATION_MIN = 8 * 60
@@ -34,69 +28,53 @@ class Slot:
     duration_min: int
     status: str = "open"  # open | booked | closed
     customer_id: str = ""
-    revision: int = 0  # bumps on reschedule: unsent reminders of older revisions are void
+    revision: int = 0  # changes with the booking or schedule; old reminders are void
     series_id: str = ""
     position: int = 1
     session_count: int = 1
 
 
 def _expand(payloads: list[dict[str, Any]]):
-    for p in payloads:
+    for index, p in enumerate(payloads):
         if p.get("step") == "sessions_opened":
-            yield from (dict(x, step="slot_opened") for x in p.get("sessions") or [])
+            yield from ((index, dict(x, step="slot_opened")) for x in p.get("sessions") or [])
         elif p.get("step") == "series_rescheduled":  # owner series schedule edit (event_schedule_edit)
-            yield from (dict(x) for x in p.get("changes") or [])
+            yield from ((index, dict(x)) for x in p.get("changes") or [])
         else:
-            yield p
+            yield index, p
 
 
-def replay(payloads: list[dict[str, Any]]) -> dict[str, Slot]:
+def replay(payloads: list[dict[str, Any]], *, ended: set[int] | None = None) -> dict[str, Slot]:
     slots: dict[str, Slot] = {}
-    for p in _expand(payloads):
+    for index, p in _expand(payloads):
         sid, step = str(p.get("slot_id") or ""), str(p.get("step") or "")
-        if step == "slot_opened" and sid not in slots:
-            slots[sid] = Slot(
-                sid,
-                str(p.get("title") or ""),
-                int(p.get("starts_at_ms") or 0),
-                int(p.get("duration_min") or 0),
-                series_id=str(p.get("series_id") or ""),
-                position=int(p.get("position") or 1),
-                session_count=int(p.get("session_count") or 1),
-            )
-        elif sid in slots:
-            if step == "booked":
-                slots[sid] = replace(slots[sid], status="booked", customer_id=str(p.get("customer_id") or ""))
-            elif step == "booking_customer_linked" and slots[sid].status == "booked" and slots[sid].customer_id.startswith("cp:") and slots[sid].customer_id == p.get("expected_customer_id") and p.get("import_ref") and p.get("crm_customer_id"):
-                slots[sid] = replace(slots[sid], customer_id=str(p["customer_id"]))
-            elif step == "booking_cancelled":
-                slots[sid] = replace(slots[sid], status="open", customer_id="")
+        cur = slots.get(sid)
+        if step == "slot_opened" and cur is None:
+            slots[sid] = Slot(sid, str(p.get("title") or ""), int(p.get("starts_at_ms") or 0),
+                int(p.get("duration_min") or 0), series_id=str(p.get("series_id") or ""),
+                position=int(p.get("position") or 1), session_count=int(p.get("session_count") or 1))
+        elif cur is not None:
+            revision = p.get("revision")
+            if step == "booked" and (revision is None or cur.status == "open" and revision == cur.revision + 1):
+                slots[sid] = replace(cur, status="booked", customer_id=str(p.get("customer_id") or ""), revision=max(cur.revision, int(revision or 0)))
+            elif step == "booking_customer_linked" and cur.status == "booked" and cur.customer_id.startswith("cp:") and cur.customer_id == p.get("expected_customer_id") and p.get("import_ref") and p.get("crm_customer_id"):
+                slots[sid] = replace(cur, customer_id=str(p["customer_id"]))
+            elif step == "booking_cancelled" and (revision is None or cur.status == "booked" and cur.revision == revision and cur.customer_id == p.get("customer_id")):
+                slots[sid] = replace(cur, status="open", customer_id="")
+                if ended is not None:
+                    ended.add(index)
             elif step == "slot_rescheduled":
-                slots[sid] = replace(
-                    slots[sid], starts_at_ms=int(p.get("starts_at_ms") or 0), revision=int(p.get("revision") or 0)
-                )
+                slots[sid] = replace(cur, starts_at_ms=int(p.get("starts_at_ms") or 0), revision=int(revision or 0))
             elif step == "slot_edited":
-                cur = slots[sid]
-                slots[sid] = replace(
-                    cur,
-                    title=str(p.get("title") or cur.title),
-                    duration_min=int(p.get("duration_min") or cur.duration_min),
-                )
+                slots[sid] = replace(cur, title=str(p.get("title") or cur.title), duration_min=int(p.get("duration_min") or cur.duration_min))
             elif step == "slot_closed":
-                slots[sid] = replace(slots[sid], status="closed")
+                slots[sid] = replace(cur, status="closed")
     return slots
 
 
-def upcoming(
-    slots: dict[str, Slot], *, now_ms: int, status: str | None = None, customer_id: str | None = None
-) -> list[Slot]:
-    rows = [
-        s
-        for s in slots.values()
-        if s.starts_at_ms > now_ms
-        and (status is None or s.status == status)
-        and (customer_id is None or s.customer_id == customer_id)
-    ]
+def upcoming(slots: dict[str, Slot], *, now_ms: int, status: str | None = None, customer_id: str | None = None) -> list[Slot]:
+    rows = (s for s in slots.values() if s.starts_at_ms > now_ms and (status is None or s.status == status)
+            and (customer_id is None or s.customer_id == customer_id))
     return sorted(rows, key=lambda s: (s.starts_at_ms, s.slot_id))
 
 
@@ -189,7 +167,7 @@ def book(slots: dict[str, Slot], slot: Slot | None, *, customer_id: str, now_ms:
         raise ValueError("slot_unavailable")
     if any(s.customer_id == customer_id and s.starts_at_ms == slot.starts_at_ms for s in slots.values()):
         raise ValueError("booking_time_conflict")
-    return dict(step="booked", slot_id=slot.slot_id, customer_id=customer_id,
+    return dict(step="booked", slot_id=slot.slot_id, customer_id=customer_id, revision=slot.revision+1,
                 reminders_at_ms=[ms for ms, _ in reminder_plan(slot, now_ms=now_ms)])
 
 
@@ -202,27 +180,21 @@ def _owned_booking(slot: Slot | None, customer_id: str, now_ms: int) -> Slot:
 
 
 def cancel(slot: Slot | None, *, customer_id: str, now_ms: int) -> dict[str, Any]:
-    return {"step": "booking_cancelled", "slot_id": _owned_booking(slot, customer_id, now_ms).slot_id, "customer_id": customer_id}
+    owned = _owned_booking(slot, customer_id, now_ms)
+    return {"step": "booking_cancelled", "slot_id": owned.slot_id, "customer_id": customer_id, "revision": owned.revision}
 
 
-def customer_booking(
-    slots: dict[str, Slot], slot_id: str, *, customer_id: str, now_ms: int, is_member: bool = False
-) -> Slot:
+def customer_booking(slots: dict[str, Slot], slot_id: str, *, customer_id: str, now_ms: int, is_member: bool = False) -> Slot:
     """Return only the participant's upcoming booked slot (never staff)."""
     if is_member:
         raise ValueError("customer_role_required")
     return _owned_booking(slots.get(slot_id), customer_id, now_ms)
 
 
-def customer_businesses(
-    slots_by_business: dict[str, dict[str, Slot]], *, customer_id: str, member_business_ids: set[str]
-) -> list[str]:
+def customer_businesses(slots_by_business: dict[str, dict[str, Slot]], *, customer_id: str, member_business_ids: set[str]) -> list[str]:
     """Donor bookings.list_customer_businesses: businesses with this customer's bookings, minus staff ones."""
-    return sorted(
-        b
-        for b, slots in slots_by_business.items()
-        if b not in member_business_ids and any(s.customer_id == customer_id for s in slots.values())
-    )
+    return sorted(b for b, slots in slots_by_business.items() if b not in member_business_ids
+                  and any(s.customer_id == customer_id for s in slots.values()))
 
 
 def reminder_plan(slot: Slot, *, now_ms: int) -> list[tuple[int, str]]:
@@ -230,34 +202,55 @@ def reminder_plan(slot: Slot, *, now_ms: int) -> list[tuple[int, str]]:
     return [(ms, label) for ms, label in plan if ms > now_ms]
 
 
-def due_reminders(
-    slots: dict[str, Slot], *, now_ms: int, sent: set[tuple[str, int, int]]
-) -> list[tuple[Slot, int, str]]:
+def due_reminders(slots: dict[str, Slot], *, now_ms: int, sent: set[tuple[str, int, int]]) -> list[tuple[Slot, int, str]]:
     """Due, undelivered reminders. Idempotency key (slot, offset, revision); only the closest offset is sent
     when several came due at once (late booking), the skipped earlier ones are implied."""
     out = []
     for slot in slots.values():
         if slot.status != "booked" or slot.starts_at_ms <= now_ms or slot.customer_id.startswith("cp:"):
             continue
-        ready = [
-            (minutes, label)
-            for minutes, label in REMINDER_OFFSETS_MIN
-            if slot.starts_at_ms - minutes * 60_000 <= now_ms
-        ]
-        if not ready:
-            continue
-        minutes, label = min(ready)
-        if (slot.slot_id, minutes, slot.revision) not in sent:
-            out.append((slot, minutes, label))
+        ready = [(minutes, label) for minutes, label in REMINDER_OFFSETS_MIN if slot.starts_at_ms - minutes * 60_000 <= now_ms]
+        if ready and (slot.slot_id, min(ready)[0], slot.revision) not in sent:
+            out.append((slot, *min(ready)))
     return out
 
 
-def sent_reminders(payloads: list[dict[str, Any]]) -> set[tuple[str, int]]:
-    return {
-        (str(p.get("slot_id")), int(p.get("minutes") or 0), int(p.get("revision") or 0))
-        for p in payloads
-        if p.get("step") == "reminder_sent"
-    }
+def sent_reminders(payloads: list[dict[str, Any]]) -> set[tuple[str, int, int]]:
+    sent = set()
+    for p in payloads:
+        sid = str(p.get("slot_id"))
+        if p.get("step") in {"booking_cancelled", "slot_closed"} and p.get("revision") is None:
+            sent = {key for key in sent if key[0] != sid}
+        elif p.get("step") == "reminder_sent":
+            sent.add((sid, int(p.get("minutes") or 0), int(p.get("revision") or 0)))
+    return sent
+
+
+def validate_approved_reminder(store, tenant_id, business_id, provider, payload, context):
+    """Recheck the live booking and verified recipient immediately before external delivery."""
+    import time
+    from application.business_flows import event_channels
+    from application.business_flows.projection import bookings_facts, flow_payloads
+    try:
+        facts = bookings_facts(flow_payloads(store, tenant_id=tenant_id, event_type="bookings@v1"), business_id=business_id)
+        slot = replay(facts)[context["slot_id"]]
+        channel, coordinate = {"vk_messaging": ("vk", "peer_id"), "max_messaging": ("max", "user_id")}[provider]
+        recipient, minutes, revision = context["recipient"], context["minutes"], context["revision"]
+        now = int(time.time()*1000)
+        if (slot.status != "booked" or slot.customer_id != context["customer_id"] or slot.revision != revision or
+                minutes not in REMINDER_KIND or not slot.starts_at_ms-minutes*60_000 <= now < slot.starts_at_ms or
+                payload.get(coordinate) != recipient or payload.get("chat_id") or not business_id):
+            raise ValueError("stale reminder")
+        subject = event_channels.channels(facts).get((slot.slot_id, slot.customer_id, channel), "")
+        # Primary recipient and verified copies use the same provider/account-qualified identity.
+        for key in (slot.customer_id, subject):
+            route = booking_native_route(key)
+            if route == (channel, str(payload.get("provider_account_id") or ""), recipient) or (
+                    key == subject and key in {recipient, f"{channel}:{recipient}"} and not payload.get("provider_account_id")):
+                return
+    except (AttributeError, KeyError, TypeError, ValueError, OSError):
+        pass
+    raise RuntimeError("booking_reminder_no_longer_eligible")
 
 
 def zone_label(tz: str) -> str:

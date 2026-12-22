@@ -58,7 +58,7 @@ def test_series_edit_end_to_end(flow):
     assert "Расписание обновлено" in text
     s1, s2, s3 = _slots(flow)
     assert s1.duration_min == 90 and s1.revision == 0
-    assert s2.revision == 1 and s2.status == "booked" and s2.customer_id == "cust" and s3.revision == 1
+    assert s2.revision == 2 and s2.status == "booked" and s2.customer_id == "cust" and s3.revision == 1
     notices = flow.effects.sent[sent:]
     assert any(n.get("user_id") == "cust" and "Время изменено" in n["text"] for n in notices)
     assert (

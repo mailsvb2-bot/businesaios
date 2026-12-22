@@ -22,14 +22,9 @@ class LinkRejected(ValueError):
 
 
 def extract_token(value: object) -> str | None:
-    raw = " ".join(str(value or "").strip().split())
-    payload = raw
-    low = raw.casefold()
-    if low.startswith("/start ") or low.startswith("start "):
-        payload = raw.split(maxsplit=1)[1].strip()
-    if not payload.casefold().startswith(PREFIX):
-        return None
-    return payload[len(PREFIX) :].strip() or None
+    raw = " ".join(str(value or "").split())
+    payload = raw.split(maxsplit=1)[1] if raw.casefold().startswith(("/start ", "start ")) else raw
+    return (payload[len(PREFIX):].strip() or None) if payload.casefold().startswith(PREFIX) else None
 
 
 def marketing_platforms(values: Iterable[object]) -> frozenset[str]:
@@ -76,16 +71,25 @@ def issue_for_registration(
     skip = {str(x).strip().lower() for x in skip_platforms}
     wanted = marketing_platforms(marketing)
     plats = [p for p in PLATFORMS if p not in skip]
-    if not plats:
-        return {}, None
     return _link_fact(scope={"registration_id": registration_id}, customer_id=reg.customer_id,
-                      platforms=plats, marketing=wanted, now_ms=now_ms, ttl_seconds=ttl_seconds)
+                      platforms=plats, marketing=wanted, now_ms=now_ms, ttl_seconds=ttl_seconds) if plats else ({}, None)
+
+
+def _booking_ends(payloads):
+    from application.business_flows.bookings import replay
+    ended = {i for i, p in enumerate(payloads) if p.get("step") == "slot_closed" or
+             p.get("step") == "booking_cancelled" and p.get("revision") is None}
+    replay(payloads, ended=ended)
+    return ended
 
 
 def channels(payloads: list[dict[str, Any]]) -> dict[tuple[str, str, str], str]:
     """(slot, customer, platform) -> verified external subject."""
     state: dict[tuple[str, str, str], str] = {}
-    for p in payloads:
+    ended = _booking_ends(payloads)
+    for i, p in enumerate(payloads):
+        if i in ended:
+            state = {key: value for key, value in state.items() if key[0] != p.get("slot_id")}
         if p.get("step") not in {"channel_verified", "channel_revoked"}:
             continue
         scope = p.get("slot_id") or p.get("registration_id")
@@ -110,11 +114,11 @@ def consume(
         raise LinkRejected("event messenger verification requires Telegram, VK or MAX")
     digest = _digest(raw)
     consumed = {str(p.get("digest")) for p in payloads if p.get("step") == "channel_verified"}
-    hit = next(((p, link) for p in payloads if p.get("step") == "channel_links_issued" for link in p.get("links") or []
-         if link.get("digest") == digest), None)
+    hit = next(((index, p, link) for index, p in enumerate(payloads) if p.get("step") == "channel_links_issued"
+                for link in p.get("links") or [] if link.get("digest") == digest), None)
     if hit is None:
         raise LinkRejected("event messenger verification token was not found")
-    issued, link = hit
+    index, issued, link = hit
     if "registration_id" in issued:
         reg = (registrations or {}).get(str(issued["registration_id"]))
         if reg is None or reg.status != "registered" or reg.customer_id != issued["customer_id"]:
@@ -122,7 +126,9 @@ def consume(
         scope_key, scope_id = "registration_id", reg.registration_id
     else:
         slot = slots.get(str(issued["slot_id"]))
-        if slot is None or slot.status != "booked" or slot.customer_id != issued["customer_id"]:
+        ended = _booking_ends(payloads)
+        if (slot is None or slot.status != "booked" or slot.customer_id != issued["customer_id"] or slot.starts_at_ms <= now_ms
+                or any(i > index and payloads[i].get("slot_id") == issued["slot_id"] for i in ended)):
             raise LinkRejected("event messenger verification token was not found")
         scope_key, scope_id = "slot_id", slot.slot_id
     if link["platform"] != plat:

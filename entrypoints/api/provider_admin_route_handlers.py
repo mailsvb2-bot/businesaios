@@ -330,6 +330,13 @@ class ProviderAdminRouteHandlers:
             from application.business_flows.event_consent import validate_approved_campaign
             validate_approved_campaign(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload,
                                        completion['event_campaign'], decision=decision)
+        reminder = completion.get('booking_reminder')
+        if getattr(decision, 'action', '') == 'bookings@v1' and str(provider_payload.get('message') or provider_payload.get('text') or '').startswith('⏰ Напоминание'):
+            _reject(reminder is None, 'booking_reminder_approval_context_missing')
+        if reminder is not None:
+            _reject(getattr(decision, 'action', '') != 'bookings@v1', 'booking_reminder_approval_decision_mismatch')
+            from application.business_flows.bookings import validate_approved_reminder
+            validate_approved_reminder(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload, reminder)
         followup = completion.get('sales_followup')
         _reject(getattr(decision, 'action', '') == 'sales_pipeline@v1' and archived_payload.get('op') in {'followup_dispatch', 'crm_followup'} and followup is None, 'sales_followup_approval_context_missing')
         if followup is not None:

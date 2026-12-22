@@ -62,3 +62,40 @@ def test_due_reminder_mirrors_to_verified_vk_and_max(flow) -> None:
     flow.effects.sent.clear()
     _run(flow, op="dispatch")
     assert not [m for m in flow.effects.sent if m.get("channel") in ("vk", "max")]
+
+
+def test_cancel_rebook_retires_old_reminder_and_unconsumed_messenger_tokens(flow):
+    _run(flow, op="add_slot", arg="2027-01-15 14:00 Встреча")
+    _run(flow, op="book", arg="1")
+    _, text = _run(flow, op="link_channels", arg="1")
+    old = dict(re.findall(r"(\w+): /start ecv_(\S+)", text))
+    _run(flow, op="channel_verify", arg="ecv_" + old["vk"], platform="vk", user_id="vk:42")
+    _run(flow, op="dispatch")
+    first = next(m["track_payload"]["_provider_native"]["random_id"] for m in flow.effects.sent if m.get("channel") == "vk")
+    assert "Запись отменена" in _run(flow, op="cancel", arg="1")[1]
+    assert "Вы записаны" in _run(flow, op="book", arg="1")[1]
+    assert "Не получилось" in _run(flow, op="channel_verify", arg="ecv_" + old["max"], platform="max", user_id="max:77")[1]
+    assert not ec.channels([e["payload"] for e in flow.store.events])
+    _, text = _run(flow, op="link_channels", arg="1")
+    new = dict(re.findall(r"(\w+): /start ecv_(\S+)", text))
+    _run(flow, op="channel_verify", arg="ecv_" + new["vk"], platform="vk", user_id="vk:42")
+    flow.effects.sent.clear()
+    _, text = _run(flow, op="dispatch")
+    assert "1 из 1" in text
+    second = next(m["track_payload"]["_provider_native"]["random_id"] for m in flow.effects.sent if m.get("channel") == "vk")
+    assert first != second
+    assert not any(m["channel"] == "max" for m in flow.effects.sent)
+    flow.effects.sent.clear()
+    assert "0 из 0" in _run(flow, op="dispatch")[1]
+
+def test_rejected_stale_cancel_does_not_revoke_new_booking_channel():
+    slot = {"step": "slot_opened", "slot_id": "s", "starts_at_ms": NOW+100000, "duration_min": 60}
+    def book(rev):
+        return {"step": "booked", "slot_id": "s", "customer_id": "c", "revision": rev}
+    cancel = {"step": "booking_cancelled", "slot_id": "s", "customer_id": "c", "revision": 1}
+    facts = [slot, book(1), cancel, book(2)]
+    tokens, issued = ec.issue(bk.replay(facts)["s"], customer_id="c", now_ms=NOW)
+    facts.extend([issued, cancel])
+    verified = ec.consume(facts, bk.replay(facts), token=tokens["max"], platform="max", external_subject="78", now_ms=NOW)
+    facts += [verified, cancel]
+    assert ec.channels(facts) == {("s", "c", "max"): "78"}

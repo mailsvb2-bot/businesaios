@@ -92,11 +92,12 @@ class _NativeProviderQueueAdapter:
         followup = (msg.track_payload or {}).get("_sales_followup")
         if self.channel in {"telegram", "vk", "max"} and isinstance(followup, Mapping):
             completion_context = {"sales_followup": {**followup, "delivery_key": msg.delivery_key, "recipient": msg.user_id}}
-        campaign = (msg.track_payload or {}).get("_event_campaign")
-        if campaign is not None:
-            if self.channel not in {"vk", "max"} or not isinstance(campaign, Mapping) or not campaign or completion_context:
-                return DeliveryResult(False, self.channel, "blocked", "", {"reason": "event_campaign_context_invalid"})
-            completion_context = {"event_campaign": {**campaign, "recipient": msg.user_id}}
+        for key in ("event_campaign", "booking_reminder"):
+            context_value = (msg.track_payload or {}).get("_provider_booking_reminder" if key == "booking_reminder" else "_event_campaign")
+            if context_value is not None:
+                if self.channel not in {"vk", "max"} or not isinstance(context_value, Mapping) or not context_value or completion_context:
+                    return DeliveryResult(False, self.channel, "blocked", "", {"reason": f"{key}_context_invalid"})
+                completion_context = {key: {**context_value, "recipient": msg.user_id}}
         # Keep the canonical rows in the approved payload. HTTP revalidates and renders them at write time.
         if self.channel in {"vk", "max"} and payload.get("keyboard"):
             payload["reply_markup"] = {"inline_keyboard": msg.reply_markup["inline_keyboard"]}

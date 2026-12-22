@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from application.business_flows import ad_media as _ad_media
 from application.business_flows import admin as ad
+from application.business_flows import bookings as bk
 from application.business_flows import catalog as cg
 from application.business_flows import event_channels as ec
 from application.business_flows import event_notifications as en
@@ -12,7 +13,7 @@ from application.business_flows import native_channels as nc
 from application.business_flows import owner_panels as op_
 from application.business_flows import promotions as pm
 from application.business_flows import sales as sl
-from application.business_flows.projection import bookings_business_scope_required, flow_payloads, flow_rows
+from application.business_flows.projection import bookings_business_scope_required, bookings_facts, flow_payloads, flow_rows
 from application.organization.registry import OrganizationRegistry, business_organization
 from runtime.messaging_policy_alert_subscriptions.settings_key import SETTING_KEY
 from runtime.messaging_policy_alert_subscriptions.settings_value_builder import canonical_alert_subscriptions_value
@@ -438,11 +439,39 @@ XP_OPS = frozenset(
 )
 
 
+def booking_reply(send, body, effects, env, event_store, text, change=None, markup=None):
+    """Persist native booking state independently of the moderated acknowledgement."""
+    if change and (change.get("step") == "booking_cancelled" or body.get("_booking_native") and change.get("step") != "reminder_sent"):
+        tenant, user, business = body["tenant_id"], body["user_id"], str(body.get("business_id") or "")
+        if not (effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+                user_id=user, event_type="bookings@v1", payload={**change, "tenant_id": tenant, "user_id": user, **({"business_id": business} if business else {})}) or {}).get("ok"):
+            return {"ok": False, "reason": "booking_change_not_recorded"}
+        if change.get("step") in {"booked", "booking_cancelled"}:
+            latest = bk.replay(bookings_facts(flow_payloads(event_store, tenant_id=tenant, event_type="bookings@v1"), business_id=business)).get(change["slot_id"])
+            expected = (change["customer_id"], "booked") if change["step"] == "booked" else ("", "open")
+            if not latest or (latest.customer_id, latest.status, latest.revision) != (*expected, change["revision"]):
+                return send("📅 Запись изменилась. Откройте актуальное расписание.")
+        change = None
+    return send(text, change, markup)
+
+
+def dispatch_booking_reminders(participant_send, send, body, effects, env, bk, slots, facts, now, tz):
+    """Push every due 24h/3h/15m reminder to its participant; each delivery records its own idempotent fact."""
+    due = bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts))
+    delivered = 0
+    for slot, minutes, label in due:
+        rtext = channel_reminder_copies(effects, env, body, facts, bk, slot, minutes, label, tz)
+        out = participant_send(rtext, slot.customer_id, event_type="bookings@v1", event_payload={
+            "step": "reminder_sent", "slot_id": slot.slot_id, "customer_id": slot.customer_id, "minutes": minutes, "revision": slot.revision, "push": True})
+        delivered += bool((out or {}).get("ok", True))
+    text = f"⏰ Напоминаний отправлено: {delivered} из {len(due)}."
+    return send(text=text, event_type=None, event_payload=None)
+
+
 def channel_reminder_copies(effects, env, body, facts, bk, slot, minutes, label, tz) -> str:
     """Mirror a due reminder to the participant's verified VK/MAX identities via the existing
     native provider queue; returns the reminder text (channel vk/max -> _NativeProviderQueueAdapter; MAX paced by ProviderPacingCoordinator)."""
     import hashlib
-
 
     text = f"⏰ Напоминание ({label}): {bk.fmt(slot, tz)}\n" + en.reminder_text(slot, minutes, tz=tz)
     tenant_id = str(body.get("tenant_id") or "")
@@ -455,14 +484,14 @@ def channel_reminder_copies(effects, env, body, facts, bk, slot, minutes, label,
             continue
         subject = route[2] if route else (subject.split(":", 1)[1] if subject.startswith(plat + ":") else subject)
         native = {"provider_key": f"{plat}_messaging", "business_id": business_id,
-                  **({"provider_account_id": route[1], **({"chat_id": ""} if plat == "max" else {})} if route else {})}
+                  **({"provider_account_id": route[1]} if route else {}), **({"chat_id": ""} if plat == "max" else {})}
         if plat == "vk":
-            seed = f"{slot.slot_id}:{minutes}:{subject}".encode()
-            native.update(peer_id=subject, random_id=int(hashlib.sha256(seed).hexdigest()[:8], 16))
+            seed = f"{tenant_id}:{business_id}:{slot.slot_id}:{slot.revision}:{minutes}:{native.get('provider_account_id','')}:{subject}".encode()
+            native.update(peer_id=subject, random_id=(int(hashlib.sha256(seed).hexdigest()[:8], 16) & 0x7fffffff) or 1)
         effects.send_message(
             decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id, tenant_id=tenant_id,
             business_id=business_id, user_id=subject, text=text, channel=plat,
-            track_payload={"_provider_native": native},
+            track_payload={"_provider_native": native, "_provider_booking_reminder": {"slot_id": slot.slot_id, "customer_id": slot.customer_id, "minutes": minutes, "revision": slot.revision}},
         )  # fmt: skip
     return text
 
