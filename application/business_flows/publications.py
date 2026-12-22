@@ -15,6 +15,8 @@ STATUS = {
     "draft": ("📝", "Черновик"),
     "scheduled": ("🗓", "Запланирована"),
     "published": ("✅", "Отмечена владельцем"),
+    "cancelled": ("⛔", "Отменена"),
+    "failed": ("⚠️", "Ошибка"),
     "retired": ("🗄", "В архиве"),
 }
 MAX_TITLE, MAX_BODY = 180, 4000
@@ -30,10 +32,12 @@ class Publication:
     status: str = "draft"
     scheduled_ms: int | None = None
     published_ms: int | None = None
+    status_ms: int | None = None
+    failure_reason: str = ""
 
     @property
     def effective_ms(self) -> int:
-        return self.published_ms or self.scheduled_ms or self.created_ms
+        return self.published_ms or self.scheduled_ms or self.status_ms or self.created_ms
 
 
 def replay(payloads: list[dict[str, Any]]) -> dict[str, Publication]:
@@ -50,8 +54,10 @@ def replay(payloads: list[dict[str, Any]]) -> dict[str, Publication]:
             pub.status, pub.scheduled_ms = "scheduled", int(p["at_ms"])
         elif step == "pub_unscheduled" and pub.status == "scheduled" and p.get("expected_scheduled_ms", pub.scheduled_ms) == pub.scheduled_ms:
             pub.status, pub.scheduled_ms = "draft", None
-        elif step == "pub_published" and pub.status != "published":
-            pub.status, pub.published_ms = "published", int(p["at_ms"])
+        elif step == "pub_published" and pub.status in TRANSITIONS["publish"][0]:
+            pub.status, pub.published_ms, pub.failure_reason = "published", int(p["at_ms"]), ""
+        elif step in {"pub_cancelled", "pub_failed"} and pub.status == "draft" and p.get("import_ref"):
+            pub.status, pub.status_ms, pub.failure_reason = step.removeprefix("pub_"), int(p["at_ms"]), str(p.get("failure_reason") or "")
         elif step == "pub_retired":
             pub.status = "retired"
     return out
@@ -104,8 +110,8 @@ def schedule(pubs: dict[str, Publication], arg: str, *, now_ms: int, tz: str = "
 
 TRANSITIONS = {
     "unschedule": ({"scheduled"}, "pub_unscheduled", "↩️ Снято с расписания"),
-    "publish": ({"draft", "scheduled"}, "pub_published", "✅ Отмечено владельцем, внешняя публикация не проверена"),
-    "retire": ({"draft", "scheduled", "published", "verified", "retired"}, "pub_retired", "🗄 В архиве"),
+    "publish": ({"draft", "scheduled", "failed"}, "pub_published", "✅ Отмечено владельцем, внешняя публикация не проверена"),
+    "retire": (set(STATUS) | {"verified"}, "pub_retired", "🗄 В архиве"),
 }
 
 
@@ -150,9 +156,10 @@ def handle(op, arg, facts, *, business_id, now_ms, tz):
             pub = _pick(pubs, arg, set(STATUS))
             if pub.status == "scheduled":
                 rows.insert(0, [("Отменить расписание", f"cpp:unschedule:{pub.pub_id}:{pub.scheduled_ms}")])
-            if pub.status in {"draft", "scheduled"}:
+            if pub.status in TRANSITIONS["publish"][0]:
                 rows.insert(0, [("Отметить опубликованной", f"cpp:publish:{pub.pub_id}")])
-            return pub.body, None, cockpit.markup(rows)
+            detail = pub.body if pub.status not in {"failed", "cancelled"} else f"{pub.body}\n\n{STATUS[pub.status][1]}: {pub.failure_reason or 'причина не указана'}"
+            return detail, None, cockpit.markup(rows)
         overdue = due(pubs, now_ms=now_ms)
         page = cockpit.page_number((arg[5:],) if arg else ())
         items = ordered(pubs)[page * cockpit.PAGE_SIZE:(page + 1) * cockpit.PAGE_SIZE]

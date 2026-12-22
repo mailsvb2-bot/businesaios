@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from application.business_flows import publications, sales
-from application.business_flows.projection import stable_id
+from application.business_flows.projection import scoped_flow_events, stable_id
 
 SOURCE = "donor_import"
 # donor business_members.role -> core.admin.roles_read_model role ("owner" is the tenant itself)
@@ -64,7 +64,7 @@ def _tag(payload: dict[str, Any], ref: str) -> dict[str, Any]:
 Rows = Mapping[str, list[Mapping[str, Any]]]
 
 
-def build_facts(rows: Rows, *, owner_user_id: str) -> tuple[list[Fact], dict[str, int]]:
+def build_facts(rows: Rows, *, owner_user_id: str, target_business_id: str = "", source_business_id: str = "") -> tuple[list[Fact], dict[str, int]]:
     """Return facts oldest-first plus a count of skipped donor rows per table (with reason keys)."""
     out: list[Fact] = []
     skipped: dict[str, int] = {}
@@ -73,7 +73,17 @@ def build_facts(rows: Rows, *, owner_user_id: str) -> tuple[list[Fact], dict[str
         skipped[key] = skipped.get(key, 0) + 1
 
     def add(event_type: str, ts: int, payload: dict[str, Any], ref: str, user: str = owner_user_id) -> None:
+        if target_business_id:
+            if event_type not in scoped_flow_events() and not (event_type == "business_admin@v1" and str(payload.get("step")).startswith("pub_")):
+                skip(f"{event_type}:{payload.get('step', 'role')}:scoped_owner_or_identity_required")
+                return
+            payload = {**payload, "business_id": target_business_id, "import_source_business_id": source_business_id}
         out.append(Fact(event_type, str(user), ts, _tag(payload, ref)))
+
+    def record(event_type: str, prefix: str, donor_id: object, **identity):
+        def emit(ts: int, step: str, suffix: str = "", user: str = owner_user_id, **fields):
+            add(event_type, ts, {**identity, "step": step, **fields}, f"{prefix}:{donor_id}{suffix}", user)
+        return emit
 
     offerings = {str(r["id"]): str(r["title"])[:120] for r in rows.get("business_offerings", [])}
     customers = {str(r["id"]): str(r.get("display_name") or "") for r in rows.get("customers", [])}
@@ -83,17 +93,8 @@ def build_facts(rows: Rows, *, owner_user_id: str) -> tuple[list[Fact], dict[str
         if not title or r.get("status") != "active":
             skip("business_offering_prices:archived_or_unknown_offering")
             continue
-        add(
-            "business_admin@v1",
-            iso_ms(r.get("created_at")),
-            {
-                "step": "price_set",
-                "offering": title,
-                "amount_minor": int(r["amount_minor"]),
-                "currency": str(r["currency"]).upper(),
-            },
-            f"price:{r['id']}",
-        )
+        record("business_admin@v1", "price", r["id"])(iso_ms(r.get("created_at")), "price_set", offering=title,
+            amount_minor=int(r["amount_minor"]), currency=str(r["currency"]).upper())
 
     for r in rows.get("booking_slots", []):
         start = iso_ms(r.get("starts_at"))
@@ -103,66 +104,26 @@ def build_facts(rows: Rows, *, owner_user_id: str) -> tuple[list[Fact], dict[str
             continue
         sid = stable_id("slot", start, title)
         ts = iso_ms(r.get("created_at"), start)
-        add(
-            "bookings@v1",
-            ts,
-            {
-                "step": "slot_opened",
-                "slot_id": sid,
-                "title": title,
-                "starts_at_ms": start,
-                "duration_min": int(r.get("duration_minutes") or 60),
-            },
-            f"slot:{r['id']}",
-        )
+        emit = record("bookings@v1", "slot", r["id"], slot_id=sid)
+        emit(ts, "slot_opened", title=title, starts_at_ms=start, duration_min=int(r.get("duration_minutes") or 60))
         status = str(r.get("status") or "open")
         if status == "booked" and r.get("booked_customer_id"):
             cust = f"cp:{r['booked_customer_id']}"
-            add(
-                "bookings@v1",
-                iso_ms(r.get("booked_at"), ts),
-                {"step": "booked", "slot_id": sid, "customer_id": cust},
-                f"slot:{r['id']}:booked",
-                cust,
-            )
+            emit(iso_ms(r.get("booked_at"), ts), "booked", ":booked", cust, customer_id=cust)
         elif status in ("closed", "cancelled"):
-            add(
-                "bookings@v1",
-                iso_ms(r.get("cancelled_at") or r.get("updated_at"), ts),
-                {"step": "slot_closed", "slot_id": sid},
-                f"slot:{r['id']}:closed",
-            )
+            emit(iso_ms(r.get("cancelled_at") or r.get("updated_at"), ts), "slot_closed", ":closed")
 
     for r in rows.get("business_payments", []):
         title = offerings.get(str(r.get("offering_id") or ""), "") or str(r.get("note") or "Оплата")[:120]
         ref = str(r.get("external_reference") or r["id"])[:120]
         pid = stable_id("pay", ref.casefold())
         ts = iso_ms(r.get("paid_at") or r.get("created_at"))
-        add(
-            "business_admin@v1",
-            ts,
-            {
-                "step": "payment_recorded",
-                "payment_id": pid,
-                "offering": title,
-                "amount_minor": int(r["amount_minor"]),
-                "currency": str(r["currency"]).upper(),
-                "reference": ref,
-            },
-            f"pay:{r['id']}",
-        )
+        emit = record("business_admin@v1", "pay", r["id"], payment_id=pid)
+        amount = int(r["amount_minor"])
+        emit(ts, "payment_recorded", offering=title, amount_minor=amount, currency=str(r["currency"]).upper(), reference=ref)
         if str(r.get("status")) == "refunded":
-            add(
-                "business_admin@v1",
-                iso_ms(r.get("refunded_at"), ts),
-                {
-                    "step": "payment_refunded",
-                    "payment_id": pid,
-                    "refund_id": stable_id("refund", r["id"]),
-                    "amount_minor": int(r["amount_minor"]),
-                },
-                f"pay:{r['id']}:refund",
-            )
+            emit(iso_ms(r.get("refunded_at"), ts), "payment_refunded", ":refund",
+                 refund_id=stable_id("refund", r["id"]), amount_minor=amount)
 
     for r in rows.get("clientplatform_sales_leads", []):
         stage = str(r.get("stage") or "new")
@@ -173,33 +134,14 @@ def build_facts(rows: Rows, *, owner_user_id: str) -> tuple[list[Fact], dict[str
         source = str(r.get("source_kind") or "")[:60]
         lid = stable_id("lead", f"{name.casefold()}#{r['id']}", source.casefold())
         ts = iso_ms(r.get("created_at"))
-        add(
-            "sales_pipeline@v1",
-            ts,
-            {"step": "lead_added", "lead_id": lid, "name": name, "source": source},
-            f"lead:{r['id']}",
-        )
+        emit = record("sales_pipeline@v1", "lead", r["id"], lead_id=lid)
+        emit(ts, "lead_added", name=name, source=source)
         cur = "discovered"
         for i, ev in enumerate(LEAD_STAGE[stage]):
             cur = sales.reduce(sales.Stage(cur), ev).value
-            add(
-                "sales_pipeline@v1",
-                ts + i + 1,
-                {"step": "lead_event", "lead_id": lid, "event": ev, "stage": cur},
-                f"lead:{r['id']}:ev{i}",
-            )
+            emit(ts + i + 1, "lead_event", f":ev{i}", event=ev, stage=cur)
         if r.get("next_action") and r.get("due_at"):
-            add(
-                "sales_pipeline@v1",
-                ts + 50,
-                {
-                    "step": "lead_next",
-                    "lead_id": lid,
-                    "text": str(r["next_action"])[:200],
-                    "due_ms": iso_ms(r["due_at"]),
-                },
-                f"lead:{r['id']}:next",
-            )
+            emit(ts + 50, "lead_next", ":next", text=str(r["next_action"])[:200], due_ms=iso_ms(r["due_at"]))
 
     for r in rows.get("partner_candidates", []):
         try:
@@ -224,19 +166,22 @@ def build_facts(rows: Rows, *, owner_user_id: str) -> tuple[list[Fact], dict[str
         )
 
     for r in rows.get("business_publications", []):
-        pid, ts, ref = stable_id("pub", r["id"]), iso_ms(r.get("created_at")), f"pub:{r['id']}"
-        base = {"pub_id": pid, "step": "pub_draft", "at_ms": ts, "channel": str(r.get("channel") or "telegram"),
-                "title": str(r["title"])[:publications.MAX_TITLE], "body": str(r["body"])[:publications.MAX_BODY]}
-        add("business_admin@v1", ts, base, ref)
-        if (status := str(r.get("status") or "draft")) == "draft":
+        emit = record("business_admin@v1", "pub", r["id"], pub_id=stable_id("pub", r["id"]))
+        ts = iso_ms(r.get("created_at"))
+        emit(ts, "pub_draft", at_ms=ts, channel=str(r.get("channel") or "telegram"),
+             title=str(r["title"])[:publications.MAX_TITLE], body=str(r["body"])[:publications.MAX_BODY])
+        status = "retired" if r.get("retired_at") else str(r.get("status") or "draft")
+        if status == "draft":
             continue
         if status == "scheduled" and r.get("scheduled_at"):
             step, at, suffix = "pub_scheduled", iso_ms(r["scheduled_at"]), "sched"
         elif status == "published":
             step, at, suffix = "pub_published", iso_ms(r.get("published_at"), ts), "pub"
+        elif status in {"cancelled", "failed"}:
+            step, at, suffix = "pub_" + status, iso_ms(r.get("failed_at") or r.get("updated_at"), ts), status
         else:
-            step, at, suffix = "pub_retired", ts, "ret"
-        add("business_admin@v1", ts + 1, {"step": step, "pub_id": pid, "at_ms": at}, f"{ref}:{suffix}")
+            step, at, suffix = "pub_retired", iso_ms(r.get("retired_at"), ts), "ret"
+        emit(ts + 1, step, ":" + suffix, at_ms=at, **({"failure_reason": str(r.get("failure_reason") or "")[:500]} if status == "failed" else {}))
 
     for r in rows.get("business_members", []):
         role = ROLE_MAP.get(str(r["role"]), "" if r["role"] == "owner" else str(r["role"]))
@@ -259,21 +204,33 @@ def build_facts(rows: Rows, *, owner_user_id: str) -> tuple[list[Fact], dict[str
     return out, skipped
 
 
-def plan(facts: Iterable[Fact], existing_refs: set[tuple[str, str]]) -> list[Fact]:
-    """Facts not yet imported (idempotency by (event_type, import_ref))."""
-    return [f for f in facts if (f.event_type, f.import_ref) not in existing_refs]
-
-
-def existing_refs(
-    iter_events: Callable[..., Iterable[Mapping[str, Any]]], *, tenant_id: str, event_types: Iterable[str]
-) -> set[tuple[str, str]]:
-    refs: set[tuple[str, str]] = set()
-    for et in set(event_types):
-        for ev in iter_events(tenant_id=tenant_id, start_ms=0, end_ms=None, event_type=et):
-            p = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
-            if p.get("import_ref"):
-                refs.add((et, str(p["import_ref"])))
-    return refs
+def plan(facts: list[Fact], *, iter_events: Callable[..., Iterable[Mapping[str, Any]]] | None, tenant_id: str) -> list[Fact]:
+    """Never claim that a different destination or changed donor row was imported."""
+    expected = {(f.event_type, f.import_ref): f for f in facts}
+    if len(expected) != len(facts):
+        raise ValueError("duplicate donor import references")
+    pending = dict(expected)
+    def slot_key(payload):
+        return (payload.get("business_id"), payload.get("slot_id"))
+    openings = {slot_key(f.payload): f for f in facts if f.payload.get("step") == "slot_opened"}
+    if len(openings) != sum(f.payload.get("step") == "slot_opened" for f in facts):
+        raise ValueError("multiple donor appointments collide in the target calendar")
+    collisions = set()
+    if iter_events:
+        for et in set(f.event_type for f in facts):
+            for ev in iter_events(tenant_id=tenant_id, start_ms=0, end_ms=None, event_type=et):
+                payload = ev.get("payload") or {}
+                key = (et, str(payload.get("import_ref") or ""))
+                if (f := expected.get(key)) is not None:
+                    if dict(ev) != to_event(f, tenant_id=tenant_id) or key not in pending:
+                        raise ValueError(f"donor import conflict: {f.import_ref}; existing evidence cannot be rebound or overwritten")
+                    pending.pop(key)
+                elif et == "bookings@v1":
+                    collisions.add(slot_key(payload))
+                    collisions.update((payload.get("business_id"), item.get("slot_id")) for item in payload.get("sessions", []))
+    if any((f.event_type, f.import_ref) in pending for key, f in openings.items() if key in collisions):
+        raise ValueError("donor appointment conflicts with existing target calendar")
+    return list(pending.values())
 
 
 def to_event(fact: Fact, *, tenant_id: str) -> dict[str, Any]:
