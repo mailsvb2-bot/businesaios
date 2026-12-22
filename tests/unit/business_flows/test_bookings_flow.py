@@ -286,3 +286,38 @@ def test_booking_pages_serialize_into_both_native_providers(flow):
     assert tokens == {b["payload"] for row in max_rows for b in row}
     run(op="list", arg="page:1")
     assert "7. " in flow.effects.sent[-1]["text"] and "Consultation 26" in flow.effects.sent[-1]["text"]
+
+
+def test_full_interval_guard_same_customer_preserves_legacy_replay_and_race_winner():
+    opened = [dict(step="slot_opened", slot_id=sid, title=sid, starts_at_ms=NOW+offset, duration_min=60)
+              for sid, offset in (("a", H), ("b", H+H//2), ("c", 2*H))]
+    slots = bk.replay(opened)
+    a, b, c = [bk.book(slots, slots[sid], customer_id="cust", now_ms=NOW) for sid in ("a", "b", "c")]
+    state = bk.replay(opened+[a,b,c])
+    assert state["a"].status == state["c"].status == "booked"
+    assert state["b"].status == "open"
+    # Old overlapping historical facts must not disappear during replay.
+    legacy = [{k:v for k,v in item.items() if k != "interval_contract"} for item in (a,b)]
+    assert [s.status for s in bk.replay(opened+legacy).values()][:2] == ["booked", "booked"]
+    with pytest.raises(ValueError,match="booking_time_conflict"):
+        bk.book(state,state["b"],customer_id="cust",now_ms=NOW)
+    assert bk.book(state,state["b"],customer_id="other",now_ms=NOW)["customer_id"] == "other"
+
+
+def test_customer_interval_and_owner_schedule_paths_never_ack_conflicting_changes(flow):
+    run = partial(flow.run, partial(handle_bookings, now_ms=NOW))
+    for arg in ("2027-01-20 15:00 60 First", "2027-01-20 15:30 60 Conflict", "2027-01-20 16:00 60 Adjacent"):
+        run(op="add_slot",arg=arg)
+    assert "Вы записаны" in run(op="book",arg="1",user_id="cust")[1]
+    assert "пересекается" in run(op="book",arg="1",user_id="cust")[1]
+    assert "Вы записаны" in run(op="book",arg="2",user_id="cust")[1]
+    def state():
+        return bk.replay([e["payload"] for e in flow.store.events])
+    before=state()
+    count=len(flow.store.events)
+    for op,arg in (("edit_slot","1 90"),("reschedule_slot","3 2027-01-20 15:30")):
+        assert "Расписание не изменено" in run(op=op,arg=arg)[1]
+        assert state()==before and len(flow.store.events)==count
+    assert "Обновлено" in run(op="edit_slot",arg="1 45")[1]
+    assert "Перенесено" in run(op="reschedule_slot",arg="3 2027-01-20 15:45")[1]
+    assert sum(s.status=="booked" for s in state().values())==2

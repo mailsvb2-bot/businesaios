@@ -329,12 +329,12 @@ def _events(done, push, bk, op, arg, now, slots, *, tz):
         series = op_.series_of(slot, slots)
         if not rest.strip():
             return done(ese.edit_message(series, tz=tz) + f"\n\nОтвет: /event_schedule {n} и строки ниже", None)
-        text, ch, moved = ese.edit_result(series, rest, now_ms=now, tz=tz)
+        text, ch, moved = ese.edit_result(series, rest, now_ms=now, tz=tz, slots=slots)
         return done(text, ch, moved=moved, push=push, tz=tz)
     if op == "edit_slot":
-        ch = bk.edit(slot, rest)
+        ch = bk.edit(slot, rest, slots=slots)
         return done("✏️ Обновлено: " + bk.fmt(replace(slot, title=ch["title"] or slot.title, duration_min=ch["duration_min"] or slot.duration_min), tz), ch)
-    ch = bk.reschedule(slot, rest, now_ms=now, tz=tz)
+    ch = bk.reschedule(slot, rest, now_ms=now, tz=tz, slots=slots)
     moved = replace(slot, starts_at_ms=ch["starts_at_ms"], revision=ch["revision"])
     return done(f"🔁 Перенесено: {bk.fmt(moved, tz)}\nНапоминания пересчитаны (ревизия {ch['revision']}).", ch, moved=[(slot, moved)], push=push, tz=tz)
 
@@ -468,7 +468,7 @@ def booking_page(rows, page: int, *, mine: bool, tz: str, ref) -> tuple[str, dic
 def booking_reply(send, body, effects, env, event_store, text, change=None, markup=None, *, moved=(), push=None, tz=None):
     """Persist booking/schedule before acknowledging or notifying participants."""
     step = (change or {}).get("step")
-    if change and (step in {"booked", "booking_cancelled", "slot_rescheduled", "series_rescheduled"} or body.get("_booking_native") and step != "reminder_sent"):
+    if change and (step in {"booked", "booking_cancelled", "slot_edited", "slot_rescheduled", "series_rescheduled"} or body.get("_booking_native") and step != "reminder_sent"):
         tenant, user, business = body["tenant_id"], body["user_id"], str(body.get("business_id") or "")
         if not (effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
                 user_id=user, event_type="bookings@v1", payload={**change, "tenant_id": tenant, "user_id": user, **({"business_id": business} if business else {})}) or {}).get("ok"):
@@ -482,6 +482,8 @@ def booking_reply(send, body, effects, env, event_store, text, change=None, mark
                 return send("📅 Запись изменилась. Откройте актуальное расписание.", markup=customer_booking_menu())
             if body.get("_booking_native"):
                 body["_booking_notice"] = {key: change[key] for key in ("step", "slot_id", "customer_id", "revision")}
+        elif step == "slot_edited" and not bk.edit_readback_matches(latest, change):
+            return send("📅 Расписание изменилось. Откройте актуальный список.")
         elif step in {"slot_rescheduled", "series_rescheduled"}:
             if any(latest.get(new.slot_id) != new for _, new in moved) or any(
                 not latest.get(c["slot_id"]) or latest[c["slot_id"]].duration_min != c["duration_min"]

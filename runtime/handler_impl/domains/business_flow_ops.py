@@ -131,7 +131,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
                 bk, op, arg, now, slots, tz=tz)
         except ValueError as exc:
             marker = "📣" if op in catalog_ops.PROMO_OPS else "🔗" if op in catalog_ops.CHANNEL_OPS else "📅"
-            return done(f"{marker} Не получилось: {exc}")
+            return done(f"{marker} Не получилось: {bk.booking_error(exc, owner=op in catalog_ops.EVENT_OPS)}")
     from core.ux.unified_messenger_menu import customer_booking_home, customer_booking_menu
     menu = customer_booking_menu()
     ref = partial(bk.selection_ref, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""), customer_id=customer_id)
@@ -164,7 +164,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
                 return done("Эта страница устарела.", markup=menu)
             text, markup = catalog_ops.booking_page(rows, int(raw_page), mine=op == "mine", tz=tz, ref=ref)
     except ValueError as exc:
-        return done(f"📅 Не получилось: {exc}")
+        return done(f"📅 Не получилось: {bk.booking_error(exc)}")
     due = [d for d in bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts)) if d[0].customer_id == customer_id]
     if due and change is None:
         slot, minutes, label = due[0]

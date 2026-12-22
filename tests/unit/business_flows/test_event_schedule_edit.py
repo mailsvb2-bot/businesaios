@@ -91,3 +91,16 @@ def test_failed_schedule_commit_never_notifies_customer(flow, monkeypatch):
         result, _ = _run(flow, op=op, arg=arg)
         assert not result["ok"] and result["reason"] == "booking_change_not_recorded"
         assert _slots(flow) == original and len(flow.effects.sent) == sent
+
+
+def test_series_cannot_move_participant_into_existing_appointment(flow):
+    _run(flow,op="add_sessions",arg="2027-01-20 19:00 60 2 Webinar")
+    _run(flow,op="add_slot",arg="2027-01-22 18:30 90 Consultation")
+    _run(flow,op="book",arg="2",user_id="cust")
+    _run(flow,op="book",arg="2",user_id="cust")
+    original=_slots(flow)
+    count=len(flow.store.events)
+    text=_run(flow,op="event_schedule",arg="1\n20.01.2027 19:00-20:30\n22.01.2027 19:00-20:00")[1]
+    assert "Расписание не изменено" in text and _slots(flow)==original and len(flow.store.events)==count
+    text=_run(flow,op="event_schedule",arg="1\n20.01.2027 19:00-20:30\n22.01.2027 20:00-21:00")[1]
+    assert "Расписание обновлено" in text

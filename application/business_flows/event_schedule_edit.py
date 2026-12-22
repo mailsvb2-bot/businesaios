@@ -60,7 +60,7 @@ def edit_message(series: list[bk.Slot], *, tz: str = "Europe/Moscow") -> str:
     )  # fmt: skip
 
 
-def edit_result(series: list[bk.Slot], raw: str, *, now_ms: int, tz: str = "Europe/Moscow"):
+def edit_result(series: list[bk.Slot], raw: str, *, now_ms: int, tz: str = "Europe/Moscow", slots: dict[str, bk.Slot] | None = None):
     """-> (text, change | None, moved [(old, new)]) ; change is None when nothing was applied."""
     live = [s for s in series if s.status != "closed"]
     if not live:
@@ -79,7 +79,7 @@ def edit_result(series: list[bk.Slot], raw: str, *, now_ms: int, tz: str = "Euro
                 raise ValueError(f"эфир {pos}: длительность")
             prev = validate_session_sequence({"starts_at_ms": at, "duration_min": minutes}, previous=prev)
             if minutes != cur.duration_min:
-                changes.append({"step": "slot_edited", "slot_id": cur.slot_id, "title": "", "duration_min": minutes, "expected_revision": cur.revision})
+                changes.append(bk.edit_fact(cur, title="", duration=minutes))
             if at != cur.starts_at_ms:
                 changes.append(bk.reschedule_fact(cur, at, now_ms=now_ms))
                 moved.append((cur, replace(cur, starts_at_ms=at, duration_min=minutes, revision=cur.revision + 1)))
@@ -87,8 +87,10 @@ def edit_result(series: list[bk.Slot], raw: str, *, now_ms: int, tz: str = "Euro
         return f"Строка не распознана ({exc}). Формат: {FORMAT}. Ничего не изменено.", None, []
     if not changes:
         return "Расписание не изменилось.", None, []
+    if slots is not None:
+        bk.validate_schedule_changes(slots, changes)
     text = f"✅ Расписание обновлено: {len(changes)} изм." + ("\nНапоминания пересчитаны." if moved else "")
-    return text, {"step": "series_rescheduled", "series_id": live[0].series_id, "changes": changes}, moved
+    return text, {"step": "series_rescheduled", "series_id": live[0].series_id, "interval_contract": bk.INTERVAL_CONTRACT, "changes": changes}, moved
 
 
 __all__ = ["FORMAT", "edit_message", "edit_result", "parse_window"]

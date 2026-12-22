@@ -38,6 +38,66 @@ class Slot:
     session_count: int = 1
 
 
+# Version new facts rather than reinterpreting historical appointments. Older
+# facts retain their original same-start rule; new claims use full intervals.
+INTERVAL_CONTRACT = 2
+
+
+def _overlaps(a: Slot, b: Slot) -> bool:
+    return (a.starts_at_ms < b.starts_at_ms + b.duration_min * 60_000
+            and b.starts_at_ms < a.starts_at_ms + a.duration_min * 60_000)
+
+def _customer_interval_conflict(slots: dict[str, Slot], candidate: Slot) -> bool:
+    return any(s.slot_id != candidate.slot_id and s.status == "booked"
+               and s.customer_id == candidate.customer_id and _overlaps(s, candidate)
+               for s in slots.values())
+
+def validate_schedule_changes(slots: dict[str, Slot], changes: list[dict[str, Any]]) -> None:
+    """Check the final schedule atomically, not intermediate series positions.
+
+    Only affected time windows are checked, so an unrelated historical overlap
+    cannot block editing another event. Each edit also binds its prior terms.
+    """
+    projected = dict(slots)
+    touched = set()
+    for change in changes:
+        sid, step = change.get("slot_id"), change.get("step")
+        before = slots.get(sid)
+        if before is None or before.status == "closed":
+            raise ValueError("slot_not_found")
+        if step == "slot_edited" and change.get("interval_contract") == INTERVAL_CONTRACT and (
+                change.get("expected_revision") != before.revision
+                or change.get("expected_duration_min") != before.duration_min
+                or change.get("expected_title") != before.title
+                or change.get("expected_starts_at_ms") != before.starts_at_ms):
+            raise ValueError("slot_terms_changed")
+        current = projected[sid]
+        if step == "slot_edited":
+            after = replace(current, duration_min=int(change.get("duration_min") or current.duration_min))
+        elif step == "slot_rescheduled":
+            after = replace(current, starts_at_ms=int(change["starts_at_ms"]))
+        else:
+            continue
+        projected[sid] = after
+        if (after.starts_at_ms, after.duration_min) != (before.starts_at_ms, before.duration_min):
+            touched.add(sid)
+    if any(projected[sid].status == "booked" and _customer_interval_conflict(projected, projected[sid])
+           for sid in touched):
+        raise ValueError("booking_time_conflict")
+
+
+def booking_error(exc: ValueError, *, owner: bool = False) -> str:
+    if str(exc) != "booking_time_conflict":
+        return str(exc)
+    return ("У клиента уже есть пересекающаяся запись. Расписание не изменено." if owner
+            else "У Вас уже есть запись, которая пересекается с этим временем.")
+
+def edit_readback_matches(slots: dict[str, Slot], change: dict[str, Any]) -> bool:
+    slot = slots.get(change["slot_id"])
+    return bool(slot and (slot.title, slot.duration_min) == (
+        change["title"] or change["expected_title"], change["duration_min"] or change["expected_duration_min"]))
+
+
 def _expand(payloads: list[dict[str, Any]], slots):
     for index, p in enumerate(payloads):
         step = p.get("step")
@@ -48,6 +108,11 @@ def _expand(payloads: list[dict[str, Any]], slots):
             or (x.get("step") == "slot_rescheduled" and (x.get("revision") != cur.revision + 1 or x.get("previous_starts_at_ms", cur.starts_at_ms) != cur.starts_at_ms))
             for x in entries):
             continue
+        if step in {"slot_edited", "slot_rescheduled", "series_rescheduled"} and p.get("interval_contract") == INTERVAL_CONTRACT:
+            try:
+                validate_schedule_changes(slots, entries)
+            except (ValueError, KeyError, TypeError):
+                continue
         yield from ((index, entry) for entry in entries)
 
 
@@ -64,9 +129,11 @@ def replay(payloads: list[dict[str, Any]], *, ended: set[int] | None = None) -> 
             revision = p.get("revision")
             if step == "booked":
                 customer = str(p.get("customer_id") or "")
-                conflict = any(other.slot_id != sid and other.status == "booked" and other.customer_id == customer
-                               and other.starts_at_ms == cur.starts_at_ms for other in slots.values())
-                if revision is None or (customer and cur.status == "open" and revision == cur.revision + 1 and not conflict):
+                conflict = (_customer_interval_conflict(slots, replace(cur, customer_id=customer))
+                            if p.get("interval_contract") == INTERVAL_CONTRACT else
+                            any(other.slot_id != sid and other.status == "booked" and other.customer_id == customer
+                                and other.starts_at_ms == cur.starts_at_ms for other in slots.values()))
+                if (revision is None and p.get("interval_contract") != INTERVAL_CONTRACT) or (customer and cur.status == "open" and revision == cur.revision + 1 and not conflict):
                     slots[sid] = replace(cur, status="booked", customer_id=customer, revision=max(cur.revision, int(revision or 0)))
             elif step == "booking_customer_linked" and cur.status == "booked" and cur.customer_id.startswith("cp:") and cur.customer_id == p.get("expected_customer_id") and p.get("import_ref") and p.get("crm_customer_id"):
                 slots[sid] = replace(cur, customer_id=str(p["customer_id"]))
@@ -135,7 +202,7 @@ def parse_sessions(arg: str, *, now_ms: int, tz: str = "Europe/Moscow") -> list[
                  series_id=series, position=i+1, session_count=count) for i, at in enumerate(range(first["starts_at_ms"], first["starts_at_ms"] + count * 86_400_000, 86_400_000))]
 
 
-def edit(slot: Slot | None, arg: str) -> dict[str, Any]:
+def edit(slot: Slot | None, arg: str, *, slots: dict[str, Slot] | None = None) -> dict[str, Any]:
     """Owner edits title and/or duration: ``[minutes] [new title]``."""
     if slot is None or slot.status == "closed":
         raise ValueError("slot_not_found")
@@ -146,10 +213,19 @@ def edit(slot: Slot | None, arg: str) -> dict[str, Any]:
         raise ValueError("edit_format: /edit_slot N [минуты] [название]")
     if duration and not 5 <= duration <= MAX_DURATION_MIN:
         raise ValueError("slot_title_or_duration_invalid")
-    return {"step": "slot_edited", "slot_id": slot.slot_id, "title": title, "duration_min": duration}
+    change = edit_fact(slot, title=title, duration=duration)
+    if slots is not None:
+        validate_schedule_changes(slots, [change])
+    return change
+
+def edit_fact(slot: Slot, *, title: str, duration: int) -> dict[str, Any]:
+    return {"step": "slot_edited", "slot_id": slot.slot_id, "title": title, "duration_min": duration,
+            "interval_contract": INTERVAL_CONTRACT, "expected_revision": slot.revision,
+            "expected_duration_min": slot.duration_min, "expected_title": slot.title,
+            "expected_starts_at_ms": slot.starts_at_ms}
 
 
-def reschedule(slot: Slot | None, arg: str, *, now_ms: int, tz: str = "Europe/Moscow") -> dict[str, Any]:
+def reschedule(slot: Slot | None, arg: str, *, now_ms: int, tz: str = "Europe/Moscow", slots: dict[str, Slot] | None = None) -> dict[str, Any]:
     """Owner moves a session (donor ``reschedule_event_notifications``): new revision voids unsent reminders."""
     if slot is None or slot.status == "closed":
         raise ValueError("slot_not_found")
@@ -161,12 +237,15 @@ def reschedule(slot: Slot | None, arg: str, *, now_ms: int, tz: str = "Europe/Mo
         raise ValueError("slot_in_past")
     if at == slot.starts_at_ms:
         raise ValueError("slot_time_unchanged")
-    return reschedule_fact(slot, at, now_ms=now_ms)
+    change = reschedule_fact(slot, at, now_ms=now_ms)
+    if slots is not None:
+        validate_schedule_changes(slots, [change])
+    return change
 
 
 def reschedule_fact(slot, at, *, now_ms):
     return dict(step="slot_rescheduled", slot_id=slot.slot_id, starts_at_ms=at,
-                previous_starts_at_ms=slot.starts_at_ms, revision=slot.revision+1,
+                previous_starts_at_ms=slot.starts_at_ms, revision=slot.revision+1, interval_contract=INTERVAL_CONTRACT,
                 reminders_at_ms=[ms for ms, _ in reminder_plan(replace(slot, starts_at_ms=at), now_ms=now_ms)])
 
 
@@ -188,10 +267,10 @@ def booking_native_route(customer_id: str) -> tuple[str, str, str] | None:
 def book(slots: dict[str, Slot], slot: Slot | None, *, customer_id: str, now_ms: int) -> dict[str, Any]:
     if slot is None or slot.status != "open" or slot.starts_at_ms <= now_ms:
         raise ValueError("slot_unavailable")
-    if any(s.status == "booked" and s.customer_id == customer_id and s.starts_at_ms == slot.starts_at_ms for s in slots.values()):
+    if _customer_interval_conflict(slots, replace(slot, customer_id=customer_id)):
         raise ValueError("booking_time_conflict")
     return dict(step="booked", slot_id=slot.slot_id, customer_id=customer_id, revision=slot.revision+1,
-                reminders_at_ms=[ms for ms, _ in reminder_plan(slot, now_ms=now_ms)])
+                interval_contract=INTERVAL_CONTRACT, reminders_at_ms=[ms for ms, _ in reminder_plan(slot, now_ms=now_ms)])
 
 
 def _owned_booking(slot: Slot | None, customer_id: str, now_ms: int) -> Slot:
