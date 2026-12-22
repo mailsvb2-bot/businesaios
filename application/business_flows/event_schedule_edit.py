@@ -12,7 +12,6 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from datetime import datetime
-from typing import Any
 from zoneinfo import ZoneInfo
 
 from application.business_flows import bookings as bk
@@ -70,9 +69,7 @@ def edit_result(series: list[bk.Slot], raw: str, *, now_ms: int, tz: str = "Euro
     if len(lines) != len(live):
         return (f"Нужно {len(live)} {_plural(len(live))} — по одной на каждый эфир. "
                 "Ничего не изменено. Пришлите расписание ещё раз."), None, []  # fmt: skip
-    changes: list[dict[str, Any]] = []
-    moved: list[tuple[bk.Slot, bk.Slot]] = []
-    prev = None
+    changes, moved, prev = [], [], None
     try:
         for pos, (line, cur) in enumerate(zip(lines, live, strict=True), start=1):
             at, minutes = parse_window(line, tz=tz)
@@ -82,15 +79,10 @@ def edit_result(series: list[bk.Slot], raw: str, *, now_ms: int, tz: str = "Euro
                 raise ValueError(f"эфир {pos}: длительность")
             prev = validate_session_sequence({"starts_at_ms": at, "duration_min": minutes}, previous=prev)
             if minutes != cur.duration_min:
-                changes.append({"step": "slot_edited", "slot_id": cur.slot_id, "title": "", "duration_min": minutes})
+                changes.append({"step": "slot_edited", "slot_id": cur.slot_id, "title": "", "duration_min": minutes, "expected_revision": cur.revision})
             if at != cur.starts_at_ms:
-                new = replace(cur, starts_at_ms=at, duration_min=minutes, revision=cur.revision + 1)
-                changes.append({
-                    "step": "slot_rescheduled", "slot_id": cur.slot_id, "starts_at_ms": at,
-                    "previous_starts_at_ms": cur.starts_at_ms, "revision": new.revision,
-                    "reminders_at_ms": [ms for ms, _ in bk.reminder_plan(new, now_ms=now_ms)],
-                })  # fmt: skip
-                moved.append((cur, new))
+                changes.append(bk.reschedule_fact(cur, at, now_ms=now_ms))
+                moved.append((cur, replace(cur, starts_at_ms=at, duration_min=minutes, revision=cur.revision + 1)))
     except ValueError as exc:
         return f"Строка не распознана ({exc}). Формат: {FORMAT}. Ничего не изменено.", None, []
     if not changes:

@@ -38,17 +38,22 @@ class Slot:
     session_count: int = 1
 
 
-def _expand(payloads: list[dict[str, Any]]):
+def _expand(payloads: list[dict[str, Any]], slots):
     for index, p in enumerate(payloads):
         step = p.get("step")
-        entries = (dict(x, step="slot_opened") for x in p.get("sessions") or []) if step == "sessions_opened" else (
-            (dict(x) for x in p.get("changes") or []) if step == "series_rescheduled" else (p,))
+        entries = [dict(x, step="slot_opened") for x in p.get("sessions") or []] if step == "sessions_opened" else (
+            list(p.get("changes") or []) if step == "series_rescheduled" else [p])
+        if step in {"slot_rescheduled", "series_rescheduled"} and any(
+            not (cur := slots.get(x.get("slot_id"))) or cur.status == "closed" or x.get("expected_revision", cur.revision) != cur.revision
+            or (x.get("step") == "slot_rescheduled" and (x.get("revision") != cur.revision + 1 or x.get("previous_starts_at_ms", cur.starts_at_ms) != cur.starts_at_ms))
+            for x in entries):
+            continue
         yield from ((index, entry) for entry in entries)
 
 
 def replay(payloads: list[dict[str, Any]], *, ended: set[int] | None = None) -> dict[str, Slot]:
     slots: dict[str, Slot] = {}
-    for index, p in _expand(payloads):
+    for index, p in _expand(payloads, slots):
         sid, step = str(p.get("slot_id") or ""), str(p.get("step") or "")
         cur = slots.get(sid)
         if step == "slot_opened" and cur is None:
@@ -113,9 +118,8 @@ def parse_sessions(arg: str, *, now_ms: int, tz: str = "Europe/Moscow") -> list[
         raise ValueError("sessions_count_invalid")
     first = parse_slot(" ".join(parts[:3] + parts[4:]), now_ms=now_ms, tz=tz)
     series = projection.stable_id("series", first["starts_at_ms"], first["title"], count)
-    times = (first["starts_at_ms"] + i * 86_400_000 for i in range(count))
     return [dict(first, slot_id=projection.stable_id("slot", at, first["title"], series), starts_at_ms=at,
-                 series_id=series, position=i+1, session_count=count) for i, at in enumerate(times)]
+                 series_id=series, position=i+1, session_count=count) for i, at in enumerate(range(first["starts_at_ms"], first["starts_at_ms"] + count * 86_400_000, 86_400_000))]
 
 
 def edit(slot: Slot | None, arg: str) -> dict[str, Any]:
@@ -144,6 +148,10 @@ def reschedule(slot: Slot | None, arg: str, *, now_ms: int, tz: str = "Europe/Mo
         raise ValueError("slot_in_past")
     if at == slot.starts_at_ms:
         raise ValueError("slot_time_unchanged")
+    return reschedule_fact(slot, at, now_ms=now_ms)
+
+
+def reschedule_fact(slot, at, *, now_ms):
     return dict(step="slot_rescheduled", slot_id=slot.slot_id, starts_at_ms=at,
                 previous_starts_at_ms=slot.starts_at_ms, revision=slot.revision+1,
                 reminders_at_ms=[ms for ms, _ in reminder_plan(replace(slot, starts_at_ms=at), now_ms=now_ms)])
@@ -247,7 +255,7 @@ def validate_approved_reminder(store, tenant_id, business_id, provider, payload,
         if slot.revision != revision or payload.get(coordinate) != recipient or payload.get("chat_id") or not business_id or (route[1] and not projection.bookings_business_scope_required()):
             raise ValueError("stale booking message")
         if notice:
-            states = {"booked": ("booked", owner), "booking_cancelled": ("open", "")}
+            states = {"booked": ("booked", owner), "booking_cancelled": ("open", ""), "slot_rescheduled": ("booked", owner)}
             if now < slot.starts_at_ms and states[context["step"]] == (slot.status, slot.customer_id) and booking_native_route(owner) == route:
                 return
         elif slot.status == "booked" and slot.customer_id == owner:

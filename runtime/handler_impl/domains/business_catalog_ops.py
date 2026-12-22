@@ -1,6 +1,7 @@
 """Business admin sub-dispatch split out of business_flow_ops (catalog, ads, retention)."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from application.business_flows import ad_media as _ad_media
@@ -9,11 +10,12 @@ from application.business_flows import bookings as bk
 from application.business_flows import catalog as cg
 from application.business_flows import event_channels as ec
 from application.business_flows import event_notifications as en
+from application.business_flows import event_schedule_edit as ese
 from application.business_flows import native_channels as nc
 from application.business_flows import owner_panels as op_
+from application.business_flows import projection
 from application.business_flows import promotions as pm
 from application.business_flows import sales as sl
-from application.business_flows.projection import bookings_business_scope_required, bookings_facts, flow_payloads, flow_rows
 from application.organization.registry import OrganizationRegistry, business_organization
 from runtime.messaging_policy_alert_subscriptions.settings_key import SETTING_KEY
 from runtime.messaging_policy_alert_subscriptions.settings_value_builder import canonical_alert_subscriptions_value
@@ -170,9 +172,9 @@ def _retention(done, st, op, arg, now, *, tenant_id, event_store, business_id=No
     scope = str(business_id or "").strip()
     if not scope:
         return done("Выберите бизнес для просмотра клиентов.")
-    settings = ad.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=scope)).settings
+    settings = ad.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=scope)).settings
     days = int(settings.get("retention_days", "45")) if settings.get("retention_days", "45").isdigit() else 45
-    slots = bk.replay(flow_payloads(
+    slots = bk.replay(projection.flow_payloads(
         event_store, tenant_id=tenant_id, event_type="bookings@v1", business_id=scope,
     ))
     cands = rt.candidates(slots, now_ms=now, inactive_days=days)
@@ -190,7 +192,7 @@ def _retention(done, st, op, arg, now, *, tenant_id, event_store, business_id=No
 def _slot_with_offering(bk, arg, now, *, tenant_id, event_store, tz):
     """/add_slot in the business timezone (business_timezone()); ``#N`` binds the slot to catalog offering N."""
 
-    c = cg.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
+    c = cg.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
     change = bk.parse_slot(arg, now_ms=now, tz=tz)
     title, offering_id = cg.resolve_slot_title(c, change["title"])
     if offering_id:
@@ -203,14 +205,14 @@ def _sales_inbound(done, body, env, *, tenant_id, event_store, effects):
     from application.business_flows import sales_inbound as si
     reply = str(body.get("reply") or "Спасибо, сообщение получено.")[:1000]
     scope = str(body.get("business_id") or "").strip() or None
-    settings = ad.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=scope)).settings
+    settings = ad.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=scope)).settings
     account = str(body.get("provider_account_id") or "").strip() if scope else ""
     channel = str(body.get("channel") or "telegram").strip().lower()
     chat = str(body.get("chat_id") or "").strip()
     ai = settings.get("sales_ai", "off").strip().casefold() in ("on", "1", "true")
     try:
         fact = si.record_message(
-            flow_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1",
+            projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1",
                           business_id=scope),
             channel=channel,
             subject=str(body.get("user_id") or ""),
@@ -239,8 +241,8 @@ def _destination(camp, *, tenant_id, event_store):
     """Acquisition destination for a campaign over the replayed bot + native channel connections."""
     from application.business_flows import bot_provisioning as botprov
 
-    bots = list(botprov.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="bot_provisioning@v1")).values())
-    conns = nc.messenger_connections(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
+    bots = list(botprov.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="bot_provisioning@v1")).values())
+    conns = nc.messenger_connections(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
     return pm.acquisition_destination(camp, base_url=env_str("PUBLIC_BASE_URL", ""), bots=bots, connections=conns)
 
 
@@ -249,7 +251,7 @@ def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, eve
     import secrets
 
     camps = pm.replay(facts)
-    c = cg.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
+    c = cg.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
 
     def line(slot_id: str) -> str:
         return bk.fmt(slots[slot_id], tz) if slot_id in slots else "слот удалён"
@@ -297,47 +299,33 @@ def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, eve
 EVENT_OPS = frozenset({"add_sessions", "edit_slot", "event_schedule", "reschedule_slot", "schedule"})
 
 
-def _events(done, push, bk, op, arg, now, slots, *, tenant_id, event_store, tz):
+def _events(done, push, bk, op, arg, now, slots, *, tz):
     """Owner event editing over sessions (donor events + event_notifications reschedule)."""
 
     live = [s for s in bk.upcoming(slots, now_ms=now) if s.status != "closed"]
     if op == "schedule":
-        rows = [
-            f"{i}. {bk.fmt(s, tz)} · {'занят' if s.status == 'booked' else 'свободен'}" for i, s in enumerate(live, 1)
-        ]
-        tail = "\n\n/edit_slot N [мин] [название] · /reschedule_slot N ГГГГ-ММ-ДД ЧЧ:ММ · /event_schedule N — вся серия"
-        return done("🗓 Расписание\n\n" + ("\n".join(rows) or "Пока пусто.") + tail, None)
+        rows = "\n".join(f"{i}. {bk.fmt(s, tz)} · {'занят' if s.status == 'booked' else 'свободен'}" for i, s in enumerate(live, 1))
+        return done("🗓 Расписание\n\n" + (rows or "Пока пусто.") + "\n\n/edit_slot N [мин] [название] · /reschedule_slot N ГГГГ-ММ-ДД ЧЧ:ММ · /event_schedule N — вся серия")
     if op == "add_sessions":
         sessions = bk.parse_sessions(arg, now_ms=now, tz=tz)
         rows = "\n".join(bk.fmt(s, tz) for s in bk.replay(sessions).values())
         return done(f"📅 Сессии открыты ({len(sessions)}):\n{rows}", {"step": "sessions_opened", "sessions": sessions})
-    n, _, rest = arg.partition(" ")
-    if op == "event_schedule":  # "N\nline..." or "N line\nline..."
-        n, rest = ([*arg.split(None, 1), ""])[:2]
+    n, rest = ([*arg.split(None, 1), "", ""])[:2]
     slot = live[int(n) - 1] if n.isdigit() and 0 < int(n) <= len(live) else None
     if op == "event_schedule":
-        from application.business_flows import event_schedule_edit as ese
-
         if slot is None:
             raise ValueError("slot_not_found: /event_schedule N")
         series = op_.series_of(slot, slots)
         if not rest.strip():
             return done(ese.edit_message(series, tz=tz) + f"\n\nОтвет: /event_schedule {n} и строки ниже", None)
         text, ch, moved = ese.edit_result(series, rest, now_ms=now, tz=tz)
-        for old, new in moved:
-            if old.status == "booked" and old.customer_id:
-                push(en.rescheduled_text(new, old.starts_at_ms, tz), old.customer_id)
-        return done(text, ch)
+        return done(text, ch, moved=moved, push=push, tz=tz)
     if op == "edit_slot":
         ch = bk.edit(slot, rest)
-        new = bk.replay([{"step": "slot_opened", **slot.__dict__}, ch])[slot.slot_id]
-        return done(f"✏️ Обновлено: {bk.fmt(new, tz)}", ch)
+        return done("✏️ Обновлено: " + bk.fmt(replace(slot, title=ch["title"] or slot.title, duration_min=ch["duration_min"] or slot.duration_min), tz), ch)
     ch = bk.reschedule(slot, rest, now_ms=now, tz=tz)
-    from dataclasses import replace
     moved = replace(slot, starts_at_ms=ch["starts_at_ms"], revision=ch["revision"])
-    if slot.status == "booked" and slot.customer_id:
-        push(en.rescheduled_text(moved, slot.starts_at_ms, tz), slot.customer_id)
-    return done(f"🔁 Перенесено: {bk.fmt(moved, tz)}\nНапоминания пересчитаны (ревизия {ch['revision']}).", ch)
+    return done(f"🔁 Перенесено: {bk.fmt(moved, tz)}\nНапоминания пересчитаны (ревизия {ch['revision']}).", ch, moved=[(slot, moved)], push=push, tz=tz)
 
 
 CHANNEL_OPS = frozenset({"link_channels", "channel_verify"})
@@ -370,7 +358,7 @@ def _owner_journey(bk, slots, *, tenant_id, event_store):
     from application.business_flows import event_series as es
 
     def facts(t):
-        return flow_payloads(event_store, tenant_id=tenant_id, event_type=t)
+        return projection.flow_payloads(event_store, tenant_id=tenant_id, event_type=t)
 
     leads = sl.replay(facts("sales_pipeline@v1")).leads.values()
     booked = {s.customer_id for s in slots.values() if s.customer_id}
@@ -423,20 +411,31 @@ XP_OPS = frozenset(
 )
 
 
-def booking_reply(send, body, effects, env, event_store, text, change=None, markup=None):
-    """Persist native booking state independently of the moderated acknowledgement."""
-    if change and (change.get("step") == "booking_cancelled" or body.get("_booking_native") and change.get("step") != "reminder_sent"):
+def booking_reply(send, body, effects, env, event_store, text, change=None, markup=None, *, moved=(), push=None, tz=None):
+    """Persist booking/schedule before acknowledging or notifying participants."""
+    step = (change or {}).get("step")
+    if change and (step in {"booking_cancelled", "slot_rescheduled", "series_rescheduled"} or body.get("_booking_native") and step != "reminder_sent"):
         tenant, user, business = body["tenant_id"], body["user_id"], str(body.get("business_id") or "")
         if not (effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
                 user_id=user, event_type="bookings@v1", payload={**change, "tenant_id": tenant, "user_id": user, **({"business_id": business} if business else {})}) or {}).get("ok"):
             return {"ok": False, "reason": "booking_change_not_recorded"}
-        if change.get("step") in {"booked", "booking_cancelled"}:
-            latest = bk.replay(bookings_facts(flow_payloads(event_store, tenant_id=tenant, event_type="bookings@v1"), business_id=business)).get(change["slot_id"])
-            expected = (change["customer_id"], "booked") if change["step"] == "booked" else ("", "open")
-            if not latest or (latest.customer_id, latest.status, latest.revision) != (*expected, change["revision"]):
+        latest = bk.replay(projection.bookings_facts(projection.flow_payloads(event_store, tenant_id=tenant, event_type="bookings@v1"), business_id=business))
+        if step in {"booked", "booking_cancelled"}:
+            slot = latest.get(change["slot_id"])
+            expected = (change["customer_id"], "booked") if step == "booked" else ("", "open")
+            if not slot or (slot.customer_id, slot.status, slot.revision) != (*expected, change["revision"]):
                 return send("📅 Запись изменилась. Откройте актуальное расписание.")
             if body.get("_booking_native"):
                 body["_booking_notice"] = {key: change[key] for key in ("step", "slot_id", "customer_id", "revision")}
+        elif step in {"slot_rescheduled", "series_rescheduled"}:
+            if any(latest.get(new.slot_id) != new for _, new in moved) or any(
+                not latest.get(c["slot_id"]) or latest[c["slot_id"]].duration_min != c["duration_min"]
+                for c in change.get("changes", ()) if c["step"] == "slot_edited"):
+                return send("📅 Расписание изменилось. Откройте актуальный список; уведомления не отправлены.")
+            recipients = [(old, new) for old, new in moved if old.status == "booked" and old.customer_id]
+            accepted = sum(bool((push(en.rescheduled_text(new, old.starts_at_ms, tz), old.customer_id,
+                notice=dict(step="slot_rescheduled", slot_id=new.slot_id, customer_id=old.customer_id, revision=new.revision)) or {}).get("ok")) for old, new in recipients)
+            text += f"\nУведомления подтверждены провайдером: {accepted} из {len(recipients)}." if recipients else ""
         change = None
     return send(text, change, markup)
 
@@ -445,7 +444,7 @@ def reconcile_native_reminders(body, effects, env, slots, facts, now, customer_i
     """Project actual provider acceptance from the existing scoped queue history, never resend."""
     from runtime.business_autonomy.provider_sync_history import ProviderSyncHistory
     tenant, business = body["tenant_id"], str(body.get("business_id") or "")
-    if not business or not bookings_business_scope_required():
+    if not business or not projection.bookings_business_scope_required():
         return facts
     grouped = {}
     recovered = []
@@ -499,10 +498,10 @@ def channel_reminder_copies(effects, env, body, facts, bk, slot, minutes, label,
     tenant_id = str(body.get("tenant_id") or "")
     business_id = str(body.get("business_id") or tenant_id)
     for (sid, cid, plat), subject in sorted(ec.channels(facts).items()):
-        if sid != slot.slot_id or cid != slot.customer_id or plat not in ("vk", "max") or subject == slot.customer_id or (bk.booking_native_route(cid) and not bookings_business_scope_required()):
+        if sid != slot.slot_id or cid != slot.customer_id or plat not in ("vk", "max") or subject == slot.customer_id or (bk.booking_native_route(cid) and not projection.bookings_business_scope_required()):
             continue
         route = bk.booking_native_route(subject)
-        if (route and (route[0] != plat or not (body.get("business_id") and bookings_business_scope_required()))) or (not route and subject.count(":") >= 2):
+        if (route and (route[0] != plat or not (body.get("business_id") and projection.bookings_business_scope_required()))) or (not route and subject.count(":") >= 2):
             continue
         subject = route[2] if route else (subject.split(":", 1)[1] if subject.startswith(plat + ":") else subject)
         native = {"provider_key": f"{plat}_messaging", "business_id": business_id,
@@ -567,8 +566,8 @@ def _trials(op, arg, facts):
 def _revenue_text(op, arg, now, event_store, tenant_id):
     """Owner read-only attribution/outcome screens (promotions attribution spine; no spend input)."""
 
-    adm = flow_rows(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
-    bkg = flow_rows(event_store, tenant_id=tenant_id, event_type="bookings@v1")
+    adm = projection.flow_rows(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+    bkg = projection.flow_rows(event_store, tenant_id=tenant_id, event_type="bookings@v1")
     win = {"occurred_from": now - 30 * 86_400_000, "occurred_to": now + 1}
     if op == "outcomes":
         rows = pm.outcomes(adm, bkg, outcome_type=arg if arg in ("payment", "refund", "booking") else "", limit=15)
@@ -695,7 +694,7 @@ def _sales_ai(send, body, effects, st, arg, *, decision, tenant_id, event_store)
 
     ref, _, text = (x.strip() for x in arg.partition("|"))
     lead = sl.pick(st, ref)
-    settings = ad.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")).settings
+    settings = ad.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")).settings
     provider = env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
     try:
         mode = sa.egress_permit(settings, provider)
@@ -719,7 +718,7 @@ def _sales_ai(send, body, effects, st, arg, *, decision, tenant_id, event_store)
     rows.append([("💬 Карточка лида", f"cpm:sales-lead:{lead.lead_id}")])
     from application.business_flows import ladder as ld
 
-    steps, _ = ld.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="offer_ladder@v1"))
+    steps, _ = ld.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="offer_ladder@v1"))
     offer = sa.verified_offer(steps, analysis)
     flag = (f"\n\n🪜 Подходящий шаг лестницы: {offer['title']}" if offer else "") + (
         "\n(контакты скрыты перед отправкой в ИИ)" if redacted else ""
@@ -745,7 +744,7 @@ def _commerce(done, body, st, op, arg, *, tenant_id, event_store):
         return done(f"🧮 {ad.SKU_LABELS[p['sku']]} +{p['requested_units']}: {p['projected_total']}/{p['allowance']} — {verdict}")
     overview = ad.commerce_overview(st, tenant_id=tenant_id, usage=usage)
     if op == "commerce_expand":
-        facts_ = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+        facts_ = projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
         ch = ad.expansion_request(overview, tenant_id=tenant_id, known=ad.requested_cases(facts_))
         if ch is None:
             return done("📨 Запрос на расширение уже зарегистрирован; оператор свяжется в боте.")
@@ -932,7 +931,7 @@ def partner_quote_flow(op, arg, facts, known, partner_markup, *, tenant_id, even
                     if current["status"] == "pending_owner_approval":
                         from application.business_flows import admin as admin_flows
 
-                        settings = admin_flows.replay(flow_payloads(
+                        settings = admin_flows.replay(projection.flow_payloads(
                             event_store, tenant_id=tenant_id, event_type="business_admin@v1"
                         )).settings
                         budget_evidence = ct.budget_check(facts, settings, arg)

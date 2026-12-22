@@ -124,7 +124,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
                 return catalog_ops._panels( lambda text, _ch: done(text), bk, op, arg, now, slots, facts, tenant_id=tenant_id, event_store=event_store, business_id=str(body.get("business_id") or ""), tz=tz,
                 )
             return catalog_ops._events(done, partial(_participant_send, body, effects, env),
-                bk, op, arg, now, slots, tenant_id=tenant_id, event_store=event_store, tz=tz)
+                bk, op, arg, now, slots, tz=tz)
         except ValueError as exc:
             marker = "📣" if op in catalog_ops.PROMO_OPS else "🔗" if op in catalog_ops.CHANNEL_OPS else "📅"
             return done(f"{marker} Не получилось: {exc}")
@@ -165,14 +165,14 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     return done(text, change)
 
 
-def _participant_send(body, effects, env, text, customer_id, *, event_type=None, event_payload=None):
+def _participant_send(body, effects, env, text, customer_id, *, event_type=None, event_payload=None, notice=None):
     route = bk.booking_native_route(customer_id)
-    if route:
-        if not (projection.bookings_business_scope_required() and body.get("business_id")):
-            return {"ok": False, "reason": "booking_native_scope_required"}
-        body = {**body, "channel": route[0], "provider_account_id": route[1], "_booking_native": True, "channel_policy": None}
-    elif customer_id.startswith(("vk:", "max:", "cp:")):
+    if route and not (projection.bookings_business_scope_required() and body.get("business_id")):
+        return {"ok": False, "reason": "booking_native_scope_required"}
+    if not route and customer_id.startswith(("vk:", "max:", "cp:")):
         return {"ok": False, "reason": "booking_recipient_unverified"}
+    body = {**body, "callback_query_id": None, "channel_policy": None, "_booking_notice": notice,
+        **({"channel": route[0], "provider_account_id": route[1], "_booking_native": True} if route else {})}
     return send_tracked(body, effects, env, text=text, event_type=event_type, event_payload=event_payload, to_user_id=route[2] if route else customer_id)
 
 
