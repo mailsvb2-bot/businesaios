@@ -412,10 +412,51 @@ XP_OPS = frozenset(
 )
 
 
+def booking_choice(op, arg, open_slots, mine, *, ref, menu, done, tz):
+    pick = {"book": open_slots, "cancel": mine}.get(op, [])
+    chosen = pick[int(arg)-1] if arg.isascii() and arg.isdigit() and len(arg) <= 9 and 0 < int(arg) <= len(pick) else None
+    if op not in {"book", "cancel"} or not arg.startswith(("pick:", "preview:")):
+        return chosen, None
+    mode, _, token = arg.partition(":")
+    matches = [slot for slot in pick if ref(slot, operation=op) == token]
+    if len(matches) != 1:
+        return None, done("Эта запись устарела. Откройте актуальное расписание.", markup=menu)
+    if mode == "preview" and op == "cancel":
+        from application.business_flows.cockpit import markup
+        return None, done("Подтвердите отмену: " + bk.fmt(matches[0], tz),
+                          markup=markup([[("Да, отменить", "bk:confirm:" + token)], [("Не отменять", "bk:mine:0")]]))
+    return (matches[0], None) if mode == "pick" else (None, done("Эта кнопка устарела.", markup=menu))
+
+
+def booking_page(rows, page: int, *, mine: bool, tz: str, ref) -> tuple[str, dict]:
+    from application.business_flows.cockpit import markup
+
+    size = 6
+    pages = max(1, (len(rows) + size - 1) // size)
+    if not 0 <= page < pages:
+        raise ValueError("booking_page_stale")
+    start = page * size
+    window = rows[start:start+size]
+    verb = "cancel" if mine else "book"
+    title = "🗓 Мои записи" if mine else "📅 Свободные слоты (записаться: /book N)"
+    lines = [f"{i}. {bk.fmt(slot, tz)}" for i, slot in enumerate(window, start + 1)]
+    buttons = [[(f"{i}. {'Отменить' if mine else 'Записаться'} · {slot.title}"[:40],
+                  f"bk:{verb}:{ref(slot, operation=verb)}")] for i, slot in enumerate(window, start + 1)]
+    route = "mine" if mine else "list"
+    nav = [(label, f"bk:{route}:{target}") for label, target in (("⬅️ Назад", page-1), ("Далее ➡️", page+1)) if 0 <= target < pages]
+    cmd = "/my_bookings" if mine else "/slots"
+    fallback = " · ".join(f"{cmd} page:{target}" for target in (page-1, page+1) if 0 <= target < pages)
+    text = title + "\n\n" + ("\n".join(lines) or "Пока пусто.") + f"\nСтраница {page+1}/{pages}"
+    if fallback:
+        text += "\n" + fallback
+    return text, markup(buttons + ([nav] if nav else []) + [[("🏠 Кабинет", "bk:home")]])
+
+
+
 def booking_reply(send, body, effects, env, event_store, text, change=None, markup=None, *, moved=(), push=None, tz=None):
     """Persist booking/schedule before acknowledging or notifying participants."""
     step = (change or {}).get("step")
-    if change and (step in {"booking_cancelled", "slot_rescheduled", "series_rescheduled"} or body.get("_booking_native") and step != "reminder_sent"):
+    if change and (step in {"booked", "booking_cancelled", "slot_rescheduled", "series_rescheduled"} or body.get("_booking_native") and step != "reminder_sent"):
         tenant, user, business = body["tenant_id"], body["user_id"], str(body.get("business_id") or "")
         if not (effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
                 user_id=user, event_type="bookings@v1", payload={**change, "tenant_id": tenant, "user_id": user, **({"business_id": business} if business else {})}) or {}).get("ok"):
@@ -425,7 +466,8 @@ def booking_reply(send, body, effects, env, event_store, text, change=None, mark
             slot = latest.get(change["slot_id"])
             expected = (change["customer_id"], "booked") if step == "booked" else ("", "open")
             if not slot or (slot.customer_id, slot.status, slot.revision) != (*expected, change["revision"]):
-                return send("📅 Запись изменилась. Откройте актуальное расписание.")
+                from core.ux.unified_messenger_menu import customer_booking_menu
+                return send("📅 Запись изменилась. Откройте актуальное расписание.", markup=customer_booking_menu())
             if body.get("_booking_native"):
                 body["_booking_notice"] = {key: change[key] for key in ("step", "slot_id", "customer_id", "revision")}
         elif step in {"slot_rescheduled", "series_rescheduled"}:

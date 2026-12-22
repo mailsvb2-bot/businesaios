@@ -12,7 +12,11 @@ from typing import Any
 
 from core.policies.telegram.context import TelegramCtx, trusted_sales_business_scope
 from core.policies.telegram.helpers import ProposedAction, propose, propose_message
-from core.policies.telegram.routes.business_flow_routes import BUSINESS_FLOW_COMMANDS, booking_deeplink
+from core.policies.telegram.routes.business_flow_routes import (
+    BUSINESS_FLOW_COMMANDS,
+    booking_callback,
+    booking_deeplink,
+)
 
 # Literal mirror of application.business_flows.bot_gateway.SESSION_SOURCE (core must not import application).
 CUSTOMER_SOURCE = "customer_bot_update"
@@ -51,9 +55,15 @@ def handle_customer_bot(ctx: TelegramCtx, *, user_id: str) -> ProposedAction:
     cmd = str(ctx.cmd or "")
     args = str(ctx.args or "").strip()
 
-    def pm(text: str) -> ProposedAction:
-        return propose_message(user_id=user_id, text=text, callback_query_id=ctx.callback_query_id)
+    def pm(text: str, markup=None) -> ProposedAction:
+        return propose_message(user_id=user_id, text=text, reply_markup=markup, callback_query_id=ctx.callback_query_id)
 
+    data = str(getattr(ctx, "callback_data", "") or "")
+    if data.startswith("bk:"):
+        action = booking_callback(ctx, user_id, data, {}, {"callback_query_id": ctx.callback_query_id})
+        if action is not None:
+            return action
+        return pm("Эта кнопка устарела.")
     if cmd == "/start" and args.startswith(("cpa_", "ecv_")):
         return booking_deeplink(ctx, user_id, args, {})
     route = BUSINESS_FLOW_COMMANDS.get(cmd)
@@ -74,7 +84,8 @@ def handle_customer_bot(ctx: TelegramCtx, *, user_id: str) -> ProposedAction:
         # P5-7: the customer bot's verified route pins the business (never stored owner selection)
         scope = trusted_sales_business_scope(ctx, owner=False) if action == "bookings@v1" else {}
         return propose(action, {"user_id": user_id, "op": op, "arg": args[:200], **scope})
-    return pm(customer_menu_text(bot))
+    from core.ux.unified_messenger_menu import customer_booking_menu
+    return pm(customer_menu_text(bot), customer_booking_menu())
 
 
 __all__ = ["CUSTOMER_COMMANDS", "CUSTOMER_SOURCE", "customer_menu_text", "handle_customer_bot", "is_customer_session"]

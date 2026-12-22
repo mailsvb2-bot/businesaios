@@ -62,8 +62,12 @@ def replay(payloads: list[dict[str, Any]], *, ended: set[int] | None = None) -> 
                 position=int(p.get("position") or 1), session_count=int(p.get("session_count") or 1))
         elif cur is not None:
             revision = p.get("revision")
-            if step == "booked" and (revision is None or cur.status == "open" and revision == cur.revision + 1):
-                slots[sid] = replace(cur, status="booked", customer_id=str(p.get("customer_id") or ""), revision=max(cur.revision, int(revision or 0)))
+            if step == "booked":
+                customer = str(p.get("customer_id") or "")
+                conflict = any(other.slot_id != sid and other.status == "booked" and other.customer_id == customer
+                               and other.starts_at_ms == cur.starts_at_ms for other in slots.values())
+                if revision is None or (customer and cur.status == "open" and revision == cur.revision + 1 and not conflict):
+                    slots[sid] = replace(cur, status="booked", customer_id=customer, revision=max(cur.revision, int(revision or 0)))
             elif step == "booking_customer_linked" and cur.status == "booked" and cur.customer_id.startswith("cp:") and cur.customer_id == p.get("expected_customer_id") and p.get("import_ref") and p.get("crm_customer_id"):
                 slots[sid] = replace(cur, customer_id=str(p["customer_id"]))
             elif step == "booking_cancelled" and (revision is None or cur.status == "booked" and cur.revision == revision and cur.customer_id == p.get("customer_id")):
@@ -83,6 +87,15 @@ def upcoming(slots: dict[str, Slot], *, now_ms: int, status: str | None = None, 
     rows = (s for s in slots.values() if s.starts_at_ms > now_ms and (status is None or s.status == status)
             and (customer_id is None or s.customer_id == customer_id))
     return sorted(rows, key=lambda s: (s.starts_at_ms, s.slot_id))
+
+
+def selection_ref(slot: Slot, *, tenant_id: str, business_id: str, customer_id: str, operation: str) -> str:
+    """Bind a displayed slot to the exact current participant, scope and terms."""
+    return hashlib.sha256(json.dumps(
+        [tenant_id, business_id, customer_id, operation, slot.slot_id, slot.revision,
+         slot.status, slot.customer_id, slot.starts_at_ms, slot.duration_min, slot.title],
+        ensure_ascii=False, separators=(",", ":"),
+    ).encode()).hexdigest()[:20]
 
 
 def _parse_start(parts: list[str], tz: str) -> int:
@@ -175,7 +188,7 @@ def booking_native_route(customer_id: str) -> tuple[str, str, str] | None:
 def book(slots: dict[str, Slot], slot: Slot | None, *, customer_id: str, now_ms: int) -> dict[str, Any]:
     if slot is None or slot.status != "open" or slot.starts_at_ms <= now_ms:
         raise ValueError("slot_unavailable")
-    if any(s.customer_id == customer_id and s.starts_at_ms == slot.starts_at_ms for s in slots.values()):
+    if any(s.status == "booked" and s.customer_id == customer_id and s.starts_at_ms == slot.starts_at_ms for s in slots.values()):
         raise ValueError("booking_time_conflict")
     return dict(step="booked", slot_id=slot.slot_id, customer_id=customer_id, revision=slot.revision+1,
                 reminders_at_ms=[ms for ms, _ in reminder_plan(slot, now_ms=now_ms)])

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from runtime.messaging.channel_normalizer import split_command
 from runtime.messaging.inbound_message import InboundMessage
 
-_CALLBACK_MARKERS = ("cpm:", "cp:", "eap:", "cpb:", "cps:", "cpg:", "prg:", "pev:", "menu:", "menu_", "settings:", "ads:", "admin:", "state:", "gift:", "sub:", "pay:", "autopilot:", "ceo:", "growth:", "profit_sprint:")
+_CALLBACK_MARKERS = ("bk:", "cpm:", "cp:", "eap:", "cpb:", "cps:", "cpg:", "prg:", "pev:", "menu:", "menu_", "settings:", "ads:", "admin:", "state:", "gift:", "sub:", "pay:", "autopilot:", "ceo:", "growth:", "profit_sprint:")
 
 
 @dataclass(frozen=True)

@@ -175,3 +175,114 @@ def test_stale_booking_and_cancellation_facts_cannot_replace_current_participant
     fresh = bk.book(reopened, reopened["s"], customer_id="max:9:1", now_ms=NOW)
     current = bk.replay([base, first, cancel, fresh, cancel])["s"]
     assert current.status == "booked" and current.customer_id == fresh["customer_id"] and current.revision == 2
+
+
+
+def test_customer_button_booking_is_scope_revision_bound_and_persisted_before_ack(flow, monkeypatch):
+    from core.policies.telegram.unified_policy import UnifiedTelegramPolicyV3
+    from runtime.messaging.inbound_message import InboundMessage
+    from runtime.messaging.inbound_to_world_state import map_inbound_to_world_state
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+
+    monkeypatch.setenv("BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "1")
+    for bid in ("b1", "b2"):
+        _open_business(flow, bid)
+        flow.run(partial(handle_bookings, now_ms=NOW), op="add_slot",
+                 arg="2027-01-21 15:00 60 Consultation", business_id=bid)
+
+    def visit(channel, account, command, *, business="b1", user="77", callback=False):
+        msg = InboundMessage(tenant_id="t1", user_id=user, channel=channel, text=command,
+            transport_message_id="m", metadata={"chat_id": user, **({"callback_data": command, "callback_query_id": "cb"} if callback else {})},
+            verified_business_id=business, verified_provider_account_id=account)
+        act = UnifiedTelegramPolicyV3().propose(map_inbound_to_world_state(msg))
+        assert act.action == "bookings@v1", act
+        handle_bookings({"tenant_id": "t1", **act.payload}, flow.effects, flow.env, event_store=flow.store, now_ms=NOW)
+        return flow.effects.sent[-1]
+
+    def button(msg, prefix):
+        return next(b["callback_data"] for row in msg["reply_markup"]["inline_keyboard"] for b in row
+                    if b["callback_data"].startswith(prefix))
+
+    for channel, account in (("telegram", "800"), ("vk", "900"), ("max", "901")):
+        listing = visit(channel, account, "/slots")
+        pick = button(listing, "bk:book:")
+        # Identical slot IDs exist in two businesses. A button issued by one
+        # can never book the same-looking slot at the other business.
+        assert "устарела" in visit(channel, account, pick, business="b2", callback=True)["text"]
+        assert "устарела" in visit(channel, account, pick, user="78", callback=True)["text"]
+        confirmation = visit(channel, account, pick, callback=True)
+        assert "Вы записаны" in confirmation["text"] and confirmation["track_event_type"] is None
+        assert confirmation["callback_query_id"] == "cb"
+        assert "устарела" in visit(channel, account, pick, callback=True)["text"]
+        mine = visit(channel, account, "/my_bookings")
+        cancel = button(mine, "bk:cancel:")
+        preview = visit(channel, account, cancel, callback=True)
+        assert "Подтвердите отмену" in preview["text"]
+        assert bk.replay([e["payload"] for e in flow.store.events if e["event_type"] == "bookings@v1" and e["payload"].get("business_id") == "b1"]).popitem()[1].status == "booked"
+        confirm = button(preview, "bk:confirm:")
+        assert "устарела" in visit(channel, account, confirm, user="78", callback=True)["text"]
+        assert "Запись отменена" in visit(channel, account, confirm, callback=True)["text"]
+        assert "устарела" in visit(channel, account, pick, callback=True)["text"]
+    assert sum(e["payload"].get("step") == "booked" for e in flow.store.events) == 3
+
+
+def test_revisioned_booking_facts_accept_only_one_overlapping_slot():
+    slots = [dict(step="slot_opened", slot_id=sid, title=sid, starts_at_ms=NOW+H, duration_min=60) for sid in ("a", "b")]
+    facts = [*slots, {"step": "booked", "slot_id": "a", "customer_id": "same", "revision": 1},
+             {"step": "booked", "slot_id": "b", "customer_id": "same", "revision": 1}]
+    state = bk.replay(facts)
+    assert state["a"].status == "booked" and state["b"].status == "open"
+    facts.append({"step": "booked", "slot_id": "b", "customer_id": "another", "revision": 1})
+    assert bk.replay(facts)["b"].customer_id == "another"
+
+
+def test_booking_button_stale_after_owner_edits_displayed_terms(flow):
+    run = partial(flow.run, partial(handle_bookings, now_ms=NOW))
+    run(op="add_slot", arg="2027-01-20 15:00 60 Consultation")
+    run(op="list")
+    button = next(b["callback_data"] for row in flow.effects.sent[-1]["reply_markup"]["inline_keyboard"]
+                  for b in row if b["callback_data"].startswith("bk:book:"))
+    slot = flow.store.events[0]["payload"]["slot_id"]
+    flow.store.events.append({"tenant_id": "t1", "user_id": "owner", "event_type": "bookings@v1",
+                              "timestamp_ms": 1, "payload": {"step": "slot_edited", "slot_id": slot,
+                                                               "duration_min": 90, "title": "Changed"}})
+    assert "устарела" in run(op="book", arg="pick:" + button.rsplit(":", 1)[1])[1]
+    assert not any(e["payload"].get("step") == "booked" for e in flow.store.events)
+
+
+def test_losing_telegram_booking_claim_cannot_emit_success(flow):
+    run = partial(flow.run, partial(handle_bookings, now_ms=NOW))
+    run(op="add_slot", arg="2027-01-20 15:00 60 Consultation")
+    real = flow.effects.track_event
+    def conflict(**kwargs):
+        competing = {**kwargs, "user_id": "another", "payload": {**kwargs["payload"], "user_id": "another", "customer_id": "another"}}
+        real(**competing)
+        return real(**kwargs)
+    flow.effects.track_event = conflict
+    out, text = run(op="book", arg="1")
+    assert out["ok"] and "Запись изменилась" in text and "Вы записаны" not in text
+    assert bk.replay([e["payload"] for e in flow.store.events]).popitem()[1].customer_id == "another"
+
+
+def test_booking_pages_serialize_into_both_native_providers(flow):
+    import json
+
+    from runtime.business_autonomy.provider_payload_normalizers import (
+        _vk_keyboard_from_reply_markup,
+        max_keyboard_from_reply_markup,
+    )
+
+    run = partial(flow.run, partial(handle_bookings, now_ms=NOW))
+    for day in range(20, 27):
+        run(op="add_slot", arg=f"2027-01-{day} 15:00 60 Consultation {day}")
+    run(op="list")
+    msg = flow.effects.sent[-1]
+    assert "Страница 1/2" in msg["text"] and "Consultation 26" not in msg["text"]
+    assert "/slots page:1" in msg["text"]  # MAX text fallback while its native-button flag is off
+    vk = json.loads(_vk_keyboard_from_reply_markup(msg["reply_markup"]))
+    max_rows = max_keyboard_from_reply_markup(msg["reply_markup"])
+    tokens = {b["callback_data"] for row in msg["reply_markup"]["inline_keyboard"] for b in row}
+    assert vk["inline"] is True and tokens == {json.loads(b["action"]["payload"])["callback_data"] for row in vk["buttons"] for b in row}
+    assert tokens == {b["payload"] for row in max_rows for b in row}
+    run(op="list", arg="page:1")
+    assert "7. " in flow.effects.sent[-1]["text"] and "Consultation 26" in flow.effects.sent[-1]["text"]

@@ -108,7 +108,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     if op in {"dispatch", "attention"} or channel != "telegram":
         facts = catalog_ops.reconcile_native_reminders(body, effects, env, slots, facts, now, None if op in {"dispatch", "attention"} else customer_id)
     open_slots = bk.upcoming(slots, now_ms=now, status="open")
-    mine = bk.upcoming(slots, now_ms=now, customer_id=customer_id)
+    mine = bk.upcoming(slots, now_ms=now, status="booked", customer_id=customer_id)
     tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))  # P5-3
     if op == "dispatch":
         return catalog_ops.dispatch_booking_reminders(partial(_participant_send, body, effects, env), partial(send_tracked, body, effects, env), body, effects, env, bk, slots, facts, now, tz)
@@ -129,8 +129,13 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
         except ValueError as exc:
             marker = "📣" if op in catalog_ops.PROMO_OPS else "🔗" if op in catalog_ops.CHANNEL_OPS else "📅"
             return done(f"{marker} Не получилось: {exc}")
-    pick = {"book": open_slots, "cancel": mine}.get(op, [])
-    chosen = pick[int(arg) - 1] if arg.isdigit() and 0 < int(arg) <= len(pick) else None
+    from core.ux.unified_messenger_menu import customer_booking_home, customer_booking_menu
+    menu = customer_booking_menu()
+    ref = partial(bk.selection_ref, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""), customer_id=customer_id)
+    chosen, early = catalog_ops.booking_choice(op, arg, open_slots, mine, ref=ref, menu=menu, done=done, tz=tz)
+    if early is not None:
+        return early
+    markup = menu if op in {"book", "cancel", "home", "home_owner"} else None
     try:
         if op == "add_slot":
             change = catalog_ops._slot_with_offering(bk, arg, now, tenant_id=tenant_id, event_store=event_store, tz=tz)
@@ -144,18 +149,17 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
         elif op in ("home", "home_owner"):
             change = None
             nxt = f"Ближайшая запись: {bk.fmt(mine[0], tz)}" if mine else "Записей пока нет."
-            text = ( f"🏠 Личный кабинет\n\n{nxt}\nСвободных слотов: {len(open_slots)}\n\n"
-                "/slots — расписание · /book N — записаться\n/my_bookings — мои записи · /cancel_booking N — отменить\n"
-                "/export_data — мои данные · /delete_my_data — удалить данные"
-            )
+            text = customer_booking_home(next_booking=nxt, open_count=len(open_slots))
             if op == "home_owner":
                 text += admin_ops._bookings_quarantine_note(raw, facts is raw, tenant_id=tenant_id, actor=user_id, event_store=event_store)
                 text += catalog_ops._owner_journey(bk, slots, tenant_id=tenant_id, event_store=event_store)
         else:
             change = None
             rows = mine if op == "mine" else open_slots
-            head = "🗓 Мои записи" if op == "mine" else "📅 Свободные слоты (записаться: /book N)"
-            text = head + "\n\n" + ("\n".join(f"{i}. {bk.fmt(s, tz)}" for i, s in enumerate(rows, 1)) or "Пока пусто.")
+            raw_page = arg.removeprefix("page:") if arg.startswith("page:") else "0"
+            if not raw_page.isascii() or not raw_page.isdigit() or len(raw_page) > 6:
+                return done("Эта страница устарела.", markup=menu)
+            text, markup = catalog_ops.booking_page(rows, int(raw_page), mine=op == "mine", tz=tz, ref=ref)
     except ValueError as exc:
         return done(f"📅 Не получилось: {exc}")
     due = [d for d in bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts)) if d[0].customer_id == customer_id]
@@ -163,7 +167,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
         slot, minutes, label = due[0]
         text = f"⏰ Напоминание ({label}): {bk.fmt(slot, tz)}\n\n" + text
         change = {"step": "reminder_sent", "slot_id": slot.slot_id, "customer_id": slot.customer_id, "minutes": minutes, "revision": slot.revision}
-    return done(text, change)
+    return done(text, change, markup)
 
 
 def _participant_send(body, effects, env, text, customer_id, *, event_type=None, event_payload=None, notice=None):

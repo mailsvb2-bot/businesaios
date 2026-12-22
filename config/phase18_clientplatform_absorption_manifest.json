@@ -788,7 +788,9 @@
       "canonical_owner": "runtime.handler_impl.domains.business_flow_ops",
       "source_of_truth": "event_store:bookings@v1",
       "evidence": [
-        "bookings@v1"
+        "bookings@v1",
+        "tests/unit/business_flows/test_bookings_flow.py",
+        "tests/unit/business_flows/test_customer_bot_policy_context.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": null,
@@ -804,14 +806,16 @@
       "canonical_owner": "runtime.handler_impl.domains.business_flow_ops",
       "source_of_truth": "event_store:bookings@v1",
       "evidence": [
-        "bookings@v1"
+        "bookings@v1",
+        "tests/unit/business_flows/test_bookings_flow.py",
+        "tests/unit/business_flows/test_customer_bot_policy_context.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": null,
       "pr472_claimed_runtime_dependency_removed": null,
       "integration_missing_evidence": [
         "orders/courses in cabinet",
-        "inline keyboard menu"
+        "live native Telegram/VK/MAX customer button delivery, MAX native feature flag and provider acknowledgements"
       ]
     },
     {

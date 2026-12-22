@@ -103,6 +103,18 @@ def booking_deeplink(ctx, user_id, args, route):
                                   "arg": args[:64 if promo else 200], **trusted_sales_business_scope(ctx, owner=False), **route})
 
 
+def booking_callback(ctx, user_id, data, route, ack):
+    match = re.fullmatch(r"bk:(?:(home)|(list|mine):([0-9]{1,6})|(book|cancel|confirm):([a-f0-9]{20}))", data)
+    if not match:
+        return None
+    home, view, page, verb, token = match.groups()
+    op = "home" if home else view or ("cancel" if verb == "confirm" else verb)
+    arg = "" if home else "page:" + page if view else ("preview:" if verb == "cancel" else "pick:") + token
+    return propose("bookings@v1", {"user_id": user_id, "op": op, "arg": arg,
+                                   **trusted_sales_business_scope(ctx, owner=False), **route, **ack})
+
+
+
 def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAction | None:
     session = getattr(getattr(ctx, "state", None), "session", None) or {}
     if session.get("source") == "external_product_webhook":  # pre-authenticated HTTP ingress
@@ -121,6 +133,8 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     native = {"channel": session["channel"]} if session.get("channel") in {"vk", "max"} else {}
     ack.update(native)
     booking_route = {"channel": str(session["channel"]), "provider_account_id": str(session.get("verified_provider_account_id") or "")} if session.get("channel") not in (None, "", "telegram") else {}
+    if data.startswith("bk:"):
+        return booking_callback(ctx, user_id, data, booking_route, ack)
     if re.fullmatch(r"pev:(?:(live|room|links|offers|revoke|leave|cancel|leave_yes|cancel_yes):[a-zA-Z0-9_-]{32}|"
                     r"limits:[a-zA-Z0-9_-]{32}(?::(?:all|[1-4]|telegram|vk|max):[0-9]{1,9})?|"
                     r"send:[a-zA-Z0-9_-]{32}:[a-f0-9]{20}|(?:allow|offer):[a-zA-Z0-9_-]{32}:[a-f0-9]{16})", data):

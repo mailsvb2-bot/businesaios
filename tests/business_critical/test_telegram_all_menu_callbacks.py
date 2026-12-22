@@ -143,16 +143,17 @@ def test_clientplatform_owner_button_reads_durable_business_state( monkeypatch, 
             def __init__(self):
                 self.deliveries = []
 
+            def track_event(self, *, event_type, payload, user_id, decision_id, correlation_id):
+                store.append_event({"event_id": str(uuid4()), "tenant_id": payload["tenant_id"], "user_id": user_id, "source": "telegram",
+                    "event_type": event_type, "timestamp_ms": time_ns() // 1_000_000, "decision_id": decision_id,
+                    "correlation_id": correlation_id, "payload": payload})
+                return {"ok": True}
+
             def send_message(self, **kwargs):
                 self.deliveries.append(kwargs)
                 if kwargs.get("track_event_type"):
-                    store.append_event({ "event_id": str(uuid4()), "tenant_id": kwargs["tenant_id"], "user_id": kwargs["user_id"], "source": "telegram",
-                        "event_type": kwargs["track_event_type"],
-                        "timestamp_ms": time_ns() // 1_000_000,
-                        "decision_id": kwargs["decision_id"],
-                        "correlation_id": kwargs["correlation_id"],
-                        "payload": kwargs["track_payload"],
-                    })
+                    self.track_event(event_type=kwargs["track_event_type"], payload=kwargs["track_payload"], user_id=kwargs["user_id"],
+                                     decision_id=kwargs["decision_id"], correlation_id=kwargs["correlation_id"])
                 return {"ok": True, "router_evidence": { "source": "telegram", "verified": True, "message_id": "sent-1", }}
 
         effects = DeliveredEffects()
