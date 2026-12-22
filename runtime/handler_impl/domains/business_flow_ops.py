@@ -103,18 +103,8 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     if gate := _booking_gate(body, effects, env, event_store, op):
         return gate
     if op in catalog_ops.CUSTOMER_PROGRAM_OPS:
-        from application.organization.registry import active_businesses
-        from runtime.execution.context import current_execution_business_id
-
-        scope = str(body.get("business_id") or "")
-        if (not projection.bookings_business_scope_required() or not scope
-                or scope not in dict(active_businesses(event_store, tenant_id=tenant_id))
-                or current_execution_business_id() not in ("", None, scope)):
-            return send_tracked(body, effects, env, text="Откройте программы в боте нужного бизнеса.",
-                                event_type=None, event_payload=None, ok=False, reason="business_scope_required")
-        text, markup = catalog_ops.customer_program_screen(body, op, arg, env, event_store=event_store,
-                                                            idempotency_path=organization_idempotency_path)
-        return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, reply_markup=markup)
+        return admin_ops.customer_program_reply(body, op, arg, env, event_store=event_store,
+            idempotency_path=organization_idempotency_path, send=partial(send_tracked, body, effects, env, event_type=None, event_payload=None))
     raw = flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1")
     facts = bookings_facts(raw, business_id=str(body.get("business_id") or ""))  # P5-7: one business; legacy quarantined
     slots = bk.replay(facts)

@@ -576,3 +576,77 @@ def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id)
         text += f"\n/programs edit {ref} | 1 | Урок | link | https://example.org\n/programs remove {ref} | 1"
     actions = ([("Опубликовать", "publish")] if lessons else []) + [("В архив", "archive")]
     return text, [[(label, f"prg:{op}:{row['id']}:{row['revision']}") for label, op in actions], *nav]
+
+def customer_program_view(programs, op, arg, *, tenant_id, business_id, channel, external_subject,
+                          completion_enabled, decision_id, recorded_at_ms):
+    """Render the scoped customer program view using the canonical registry."""
+    from uuid import UUID
+
+    from contracts.customer import CustomerIdentityConflict
+
+    home = [("📚 Мои программы", "bk:programs:0"), ("🏠 Кабинет", "bk:home")]
+    scope = dict(tenant_id=tenant_id, business_id=business_id, channel=channel, external_subject=external_subject)
+    confirmed = False
+    try:
+        if op == "programs_list":
+            raw_page = arg or "0"
+            if not raw_page.isascii() or not raw_page.isdigit() or len(raw_page) > 6:
+                raise ValueError("program_customer_page_invalid")
+            enrollment_id = None
+            page = int(raw_page)
+        else:
+            if op == "program_complete":
+                identifier, position_raw, page_raw = arg.split(":")
+                if not completion_enabled:
+                    return "Самостоятельное подтверждение пока недоступно.", [home]
+                if not position_raw.isascii() or not position_raw.isdigit() or not 1 <= int(position_raw) <= 100:
+                    raise ValueError("program_lesson_position_invalid")
+            else:
+                identifier, page_raw = arg.split(":")
+            enrollment_id = str(UUID(identifier))
+            if not page_raw.isascii() or not page_raw.isdigit() or len(page_raw) > 6:
+                raise ValueError("program_customer_page_invalid")
+            page = int(page_raw)
+            if op == "program_complete":
+                current = programs.customer_program_progress(**scope, page=page, enrollment_id=enrollment_id, page_size=4)
+                candidates = [lesson for lesson in current["lessons"] if lesson["position"] == int(position_raw)]
+                if len(candidates) != 1 or not (candidates[0]["can_complete"] or candidates[0]["status"] == "completed"):
+                    raise ValueError("program_customer_selection_stale")
+                programs.complete_customer_lesson(**scope, enrollment_id=enrollment_id, lesson_position=int(position_raw),
+                                                  decision_id=decision_id, recorded_at_ms=recorded_at_ms)
+                confirmed = True
+        view = programs.customer_program_progress(**scope, page=page, enrollment_id=enrollment_id, page_size=4)
+    except (ValueError, KeyError, RuntimeError, CustomerIdentityConflict):
+        return "Программа или кнопка недоступна. Откройте актуальный список своих программ.", [home]
+    rows = []
+    if enrollment_id is None:
+        items = view["items"]
+        if not items:
+            message = "Вам пока не выдали ни одной программы." if view["identity_verified"] else "Не удалось подтвердить Ваш аккаунт в этом бизнесе. Обратитесь к владельцу."
+            return message, [home]
+        lines = ["📚 Мои программы"]
+        for item in items:
+            lines.append(f"• {item['title']} — {item['completed']}/{item['total']}")
+            rows.append([(item["title"][:45], f"bk:program:{item['id']}:0")])
+        prefix = "bk:programs:"
+    else:
+        item = view["item"]
+        lines = (["✅ Подтверждение учтено."] if confirmed else []) + [f"📖 {item['title']}", f"Пройдено: {item['completed']}/{item['total']}"]
+        if not item["free"]:
+            lines.append("Платная программа: подтверждение прохождения и доступ проверяет владелец. Здесь показан только прогресс.")
+        labels = {"pending": "⏳ ожидает отправки", "delivered": "📬 площадка приняла отправку", "completed": "✅ подтверждён"}
+        for lesson in view["lessons"]:
+            lines.append(f"{lesson['position']}. {lesson['title']} — {labels[lesson['status']]}")
+            if completion_enabled and lesson["can_complete"]:
+                rows.append([(f"✅ Готово · урок {lesson['position']}", f"bk:done:{enrollment_id}:{lesson['position']}:{page}")])
+        prefix = f"bk:program:{enrollment_id}:"
+    navigation = []
+    if page:
+        navigation.append(("⬅️ Назад", prefix + str(page-1)))
+    if page+1 < view["pages"]:
+        navigation.append(("Далее ➡️", prefix + str(page+1)))
+    if navigation:
+        rows.append(navigation)
+    lines.append(f"Страница {page+1}/{view['pages']}")
+    rows.append(home)
+    return "\n".join(lines), rows
