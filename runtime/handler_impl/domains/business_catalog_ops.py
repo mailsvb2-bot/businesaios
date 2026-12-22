@@ -264,26 +264,12 @@ def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, eve
         if not n.isdigit() or not 0 < int(n) <= len(opens):
             raise ValueError("/promote [N] [канал] — N из /slots; без N — ближайшее свободное время")
         slot = opens[int(n) - 1]
-        oid = next(
-            (
-                f.get("offering_id")
-                for f in facts
-                if f.get("step") == "slot_opened" and f.get("slot_id") == slot.slot_id
-            ),
-            None,
-        )
+        oid = next((f.get("offering_id") for f in facts
+                    if f.get("step") == "slot_opened" and f.get("slot_id") == slot.slot_id), None)
         off = c.offerings.get(str(oid or ""))
-        brief = pm.Brief(
-            c.activity[:80],
-            c.activity,
-            off.title if off else slot.title,
-            off.description if off else "",
-            bk.fmt(slot, tz),
-            slot.duration_min,
-        )
-        ch = pm.save(
-            camps, slot_id=slot.slot_id, channel=channel or "telegram", brief=brief, new_token=secrets.token_urlsafe(12)
-        )
+        brief = pm.Brief(c.activity[:80], c.activity, off.title if off else slot.title,
+                         off.description if off else "", bk.fmt(slot, tz), slot.duration_min)
+        ch = pm.save(camps, slot_id=slot.slot_id, channel=channel or "telegram", brief=brief, new_token=secrets.token_urlsafe(12))
         camp = pm.replay([ch])[ch["promotion_id"]]
         links = pm.destination_lines(_destination(camp, tenant_id=tenant_id, event_store=event_store))
         return done(
@@ -347,10 +333,8 @@ def _events(done, push, bk, op, arg, now, slots, *, tenant_id, event_store, tz):
         new = bk.replay([{"step": "slot_opened", **slot.__dict__}, ch])[slot.slot_id]
         return done(f"✏️ Обновлено: {bk.fmt(new, tz)}", ch)
     ch = bk.reschedule(slot, rest, now_ms=now, tz=tz)
-    moved = bk.replay([{"step": "slot_opened", **slot.__dict__}, ch])[slot.slot_id]
-    moved = bk.Slot(
-        **{**moved.__dict__, "revision": ch["revision"], "status": slot.status, "customer_id": slot.customer_id}
-    )
+    from dataclasses import replace
+    moved = replace(slot, starts_at_ms=ch["starts_at_ms"], revision=ch["revision"])
     if slot.status == "booked" and slot.customer_id:
         push(en.rescheduled_text(moved, slot.starts_at_ms, tz), slot.customer_id)
     return done(f"🔁 Перенесено: {bk.fmt(moved, tz)}\nНапоминания пересчитаны (ревизия {ch['revision']}).", ch)
@@ -451,8 +435,46 @@ def booking_reply(send, body, effects, env, event_store, text, change=None, mark
             expected = (change["customer_id"], "booked") if change["step"] == "booked" else ("", "open")
             if not latest or (latest.customer_id, latest.status, latest.revision) != (*expected, change["revision"]):
                 return send("📅 Запись изменилась. Откройте актуальное расписание.")
+            if body.get("_booking_native"):
+                body["_booking_notice"] = {key: change[key] for key in ("step", "slot_id", "customer_id", "revision")}
         change = None
     return send(text, change, markup)
+
+
+def reconcile_native_reminders(body, effects, env, slots, facts, now, customer_id):
+    """Project actual provider acceptance from the existing scoped queue history, never resend."""
+    from runtime.business_autonomy.provider_sync_history import ProviderSyncHistory
+    tenant, business = body["tenant_id"], str(body.get("business_id") or "")
+    if not business or not bookings_business_scope_required():
+        return facts
+    grouped = {}
+    recovered = []
+    for slot, minutes, _ in bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts)):
+        route = bk.booking_native_route(slot.customer_id)
+        if not route or (customer_id is not None and slot.customer_id != customer_id):
+            continue
+        channel, account, recipient = route
+        provider = channel + "_messaging"
+        context = dict(slot_id=slot.slot_id, customer_id=slot.customer_id, revision=slot.revision, minutes=minutes, recipient=recipient)
+        job_id = f"provider-sync-{provider}-{bk.booking_message_identity(tenant, business, provider, account, context)[:32]}"
+        grouped.setdefault(provider, {})[job_id] = context
+    history = ProviderSyncHistory() if grouped else None
+    for provider, pending in grouped.items():
+        rows = history.find_for_queue_jobs(tenant_id=tenant, business_id=business, provider_key=provider, queue_job_ids=tuple(pending))
+        for job_id, context in pending.items():
+            row = rows.get(job_id, {})
+            parsed = row.get("parsed_response")
+            ref = str(parsed.get("resource_id") or "").strip() if isinstance(parsed, dict) else ""
+            if not (row.get("queue_job_id") == job_id and row.get("tenant_id") == tenant and row.get("business_id") == business
+                    and row.get("provider_key") == provider and row.get("operation") == "message_send" and row.get("mode") == "live"
+                    and row.get("status") == "live_executed" and row.get("accepted") is True and ref and ref != job_id):
+                continue
+            fact = {**context, "step": "reminder_sent", "tenant_id": tenant, "business_id": business,
+                    "provider_receipt_ref": ref, "receipt_state": "provider_accepted"}
+            if (effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+                user_id=context["recipient"], event_type="bookings@v1", payload=fact) or {}).get("ok"):
+                recovered.append(fact)
+    return facts + recovered
 
 
 def dispatch_booking_reminders(participant_send, send, body, effects, env, bk, slots, facts, now, tz):
@@ -463,7 +485,7 @@ def dispatch_booking_reminders(participant_send, send, body, effects, env, bk, s
         rtext = channel_reminder_copies(effects, env, body, facts, bk, slot, minutes, label, tz)
         out = participant_send(rtext, slot.customer_id, event_type="bookings@v1", event_payload={
             "step": "reminder_sent", "slot_id": slot.slot_id, "customer_id": slot.customer_id, "minutes": minutes, "revision": slot.revision, "push": True})
-        delivered += bool((out or {}).get("ok", True))
+        delivered += bool((out or {}).get("ok", False))
     text = f"⏰ Напоминаний отправлено: {delivered} из {len(due)}."
     return send(text=text, event_type=None, event_payload=None)
 

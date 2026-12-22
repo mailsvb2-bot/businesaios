@@ -143,14 +143,15 @@ class ProviderLiveSyncRuntime:
                 'retry_after_seconds': quota.retry_after_seconds, 'source': 'connectors.platform.connector_quota_guard'}
             if not quota.allowed:
                 return finish('connector_quota_exceeded', metadata={**base_metadata, 'connector_quota': quota_evidence})
-        for kind in ('event_campaign', 'booking_reminder'):
+        for kind in ('event_campaign', 'booking_reminder', 'booking_notice'):
             if kind not in (_approval_completion_context or {}):
                 continue
             from application.business_flows.bookings import validate_approved_reminder
             from application.business_flows.event_consent import validate_approved_campaign
             try:
                 validator = validate_approved_campaign if kind == 'event_campaign' else validate_approved_reminder
-                validator(self.customer_event_store, tenant_id, business_id, provider.provider_key, caller_payload, _approval_completion_context[kind])
+                validator(self.customer_event_store, tenant_id, business_id, provider.provider_key, caller_payload, _approval_completion_context[kind],
+                    **({'notice': kind == 'booking_notice'} if kind.startswith('booking_') else {}))
             except RuntimeError:
                 return finish(kind+'_blocked', metadata={'parsed_response': {'delivery_state': 'not_attempted'}, **guard})
         transport_started = perf_counter()

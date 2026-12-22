@@ -5,14 +5,18 @@ Projection over bookings@v1 facts; delivery stays with the provider queue.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+import time
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from application.business_flows.projection import stable_id
+from application.business_flows import projection
 
+stable_id = projection.stable_id
 # Donor event_notifications offsets: 24h / 3h / 15m before each session.
 REMINDER_OFFSETS_MIN: tuple[tuple[int, str], ...] = ((24 * 60, "за 24 часа"), (3 * 60, "за 3 часа"), (15, "за 15 минут"))
 REMINDER_KIND = {24 * 60: "24h", 3 * 60: "3h", 15: "15m"}
@@ -36,12 +40,10 @@ class Slot:
 
 def _expand(payloads: list[dict[str, Any]]):
     for index, p in enumerate(payloads):
-        if p.get("step") == "sessions_opened":
-            yield from ((index, dict(x, step="slot_opened")) for x in p.get("sessions") or [])
-        elif p.get("step") == "series_rescheduled":  # owner series schedule edit (event_schedule_edit)
-            yield from ((index, dict(x)) for x in p.get("changes") or [])
-        else:
-            yield index, p
+        step = p.get("step")
+        entries = (dict(x, step="slot_opened") for x in p.get("sessions") or []) if step == "sessions_opened" else (
+            (dict(x) for x in p.get("changes") or []) if step == "series_rescheduled" else (p,))
+        yield from ((index, entry) for entry in entries)
 
 
 def replay(payloads: list[dict[str, Any]], *, ended: set[int] | None = None) -> dict[str, Slot]:
@@ -97,7 +99,7 @@ def parse_slot(arg: str, *, now_ms: int, tz: str = "Europe/Moscow") -> dict[str,
         raise ValueError("slot_title_or_duration_invalid")
     if starts_at_ms <= now_ms:
         raise ValueError("slot_in_past")
-    return dict(step="slot_opened", slot_id=stable_id("slot", starts_at_ms, title), title=title,
+    return dict(step="slot_opened", slot_id=projection.stable_id("slot", starts_at_ms, title), title=title,
                 starts_at_ms=starts_at_ms, duration_min=duration)
 
 
@@ -110,9 +112,9 @@ def parse_sessions(arg: str, *, now_ms: int, tz: str = "Europe/Moscow") -> list[
     if not 2 <= count <= MAX_SESSIONS:
         raise ValueError("sessions_count_invalid")
     first = parse_slot(" ".join(parts[:3] + parts[4:]), now_ms=now_ms, tz=tz)
-    series = stable_id("series", first["starts_at_ms"], first["title"], count)
+    series = projection.stable_id("series", first["starts_at_ms"], first["title"], count)
     times = (first["starts_at_ms"] + i * 86_400_000 for i in range(count))
-    return [dict(first, slot_id=stable_id("slot", at, first["title"], series), starts_at_ms=at,
+    return [dict(first, slot_id=projection.stable_id("slot", at, first["title"], series), starts_at_ms=at,
                  series_id=series, position=i+1, session_count=count) for i, at in enumerate(times)]
 
 
@@ -226,31 +228,38 @@ def sent_reminders(payloads: list[dict[str, Any]]) -> set[tuple[str, int, int]]:
     return sent
 
 
-def validate_approved_reminder(store, tenant_id, business_id, provider, payload, context):
-    """Recheck the live booking and verified recipient immediately before external delivery."""
-    import time
+def booking_message_identity(tenant_id, business_id, provider, account, context):
+    """Same durable identity for approval deduplication and receipt recovery."""
+    return hashlib.sha256(json.dumps([tenant_id, business_id, provider, account or "", context], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def validate_approved_reminder(store, tenant_id, business_id, provider, payload, context, *, notice=False):
+    """Recheck the current booking and verified recipient immediately before external delivery."""
     from application.business_flows import event_channels
-    from application.business_flows.projection import bookings_facts, flow_payloads
+    kind = "booking_notice" if notice else "booking_reminder"
     try:
-        facts = bookings_facts(flow_payloads(store, tenant_id=tenant_id, event_type="bookings@v1"), business_id=business_id)
+        facts = projection.bookings_facts(projection.flow_payloads(store, tenant_id=tenant_id, event_type="bookings@v1"), business_id=business_id)
         slot = replay(facts)[context["slot_id"]]
         channel, coordinate = {"vk_messaging": ("vk", "peer_id"), "max_messaging": ("max", "user_id")}[provider]
-        recipient, minutes, revision = context["recipient"], context["minutes"], context["revision"]
+        recipient, revision, owner = context["recipient"], context["revision"], context["customer_id"]
+        route = (channel, str(payload.get("provider_account_id") or ""), recipient)
         now = int(time.time()*1000)
-        if (slot.status != "booked" or slot.customer_id != context["customer_id"] or slot.revision != revision or
-                minutes not in REMINDER_KIND or not slot.starts_at_ms-minutes*60_000 <= now < slot.starts_at_ms or
-                payload.get(coordinate) != recipient or payload.get("chat_id") or not business_id):
-            raise ValueError("stale reminder")
-        subject = event_channels.channels(facts).get((slot.slot_id, slot.customer_id, channel), "")
-        # Primary recipient and verified copies use the same provider/account-qualified identity.
-        for key in (slot.customer_id, subject):
-            route = booking_native_route(key)
-            if route == (channel, str(payload.get("provider_account_id") or ""), recipient) or (
-                    key == subject and key in {recipient, f"{channel}:{recipient}"} and not payload.get("provider_account_id")):
+        if slot.revision != revision or payload.get(coordinate) != recipient or payload.get("chat_id") or not business_id or (route[1] and not projection.bookings_business_scope_required()):
+            raise ValueError("stale booking message")
+        if notice:
+            states = {"booked": ("booked", owner), "booking_cancelled": ("open", "")}
+            if now < slot.starts_at_ms and states[context["step"]] == (slot.status, slot.customer_id) and booking_native_route(owner) == route:
                 return
+        elif slot.status == "booked" and slot.customer_id == owner:
+            minutes = context["minutes"]
+            if minutes in REMINDER_KIND and slot.starts_at_ms-minutes*60_000 <= now < slot.starts_at_ms:
+                subject = event_channels.channels(facts).get((slot.slot_id, owner, channel), "")
+                if booking_native_route(owner) == route or booking_native_route(subject) == route or (
+                        subject in {recipient, f"{channel}:{recipient}"} and not route[1]):
+                    return
     except (AttributeError, KeyError, TypeError, ValueError, OSError):
         pass
-    raise RuntimeError("booking_reminder_no_longer_eligible")
+    raise RuntimeError(kind+"_no_longer_eligible")
 
 
 def zone_label(tz: str) -> str:

@@ -464,7 +464,7 @@ def test_scoped_offer_click_moves_one_registration_without_claiming_payment(flow
 
 
 @pytest.mark.parametrize("channel", ["vk", "max"])
-@pytest.mark.parametrize("stop", ["before_approval", "cancel", "rebook", "reschedule", "revoke", None])
+@pytest.mark.parametrize("stop", ["before_approval", "cancel", "rebook", "reschedule", "revoke", "primary", "notice_current", "notice_before_approval", "notice_cancel", "notice_rebook", "notice_scope_revoked", None])
 def test_booking_reminder_approval_cannot_outlive_booking(flow, tmp_path, monkeypatch, channel, stop):
     from time import time
     from runtime.handler_impl.domains.business_flow_ops import handle_bookings
@@ -475,11 +475,17 @@ def test_booking_reminder_approval_cannot_outlive_booking(flow, tmp_path, monkey
         flow.effects.track_event(event_type="bookings@v1", user_id="u1", payload={
             "tenant_id": "t1", "business_id": "a", "slot_id": "slot-test", "step": step, **values})
     record("slot_opened", starts_at_ms=now+7200000, title="Встреча", duration_min=60)
-    record("booked", customer_id="77", revision=1)
-    record("channel_verified", customer_id="77", platform=channel, external_subject="78")
+    primary = stop == "primary"
+    notice = bool(stop and stop.startswith("notice_"))
+    customer = f"{channel}:123456:78" if primary or notice else "77"
+    if not notice or stop == "notice_rebook":
+        record("booked", customer_id=customer, revision=1)
+    if not primary and not notice:
+        record("channel_verified", customer_id=customer, platform=channel, external_subject="78")
     decision = flow.env.decision
     decision.action = "bookings@v1"
-    decision.payload = dict(tenant_id="t1", business_id="a", user_id="u1", op="dispatch")
+    op = ("cancel" if stop == "notice_rebook" else "book") if notice else "dispatch"
+    decision.payload = dict(tenant_id="t1", business_id="a", user_id="78" if notice else "u1", op=op)
     approvals = InMemoryApprovalStore()
     workflow = ApprovalWorkflow(store=approvals)
     gate = ApprovalExecutionGate(approval_policy_engine=ApprovalPolicyEngine(change_control_policy=ChangeControlPolicy()),
@@ -499,8 +505,11 @@ def test_booking_reminder_approval_cannot_outlive_booking(flow, tmp_path, monkey
     monkeypatch.setattr(http, "_sync_request", request)
     store = SqliteJobStore(tmp_path/"reminders.db")
     claims = InMemoryIdempotencyStore()
+    from runtime.business_autonomy import provider_sync_history as history_module
+    history = history_module.ProviderSyncHistory(store=history_module.InMemoryProviderSyncHistoryStore())
     runtime = ProviderLiveSyncRuntime(vault, transports={provider.provider_key: http.VendorHttpLiveTransport(
-        vault, provider.provider_key, bind_live_network=True)}, write_guard=guard, customer_event_store=flow.store)
+        vault, provider.provider_key, bind_live_network=True)}, write_guard=guard, customer_event_store=flow.store, sync_history=history)
+    monkeypatch.setattr(history_module, "ProviderSyncHistory", lambda: history)
     worker = ProviderQueueExecutionRuntime(vault, runtime, store=store, idempotency_store=claims,
         write_guard=guard, customer_event_store=flow.store)
     class Service:
@@ -523,31 +532,42 @@ def test_booking_reminder_approval_cannot_outlive_booking(flow, tmp_path, monkey
         requested.append(result.detail["approval_id"])
         return {"ok": False, "meta": {"mode": result.mode, **result.detail}}
     flow.effects.send_message = submit
-    flow.run(partial(handle_bookings, now_ms=now), user_id="u1", business_id="a", op="dispatch")
+    if notice:
+        handle_bookings({**decision.payload,"arg":"1","channel":channel,"provider_account_id":"123456"}, flow.effects, flow.env, event_store=flow.store, now_ms=now)
+    else:
+        flow.run(partial(handle_bookings, now_ms=now), user_id="u1", business_id="a", op="dispatch")
     approval, = requested
     assert not calls and not enqueued
-    binding = approvals.get(approval).request.metadata["approval_completion_context"]["booking_reminder"]
+    kind = "booking_notice" if notice else "booking_reminder"
+    binding = approvals.get(approval).request.metadata["approval_completion_context"][kind]
     assert binding["recipient"] == "78" and binding["revision"] == 1
     workflow.evaluate(ApprovalDecision(approval_id=approval, tenant_id="t1", actor_id="reviewer", role_id=RoleId.OWNER,
                                         outcome=ApprovalOutcome.APPROVE, rationale="verified"))
     api = ProviderAdminRouteHandlers(service_factory=lambda **_: Service(), customer_event_store=flow.store,
         decision_loader=lambda **_: flow.env, approval_store_factory=lambda: approvals)
     resume = partial(api.resume_approved_message, tenant_id="t1", approval_id=approval)
-    if stop == "before_approval":
-        record("booking_cancelled", customer_id="77", revision=1)
-        with pytest.raises(RuntimeError, match="booking_reminder"):
+    if primary:
+        # A queued approval is not yet a receipt and must not be recorded as sent.
+        assert not any(e["payload"].get("step") == "reminder_sent" for e in flow.store.events)
+    if stop in ("before_approval","notice_before_approval"):
+        record("booking_cancelled", customer_id=customer, revision=1)
+        with pytest.raises(RuntimeError, match=kind):
             resume()
         assert not calls and not enqueued
         return
     resume()
     job_id, = enqueued
     job = store.get(tenant_id="t1", job_id=job_id)
-    assert job.payload["booking_reminder"] == binding
+    assert job.payload[kind] == binding
     denied = guard.evaluate(provider=provider, operation="message_send", mode="live", tenant_id="t1", business_id="a",
-        payload=job.payload["payload"], approval_completion_context={"booking_reminder": {**binding, "revision": 2}})
+        payload=job.payload["payload"], approval_completion_context={kind: {**binding, "revision": 2}})
     assert not denied.allowed
-    if stop in ("cancel", "rebook"):
-        record("booking_cancelled", customer_id="77", revision=1)
+    if stop in ("cancel", "rebook", "notice_cancel"):
+        record("booking_cancelled", customer_id=customer, revision=1)
+    if stop == "notice_rebook":
+        record("booked", customer_id=customer, revision=2)
+    if stop == "notice_scope_revoked":
+        monkeypatch.setenv("BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED","0")
     if stop == "rebook":
         record("booked", customer_id="77", revision=2)
         record("channel_verified", customer_id="77", platform=channel, external_subject="78")
@@ -556,6 +576,26 @@ def test_booking_reminder_approval_cannot_outlive_booking(flow, tmp_path, monkey
     elif stop == "revoke":
         record("channel_revoked", customer_id="77", platform=channel)
     worker.tick(provider_registry=providers, tenant_id="t1", job_id=job_id)
+    if primary:
+        assert len(calls) == 1
+        assert not any(e["payload"].get("step") == "reminder_sent" for e in flow.store.events)
+        # Missing or mismatched provider receipt may not advance booking state.
+        from application.business_flows import bookings as bk
+        from runtime.handler_impl.domains.business_catalog_ops import reconcile_native_reminders
+        facts = flow_payloads(flow.store, tenant_id="t1", event_type="bookings@v1")
+        original = dict(history.store.rows[-1])
+        for overrides in ({"business_id":"other"},{"parsed_response":{}},{"status":"live_execution_failed"}):
+            history.store.rows[-1] = {**original, **overrides}
+            assert reconcile_native_reminders(decision.payload, flow.effects, flow.env, bk.replay(facts), facts, now, None) == facts
+        history.store.rows[-1] = original
+        # Reopen the owner's dispatch -> canonical history -> tracked booking fact.
+        flow.run(partial(handle_bookings, now_ms=now), user_id="u1", business_id="a", op="dispatch")
+        facts = [e["payload"] for e in flow.store.events if e["payload"].get("step") == "reminder_sent"]
+        assert len(facts) == 1 and facts[0]["receipt_state"] == "provider_accepted" and facts[0]["customer_id"] == customer
+        assert len(requested) == 1 and len(calls) == 1
+        flow.run(partial(handle_bookings, now_ms=now), user_id="u1", business_id="a", op="dispatch")
+        assert len([e for e in flow.store.events if e["payload"].get("step") == "reminder_sent"]) == 1
+        return
     if stop is None:
         # A separate owner approval cannot enqueue a second copy of this exact reminder.
         decision.decision_id = "second-dispatch"
@@ -567,7 +607,7 @@ def test_booking_reminder_approval_cannot_outlive_booking(flow, tmp_path, monkey
         api.resume_approved_message(tenant_id="t1", approval_id=second)
         assert enqueued == [job_id, job_id]
         worker.tick(provider_registry=providers, tenant_id="t1", job_id=job_id)
-    if stop:
+    if stop and stop != "notice_current":
         assert not calls
         assert store.get(tenant_id="t1", job_id=job_id).state != JobState.SUCCEEDED
     else:

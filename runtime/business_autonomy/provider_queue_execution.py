@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -102,12 +100,12 @@ class ProviderQueueExecutionRuntime:
         if native_media is not None and self.media_preparation is None:
             return blocked('canonical_media_preparation_unavailable')
         approval_fingerprint = str(dict(guard_decision.metadata.get('approval') or {}).get('subject_fingerprint') or '').strip()
-        completion = {k: v for k, v in (approval_completion_context or {}).items() if guarded_message_send and k in ('sales_followup', 'event_campaign', 'booking_reminder')}
+        completion = {k: v for k, v in (approval_completion_context or {}).items() if guarded_message_send and k in ('sales_followup', 'event_campaign', 'booking_reminder', 'booking_notice')}
         execution_identity = approval_fingerprint if guarded_message_send and approval_fingerprint else uuid4().hex
-        if reminder := completion.get('booking_reminder'):
+        if reminder := completion.get('booking_reminder') or completion.get('booking_notice'):
             # Independent approval attempts for one reminder must converge on one durable job.
-            coordinates = [tenant_id, business_id, provider.provider_key, canonical_payload.get('provider_account_id') or '', reminder]
-            execution_identity = hashlib.sha256(json.dumps(coordinates, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+            from application.business_flows.bookings import booking_message_identity
+            execution_identity = booking_message_identity(tenant_id, business_id, provider.provider_key, canonical_payload.get('provider_account_id'), reminder)
         normalized_payload = {'provider_key': provider.provider_key, 'business_id': str(business_id), 'operation': normalized_operation, 'mode': normalized_mode, 'payload': canonical_payload, **completion}
         job_id = f"provider-sync-{provider.provider_key}-{execution_identity[:32]}"
         pacing = None
@@ -180,7 +178,7 @@ class ProviderQueueExecutionRuntime:
                     desired_policy = JobClaimExpiryPolicy.RETRY_IF_BUDGET if media_pre_final else JobClaimExpiryPolicy.DEAD_LETTER_AMBIGUOUS
                     if job.claim_expiry_policy is not desired_policy and job.lease is not None:
                         job = self.store.set_claim_expiry_policy(tenant_id=job.tenant_id, job_id=job.job_id, policy=desired_policy, owner_id=job.lease.owner_id, fencing_token=job.lease.fencing_token)
-            completion = {k: payload[k] for k in ('sales_followup', 'event_campaign', 'booking_reminder') if k in payload}
+            completion = {k: payload[k] for k in ('sales_followup', 'event_campaign', 'booking_reminder', 'booking_notice') if k in payload}
             if 'event_campaign' in completion:
                 from application.business_flows.event_consent import validate_approved_campaign
                 try:

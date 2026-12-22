@@ -55,6 +55,8 @@ def send_tracked(body, effects, env, *, text: str, event_type: str | None, event
     if native_booking or public_event and body.get("channel") == "max":
         tracked = {**(tracked or {}), "_provider_native": ({"provider_account_id": body["provider_account_id"],
             **({"chat_id": ""} if body["channel"] == "max" else {"peer_id": user_id})} if native_booking else {"chat_id": ""})}
+    if native_booking and body.get("_booking_notice"):
+        tracked["_provider_booking_notice"] = body["_booking_notice"]
     if tracked and tracked.get("step") == "reminder_sent" and body.get("channel") in {"vk", "max"}:
         tracked["_provider_booking_reminder"] = {key: tracked[key] for key in ("slot_id", "customer_id", "minutes", "revision")}
     delivery = effects.send_message(
@@ -102,6 +104,8 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     raw = flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1")
     facts = bookings_facts(raw, business_id=str(body.get("business_id") or ""))  # P5-7: one business; legacy quarantined
     slots = bk.replay(facts)
+    if op in {"dispatch", "attention"} or channel != "telegram":
+        facts = catalog_ops.reconcile_native_reminders(body, effects, env, slots, facts, now, None if op in {"dispatch", "attention"} else customer_id)
     open_slots = bk.upcoming(slots, now_ms=now, status="open")
     mine = bk.upcoming(slots, now_ms=now, customer_id=customer_id)
     tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))  # P5-3

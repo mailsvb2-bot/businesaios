@@ -92,8 +92,8 @@ class _NativeProviderQueueAdapter:
         followup = (msg.track_payload or {}).get("_sales_followup")
         if self.channel in {"telegram", "vk", "max"} and isinstance(followup, Mapping):
             completion_context = {"sales_followup": {**followup, "delivery_key": msg.delivery_key, "recipient": msg.user_id}}
-        for key in ("event_campaign", "booking_reminder"):
-            context_value = (msg.track_payload or {}).get("_provider_booking_reminder" if key == "booking_reminder" else "_event_campaign")
+        for key in ("event_campaign", "booking_reminder", "booking_notice"):
+            context_value = (msg.track_payload or {}).get("_provider_"+key if key.startswith("booking_") else "_event_campaign")
             if context_value is not None:
                 if self.channel not in {"vk", "max"} or not isinstance(context_value, Mapping) or not context_value or completion_context:
                     return DeliveryResult(False, self.channel, "blocked", "", {"reason": f"{key}_context_invalid"})

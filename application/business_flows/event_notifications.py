@@ -33,10 +33,9 @@ def render(kind: str, slot: Slot, *, name: str = "", tz: str = "Europe/Moscow") 
     day = f"День {slot.position} из {slot.session_count}.\n" if slot.session_count > 1 else ""
     if kind == "24h":
         return f"Скоро: {slot.title}", f"{who}, напоминаем о мероприятии.\n\n{slot.title}\n{day}{when}\n\n{join}"
-    if kind == "3h":
-        return f"Через 3 часа: {slot.title}", f"{who}, {day.lower()}начинаем примерно через 3 часа.\n\n{join}"
-    if kind == "15m":
-        return f"Через 15 минут: {slot.title}", f"{who}, {day.lower()}начинаем примерно через 15 минут.\n\n{join}"
+    if kind in {"3h", "15m"}:
+        period = "3 часа" if kind == "3h" else "15 минут"
+        return f"Через {period}: {slot.title}", f"{who}, {day.lower()}начинаем примерно через {period}.\n\n{join}"
     raise ValueError("unsupported event notification kind")
 
 
