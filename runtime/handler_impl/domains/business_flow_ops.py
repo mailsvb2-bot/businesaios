@@ -364,7 +364,7 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
         now_ms=now,
         money_text=ad.render_summary,
         sales=sl.replay(facts("sales_pipeline@v1")),
-        sales_rows=timed("sales_pipeline@v1") if timed else [],
+        sales_rows=timed("sales_pipeline@v1") if timed else [], booking_rows=timed("bookings@v1") if timed else [],
         external_product_facts=facts("business_admin@v1"),
         business_id=current_execution_business_id(),
         team=team or {},
@@ -444,11 +444,10 @@ def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: i
                                       business_id=str(body.get("business_id") or ""))
         return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None)
 
-    sales_scope = str(body.get("business_id") or "").strip() or None
-
+    selected = str(body.get("business_id") or "").strip()
+    scopes = {"sales_pipeline@v1": selected or None, "bookings@v1": selected if projection.bookings_business_scope_required() else None}
     def facts(event_type: str) -> list[dict]:
-        return flow_payloads(event_store, tenant_id=tenant_id, event_type=event_type,
-                             business_id=sales_scope if event_type == "sales_pipeline@v1" else None)
+        return flow_payloads(event_store, tenant_id=tenant_id, event_type=event_type, business_id=scopes.get(event_type))
 
     slots = bk.replay(facts("bookings@v1"))
     future = bk.upcoming(slots, now_ms=now)
@@ -471,7 +470,7 @@ def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: i
         }
         return _cockpit( body, effects, env, future, steps, facts, now, team,
             timed=lambda et: flow_rows(event_store, tenant_id=tenant_id, event_type=et,
-                                      business_id=sales_scope if et == "sales_pipeline@v1" else None),
+                                      business_id=scopes.get(et)),
             tz=tz,
         )
     if str(body.get("op") or "") in ("outcomes", "trace", "economics", "journey"):

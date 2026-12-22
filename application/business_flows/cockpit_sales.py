@@ -7,6 +7,7 @@ from typing import Any
 
 from application.business_flows import sales as sl
 from application.business_flows import sales_followups as sf
+from application.business_flows.customer_timeline import customer_ref
 
 CANON_COCKPIT_SALES = True
 S = sl.Stage
@@ -96,7 +97,7 @@ def screen(action: str, args: tuple[str, ...], st: Any, *, now_ms: int) -> tuple
             rows.append([("✉️ Запланировать напоминание", f"sales:in:followup_plan:{lead.lead_id}")])
         rows.append([("⋯ Ещё действия", f"cpm:sales-actions:{lead.lead_id}")])
         if lead.customer_id:
-            rows.append([("👤 Карточка клиента", f"cpm:customer:{lead.customer_id[:40]}")])
+            rows.append([("👤 Карточка клиента", f"cpm:customer:{customer_ref(lead.customer_id)}")])
         return text, rows
     if action == "sales-actions":
         lead = _lead(st, args[0] if args else "")

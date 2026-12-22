@@ -37,3 +37,64 @@ def test_format_lines_shows_tail_with_hidden_notice() -> None:
         ct.format_lines(es, max_entries=0)
     with pytest.raises(ValueError):
         ct.Entry(-1, "x", "y")
+
+
+def test_cancelled_booking_keeps_customer_card_after_slot_is_rebooked(flow):
+    run = partial(handle_bookings, now_ms=NOW)
+    flow.run(run, op="add_slot", arg="2027-01-20 15:00 60 Первая встреча")
+    flow.run(run, op="book", arg="1", user_id="cust-000042")
+    flow.run(run, op="cancel", arg="1", user_id="cust-000042")
+    flow.run(run, op="book", arg="1", user_id="cust-000043")
+    text, buttons = _screen(flow, "cpm:customers:0")
+    assert "Клиент 000042" in text and "cpm:customer:cust-000042" in buttons
+    assert "cpm:customer:cust-000043" in buttons
+    text, buttons = _screen(flow, "cpm:customer:cust-000042")
+    assert "Неактуальна" not in text and "cpm:cust-time:cust-000042" in buttons
+    history, _ = _screen(flow, "cpm:cust-time:cust-000042")
+    assert "Запись отменена" in history and "Первая встреча" in history
+    other, _ = _screen(flow, "cpm:cust-time:cust-000043")
+    assert "Запись отменена" not in other and "Запись — Первая встреча" in other
+
+
+def test_native_customer_callback_and_cancelled_history_are_scoped_to_business(flow, monkeypatch):
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+
+    monkeypatch.setenv("BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "1")
+    for bid in ("b1", "b2"):
+        _open_business(flow, bid)
+    run = partial(handle_bookings, now_ms=NOW)
+    flow.run(run, op="add_slot", arg="2027-01-20 15:00 60 Встреча первой организации", business_id="b1")
+    flow.run(run, op="add_slot", arg="2027-01-21 15:00 60 Другая организация", business_id="b2")
+    # The canonical inbound path binds external identities to their provider account.
+    ctx = dict(tenant_id="t1", user_id="77", channel="vk", provider_account_id="900", business_id="b1")
+    for op in ("book", "cancel"):
+        assert handle_bookings({**ctx, "op": op, "arg": "1"}, flow.effects, flow.env, event_store=flow.store, now_ms=NOW)["ok"]
+    expected = ct.customer_ref("vk:900:77")
+    assert expected.startswith("~")
+    def screen(data, bid):
+        flow.run(partial(handle_business_ops_summary, now_ms=LATER), op="cockpit", arg=data, business_id=bid)
+        msg = flow.effects.sent[-1]
+        return msg["text"], [b["callback_data"] for row in (msg.get("reply_markup") or {}).get("inline_keyboard", []) for b in row]
+    _, buttons = screen("cpm:customers:0", "b1")
+    assert f"cpm:customer:{expected}" in buttons
+    _, buttons = screen(f"cpm:customer:{expected}", "b1")
+    assert f"cpm:cust-time:{expected}" in buttons
+    text, _ = screen(f"cpm:cust-time:{expected}", "b1")
+    assert "Запись отменена" in text and "Встреча первой организации" in text
+    assert "Другая организация" not in text
+    text, buttons = screen("cpm:customers:0", "b2")
+    assert f"cpm:customer:{expected}" not in buttons
+    text, _ = screen(f"cpm:cust-time:{expected}", "b2")
+    assert "неактуальна" in text and "Встреча первой организации" not in text
+
+
+def test_stale_cancellation_does_not_invent_history_for_new_participant():
+    base = dict(step="slot_opened", slot_id="s", title="T", starts_at_ms=NOW+10**6, duration_min=60)
+    facts = [base,
+             dict(step="booked", slot_id="s", customer_id="first", revision=1, interval_contract=2),
+             dict(step="booking_cancelled", slot_id="s", customer_id="first", revision=1),
+             dict(step="booked", slot_id="s", customer_id="second", revision=2, interval_contract=2),
+             dict(step="booking_cancelled", slot_id="s", customer_id="first", revision=1)]
+    entries = ct.lifecycle_entries([(NOW+i, fact) for i, fact in enumerate(facts)])
+    assert [entry.kind for entry in entries["first"]] == ["booking:booking_cancelled"]
+    assert "second" not in entries

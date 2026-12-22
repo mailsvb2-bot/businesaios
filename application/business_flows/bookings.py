@@ -130,7 +130,8 @@ def _expand(payloads: list[dict[str, Any]], slots):
 
 
 def replay(payloads: list[dict[str, Any]], *, ended: set[int] | None = None,
-           reminders: set[tuple[str, int, int]] | None = None) -> dict[str, Slot]:
+           reminders: set[tuple[str, int, int]] | None = None,
+           changes: list[tuple[int, str, Slot, Slot]] | None = None) -> dict[str, Slot]:
     slots: dict[str, Slot] = {}
     for index, p in _expand(payloads, slots):
         sid, step = str(p.get("slot_id") or ""), str(p.get("step") or "")
@@ -177,6 +178,9 @@ def replay(payloads: list[dict[str, Any]], *, ended: set[int] | None = None,
                                      if key == sid and rev == cur.revision)
             elif step == "slot_closed":
                 slots[sid] = replace(cur, status="closed")
+        if changes is not None and cur is not None and (updated := slots.get(sid)) is not None and updated != cur:
+            # Consumer history sees only transitions this canonical reducer actually accepted.
+            changes.append((index, step, cur, updated))
     return slots
 
 
