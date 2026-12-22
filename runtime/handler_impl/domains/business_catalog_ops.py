@@ -434,7 +434,9 @@ def booking_page(rows, page: int, *, mine: bool, tz: str, ref) -> tuple[str, dic
     size = 6
     pages = max(1, (len(rows) + size - 1) // size)
     if not 0 <= page < pages:
-        raise ValueError("booking_page_stale")
+        route = "mine" if mine else "list"
+        return "Эта страница устарела. Откройте актуальный список.", markup([
+            [("Открыть список", f"bk:{route}:0")], [("🏠 Кабинет", "bk:home")]])
     start = page * size
     window = rows[start:start+size]
     verb = "cancel" if mine else "book"

@@ -7,14 +7,25 @@ callables (executor ``ensure_customer_identity``); nothing here writes or sends.
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Callable
 from typing import Any
+from uuid import UUID
 
-from application.business_flows.customer_menu import token_uuid, uuid_token
 from application.business_flows.projection import stable_id
 from contracts.customer import normalize_customer_subject
 
 CANON_PUBLIC_BUSINESS_ENTRY = True
+
+
+def uuid_token(value: str) -> str:
+    """Keep the original compact public-business URL token format."""
+    return base64.urlsafe_b64encode(UUID(str(value)).bytes).decode("ascii").rstrip("=")
+
+
+def token_uuid(value: str) -> str:
+    padded = str(value) + "=" * (-len(str(value)) % 4)
+    return str(UUID(bytes=base64.urlsafe_b64decode(padded.encode("ascii"))))
 
 
 def bounded(value: object, *, maximum: int) -> str:

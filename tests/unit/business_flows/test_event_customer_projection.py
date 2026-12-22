@@ -5,8 +5,8 @@ from uuid import uuid4
 
 import pytest
 
-from application.business_flows import customer_menu as cm
 from application.business_flows import event_channels as ec
+from application.business_flows import public_business_entry as cm
 from application.business_flows import public_events as pe
 from crm.customer_registry import CustomerRegistry
 from reliability.idempotency_store import InMemoryIdempotencyStore

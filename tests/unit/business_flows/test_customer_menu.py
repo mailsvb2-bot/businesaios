@@ -1,42 +1,86 @@
-import pytest
+"""Customer navigation is tested through the actual DecisionCore booking owner.
+
+The unconnected donor cpi implementation was never emitted by any provider.
+Keep its paging, stale-selection and identity protections on the live bk route.
+"""
+from functools import partial
 
 from application.business_flows import bookings as bk
-from application.business_flows import customer_menu as cm
+from core.policies.telegram.routes.business_flow_routes import booking_callback
+from core.policies.telegram.unified_policy import UnifiedTelegramPolicyV3
+from core.ux.unified_messenger_menu import customer_booking_menu
+from runtime.handler_impl.domains.business_flow_ops import handle_bookings
+from runtime.messaging.inbound_message import InboundMessage
+from runtime.messaging.inbound_to_world_state import map_inbound_to_world_state
+from tests.unit.telegram_p1a._support import make_ctx
 
 NOW = 1_800_000_000_000
-ID = {"status": "active", "business_id": "b", "platform": "vk", "customer_id": "c1"}
-ROUTE = {"business_id": "b", "platform": "vk", "route_id": "r1", "connection_id": "k"}
 
 
-def _slots(n=8):
-    return bk.replay([{"step": "slot_opened", "slot_id": f"s{i}", "title": "Сессия", "starts_at_ms": NOW + (i + 1) * 3_600_000,
-                       "duration_min": 60} for i in range(n)])
+def test_menu_actions_go_to_one_booking_owner():
+    ctx = make_ctx(cmd="", text="", args="", product={"product_id": "organization_platform"})
+    rows = customer_booking_menu()["inline_keyboard"]
+    for row, operation in zip(rows, ("list", "mine", "home"), strict=True):
+        act = booking_callback(ctx, "42", row[0]["callback_data"], {}, {})
+        assert act.action == "bookings@v1" and act.payload["op"] == operation
+    for invalid in ("cpi:book:s1", "cpi:programs:0", "bk:book:s1", "bk:list:-1", "привет", ""):
+        assert booking_callback(ctx, "42", invalid, {}, {}) is None
 
 
-def test_parse():
-    assert cm.parse("Меню") == ("menu", ())
-    assert cm.parse("записаться") == ("slots", ("0",))
-    assert cm.parse("cpi:book:s1") == ("book", ("s1",))
-    assert cm.parse("cpi:programs:0") == ("stale", ())
-    assert cm.parse("привет") is None and not cm.is_input("")
+def _visit(flow, command, *, business="b1", user="77", account="900"):
+    msg = InboundMessage(tenant_id="t1", user_id=user, channel="vk", text=command,
+        transport_message_id="m", metadata={"chat_id": user},
+        verified_business_id=business, verified_provider_account_id=account)
+    act = UnifiedTelegramPolicyV3().propose(map_inbound_to_world_state(msg))
+    assert act.action == "bookings@v1"
+    result = handle_bookings({"tenant_id": "t1", **act.payload}, flow.effects, flow.env,
+                             event_store=flow.store, now_ms=NOW)
+    return result, flow.effects.sent[-1] if result.get("ok") else None
 
 
-def test_slots_paging_and_booking():
-    s = _slots()
-    scr, _ = cm.resolve("slots", ("0",), s, customer_id="c1", now_ms=NOW)
-    assert "Страница 1/2" in scr.text and scr.rows[-2] == (("Вперёд ➡️", "cpi:slots:1"),)
-    assert cm.resolve("slots", ("5",), s, customer_id="c1", now_ms=NOW)[0] == cm.stale()
-    scr, facts = cm.resolve("book", ("s0",), s, customer_id="c1", now_ms=NOW)
-    assert facts[0]["step"] == "booked" and scr.text.startswith("✅")
-    assert cm.resolve("book", ("nope",), s, customer_id="c1", now_ms=NOW) == (cm.unavailable(), [])
+def _buttons(message):
+    return [b["callback_data"] for row in message["reply_markup"]["inline_keyboard"] for b in row]
 
 
-def test_respond_guards_and_key():
-    f = cm.respond(identity=ID, route=ROUTE, raw_text="меню", provider_event_id="e1", slots={}, now_ms=NOW)
-    assert f["interaction_key"] == "r1:e1:customer-ui-v1" and f["facts"] == []
-    assert cm.respond(identity=ID, route=ROUTE, raw_text="hi", provider_event_id="e", slots={}, now_ms=NOW) is None
-    assert "подключён" in cm.respond(identity=ID, route=ROUTE, raw_text="", provider_event_id="e", slots={}, now_ms=NOW, linked=True)["text"]
-    with pytest.raises(ValueError):
-        cm.respond(identity={**ID, "business_id": "x"}, route=ROUTE, raw_text="меню", provider_event_id="e", slots={}, now_ms=NOW)
-    with pytest.raises(ValueError):
-        cm.respond(identity=ID, route=ROUTE, raw_text="меню", provider_event_id="", slots={}, now_ms=NOW)
+def test_customer_pages_and_booking_use_current_slots(flow, monkeypatch):
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+
+    monkeypatch.setenv("BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "1")
+    _open_business(flow, "b1")
+    run = partial(flow.run, partial(handle_bookings, now_ms=NOW))
+    for day in range(20, 28):
+        run(op="add_slot", arg=f"2027-01-{day} 15:00 60 Consultation {day}", business_id="b1")
+    _, first = _visit(flow, "bk:list:0")
+    assert "Страница 1/2" in first["text"] and "bk:list:1" in _buttons(first)
+    assert sum(x.startswith("bk:book:") for x in _buttons(first)) == 6
+    _, last = _visit(flow, "bk:list:1")
+    assert "Страница 2/2" in last["text"] and "bk:list:0" in _buttons(last)
+    assert sum(x.startswith("bk:book:") for x in _buttons(last)) == 2
+    _, stale = _visit(flow, "bk:list:5")
+    assert "устарела" in stale["text"] and "bk:list:0" in _buttons(stale)
+    choice = next(x for x in _buttons(last) if x.startswith("bk:book:"))
+    _, booked = _visit(flow, choice)
+    assert "Вы записаны" in booked["text"]
+    _, replayed = _visit(flow, choice)
+    assert "устарела" in replayed["text"]
+    facts = [e["payload"] for e in flow.store.events if e["event_type"] == "bookings@v1"]
+    assert sum(x.get("step") == "booked" for x in facts) == 1
+    assert sum(x.customer_id == "vk:900:77" for x in bk.replay(facts).values()) == 1
+
+
+def test_customer_button_rejects_foreign_identity_and_missing_verified_scope(flow, monkeypatch):
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+
+    monkeypatch.setenv("BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "1")
+    for business in ("b1", "b2"):
+        _open_business(flow, business)
+        flow.run(partial(handle_bookings, now_ms=NOW), op="add_slot",
+                 arg="2027-01-21 15:00 60 Consultation", business_id=business)
+    _, listing = _visit(flow, "bk:list:0")
+    choice = next(x for x in _buttons(listing) if x.startswith("bk:book:"))
+    for scope in ({"business": "b2"}, {"user": "78"}, {"account": "901"}):
+        _, stale = _visit(flow, choice, **scope)
+        assert "устарела" in stale["text"]
+    blocked, _ = _visit(flow, choice, account="")
+    assert not blocked["ok"]
+    assert not any(e["payload"].get("step") == "booked" for e in flow.store.events)
