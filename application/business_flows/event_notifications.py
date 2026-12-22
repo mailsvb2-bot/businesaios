@@ -52,4 +52,12 @@ def rescheduled_text(slot: Slot, previous_ms: int, tz: str = "Europe/Moscow") ->
     )
 
 
+def schedule_change_text(old: Slot, new: Slot, tz: str = "Europe/Moscow") -> str:
+    if old.starts_at_ms != new.starts_at_ms:
+        return rescheduled_text(new, old.starts_at_ms, tz) + f"\nДлительность: {new.duration_min} мин."
+    return (f"✏️ Условия записи изменены.\nБыло: {old.title} ({old.duration_min} мин)\n"
+            f"Стало: {new.title} ({new.duration_min} мин)\nВремя: {local_label(new, tz)}. "
+            "Посмотреть или отменить запись: /my_bookings")
+
+
 __all__ = ["KINDS", "local_label", "reminder_text", "render", "rescheduled_text"]

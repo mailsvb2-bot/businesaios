@@ -78,11 +78,14 @@ def edit_result(series: list[bk.Slot], raw: str, *, now_ms: int, tz: str = "Euro
             if not 5 <= minutes <= bk.MAX_DURATION_MIN:
                 raise ValueError(f"эфир {pos}: длительность")
             prev = validate_session_sequence({"starts_at_ms": at, "duration_min": minutes}, previous=prev)
-            if minutes != cur.duration_min:
-                changes.append(bk.edit_fact(cur, title="", duration=minutes))
+            edit = bk.edit_fact(cur, title="", duration=minutes) if minutes != cur.duration_min else None
+            if edit:
+                changes.append(edit)
             if at != cur.starts_at_ms:
                 changes.append(bk.reschedule_fact(cur, at, now_ms=now_ms))
-                moved.append((cur, replace(cur, starts_at_ms=at, duration_min=minutes, revision=cur.revision + 1)))
+            if edit or at != cur.starts_at_ms:
+                revision = cur.revision + 1 if at != cur.starts_at_ms else edit["revision"]
+                moved.append((cur, replace(cur, starts_at_ms=at, duration_min=minutes, revision=revision)))
     except ValueError as exc:
         return f"Строка не распознана ({exc}). Формат: {FORMAT}. Ничего не изменено.", None, []
     if not changes:

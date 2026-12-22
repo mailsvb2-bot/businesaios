@@ -333,7 +333,8 @@ def _events(done, push, bk, op, arg, now, slots, *, tz):
         return done(text, ch, moved=moved, push=push, tz=tz)
     if op == "edit_slot":
         ch = bk.edit(slot, rest, slots=slots)
-        return done("✏️ Обновлено: " + bk.fmt(replace(slot, title=ch["title"] or slot.title, duration_min=ch["duration_min"] or slot.duration_min), tz), ch)
+        updated = replace(slot, title=ch["title"] or slot.title, duration_min=ch["duration_min"] or slot.duration_min, revision=ch["revision"])
+        return done("✏️ Обновлено: " + bk.fmt(updated, tz), ch, moved=[(slot, updated)], push=push, tz=tz)
     ch = bk.reschedule(slot, rest, now_ms=now, tz=tz, slots=slots)
     moved = replace(slot, starts_at_ms=ch["starts_at_ms"], revision=ch["revision"])
     return done(f"🔁 Перенесено: {bk.fmt(moved, tz)}\nНапоминания пересчитаны (ревизия {ch['revision']}).", ch, moved=[(slot, moved)], push=push, tz=tz)
@@ -482,16 +483,12 @@ def booking_reply(send, body, effects, env, event_store, text, change=None, mark
                 return send("📅 Запись изменилась. Откройте актуальное расписание.", markup=customer_booking_menu())
             if body.get("_booking_native"):
                 body["_booking_notice"] = {key: change[key] for key in ("step", "slot_id", "customer_id", "revision")}
-        elif step == "slot_edited" and not bk.edit_readback_matches(latest, change):
-            return send("📅 Расписание изменилось. Откройте актуальный список.")
-        elif step in {"slot_rescheduled", "series_rescheduled"}:
-            if any(latest.get(new.slot_id) != new for _, new in moved) or any(
-                not latest.get(c["slot_id"]) or latest[c["slot_id"]].duration_min != c["duration_min"]
-                for c in change.get("changes", ()) if c["step"] == "slot_edited"):
+        elif step in {"slot_edited", "slot_rescheduled", "series_rescheduled"}:
+            if any(latest.get(new.slot_id) != new for _, new in moved) or (step == "slot_edited" and not bk.edit_readback_matches(latest, change)):
                 return send("📅 Расписание изменилось. Откройте актуальный список; уведомления не отправлены.")
             recipients = [(old, new) for old, new in moved if old.status == "booked" and old.customer_id]
-            accepted = sum(bool((push(en.rescheduled_text(new, old.starts_at_ms, tz), old.customer_id,
-                notice=dict(step="slot_rescheduled", slot_id=new.slot_id, customer_id=old.customer_id, revision=new.revision)) or {}).get("ok")) for old, new in recipients)
+            accepted = sum(bool((push(en.schedule_change_text(old, new, tz), old.customer_id,
+                notice=dict(step="slot_rescheduled" if old.starts_at_ms != new.starts_at_ms else "slot_edited", slot_id=new.slot_id, customer_id=old.customer_id, revision=new.revision)) or {}).get("ok")) for old, new in recipients)
             text += f"\nУведомления подтверждены провайдером: {accepted} из {len(recipients)}." if recipients else ""
         change = None
     return send(text, change, markup)

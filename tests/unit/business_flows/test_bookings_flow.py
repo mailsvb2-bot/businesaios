@@ -321,3 +321,40 @@ def test_customer_interval_and_owner_schedule_paths_never_ack_conflicting_change
     assert "Обновлено" in run(op="edit_slot",arg="1 45")[1]
     assert "Перенесено" in run(op="reschedule_slot",arg="3 2027-01-20 15:45")[1]
     assert sum(s.status=="booked" for s in state().values())==2
+
+
+def test_booked_terms_edit_notifies_and_reuses_only_confirmed_milestones(flow):
+    run = partial(flow.run, partial(handle_bookings, now_ms=NOW))
+    run(op="add_slot", arg="2027-01-20 15:00 60 Consultation")
+    run(op="book", arg="1", user_id="cust")
+    start = flow.store.events[0]["payload"]["starts_at_ms"]
+    near = partial(flow.run, partial(handle_bookings, now_ms=start-23*H))
+    assert "Напоминание (за 24 часа)" in near(op="mine", user_id="cust")[1]
+    before = len(flow.effects.sent)
+    assert "Обновлено" in near(op="edit_slot", arg="1 90 Changed", user_id="owner")[1]
+    facts = [e["payload"] for e in flow.store.events if e["event_type"]=="bookings@v1"]
+    slot = next(iter(bk.replay(facts).values()))
+    assert slot.revision == 2 and slot.duration_min == 90 and slot.title == "Changed"
+    assert (slot.slot_id, 1440, 2) in bk.sent_reminders(facts)
+    assert len([n for n in flow.effects.sent[before:] if n.get("user_id")=="cust" and "Условия записи изменены" in n["text"]]) == 1
+    assert "Напоминание" not in near(op="mine",user_id="cust")[1]
+    next_due = partial(flow.run,partial(handle_bookings,now_ms=start-2*H))
+    assert "Changed (90 мин)" in next_due(op="mine",user_id="cust")[1]
+    assert "Напоминание" not in next_due(op="mine",user_id="cust")[1]
+
+
+def test_legacy_terms_edits_do_not_rewrite_old_revision_or_accepted_reminders():
+    opened=dict(step="slot_opened",slot_id="slot",title="Old",starts_at_ms=NOW+H,duration_min=60)
+    booked=dict(step="booked",slot_id="slot",customer_id="cust",revision=1)
+    sent=dict(step="reminder_sent",slot_id="slot",revision=1,minutes=1440)
+    before=bk.replay([opened,booked])["slot"]
+    legacy={k:v for k,v in bk.edit_fact(before,title="Historical",duration=90).items() if k not in {"terms_contract","revision"}}
+    state=bk.replay([opened,booked,sent,legacy])["slot"]
+    assert state.title=="Historical" and state.revision==1
+    assert bk.sent_reminders([opened,booked,sent,legacy])=={("slot",1440,1)}
+    edit=bk.edit_fact(state,title="New",duration=75)
+    move=bk.reschedule_fact(state,NOW+3*H,now_ms=NOW)
+    composite={"step":"series_rescheduled","interval_contract":bk.INTERVAL_CONTRACT,"changes":[edit,move]}
+    moved=bk.replay([opened,booked,sent,legacy,composite])["slot"]
+    assert moved.revision==2 and moved.starts_at_ms==NOW+3*H and moved.duration_min==75
+    assert ("slot",1440,2) not in bk.sent_reminders([opened,booked,sent,legacy,composite])

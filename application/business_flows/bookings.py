@@ -41,6 +41,7 @@ class Slot:
 # Version new facts rather than reinterpreting historical appointments. Older
 # facts retain their original same-start rule; new claims use full intervals.
 INTERVAL_CONTRACT = 2
+TERMS_CONTRACT = 1
 
 
 def _overlaps(a: Slot, b: Slot) -> bool:
@@ -71,6 +72,11 @@ def validate_schedule_changes(slots: dict[str, Slot], changes: list[dict[str, An
                 or change.get("expected_title") != before.title
                 or change.get("expected_starts_at_ms") != before.starts_at_ms):
             raise ValueError("slot_terms_changed")
+        if step == "slot_edited" and change.get("terms_contract") == TERMS_CONTRACT and (
+                change.get("revision") != before.revision + (before.status == "booked")
+                or (change.get("title") or before.title, change.get("duration_min") or before.duration_min) ==
+                (before.title, before.duration_min)):
+            raise ValueError("slot_terms_changed")
         current = projected[sid]
         if step == "slot_edited":
             after = replace(current, duration_min=int(change.get("duration_min") or current.duration_min))
@@ -87,6 +93,8 @@ def validate_schedule_changes(slots: dict[str, Slot], changes: list[dict[str, An
 
 
 def booking_error(exc: ValueError, *, owner: bool = False) -> str:
+    if str(exc) == "slot_terms_unchanged":
+        return "Условия записи не изменились."
     if str(exc) != "booking_time_conflict":
         return str(exc)
     return ("У клиента уже есть пересекающаяся запись. Расписание не изменено." if owner
@@ -95,7 +103,8 @@ def booking_error(exc: ValueError, *, owner: bool = False) -> str:
 def edit_readback_matches(slots: dict[str, Slot], change: dict[str, Any]) -> bool:
     slot = slots.get(change["slot_id"])
     return bool(slot and (slot.title, slot.duration_min) == (
-        change["title"] or change["expected_title"], change["duration_min"] or change["expected_duration_min"]))
+        change["title"] or change["expected_title"], change["duration_min"] or change["expected_duration_min"])
+        and (change.get("terms_contract") != TERMS_CONTRACT or slot.revision == change["revision"]))
 
 
 def _expand(payloads: list[dict[str, Any]], slots):
@@ -108,6 +117,10 @@ def _expand(payloads: list[dict[str, Any]], slots):
             or (x.get("step") == "slot_rescheduled" and (x.get("revision") != cur.revision + 1 or x.get("previous_starts_at_ms", cur.starts_at_ms) != cur.starts_at_ms))
             for x in entries):
             continue
+        if any(x.get("terms_contract") == TERMS_CONTRACT and (
+                p.get("interval_contract") != INTERVAL_CONTRACT or x.get("interval_contract") != INTERVAL_CONTRACT
+                or x.get("step") != "slot_edited") for x in entries):
+            continue
         if step in {"slot_edited", "slot_rescheduled", "series_rescheduled"} and p.get("interval_contract") == INTERVAL_CONTRACT:
             try:
                 validate_schedule_changes(slots, entries)
@@ -116,11 +129,17 @@ def _expand(payloads: list[dict[str, Any]], slots):
         yield from ((index, entry) for entry in entries)
 
 
-def replay(payloads: list[dict[str, Any]], *, ended: set[int] | None = None) -> dict[str, Slot]:
+def replay(payloads: list[dict[str, Any]], *, ended: set[int] | None = None,
+           reminders: set[tuple[str, int, int]] | None = None) -> dict[str, Slot]:
     slots: dict[str, Slot] = {}
     for index, p in _expand(payloads, slots):
         sid, step = str(p.get("slot_id") or ""), str(p.get("step") or "")
         cur = slots.get(sid)
+        if reminders is not None:
+            if step in {"booking_cancelled", "slot_closed"} and p.get("revision") is None:
+                reminders.difference_update(key for key in list(reminders) if key[0] == sid)
+            elif step == "reminder_sent":
+                reminders.add((sid, int(p.get("minutes") or 0), int(p.get("revision") or 0)))
         if step == "slot_opened" and cur is None:
             slots[sid] = Slot(sid, str(p.get("title") or ""), int(p.get("starts_at_ms") or 0),
                 int(p.get("duration_min") or 0), series_id=str(p.get("series_id") or ""),
@@ -144,7 +163,18 @@ def replay(payloads: list[dict[str, Any]], *, ended: set[int] | None = None) -> 
             elif step == "slot_rescheduled":
                 slots[sid] = replace(cur, starts_at_ms=int(p.get("starts_at_ms") or 0), revision=int(revision or 0))
             elif step == "slot_edited":
-                slots[sid] = replace(cur, title=str(p.get("title") or cur.title), duration_min=int(p.get("duration_min") or cur.duration_min))
+                # Old edit facts deliberately keep their original revision.
+                new_revision = int(revision) if p.get("terms_contract") == TERMS_CONTRACT else cur.revision
+                slots[sid] = replace(cur, title=str(p.get("title") or cur.title),
+                    duration_min=int(p.get("duration_min") or cur.duration_min), revision=new_revision)
+                # A terms-only edit invalidates pending delivery approvals, not
+                # milestones already accepted by the provider at unchanged time.
+                # A combined time move receives a fresh reminder plan instead.
+                together = payloads[index].get("changes") or ()
+                if reminders is not None and new_revision != cur.revision and not any(
+                        c.get("slot_id") == sid and c.get("step") == "slot_rescheduled" for c in together):
+                    reminders.update((sid, minutes, new_revision) for key, minutes, rev in list(reminders)
+                                     if key == sid and rev == cur.revision)
             elif step == "slot_closed":
                 slots[sid] = replace(cur, status="closed")
     return slots
@@ -213,6 +243,8 @@ def edit(slot: Slot | None, arg: str, *, slots: dict[str, Slot] | None = None) -
         raise ValueError("edit_format: /edit_slot N [минуты] [название]")
     if duration and not 5 <= duration <= MAX_DURATION_MIN:
         raise ValueError("slot_title_or_duration_invalid")
+    if (title or slot.title, duration or slot.duration_min) == (slot.title, slot.duration_min):
+        raise ValueError("slot_terms_unchanged")
     change = edit_fact(slot, title=title, duration=duration)
     if slots is not None:
         validate_schedule_changes(slots, [change])
@@ -222,7 +254,8 @@ def edit_fact(slot: Slot, *, title: str, duration: int) -> dict[str, Any]:
     return {"step": "slot_edited", "slot_id": slot.slot_id, "title": title, "duration_min": duration,
             "interval_contract": INTERVAL_CONTRACT, "expected_revision": slot.revision,
             "expected_duration_min": slot.duration_min, "expected_title": slot.title,
-            "expected_starts_at_ms": slot.starts_at_ms}
+            "expected_starts_at_ms": slot.starts_at_ms, "terms_contract": TERMS_CONTRACT,
+            "revision": slot.revision + (slot.status == "booked")}
 
 
 def reschedule(slot: Slot | None, arg: str, *, now_ms: int, tz: str = "Europe/Moscow", slots: dict[str, Slot] | None = None) -> dict[str, Any]:
@@ -318,13 +351,8 @@ def due_reminders(slots: dict[str, Slot], *, now_ms: int, sent: set[tuple[str, i
 
 
 def sent_reminders(payloads: list[dict[str, Any]]) -> set[tuple[str, int, int]]:
-    sent = set()
-    for p in payloads:
-        sid = str(p.get("slot_id"))
-        if p.get("step") in {"booking_cancelled", "slot_closed"} and p.get("revision") is None:
-            sent = {key for key in sent if key[0] != sid}
-        elif p.get("step") == "reminder_sent":
-            sent.add((sid, int(p.get("minutes") or 0), int(p.get("revision") or 0)))
+    sent: set[tuple[str, int, int]] = set()
+    replay(payloads, reminders=sent)
     return sent
 
 
@@ -347,7 +375,7 @@ def validate_approved_reminder(store, tenant_id, business_id, provider, payload,
         if slot.revision != revision or payload.get(coordinate) != recipient or payload.get("chat_id") or not business_id or (route[1] and not projection.bookings_business_scope_required()):
             raise ValueError("stale booking message")
         if notice:
-            states = {"booked": ("booked", owner), "booking_cancelled": ("open", ""), "slot_rescheduled": ("booked", owner)}
+            states = {"booked": ("booked", owner), "booking_cancelled": ("open", ""), "slot_rescheduled": ("booked", owner), "slot_edited": ("booked", owner)}
             if now < slot.starts_at_ms and states[context["step"]] == (slot.status, slot.customer_id) and booking_native_route(owner) == route:
                 return
         elif slot.status == "booked" and slot.customer_id == owner:
