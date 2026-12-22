@@ -33,9 +33,12 @@ PROGRAM_SOURCE_SHA = "ac3861bc1e67161da09d6c4cf8684f9aa254c1920b803957364e25283c
 COMMERCIAL_TITLE = "owner can quote, create and recover a canonical sale without inventing payment"
 COMMERCIAL_SPEC = "commercial-sale-journey.spec.js"
 COMMERCIAL_SOURCE_SHA = "15d7247d470424a4e61afe9bf67e50d875f6186547076f83a38738cfab57ebe3"
+DIRECTORY_TITLE = "platform directory search is scoped, audited and cleared on revocation"
+DIRECTORY_SPEC = "platform-directory-journey.spec.js"
+DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
 BROWSER_SCENARIOS = (
     (TITLE, SPEC), (NO_PROVIDER_TITLE, SPEC), (EVENT_TITLE, EVENT_SPEC), (SUPPORT_TITLE, SUPPORT_SPEC),
-    (PROGRAM_TITLE, PROGRAM_SPEC), (COMMERCIAL_TITLE, COMMERCIAL_SPEC),
+    (PROGRAM_TITLE, PROGRAM_SPEC), (COMMERCIAL_TITLE, COMMERCIAL_SPEC), (DIRECTORY_TITLE, DIRECTORY_SPEC),
 )
 STEP_SHAPE = json.loads(Path("tests/fixtures/playwright/onboarding-step-shape.json").read_text(encoding="utf-8"))
 MATRIX = [
@@ -70,6 +73,9 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
         }, {
             "id": "commercial_owner_sale_checkout_ui", "title": COMMERCIAL_TITLE, "file": COMMERCIAL_SPEC,
             "proof_mode": "source_locked_execution", "source_sha256": COMMERCIAL_SOURCE_SHA,
+        }, {
+            "id": "platform_directory_access_review", "title": DIRECTORY_TITLE, "file": DIRECTORY_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": DIRECTORY_SOURCE_SHA,
         }],
     }
     assert browser_evidence.browser_project_names() == tuple(item["name"] for item in MATRIX)
@@ -84,6 +90,9 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
     commercial_spec = Path("frontend/e2e") / COMMERCIAL_SPEC
     assert hashlib.sha256(commercial_spec.read_bytes()).hexdigest() == COMMERCIAL_SOURCE_SHA
     assert f'test("{COMMERCIAL_TITLE}"' in commercial_spec.read_text(encoding="utf-8")
+    directory_spec = Path("frontend/e2e") / DIRECTORY_SPEC
+    assert hashlib.sha256(directory_spec.read_bytes()).hexdigest() == DIRECTORY_SOURCE_SHA
+    assert f'test("{DIRECTORY_TITLE}"' in directory_spec.read_text(encoding="utf-8")
     assert 'test("support console rejects owner credentials' in operator_spec.read_text(encoding="utf-8")
     assert 'await page.getByRole("button", { name: "Взять в работу" }).click()' in operator_spec.read_text(encoding="utf-8")
     assert 'test("event landing owner journey: draft stays private' in Path("frontend/e2e/event-landing-journey.spec.js").read_text(encoding="utf-8")

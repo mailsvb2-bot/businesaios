@@ -363,10 +363,14 @@
     },
     {
       "id": "platform.directory_access_review",
-      "status": "inventory",
-      "canonical_owner": null,
-      "source_of_truth": null,
-      "evidence": [],
+      "status": "mapped",
+      "canonical_owner": "existing control-plane AdminRouteHandlers + CTALandingIntakeService directory; OrganizationProjector and canonical role grants",
+      "source_of_truth": "registered active tenancy + Organization facts + admin_role_set facts + existing onboarding and directory audit ledger",
+      "evidence": [
+        "tests/integration/api/test_platform_directory_access_review.py",
+        "frontend/e2e/platform-directory-journey.spec.js",
+        "docs/migrations/phase18_canonical_consolidation_20261013.md"
+      ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "inventory",
       "pr472_claimed_runtime_dependency_removed": false,

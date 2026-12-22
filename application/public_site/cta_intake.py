@@ -4,6 +4,7 @@ import json
 import os
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -34,12 +35,8 @@ _GOAL_CHECKS = {
 }
 
 
-@dataclass(frozen=True)
-class CTASubmitResult:
-    intake_id: str
-    created_at: str
-    app_url: str
-    outcome: str = "intake_recorded"
+@dataclass(frozen=True, kw_only=True)
+class _CTAProjection:
     tenant_id: str = ""
     business_id: str = ""
     user_id: str = ""
@@ -57,25 +54,20 @@ class CTASubmitResult:
 
 
 @dataclass(frozen=True)
-class CTAIntakeStatus:
+class CTASubmitResult(_CTAProjection):
+    intake_id: str
+    created_at: str
+    app_url: str
+    outcome: str = "intake_recorded"
+
+
+@dataclass(frozen=True)
+class CTAIntakeStatus(_CTAProjection):
     intake_id: str
     found: bool
     outcome: str
     created_at: str
-    tenant_id: str = ""
-    business_id: str = ""
-    user_id: str = ""
-    owner_account_id: str = ""
-    onboarding_status: str = "not_found"
-    next_actions: tuple[dict[str, object], ...] = ()
-    user_functionality: dict[str, object] | None = None
-    admin_visibility: dict[str, object] | None = None
-    business_profile: dict[str, object] | None = None
-    selected_providers: tuple[str, ...] = ()
-    integration_plan: tuple[dict[str, object], ...] = ()
-    autonomy_mode: str = "advisor"
-    first_value_preview: dict[str, object] | None = None
-    onboarding_progress: dict[str, object] | None = None
+    onboarding_status: str = dataclass_field(default="not_found", kw_only=True)
 
 
 def public_integration_marketplace() -> tuple[dict[str, object], ...]:
@@ -136,18 +128,19 @@ def _append_intake_row(path: Path, row: dict[str, object]) -> None:
         os.fsync(fh.fileno())
 
 
-def _latest_business_row(lines, *, tenant_id: str, business_id: str) -> dict[str, object]:
+def _reverse_objects(lines):
     for line in reversed(lines):
         try:
-            row = json.loads(line) if line.strip() else None
-        except (json.JSONDecodeError, TypeError):
+            row = json.loads(line)
+        except (ValueError, TypeError):
             continue
-        if (
-            isinstance(row, dict)
-            and str(row.get("tenant_id") or "") == tenant_id
-            and str(row.get("business_id") or "") == business_id
-            and str(row.get("intake_id") or "").strip()
-        ):
+        if isinstance(row, dict):
+            yield row
+
+
+def _latest_business_row(lines, *, tenant_id: str, business_id: str) -> dict[str, object]:
+    for row in _reverse_objects(lines):
+        if str(row.get("tenant_id") or "") == tenant_id and str(row.get("business_id") or "") == business_id and str(row.get("intake_id") or "").strip():
             return row
     raise KeyError("business_settings_not_found")
 
@@ -202,8 +195,7 @@ def _sha256_json(value: object) -> str:
 
 
 def _result_fingerprint(matches: tuple[dict[str, object], ...], *, truncated: bool) -> str:
-    keys = ("business_id", "matched_user_id")
-    return _sha256_json({"matches": [{k: m.get(k) for k in keys} for m in matches], "truncated": truncated})
+    return _sha256_json({"matches": matches, "truncated": truncated})
 
 
 def _directory_query(kind: str, value: object) -> tuple[str, str]:
@@ -213,8 +205,8 @@ def _directory_query(kind: str, value: object) -> tuple[str, str]:
     text = " ".join(str(value or "").replace("\x00", " ").split())
     if k == "business_name" and (not 3 <= len(text) <= 80 or text in {"*", "%", "_"}):
         raise ValueError("business name query must be 3..80 characters")
-    if not text:
-        raise ValueError(f"{k} required")
+    if not text or len(text) > 160 or (k != "business_name" and any(char.isspace() for char in text)):
+        raise ValueError(f"{k} invalid")
     return k, text
 
 
@@ -250,75 +242,49 @@ class CTALandingIntakeService:
             _append_intake_row(self._storage_path, row)
         return result
 
+    def _history(self):
+        return _reverse_objects(self._storage_path.read_text(encoding="utf-8").splitlines()) if self._storage_path.exists() else iter(())
+
     def get_status(self, *, intake_id: str) -> CTAIntakeStatus:
         token = str(intake_id or "").strip()
-        if not token or not self._storage_path.exists():
-            return CTAIntakeStatus(token, False, "not_found", "")
-        for line in reversed(self._storage_path.read_text(encoding="utf-8").splitlines()):
-            try:
-                row = json.loads(line) if line.strip() else None
-            except Exception:
-                continue
-            if isinstance(row, dict) and str(row.get("intake_id") or "") == token:
+        for row in self._history() if token else ():
+            if str(row.get("intake_id") or "") == token:
                 return _status_from_row(token, row)
         return CTAIntakeStatus(token, False, "not_found", "")
 
+    def _latest_intake_rows(self):
+        seen = set()
+        for row in self._history():
+            intake_id = str(row.get("intake_id") or "").strip()
+            if intake_id and intake_id not in seen:
+                seen.add(intake_id)
+                yield row
+
     def list_recent(self, *, limit: int = 50) -> tuple[dict[str, object], ...]:
-        cap = max(1, min(int(limit or 50), 200))
-        rows = []
-        for row in self._iter_latest_admin_rows():
-            if len(rows) >= cap:
-                break
-            rows.append(row)
-        return tuple(rows)
+        from itertools import islice
+
+        return tuple(islice(self._iter_latest_admin_rows(), max(1, min(int(limit or 50), 200))))
 
     def _iter_latest_admin_rows(self):
-        """Iterate most recent version of every intake, without a display-page cap."""
-        if not self._storage_path.exists():
-            return
-        seen: set[str] = set()
-        for line in reversed(self._storage_path.read_text(encoding='utf-8').splitlines()):
-            try:
-                row = json.loads(line) if line.strip() else None
-            except (ValueError, TypeError):
-                continue
-            if isinstance(row, dict):
-                intake_id = str(row.get('intake_id') or '').strip()
-                if not intake_id or intake_id in seen:
-                    continue
-                seen.add(intake_id)
-                yield _admin_row(row)
+        return map(_admin_row, self._latest_intake_rows())
 
     def list_owner_businesses(self, *, owner_account_id: str, limit: int = 100) -> tuple[dict[str, object], ...]:
         account_id = str(owner_account_id or "").strip()
-        if not account_id or not self._storage_path.exists():
-            return ()
-        rows, seen = [], set()
-        for line in reversed(self._storage_path.read_text(encoding="utf-8").splitlines()):
+        rows = []
+        for row in self._latest_intake_rows() if account_id else ():
             if len(rows) >= max(1, min(int(limit or 100), 200)):
                 break
-            try:
-                row = json.loads(line) if line.strip() else None
-            except Exception:
-                continue
-            if not isinstance(row, dict):
-                continue
-            intake_id = str(row.get("intake_id") or "").strip()
-            if not intake_id or intake_id in seen:
-                continue
-            seen.add(intake_id)
             if _row_owner_account_id(row) != account_id:
                 continue
-            profile = dict(row.get("business_profile") or {}) if isinstance(row.get("business_profile"), dict) else _business_profile(dict(row.get("payload") or {}))
+            profile = _row_profile(row)
             rows.append({
-                "intake_id": intake_id, "tenant_id": str(row.get("tenant_id") or ""), "business_id": str(row.get("business_id") or ""),
+                "intake_id": str(row.get("intake_id") or "").strip(), "tenant_id": str(row.get("tenant_id") or ""), "business_id": str(row.get("business_id") or ""),
                 "name": str(profile.get("name") or "Бизнес"), "industry": str(profile.get("industry") or ""), "city": str(profile.get("city") or ""),
                 "website": str(profile.get("website") or ""), "goal": str(profile.get("goal") or "growth"),
                 "autonomy_mode": str(row.get("autonomy_mode") or "advisor"), "created_at": str(row.get("created_at") or ""),
                 "onboarding_status": str(row.get("onboarding_status") or "advisory_intake_created"),
             })
         return tuple(rows)
-
 
     def read_business_settings(self, *, tenant_id: str, business_id: str) -> dict[str, object]:
         tenant, business = str(tenant_id or "").strip(), str(business_id or "").strip()
@@ -371,17 +337,8 @@ class CTALandingIntakeService:
             # Preserve durable replay across later independent saves. A snapshot
             # includes the receipt of its own write; the latest one alone does
             # not contain the receipts of all earlier accepted idempotency keys.
-            for line in reversed(history):
-                try:
-                    previous = json.loads(line)
-                except (ValueError, TypeError):
-                    continue
-                if not isinstance(previous, dict) or (
-                    previous.get("tenant_id") != tenant
-                    or previous.get("business_id") != business
-                    or previous.get("intake_id") != row.get("intake_id")
-                    or previous.get("settings_last_key") != key
-                ):
+            for previous in _reverse_objects(history):
+                if (previous.get("tenant_id"), previous.get("business_id"), previous.get("intake_id"), previous.get("settings_last_key")) != (tenant, business, row.get("intake_id"), key):
                     continue
                 if previous.get("settings_last_fingerprint") != fingerprint:
                     raise ValueError("business_settings_idempotency_conflict")
@@ -410,32 +367,60 @@ class CTALandingIntakeService:
             _append_intake_row(self._storage_path, next_row)
             return _settings_payload(next_row)
 
+    def _directory_rows(self, event_store, tenant_ids):
+        intake = {(b["tenant_id"], b["business_id"]): b for b in self._iter_latest_admin_rows()}
+        if event_store is None:
+            yield from intake.values()
+            return
+        from application.organization.projector import OrganizationProjector
+        from core.admin.roles_read_model import TENANT_OWNER_ROLES, role_grants
+
+        projection = OrganizationProjector(event_store)
+        for tenant in sorted(set(tenant_ids)):
+            grants = role_grants(event_store, tenant_id=tenant)
+            keys = set(projection.business_ids(tenant_id=tenant)) | {bid for tid, bid in intake if tid == tenant}
+            for business in sorted(keys):
+                row = intake.get((tenant, business), {})
+                organizations = projection.list_for_business(tenant_id=tenant, business_id=business)
+                organization = next((o for o in organizations if o.organization_id == business), None)
+                membership = {user: {role: any(on for (r, scope), on in roles.items() if r == role and (scope == business or (not scope and role in TENANT_OWNER_ROLES)))
+                                     for (role, scope) in roles if scope == business or (not scope and role in TENANT_OWNER_ROLES)}
+                              for user, roles in grants.items()}
+                yield {**row, "tenant_id": tenant, "business_id": business,
+                       "business_name": organization.name if organization else row.get("business_name"),
+                       "business_status": organization.status.value if organization else "unconfirmed",
+                       "business_created_at": datetime.fromtimestamp(organization.created_at_ms / 1000, UTC).isoformat() if organization else row.get("created_at"),
+                       "active_member_count": sum(any(r.values()) for r in membership.values()) if organization else None,
+                       "active_owner_count": sum(any(on and role in TENANT_OWNER_ROLES for role, on in r.items()) for r in membership.values()) if organization else None,
+                       "_memberships": membership}
+
     def search_platform_directory(self, operator_user_id: object, *, operator_ids: object, query_kind: str,
                                   query: object, limit: int = DIRECTORY_DEFAULT, now_utc: datetime | None = None,
-                                  ) -> dict[str, object]:
-        """Donor platform_directory.search_platform_directory: operator-only, bounded, audited by fingerprints."""
+                                  event_store=None, tenant_ids=()) -> dict[str, object]:
         operator = _operator(operator_user_id, operator_ids)
         kind, needle = _directory_query(query_kind, query)
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= DIRECTORY_MAX:
             raise ValueError(f"directory limit must be 1..{DIRECTORY_MAX}")
-        searched_at = _clock(now_utc).isoformat()
-        found = []
-        for b in self._iter_latest_admin_rows():
-            name = str(b.get("business_name") or b.get("name") or "")
-            ok = ((b.get("business_id") == needle) if kind == "business_id" else
-                  (needle in {str(b.get("user_id") or ""), str(b.get("owner_account_id") or "")})
-                  if kind == "user_id" else (needle.casefold() in name.casefold()))
-            if ok:
+        searched_at, found = _clock(now_utc).isoformat(), []
+        for b in self._directory_rows(event_store, tenant_ids):
+            name = str(b.get("business_name") or "")
+            roles = b.get("_memberships", {}).get(needle, {})
+            associated = needle in {str(b.get("user_id") or ""), str(b.get("owner_account_id") or "")}
+            if ((b.get("business_id") == needle) if kind == "business_id" else
+                bool(roles or associated) if kind == "user_id" else needle.casefold() in name.casefold()):
                 found.append({"business_id": str(b.get("business_id") or ""), "business_name": name,
-                              "tenant_id": str(b.get("tenant_id") or ""),
-                              "matched_user_id": needle if kind == "user_id" else None})
-        found.sort(key=lambda m: (m["business_name"].casefold(), m["business_id"]))
+                              "tenant_id": str(b.get("tenant_id") or ""), "business_status": b.get("business_status", "unconfirmed"),
+                              "business_created_at": b.get("business_created_at"), "active_member_count": b.get("active_member_count"), "active_owner_count": b.get("active_owner_count"),
+                              "matched_user_id": needle if kind == "user_id" else None,
+                              "matched_roles": sorted(role for role, on in roles.items() if on) if kind == "user_id" else [],
+                              "matched_membership_status": ("active" if any(roles.values()) else "revoked" if roles else "onboarding_association") if kind == "user_id" else None})
+        found.sort(key=lambda m: (m["business_name"].casefold(), m["tenant_id"], m["business_id"]))
         matches, truncated = tuple(found[:limit]), len(found) > limit
         audit = self._put_kind("directory_lookup", f"operator:{operator}", "platform",
                                query_kind=kind, query_fingerprint=_sha256_json({"kind": kind, "query": needle}),
                                result_count=len(matches), result_fingerprint=_result_fingerprint(matches, truncated=truncated),
                                created_at=searched_at, audit_id=f"dir-{uuid4().hex[:16]}")
-        return {"query_kind": kind, "matches": matches, "truncated": truncated,
+        return {"query_kind": kind, "matches": matches, "truncated": truncated, "scope": "registered_active_tenants" if event_store is not None else "onboarding_only",
                 "audit_id": audit["audit_id"], "searched_at": searched_at}
 
     # --- donor tenancy / owner_onboarding over the same ledger (kind rows carry no intake_id) ---
@@ -447,17 +432,8 @@ class CTALandingIntakeService:
         return hit
 
     def _latest_kind(self, kind: str, account_id: str, platform: str) -> dict[str, object] | None:
-        if not self._storage_path.exists():
-            return None
-        for line in reversed(self._storage_path.read_text(encoding="utf-8").splitlines()):
-            try:
-                row = json.loads(line) if line.strip() else None
-            except (ValueError, TypeError):
-                continue
-            if (isinstance(row, dict) and row.get("kind") == kind
-                    and row.get("owner_account_id") == account_id and row.get("platform") == platform):
-                return row
-        return None
+        return next((row for row in self._history() if row.get("kind") == kind
+                     and row.get("owner_account_id") == account_id and row.get("platform") == platform), None)
 
     def _put_kind(self, kind: str, account_id: str, platform: str, **fields: object) -> dict[str, object]:
         account, plat = str(account_id or "").strip(), str(platform or "").strip()
@@ -537,6 +513,10 @@ class CTALandingIntakeService:
         return profile
 
 
+def _row_profile(row: dict[str, object]) -> dict[str, object]:
+    return dict(row["business_profile"]) if isinstance(row.get("business_profile"), dict) else _business_profile(dict(row["payload"]) if isinstance(row.get("payload"), dict) else {})
+
+
 def _row_owner_account_id(row: dict[str, object]) -> str:
     explicit = str(row.get("owner_account_id") or "").strip()
     return explicit or _stable_id("owner", str(row.get("user_id") or ""))
@@ -544,7 +524,7 @@ def _row_owner_account_id(row: dict[str, object]) -> str:
 
 def _status_from_row(token: str, row: dict[str, object]) -> CTAIntakeStatus:
     payload = dict(row.get("payload") or {}) if isinstance(row.get("payload"), dict) else {}
-    profile = dict(row.get("business_profile") or {}) if isinstance(row.get("business_profile"), dict) else _business_profile(payload)
+    profile = _row_profile(row)
     selected = tuple(str(x) for x in row.get("selected_providers", ()) if str(x).strip()) if isinstance(row.get("selected_providers"), list) else _selected_providers(payload)
     autonomy = str(row.get("autonomy_mode") or _autonomy_mode(payload))
     plan = tuple(x for x in row.get("integration_plan", ()) if isinstance(x, dict)) if isinstance(row.get("integration_plan"), list) else _integration_plan(selected)
@@ -560,8 +540,7 @@ def _status_from_row(token: str, row: dict[str, object]) -> CTAIntakeStatus:
 
 
 def _admin_row(row: dict[str, object]) -> dict[str, object]:
-    payload = dict(row.get("payload") or {}) if isinstance(row.get("payload"), dict) else {}
-    profile = dict(row.get("business_profile") or {}) if isinstance(row.get("business_profile"), dict) else _business_profile(payload)
+    profile = _row_profile(row)
     return {
         "intake_id": str(row.get("intake_id") or ""), "created_at": str(row.get("created_at") or ""),
         "tenant_id": str(row.get("tenant_id") or ""), "business_id": str(row.get("business_id") or ""),

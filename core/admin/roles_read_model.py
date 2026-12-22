@@ -21,7 +21,7 @@ def _iter(event_store: Any, *, tenant_id: str, event_type: str) -> Iterable[dict
     return event_store.iter_events(tenant_id=str(tenant_id), start_ms=0, end_ms=None, event_type=str(event_type))
 
 
-def _role_grants(event_store: Any, *, tenant_id: str) -> dict[str, dict[tuple[str, str], bool]]:
+def role_grants(event_store: Any, *, tenant_id: str) -> dict[str, dict[tuple[str, str], bool]]:
     """{user: {(role, business_id or ""): enabled}} — last grant per (role, scope) wins.
 
     P5-5: ``business_id`` on admin_role_set (admin_set_role@v1) binds the role to ONE business;
@@ -37,7 +37,7 @@ def _role_grants(event_store: Any, *, tenant_id: str) -> dict[str, dict[tuple[st
 
 def roles_for_user(event_store: Any, *, tenant_id: str = "default", user_id: str) -> set[str]:
     """Roles enabled in any scope (what the user may do); WHERE is decided by allowed_businesses()."""
-    grants = _role_grants(event_store, tenant_id=tenant_id).get(str(user_id), {})
+    grants = role_grants(event_store, tenant_id=tenant_id).get(str(user_id), {})
     return {role for (role, _), on in grants.items() if on}
 
 
@@ -53,7 +53,7 @@ TENANT_OWNER_ROLES = frozenset({"owner", "admin"})
 def role_bindings(event_store: Any, *, tenant_id: str, user_id: str) -> dict[str, set[str]]:
     """{business_id: roles} of the user's enabled business-scoped grants ("" = tenant-wide)."""
     out: dict[str, set[str]] = {}
-    for (role, business), on in _role_grants(event_store, tenant_id=tenant_id).get(str(user_id), {}).items():
+    for (role, business), on in role_grants(event_store, tenant_id=tenant_id).get(str(user_id), {}).items():
         if on:
             out.setdefault(business, set()).add(role)
     return out
@@ -65,9 +65,8 @@ def is_tenant_owner(event_store: Any, *, tenant_id: str, user_id: str, is_platfo
     without a tenant-wide owner/admin role is not an owner. Flag off -> unchanged (True)."""
     if not business_role_bindings_enabled() or is_platform_admin:
         return True
-    bindings = role_bindings(event_store, tenant_id=tenant_id, user_id=user_id)
-    granted = _role_grants(event_store, tenant_id=tenant_id).get(str(user_id), {})
-    return bool(bindings.get("", set()) & TENANT_OWNER_ROLES) or not granted
+    granted = role_grants(event_store, tenant_id=tenant_id).get(str(user_id), {})
+    return any(on and not scope and role in TENANT_OWNER_ROLES for (role, scope), on in granted.items()) or not granted
 
 
 def platform_admin(user_id: str) -> bool:
@@ -97,23 +96,12 @@ def allowed_businesses(event_store: Any, *, tenant_id: str, user_id: str, is_pla
 
 
 def perms_for_user(event_store: Any, *, tenant_id: str = "default", user_id: str) -> set[str]:
-    user_id = str(user_id)
-    perms: dict[str, bool] = {}
-    for ev in _iter(event_store, tenant_id=tenant_id, event_type="admin_perm_set"):
-        p = ev.get("payload") or {}
-        if str(p.get("target_user_id") or "") != user_id:
-            continue
-        perm = str(p.get("perm") or "").strip()
-        if not perm:
-            continue
-        enabled = bool(p.get("enabled", True))
-        perms[perm] = enabled
-    return {x for x, on in perms.items() if on}
+    return set(team_perms_snapshot(event_store, tenant_id=tenant_id).get(str(user_id), ()))
 
 
 def team_roles_snapshot(event_store: Any, *, tenant_id: str = "default") -> dict[str, list[str]]:
     """Return {user_id: [roles...]} for all users with any role."""
-    return {uid: sorted({role for (role, _), on in m.items() if on}) for uid, m in _role_grants(event_store, tenant_id=tenant_id).items()}
+    return {uid: sorted({role for (role, _), on in m.items() if on}) for uid, m in role_grants(event_store, tenant_id=tenant_id).items()}
 
 
 def team_perms_snapshot(event_store: Any, *, tenant_id: str = "default") -> dict[str, list[str]]:

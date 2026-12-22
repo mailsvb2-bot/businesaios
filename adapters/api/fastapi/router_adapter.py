@@ -235,7 +235,7 @@ def create_api_router(*, application_service: object, dependency_container: Fast
     approval_handlers = ApprovalRouteHandlers()
     runtime_infra = _resolve_runtime_infra(dependency_container.boot_result) if dependency_container is not None else None
     admin_handlers = AdminRouteHandlers(tenant_registry=tenant_registry, tenant_policy_store=tenant_policy_store,
-                                        llm_event_store=getattr(runtime_infra, 'event_store', None))
+                                        llm_event_store=getattr(runtime_infra, 'event_store', None), directory_event_store=dependency_container.canonical_business_event_store() if dependency_container is not None else None)
     connector_admin_handlers = ConnectorAdminRouteHandlers()
     approval_completion_handler = None
     if runtime_infra is not None and getattr(runtime_infra, 'settings_gateway', None) is not None:

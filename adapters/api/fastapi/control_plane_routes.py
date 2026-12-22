@@ -3,12 +3,18 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from adapters.api.fastapi.analytics_ops_routes import register_analytics_ops_routes
 from adapters.api.fastapi.analytics_signed_export_routes import register_analytics_signed_export_routes
 from adapters.api.fastapi.provider_webhook_routes import register_provider_webhook_routes
-from adapters.api.fastapi.router_support import authorize_request, first_role, json_body, require_platform_scope, tenant_if_present
+from adapters.api.fastapi.router_support import (
+    authorize_request,
+    first_role,
+    json_body,
+    require_platform_scope,
+    tenant_if_present,
+)
 from entrypoints.api.control_plane_security_guard import ControlPlaneSecurityGuard
 from entrypoints.api.rbac_route_guards import RoutePermissionGuard
 from entrypoints.api.request_context import RequestContext
@@ -141,6 +147,25 @@ def register_control_plane_routes(*, router: APIRouter, auth_bundle, authz_bundl
         RoutePermissionGuard(permission=Permission.MANAGE_TENANT_POLICY, action_name=action_name).enforce(principal=principal, request_context=request_context, authz=authz_bundle)
         enforce_control_plane_security(principal=principal, request_context=request_context, action_name=action_name, tenant_id=principal.tenant_id, resource_id='tenant-registry')
         return admin_handlers.list_active_tenants()
+    @router.post('/control-plane/admin/directory')
+    async def control_plane_directory(request: Request, response: Response) -> dict[str, Any]:
+        request_context, principal = authorize_request(request=request, auth_bundle=auth_bundle)
+        require_platform_scope(principal)
+        tenant_guard.enforce(principal=principal, request_context=request_context, tenant_id=principal.tenant_id)
+        response.headers['Cache-Control'] = 'no-store'
+        action_name = 'api.control_plane.admin.directory'
+        RoutePermissionGuard(permission=Permission.EXECUTE_SAFE_READ, action_name=action_name).enforce(principal=principal, request_context=request_context, authz=authz_bundle)
+        enforce_control_plane_security(principal=principal, request_context=request_context, action_name=action_name, tenant_id=principal.tenant_id, resource_id='platform-directory')
+        rate_limit_bundle.require_quota(principal=principal, request_context=request_context, dimension='api_requests_per_hour')
+        body = await json_body(request)
+        if set(body) - {'query_kind', 'query', 'limit'} or not isinstance(body.get('query'), str):
+            raise HTTPException(status_code=422, detail='invalid_directory_query')
+        try:
+            return admin_handlers.search_platform_directory(actor=f'{principal.tenant_id}/{principal.actor_id or principal.subject}', query_kind=body.get('query_kind'), query=body['query'], limit=body.get('limit', 20))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail='invalid_directory_query') from exc
+        except (RuntimeError, OSError) as exc:
+            raise HTTPException(status_code=503, detail='platform_directory_unavailable') from exc
     @router.get('/control-plane/admin/tenant-policy/{tenant_id}')
     async def control_plane_get_tenant_policy(tenant_id: str, request: Request) -> dict[str, Any]:
         request_context, principal = authorize_request(request=request, auth_bundle=auth_bundle)
