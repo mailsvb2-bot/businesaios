@@ -442,11 +442,11 @@ def _actor_permits(body: dict, *, event_store, tenant_id: str, permission: str) 
     """Re-check a signed request against durable roles; ignore client UX roles."""
     from core.users.roles import permissions_for
 
-    actor = str(body.get("user_id") or "").strip()
-    if not actor or not tenant_id:
+    actor, requested = str(body.get("user_id") or "").strip(), str(body.get("business_id") or "").strip()
+    if not actor or not tenant_id or (requested and current_execution_business_id() not in ("", None, requested)):
         return False
     try:
-        roles = rr.roles_for_user(event_store, tenant_id=tenant_id, user_id=actor)
+        roles = rr.roles_for_user(event_store, tenant_id=tenant_id, user_id=actor, business_id=str(current_execution_business_id() or requested))
         return permission in permissions_for(is_platform_admin=rr.platform_admin(actor), roles=roles)
     except (AttributeError, TypeError, ValueError, RuntimeError, OSError):
         return False
@@ -565,7 +565,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         actor, scope = required_str(body, "user_id"), str(body.get("business_id") or "")
         allowed = member_businesses(event_store, tenant_id=tenant_id, actor=actor)
         if not scope and len(allowed) == 1:
-            scope = next(iter(allowed))
+            scope = body["business_id"] = next(iter(allowed))
         if (scope not in allowed or current_execution_business_id() not in ("", None, scope)
                 or not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage")):
             return done("Выберите доступный бизнес через /sales_business.")
@@ -757,8 +757,6 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
             return public_event_ops.public_event_op(op, arg, body=body, effects=effects, env=env, facts=facts,
                                                     done=done, now_ms=now, event_store=event_store)
         if op in public_event_ops.MEDIA_OPS:
-            if op in public_event_ops.VISUAL_OPS and not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage"):
-                return done("Недостаточно прав для управления визуалами.")
             return public_event_ops.media_op(op, arg, body=body, effects=effects, env=env, facts=facts, done=done, now_ms=now, event_store=event_store)
         # Legacy booking IDs are Telegram peers. Never reuse them in the operator's native channel.
         if op in {"dispatch", "offers_on", "offers_off"} and delivery_kwargs(body)["channel"] != "telegram":

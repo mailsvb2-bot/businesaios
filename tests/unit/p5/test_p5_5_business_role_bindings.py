@@ -155,3 +155,79 @@ def test_telegram_command_proposes_the_binding_through_the_executor():
     assert got.action == "admin_set_role@v1" and got.payload["role"] == "operator" and got.payload["business_id"] == "b1"
     plain = handle_roles_perms(make_ctx(cmd="/role_add", args="555 operator", is_admin=True), user_id="1", pm=pm)
     assert "business_id" not in plain.payload
+
+
+def test_revoking_last_grant_never_restores_legacy_owner_access():
+    store = _store("b1", "b2")
+    _grant(store, "100", "operator", "b1", ts=10)
+    _, authorized = _run(store, business_id="b1")
+    assert "Anna" in authorized.sent[-1]["text"]
+    _grant(store, "100", "operator", "b1", enabled=False, ts=11)
+    assert allowed_businesses(store, tenant_id="t", user_id="100", is_platform_admin=False,
+                              active={"b1":"Studio b1","b2":"Studio b2"}) == {}
+    _, denied = _run(store, business_id="b1")
+    assert "Anna" not in denied.sent[-1]["text"] and "Boris" not in denied.sent[-1]["text"]
+    _, denied = _run(store, "business_select", "b2")
+    assert not denied.settings and not denied.tracked
+    _grant(store, "100", "operator", "b2", ts=12)
+    _, restored = _run(store, business_id="b2")
+    assert "Boris" in restored.sent[-1]["text"] and "Anna" not in restored.sent[-1]["text"]
+
+
+def test_business_roles_never_leak_privileges_across_businesses():
+    store = _store("b1", "b2")
+    _grant(store, "100", "operator", "b1", ts=10)
+    _grant(store, "100", "owner", "b2", ts=11)
+    assert not ops._actor_permits({"user_id":"100","business_id":"b1"},event_store=store,
+                                  tenant_id="t",permission="payments")
+    assert ops._actor_permits({"user_id":"100","business_id":"b2"},event_store=store,
+                              tenant_id="t",permission="payments")
+    assert not ops._actor_permits({"user_id":"100"},event_store=store,tenant_id="t",permission="payments")
+
+
+def test_scoped_owner_cannot_publish_across_business_or_revive_cached_draft_action():
+    store = _store("b1", "b2")
+    _grant(store, "100", "operator", "b1", ts=10)
+    _grant(store, "100", "owner", "b2", ts=11)
+
+    def draft(business):
+        fx = Effects()
+        out = ops.handle_business_admin({"tenant_id":"t","user_id":"100","business_id":business,
+            "op":"post_add","arg":"vk Событие | описание"},fx,ENV,event_store=store)
+        return out, fx
+
+    denied, fx = draft("b1")
+    assert denied["reason"] == "publication_business_access_denied" and not fx.sent and not fx.tracked
+    _, authorized = draft("b2")
+    assert authorized.sent[-1]["track_payload"]["business_id"] == "b2"
+    _grant(store, "100", "owner", "b2", enabled=False, ts=12)
+    replay, fx = draft("b2")
+    assert replay["reason"] == "publication_business_access_denied" and not fx.sent and not fx.tracked
+
+
+def test_signed_business_scope_cannot_be_overwritten_by_body(monkeypatch):
+    store = _store("b1", "b2")
+    _grant(store, "100", "owner", "b1")
+    monkeypatch.setattr(ops, "current_execution_business_id", lambda: "b2")
+    assert not ops._actor_permits({"user_id":"100","business_id":"b1"},event_store=store,
+                                  tenant_id="t",permission="payments")
+
+
+def test_visual_studio_selects_single_authorized_business_without_borrowing_role():
+    store = _store("b1", "b2")
+    _grant(store, "100", "operator", "b1", ts=10)
+    _grant(store, "100", "owner", "b2", ts=11)
+
+    def studio(business=""):
+        fx = Effects()
+        ops.handle_event_series({"tenant_id":"t","user_id":"100","business_id":business,
+            "op":"studio","arg":""},fx,ENV,event_store=store)
+        return fx
+
+    denied=studio("b1")
+    assert "Недостаточно прав" in denied.sent[-1]["text"] and not denied.tracked
+    accepted=studio("b2")
+    assert "Недостаточно прав" not in accepted.sent[-1]["text"]
+    _grant(store,"100","operator","b1",enabled=False,ts=12)
+    selected=studio()
+    assert "Недостаточно прав" not in selected.sent[-1]["text"] and "Выберите доступный бизнес" not in selected.sent[-1]["text"]

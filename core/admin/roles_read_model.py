@@ -35,10 +35,11 @@ def role_grants(event_store: Any, *, tenant_id: str) -> dict[str, dict[tuple[str
     return out
 
 
-def roles_for_user(event_store: Any, *, tenant_id: str = "default", user_id: str) -> set[str]:
-    """Roles enabled in any scope (what the user may do); WHERE is decided by allowed_businesses()."""
+def roles_for_user(event_store: Any, *, tenant_id: str = "default", user_id: str, business_id: str | None = None) -> set[str]:
+    """Explicit scope for authorization; omitted scope is the legacy aggregate read model."""
     grants = role_grants(event_store, tenant_id=tenant_id).get(str(user_id), {})
-    return {role for (role, _), on in grants.items() if on}
+    scoped = business_id is not None and business_role_bindings_enabled()
+    return {role for (role, scope), on in grants.items() if on and (not scoped or scope in ("", business_id))}
 
 
 def business_role_bindings_enabled() -> bool:
@@ -83,16 +84,16 @@ def allowed_businesses(event_store: Any, *, tenant_id: str, user_id: str, is_pla
                        active: dict[str, str]) -> dict[str, str]:
     """P5-5 membership over the one RBAC source (admin_role_set), no second registry.
 
-    Tenant owners (platform admin, tenant-wide owner/admin grant) keep every active business. A member
-    with business-scoped bindings sees only those businesses. Without scoped bindings the pre-P5
-    contract holds (tenant-wide). Flag off -> unchanged."""
+    Tenant owners keep every active business. Scoped staff see their current grants only.
+    No grant history preserves the pre-P5 owner; revoked grants never restore legacy access."""
     if not business_role_bindings_enabled() or is_platform_admin:
         return dict(active)
-    bindings = role_bindings(event_store, tenant_id=tenant_id, user_id=user_id)
-    tenant_wide = bindings.pop("", set())
-    if tenant_wide & TENANT_OWNER_ROLES or not bindings:
+    grants = role_grants(event_store, tenant_id=tenant_id).get(str(user_id), {})
+    tenant_wide = {role for (role, scope), on in grants.items() if on and not scope}
+    scoped = {scope for (_, scope), on in grants.items() if on and scope}
+    if tenant_wide & TENANT_OWNER_ROLES or not grants or tenant_wide and not scoped:
         return dict(active)
-    return {bid: name for bid, name in active.items() if bid in bindings}
+    return {bid: name for bid, name in active.items() if bid in scoped}
 
 
 def perms_for_user(event_store: Any, *, tenant_id: str = "default", user_id: str) -> set[str]:

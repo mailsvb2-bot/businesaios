@@ -569,7 +569,8 @@ def _adproject_render(v, p, projects, member, body, effects, env, done, now_ms, 
 def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any, facts: Any, done: Any, now_ms: int,
              event_store: Any) -> Any:
     """Keep the business on the tracked envelope, including multi-fact generation transitions."""
-    from application.business_flows import brand_discovery
+    from application.business_flows import brand_discovery, event_consent
+    from runtime.execution.context import current_execution_business_id
     from runtime.handler_impl.domains.admin_ops import member_businesses
 
     member, tenant = str(body["user_id"]), str(body["tenant_id"])
@@ -581,6 +582,8 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
             business = body["business_id"] = next(iter(choices))
         if (business or choices or op in {"brand", "studio", "studio_note"}) and business not in choices:
             return done("Выберите доступный бизнес через /sales_business.")
+        if current_execution_business_id() not in ("", business) or not event_consent.organizer_allowed(event_store, tenant, member, business):
+            return done("Недостаточно прав для управления визуалами.")
         history = [item for item in history if (item.get("business_id") or "") == business]
     payloads = es.expand(history)
     st = es.replay(payloads)

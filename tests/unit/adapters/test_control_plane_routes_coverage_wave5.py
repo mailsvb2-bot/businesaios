@@ -4,7 +4,7 @@ import inspect
 from dataclasses import dataclass
 
 import pytest
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Response, status
 
 from adapters.api.fastapi import control_plane_routes
 from governance.rbac_contract import RoleId
@@ -108,6 +108,8 @@ class FakeProviderWebhookHandler(FakeHandlerBundle):
 
 
 async def _fake_json_body(_request: object) -> dict[str, object]:
+    if getattr(_request, "directory_request", False):
+        return {"query_kind":"business_name", "query":"Studio", "limit":2}
     return {
         "tenant_id": "tenant-demo",
         "subject_type": "change",
@@ -140,7 +142,11 @@ def _route_kwargs(endpoint: object) -> dict[str, object]:
     kwargs: dict[str, object] = {}
     for name, parameter in inspect.signature(endpoint).parameters.items():
         if name == "request":
-            kwargs[name] = FakeRequest()
+            request = FakeRequest()
+            request.directory_request = endpoint.__name__ == "control_plane_directory"
+            kwargs[name] = request
+        elif name == "response":
+            kwargs[name] = Response()
         elif name == "tenant_id":
             kwargs[name] = "tenant-demo"
         elif name == "business_id":
@@ -228,10 +234,15 @@ async def test_control_plane_registered_routes_execute_with_fake_bundles(monkeyp
     executed = 0
     for route in routes:
         endpoint = route.endpoint
-        result = endpoint(**_route_kwargs(endpoint))
+        kwargs = _route_kwargs(endpoint)
+        result = endpoint(**kwargs)
         if inspect.isawaitable(result):
             result = await result
 
+        if endpoint.__name__ == "control_plane_directory":
+            assert kwargs["response"].headers["Cache-Control"] == "no-store"
+            assert result["handler"] == "search_platform_directory"
+            assert result["kwargs"]["query"] == "Studio" and result["kwargs"]["limit"] == 2
         assert isinstance(result, dict)
         executed += 1
 

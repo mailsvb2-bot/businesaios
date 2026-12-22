@@ -94,3 +94,19 @@ def test_policy_scope_owner_selection_vs_customer_ingress(monkeypatch):
     assert owner.action == "bookings@v1" and owner.payload["business_id"] == "b2"
     customer = routes.handle_business_flow_routes(make_ctx(cmd="/book", text="/book 1", args="1", product=unscoped, settings=stored), user_id="555")
     assert customer.action == "bookings@v1" and "business_id" not in customer.payload  # never the stored owner selection
+
+
+def test_revoked_staff_cannot_use_previously_open_booking_menu():
+    store = _world("b1", "b2")
+    _grant(store, "100", "operator", "b1", ts=10)
+    _, before = _run(store, "home_owner", business_id="b1")
+    assert before.sent
+    _grant(store, "100", "operator", "b1", enabled=False, ts=11)
+    out, after = _run(store, "home_owner", business_id="b1")
+    assert out["ok"] is False
+    assert "Йога" not in after.sent[-1]["text"] and "Пилатес" not in after.sent[-1]["text"]
+    assert not after.settings and not after.tracked
+    # Public users can still book in a verified business; revoking staff
+    # access must not remove the ordinary customer route.
+    _, customer = _run(store, "book", "1", user="100", business_id="b1")
+    assert customer.sent[-1]["track_payload"]["slot_id"] == "s1"

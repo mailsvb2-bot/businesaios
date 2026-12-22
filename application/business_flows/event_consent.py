@@ -233,12 +233,10 @@ def organizer_allowed(store, tenant_id, actor, business):
     if not actor or not tenant_id or store is None:
         return False
     try:
-        grants = rr.role_bindings(store, tenant_id=tenant_id, user_id=actor)
+        roles = rr.roles_for_user(store, tenant_id=tenant_id, user_id=actor, business_id=business)
         choices = active_businesses(store, tenant_id=tenant_id)
     except (AttributeError, TypeError, ValueError, RuntimeError, OSError):
         return False
-    roles = (grants.get("", set()) | grants.get(business, set())
-             if rr.business_role_bindings_enabled() else set().union(*grants.values()))
     if "business_manage" not in permissions_for(is_platform_admin=rr.platform_admin(actor), roles=roles):
         return False
     return business in choices if business else not choices

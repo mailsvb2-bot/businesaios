@@ -44,7 +44,7 @@ def test_menu_and_cockpit_have_shared_permissions():
 def test_cockpit_authorization_uses_event_roles(monkeypatch, roles, expected):
     calls = []
     monkeypatch.setattr("core.admin.roles_read_model.roles_for_user",
-                        lambda store, *, tenant_id, user_id: roles)
+                        lambda store, *, tenant_id, user_id, business_id=None: roles)
     monkeypatch.setattr("runtime.platform.config.env_flags.env_csv", lambda name: [])
     assert ops._actor_permits({"user_id": "user-1"}, event_store=object(),
                               tenant_id="tenant-1", permission="payments") is expected
