@@ -129,6 +129,10 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if re.fullmatch(r"eap:(create:addraft_[a-f0-9]{16}|show:[a-f0-9-]{36}|list:[0-9]{1,6})", data) and has_permission(ctx, "business_manage"):
         return propose("event_series@v1", {"user_id": user_id, "op": "adproject", "arg": data[4:].replace(":", " "),
                                            **trusted_sales_business_scope(ctx), **ack})
+    if re.fullmatch(r"cpp:(?:(view|publish):pub_[a-f0-9]{16}|unschedule:pub_[a-f0-9]{16}:[0-9]{1,14}|page:[0-9]{1,4})", data) and has_permission(ctx, "business_manage"):
+        _, verb, arg = data.split(":", 2)
+        return propose("business_admin@v1", {"user_id": user_id, "op": "posts" if verb in {"view", "page"} else "post_" + verb,
+                                             "arg": f"page:{arg}" if verb == "page" else arg.replace(":", " "), **trusted_sales_business_scope(ctx), **ack})
     if data.startswith("prg:") and has_permission(ctx, "business_manage"):
         if re.fullmatch(r"prg:(list(:[0-9]{1,6})?|(open|publish|archive|view|up|down|remove|delete):[a-f0-9-]{36}:[0-9]{1,9}(:[0-9]{1,3})?)", data):
             arg = data[4:].replace(":", " ", 2).replace(":", " | ")

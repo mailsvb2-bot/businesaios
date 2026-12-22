@@ -104,3 +104,64 @@ def test_owner_catalog_publication_and_ad_copy_are_not_cut(flow):
     _execute(flow, "/ad_draft Курс | Запишитесь | " + url)
     assert flow.store.events[-1]["payload"]["url"] == url
     assert "Курс" in _execute(flow, "cp:section:ads")
+
+
+def test_publication_copy_schedule_and_stale_cancel_use_visible_buttons(flow):
+    from application.business_flows import publications
+
+    content = "Текст для ручной публикации. " * 100
+    _execute(flow, "/post_add vk Анонс | " + content)
+    post = next(iter(publications.replay([e["payload"] for e in flow.store.events]).values()))
+    _execute(flow, "/post_schedule " + post.pub_id + " 2099-01-16 10:00")
+    _execute(flow, "cp:section:posts")
+    view = flow.effects.sent[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    assert _execute(flow, view) == content.strip()
+    stale = next(b["callback_data"] for row in flow.effects.sent[-1]["reply_markup"]["inline_keyboard"] for b in row
+                 if b["text"] == "Отменить расписание")
+    _execute(flow, "/post_schedule " + post.pub_id + " 2099-01-17 10:00")
+    action, payload = _proposal(stale)
+    assert action == "business_admin@v1"
+    before = len(flow.store.events)
+    _, text = flow.run(ops.handle_business_admin, **payload)
+    assert "Расписание изменилось" in text and len(flow.store.events) == before
+    _execute(flow, view)
+    rows = flow.effects.sent[-1]["reply_markup"]["inline_keyboard"]
+    current = next(b["callback_data"] for row in rows for b in row if b["text"] == "Отменить расписание")
+    assert current != stale
+    _execute(flow, current)
+    _execute(flow, view)
+    rows = flow.effects.sent[-1]["reply_markup"]["inline_keyboard"]
+    mark = next(b["callback_data"] for row in rows for b in row if b["text"] == "Отметить опубликованной")
+    assert _proposal(mark, owner=False)[0] == "send_message@v1"
+    assert "внешняя публикация не проверена" in _execute(flow, mark)
+    assert "Отмечена владельцем" in _execute(flow, "cp:section:posts")
+
+
+def test_calendar_page_has_native_inline_capacity_and_no_empty_rows(flow):
+    import json
+
+    from runtime.business_autonomy.provider_payload_normalizers import (
+        _vk_keyboard_from_reply_markup,
+        max_keyboard_from_reply_markup,
+    )
+
+    _execute(flow, "cp:section:posts")
+    assert flow.effects.sent[-1]["reply_markup"] is None
+    for i in range(13):
+        _execute(flow, f"/post_add vk Анонс {i} | Текст {i}")
+    _execute(flow, "cp:section:posts")
+    ids = set()
+    for _ in range(3):
+        markup = flow.effects.sent[-1]["reply_markup"]
+        vk = json.loads(_vk_keyboard_from_reply_markup(markup))
+        assert vk["inline"] and all(vk["buttons"])
+        assert all(max_keyboard_from_reply_markup(markup))
+        for row in markup["inline_keyboard"]:
+            for button in row:
+                if button["callback_data"].startswith("cpp:view:"):
+                    assert button["callback_data"] not in ids
+                    ids.add(button["callback_data"])
+        next_button = next((b["callback_data"] for row in markup["inline_keyboard"] for b in row if b["text"] == "Далее"), None)
+        if next_button:
+            _execute(flow, next_button)
+    assert len(ids) == 13

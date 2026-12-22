@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from application.business_flows import sales as sl
+from application.business_flows import publications, sales
 from application.business_flows.projection import stable_id
 
 SOURCE = "donor_import"
@@ -181,7 +181,7 @@ def build_facts(rows: Rows, *, owner_user_id: str) -> tuple[list[Fact], dict[str
         )
         cur = "discovered"
         for i, ev in enumerate(LEAD_STAGE[stage]):
-            cur = sl.reduce(sl.Stage(cur), ev).value
+            cur = sales.reduce(sales.Stage(cur), ev).value
             add(
                 "sales_pipeline@v1",
                 ts + i + 1,
@@ -224,38 +224,19 @@ def build_facts(rows: Rows, *, owner_user_id: str) -> tuple[list[Fact], dict[str
         )
 
     for r in rows.get("business_publications", []):
-        pid = stable_id("pub", r["id"])
-        ts = iso_ms(r.get("created_at"))
-        add(
-            "business_admin@v1",
-            ts,
-            {
-                "step": "pub_draft",
-                "pub_id": pid,
-                "channel": str(r.get("channel") or "telegram"),
-                "title": str(r["title"])[:120],
-                "body": str(r["body"])[:4000],
-                "at_ms": ts,
-            },
-            f"pub:{r['id']}",
-        )
-        status = str(r.get("status") or "draft")
+        pid, ts, ref = stable_id("pub", r["id"]), iso_ms(r.get("created_at")), f"pub:{r['id']}"
+        base = {"pub_id": pid, "step": "pub_draft", "at_ms": ts, "channel": str(r.get("channel") or "telegram"),
+                "title": str(r["title"])[:publications.MAX_TITLE], "body": str(r["body"])[:publications.MAX_BODY]}
+        add("business_admin@v1", ts, base, ref)
+        if (status := str(r.get("status") or "draft")) == "draft":
+            continue
         if status == "scheduled" and r.get("scheduled_at"):
-            add(
-                "business_admin@v1",
-                ts + 1,
-                {"step": "pub_scheduled", "pub_id": pid, "at_ms": iso_ms(r["scheduled_at"])},
-                f"pub:{r['id']}:sched",
-            )
+            step, at, suffix = "pub_scheduled", iso_ms(r["scheduled_at"]), "sched"
         elif status == "published":
-            add(
-                "business_admin@v1",
-                ts + 1,
-                {"step": "pub_published", "pub_id": pid, "at_ms": iso_ms(r.get("published_at"), ts)},
-                f"pub:{r['id']}:pub",
-            )
-        elif status != "draft":
-            add("business_admin@v1", ts + 1, {"step": "pub_retired", "pub_id": pid, "at_ms": ts}, f"pub:{r['id']}:ret")
+            step, at, suffix = "pub_published", iso_ms(r.get("published_at"), ts), "pub"
+        else:
+            step, at, suffix = "pub_retired", ts, "ret"
+        add("business_admin@v1", ts + 1, {"step": step, "pub_id": pid, "at_ms": at}, f"{ref}:{suffix}")
 
     for r in rows.get("business_members", []):
         role = ROLE_MAP.get(str(r["role"]), "" if r["role"] == "owner" else str(r["role"]))

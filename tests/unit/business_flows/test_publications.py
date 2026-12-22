@@ -102,3 +102,31 @@ def test_publication_schedule_rejects_non_unique_business_wall_time(wall_time, r
     with pytest.raises(ValueError, match=reason):
         pb.schedule(pubs, f"{draft['pub_id']} {wall_time}", now_ms=NOW, tz="Europe/Berlin")
     assert pubs[draft["pub_id"]].status == "draft"
+
+
+def test_old_cancellation_fact_cannot_discard_newer_schedule():
+    fact = pb.draft({}, "vk Анонс | Текст", now_ms=NOW)
+    key = fact["pub_id"]
+    initial = pb.schedule(pb.replay([fact]), f"{key} 2027-01-16 10:00", now_ms=NOW)
+    old_cancel = pb.transition(pb.replay([fact, initial]), "unschedule", key, now_ms=NOW)
+    next_schedule = pb.schedule(pb.replay([fact, initial]), f"{key} 2027-01-17 10:00", now_ms=NOW)
+    result = pb.replay([fact, initial, next_schedule, old_cancel])[key]
+    assert result.status == "scheduled" and result.scheduled_ms == next_schedule["at_ms"]
+
+
+def test_publication_preview_button_cannot_cross_business_scope(flow, monkeypatch):
+    from types import SimpleNamespace
+
+    from core.policies.telegram.routes.business_flow_routes import handle_business_flow_routes
+    from runtime.handler_impl.domains import business_flow_ops
+
+    monkeypatch.setattr(business_flow_ops, "member_businesses", lambda *_, **__: {"a": "A", "b": "B"})
+    run = partial(flow.run, partial(handle_business_admin, now_ms=NOW))
+    run(business_id="a", op="post_add", arg="vk Секрет А | текст только А")
+    key = next(e["payload"]["pub_id"] for e in flow.store.events)
+    ctx = SimpleNamespace(cmd="", args="", is_admin=True, callback_data=f"cpp:view:{key}", callback_query_id="qid",
+                          settings={"sales:business": {"business_id": "b"}})
+    action = handle_business_flow_routes(ctx, user_id="u1")
+    assert action.payload["business_id"] == "b"
+    _, text = run(**action.payload)
+    assert "Не получилось" in text and "только А" not in text

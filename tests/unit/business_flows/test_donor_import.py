@@ -139,3 +139,16 @@ def test_donor_is_opened_read_only(tmp_path):
         .values()
         for r in t
     )
+
+
+def test_publication_import_preserves_180_character_title_and_full_text(tmp_path):
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    _donor(tmp_path / "cp.db")
+    title, body = "Д" * 180, "Т" * 4000
+    with sqlite3.connect(tmp_path / "cp.db") as conn:
+        conn.execute("UPDATE business_publications SET title=?,body=?", (title, body))
+    with SqliteEventStore(str(tmp_path / "events.db")) as store:
+        tool.run(_args(tmp_path / "cp.db", True), store=store)
+        publication, = pb.replay(flow_payloads(store, tenant_id="t1", event_type="business_admin@v1")).values()
+        assert publication.title == title and publication.body == body and publication.status == "scheduled"

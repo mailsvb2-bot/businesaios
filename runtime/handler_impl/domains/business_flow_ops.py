@@ -532,8 +532,8 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
     admin_facts = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
     st = ad.replay(admin_facts)
 
-    def done(text, change=None):
-        return send_tracked( body, effects, env, text=text, event_type="business_admin@v1" if change else None, event_payload=change )
+    def done(text, change=None, markup=None):
+        return send_tracked(body, effects, env, text=text, event_type="business_admin@v1" if change else None, event_payload=change, reply_markup=markup)
 
     if op.startswith(("ad_", "post")) or op in {*ad.APPROVAL_NEXT, "approvals"}:
         if not _bind_publication_business(body, event_store, tenant_id):
@@ -696,11 +696,11 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         if op.startswith("post"):
             from application.business_flows import publications as pb
 
-            if scope and op not in {"posts", "post_add"} and not arg.startswith("pub_"):
+            if scope and arg and op != "post_add" and not arg.startswith("pub_") and not (op == "posts" and arg.startswith("page:")):
                 return done("Укажите код публикации из /posts, не порядковый номер.")
-            text, change = pb.handle(op, arg, admin_facts, business_id=scope, now_ms=now_ms or _now_ms(),
-                                     tz=business_timezone(event_store, tenant_id=tenant_id, business_id=scope))
-            return done(text, change)
+            text, change, markup = pb.handle(op, arg, admin_facts, business_id=scope, now_ms=now_ms or _now_ms(),
+                                             tz=business_timezone(event_store, tenant_id=tenant_id, business_id=scope))
+            return done(text, change, markup)
         if op == "approvals":
             rows = [ad.format_approval(a.approval_id if scope and a.approval_id in ad_scopes else i, a)
                     for i, a in enumerate(st.approvals.values(), 1)]
