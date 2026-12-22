@@ -366,21 +366,20 @@ def _event_channels(done, bk, op, arg, now, slots, facts, *, user_id, platform="
 PANEL_OPS = frozenset({"announce", "event_promo", "attention", "ad_channels", "ad_channel", "setup_channel", "journey"})
 
 
-def _owner_journey(bk, slots, *, tenant_id, event_store):
+def _owner_journey(bk, slots, *, tenant_id, event_store, business_id="", now):
     from application.business_flows import event_series as es
+    from application.business_flows.retention import confirmed_return_customers
 
-    def facts(t):
-        return projection.flow_payloads(event_store, tenant_id=tenant_id, event_type=t)
+    def rows(t):
+        return projection.flow_rows(event_store, tenant_id=tenant_id, event_type=t, business_id=business_id or None)
 
-    leads = sl.replay(facts("sales_pipeline@v1")).leads.values()
-    booked = {s.customer_id for s in slots.values() if s.customer_id}
+    sales, series, booking = (rows(t) for t in ("sales_pipeline@v1", "event_series@v1", "bookings@v1"))
     return op_.journey_text(
-        leads=len(leads),
-        slots=slots,
-        attendance=es.replay(facts("event_series@v1")).attendance,
-        payments=list(ad.replay(facts("business_admin@v1")).payments.values()),
-        camps=pm.replay(facts("bookings@v1")),
-        reactivated=sum(1 for x in leads if x.source.startswith("reactivation:") and x.customer_id in booked),
+        leads=len(sl.replay([p for _, p in sales]).leads), slots=slots,
+        attendance=es.replay([p for _, p in series]).attendance,
+        payments=list(ad.replay([p for _, p in rows("business_admin@v1")]).payments.values()),
+        camps=pm.replay([p for _, p in booking]),
+        reactivated=len(confirmed_return_customers(sales, booking, series, now_ms=now)),
     )
 
 
@@ -406,7 +405,7 @@ def _panel(done, bk, op, arg, now, slots, facts, *, tenant_id, event_store, busi
         due = bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts))
         return done(op_.attention_text(*op_.attention(due, now_ms=now)), None)
     if op == "journey":
-        return done(_owner_journey(bk, slots, tenant_id=tenant_id, event_store=event_store).lstrip(), None)
+        return done(_owner_journey(bk, slots, tenant_id=tenant_id, event_store=event_store, business_id=business_id, now=now).lstrip(), None)
     live = [s for s in bk.upcoming(slots, now_ms=now) if s.status != "closed"]
     n, _, rest = arg.partition(" ")
     if not (n.isdigit() and 0 < int(n) <= len(live)):
