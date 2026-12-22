@@ -350,3 +350,117 @@ def test_verified_donor_booking_reaches_real_scoped_customer_handler(tmp_path, m
         with pytest.raises(ValueError, match="prior verified link"):
             tool.run(args, store=store)
         assert facts() == before
+
+
+def test_migration_only_recognizes_confirmed_money_and_never_reopens_completed_visit(tmp_path):
+    import pytest
+    from types import SimpleNamespace
+    from application.business_flows import cockpit_money
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    donor = tmp_path / "donor.db"
+    _donor(donor)
+    with sqlite3.connect(donor) as conn:
+        for i, status in enumerate(("pending", "failed", "cancelled", "paid", "refunded")):
+            conn.execute("INSERT INTO business_payments VALUES (?,?,?,?,?,?,?,?,?,?)",
+                         (f"p{i}", "B", 90000, "RUB", status, f"NOT-{i}", "Разбор",
+                          "2026-02-01T00:00:00Z", None, None))
+        conn.execute("INSERT INTO business_payments VALUES (?,?,?,?,?,?,?,?,?,?)",
+                     ("paid", "B", 80000, "RUB", "paid", "OK-PAID", "Разбор",
+                      "2026-02-01T00:00:00Z", "2026-02-01T00:00:00Z", None))
+        conn.execute("UPDATE booking_slots SET status='completed' WHERE id='s1'")
+    original = donor.read_bytes()
+    with SqliteEventStore(str(tmp_path / "events.db")) as store:
+        report = tool.run(_args(donor, False), store=store)
+        assert sum(v for k, v in report["skipped"].items() if k.startswith("business_payments:")) == 5
+        assert tool.run(_args(donor, True), store=store)["written"] == report["facts_total"]
+        assert tool.run(_args(donor, True), store=store)["written"] == 0
+        state = ad.replay(flow_payloads(store, tenant_id="t1", event_type="business_admin@v1"))
+        assert {p.reference for p in state.payments.values()} == {"INV-7", "OK-PAID"}
+        screen, _ = cockpit_money.screen("payments", (), SimpleNamespace(admin=state))
+        assert "NOT-" not in screen and "800,00 ₽" in screen and "возвращено полностью" in screen
+        assert ad.payment_summary(state)["RUB"]["net_minor"] == 80000
+        slots = bk.replay(flow_payloads(store, tenant_id="t1", event_type="bookings@v1"))
+        completed = next(s for s in slots.values() if s.customer_id == "cp:c1")
+        assert completed.status == "closed"
+        with pytest.raises(ValueError, match="slot_unavailable"):
+            bk.book(slots, completed, customer_id="another", now_ms=completed.starts_at_ms-100000)
+        assert not bk.due_reminders(slots, now_ms=completed.starts_at_ms-100000, sent=set())
+    assert donor.read_bytes() == original
+
+
+def test_import_rejects_conflicting_payment_references_before_any_write(tmp_path):
+    import pytest
+    from application.business_flows import donor_import as ci
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    donor = tmp_path / "donor.db"
+    _donor(donor)
+    with sqlite3.connect(donor) as conn:
+        conn.execute("INSERT INTO business_payments SELECT 'collision',business_id,amount_minor,currency,status,'inv-7',note,created_at,paid_at,refunded_at FROM business_payments")
+    with SqliteEventStore(str(tmp_path / "events.db")) as store:
+        with pytest.raises(ValueError, match="payment.*collid"):
+            tool.run(_args(donor, True), store=store)
+        assert not flow_payloads(store, tenant_id="t1", event_type="bookings@v1")
+        with sqlite3.connect(donor) as conn:
+            conn.execute("DELETE FROM business_payments WHERE id='collision'")
+        facts, _ = ci.build_facts(tool.read_donor(str(donor), "B"), owner_user_id="100")
+        paid = next(f for f in facts if f.payload["step"] == "payment_recorded")
+        event = ci.to_event(paid, tenant_id="t1")
+        event.update(event_id="existing-payment", source="telegram")
+        event["payload"] = {k:v for k,v in paid.payload.items() if k != "import_ref"}
+        store.append_event(event)
+        with pytest.raises(ValueError, match="payment.*collid"):
+            tool.run(_args(donor, True), store=store)
+        assert not flow_payloads(store, tenant_id="t1", event_type="bookings@v1")
+        assert len(ad.replay(flow_payloads(store, tenant_id="t1", event_type="business_admin@v1")).payments) == 1
+
+
+def test_modern_donor_money_requires_exact_outcome_and_refund_evidence(tmp_path):
+    import hashlib
+    import pytest
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    donor = tmp_path / "donor.db"
+    _donor(donor)
+    with sqlite3.connect(donor) as conn:
+        conn.execute("ALTER TABLE business_payments ADD COLUMN provider TEXT")
+        conn.execute("ALTER TABLE business_payments ADD COLUMN customer_id TEXT")
+        conn.execute("UPDATE business_payments SET provider='manual',customer_id='c1',note='legacy note'")
+        conn.execute("CREATE TABLE business_payment_outcome_evidence (business_id, payment_id, operation, idempotency_key, outcome_event_id, offering_id, provider, external_reference)")
+        conn.execute("CREATE TABLE business_outcome_events (id,business_id,outcome_type,occurred_at,source_type,source_id,customer_id,subject_ref,amount_minor INTEGER,currency,idempotency_key)")
+        for operation, kind, day, reference in (
+            ("paid", "order_paid", "04", "INV-7"),
+            ("refund", "refund_recorded", "05", "RETURN-7"),
+        ):
+            conn.execute("INSERT INTO business_payment_outcome_evidence VALUES (?,?,?,?,?,?,?,?)",
+                         ("B", "pay1", operation, operation, "out-"+operation, "o1", "manual", reference))
+            key = "business-payment-"+operation+":"+hashlib.sha256(operation.encode()).hexdigest()
+            conn.execute("INSERT INTO business_outcome_events VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                         ("out-"+operation, "B", kind, f"2026-01-{day}T00:00:00Z", "business_payment",
+                          "pay1", "c1", "business_offering:o1", 150000, "RUB", key))
+        # One paid row with no canonical proof; no anonymous credit may appear.
+        conn.execute("INSERT INTO business_payments SELECT 'no-proof',business_id,amount_minor,currency,'paid','NO-PROOF',note,created_at,paid_at,NULL,provider,customer_id FROM business_payments WHERE id='pay1'")
+        # A foreign outcome with the same ID cannot satisfy the scoped evidence.
+        conn.execute("INSERT INTO business_outcome_events SELECT id,'OTHER',outcome_type,occurred_at,source_type,source_id,customer_id,subject_ref,amount_minor,currency,idempotency_key FROM business_outcome_events WHERE id='out-paid'")
+    with SqliteEventStore(str(tmp_path / "events.db")) as store:
+        report = tool.run(_args(donor, False), store=store)
+        assert report["payment_evidence_mode"] == "canonical_outcome"
+        assert report["skipped"]["business_payments:canonical_outcome_missing_or_mismatch"] == 1
+        tool.run(_args(donor, True), store=store)
+        state = ad.replay(flow_payloads(store, tenant_id="t1", event_type="business_admin@v1"))
+        payment, = state.payments.values()
+        assert payment.reference == "INV-7" and payment.offering == "Разбор"
+        assert payment.refunded_minor == 150000 and payment.remaining_minor == 0
+        assert tool.run(_args(donor, True), store=store)["written"] == 0
+        with sqlite3.connect(donor) as conn:
+            conn.execute("UPDATE business_outcome_events SET amount_minor=1 WHERE business_id='B' AND id='out-refund'")
+        assert ad.replay(flow_payloads(store, tenant_id="t1", event_type="business_admin@v1")).payments == state.payments
+        with pytest.raises(ValueError, match="prior import now lacks admissible evidence"):
+            tool.run(_args(donor, True), store=store)
+        assert ad.replay(flow_payloads(store, tenant_id="t1", event_type="business_admin@v1")).payments == state.payments
+    # Fresh target sees no payment at all when one half of a refunded payment is contradictory.
+    with SqliteEventStore(str(tmp_path / "fresh.db")) as store:
+        report = tool.run(_args(donor, True), store=store)
+        assert report["skipped"]["business_payments:canonical_outcome_missing_or_mismatch"] == 2
+        assert not ad.replay(flow_payloads(store, tenant_id="t1", event_type="business_admin@v1")).payments
