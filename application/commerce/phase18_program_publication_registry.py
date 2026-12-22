@@ -89,6 +89,18 @@ def _lessons(value: object, *, allow_empty: bool = False, allow_materials: bool 
     return rows
 
 
+def lesson_continuation(positions, accepted, completed):
+    """The next customer step is derived from existing durable evidence only."""
+    known = set(positions)
+    if not completed <= accepted <= known:
+        return {"state": "evidence_refresh_required", "lesson_position": None}
+    for position in sorted(known):
+        if position not in completed:
+            return {"state": "awaiting_completion" if position in accepted else "requires_owner_review",
+                    "lesson_position": position}
+    return {"state": "completed", "lesson_position": None}
+
+
 class ProgramPublicationRegistry:
     """Business-scoped immutable publication using the shared ontology writer."""
 
@@ -785,7 +797,7 @@ class ProgramPublicationRegistry:
 
     def lesson_send_plan(
         self, *, tenant_id: str, business_id: str, program_id: str,
-        enrollment_id: str, lesson_position: int, channel: str,
+        enrollment_id: str, lesson_position: int, channel: str, pending_only: bool = False,
     ) -> dict[str, object]:
         """Prepare an owner-reviewable draft; never execute or attest delivery.
 
@@ -807,6 +819,9 @@ class ProgramPublicationRegistry:
             tenant_id=tenant_id, business_id=business_id,
             program_id=program_id, customer_id=enrollment["customer_id"], enrollment=enrollment,
         )
+        if pending_only and any(row["lesson_position"] == lesson_position for row in self.list_lesson_provider_outcomes(
+                tenant_id=tenant_id, business_id=business_id, program_id=program_id, enrollment_id=enrollment_id)):
+            raise RuntimeError("program_lesson_already_provider_accepted")
         customer = self._active_customer(tenant_id, business_id, enrollment["customer_id"])
         identities = [
             identity for identity in customer.identities
@@ -913,7 +928,8 @@ class ProgramPublicationRegistry:
                         "can_complete": free and lesson["position"] in accepted and lesson["position"] not in completed}
                        for lesson in parent["lessons"]]
             return {"id": row["id"], "title": parent["title"], "completed": len(completed), "total": len(lessons),
-                    "free": free, "lessons": lessons}
+                    "free": free, "lessons": lessons,
+                    **({"continuation": lesson_continuation((lesson["position"] for lesson in lessons), accepted, completed)} if free else {})}
 
         if enrollment_id is not None:
             summary = progress(selected[0])

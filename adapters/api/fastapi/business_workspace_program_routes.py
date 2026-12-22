@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
 from application.commerce.phase18_program_lesson_delivery import reconcile_program_lesson_provider_acceptance
-from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
+from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry, lesson_continuation
 
 
 def register_business_workspace_program_routes(
@@ -116,7 +116,7 @@ def register_business_workspace_program_routes(
             return programs.lesson_send_plan(
                 tenant_id=tenant_id, business_id=business_id,
                 program_id=program_id, enrollment_id=enrollment_id,
-                lesson_position=lesson_position, channel=channel,
+                lesson_position=lesson_position, channel=channel, pending_only=True,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
@@ -131,6 +131,7 @@ def register_business_workspace_program_routes(
             if str(exc) in {
                 "enrollment_customer_not_active", "program_delivery_identity_missing",
                 "program_delivery_identity_ambiguous", "program_lesson_media_delivery_not_connected",
+                "program_lesson_already_provider_accepted",
                 "program_paid_entitlement_not_verified",
             }:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -145,22 +146,29 @@ def register_business_workspace_program_routes(
         return programs.lesson_completion_summary(tenant_id=tenant_id, business_id=business_id)
 
     @router.get("/business-workspace/programs/{program_id}/enrollments/{enrollment_id}/provider-outcomes", tags=["business-workspace"])
-    async def lesson_provider_outcomes(program_id: str, enrollment_id: str, request: Request):
+    async def lesson_provider_outcomes(program_id: str, enrollment_id: str, request: Request, response: Response):
         tenant_id, business_id, actor_id = scope(request)
         try:
-            response = {"outcomes": programs.list_lesson_provider_outcomes(
+            response.headers["Cache-Control"] = "private, no-store"
+            result = {"outcomes": programs.list_lesson_provider_outcomes(
                 tenant_id=tenant_id, business_id=business_id,
                 program_id=program_id, enrollment_id=enrollment_id,
             )}
             from config.env_flags import env_bool
             if env_bool("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", False):  # P3-44, default OFF
-                response["completions"] = programs.list_lesson_completions(
+                result["completions"] = programs.list_lesson_completions(
                     tenant_id=tenant_id, business_id=business_id, program_id=program_id, enrollment_id=enrollment_id)
+                program = programs.get(tenant_id=tenant_id, business_id=business_id, program_id=program_id)
+                result["continuation"] = lesson_continuation(
+                    (item["position"] for item in program["lessons"]),
+                    {item["lesson_position"] for item in result["outcomes"]},
+                    {item["lesson_position"] for item in result["completions"]},
+                )
                 # Marking completion is an owner action: /actions/execute -> DecisionCore -> executor op.
-                response["completion_action"] = {"endpoint": "/actions/execute", "action_type": "business_admin@v1",
+                result["completion_action"] = {"endpoint": "/actions/execute", "action_type": "business_admin@v1",
                                                  "op": "program_lesson_complete", "tenant_id": tenant_id,
                                                  "business_id": business_id, "actor_id": actor_id}
-            return response
+            return result
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
 

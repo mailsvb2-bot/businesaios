@@ -150,6 +150,8 @@ def test_customer_program_traversal_and_self_confirmation_use_one_registry(tmp_p
     assert not programs.list_lesson_completions(**evidence_scope)
     _, completed = visit(done, channel="max", user="99", account="901")
     assert "Подтверждение учтено" in completed["text"] and "Пройдено: 1/2" in completed["text"]
+    assert "Следующий материал (урок 2) ожидает подготовки владельцем" in completed["text"]
+    assert "Отправка пока не подтверждена" in completed["text"]
     assert completed["channel"] == "max"
     _, again = visit(done)
     assert "Пройдено: 1/2" in again["text"]
@@ -161,3 +163,19 @@ def test_customer_program_traversal_and_self_confirmation_use_one_registry(tmp_p
     _, disabled = visit(done)
     assert "недоступно" in disabled["text"]
     assert len(programs.list_lesson_completions(**evidence_scope)) == 1
+    # The next lesson is not magically sent; only a new provider acceptance
+    # may permit its own completion and final program status.
+    monkeypatch.setenv("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", "1")
+    programs.record_provider_acceptance(**evidence_scope, lesson_position=2, provider_key="telegram_bot", approval_id="approved-free-2",
+                                        decision_id="delivery-created-2", provider_message_id="provider-2", history_id="history-2", recorded_at_ms=1_700_000_000_001)
+    _, final = visit(done.replace(":1:0", ":2:0"))
+    assert "Программа завершена" in final["text"] and "Пройдено: 2/2" in final["text"]
+    assert len(programs.list_lesson_completions(**evidence_scope)) == 2
+
+
+def test_program_continuation_does_not_infer_completion_or_skip_earlier_lesson():
+    from application.commerce.phase18_program_publication_registry import lesson_continuation
+    assert lesson_continuation([1, 2, 3], {1, 3}, {3}) == {"state": "awaiting_completion", "lesson_position": 1}
+    assert lesson_continuation([1, 2, 3], {1, 3}, {1, 3}) == {"state": "requires_owner_review", "lesson_position": 2}
+    assert lesson_continuation([1, 2], {1}, {2}) == {"state": "evidence_refresh_required", "lesson_position": None}
+    assert lesson_continuation([1], {2}, set()) == {"state": "evidence_refresh_required", "lesson_position": None}

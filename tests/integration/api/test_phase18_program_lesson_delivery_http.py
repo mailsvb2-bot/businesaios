@@ -34,6 +34,7 @@ from security.secret_vault import InMemorySecretVault
 def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
     tmp_path, monkeypatch, kind, channel, provider, target, message,
 ):
+    monkeypatch.setenv("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", "1")
     lesson = {"title": "Intro", "content_kind": kind, "content_ref": "https://example.org/material"}
     if kind != "link":
         monkeypatch.setenv("BAI_PROGRAM_LESSON_MATERIALS_ENABLED", "1")
@@ -177,6 +178,9 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
             })
         rec_path = lesson_path + "/reconcile"
         outcomes_path = base_path + "/enrollments/" + enrollment["id"] + "/provider-outcomes"
+        initial = client.get(outcomes_path, headers=owner)
+        assert initial.status_code == 200 and initial.headers["cache-control"] == "private, no-store"
+        assert initial.json()["continuation"] == {"state": "requires_owner_review", "lesson_position": 1}
         body = {"channel": channel, "approval_id": approval_id}
         before = len(event_store)
         for headers, status in (({}, 401), (support, 403), (stranger, 404)):
@@ -238,6 +242,12 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
         evidence = client.get(outcomes_path, headers=owner)
         assert evidence.status_code == 200
         assert evidence.json()["outcomes"] == [first.json()["outcome"]]
+        assert evidence.json()["continuation"] == {"state": "awaiting_completion", "lesson_position": 1}
+        # A stale program card cannot prepare another send after verified provider acceptance.
+        duplicate_plan = client.get(send_path, headers=owner)
+        assert duplicate_plan.status_code == 409
+        assert duplicate_plan.json()["detail"] == "program_lesson_already_provider_accepted"
+        assert len(event_store) == before + 1
         restarted = ProgramPublicationRegistry(
             event_store=event_store, idempotency_store=claims,
             customer_registry=customers,

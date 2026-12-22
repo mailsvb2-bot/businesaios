@@ -634,6 +634,14 @@ def customer_program_view(programs, op, arg, *, tenant_id, business_id, channel,
         lines = (["✅ Подтверждение учтено."] if confirmed else []) + [f"📖 {item['title']}", f"Пройдено: {item['completed']}/{item['total']}"]
         if not item["free"]:
             lines.append("Платная программа: подтверждение прохождения и доступ проверяет владелец. Здесь показан только прогресс.")
+        elif confirmed:
+            continuation = item["continuation"]
+            if continuation["state"] == "completed":
+                lines.append("Программа завершена.")
+            elif continuation["state"] == "requires_owner_review":
+                lines.append(f"Следующий материал (урок {continuation['lesson_position']}) ожидает подготовки владельцем. Отправка пока не подтверждена.")
+            elif continuation["state"] == "awaiting_completion":
+                lines.append(f"Урок {continuation['lesson_position']} принят площадкой; прохождение ещё не подтверждено.")
         labels = {"pending": "⏳ ожидает отправки", "delivered": "📬 площадка приняла отправку", "completed": "✅ подтверждён"}
         for lesson in view["lessons"]:
             lines.append(f"{lesson['position']}. {lesson['title']} — {labels[lesson['status']]}")

@@ -81,6 +81,9 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
   // P3-44: canonical "lesson completed" facts + the server-issued owner action (flag on the server, default OFF).
   const [completions, setCompletions] = useState({});
   const [completionAction, setCompletionAction] = useState(null);
+  const [continuations, setContinuations] = useState({});
+  const [progressRefresh, setProgressRefresh] = useState(0);
+  const [readingProgress, setReadingProgress] = useState(true);
   const [reconcileStatus, setReconcileStatus] = useState({});
   const [preparedNotice, setPreparedNotice] = useState("");
   const [simple, setSimple] = useState({ enrollmentId: "", lessonPosition: "" });
@@ -88,32 +91,43 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
   const endpoint = url + "/" + encodeURIComponent(program.id) + "/enrollments";
   const headers = { "X-API-Key": apiKey };
 
+  const refreshProgress = () => {
+    setReadingProgress(true); setProviderOutcomes({}); setCompletions({}); setContinuations({});
+    setProgressRefresh((value) => value + 1);
+  };
+  const progressKnown = (enrollment) => Object.hasOwn(providerOutcomes, enrollment.id);
+  const applyProgress = (id, verified) => {
+    if (!Array.isArray(verified?.outcomes)) throw new Error("Некорректные подтверждения провайдера.");
+    setProviderOutcomes((current) => ({ ...current, [id]: verified.outcomes }));
+    setCompletions((current) => ({ ...current, [id]: Array.isArray(verified.completions) ? verified.completions : [] }));
+    setContinuations((current) => ({ ...current, [id]: verified.continuation || null }));
+    setCompletionAction(verified.completion_action?.endpoint === "/actions/execute" ? verified.completion_action : null);
+  };
   useEffect(() => {
     let active = true;
-    if (apiKey) getJson(endpoint, headers).then((result) => {
+    setReadingProgress(true);
+    setProviderOutcomes({}); setCompletions({}); setContinuations({}); setCompletionAction(null);
+    setEnrollments([]); setError("");
+    if (!apiKey) { setReadingProgress(false); return; }
+    getJson(endpoint, headers).then(async (result) => {
       if (!active) return;
       if (!Array.isArray(result?.enrollments)) throw new Error("Некорректный список зачислений.");
       setEnrollments(result.enrollments);
-      Promise.all(result.enrollments.map(async (enrollment) => {
-        const response = await getJson(endpoint + "/" + encodeURIComponent(enrollment.id) +
-          "/provider-outcomes", headers);
-        if (!Array.isArray(response?.outcomes)) throw new Error("Некорректные подтверждения провайдера.");
-        if (Array.isArray(response.completions)) {
-          if (active) setCompletions((current) => ({ ...current, [enrollment.id]: response.completions }));
-          if (active && response.completion_action?.endpoint === "/actions/execute") setCompletionAction(response.completion_action);
+      // Each learner's evidence must be read successfully before enabling a new
+      // lesson draft. A failed lookup cannot masquerade as an empty history.
+      await Promise.all(result.enrollments.map(async (enrollment) => {
+        try {
+          const verified = await getJson(endpoint + "/" + encodeURIComponent(enrollment.id) + "/provider-outcomes", headers);
+          if (active) applyProgress(enrollment.id, verified);
+        } catch {
+          if (active) setError("Не удалось прочитать прогресс некоторых учеников. Обновите прогресс перед отправкой.");
         }
-        return [enrollment.id, response.outcomes];
-      })).then((rows) => {
-        if (active) setProviderOutcomes(Object.fromEntries(rows));
-      }).catch((reason) => {
-        if (active) setError("Не удалось прочитать подтверждённые результаты отправки: " +
-          (reason.message || "ошибка сети"));
-      });
+      }));
     }).catch((reason) => {
       if (active) setError("Не удалось прочитать зачисления: " + (reason.message || "ошибка сети"));
-    });
+    }).finally(() => { if (active) setReadingProgress(false); });
     return () => { active = false; };
-  }, [apiKey, endpoint, getJson]);
+  }, [apiKey, endpoint, getJson, progressRefresh]);
 
   const enroll = async (event) => {
     event.preventDefault();
@@ -132,6 +146,7 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
       }
       setEnrollments((existing) => [receipt, ...existing.filter((item) => item.id !== receipt.id)]);
       setCustomerId("");
+      refreshProgress();
     } catch (reason) {
       setError("Зачисление не подтверждено: " + (reason.message || "ошибка сети"));
     } finally {
@@ -150,7 +165,7 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
   };
 
   const prepareLesson = async (enrollment, lesson, channel) => {
-    if (busy || !channel || !onPrepareLessonSend) return;
+    if (busy || !channel || !onPrepareLessonSend || !progressKnown(enrollment)) return;
     setBusy(true);
     setError("");
     setPreparedNotice("");
@@ -162,13 +177,14 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
       setPreparedNotice("Урок подготовлен в Центре действий. Отправки и подтверждения доставки пока нет.");
     } catch (reason) {
       setError("Не удалось подготовить урок: " + (reason.message || "ошибка сети"));
+      setProviderOutcomes((current) => { const next = { ...current }; delete next[enrollment.id]; return next; });
     } finally {
       setBusy(false);
     }
   };
 
   const markCompleted = async (enrollment, lesson) => {
-    if (!completionAction || busy) return;
+    if (!completionAction || busy || !progressKnown(enrollment)) return;
     setBusy(true);
     setError("");
     try {
@@ -181,9 +197,10 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
       }, { ...headers, "X-Idempotency-Key": key, "X-Action-ID": key });
       if (!(outcome?.ok === true || String(outcome?.status || "").toLowerCase() === "ok")) throw new Error(outcome?.reason || "отказ");
       const verified = await getJson(endpoint + "/" + encodeURIComponent(enrollment.id) + "/provider-outcomes", headers);
-      if (Array.isArray(verified?.completions)) setCompletions((current) => ({ ...current, [enrollment.id]: verified.completions }));
+      applyProgress(enrollment.id, verified);
     } catch (reason) {
-      setError("Прохождение не записано: " + (reason.message || "ошибка сети"));
+      setError("Не удалось подтвердить актуальное прохождение: " + (reason.message || "ошибка сети"));
+      setProviderOutcomes((current) => { const next = { ...current }; delete next[enrollment.id]; return next; });
     } finally {
       setBusy(false);
     }
@@ -208,11 +225,11 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
       if (result.status === "provider_accepted") {
         const verified = await getJson(endpoint + "/" + encodeURIComponent(enrollment.id) +
           "/provider-outcomes", headers);
-        if (!Array.isArray(verified?.outcomes)) throw new Error("Не удалось перечитать запись результата.");
-        setProviderOutcomes((current) => ({ ...current, [enrollment.id]: verified.outcomes }));
+        applyProgress(enrollment.id, verified);
       }
     } catch (reason) {
       setError("Не удалось подтвердить отправку: " + (reason.message || "ошибка сети"));
+      setProviderOutcomes((current) => { const next = { ...current }; delete next[enrollment.id]; return next; });
     } finally {
       setBusy(false);
     }
@@ -248,6 +265,23 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
       </form>}
       {error ? <p role="alert">{error}</p> : null}
       {preparedNotice ? <p role="status">{preparedNotice}</p> : null}
+      <button type="button" className="ghost" disabled={busy || readingProgress || !apiKey} onClick={refreshProgress}>Обновить прогресс учеников</button>
+      {readingProgress ? <p role="status">Проверяем актуальный прогресс…</p> : null}
+      {enrollments.map((enrollment) => {
+        const next = progressKnown(enrollment) ? continuations[enrollment.id] : null;
+        if (!next) return null;
+        const name = activeCustomers.find((item) => item.customer_id === enrollment.customer_id)?.display_name || enrollment.customer_id;
+        const lesson = program.lessons.find((item) => item.position === next.lesson_position);
+        const channel = lesson && (routesFor(enrollment.customer_id).includes(deliveryChoice[enrollment.id + ":" + lesson.position])
+          ? deliveryChoice[enrollment.id + ":" + lesson.position] : routesFor(enrollment.customer_id)[0]);
+        return <div key={enrollment.id} className="recovery-box" aria-label={"Следующий шаг · " + name}>
+          <strong>{name} · следующий шаг</strong>
+          {next.state === "completed" ? <p>Программа завершена.</p> : next.state === "awaiting_completion" && lesson ? <p>Урок {lesson.position} принят провайдером; ждём подтверждения прохождения.</p>
+            : next.state === "requires_owner_review" && lesson ? <><p>Урок {lesson.position}: {lesson.title}. Отправка материала не подтверждена.</p>
+              <button type="button" className="primary small" disabled={busy || !channel || !lessonSendable(lesson)} onClick={() => prepareLesson(enrollment, lesson, channel)}>Подготовить следующий урок</button>
+              {!channel ? <small>Подключите подтверждённый канал клиента.</small> : null}</> : <p>Прогресс противоречив. Обновите сведения перед отправкой.</p>}
+        </div>;
+      })}
       <p className="muted-text">Зачислено: {enrollments.length}. Для отправки урока используйте Центр действий:
         подготовка не означает согласие владельца, принятие провайдером или доставку клиенту.</p>
       {LEARNER_PROGRESS && enrollments.length ? (
@@ -262,10 +296,10 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
             return <tr key={enrollment.id}>
               <td>{name}</td>
               <td>{enrollment.enrolled_at_ms ? new Date(Number(enrollment.enrolled_at_ms)).toLocaleDateString("ru-RU") : "—"}</td>
-              {program.lessons.map((lesson) => <td key={lesson.position}>{completed.has(lesson.position) ? "✓ пройден"
-                : accepted.has(lesson.position) ? <>✓ принято провайдером{completionAction ? <button type="button" className="ghost small" disabled={busy}
+              {program.lessons.map((lesson) => <td key={lesson.position}>{!progressKnown(enrollment) ? "Не проверено" : completed.has(lesson.position) ? "✓ пройден"
+                : accepted.has(lesson.position) ? <>✓ принято провайдером{completionAction ? <button type="button" className="ghost small" disabled={busy || !progressKnown(enrollment)}
                   onClick={() => markCompleted(enrollment, lesson)}>Отметить пройденным</button> : null}</> : "—"}</td>)}
-              <td>{accepted.size} из {program.lessons.length}{completionAction ? ` · пройдено ${completed.size}` : ""}</td>
+              <td>{progressKnown(enrollment) ? `${accepted.size} из ${program.lessons.length}${completionAction ? ` · пройдено ${completed.size}` : ""}` : "Прогресс не проверен"}</td>
             </tr>;
           })}</tbody>
         </table>
@@ -286,10 +320,10 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
               <li><label>1. Ученик<select value={enrollment.id} disabled={busy} onChange={(event) => setSimple((current) => ({ ...current, enrollmentId: event.target.value }))}>{enrollments.map((item) => <option key={item.id} value={item.id}>{nameOf(item)}</option>)}</select></label></li>
               <li><label>2. Урок<select value={lesson.position} disabled={busy} onChange={(event) => setSimple((current) => ({ ...current, lessonPosition: event.target.value }))}>{program.lessons.map((item) => <option key={item.position} value={item.position}>{item.position}. {item.title}</option>)}</select></label>
                 {channels.length > 1 ? <label>Канал<select value={channel} disabled={busy} onChange={(event) => setDeliveryChoice((current) => ({ ...current, [key]: event.target.value }))}>{channels.map((item) => <option key={item} value={item}>{item}</option>)}</select></label> : null}</li>
-              <li><button type="button" className="primary small" disabled={busy || !apiKey || proven || !channel || !lessonSendable(lesson)} onClick={() => prepareLesson(enrollment, lesson, channel)}>3. Отправить на подтверждение</button>
+              <li><button type="button" className="primary small" disabled={busy || !apiKey || !progressKnown(enrollment) || proven || !channel || !lessonSendable(lesson)} onClick={() => prepareLesson(enrollment, lesson, channel)}>3. Отправить на подтверждение</button>
                 {!lessonSendable(lesson) ? <small>{mediaHint}</small> : !channel ? <small>У ученика нет подключённого канала с подтверждением владельца.</small> : null}</li>
               <li><button type="button" className="ghost small" disabled={busy || !apiKey || !approvalId} onClick={() => reconcileLesson(enrollment, lesson, channel, approvalId)}>4. Проверить результат</button>
-                <span role="status">{proven ? RESULT_COPY.provider_accepted : reconcileStatus[key] ? RESULT_COPY[reconcileStatus[key]] : approvalId ? "Можно проверить результат." : "Сначала подтвердите отправку в Центре действий."}</span></li>
+                <span role="status">{!progressKnown(enrollment) ? "Прогресс не проверен; обновите сведения." : proven ? RESULT_COPY.provider_accepted : reconcileStatus[key] ? RESULT_COPY[reconcileStatus[key]] : approvalId ? "Можно проверить результат." : "Сначала подтвердите отправку в Центре действий."}</span></li>
             </ol>
             <small>Подтверждение владельца, проверка получателя и сверка с провайдером выполняются сервером как раньше.</small>
           </div>
@@ -317,7 +351,7 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
               );
               return (
                 <div key={key}>
-                  <p>Урок {lesson.position}: {lesson.title} · {proven
+                  <p>Урок {lesson.position}: {lesson.title} · {!progressKnown(enrollment) ? "Прогресс не проверен" : proven
                     ? "Провайдер принял сообщение; доставка адресату не доказана"
                     : "Подтверждённой отправки ещё нет"}</p>
                   {supported && channels.length && !proven ? (
@@ -328,7 +362,7 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
                           {channels.map((item) => <option key={item} value={item}>{item}</option>)}
                         </select>
                       </label>
-                      <button className="ghost" type="button" disabled={busy || !apiKey}
+                      <button className="ghost" type="button" disabled={busy || !apiKey || !progressKnown(enrollment)}
                         onClick={() => prepareLesson(enrollment, lesson, channel)}>
                         Подготовить урок {lesson.position} к отправке
                       </button>
