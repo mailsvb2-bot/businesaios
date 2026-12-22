@@ -20,7 +20,7 @@ NOW = 1_800_000_000_000
 def test_menu_actions_go_to_one_booking_owner():
     ctx = make_ctx(cmd="", text="", args="", product={"product_id": "organization_platform"})
     rows = customer_booking_menu()["inline_keyboard"]
-    for row, operation in zip(rows, ("list", "mine", "home"), strict=True):
+    for row, operation in zip(rows, ("list", "mine", "programs_list", "home"), strict=True):
         act = booking_callback(ctx, "42", row[0]["callback_data"], {}, {})
         assert act.action == "bookings@v1" and act.payload["op"] == operation
     for invalid in ("cpi:book:s1", "cpi:programs:0", "bk:book:s1", "bk:list:-1", "привет", ""):
@@ -84,3 +84,80 @@ def test_customer_button_rejects_foreign_identity_and_missing_verified_scope(flo
     blocked, _ = _visit(flow, choice, account="")
     assert not blocked["ok"]
     assert not any(e["payload"].get("step") == "booked" for e in flow.store.events)
+
+
+
+def test_customer_program_traversal_and_self_confirmation_use_one_registry(tmp_path, monkeypatch):
+    """Owner enrolment -> native Telegram/VK/MAX client -> accepted lesson -> one completion -> owner readback.
+
+    All transport effects and paid authority are synthetic; no customer/payment is contacted.
+    """
+    from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
+    from crm.customer_registry import CustomerRegistry
+    from reliability.idempotency_store import InMemoryIdempotencyStore
+    from security.secret_vault import InMemorySecretVault
+    from tests.unit.p5.test_p5_5_business_role_bindings import ENV, Effects, _store
+
+    monkeypatch.setenv("BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "1")
+    monkeypatch.setenv("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", "1")
+    store, claims = _store("b1", "b2"), InMemoryIdempotencyStore()
+    customers = CustomerRegistry(event_store=store, idempotency_store=claims, pii_vault=InMemorySecretVault())
+    customer = customers.ensure_customer_identity(tenant_id="t", business_id="b1", channel="telegram", external_subject="77").customer.customer_id
+    for channel, subject in (("vk", "88"), ("max", "99")):
+        customers.attach_identity(tenant_id="t", business_id="b1", channel=channel, external_subject=subject, customer_id=customer)
+    other = customers.ensure_customer_identity(tenant_id="t", business_id="b1", channel="vk", external_subject="100").customer.customer_id
+    programs = ProgramPublicationRegistry(event_store=store, idempotency_store=claims, customer_registry=customers)
+    scope = dict(tenant_id="t", business_id="b1")
+    program = programs.publish(**scope, actor_id="owner", title="Курс для клиента", idempotency_key="customer-course",
+                               lessons=[{"title": "Урок первый", "content_kind": "link", "content_ref": "https://example.test/private-lesson"},
+                                        {"title": "Урок второй", "content_kind": "text", "content_ref": "private material"}])
+    enrollment = programs.enroll_customer(**scope, actor_id="owner", program_id=program["id"], customer_id=customer)
+    programs.enroll_customer(**scope, actor_id="owner", program_id=program["id"], customer_id=other)
+    evidence_scope = dict(**scope, program_id=program["id"], enrollment_id=enrollment["id"])
+    programs.record_provider_acceptance(**evidence_scope, lesson_position=1, provider_key="telegram_bot", approval_id="approved-free",
+                                        decision_id="delivery-created", provider_message_id="provider-1", history_id="history-1", recorded_at_ms=1_700_000_000_000)
+    path = str(tmp_path / "organization-idempotency.jsonl")
+    fx = Effects()
+
+    def visit(text, *, channel="vk", user="88", business="b1", account="900"):
+        msg = InboundMessage(tenant_id="t", user_id=user, channel=channel, text=text,
+                             transport_message_id="synthetic", metadata={"chat_id": user}, verified_business_id=business,
+                             verified_provider_account_id=account)
+        act = UnifiedTelegramPolicyV3().propose(map_inbound_to_world_state(msg))
+        assert act.action == "bookings@v1"
+        out = handle_bookings({"tenant_id":"t", **act.payload}, fx, ENV, event_store=store, now_ms=NOW,
+                              organization_idempotency_path=path)
+        return out, fx.sent[-1] if out.get("ok") else None
+
+    _, listing = visit("/my_programs", channel="telegram", user="77")
+    assert "Курс для клиента — 0/2" in listing["text"]
+    detail = next(x for x in _buttons(listing) if x.startswith("bk:program:"))
+    _, page = visit(detail)
+    assert "Урок первый" in page["text"] and "площадка приняла отправку" in page["text"]
+    assert "ожидает отправки" in page["text"] and "private-lesson" not in page["text"] and "private material" not in page["text"]
+    assert page["track_payload"]["_provider_native"]["provider_account_id"] == "900"
+    done = next(x for x in _buttons(page) if x.startswith("bk:done:"))
+    assert len(done.encode()) <= 64 and done.split(":")[-2] == "1"
+    for wrong in ({"user":"100"}, {"business":"b2"}, {"user":"123"}):
+        _, blocked = visit(done, **wrong)
+        assert "недоступна" in blocked["text"]
+    assert not programs.list_lesson_completions(**evidence_scope)
+    # A forged pending lesson or stale page must not record a completion.
+    _, blocked = visit(done.replace(":1:0", ":2:0"))
+    assert "недоступна" in blocked["text"]
+    _, blocked = visit(done[:-1] + "5")
+    assert "недоступна" in blocked["text"]
+    assert not programs.list_lesson_completions(**evidence_scope)
+    _, completed = visit(done, channel="max", user="99", account="901")
+    assert "Подтверждение учтено" in completed["text"] and "Пройдено: 1/2" in completed["text"]
+    assert completed["channel"] == "max"
+    _, again = visit(done)
+    assert "Пройдено: 1/2" in again["text"]
+    row, = programs.list_lesson_completions(**evidence_scope)
+    assert row["completion_source"] == "customer_confirmed" and row["attested_by"] == customer
+    assert programs.lesson_completion_summary(**scope)["lessons_completed"] == 1
+    assert not any(x.startswith("bk:done:") for x in _buttons(again))
+    monkeypatch.setenv("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", "0")
+    _, disabled = visit(done)
+    assert "недоступно" in disabled["text"]
+    assert len(programs.list_lesson_completions(**evidence_scope)) == 1

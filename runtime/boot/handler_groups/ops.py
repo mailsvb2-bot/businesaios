@@ -94,7 +94,7 @@ def register_ops_handlers(*, handlers: ActionHandlerRegistry, event_store, setti
     )
     handlers.register(
         "bookings@v1",
-        lambda payload, effects, env: handle_bookings(payload, effects, env, event_store=event_store),
+        lambda payload, effects, env: handle_bookings(payload, effects, env, event_store=event_store, organization_idempotency_path=organization_idempotency_path),
     )
     handlers.register(
         "partners@v1",

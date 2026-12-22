@@ -123,3 +123,32 @@ def test_free_program_remains_enrollable_without_psp():
         customer_id=ctx["customer"].customer_id,
     )
     assert receipt["status"] == "awaiting_delivery"
+
+
+def test_customer_progress_never_grants_paid_material_or_commercial_completion():
+    ctx = _environment()
+    scope, registry, program = ctx["scope"], ctx["paid"], ctx["published"]
+    ctx["grant"].enabled = True  # synthetic authority, no bank transaction
+    customer = ctx["customer"].customer_id
+    enrollment = registry.enroll_customer(**scope, actor_id="owner", program_id=program["id"], customer_id=customer)
+    enrollment_scope = dict(**scope, program_id=program["id"], enrollment_id=enrollment["id"])
+    registry.record_provider_acceptance(**enrollment_scope, lesson_position=1, provider_key="telegram_bot",
+                                        approval_id="approval", decision_id="delivery", provider_message_id="mid",
+                                        history_id="history", recorded_at_ms=42)
+    # Even a previously entitled customer who received a lesson cannot fulfill
+    # the commercial order by pressing their own completion button.
+    identity = dict(**scope, channel="telegram", external_subject="1234")
+    for enabled in (True, False):
+        ctx["grant"].enabled = enabled
+        view = registry.customer_program_progress(**identity, enrollment_id=enrollment["id"])
+        assert view["item"]["free"] is False and view["item"]["completed"] == 0
+        assert view["lessons"] == [] and "https://example.org/lesson" not in str(view)
+        with pytest.raises(RuntimeError, match="requires_free_enrollment"):
+            registry.complete_customer_lesson(**identity, enrollment_id=enrollment["id"], lesson_position=1,
+                                               decision_id="customer", recorded_at_ms=43)
+    assert registry.list_lesson_completions(**enrollment_scope) == []
+    assert registry.commercial_completion_evidence(**enrollment_scope) is None
+    ctx["customers"].archive_customer(**scope, customer_id=customer)
+    assert registry.customer_program_progress(**identity)["items"] == []
+    with pytest.raises(KeyError, match="unavailable"):
+        registry.customer_program_progress(**identity, enrollment_id=enrollment["id"])

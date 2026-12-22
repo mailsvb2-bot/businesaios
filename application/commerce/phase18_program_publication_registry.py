@@ -409,7 +409,7 @@ class ProgramPublicationRegistry:
 
 
     def _enrollments(self, *, tenant_id: str, business_id: str,
-                     program_id: str | None = None) -> list[dict[str, object]]:
+                     program_id: str | None = None, customer_id: str | None = None) -> list[dict[str, object]]:
         tenant_id = _required(tenant_id, "tenant_id")
         business_id = _required(business_id, "business_id")
         rows = []
@@ -432,6 +432,8 @@ class ProgramPublicationRegistry:
             ):
                 raise RuntimeError("enrollment_durable_scope_invalid")
             if program_id is not None and data.get("program_id") != program_id:
+                continue
+            if customer_id is not None and data.get("customer_id") != customer_id:
                 continue
             if data["id"] in ids:
                 raise RuntimeError("enrollment_duplicate_durable_fact")
@@ -716,11 +718,21 @@ class ProgramPublicationRegistry:
     def record_lesson_completion(
         self, *, tenant_id: str, business_id: str, program_id: str, enrollment_id: str,
         lesson_position: int, attested_by: str, decision_id: str, recorded_at_ms: int,
+        completion_source: str = "owner_confirmed",
     ) -> dict[str, object]:
         """P3-44: canonical completion. Called only by the executor op after DecisionCore; requires
         a provider-accepted send of that lesson first. One completion per enrollment and lesson."""
         scope = dict(tenant_id=tenant_id, business_id=business_id, program_id=program_id, enrollment_id=enrollment_id)
         enrollment = self.get_enrollment(**scope)
+        if completion_source == "customer_confirmed":
+            from crm.customer_registry import CustomerRegistry
+
+            if (not CustomerRegistry.is_active_customer(self._events, tenant_id=tenant_id, business_id=business_id, customer_id=attested_by)
+                    or attested_by != enrollment["customer_id"] or enrollment.get("commercial_order_id")
+                    or self.get(tenant_id=tenant_id, business_id=business_id, program_id=program_id).get("access_mode", "free") != "free"):
+                raise RuntimeError("program_customer_completion_requires_free_enrollment")
+        elif completion_source != "owner_confirmed":
+            raise ValueError("program_completion_source_invalid")
         if type(lesson_position) is not int or not 1 <= lesson_position <= len(enrollment["progress"]):
             raise ValueError("program_lesson_position_invalid")
         decision_id = _required(decision_id, "decision_id")
@@ -737,7 +749,7 @@ class ProgramPublicationRegistry:
         row = {"tenant_id": tenant_id, "business_id": business_id, "program_id": program_id,
                "enrollment_id": enrollment_id, "customer_id": enrollment["customer_id"],
                "lesson_position": lesson_position, "status": "completed",
-               "completion_source": "owner_confirmed", "attested_by": attested_by,
+               "completion_source": completion_source, "attested_by": attested_by,
                "decision_id": decision_id, "recorded_at_ms": int(recorded_at_ms)}
         try:
             self._completion_writer.append_transition_once(
@@ -867,6 +879,81 @@ class ProgramPublicationRegistry:
         return self._enrollments(
             tenant_id=tenant_id, business_id=business_id, program_id=program_id,
         )
+
+
+    def _customer_enrollment_scope(self, *, tenant_id: str, business_id: str, channel: str, external_subject: str):
+        """Use the CRM's active verified binding, never a caller-provided customer ID."""
+        from crm.customer_registry import CustomerRegistry
+
+        customer = CustomerRegistry.active_identity_owner(self._events, tenant_id=tenant_id, business_id=business_id,
+                                                          channel=channel, external_subject=external_subject)
+        if not customer:
+            return None, []
+        return customer, self._enrollments(tenant_id=tenant_id, business_id=business_id, customer_id=customer)
+
+    def customer_program_progress(self, *, tenant_id: str, business_id: str, channel: str, external_subject: str,
+                                  page: int = 0, enrollment_id: str | None = None, page_size: int = 5):
+        """Only an enrollee's own progress metadata; never expose protected materials, receipts or PII."""
+        if type(page) is not int or not 0 <= page <= 999999 or not 1 <= page_size <= 6:
+            raise ValueError("program_customer_page_invalid")
+        customer, rows = self._customer_enrollment_scope(tenant_id=tenant_id, business_id=business_id,
+                                                         channel=channel, external_subject=external_subject)
+        selected = rows if enrollment_id is None else [row for row in rows if row["id"] == enrollment_id]
+        if enrollment_id is not None and len(selected) != 1:
+            raise KeyError("program_customer_enrollment_unavailable")
+
+        def progress(row):
+            parent = self.get(tenant_id=tenant_id, business_id=business_id, program_id=row["program_id"])
+            scope = dict(tenant_id=tenant_id, business_id=business_id, program_id=row["program_id"], enrollment_id=row["id"])
+            accepted = {item["lesson_position"] for item in self.list_lesson_provider_outcomes(**scope)}
+            completed = {item["lesson_position"] for item in self.list_lesson_completions(**scope)}
+            free = parent.get("access_mode", "free") == "free" and not row.get("commercial_order_id")
+            lessons = [{"position": lesson["position"], "title": lesson["title"],
+                        "status": "completed" if lesson["position"] in completed else "delivered" if lesson["position"] in accepted else "pending",
+                        "can_complete": free and lesson["position"] in accepted and lesson["position"] not in completed}
+                       for lesson in parent["lessons"]]
+            return {"id": row["id"], "title": parent["title"], "completed": len(completed), "total": len(lessons),
+                    "free": free, "lessons": lessons}
+
+        if enrollment_id is not None:
+            summary = progress(selected[0])
+            lessons = summary.pop("lessons")
+            # Paid progress stays historical metadata. The messenger doesn't
+            # receive protected lesson titles/content or grant access from it.
+            if not summary["free"]:
+                if page:
+                    raise ValueError("program_customer_page_invalid")
+                return {"item": summary, "lessons": [], "page": 0, "pages": 1}
+            count = max(1, (len(lessons) + page_size - 1) // page_size)
+            if page >= count:
+                raise ValueError("program_customer_page_invalid")
+            return {"item": summary, "lessons": lessons[page*page_size:(page+1)*page_size], "page": page, "pages": count}
+        count = max(1, (len(rows) + page_size - 1) // page_size)
+        if page >= count:
+            raise ValueError("program_customer_page_invalid")
+        items = []
+        for row in rows[page*page_size:(page+1)*page_size]:
+            summary = progress(row)
+            summary.pop("lessons")
+            items.append(summary)
+        return {"items": items, "page": page, "pages": count, "identity_verified": customer is not None}
+
+    def complete_customer_lesson(self, *, tenant_id: str, business_id: str, channel: str, external_subject: str,
+                                 enrollment_id: str, lesson_position: int, decision_id: str, recorded_at_ms: int):
+        """Free-program self-attestation on the same canonical completion owner.
+
+        Paid fulfillment retains its owner-confirmed commercial evidence rule;
+        customer clicks can never mark a paid order fulfilled.
+        """
+        customer, rows = self._customer_enrollment_scope(tenant_id=tenant_id, business_id=business_id,
+                                                         channel=channel, external_subject=external_subject)
+        selected = [row for row in rows if row["id"] == enrollment_id]
+        if not customer or len(selected) != 1:
+            raise KeyError("program_customer_enrollment_unavailable")
+        row = selected[0]
+        return self.record_lesson_completion(tenant_id=tenant_id, business_id=business_id, program_id=row["program_id"],
+                                             enrollment_id=enrollment_id, lesson_position=lesson_position, attested_by=customer,
+                                             decision_id=decision_id, recorded_at_ms=recorded_at_ms, completion_source="customer_confirmed")
 
 
 __all__ = ["CANON_PHASE18_PROGRAM_PUBLICATION_OWNER", "ProgramPublicationRegistry"]

@@ -69,6 +69,7 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
     "/slots": ("bookings@v1", "list", False),
     "/book": ("bookings@v1", "book", False),
     "/my_bookings": ("bookings@v1", "mine", False),
+    "/my_programs": ("bookings@v1", "programs_list", False),
     "/cancel_booking": ("bookings@v1", "cancel", False),
     "/me": ("bookings@v1", "home", False),
     "/delete_my_data": ("privacy_delete@v1", "request", False),
@@ -104,6 +105,17 @@ def booking_deeplink(ctx, user_id, args, route):
 
 
 def booking_callback(ctx, user_id, data, route, ack):
+    # Same scoped customer ingress and execution action as the booking menu.
+    # The enrollment is only a selection, never an identity credential.
+    if match := re.fullmatch(r"bk:programs:([0-9]{1,6})", data):
+        return propose("bookings@v1", {"user_id": user_id, "op": "programs_list", "arg": match[1],
+                                       **trusted_sales_business_scope(ctx, owner=False), **route, **ack})
+    if match := re.fullmatch(r"bk:program:([a-f0-9-]{36}):([0-9]{1,6})", data):
+        return propose("bookings@v1", {"user_id": user_id, "op": "program_detail", "arg": f"{match[1]}:{match[2]}",
+                                       **trusted_sales_business_scope(ctx, owner=False), **route, **ack})
+    if match := re.fullmatch(r"bk:done:([a-f0-9-]{36}):([0-9]{1,3}):([0-9]{1,6})", data):
+        return propose("bookings@v1", {"user_id": user_id, "op": "program_complete", "arg": f"{match[1]}:{match[2]}:{match[3]}",
+                                       **trusted_sales_business_scope(ctx, owner=False), **route, **ack})
     match = re.fullmatch(r"bk:(?:(home)|(list|mine):([0-9]{1,6})|(book|cancel|confirm):([a-f0-9]{20}))", data)
     if not match:
         return None

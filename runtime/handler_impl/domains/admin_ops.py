@@ -416,7 +416,7 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None
 
 # --- P5-7: bookings@v1 in one trusted business (same stored selection key as main's sales gate). ---
 SALES_BUSINESS_KEY = "sales:business"  # executor-written selection (main's handle_sales_pipeline uses the same key)
-BOOKING_CUSTOMER_OPS = frozenset({"offers_on", "offers_off", "list", "book", "mine", "cancel", "home", "link_channels", "channel_verify", "promo_open", "promo_book"})
+BOOKING_CUSTOMER_OPS = frozenset({"offers_on", "offers_off", "list", "book", "mine", "cancel", "home", "link_channels", "channel_verify", "promo_open", "promo_book", "programs_list", "program_detail", "program_complete"})
 
 
 def _pick_business(send, allowed: dict[str, str], text: str, reason: str):
