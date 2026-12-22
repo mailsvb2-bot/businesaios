@@ -379,7 +379,7 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
     after, screen, prefix = snap, parsed, ""
     try:
         if parsed.action == "sales-ev":
-            change = cs.mutation(parsed.args, snap.sales)
+            change = cs.mutation(parsed.args, snap.sales, sales_facts=facts("sales_pipeline@v1"), consent_facts=facts("business_admin@v1"), scope=str(body.get("business_id") or ""))
             after = replace(snap, sales=sl.replay([*facts("sales_pipeline@v1"), change]))
             screen = cp.Parsed("sales-lead", (change["lead_id"],))
             prefix = cs.result_text(change, after.sales) + "\n\n"
@@ -444,6 +444,8 @@ def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: i
                                       business_id=str(body.get("business_id") or ""))
         return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None)
 
+    if str(body.get("arg") or "").startswith("cpm:sales-ev:ai_") and _sales_ai_scope(body, event_store, tenant_id) is None:
+        return send_tracked(body, effects, env, text="Черновик ИИ устарел или недоступен.", event_type=None, event_payload=None)
     selected = str(body.get("business_id") or "").strip()
     scopes = {"sales_pipeline@v1": selected or None, "bookings@v1": selected if projection.bookings_business_scope_required() else None}
     def facts(event_type: str) -> list[dict]:
@@ -502,16 +504,14 @@ def _bind_publication_business(body, event_store, tenant_id):
 def _sales_ai_scope(body, event_store, tenant_id):
     """Reuse the signed business and current role authority; empty is legacy only."""
     active = active_businesses(event_store, tenant_id=tenant_id)
+    allowed = member_businesses(event_store, tenant_id=tenant_id, actor=required_str(body, "user_id")) if active else {}
     requested = str(body.get("business_id") or current_execution_business_id() or "").strip()
-    if active and not requested:
-        allowed = member_businesses(event_store, tenant_id=tenant_id, actor=required_str(body, "user_id"))
-        requested = next(iter(allowed)) if len(allowed) == 1 else ""
+    if active and not requested and len(allowed) == 1:
+        requested = next(iter(allowed))
     body["business_id"] = requested
     if not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage"):
         return None
-    return requested if (requested in member_businesses(event_store, tenant_id=tenant_id, actor=required_str(body, "user_id"))
-                         if active else not requested) else None
-
+    return requested if (requested in allowed if active else not requested) else None
 
 def handle_business_admin(payload, effects, env, *, event_store, settings_gateway=None, organization_idempotency_path=None, now_ms: int | None = None, vault=None):
     """Owner admin ops (settings, autopilot, prices, recorded payments/refunds, approvals)."""
@@ -976,7 +976,7 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
             ch = sl.add_note(st, arg)
             return done("📝 Заметка сохранена", ch)
         if op == "ai":
-            return catalog_ops._sales_ai(done, body, effects, st, arg, decision=env.decision, tenant_id=tenant_id, event_store=event_store, lead_idempotency_path=lead_idempotency_path)
+            return catalog_ops._sales_ai(done, body, effects, st, arg, decision=env.decision, tenant_id=tenant_id, event_store=event_store, lead_idempotency_path=lead_idempotency_path, authorized=lambda: _sales_ai_scope(body, event_store, tenant_id) == (business_id or "") and _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="sales"))
         if op == "card":
             lead = sl.pick(st, arg)
             notes = "\n".join(f"• {n}" for n in lead.notes) or "Заметок нет."

@@ -71,7 +71,7 @@ test("owner creates and publishes a multi-lesson program through the canonical c
   const publishedReceipt = await publication.json();
   expect(publishedReceipt.title).toBe(title);
   expect(publishedReceipt.status).toBe("active");
-  await expect(panel.getByRole("status")).toContainText("Программа сохранена и опубликована");
+  await expect(panel.getByRole("status", { name: "Результат работы с программой" })).toContainText("Программа сохранена и опубликована");
   await expect(panel.getByText(title)).toBeVisible();
   await expect(panel.getByText("Уроков: 2")).toBeVisible();
   await panel.getByRole("button", { name: "Обновить каталог" }).click();

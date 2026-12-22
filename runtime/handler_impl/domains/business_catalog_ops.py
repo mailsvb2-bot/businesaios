@@ -766,10 +766,10 @@ def partner_ai_draft(arg, known, settings, body, effects, env, *, send):
                  + ("\\n\\nКонтакты скрыты перед ИИ." if redacted else "")) if draft_text else "⚠️ ИИ не вернул текст.")
 
 
-def _sales_ai(send, body, effects, st, arg, *, decision, tenant_id, event_store, lead_idempotency_path=None):
+def _sales_ai(send, body, effects, st, arg, *, decision, tenant_id, event_store, lead_idempotency_path=None, authorized):
     from application.business_flows.sales_ai_execution import draft_reply
     return draft_reply(send, body, effects, st, arg, decision=decision, tenant_id=tenant_id,
-                       event_store=event_store, idempotency_path=lead_idempotency_path)
+                       event_store=event_store, idempotency_path=lead_idempotency_path, authorized=authorized)
 
 
 def _commerce(done, body, st, op, arg, *, tenant_id, event_store):

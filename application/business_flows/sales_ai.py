@@ -69,12 +69,55 @@ def latest_customer_excerpt(facts: list[dict[str, Any]], lead_id: str) -> str:
     return latest_customer_evidence(facts, lead_id)[0]
 
 
-def prior_source_draft(facts: list[dict[str, Any]], lead_id: str, receipt: str) -> str:
+def review_context(lead: sl.Lead, facts: list[dict[str, Any]], consent_facts: list[dict[str, Any]],
+                   scope: str | None, provider: str) -> str:
+    """Bind the owner review to the consent history and current lead evidence.
+
+    Re-enabling the same consent has a new history; it cannot reauthorize an
+    old draft or button. Only an opaque digest is stored with the draft.
+    """
+    consent = [(p["key"], p["value"]) for p in consent_facts if p.get("step") == "setting_set"
+               and p.get("key") in SALES_AI_SETTINGS and str(p.get("business_id") or "") == (scope or "")]
+    text, receipt = latest_customer_evidence(facts, lead.lead_id)
+    transitions = [(p.get("step"), p.get("event"), p.get("dedupe_key")) for p in facts
+                   if p.get("lead_id") == lead.lead_id and p.get("step") in
+                   ("lead_added", "lead_event", "lead_reopened", "lead_inbound")]
+    material = [scope or "", provider, consent, lead.lead_id, lead.stage.value, lead.handoff_open,
+                lead.assignee, lead.customer_id, lead.source, lead.provider_account_id, lead.conversation_ref,
+                text, receipt, transitions]
+    return hashlib.sha256(json.dumps(material, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def prior_source_draft(facts: list[dict[str, Any]], lead_id: str, receipt: str, context: str) -> str:
     if not receipt:
         return ""
     return next((str(f.get("ai_draft_reply") or "") for f in reversed(facts)
                  if f.get("step") == "lead_note" and f.get("lead_id") == lead_id
-                 and f.get("ai_source_digest") == receipt), "")
+                 and f.get("ai_source_digest") == receipt and f.get("ai_review_context") == context), "")
+
+
+def review_args(args: tuple[str, ...], facts: list[dict[str, Any]], consent_facts: list[dict[str, Any]],
+                scope: str | None, provider: str) -> tuple[str, str]:
+    """Resolve only a current, server-persisted AI recommendation; no model action."""
+    if len(args) != 2 or not re.fullmatch(r"ai_[0-9a-f]{24}", args[0]):
+        raise ValueError("Черновик ИИ устарел. Откройте актуальную карточку лида.")
+    scoped = facts if scope else [p for p in facts if not p.get("business_id")]
+    matches = [p for p in scoped if p.get("step") == "lead_note" and p.get("ai_review_token") == args[0]
+               and str(p.get("business_id") or "") == (scope or "")]
+    if len(matches) == 1:
+        draft = matches[0]
+        latest = next((p for p in reversed(scoped) if p.get("step") == "lead_note"
+                       and p.get("lead_id") == draft.get("lead_id") and p.get("ai_review_token")), None)
+        lead = sl.replay(scoped).leads.get(str(draft.get("lead_id") or "")) if latest == draft else None
+        try:
+            egress_permit(scoped_settings(consent_facts, scope), provider)
+        except PermissionError:
+            lead = None
+        if (lead is not None and args[1] in ("need", "qualified", "handoff")
+                and draft.get("ai_review_event") == args[1]
+                and draft.get("ai_review_context") == review_context(lead, scoped, consent_facts, scope, provider)):
+            return lead.lead_id, args[1]
+    raise ValueError("Черновик ИИ устарел. Откройте актуальную карточку лида.")
 
 
 def egress_permit(settings: dict[str, str], provider: str) -> str:

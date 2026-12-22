@@ -264,9 +264,9 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
         </button>
       </form>}
       {error ? <p role="alert">{error}</p> : null}
-      {preparedNotice ? <p role="status">{preparedNotice}</p> : null}
+      {preparedNotice ? <p role="status" aria-label={"Подготовка материала · " + program.title}>{preparedNotice}</p> : null}
       <button type="button" className="ghost" disabled={busy || readingProgress || !apiKey} onClick={refreshProgress}>Обновить прогресс учеников</button>
-      {readingProgress ? <p role="status">Проверяем актуальный прогресс…</p> : null}
+      {readingProgress ? <p role="status" aria-label={"Проверка прогресса учеников · " + program.title}>Проверяем актуальный прогресс…</p> : null}
       {enrollments.map((enrollment) => {
         const next = progressKnown(enrollment) ? continuations[enrollment.id] : null;
         if (!next) return null;
@@ -669,7 +669,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
         но пока не отправляет материалы клиентам и не создаёт платёж.</p>
       <p className="muted-text">Не помещайте пароли, токены и персональные данные в ссылки или ссылки на материалы.</p>
       {error ? <p role="alert" className="error-box inline-error">{error}</p> : null}
-      {notice ? <p role="status">{notice}</p> : null}
+      {notice ? <p role="status" aria-label="Результат работы с программой">{notice}</p> : null}
       <div className="navigation-row">
         <button type="button" className="ghost" disabled={Boolean(busy)} onClick={resetEditor}>Новая программа</button>
       </div>

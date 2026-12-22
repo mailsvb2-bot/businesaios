@@ -66,7 +66,7 @@
       "title": "owner creates and publishes a multi-lesson program through the canonical catalog",
       "file": "program-publication-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "ac3861bc1e67161da09d6c4cf8684f9aa254c1920b803957364e25283c8e01d1"
+      "source_sha256": "2ec004e092be79d1545e5fbcb6fe14267e11392604d17b014f342dd8b919cfa7"
     },
     {
       "id": "commercial_owner_sale_checkout_ui",

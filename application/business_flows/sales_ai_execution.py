@@ -31,28 +31,42 @@ def reserve_source_draft(path, tenant_id, business_id, lead_id, receipt):
         return False
 
 
-def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_store, idempotency_path=None):
+def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_store, idempotency_path=None, authorized):
     """/lead_ai N | текст клиента -> draft reply note + optional stage button (never sent to the customer)."""
     from application.business_flows import cockpit as cp
     from application.business_flows import cockpit_sales as cs
     ref, sep, text = (x.strip() for x in arg.partition("|"))
     lead = sl.pick(st, ref)
     scope = str(body.get("business_id") or "") or None
-    settings = sa.scoped_settings(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"), scope)
-    provider = env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
+    def read_context():
+        consent = projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+        facts = projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1", business_id=scope)
+        facts = facts if scope else [fact for fact in facts if not fact.get("business_id")]
+        current = sl.replay(facts).leads.get(lead.lead_id)
+        provider = env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
+        stamp = sa.review_context(current, facts, consent, scope, provider) if current else ""
+        return consent, facts, provider, stamp, current
+
+    consent, facts, provider, context, current = read_context()
+    if current is None:
+        return send("Черновик устарел. Откройте актуальную карточку лида.")
+    lead = current
+    settings = sa.scoped_settings(consent, scope)
+    def is_current():
+        return bool(context and authorized() and read_context()[3] == context)
+    if not is_current():
+        return send("Черновик устарел. Откройте актуальную карточку лида.")
     try:
         mode = sa.egress_permit(settings, provider)
     except PermissionError as exc:
         return send(f"🔒 {exc}")
     receipt = ""
     if not sep:
-        facts = projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1", business_id=scope)
-        facts = facts if scope else [p for p in facts if not p.get("business_id")]
         text, receipt = sa.latest_customer_evidence(facts, lead.lead_id)
         if not text or not receipt:
             return send("Последнего доступного сообщения клиента нет. Введите текст: /lead_ai ID | сообщение.")
-        cached = sa.prior_source_draft(facts, lead.lead_id, receipt)
-        if cached:
+        cached = sa.prior_source_draft(facts, lead.lead_id, receipt, context)
+        if cached and is_current():
             return send(f"🤖 {lead.name}: уже сохранённый черновик (не отправлен клиенту)\n\n{cached}",
                         None, cp.markup([[("💬 Карточка лида", f"cpm:sales-lead:{lead.lead_id}")]]))
     clean, redacted = sa.prepare_text(text, mode=mode)
@@ -61,9 +75,8 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
         return send("Запрос черновика уже зарезервирован либо журнал недоступен. Повтор автоматически не отправляется. Проверьте карточку лида.")
     # Re-read the same business's current consent before the existing
     # provider effect. A change cannot authorize this previously planned call.
-    if settings != sa.scoped_settings(projection.flow_payloads(event_store, tenant_id=tenant_id,
-            event_type="business_admin@v1"), scope):
-        return send("Настройки ИИ изменились. Запрос не отправлен.")
+    if not is_current():
+        return send("Запрос ИИ устарел. Запрос не отправлен.")
     dec = decision
     out = effects.marketing_llm_complete(
         decision_id=str(dec.decision_id),
@@ -72,13 +85,21 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
         system=system,
         user=user,
     )
+    # Provider return is not permission to attach an old answer to a newly
+    # changed conversation or an owner whose role/consent has been revoked.
+    if not is_current():
+        if not authorized():
+            return {"ok": False, "reason": "sales_ai_access_revoked"}
+        return send("Черновик ИИ устарел. Откройте актуальную карточку лида.")
     if not (isinstance(out, dict) and out.get("ok")):
         return send("⚠️ ИИ сейчас недоступен, попробуйте позже.")
     analysis = sa.parse_analysis(str(out.get("text") or ""))
     note, event = sa.suggestion(lead, analysis)
+    token = "ai_" + uuid4().hex[:24]
+    note.update(ai_review_context=context, ai_review_token=token, ai_review_event=event)
     if receipt:
         note.update(ai_source_digest=receipt, ai_draft_reply=analysis["reply"])
-    rows = [[(cs.EVENT_LABELS[event], f"cpm:sales-ev:{lead.lead_id}:{event}")]] if event else []
+    rows = [[(cs.EVENT_LABELS[event], f"cpm:sales-ev:{token}:{event}")]] if event else []
     rows.append([("💬 Карточка лида", f"cpm:sales-lead:{lead.lead_id}")])
     from application.business_flows import ladder as ld
 
@@ -89,5 +110,9 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
         "\n(контакты скрыты перед отправкой в ИИ)" if redacted else ""
     )
     text = f"🤖 {lead.name}: черновик ответа (не отправлен клиенту)\n\n{analysis['reply']}{flag}"
+    if not is_current():
+        if not authorized():
+            return {"ok": False, "reason": "sales_ai_access_revoked"}
+        return send("Черновик ИИ устарел. Откройте актуальную карточку лида.")
     return send(text, note, cp.markup(rows))
 

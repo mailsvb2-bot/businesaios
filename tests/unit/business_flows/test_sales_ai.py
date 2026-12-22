@@ -228,3 +228,153 @@ def test_unknown_ai_outcome_is_not_replayed_from_same_inbound(flow,monkeypatch,t
     flow.run(handler,op="inbound",arg="Подскажите время",user_id="customer")
     assert "недоступен" in flow.run(handler,op="ai",arg="1")[1]
     assert len(calls)==2
+
+@pytest.mark.parametrize("change", ["new_inbound", "consent_cycle", "stage_changed"])
+def test_ai_response_is_not_attached_to_a_stale_customer_conversation(flow, monkeypatch, tmp_path, change):
+    from application.business_flows.projection import flow_payloads
+    monkeypatch.setenv("LLM_PROVIDER", "gigachat")
+    flow.run(handle_business_admin, op="setting", arg="sales_ai = on")
+    handler = partial(handle_sales_pipeline, lead_idempotency_path=str(tmp_path / "ai.jsonl"))
+    flow.env.decision.correlation_id = "original-message"
+    flow.run(handler, op="inbound", arg="Хочу записаться", user_id="customer")
+    calls = []
+
+    def llm(**kw):
+        calls.append(kw)
+        if change == "new_inbound":
+            flow.env.decision.correlation_id = "later-message"
+            flow.run(handler, op="inbound", arg="Мне больше не нужно", user_id="customer")
+        elif change == "consent_cycle":
+            flow.run(handle_business_admin, op="setting", arg="sales_ai = off")
+            flow.run(handle_business_admin, op="setting", arg="sales_ai = on")
+        else:
+            flow.run(handler, op="event", arg="1 need")
+        return {"ok": True, "text": json.dumps(GOOD)}
+
+    flow.effects.marketing_llm_complete = llm
+    _, response = flow.run(handler, op="ai", arg="1")
+    assert len(calls) == 1
+    assert "устарел" in response and "не отправлен клиенту" not in response
+    facts = flow_payloads(flow.store, tenant_id="t1", event_type="sales_pipeline@v1")
+    assert not any(p.get("step") == "lead_note" and p.get("ai_draft_reply") for p in facts)
+    assert flow.effects.sent[-1].get("track_payload") is None
+
+
+def test_ai_review_button_is_tied_to_current_consent_and_customer_message(flow, monkeypatch, tmp_path):
+    from application.business_flows.projection import flow_payloads
+    from core.policies.telegram.router import handle
+    from runtime.handler_impl.domains.business_flow_ops import handle_business_ops_summary
+    from tests.unit.telegram_p1a._support import make_ctx, validate_proposal_binding
+
+    monkeypatch.setenv("LLM_PROVIDER", "gigachat")
+    flow.run(handle_business_admin, op="setting", arg="sales_ai = on")
+    handler = partial(handle_sales_pipeline, lead_idempotency_path=str(tmp_path / "ai-review.jsonl"))
+    flow.effects.marketing_llm_complete = lambda **kw: {"ok": True, "text": json.dumps(GOOD)}
+    flow.env.decision.correlation_id = "msg-first"
+    flow.run(handler, op="inbound", arg="Хочу записаться", user_id="customer")
+    flow.run(handler, op="ai", arg="1")
+    markup = flow.effects.sent[-1]["reply_markup"]["inline_keyboard"]
+    button = next(b["callback_data"] for row in markup for b in row if b["callback_data"].endswith(":need"))
+
+    def click(callback):
+        ctx = make_ctx(user_id="u1", tenant="t1", roles=["owner"], product={"product_id":"organization_platform"},
+                       callback_data=callback, callback_query_id="review")
+        action, payload = validate_proposal_binding(handle(ctx, default_price_rub=990), ctx)
+        assert action == "business_ops_summary@v1"
+        return flow.run(handle_business_ops_summary, **payload)[1]
+
+    flow.env.decision.correlation_id = "msg-next"
+    flow.run(handler, op="inbound", arg="Уже не хочу записываться", user_id="customer")
+    assert "устарел" in click(button)
+    assert not any(p.get("step") == "lead_event" for p in flow_payloads(flow.store, tenant_id="t1",
+                                                                      event_type="sales_pipeline@v1"))
+    flow.run(handler, op="ai", arg="1")
+    new_markup = flow.effects.sent[-1]["reply_markup"]["inline_keyboard"]
+    fresh = next(b["callback_data"] for row in new_markup for b in row if b["callback_data"].endswith(":need"))
+    assert fresh != button and len(fresh.encode()) <= 64
+    assert "устарел" in click(fresh[:-4] + "paid")
+    click(fresh)
+    assert len([p for p in flow_payloads(flow.store, tenant_id="t1", event_type="sales_pipeline@v1")
+                if p.get("step") == "lead_event" and p.get("event") == "need"]) == 1
+    assert "устарел" in click(fresh)
+
+
+def test_review_does_not_restore_after_consent_is_disabled_and_enabled(flow, monkeypatch, tmp_path):
+    from runtime.handler_impl.domains.business_flow_ops import handle_business_ops_summary
+    monkeypatch.setenv("LLM_PROVIDER", "gigachat")
+    flow.run(handle_business_admin, op="setting", arg="sales_ai = on")
+    handler = partial(handle_sales_pipeline, lead_idempotency_path=str(tmp_path / "ai-cached.jsonl"))
+    flow.env.decision.correlation_id = "consented"
+    flow.run(handler, op="inbound", arg="Хочу записаться", user_id="customer")
+    calls = []
+    flow.effects.marketing_llm_complete = lambda **kw: (calls.append(kw) or {"ok": True, "text": json.dumps(GOOD)})
+    flow.run(handler, op="ai", arg="1")
+    button = next(b["callback_data"] for row in flow.effects.sent[-1]["reply_markup"]["inline_keyboard"]
+                  for b in row if b["callback_data"].endswith(":need"))
+    flow.run(handle_business_admin, op="setting", arg="sales_ai = off")
+    flow.run(handle_business_admin, op="setting", arg="sales_ai = on")
+    assert "устарел" in flow.run(handle_business_ops_summary, op="cockpit", arg=button)[1]
+    result = flow.run(handler, op="ai", arg="1")[1]
+    assert "уже сохранённый черновик" not in result and "Повтор автоматически не отправляется" in result
+    assert len(calls) == 1
+
+
+def test_inflight_ai_disclosure_is_denied_after_owner_role_revocation(flow, monkeypatch):
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+    _open_business(flow, "a")
+    monkeypatch.setenv("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", "1")
+    monkeypatch.setenv("BAI_SALES_BUSINESS_SCOPE_REQUIRED", "1")
+    monkeypatch.setenv("LLM_PROVIDER", "gigachat")
+    flow.run(handle_business_admin, op="setting", arg="sales_ai = on", business_id="a")
+    flow.run(handle_sales_pipeline, op="add", arg="Клиент | сайт", business_id="a")
+
+    def grant(enabled):
+        flow.store.events.append({"tenant_id":"t1","user_id":"u1","timestamp_ms":len(flow.store.events),
+                                  "event_type":"admin_role_set","payload":{"target_user_id":"employee",
+                                  "role":"owner","business_id":"a","enabled":enabled}})
+
+    grant(True)
+    def llm(**kw):
+        grant(False)
+        return {"ok": True, "text": json.dumps(GOOD)}
+    flow.effects.marketing_llm_complete = llm
+    before = len(flow.effects.sent)
+    out, _ = flow.run(handle_sales_pipeline, user_id="employee", op="ai",
+                      arg="1 | Нужен звонок", business_id="a")
+    assert out == {"ok": False, "reason": "sales_ai_access_revoked"}
+    assert len(flow.effects.sent) == before
+
+
+def test_newer_ai_review_replaces_earlier_suggestion_for_same_open_lead(flow, monkeypatch):
+    from runtime.handler_impl.domains.business_flow_ops import handle_business_ops_summary
+    calls = _setup(flow, monkeypatch, json.dumps(GOOD), provider="gigachat")
+    flow.run(handle_business_admin, op="setting", arg="sales_ai = on")
+    flow.run(handle_sales_pipeline, op="event", arg="1 contact")
+    def draft(text):
+        flow.run(handle_sales_pipeline, op="ai", arg="1 | "+text)
+        return next(b["callback_data"] for row in flow.effects.sent[-1]["reply_markup"]["inline_keyboard"]
+                    for b in row if b["callback_data"].endswith(":need"))
+    old, fresh = draft("Хочу записаться"), draft("Нужна консультация")
+    assert len(calls) == 2 and old != fresh
+    assert "устарел" in flow.run(handle_business_ops_summary, op="cockpit", arg=old)[1]
+    result = flow.run(handle_business_ops_summary, op="cockpit", arg=fresh)[1]
+    assert "потребность ясна" in result
+
+
+def test_ai_review_reference_cannot_cross_business_even_for_dual_owner(flow, monkeypatch):
+    from runtime.handler_impl.domains.business_flow_ops import handle_business_ops_summary
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+    _open_business(flow, "a")
+    _open_business(flow, "b")
+    monkeypatch.setenv("BAI_SALES_BUSINESS_SCOPE_REQUIRED", "1")
+    monkeypatch.setenv("LLM_PROVIDER", "gigachat")
+    flow.effects.marketing_llm_complete = lambda **kw: {"ok": True, "text": json.dumps(GOOD)}
+    for scope in ("a", "b"):
+        flow.run(handle_business_admin, op="setting", arg="sales_ai = on", business_id=scope)
+        flow.run(handle_sales_pipeline, op="add", arg="Анна | сайт", business_id=scope)
+        flow.run(handle_sales_pipeline, op="event", arg="1 contact", business_id=scope)
+    flow.run(handle_sales_pipeline, op="ai", arg="1 | Нужен звонок", business_id="a")
+    button = next(b["callback_data"] for row in flow.effects.sent[-1]["reply_markup"]["inline_keyboard"]
+                  for b in row if b["callback_data"].endswith(":need"))
+    assert "устарел" in flow.run(handle_business_ops_summary, op="cockpit", arg=button, business_id="b")[1]
+    assert "потребность ясна" in flow.run(handle_business_ops_summary, op="cockpit", arg=button, business_id="a")[1]

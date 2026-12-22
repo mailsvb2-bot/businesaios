@@ -178,8 +178,15 @@ def hub_markup() -> dict[str, Any]:
     return {"inline_keyboard": [[{"text": t, "callback_data": c} for t, c in row] for row in rows]}
 
 
-def mutation(args: tuple[str, ...], st: Any) -> dict[str, Any]:
+def mutation(args: tuple[str, ...], st: Any, *, sales_facts=(), consent_facts=(), scope=None) -> dict[str, Any]:
     """Donor _sales_mutation_message: a stage button -> the same lead_event fact as /lead."""
+    if args and args[0].startswith("ai_"):
+        from application.business_flows import sales_ai as sa
+        from shared.env_access import env_str
+
+        provider = env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
+        args = sa.review_args(args, list(sales_facts), list(consent_facts), scope, provider)
+        st = sl.replay(list(sales_facts) if scope else [p for p in sales_facts if not p.get("business_id")])
     if len(args) != 2 or args[1] not in sl.EVENTS:
         raise ValueError("sales mutation")
     lead = _lead(st, args[0])
