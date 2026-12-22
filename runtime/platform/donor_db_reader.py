@@ -8,6 +8,7 @@ from typing import Any
 TABLES = (
     "business_offerings",
     "customers",
+    "customer_identities",
     "business_offering_prices",
     "booking_slots",
     "business_payments",

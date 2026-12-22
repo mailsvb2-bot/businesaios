@@ -258,3 +258,87 @@ def test_import_refuses_to_mutate_existing_calendar_or_duplicate_donor_slots(tmp
         conn.execute("INSERT INTO booking_slots SELECT 'duplicate',business_id,offering_id,starts_at,duration_minutes,status,booked_customer_id,created_at,booked_at,cancelled_at,updated_at FROM booking_slots WHERE id='s1'")
     with pytest.raises(ValueError, match="multiple donor appointments"):
         tool.run(_args(donor, False))
+
+
+def test_verified_donor_booking_reaches_real_scoped_customer_handler(tmp_path, monkeypatch):
+    import pytest
+
+    from application.organization import OrganizationRegistry
+    from crm.customer_registry import CustomerRegistry
+    from reliability.idempotency_store import InMemoryIdempotencyStore
+    from runtime.handler_impl.domains.business_flow_ops import handle_bookings
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+    from security.secret_vault import InMemorySecretVault
+    from tests.unit.p5.test_p5_5_business_role_bindings import ENV, Effects
+
+    donor = tmp_path / "cp.db"
+    _donor(donor)
+    with sqlite3.connect(donor) as conn:
+        conn.execute("ALTER TABLE customers ADD COLUMN status")
+        conn.execute("UPDATE customers SET status='active'")
+        conn.execute("CREATE TABLE customer_identities (id,business_id,customer_id,platform,external_subject,status)")
+        conn.executemany("INSERT INTO customer_identities VALUES (?,?,?,?,?,?)", [
+            ("i1","B","c1","telegram","123456789","active"),
+            ("i2","B","c1","telegram","987654321","revoked"),
+            ("i3","OTHER","c1","telegram","777777777","active"),
+        ])
+    for flag in ("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", "BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "BAI_SALES_BUSINESS_SCOPE_REQUIRED"):
+        monkeypatch.setenv(flag, "1")
+    monkeypatch.setenv("ADMIN_USER_IDS", "100")
+    args = _args(donor, True)
+    args.target_business_id = "target-a"
+    with SqliteEventStore(str(tmp_path / "events.db")) as store:
+        reg = OrganizationRegistry(event_store=store, idempotency_store=InMemoryIdempotencyStore())
+        for bid in ("target-a", "target-b"):
+            reg.create(tenant_id="t1", business_id=bid, organization_id=bid, idempotency_key=bid, name=bid)
+        assert tool.run(args, store=store)["verified_customer_links"] == 0
+        crm = CustomerRegistry(event_store=store, idempotency_store=InMemoryIdempotencyStore(), pii_vault=InMemorySecretVault())
+        other = crm.ensure_customer_identity(tenant_id="t1", business_id="target-b", channel="telegram", external_subject="123456789")
+        assert tool.run(args, store=store)["verified_customer_links"] == 0
+        record = crm.ensure_customer_identity(tenant_id="t1", business_id="target-a", channel="telegram", external_subject="123456789")
+        assert record.customer.customer_id != other.customer.customer_id
+        args.apply = False
+        assert tool.run(args, store=store)["verified_customer_links"] == 1
+        def facts():
+            return flow_payloads(store, tenant_id="t1", event_type="bookings@v1", business_id="target-a")
+        assert any(p.get("customer_id") == "cp:c1" for p in facts())
+        assert not any(p.get("step") == "booking_customer_linked" for p in facts())
+        booked = next(s for s in bk.replay(facts()).values() if s.status == "booked")
+        reminder_time = booked.starts_at_ms - 60 * 60_000
+        assert not bk.due_reminders(bk.replay(facts()), now_ms=reminder_time, sent=set())
+        args.apply = True
+        assert tool.run(args, store=store)["written"] == 1
+        assert tool.run(args, store=store)["written"] == 0
+        link = next(p for p in facts() if p.get("step") == "booking_customer_linked")
+        assert link["crm_customer_id"] == record.customer.customer_id
+        assert link["customer_id"] == "123456789"
+
+        def run(user, op="mine", arg="", business="target-a", now=1790000000000):
+            fx = Effects()
+            handle_bookings({"tenant_id":"t1","business_id":business,"user_id":user,"op":op,"arg":arg},
+                            fx, ENV, event_store=store, now_ms=now)
+            return fx.sent
+
+        due = run("100", "dispatch", now=reminder_time)
+        assert due[0]["user_id"] == "123456789"
+        assert due[0]["track_payload"]["step"] == "reminder_sent"
+        assert "Разбор" in run("123456789")[0]["text"]
+        assert "Пока пусто" in run("987654321")[0]["text"]
+        assert "Пока пусто" in run("123456789", business="target-b")[0]["text"]
+        assert run("987654321", "cancel", "1")[0]["track_event_type"] is None
+        cancel = run("123456789", "cancel", "1")[0]
+        assert cancel["track_payload"]["step"] == "booking_cancelled"
+        assert cancel["track_payload"]["business_id"] == "target-a"
+        # Conflicting independently verified owners must not silently get merged.
+        crm.ensure_customer_identity(tenant_id="t1", business_id="target-a", channel="vk", external_subject="456")
+        with sqlite3.connect(donor) as conn:
+            conn.execute("INSERT INTO customer_identities VALUES ('i4','B','c1','vk','456','active')")
+        before = facts()
+        with pytest.raises(ValueError, match="different target customers"):
+            tool.run(args, store=store)
+        assert facts() == before
+        with sqlite3.connect(donor) as conn:
+            conn.execute("UPDATE customer_identities SET status='revoked' WHERE id IN ('i1','i4')")
+        with pytest.raises(ValueError, match="prior verified link"):
+            tool.run(args, store=store)
+        assert facts() == before

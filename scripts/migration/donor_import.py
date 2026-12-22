@@ -40,11 +40,12 @@ def run(args: argparse.Namespace, *, store: Any = None) -> dict[str, Any]:
         if target not in active or not (rr.platform_admin(args.owner_user_id) or bindings.get("", set()) & rr.TENANT_OWNER_ROLES):
             raise ValueError("target business or tenant owner is not verified")
     rows = read_donor(args.donor, args.business_id)
-    facts, skipped = ci.build_facts(rows, owner_user_id=args.owner_user_id, target_business_id=target, source_business_id=args.business_id)
+    links = ci.verified_customer_links(rows, store=store, tenant_id=args.tenant, business_id=target) if target and store is not None else {}
+    facts, skipped = ci.build_facts(rows, owner_user_id=args.owner_user_id, target_business_id=target, source_business_id=args.business_id, customer_links=links)
     todo = ci.plan(facts, iter_events=store.iter_events if store is not None else None, tenant_id=args.tenant)
     report = {
         "mode": "apply" if args.apply else "dry-run", "target_business_id": target or None,
-        "target_verified": bool(target and store is not None),
+        "target_verified": bool(target and store is not None), "verified_customer_links": len(links),
         "donor_rows": {t: len(v) for t, v in rows.items()},
         "facts_total": len(facts),
         "already_imported": len(facts) - len(todo),

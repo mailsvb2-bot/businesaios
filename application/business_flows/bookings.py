@@ -66,6 +66,8 @@ def replay(payloads: list[dict[str, Any]]) -> dict[str, Slot]:
         elif sid in slots:
             if step == "booked":
                 slots[sid] = replace(slots[sid], status="booked", customer_id=str(p.get("customer_id") or ""))
+            elif step == "booking_customer_linked" and slots[sid].status == "booked" and slots[sid].customer_id.startswith("cp:") and slots[sid].customer_id == p.get("expected_customer_id") and p.get("import_ref") and p.get("crm_customer_id"):
+                slots[sid] = replace(slots[sid], customer_id=str(p["customer_id"]))
             elif step == "booking_cancelled":
                 slots[sid] = replace(slots[sid], status="open", customer_id="")
             elif step == "slot_rescheduled":
@@ -249,7 +251,7 @@ def due_reminders(
     when several came due at once (late booking), the skipped earlier ones are implied."""
     out = []
     for slot in slots.values():
-        if slot.status != "booked" or slot.starts_at_ms <= now_ms:
+        if slot.status != "booked" or slot.starts_at_ms <= now_ms or slot.customer_id.startswith("cp:"):
             continue
         ready = [
             (minutes, label)

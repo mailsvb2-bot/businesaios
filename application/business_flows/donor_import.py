@@ -64,7 +64,27 @@ def _tag(payload: dict[str, Any], ref: str) -> dict[str, Any]:
 Rows = Mapping[str, list[Mapping[str, Any]]]
 
 
-def build_facts(rows: Rows, *, owner_user_id: str, target_business_id: str = "", source_business_id: str = "") -> tuple[list[Fact], dict[str, int]]:
+def verified_customer_links(rows: Rows, *, store: Any, tenant_id: str, business_id: str) -> dict[str, tuple[str, str]]:
+    from crm.customer_registry import CustomerRegistry
+
+    active = {str(r["id"]) for r in rows.get("customers", []) if r.get("status") == "active"}
+    owners, links = {}, {}
+    for r in rows.get("customer_identities", []):
+        cid, platform, subject = str(r["customer_id"]), str(r["platform"]), str(r.get("external_subject") or "")
+        if cid not in active or r.get("status") != "active" or platform not in {"telegram", "vk", "max"} or not subject:
+            continue
+        owner = CustomerRegistry.active_identity_owner(store, tenant_id=tenant_id, business_id=business_id, channel=platform, external_subject=subject)
+        if owner and owners.setdefault(cid, owner) != owner:
+            raise ValueError("donor identities resolve to different target customers")
+        if (owner and platform == "telegram" and subject.isascii() and subject.isdecimal() and not subject.startswith("0")
+                and links.setdefault(cid, (owner, subject)) != (owner, subject)):
+            raise ValueError("ambiguous donor Telegram booking identity")
+    if len(set(links.values())) != len(links):
+        raise ValueError("multiple donor customers share a target booking identity")
+    return links
+
+
+def build_facts(rows: Rows, *, owner_user_id: str, target_business_id: str = "", source_business_id: str = "", customer_links: Mapping[str, tuple[str, str]] | None = None) -> tuple[list[Fact], dict[str, int]]:
     """Return facts oldest-first plus a count of skipped donor rows per table (with reason keys)."""
     out: list[Fact] = []
     skipped: dict[str, int] = {}
@@ -81,8 +101,8 @@ def build_facts(rows: Rows, *, owner_user_id: str, target_business_id: str = "",
         out.append(Fact(event_type, str(user), ts, _tag(payload, ref)))
 
     def record(event_type: str, prefix: str, donor_id: object, **identity):
-        def emit(ts: int, step: str, suffix: str = "", user: str = owner_user_id, **fields):
-            add(event_type, ts, {**identity, "step": step, **fields}, f"{prefix}:{donor_id}{suffix}", user)
+        def emit(ts: int, step: str | None, suffix: str = "", user: str = owner_user_id, **fields):
+            add(event_type, ts, {**identity, **({"step": step} if step else {}), **fields}, f"{prefix}:{donor_id}{suffix}", user)
         return emit
 
     offerings = {str(r["id"]): str(r["title"])[:120] for r in rows.get("business_offerings", [])}
@@ -109,7 +129,10 @@ def build_facts(rows: Rows, *, owner_user_id: str, target_business_id: str = "",
         status = str(r.get("status") or "open")
         if status == "booked" and r.get("booked_customer_id"):
             cust = f"cp:{r['booked_customer_id']}"
-            emit(iso_ms(r.get("booked_at"), ts), "booked", ":booked", cust, customer_id=cust)
+            booked_at = iso_ms(r.get("booked_at"), ts)
+            emit(booked_at, "booked", ":booked", cust, customer_id=cust)
+            if target_business_id and (link := (customer_links or {}).get(str(r["booked_customer_id"]))):
+                emit(booked_at + 1, "booking_customer_linked", ":identity", expected_customer_id=cust, customer_id=link[1], crm_customer_id=link[0])
         elif status in ("closed", "cancelled"):
             emit(iso_ms(r.get("cancelled_at") or r.get("updated_at"), ts), "slot_closed", ":closed")
 
@@ -149,20 +172,11 @@ def build_facts(rows: Rows, *, owner_user_id: str, target_business_id: str = "",
         except ValueError:
             tags = []
         basis = str(r.get("contact_basis") or "unknown")
-        add(
-            "partners@v1",
-            iso_ms(r.get("discovered_at") or r.get("created_at")),
-            {
-                "step": "partner_added",
-                "partner_id": stable_id("partner", str(r["name"]).casefold()),
-                "name": str(r["name"])[:120],
-                "tags": tags,
-                "followers": int(r["follower_count"]) if r.get("follower_count") is not None else None,
-                "basis": basis if basis in _BASIS else "unknown",
-                "contact": str(r.get("contact_value") or "")[:200],
-                "competitor": bool(r.get("competitor")),
-            },
-            f"partner:{r['id']}",
+        record("partners@v1", "partner", r["id"], partner_id=stable_id("partner", str(r["name"]).casefold()))(
+            iso_ms(r.get("discovered_at") or r.get("created_at")), "partner_added", name=str(r["name"])[:120],
+            tags=tags, followers=int(r["follower_count"]) if r.get("follower_count") is not None else None,
+            basis=basis if basis in _BASIS else "unknown", contact=str(r.get("contact_value") or "")[:200],
+            competitor=bool(r.get("competitor")),
         )
 
     for r in rows.get("business_publications", []):
@@ -188,16 +202,9 @@ def build_facts(rows: Rows, *, owner_user_id: str, target_business_id: str = "",
         if not role:
             skip("business_members:owner_is_tenant")
             continue
-        add(
-            "admin_role_set",
-            iso_ms(r.get("created_at")),
-            {
-                "admin_id": owner_user_id,
-                "target_user_id": str(r["user_id"]),
-                "role": role,
-                "enabled": str(r.get("status")) == "active",
-            },
-            f"member:{r['id']}",
+        record("admin_role_set", "member", r["id"])(
+            iso_ms(r.get("created_at")), None, admin_id=owner_user_id, target_user_id=str(r["user_id"]),
+            role=role, enabled=str(r.get("status")) == "active",
         )
 
     out.sort(key=lambda f: f.timestamp_ms)
@@ -226,6 +233,8 @@ def plan(facts: list[Fact], *, iter_events: Callable[..., Iterable[Mapping[str, 
                         raise ValueError(f"donor import conflict: {f.import_ref}; existing evidence cannot be rebound or overwritten")
                     pending.pop(key)
                 elif et == "bookings@v1":
+                    if payload.get("step") == "booking_customer_linked" and slot_key(payload) in openings:
+                        raise ValueError("donor booking identity conflict: prior verified link is no longer available")
                     collisions.add(slot_key(payload))
                     collisions.update((payload.get("business_id"), item.get("slot_id")) for item in payload.get("sessions", []))
     if any((f.event_type, f.import_ref) in pending for key, f in openings.items() if key in collisions):
