@@ -309,6 +309,21 @@ def campaign_preview(history, ev, key):
                  and p["event_id"] == ev.event_id and p["business_id"] == ev.business_id and p.get("user_id") == ev.creator), None)
 
 
+def campaign_current(facts, authorized, ev, group, message, key, attempt):
+    """Recheck the original confirmation, role and consent at the transport boundary."""
+    fresh = facts("event_series@v1")
+    first = next((p["attempt"] for p in fresh if p.get("step") == "event_send_started" and p["key"] == key), None)
+    try:
+        return (first == attempt and authorized(ev.creator, ev.business_id) and pe.replay(fresh).events.get(ev.event_id) == ev
+                and campaign(fresh, ev, group, message)[0] == key)
+    except ValueError:
+        return False
+
+
+def campaign_transport_guard(msg, *, destination, text, current):
+    return "" if (msg.channel, msg.user_id) == destination and msg.text == text and current() else "event_changed"
+
+
 def validate_approved_campaign(store, tenant, business, provider, payload, context, *, decision=None):
     """Rebuild the approved audience from tenant history, including public registrations without a selected business."""
     try:

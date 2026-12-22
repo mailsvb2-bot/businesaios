@@ -17,7 +17,12 @@ from adapters.api.fastapi.public_site_routes import register_public_site_routes
 from application.business_flows import public_events
 from application.business_flows.projection import flow_payloads
 from application.lead.registry import LeadRegistry
-from application.organization.registry import OrganizationRegistry, active_businesses
+from application.organization.registry import (
+    OrganizationRegistry,
+    active_businesses,
+    business_timezone,
+    set_business_timezone,
+)
 from application.public_site.event_landing_registry import EventLandingRegistry
 from core.policies.telegram.router import handle
 from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
@@ -105,7 +110,12 @@ def test_bot_owner_to_landing_to_participant_and_back(tmp_path, monkeypatch, fin
         assert "Недостаточно прав" in route("/event_create Цвет и свет | 2090-02-01 19:00 | Europe/Moscow")
         owner_access(store, tenant, business, True)
         event = create_webinar(route, store, tenant, business)
+        monkeypatch.setenv("BAI_BUSINESS_TIMEZONE_CANONICAL_ENABLED", "1")
+        set_business_timezone(OrganizationRegistry(event_store=store, idempotency_store=claims),
+                              tenant_id=tenant, business_id=business, timezone_name="Asia/Yekaterinburg",
+                              idempotency_key="change-business-zone", event_metadata={"actor_id": "owner-a"})
     with SqliteEventStore(path) as store:
+        assert business_timezone(store, tenant_id=tenant, business_id=business) == "Asia/Yekaterinburg"
         route = owner_commands(store, claims, tenant, business)
         leads = LeadRegistry(event_store=store, idempotency_store=claims)
         registry = EventLandingRegistry(event_store=store, idempotency_store=claims, lead_registry=leads, pii_vault=vault)
@@ -122,6 +132,7 @@ def test_bot_owner_to_landing_to_participant_and_back(tmp_path, monkeypatch, fin
             result = client.get(lookup, headers=owner)
             template, = result.json()["webinars"]
             assert "example.org" not in result.text and template["event_id"] == event.event_id
+            assert template["timezone"] == "Europe/Moscow" and template["when"] == "01.02.2090 19:00"
             data = {"action": "create", "webinar": True, "content": template["content"], "idempotency_key": "create"}
             assert client.post(edit, headers=other, json=data).status_code == 422
             assert client.post(edit, headers=owner, json=data).json()["webinar"]
@@ -153,6 +164,7 @@ def test_bot_owner_to_landing_to_participant_and_back(tmp_path, monkeypatch, fin
                                json={"ticket": ticket, "action": "join", "position": 1}).status_code == 404
             personal = use("view")
             assert "example.org" not in personal.text and "no-store" in personal.headers["Cache-Control"]
+            assert personal.json()["timezone"] == "Europe/Moscow"
             assert personal.json()["sessions"][0]["start"] == "01.02.2090 19:00"
             assert use("join", position=True).status_code == use("join", position=2).status_code == 404
             assert use("join", position=1).json()["url"] == "https://example.org/room"

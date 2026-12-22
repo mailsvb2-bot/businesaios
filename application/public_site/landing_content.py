@@ -177,6 +177,22 @@ def build_event_landing_template(*, event: EventLandingFacts, business: Business
         theme=EventLandingTheme.CALM,
     )
 
+def webinar_landing_template(event, starts: tuple[datetime, ...]) -> dict[str, object]:
+    """Use the published event's own zone, independent of later business settings."""
+    facts = EventLandingFacts(event.title[:180], timezone_name=event.timezone, starts_at=starts)
+    return {"event_id": event.event_id, "when": event.local_start_label(), "timezone": event.timezone,
+            "content": build_event_landing_template(event=facts).to_payload()}
+
+
+def participant_schedule(event, sessions) -> dict[str, object]:
+    """Publish schedule labels and availability, never private join destinations."""
+    from application.business_flows.public_events import UCR_PROVIDER_KEY
+
+    return {"timezone": event.timezone if event else "", "offer": bool(event and event.offer_url),
+            "sessions": [{"position": s["position"], "start": s["local_start"],
+                          "available": s["join_ready"] and s["provider_key"] != UCR_PROVIDER_KEY} for s in sessions]}
+
+
 def minimize_event_landing_ai_context(*, event: EventLandingFacts, business: BusinessLandingFacts, safe_template: EventLandingContent) -> dict[str, object]:
     return {
         "event": {"title": event.title, "description": event.description, "timezone_name": event.timezone_name,

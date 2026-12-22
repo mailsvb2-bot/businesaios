@@ -14,9 +14,9 @@ from application.business_flows.projection import flow_payloads
 from application.ontology import EventFactLifecycleWriter
 from application.public_site.landing_content import (
     EventLandingContent,
-    EventLandingFacts,
     EventLandingState,
-    build_event_landing_template,
+    participant_schedule,
+    webinar_landing_template,
 )
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
 
@@ -136,9 +136,7 @@ class EventLandingRegistry:
             if event.accepts_registrations(datetime.now(UTC)):
                 sessions = event_owner_flow.sessions_of(history, event.event_id)
                 starts = tuple(pe._dt(s["starts_at"]) for s in sessions) or (pe._dt(event.starts_at),)
-                facts = EventLandingFacts(event.title[:180], timezone_name=event.timezone, starts_at=starts)
-                yield {"event_id": event.event_id, "when": event.local_start_label(), "timezone": event.timezone,
-                       "content": build_event_landing_template(event=facts).to_payload()}
+                yield webinar_landing_template(event, starts)
 
     def webinar_available(self, tenant_id, business_id, event_id):
         return event_id in self._webinars(tenant_id, business_id)[1]
@@ -268,10 +266,7 @@ class EventLandingRegistry:
             ev = events[event_id]
             sessions = event_owner_flow.live_snapshot(history, ev.slug)["sessions"]
         if action == "view":
-            return {"status": "registered", "timezone": ev.timezone if ev else "", "offer": bool(ev and ev.offer_url),
-                    "reminders": reminders,
-                    "sessions": [{"position": s["position"], "start": s["local_start"],
-                                  "available": s["join_ready"] and s["provider_key"] != pe.UCR_PROVIDER_KEY} for s in sessions]}
+            return {"status": "registered", "reminders": reminders, **participant_schedule(ev, sessions)}
         if action == "offer" and ev and ev.offer_url:
             url, mark = ev.offer_url, "offer_clicked"
         elif action == "join" and type(position) is int and 1 <= position <= len(sessions):

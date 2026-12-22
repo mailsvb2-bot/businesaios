@@ -12,6 +12,11 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+from application.business_flows import ad_media as am
+from application.business_flows import ad_spend_guard as sg
+from application.business_flows import event_series as es
+from application.business_flows import visual_creatives as vc
+
 OWNER_EVENTS = frozenset({"pub_set_offer", "pub_limits", "pub_message", "pub_send", "pub_create", "pub_list", "pub_live", "pub_target", "pub_cancel", "pub_cancel_yes"})
 PUB_OPS = OWNER_EVENTS | {"pub_offer", "pub_offers", "pub_allow", "pub_revoke", "pub_register", "pub_links", "pub_verify", "pub_room", "pub_leave", "pub_leave_yes"}
 # Real ad spend, business retirement and video: every op is owner-only (route flag) and OFF by default (dry run + event).
@@ -195,10 +200,10 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
 
 
 def _campaign(ev, op, target, history, now, effects, env, tenant, facts, done, authorized):
+    from functools import partial
     from secrets import token_hex
 
     from application.business_flows import event_consent as consent
-    from application.business_flows import public_events as pe
     from runtime.handler_impl.domains.admin_ops import _card_outcome
 
     preview = op == "pub_message"
@@ -230,21 +235,12 @@ def _campaign(ev, op, target, history, now, effects, env, tenant, facts, done, a
     if not (started.get("ok") or started.get("event_recorded")):
         return started
 
-    def current():
-        fresh = facts("event_series@v1")
-        first = next((p["attempt"] for p in fresh if p.get("step") == "event_send_started" and p["key"] == key), None)
-        try:
-            return (first == attempt and authorized(ev.creator, ev.business_id) and pe.replay(fresh).events.get(ev.event_id) == ev
-                    and consent.campaign(fresh, ev, group, message)[0] == key)
-        except ValueError:  # The organizer paused the campaign or removed the advertiser.
-            return False
-
+    current = partial(consent.campaign_current, facts, authorized, ev, group, message, key, attempt)
     confirmed = pending = 0
     for channel, peer in peers:
         if not current():
             break
-        def guard(msg, destination=(channel, peer)):
-            return "" if (msg.channel, msg.user_id) == destination and msg.text == text and current() else "event_changed"
+        guard = partial(consent.campaign_transport_guard, destination=(channel, peer), text=text, current=current)
         route = {"_event_campaign": binding, "_provider_native": {"chat_id": ""} if channel == "max" else {"peer_id": peer}}
         try:
             out = effects.send_message(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
@@ -296,7 +292,6 @@ def _gen_submit(gens, member, rid, now_ms, put, send):
     """Owner-confirmed submission of ONE prepared receipt: begin (fact) -> executor gateway call -> remember job."""
     import json
 
-    from application.business_flows import visual_creatives as vc
 
     r = vc.gen_get(gens, member, rid)
     payload = json.loads(r.provider_payload_json)
@@ -320,7 +315,6 @@ def _gen_submit(gens, member, rid, now_ms, put, send):
 
 
 def _remember_job(gens, member, rid, now_ms, put, job):
-    from application.business_flows import visual_creatives as vc
 
     current, fs = vc.gen_remember_job(gens, member, rid, source_job_id=str(job["id"]), provider_status=str(job.get("status")),
                                      provider_error_code=str(job.get("error_code") or ""), now_ms=now_ms)
@@ -344,7 +338,6 @@ def _photo_pending(out):
 
 
 def _gen_op(arg, gens, member, now_ms, put, send, poll, receive, claim):
-    from application.business_flows import visual_creatives as vc
 
     verb, _, rid = arg.partition(" ")
     verb, rid = verb.strip().casefold(), rid.strip().lower()
@@ -445,13 +438,11 @@ def _probe(probe: Any, conn: Any, body: dict[str, Any], env: Any) -> None:
 
 
 def es_target(conns: dict[str, Any], connection_id: str, email: str) -> dict[str, Any] | None:
-    from application.business_flows import event_series as es
 
     return es.resolve_email_target(conns, email_connection_id=connection_id, email=email)
 
 
 def _adproject_op(arg, *, body, effects, env, facts, done, now_ms, put):
-    from application.business_flows import ad_media as am
     from application.business_flows import ad_proposals as ap
     from application.business_flows.brand_discovery import load_brand
 
@@ -503,8 +494,6 @@ def _adproject_op(arg, *, body, effects, env, facts, done, now_ms, put):
                    f"{v.cta} · {v.layout} · {v.font_preset} · {' '.join(v.brand().values())}\n"
                    f"/adproject edit {v.id} | Заголовок | Текст | Кнопка | Макет | Шрифт\n{hint}", [], rows + [[("К макетам", "cp:section:adproject")]])
     if verb in {"bind", "preview"} and body.get("business_id"):
-        from application.business_flows import event_series as es
-        from application.business_flows import visual_creatives as vc
 
         scoped = ap.business_facts(facts("event_series@v1"), body["business_id"])
         job_id = p[1] if verb == "bind" and len(p) == 2 else v.source_job_id
@@ -561,7 +550,6 @@ def _poll_job(effects, body, env, job_id, kind):
 
 
 def _adproject_render(v, p, projects, member, body, effects, env, done, now_ms, put):
-    from application.business_flows import ad_media as am
 
     formats = am.render_formats(tuple(x for x in (p[1].split(",") if len(p) > 1 else ()) if x) or ("square",))
     if v.status == "source_expired":
@@ -582,8 +570,6 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
              event_store: Any) -> Any:
     """Keep the business on the tracked envelope, including multi-fact generation transitions."""
     from application.business_flows import brand_discovery
-    from application.business_flows import event_series as es
-    from application.business_flows import visual_creatives as vc
     from runtime.handler_impl.domains.admin_ops import member_businesses
 
     member, tenant = str(body["user_id"]), str(body["tenant_id"])
@@ -698,7 +684,6 @@ class _ExecutorAdProvider:
                                            params=params, idempotency_key=key)
 
     def _checked(self, out: dict[str, Any]) -> dict[str, Any]:
-        from application.business_flows import ad_spend_guard as sg
 
         if not isinstance(out, dict):
             out = {}
@@ -714,7 +699,6 @@ class _ExecutorAdProvider:
         return dict(bundle)
 
     def read_budget(self, access_token: str, *, campaign_id: str, report_date: str, now: Any) -> Any:
-        from application.business_flows import ad_spend_guard as sg
 
         r = self._checked(self._act("read_budget", {"campaign_id": campaign_id, "report_date": report_date}))
         names = ("external_account_id", "external_campaign_id", "currency", "strategy", "report_date")
@@ -727,7 +711,6 @@ class _ExecutorAdProvider:
             raise sg.ProviderReadError("provider_readout_invalid") from exc
 
     def list_campaigns(self) -> list[dict[str, str]]:
-        from application.business_flows import ad_spend_guard as sg
 
         result = self._checked(self._act(
             "list_campaigns", {"business_id": str(self._body.get("business_id") or "")},
@@ -752,7 +735,6 @@ class _ExecutorAdProvider:
 
 def _spend_process(payloads, provider, tz, now, put, text, pre=()):
     """Run due queue operations (at most 4 per call); every provider mutation is gated by executor flags."""
-    from application.business_flows import ad_spend_guard as sg
 
     recorded: list[dict[str, Any]] = list(pre)
     for _ in range(4):
@@ -775,11 +757,9 @@ def spend_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
     """Owner-only spend / retire / video ops. All OFF by default; DecisionCore decides, only the executor acts."""
     import uuid
 
-    from application.business_flows import ad_spend_guard as sg
     from application.business_flows import admin as ad
     from application.business_flows import event_consent as ecn
     from application.business_flows import public_events as pe
-    from application.business_flows import visual_creatives as vc
 
     now = datetime.fromtimestamp(now_ms / 1000, tz=UTC)
     business_id = str(body.get("business_id") or body["tenant_id"])
