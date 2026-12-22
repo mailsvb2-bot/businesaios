@@ -331,6 +331,7 @@ class ProviderAdminRouteHandlers:
             validate_approved_campaign(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload,
                                        completion['event_campaign'], decision=decision)
         followup = completion.get('sales_followup')
+        _reject(getattr(decision, 'action', '') == 'sales_pipeline@v1' and archived_payload.get('op') in {'followup_dispatch', 'crm_followup'} and followup is None, 'sales_followup_approval_context_missing')
         if followup is not None:
             _reject(getattr(decision, 'action', '') != 'sales_pipeline@v1' or archived_payload.get('op') not in {'followup_dispatch', 'crm_followup'}, 'sales_followup_approval_decision_mismatch')
             from application.business_flows.followup_execution import validate_approved_followup

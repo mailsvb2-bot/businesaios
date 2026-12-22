@@ -262,8 +262,7 @@ def dispatch_sales_followups(done, st, op, arg, now, *, body, effects, env, tena
             except (LookupError, ValueError):
                 return "blocked"
             completion["crm_lead_id"] = lead.crm_followup_lead_id
-        if lead.source != "telegram" or lead.crm_followup_lead_id:
-            route["_sales_followup"] = completion
+        route["_sales_followup"] = completion
         delivery_key = expected_delivery_key(decision_id=env.decision.decision_id,
             correlation_id=env.decision.correlation_id, tenant_id=tenant_id,
             business_id=scope, lead=lead, track_payload=route)
