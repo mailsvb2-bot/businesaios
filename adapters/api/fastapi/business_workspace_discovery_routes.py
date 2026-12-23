@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, status
+from starlette.concurrency import run_in_threadpool
 
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
 from application.business_discovery.ingress import OwnerBusinessAssertion
@@ -140,6 +141,26 @@ def register_business_workspace_discovery_routes(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=str(exc),
             ) from exc
+
+    @router.post("/business-workspace/discovery/public-market-observations", tags=["business-workspace"])
+    async def read_public_market(request: Request) -> dict[str, Any]:
+        _, tenant_id, business_id = business_owner_scope(
+            request=request, auth_bundle=auth_bundle, required_scope="provider_control_plane",
+        )
+        body = await json_body(request)
+        if set(body) != {"query", "confirmed_public_query"} or body["confirmed_public_query"] is not True or not isinstance(body["query"], str):
+            raise HTTPException(status_code=422, detail="explicit_public_query_required")
+        from application.business_discovery.public_market_read import PublicMarketReadConflict
+
+        try:
+            return await run_in_threadpool(workspace.read_public_market, tenant_id=tenant_id, business_id=business_id,
+                query=body["query"], idempotency_key=_idempotency_key(request))
+        except PublicMarketReadConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail="public_market_observation_unavailable") from exc
 
     @router.get("/business-workspace/discovery/goals", tags=["business-workspace"])
     async def discovery_goals(request: Request) -> dict[str, Any]:

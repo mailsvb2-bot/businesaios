@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./BusinessIntelligencePanel.css";
 import { buildIntelligenceNextSteps, nextStepReadiness, openNextStepWorkflow } from "./intelligenceNextSteps.js";
 
@@ -67,7 +67,76 @@ function PatternList({ title, items, empty }) {
   return <div className="intelligence-list"><strong>{title}</strong>{items?.length ? <ul>{items.slice(0, 5).map((item) => <li key={String(item)}>{humanText(item)}</li>)}</ul> : <small>{empty}</small>}</div>;
 }
 
-export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunGoal, onPrepareAction, onOpenSurface, onLoadAdCabinet, onSyncAdCabinet, onOpenWorkflow, readinessFacts }) {
+function publicRepoUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.hostname === "github.com" && !url.username && !url.password ? url.href : null;
+  } catch { return null; }
+}
+
+export function PublicMarketObservationPanel({ enabled, tenantId, businessId, sessionKey, onObserve }) {
+  const [query, setQuery] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState("");
+  const generation = useRef(0);
+
+  useLayoutEffect(() => {
+    generation.current += 1;
+    setQuery(""); setConfirmed(false); setResult(null); setError(""); setBusy(false);
+    return () => { generation.current += 1; };
+  }, [tenantId, businessId, sessionKey, enabled]);
+
+  const changeQuery = (event) => {
+    generation.current += 1;
+    setQuery(event.target.value); setConfirmed(false); setResult(null); setError(""); setBusy(false);
+  };
+  const submit = async (event) => {
+    event.preventDefault();
+    if (!enabled || !confirmed || busy || !onObserve || query.trim().length < 3) return;
+    const token = ++generation.current;
+    setBusy(true); setError(""); setResult(null);
+    try {
+      const observed = await onObserve({ query: query.trim(), confirmed_public_query: true }, crypto.randomUUID());
+      if (token !== generation.current) return;
+      if (observed?.status !== "verified_observation" || observed?.provider !== "github_open_products"
+          || observed.tenant_id !== tenantId || observed.business_id !== businessId
+          || observed.commercial_action_executed !== false || observed.ad_spend !== false
+          || observed.summary?.evidence_kind !== "public_repository_activity"
+          || !observed.summary?.observed_at || !Array.isArray(observed.records)) {
+        throw new Error("unverified_market_observation");
+      }
+      setResult(observed);
+    } catch {
+      if (token === generation.current) setError("Источник не подтвердил наблюдение. Новые факты не показаны.");
+    } finally {
+      if (token === generation.current) setBusy(false);
+    }
+  };
+
+  return <article className="intelligence-card public-market-card" aria-labelledby="public-market-title">
+    <div><p className="eyebrow">Автономный коммерческий рост · источники</p><h3 id="public-market-title">Наблюдение за открытыми продуктами</h3></div>
+    <p className="muted-text">Бесплатное чтение публичного поиска GitHub. Оно показывает активность разработчиков и открытые продукты, а не число покупателей, продажи, прибыль или размер рынка. Реклама и сообщения не запускаются.</p>
+    <form className="public-market-form" onSubmit={submit}>
+      <label>Публичная тема поиска<input value={query} onChange={changeQuery} maxLength={120} placeholder="Например, appointment scheduling" disabled={!enabled || busy} /></label>
+      <label className="public-market-confirm"><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} disabled={!enabled || busy} /> В теме нет персональных данных или конфиденциальной информации бизнеса.</label>
+      <button className="primary small" type="submit" disabled={!enabled || !confirmed || busy || query.trim().length < 3}>{busy ? "Читаем источник…" : "Получить рыночные наблюдения"}</button>
+    </form>
+    {error ? <p className="error-box inline-error" role="alert">{error}</p> : null}
+    {result ? <div className="public-market-result" aria-live="polite">
+      <strong>Подтверждённое наблюдение · GitHub</strong>
+      <small>Время источника: {result.summary.observed_at}{result.summary.observation_replayed ? " · сохранённый результат" : ""}</small>
+      <span>Найдено публичных репозиториев: {metric(result.summary.matching_public_repositories)}. Показано: {result.records.length}{result.summary.sample_limited ? " (ограниченная выборка)" : ""}.</span>
+      {result.records.length ? <ul>{result.records.map((row, i) => <li key={row.url || i}>
+        {publicRepoUrl(row.url) ? <a href={publicRepoUrl(row.url)} target="_blank" rel="noreferrer">{row.title}</a> : <strong>{row.title}</strong>}
+        {row.description ? <p>{row.description}</p> : null}<small>Звёзды: {metric(row.stars)} · форки: {metric(row.forks)}</small>
+      </li>)}</ul> : <p>Источник подтвердил пустую выборку. Это не означает отсутствия спроса.</p>}
+    </div> : null}
+  </article>;
+}
+
+export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunGoal, onPrepareAction, onOpenSurface, onLoadAdCabinet, onSyncAdCabinet, onOpenWorkflow, readinessFacts, marketObservation }) {
   const [snapshot, setSnapshot] = useState({ analytics: null, memory: null, recentRuns: [], errors: [] });
   const [loading, setLoading] = useState(Boolean(enabled));
   const [loadError, setLoadError] = useState("");
@@ -187,6 +256,8 @@ export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunG
       {loadError ? <div className="error-box inline-error" role="alert">{loadError}</div> : null}
       {snapshot.errors.length ? <div className="intelligence-warning" role="status">Часть данных сейчас недоступна: {snapshot.errors.join(", ")}. Доступные факты показаны ниже.</div> : null}
       {loading && !snapshot.analytics && !snapshot.memory ? <div className="loading-box">Собираем факты из канонических данных бизнеса…</div> : null}
+
+      {marketObservation ? <PublicMarketObservationPanel enabled={enabled} {...marketObservation} /> : null}
 
       <article className="money-cockpit" aria-labelledby="business-money-title">
         <div className="money-cockpit-head"><div><p className="eyebrow">Деньги</p><h3 id="business-money-title">Денежные факты</h3></div><span>Последние {revenueWindowDays} дней</span></div>

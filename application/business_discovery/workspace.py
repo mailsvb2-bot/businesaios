@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from threading import RLock
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -60,6 +61,8 @@ class BusinessDiscoveryWorkspace:
         provider_observation_ingress: ProviderBusinessObservationIngress | None = None,
         legacy_onboarding_reader: LegacyOnboardingEventReader | None = None,
         legacy_onboarding_migrator: LegacyOnboardingMigrator | None = None,
+        public_market_loop_factory=None,
+        public_market_idempotency_store=None,
     ) -> None:
         if state_engine.snapshot_store is None:
             raise ValueError("canonical durable StateSnapshotStore is required")
@@ -72,6 +75,19 @@ class BusinessDiscoveryWorkspace:
             raise ValueError("legacy onboarding reader and migrator must be configured together")
         self._legacy_onboarding_reader = legacy_onboarding_reader
         self._legacy_onboarding_migrator = legacy_onboarding_migrator
+        self._public_market_loop_factory = public_market_loop_factory
+        self._public_market_idempotency_store = public_market_idempotency_store
+        self._public_market_read_lock = RLock()
+
+    def read_public_market(self, *, tenant_id: str, business_id: str, query: str, idempotency_key: str) -> dict[str, Any]:
+        if self._public_market_loop_factory is None or self._public_market_idempotency_store is None:
+            raise RuntimeError("public_market_provider_not_configured")
+        from application.business_discovery.public_market_read import observe_public_market
+
+        with self._public_market_read_lock:
+            return observe_public_market(loop=self._public_market_loop_factory(),
+                idempotency_store=self._public_market_idempotency_store, tenant_id=tenant_id,
+                business_id=business_id, query=query, idempotency_key=idempotency_key)
 
     def describe(
         self,

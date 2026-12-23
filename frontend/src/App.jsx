@@ -1809,8 +1809,10 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       {/* Late analytics must not move forms while a customer is interacting with them. */}
       <div className="route-group" data-route="ai" style={routeStyle("ai")}>
       <BusinessIntelligencePanel
-        key={data.business_id}
+        key={`${data.tenant_id}:${data.business_id}:${data.user_id}`}
         enabled={Boolean(apiKey)}
+        marketObservation={{ tenantId: data.tenant_id, businessId: data.business_id, sessionKey: apiKey,
+          onObserve: (body, key) => postJson(`${discoveryUrl}/public-market-observations`, body, { ...authHeaders, "X-Idempotency-Key": key }) }}
         initialGoal={GOALS.find((goal) => goal.value === profile.goal)?.title || "Улучшить результаты бизнеса"}
         onLoad={loadBusinessIntelligence}
         onRunGoal={runAdvisoryGoal}

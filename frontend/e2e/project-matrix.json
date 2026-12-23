@@ -95,6 +95,13 @@
       "file": "customer-imported-history.spec.js",
       "proof_mode": "source_locked_execution",
       "source_sha256": "eedb8941737750d834b22c3d2acf057c0ec07afeed44ad516311334caa701167"
+    },
+    {
+      "id": "public_market_owner_observation",
+      "title": "owner reads scoped public market evidence without inventing buyer demand",
+      "file": "public-market-observation.spec.js",
+      "proof_mode": "source_locked_execution",
+      "source_sha256": "2aee2d3a0acbe0b7be6f20933e4259c609aed8cd1d7d7bd005b222cfe78deae4"
     }
   ]
 }

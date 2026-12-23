@@ -158,3 +158,36 @@ def test_real_schedule_runs_new_observation_at_next_cadence_and_scopes_tenants(t
     assert second['records'][0]['evidence']['stars'] == 125
     assert first['idempotency_key'] != second['idempotency_key']
     assert len(fixture.calls) == 3
+
+
+def test_public_source_observation_is_separate_per_authenticated_business(tmp_path, monkeypatch):
+    from execution.market_intelligence_tenancy_scope import MarketIntelligenceTenancyScope
+    monkeypatch.setenv('DATA_DIR', str(tmp_path))
+    fixture = ProviderFixture(raw(repository(stargazers_count=123)), raw(repository(stargazers_count=124)))
+    client = build_client(tmp_path, fixture)
+    first_scope = MarketIntelligenceTenancyScope(tenant_id='market-test-a', business_id='business-a')
+    second_scope = MarketIntelligenceTenancyScope(tenant_id='market-test-a', business_id='business-b')
+    one = loop_for(client).run(request(), tenancy_scope=first_scope)
+    two = loop_for(client).run(request(), tenancy_scope=second_scope)
+    replay = loop_for(client).run(request(), tenancy_scope=first_scope)
+    assert len(fixture.calls) == 2
+    assert one['business_id'] == replay['business_id'] == 'business-a'
+    assert two['business_id'] == 'business-b'
+    assert one['records'][0]['evidence']['stars'] == replay['records'][0]['evidence']['stars'] == 123
+    assert two['records'][0]['evidence']['stars'] == 124
+    assert one['idempotency_key'] != two['idempotency_key']
+    assert replay['world_state_patch']['summary']['observation_replayed'] is True
+    assert all('business-' not in str(call[1].params) for call in fixture.calls)
+
+
+def test_claimed_business_cannot_replace_trusted_scope_or_opt_in_from_unbound_request(tmp_path, monkeypatch):
+    from execution.market_intelligence_tenancy_scope import MarketIntelligenceTenancyScope
+    monkeypatch.setenv('DATA_DIR', str(tmp_path))
+    fixture = ProviderFixture(raw(repository()))
+    loop = loop_for(build_client(tmp_path, fixture))
+    claimed = request(metadata={'business_id': 'business-b'})
+    with pytest.raises(ValueError, match='verified business scope'):
+        loop.run(claimed)
+    with pytest.raises(ValueError, match='business scope mismatch'):
+        loop.run(claimed, tenancy_scope=MarketIntelligenceTenancyScope(tenant_id='market-test-a', business_id='business-a'))
+    assert not fixture.calls
