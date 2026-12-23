@@ -55,7 +55,7 @@ def resume_hint(item: Mapping[str, Any]) -> dict[str, object]:
     return {
         'execution_id': text(item.get('subject_id') or item.get('execution_id')) or None,
         'decision_id': text(item.get('decision_id') or metadata.get('decision_id')) or None,
-        'action_name': action_name or None, 'business_id': text(safe_dict(metadata.get('approval_resume_context')).get('business_id') or metadata.get('business_id')) or None,
+        'action_name': action_name or None, 'business_id': approval_business_id(item) or None,
         'approval_id': text(item.get('approval_id')) or None,
         'override_id': text(item.get('override_id')) or None,
         'subject_fingerprint': text(item.get('subject_fingerprint') or metadata.get('subject_fingerprint')) or None,
@@ -302,9 +302,10 @@ _OWNER_RISK = {'budget_change': 'high', 'strategic_change': 'high', 'rollback': 
                'outbound': 'medium', 'execution': 'medium', 'internal_write': 'low', 'safe_read': 'low'}
 
 
-def _record_business_id(row: Mapping[str, Any]) -> str:
+def approval_business_id(row: Mapping[str, Any]) -> str | None:
     metadata = safe_dict(row.get('metadata'))
-    return text(safe_dict(metadata.get('approval_resume_context')).get('business_id') or metadata.get('business_id'))
+    scopes = {text(scope) for scope in (row.get('business_id'), metadata.get('business_id'), safe_dict(metadata.get('approval_resume_context')).get('business_id'), safe_dict(metadata.get('decision_provenance')).get('business_id')) if text(scope)}
+    return next(iter(scopes)) if len(scopes) == 1 else (None if scopes else '')
 
 
 def owner_decision_card(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -334,16 +335,16 @@ def owner_decision_card(row: Mapping[str, Any]) -> dict[str, Any]:
         'dual_control': dual,
         'created_at': text(row.get('created_at')) or None,
         'expires_at': safe_iso(row.get('expires_at')),
-        'business_id': _record_business_id(row) or None,
+        'business_id': approval_business_id(row) or None,
         'is_message_send': text(row.get('action_name') or metadata.get('action_name')).endswith('.message_send'),
     }
 
 
 def owner_decision_inbox(payload: Mapping[str, Any], *, business_id: str) -> dict[str, Any]:
-    """Open approvals of this business (plus tenant-wide ones); other businesses never leak."""
+    """Open approvals with the requested exact business scope; unbound is not a business."""
     wanted = text(business_id)
     cards = [owner_decision_card(row) for row in tuple(payload.get('records') or ())
-             if text(row.get('status')) == 'requested' and _record_business_id(row) in {'', wanted}]
+             if text(row.get('status')) == 'requested' and approval_business_id(row) == wanted]
     cards.sort(key=lambda card: (card['expires_at'] is None, card['expires_at'] or '', card['created_at'] or ''))
     return {'business_id': wanted or None, 'count': len(cards), 'cards': cards,
             'decide_endpoint': '/control-plane/approvals/{approval_id}/decide', 'outcomes': ['approve', 'reject']}

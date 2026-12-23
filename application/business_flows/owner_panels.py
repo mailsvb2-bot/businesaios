@@ -146,15 +146,8 @@ def _money(by_cur: dict[str, int], empty: str) -> str:
     return ", ".join(rows) or empty
 
 
-def journey_text(
-    *,
-    leads: int,
-    slots: dict[str, Any],
-    attendance: dict[tuple[str, str], str],
-    payments: list[Any],
-    camps: dict[str, Any],
-    reactivated: int,
-) -> str:
+def journey_text(*, leads: int, slots: dict[str, Any], attendance: dict[tuple[str, str], str],
+                 payments: list[Any], camps: dict[str, Any], reactivated: int) -> str:
     """Donor ``_native_journey_text``; source attribution = promotion links (verified opens/bookings)."""
     booked = [s for s in slots.values() if s.customer_id]
     came = sum(1 for v in attendance.values() if v == "attended")
@@ -208,65 +201,37 @@ def _https_env(name: str) -> str:
 def ad_channels(*, yandex_ready: bool) -> tuple[AdChannel, ...]:
     """Donor ``ad_channel_directory.advertising_channels`` (readiness injected by the runtime)."""
     return (
-        AdChannel(
-            "yandex_direct",
-            "Яндекс Директ",
-            "managed_oauth",
-            "https://direct.yandex.ru/",
+        AdChannel("yandex_direct", "Яндекс Директ", "managed_oauth", "https://direct.yandex.ru/",
             "Полноценное подключение рекламного кабинета через OAuth. "
-            "Система не получает пароль и не запускает расходы без отдельного согласия.",
-            yandex_ready,
-        ),
-        AdChannel(
-            "vk_ads",
-            "VK Реклама",
-            "external_connector",
-            _https_env("BUSINESAIOS_VK_ADS_CONNECT_URL"),
+            "Система не получает пароль и не запускает расходы без отдельного согласия.", yandex_ready),
+        AdChannel("vk_ads", "VK Реклама", "external_connector", _https_env("BUSINESAIOS_VK_ADS_CONNECT_URL"),
             "Рекламный канал выделен отдельно. Пока коннектор не подтверждён API-авторизацией, "
-            "кабинет не помечается как подключённый.",
-        ),
-        AdChannel(
-            "telegram_ads",
-            "Telegram Ads",
-            "external_console",
-            "https://ads.telegram.org/",
-            "Официальный рекламный кабинет Telegram. Открытие кабинета не считается API-подключением.",
-        ),
-        AdChannel(
-            "other",
-            "Другой рекламный сервис",
-            "connector_required",
-            _https_env("BUSINESAIOS_OTHER_AD_CONNECT_URL"),
+            "кабинет не помечается как подключённый."),
+        AdChannel("telegram_ads", "Telegram Ads", "external_console", "https://ads.telegram.org/",
+            "Официальный рекламный кабинет Telegram. Открытие кабинета не считается API-подключением."),
+        AdChannel("other", "Другой рекламный сервис", "connector_required", _https_env("BUSINESAIOS_OTHER_AD_CONNECT_URL"),
             "Точка расширения для агентского кабинета, рекламной сети или другого провайдера. "
-            "Подключение появится после настройки безопасной интеграции с этим сервисом.",
-        ),
+            "Подключение появится после настройки безопасной интеграции с этим сервисом."),
     )
 
 
 def ad_channel(key: str, *, yandex_ready: bool) -> AdChannel:
     k = str(key or "").strip().lower()
-    for ch in ad_channels(yandex_ready=yandex_ready):
-        if ch.key == k:
-            return ch
+    if (ch := next((c for c in ad_channels(yandex_ready=yandex_ready) if c.key == k), None)) is not None:
+        return ch
     raise ValueError("неизвестный рекламный канал")
 
 
 def ad_channels_text(*, yandex_ready: bool) -> str:
     """Donor ``_ad_channels_message`` (no active-connection probe: never claims «подключён»)."""
     y = "➕ можно подключить" if yandex_ready else "⚪ подключение пока не активировано"
-    return "\n".join(
-        [
-            "📣 Рекламные каналы",
-            "",
-            f"• Яндекс Директ — {y}",
-            "• VK Реклама — отдельный рекламный кабинет",
-            "• Telegram Ads — официальный внешний кабинет",
-            "• Другой рекламный сервис — через отдельное подключение",
-            "",
-            "Мессенджер и рекламный кабинет — разные подключения. Система не показывает «подключено» без подтверждённой "
-            "связи с кабинетом.",
-            "Подробнее: /ad_channel yandex_direct|vk_ads|telegram_ads|other",
-        ]
+    return (
+        f"📣 Рекламные каналы\n\n• Яндекс Директ — {y}\n"
+        "• VK Реклама — отдельный рекламный кабинет\n"
+        "• Telegram Ads — официальный внешний кабинет\n"
+        "• Другой рекламный сервис — через отдельное подключение\n\n"
+        "Мессенджер и рекламный кабинет — разные подключения. Система не показывает «подключено» без подтверждённой "
+        "связи с кабинетом.\nПодробнее: /ad_channel yandex_direct|vk_ads|telegram_ads|other"
     )
 
 

@@ -23,18 +23,15 @@ DAY_MS = 24 * HOUR_MS
 GRACE_MS = 36 * HOUR_MS
 DEFAULT_WARMUP_DAYS = (3, 1)
 MAX_TEXT = 1000
-FOLLOWUP_STAGES = {
-    "attended_unpaid": ((1, HOUR_MS), (2, 24 * HOUR_MS), (3, 48 * HOUR_MS)),
-    "no_show": ((1, HOUR_MS), (2, 24 * HOUR_MS)),
-}
+FOLLOWUP_STAGES = {"attended_unpaid": ((1, HOUR_MS), (2, 24 * HOUR_MS), (3, 48 * HOUR_MS)),
+    "no_show": ((1, HOUR_MS), (2, 24 * HOUR_MS))}
 SEGMENT_LABEL = {"attended_unpaid": "были на встрече", "no_show": "не пришли"}
 _FOLLOWUP_TEMPLATES = {
     ("attended_unpaid", 1): "Спасибо, что были на «{title}».\n\nПродолжить и посмотреть предложение: {offer}",
     ("attended_unpaid", 2): "Напомню о продолжении темы «{title}» без искусственной срочности. Подробности: {offer}",
     ("attended_unpaid", 3): "Это последнее сообщение в серии после «{title}». Если захотите продолжить позже: {offer}",
     ("no_show", 1): "Вы записывались на «{title}», но участие не подтвердилось. Если тема актуальна: {offer}",
-    ("no_show", 2): "Это последнее напоминание по записи на «{title}»: {offer}",
-}
+    ("no_show", 2): "Это последнее напоминание по записи на «{title}»: {offer}"}
 _WARMUP_TEMPLATE = "До «{title}» осталось {days}. Подготовьте вопросы — разберём их на встрече."
 _UNSAFE = re.compile(r"https?://|www\.|t\.me/|@\w{4,}|\b(купи|оплат|скидк|промокод)", re.IGNORECASE)
 
@@ -167,8 +164,7 @@ def previews(st: State) -> list[str]:
         for stage, offset in stages:
             text, src = _template(st, "followup", segment, stage)
             rows.append(
-                f"followup {segment} {stage} (+{offset // HOUR_MS} ч, {SEGMENT_LABEL[segment]}) [{src}]: {text}"
-            )
+                f"followup {segment} {stage} (+{offset // HOUR_MS} ч, {SEGMENT_LABEL[segment]}) [{src}]: {text}")
     return rows
 
 
@@ -178,14 +174,7 @@ def followup_allowed(st: State, segment: str) -> bool:
 
 
 def followup_settings(st: State, arg: str) -> dict[str, Any]:
-    """Donor set_business_event_followups_enabled / _segment_enabled.
-
-    ``on|off`` toggles the whole series; ``<segment> on|off`` one audience group.
-    Turning something off takes effect immediately for every not-yet-sent message,
-    because due_messages consults these settings at dispatch time (donor cancels the
-    pending outbox rows). The last enabled group cannot be turned off while the series
-    is on — turn the series off instead.
-    """
+    """Toggle all or one segment at dispatch time. Keep at least one segment while enabled."""
     parts = str(arg or "").split()
     if len(parts) == 1 and parts[0] in ("on", "off"):
         on = parts[0] == "on"
@@ -232,14 +221,8 @@ def due_messages(st: State, slots: dict[str, Any], *, now_ms: int, offer_url: st
             at, key = end + offset, stable_id("follow", slot.slot_id, slot.customer_id, segment, stage)
             if at <= now_ms <= at + GRACE_MS and key not in st.sent:
                 text = _template(st, "followup", segment, stage)[0].format(title=slot.title, offer=offer_url)
-                out.append(
-                    {
-                        "key": key,
-                        "to": slot.customer_id,
-                        "kind": "followup",
-                        "text": text + "\n\nОтписаться: /offers_off",
-                    }
-                )
+                out.append({"key": key, "to": slot.customer_id, "kind": "followup",
+                        "text": text + "\n\nОтписаться: /offers_off"})
                 break  # one follow-up per participant per run
     return out
 
@@ -292,23 +275,9 @@ def event_visual_idempotency_key(*, event_id: str, stage: str, message_key: str)
     return f"event:{str(event_id).strip()}:{stage}:{key}:image:v1"
 
 
-__all__ = [
-    "CANON_EVENT_SERIES_FLOW",
-    "State",
-    "consent",
-    "due_messages",
-    "followup_allowed",
-    "followup_settings",
-    "followup_status",
-    "mark_attendance",
-    "parse_warmup_days",
-    "previews",
-    "replay",
-    "reset_text",
-    "safe_warmup_text",
-    "segment_of",
-    "set_text",
-]
+__all__ = ["CANON_EVENT_SERIES_FLOW", "State", "consent", "due_messages", "followup_allowed", "followup_settings",
+    "followup_status", "mark_attendance", "parse_warmup_days", "previews", "replay", "reset_text",
+    "safe_warmup_text", "segment_of", "set_text"]
 
 
 # --- event visual assets, media dispatch and stage-visual preparation (ports of event_content_assets,

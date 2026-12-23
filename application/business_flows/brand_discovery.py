@@ -7,6 +7,7 @@ module itself opens no sockets. Logos are evidence only and are never persisted.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import re
@@ -15,6 +16,8 @@ from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+
+from application.business_flows.ad_media import FONT_PRESETS, font_preset
 
 MAX_HTML = 524_288
 MAX_REDIRECTS = 3
@@ -27,7 +30,7 @@ _VOCAB = (
     (("натурал", "natural", "organic"), "natural"), (("технолог", "tech", "digital"), "technology"),
     (("эксперт", "expert", "professional"), "expert"), (("дружелюб", "friendly", "human"), "human"),
 )
-FIELDS = ("display_name", "visual_keywords", "primary_color", "accent_color", "text_color")
+FIELDS = ("display_name", "visual_keywords", "primary_color", "accent_color", "text_color", "font_preset")
 
 
 class BrandDiscoveryError(ValueError):
@@ -42,6 +45,7 @@ class Brand:
     primary_color: str | None = None
     accent_color: str | None = None
     text_color: str | None = None
+    font_preset: str = "auto"
 
 
 class _Parser(HTMLParser):
@@ -169,7 +173,8 @@ def validate_public(url: str, resolve: Callable[[str], Iterable[str]]) -> str:
         raise BrandDiscoveryError("brand_website_dns_empty")
     for a in addrs:
         try:
-            ok = ipaddress.ip_address(a).is_global
+            ip = ipaddress.ip_address(a)
+            ok = ip.is_global and not ip.is_multicast and not getattr(ip, "ipv4_mapped", None)
         except ValueError as exc:
             raise BrandDiscoveryError("brand_website_dns_invalid") from exc
         if not ok:
@@ -261,6 +266,7 @@ def save_brand(brand: Brand) -> dict[str, Any]:
     """``brand_saved`` fact written only after owner confirmation of a suggestion."""
     if not str(brand.business_id or "").strip():
         raise BrandDiscoveryError("brand_business_required")
+    font_preset(brand.font_preset)
     for name in ("primary_color", "accent_color", "text_color"):
         value = getattr(brand, name)
         if value is not None and _color(value) is None:
@@ -278,7 +284,7 @@ def load_brand(facts: Iterable[dict[str, Any]], business_id: str) -> Brand:
             out = Brand(business_id=business_id, display_name=str(b.get("display_name") or ""),
                         visual_keywords=tuple(str(k) for k in b.get("visual_keywords") or ()),
                         primary_color=b.get("primary_color"), accent_color=b.get("accent_color"),
-                        text_color=b.get("text_color"))
+                        text_color=b.get("text_color"), font_preset=b.get("font_preset") or "auto")
     return out
 
 
@@ -286,5 +292,92 @@ def prompt_context(brand: Brand) -> str:
     parts = [f"Brand: {brand.display_name}." if brand.display_name else "",
              ("Visual keywords: " + ", ".join(brand.visual_keywords) + ".") if brand.visual_keywords else "",
              ("Palette: " + ", ".join(c for c in (brand.primary_color, brand.accent_color) if c) + ".")
-             if brand.primary_color or brand.accent_color else ""]
+             if brand.primary_color or brand.accent_color else "",
+             f"Text color: {brand.text_color}." if brand.text_color else "",
+             f"Typography: {brand.font_preset}." if brand.font_preset != "auto" else ""]
     return " ".join(p for p in parts if p) or "Brand: neutral."
+
+
+_FONTS = dict(zip(("авто", "современный", "строгий", "дружелюбный", "премиальный", "редакционный", "элегантный", "жирный рекламный"),
+                  FONT_PRESETS, strict=True))
+_LABELS = dict(zip(("название", "стиль", "основной", "акцент", "текст", "шрифт"), FIELDS, strict=True))
+_ALIASES = {"имя": "название", "визуальный стиль": "стиль", "основной цвет": "основной", "акцентный": "акцент",
+            "акцентный цвет": "акцент", "цвет текста": "текст", "шрифт по умолчанию": "шрифт"}
+
+
+def _manual(current: Brand, arg: str) -> Brand:
+    updates: dict[str, Any] = {}
+    for part in re.split(r"[|\n]", arg):
+        label, _, value = part.partition(":")
+        label, value = label.strip().casefold(), " ".join(value.split())
+        key = _LABELS.get(_ALIASES.get(label, label))
+        if not key or key in updates or not value or len(value) > 120 or "\x00" in value:
+            raise BrandDiscoveryError("Проверьте поля и значения в /brand")
+        if key.endswith("_color"):
+            if not _color(value):
+                raise BrandDiscoveryError("Укажите цвет в формате #112233")
+            value = value.upper()
+        if key == "font_preset":
+            value = _FONTS.get(value.casefold(), value.casefold())
+            if value not in _FONTS.values():
+                raise BrandDiscoveryError("Доступные шрифты — " + ", ".join(_FONTS))
+        updates[key] = value
+        if key == "visual_keywords":
+            words = tuple(dict.fromkeys(w.strip() for w in re.split("[,;]", value) if w.strip()))
+            if not 1 <= len(words) <= 12:
+                raise BrandDiscoveryError("Укажите от 1 до 12 характеристик стиля")
+            updates[key] = words
+    return replace(current, **updates)
+
+
+def _describe(brand: Brand) -> str:
+    values = save_brand(brand)["brand"]
+    values["visual_keywords"] = ", ".join(brand.visual_keywords)
+    return "\n".join(f"{label.capitalize()} — {values[key] or 'не задано'}" for label, key in _LABELS.items())
+
+
+def brand_screen(facts: list[dict], business: str, member: str, arg: str, *, discover_site=None) -> tuple[str, dict | None, list]:
+    """One outstanding preview per owner. A confirmed edit invalidates all older previews."""
+    current = load_brand(facts, business)
+    rows = [[("🖼 Создать изображение", "cps:open"), ("⬅️ Управление", "cpm:manage")]]
+    scope = hashlib.sha256(json.dumps([business, member, save_brand(current)], sort_keys=True).encode()).hexdigest()[:20]
+    if not arg:
+        fonts = [(("✓ " if font == current.font_preset else "") + label, f"cpb:font:{font}:{scope}")
+                 for label, font in _FONTS.items()]
+        rows[:0] = [fonts[i:i+2] for i in range(0, len(fonts), 2)]
+        return (f"🎨 Фирменный стиль · {business}\n{_describe(current)}\n\n"
+                "Получите предложение с сайта — /brand https://example.org\n"
+                "Измените нужные поля одной командой, например\n"
+                "/brand Название: Лада | Стиль: свет, минимализм | Основной: #112233 | "
+                "Акцент: #AABBCC | Текст: #FFFFFF | Шрифт: современный", None, rows)
+    last = next((f for f in reversed(facts) if f.get("business_id") == business and
+                 (f.get("step") == "brand_saved" or (f.get("member_id") == member and
+                  f.get("step") in {"brand_suggested", "brand_cancelled"}))), {})
+    verb, _, token = arg.partition(" ")
+    if verb in {"apply", "cancel"}:
+        if not token or last.get("step") != "brand_suggested" or last.get("token") != token:
+            raise BrandDiscoveryError("Предпросмотр устарел. Откройте /brand")
+        if verb == "cancel":
+            return "Изменения отменены.", {"step": "brand_cancelled", "business_id": business, "member_id": member}, rows
+        saved = save_brand(load_brand([{**last, "step": "brand_saved"}], business))
+        return "Стиль сохранён для новых изображений. Для подготовки к вебинару замените ID события в команде\n/event_content ID | warmup | text_with_image", saved, rows
+    if verb == "font":
+        font, _, binding = token.partition(" ")
+        if binding != scope:
+            raise BrandDiscoveryError("Выбор устарел. Откройте /brand")
+        arg = "Шрифт: " + font
+    if arg.lower().startswith("https://") and discover_site:
+        try:
+            proposal = discover_site(url=normalize_url(arg), current=current)
+        except (RuntimeError, ValueError, OSError):
+            return "Не удалось прочитать публичную страницу HTTPS. Проверьте адрес и доступ к сети или заполните /brand вручную.", None, rows
+        if not proposal.get("has_changes"):
+            return "Новых параметров стиля на странице не найдено.", None, rows
+        candidate = load_brand([{**proposal, "step": "brand_saved"}], business)
+    else:
+        candidate = _manual(current, arg)
+    profile = save_brand(candidate)["brand"]
+    token = hashlib.sha256(json.dumps([business, member, len(facts), profile], sort_keys=True).encode()).hexdigest()[:20]
+    rows.insert(0, [("✅ Применить", f"cpb:apply:{token}"), ("Отмена", f"cpb:cancel:{token}")])
+    return (f"Предпросмотр · {business}\n{_describe(candidate)}",
+            {"step": "brand_suggested", "business_id": business, "member_id": member, "brand": profile, "token": token}, rows)

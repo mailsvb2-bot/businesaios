@@ -71,7 +71,15 @@ class MarketingEffectsMixin:
                 notification = {"ok": False, "error": exc.__class__.__name__}
         return {"ok": True, "status": "verified", "copy": payload, "notification": notification, "router_evidence": evidence}
 
-    def generate_visual_creative(self, *, decision_id: str, correlation_id: str, tenant_id: str, user_id: str, kind: str, prompt: str, country_code: str = "", preferred_provider: str = "", aspect_ratio: str = "1:1", duration_seconds: int = 5, negative_prompt: str = "", reference_url: str = "", brand_context: str = "", wait_seconds: int = 0, visual_direction: dict[str, Any] | None = None, seed: int | None = None, variants: int = 1, overlay: dict[str, Any] | None = None) -> dict[str, Any]:
+    def discover_visual_brand(self, *, tenant_id, business_id, user_id, decision_id, correlation_id, url, current):
+        from runtime._internal.http_transport import brand_page
+
+        assert_called_from_executor()
+        self._visual_tenant(tenant_id, "discover_visual_brand")
+        _visual_identity(decision_id=decision_id, correlation_id=correlation_id, user_id=user_id)
+        return brand_page(url, business_id=business_id, current=current)
+
+    def generate_visual_creative(self, *, decision_id: str, correlation_id: str, tenant_id: str, user_id: str, kind: str, prompt: str, country_code: str = "", preferred_provider: str = "", aspect_ratio: str = "1:1", duration_seconds: int = 5, negative_prompt: str = "", reference_url: str = "", brand_context: str = "", wait_seconds: int = 0, visual_direction: dict[str, Any] | None = None, seed: int | None = None, variants: int = 1, overlay: dict[str, Any] | None = None, frozen_prompt: bool = False) -> dict[str, Any]:
         assert_called_from_executor()
         tenant = self._visual_tenant(tenant_id, "generate_visual_creative")
         decision, correlation, user = _visual_identity(decision_id=decision_id, correlation_id=correlation_id, user_id=user_id)
@@ -83,7 +91,7 @@ class MarketingEffectsMixin:
             if blocked is not None:
                 return blocked
         owner_context = f"{visual_prompt} {brand_context}"
-        if visual_direction is None and "before" in (scene := scene_from_text(visual_prompt)):
+        if not frozen_prompt and visual_direction is None and "before" in (scene := scene_from_text(visual_prompt)):
             visual_direction = scene
         if visual_direction is not None:
             visual_prompt = visual_direction_prompt(visual_direction, owner_context=owner_context)

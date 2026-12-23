@@ -67,12 +67,13 @@ class ProviderAdminService:
     runtime_observability: ProviderRuntimeObservability = field(default_factory=ProviderRuntimeObservability)
     connector_quota_guard: ConnectorQuotaGuard | None = None
     customer_event_store: Any | None = None
+    programs: Any | None = None
     def _live_transports(self):
         if self.provider_media is None:
             return build_provider_vendor_transports(self.secret_vault)
         return build_provider_vendor_transports(self.secret_vault, media_preparation=self.provider_media)
     def _live_sync_runtime(self) -> ProviderLiveSyncRuntime:
-        return ProviderLiveSyncRuntime(self.secret_vault, transports=self._live_transports(), audit_recorder=self.audit_recorder, observability=self.runtime_observability, connector_quota_guard=self.connector_quota_guard)
+        return ProviderLiveSyncRuntime(self.secret_vault, transports=self._live_transports(), audit_recorder=self.audit_recorder, observability=self.runtime_observability, connector_quota_guard=self.connector_quota_guard, customer_event_store=self.customer_event_store, programs=self.programs)
     def provider_runtime_metrics_truth(self, *, tenant_id: str, provider_key: str, window_seconds: int = 3600) -> dict[str, object]:
         self.provider_registry.get(provider_key)
         return self.runtime_observability.provider_truth(tenant_id=require_tenant_id(tenant_id), provider_key=str(provider_key).strip(), window_seconds=window_seconds)

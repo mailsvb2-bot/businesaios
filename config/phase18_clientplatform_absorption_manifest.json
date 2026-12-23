@@ -110,10 +110,15 @@
       "id": "event.landing.lifecycle",
       "status": "mapped",
       "canonical_owner": "application.public_site.EventLandingRegistry",
-      "source_of_truth": "canonical Business Event Spine + EventFactLifecycleWriter + canonical idempotency owner",
+      "source_of_truth": "Business Event Spine and EventFactLifecycleWriter for pages and web registrations. Linked webinars read the same business's event_series@v1 schedule, room, offer and cancellation as the bot.",
       "evidence": [
         "application/public_site/event_landing_registry.py",
         "application/public_site/landing_content.py",
+        "application/business_flows/public_events.py",
+        "application/business_flows/event_owner_flow.py",
+        "application/business_flows/event_consent.py",
+        "runtime/handler_impl/domains/public_event_ops.py",
+        "tests/integration/api/test_phase18_webinar_participant_journey.py",
         "tests/unit/application/public_site/test_event_landing_registry_phase18.py"
       ],
       "runtime_dependency_removed": false,
@@ -125,7 +130,7 @@
       "id": "event.landing.owner_preview_publish",
       "status": "mapped",
       "canonical_owner": "application.public_site + authenticated owner Business Workspace",
-      "source_of_truth": "one EventLandingRegistry projected to authenticated owner routes and read-only public published snapshot",
+      "source_of_truth": "One EventLandingRegistry projects to authenticated owner routes, a read-only public snapshot and ticket-scoped registration actions. Web reminder consent is separate from commercial delivery.",
       "evidence": [
         "adapters/api/fastapi/business_workspace_event_landing_routes.py",
         "adapters/api/fastapi/public_site_routes.py",
@@ -135,6 +140,7 @@
         "frontend/src/EventLandingWorkspace.jsx",
         "frontend/src/PublicEventLanding.jsx",
         "frontend/src/EventLandingWorkspace.css",
+        "frontend/e2e/event-landing-journey.spec.js",
         "frontend/src/main.jsx",
         "tests/unit/application/test_frontend_owner_workspace_contract.py"
       ],
@@ -315,7 +321,7 @@
       "id": "commerce.program_builder_delivery",
       "status": "mapped",
       "canonical_owner": "application.commerce.phase18_program_publication_registry.ProgramPublicationRegistry + EventFactLifecycleWriter",
-      "source_of_truth": "BusinessFactV1 program.published/draft.* and program.enrollment_created in canonical EventStore; resumable owner drafts, atomic publication and idempotent customer-bound enrollment pending verified delivery. Provider delivery/progress completion remain unported",
+      "source_of_truth": "BusinessFactV1 program.published/draft.* and program.enrollment_created in canonical EventStore; resumable paid and free drafts, customer-bound enrollment, ordered HTTPS lesson links, provider acceptance and owner-attested completion. Private file ingestion and recipient delivery remain unproven",
       "evidence": [
         "application/commerce/phase18_program_publication_registry.py",
         "application/commerce/phase18_program_lesson_delivery.py",
@@ -357,10 +363,14 @@
     },
     {
       "id": "platform.directory_access_review",
-      "status": "inventory",
-      "canonical_owner": null,
-      "source_of_truth": null,
-      "evidence": [],
+      "status": "mapped",
+      "canonical_owner": "existing control-plane AdminRouteHandlers + CTALandingIntakeService directory; OrganizationProjector and canonical role grants",
+      "source_of_truth": "registered active tenancy + Organization facts + admin_role_set facts + existing onboarding and directory audit ledger",
+      "evidence": [
+        "tests/integration/api/test_platform_directory_access_review.py",
+        "frontend/e2e/platform-directory-journey.spec.js",
+        "docs/migrations/phase18_canonical_consolidation_20261013.md"
+      ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "inventory",
       "pr472_claimed_runtime_dependency_removed": false,
@@ -399,14 +409,30 @@
     },
     {
       "id": "messaging.broadcast_publication_cohorts",
-      "status": "inventory",
-      "canonical_owner": null,
-      "source_of_truth": null,
-      "evidence": [],
+      "status": "mapped",
+      "canonical_owner": "application.business_flows.event_consent + public_events + event_channels + event_series",
+      "source_of_truth": "event_series@v1 records registration, channel verification, commercial consent, attendance, offer requests, payments and business-wide pauses by cohort or channel. A registration-bound offer request counts once in the funnel and does not prove a site visit or purchase. The organizer previews and confirms unpaid cohorts. VK and MAX recheck eligibility on approval, queue retries and before provider writes. Telegram checks at dispatch. Pending messages are excluded from confirmed counts.",
+      "evidence": [
+        "application/business_flows/event_consent.py",
+        "application/business_flows/event_channels.py",
+        "application/business_flows/public_events.py",
+        "application/business_flows/event_owner_flow.py",
+        "runtime/handler_impl/domains/public_event_ops.py",
+        "entrypoints/api/provider_admin_route_handlers.py",
+        "runtime/business_autonomy/provider_runtime_write_guard.py",
+        "runtime/business_autonomy/provider_queue_execution.py",
+        "runtime/business_autonomy/provider_live_sync_runtime.py",
+        "tests/unit/business_flows/test_event_consent.py",
+        "tests/unit/business_flows/test_event_campaign_delivery.py",
+        "tests/unit/business_flows/test_public_event_ops.py"
+      ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "inventory",
       "pr472_claimed_runtime_dependency_removed": false,
-      "integration_missing_evidence": []
+      "integration_missing_evidence": [
+        "Live Telegram, VK and MAX delivery receipts for approved webinar campaigns",
+        "Concurrent withdrawal and dispatch with multiple PostgreSQL workers"
+      ]
     },
     {
       "id": "support.audited_access_session",
@@ -634,14 +660,22 @@
     },
     {
       "id": "content.production_workspace",
-      "status": "inventory",
-      "canonical_owner": null,
-      "source_of_truth": null,
-      "evidence": [],
+      "status": "mapped",
+      "canonical_owner": "application.business_flows.brand_discovery + event_series + visual_creatives + publications",
+      "source_of_truth": "event_series@v1 brand and generation receipts, business_admin@v1 publication facts",
+      "evidence": [
+        "application/business_flows/brand_discovery.py",
+        "application/business_flows/publications.py",
+        "runtime/handler_impl/domains/public_event_ops.py",
+        "tests/unit/business_flows/test_brand_discovery.py",
+        "tests/unit/business_flows/test_publications.py"
+      ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "inventory",
       "pr472_claimed_runtime_dependency_removed": false,
-      "integration_missing_evidence": []
+      "integration_missing_evidence": [
+        "Website brand import in owner UI, editable ad default composition and live channel delivery parity"
+      ]
     },
     {
       "id": "recovery.encrypted_backup_dr_evidence",
@@ -754,7 +788,9 @@
       "canonical_owner": "runtime.handler_impl.domains.business_flow_ops",
       "source_of_truth": "event_store:bookings@v1",
       "evidence": [
-        "bookings@v1"
+        "bookings@v1",
+        "tests/unit/business_flows/test_bookings_flow.py",
+        "tests/unit/business_flows/test_customer_bot_policy_context.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": null,
@@ -770,14 +806,16 @@
       "canonical_owner": "runtime.handler_impl.domains.business_flow_ops",
       "source_of_truth": "event_store:bookings@v1",
       "evidence": [
-        "bookings@v1"
+        "bookings@v1",
+        "tests/unit/business_flows/test_bookings_flow.py",
+        "tests/unit/business_flows/test_customer_bot_policy_context.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": null,
       "pr472_claimed_runtime_dependency_removed": null,
       "integration_missing_evidence": [
         "orders/courses in cabinet",
-        "inline keyboard menu"
+        "live native Telegram/VK/MAX customer button delivery, MAX native feature flag and provider acknowledgements"
       ]
     },
     {

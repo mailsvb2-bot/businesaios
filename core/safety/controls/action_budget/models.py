@@ -208,7 +208,7 @@ def is_routine_reply(action: str, payload: Mapping[str, Any]) -> bool:
     return _zero_cost(payload)
 
 # Read projection accounting never substitutes for authorization or other controls.
-_READ_COCKPIT = frozenset({"menu", "work", "today", "bookings", "growth", "growth-now", "partners", "ladder", "manage", "messengers", "connections", "switch", "growth-an", "money", "services", "calendar", "customers", "customer", "cust-time", "events", "automation", "settings",
+_READ_COCKPIT = frozenset({"catalog", "control", "access", "reports", "advertising", "content", "distribution", "menu", "work", "today", "bookings", "growth", "growth-now", "partners", "ladder", "manage", "messengers", "connections", "switch", "growth-an", "money", "services", "calendar", "customers", "customer", "cust-time", "events", "automation", "settings",
     "team", "member", "sales", "sales-recent", "sales-actions", "sales-handoffs", "sales-lead", "prices", "payments", "pay-refund", "growth-report", "bk-open", "bk-months", "bk-dates", "bk-times", "bk-dur", "ev-conduct", "ev-texts"})
 _READ_FIELDS = frozenset({"tenant_id", "business_id", "user_id", "actor_id", "op", "arg", "callback_query_id",
     "product_id", "domain", "product_version", "goal_id", "autonomy_tier", "idempotency_key", "world_model_meta", "meta", "estimated_cost"})

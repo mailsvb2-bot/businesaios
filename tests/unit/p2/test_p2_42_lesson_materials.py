@@ -60,3 +60,12 @@ def test_ui_edits_materials_inside_each_lesson_behind_flag():
     assert "VITE_BAI_PROGRAM_LESSON_MATERIALS" in ui and "Материалы урока" in ui
     assert 'KINDS.filter(([kind]) => kind !== "audio")' in ui
     assert "lessons: lessons.map(lessonPayload)" in ui and "const raw = lessons.map(lessonPayload);" in ui
+
+
+@pytest.mark.parametrize("ref", ["asset-1", "file:///etc/hosts", "http://example.org/v", "https://a:b@example.org/v",
+                                "https://example.org:65536/v", "https://[bad", "https://example.org/ hello",
+                                "https://example.org\\@evil.invalid"])
+def test_opaque_or_unsafe_material_blocks_entire_message(ref):
+    item = dict(content_kind="video", content_ref=ref)
+    assert not ProgramPublicationRegistry.supports_lesson_message(item)
+    assert not ProgramPublicationRegistry.supports_lesson_message(dict(content_kind="text", content_ref="Hi", materials=[item]))

@@ -6,14 +6,18 @@ snapshots, normalise navigation (parent Back + Home). Delivery is the executor's
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
+from functools import cache
+from pathlib import Path
 from typing import Any
 
 from application.business_flows import cockpit_booking as _cb
 from application.business_flows import cockpit_events as _ce
 from application.business_flows import cockpit_money as _cm
 from application.business_flows import cockpit_sales as _cs
+from application.business_flows import customer_timeline as ct
 
 PREFIX = "cpm:"
 PAGE_SIZE = 6
@@ -22,35 +26,14 @@ HOME = ("🏠 Главное меню", "cpm:menu")
 _ADD_TIME = ("🕒 Добавить свободное время", "cpm:bk-open")
 
 # screen -> parent screen (donor _NATIVE_PARENT_COMMANDS, limited to screens this port renders)
-PARENTS: dict[str, str] = {
-    "work": "cpm:menu",
-    "today": "cpm:work",
-    "bookings": "cpm:work",
-    "growth": "cpm:menu",
-    "growth-now": "cpm:growth",
-    "partners": "cpm:growth",
-    "ladder": "cpm:growth",
-    "manage": "cpm:menu",
-    "messengers": "cpm:manage",
-    "connections": "cpm:manage",
-    "switch": "cpm:messengers",
-    "growth-an": "cpm:growth",
-    "money": "cpm:work",
-    "services": "cpm:manage",
-    "calendar": "cpm:work",
-    "customers": "cpm:work",
-    "customer": "cpm:customers:0",
-    "cust-time": "cpm:customers:0",
-    "events": "cpm:work",
-    "automation": "cpm:manage",
-    "settings": "cpm:manage",
-    "team": "cpm:manage",
-    "member": "cpm:team:0",
+PARENTS = {
+    **dict.fromkeys(("work", "growth", "manage"), "cpm:menu"),
+    **dict.fromkeys(("content", "reports", "today", "bookings", "money", "calendar", "customers", "events"), "cpm:work"),
+    **dict.fromkeys(("distribution", "advertising", "growth-now", "partners", "ladder", "growth-an"), "cpm:growth"),
+    **dict.fromkeys(("catalog", "access", "control", "messengers", "connections", "services", "automation", "settings", "team"), "cpm:manage"),
+    "switch": "cpm:messengers", "customer": "cpm:customers:0", "cust-time": "cpm:customers:0", "member": "cpm:team:0",
+    **_cs.PARENTS, **_cb.PARENTS, **_cm.PARENTS, **_ce.PARENTS,
 }
-PARENTS.update(_cs.PARENTS)
-PARENTS.update(_cb.PARENTS)
-PARENTS.update(_cm.PARENTS)
-PARENTS.update(_ce.PARENTS)
 
 
 @dataclass(frozen=True)
@@ -74,6 +57,7 @@ class Snapshot:
     money_text: Any = None  # admin.render_summary
     sales: Any = None  # sales.State
     sales_rows: list[Any] = field(default_factory=list)  # [(timestamp_ms, sales_pipeline payload)]
+    booking_rows: list[Any] = field(default_factory=list)  # accepted lifecycle is replayed by bookings
     catalog: Any = None  # catalog.Catalog (offerings)
     timezone_name: str = "Europe/Moscow"  # P5-3: business_timezone() of this business (set by the handler)
     external_product_facts: list[dict[str, Any]] = field(default_factory=list)
@@ -176,21 +160,19 @@ def today_metrics(s: Snapshot) -> list[tuple[str, str, int]]:
     return out
 
 
+@cache
+def _menus() -> dict:
+    return json.loads((Path(__file__).resolve().parents[2] / "config" / "cockpit_menus.json").read_text(encoding="utf-8"))
+
+
 def _screen(parsed: Parsed, s: Snapshot) -> tuple[str, list[list[tuple[str, str]]]]:
     a = parsed.action
+    if a in _menus():
+        title, buttons = _menus()[a]
+        return title, _rows(*buttons)
     if a == "menu":
         return f"🏠 {s.business}\n\nВыберите раздел.", _rows(
             ("📋 Работа", "cpm:work"), ("📈 Рост", "cpm:growth"), ("⚙️ Управление", "cpm:manage")
-        )
-    if a == "work":
-        return "📋 Работа\n\nСегодняшняя сводка и запись клиентов.", _rows(
-            ("📊 Что сегодня", "cpm:today"),
-            ("📅 Запись", "cpm:bookings:0"),
-            ("🗓 Календарь", "cpm:calendar"),
-            ("👥 Клиенты", "cpm:customers:0"),
-            ("🎤 Встречи и серии", "cpm:events"),
-            ("💳 Деньги", "cpm:money"),
-            ("💬 Продажи", "cpm:sales"),
         )
     if a == "today":
         booked = [x for x in s.slots if x.status == "booked"]
@@ -206,14 +188,6 @@ def _screen(parsed: Parsed, s: Snapshot) -> tuple[str, list[list[tuple[str, str]
             return "📅 Запись\n\nОткрытого времени нет. Добавьте слот: /add_slot", _rows(_ADD_TIME)
         lines, nav, foot = _paged(s.slots, page_number(parsed.args), "bookings", s.fmt_slot)
         return "📅 Запись\n\n" + "\n".join(lines) + foot, [*_rows(_ADD_TIME), *nav]
-    if a == "growth":
-        return "📈 Рост\n\nПартнёры и лестница предложений.", _rows(
-            ("🧭 Что делать сейчас", "cpm:growth-now"),
-            ("🤝 Партнёры", "cpm:partners:0"), ("🪜 Лестница предложений", "cpm:ladder"),
-            ("📈 Отчёт о росте", "cpm:growth-report"), ("📊 Аналитика 7/30 дн.", "cpm:growth-an:7"),
-            ("📣 Рекламные каналы", "cp:section:ad-channels"),
-            ("🧠 AI Growth Strategy", "growth:menu"),
-        )
     if a == "partners":
         if not s.partners:
             return "🤝 Партнёры\n\nБаза пуста. Добавьте: /partner_add", []
@@ -222,14 +196,6 @@ def _screen(parsed: Parsed, s: Snapshot) -> tuple[str, list[list[tuple[str, str]
     if a == "ladder":
         body = "\n".join(f"{i}. {x.title}" for i, x in enumerate(s.steps, 1)) or "Ступеней нет. Добавьте: /ladder_add"
         return "🪜 Лестница предложений\n\n" + body, []
-    if a == "manage":
-        return "⚙️ Управление", _rows(
-            ("💬 Мессенджеры", "cpm:messengers"),
-            ("🧾 Услуги и цены", "cpm:services"),
-            ("🤖 Автоматизация", "cpm:automation"),
-            ("🔧 Настройки", "cpm:settings"),
-            ("👥 Команда", "cpm:team:0"),
-        )
     if a in _cs.PARENTS:
         return _cs.screen(a, parsed.args, s.sales, now_ms=s.now_ms)
     if a in _cb.PARENTS:
@@ -310,7 +276,7 @@ def safe_contact(platform: str, *, username: str = "", subject: str = "", displa
     return f"{label}: {display_name}" if display_name else f"{label} подключён"
 
 
-def customers(slots: list[Any], archived: set[str] = frozenset(), query: str = "", sales: Any = None) -> list[tuple[str, int]]:
+def customers(slots: list[Any], archived: set[str] = frozenset(), query: str = "", sales: Any = None, historical: Any = ()) -> list[tuple[str, int]]:
     """Distinct participants with booking counts, most active first (no contact data shown).
 
     Donor list/search_customers: archived customers are hidden; ``query`` matches the id fragment.
@@ -321,6 +287,9 @@ def customers(slots: list[Any], archived: set[str] = frozenset(), query: str = "
     for x in slots:
         if x.customer_id and x.customer_id not in archived and q in x.customer_id:
             counts[x.customer_id] = counts.get(x.customer_id, 0) + 1
+    for cid in historical:
+        if cid and cid not in archived and q in cid:
+            counts.setdefault(cid, 0)
     for lead in (getattr(sales, "leads", None) or {}).values():
         cid = getattr(lead, "customer_id", "")
         if cid and cid not in archived and q in cid:
@@ -410,28 +379,31 @@ def _extra_screen(a: str, parsed: Parsed, s: Snapshot) -> tuple[str, list[list[t
     if a == "customers":
         arch = getattr(adm, "archived_customers", set()) or set()
         query = next((x for x in parsed.args if not x.isdigit() or len(x) > 4), "")
-        people = customers(s.all_slots, arch, query, s.sales)
+        histories = ct.lifecycle_entries(s.booking_rows)
+        people = customers(s.all_slots, arch, query, s.sales, histories)
         if not people:
             return "👥 Клиенты\n\n" + ("Никого не найдено." if query else "Пока никто не записывался."), []
         page = page_number(tuple(x for x in parsed.args if x != query))
-        lines, nav, foot = _paged(people, page, "customers", lambda kv: f"Клиент {kv[0][-6:]} — записей: {kv[1]}")
+        lines, nav, foot = _paged(people, page, "customers", lambda kv: f"Клиент {kv[0][-6:]} — записей: {kv[1]}" + (" (есть история)" if kv[1] == 0 and histories.get(kv[0]) else ""))
         start = page * PAGE_SIZE
         open_rows = [
-            [(f"Карточка {cid[-6:]}", f"cpm:customer:{cid[:40]}")] for cid, _ in people[start : start + PAGE_SIZE]
+            [(f"Карточка {cid[-6:]}", f"cpm:customer:{ct.customer_ref(cid)}")] for cid, _ in people[start : start + PAGE_SIZE]
         ]
         return "👥 Клиенты\n\n" + "\n".join(lines) + foot, open_rows + nav
     if a == "customer":
         if not parsed.args:
             raise ValueError("customer id")
-        cid = parsed.args[0]
+        histories = ct.lifecycle_entries(s.booking_rows)
+        cid = ct.resolve_customer_ref(parsed.args[0], [key for key, _ in customers(s.all_slots, sales=s.sales, historical=histories)])
         mine = [x for x in s.all_slots if x.customer_id == cid]
         deals = _cs.customer_leads(s.sales, cid)
-        if not mine and not deals:
+        historical = histories.get(cid, [])
+        if not mine and not deals and not historical:
             raise ValueError("unknown customer")
         consent = getattr(ser, "consent", {}).get(cid)
         att = getattr(ser, "attendance", {}) or {}
         rows = [
-            f"• {s.fmt_slot(x)} — {att.get((x.slot_id, cid), 'впереди' if x.starts_at_ms > s.now_ms else 'не отмечено')}"
+            f"• {s.fmt_slot(x)} — {att.get((x.slot_id, cid), 'закрыта' if x.status == 'closed' else 'впереди' if x.starts_at_ms > s.now_ms else 'не отмечено')}"
             for x in mine
         ]
         flag = {True: "согласен", False: "отписался"}.get(consent, "не давал")
@@ -441,15 +413,15 @@ def _extra_screen(a: str, parsed: Parsed, s: Snapshot) -> tuple[str, list[list[t
         contact = safe_contact("telegram" if cid.isdigit() else "internal")
         head = f"👤 Клиент {cid[-6:]}\n\n" + (f"Контакт: {contact}\n" if contact else "")
         nxt = f"\n\n▶️ Сейчас: {act.title} — {act.reason}" if act else ""
-        buttons = [("🕓 История", f"cpm:cust-time:{cid[:40]}")] + ([(f"▶️ {act.title}"[:60], act.cmd)] if act else [])
+        buttons = [("🕓 История", f"cpm:cust-time:{ct.customer_ref(cid)}")] + ([(f"▶️ {act.title}"[:60], act.cmd)] if act else [])
         buttons += [(f"💬 {x.name}"[:40], f"cpm:sales-lead:{x.lead_id}") for x in deals[:4]]
         sales_block = _cs.customer_sales_lines(deals, now_ms=s.now_ms)
-        return (head + f"Согласие на предложения: {flag}\n" + "\n".join(rows or ["Записей нет."]) + sales_block + nxt,
+        return (head + f"Согласие на предложения: {flag}\n" + "\n".join(rows or ["Нет действующих записей. История сохранена." if historical else "Записей нет."]) + sales_block + nxt,
                 _rows(*buttons))
     if a == "cust-time":
-        from application.business_flows import customer_timeline as ct
-
-        cid = parsed.args[0] if parsed.args else ""
+        histories = ct.lifecycle_entries(s.booking_rows)
+        cid = ct.resolve_customer_ref(parsed.args[0] if parsed.args else "",
+            [key for key, _ in customers(s.all_slots, sales=s.sales, historical=histories)])
         from datetime import UTC, datetime
 
         from application.business_flows import customer_timeline_sources as cts
@@ -464,6 +436,7 @@ def _extra_screen(a: str, parsed: Parsed, s: Snapshot) -> tuple[str, list[list[t
         entries = sorted(
             [
                 *ct.build(cid, s.all_slots, ser, now_ms=s.now_ms),
+                *histories.get(cid, []),
                 *cts.customer_sales_entries(cid, s.sales_rows, s.sales),
                 *(entry for entry in observations if entry is not None),
             ],
@@ -485,7 +458,7 @@ def _extra_screen(a: str, parsed: Parsed, s: Snapshot) -> tuple[str, list[list[t
             f"🎤 Встречи и серии\n\nПрогрев: за {days} дн.\nСогласны на предложения: {opted}\n"
             f"Прошедшие без отметки посещения: {unmarked} (/attendance)\n"
             "Новая встреча: /new_event Название · Тексты: /series"
-        ), _rows(("🎤 Отметить посещение", "cpm:ev-conduct"), ("✉️ Тексты прогрева", "cpm:ev-texts"))
+        ), _rows(("📢 Публичные события", "cp:section:events"), ("🎤 Отметить посещение", "cpm:ev-conduct"), ("✉️ Тексты прогрева", "cpm:ev-texts"))
     return None
 
 

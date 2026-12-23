@@ -16,14 +16,8 @@ from typing import Any
 
 CANON_EVENT_LANDING = True
 SECTIONS = ("hero", "about", "for_whom", "program", "faq", "cta")
-SECTION_LABELS = {
-    "hero": "Заголовок",
-    "about": "О встрече",
-    "for_whom": "Для кого",
-    "program": "Программа",
-    "faq": "Вопросы",
-    "cta": "Призыв",
-}
+SECTION_LABELS = {"hero": "Заголовок", "about": "О встрече", "for_whom": "Для кого", "program": "Программа",
+    "faq": "Вопросы", "cta": "Призыв"}
 THEMES = ("light", "dark", "warm")
 MAX_SECTION = 1200
 _WS = re.compile(r"\s+")
@@ -85,15 +79,11 @@ def template(title: str, slots: list[Any], *, price: str = "", fmt_slot: Any = s
     mine = [x for x in slots if key_for(x.title or "Встреча") == key_for(title)]
     free = [x for x in mine if x.status == "open"]
     dates = "\n".join(f"• {fmt_slot(x)}" for x in mine[:6]) or "Даты скоро появятся."
-    return {
-        "hero": title.strip()[:120],
-        "about": f"Встреча «{title.strip()[:120]}». Подробности расскажет ведущий.",
-        "for_whom": "Для тех, кому интересна тема встречи.",
-        "program": dates,
+    return {"hero": title.strip()[:120], "about": f"Встреча «{title.strip()[:120]}». Подробности расскажет ведущий.",
+        "for_whom": "Для тех, кому интересна тема встречи.", "program": dates,
         "faq": "Как записаться? — Нажмите кнопку записи и выберите время."
         + (f"\nСколько стоит? — {price}." if price else ""),
-        "cta": f"Записаться ({len(free)} свободных мест)" if free else "Записаться в лист ожидания",
-    }
+        "cta": f"Записаться ({len(free)} свободных мест)" if free else "Записаться в лист ожидания"}
 
 
 def effective(title: str, ld: Landing | None, slots: list[Any], **kw: Any) -> dict[str, str]:
@@ -164,20 +154,5 @@ def parse_ai(text: str) -> dict[str, str]:
     return out
 
 
-__all__ = [
-    "CANON_EVENT_LANDING",
-    "SECTIONS",
-    "THEMES",
-    "Landing",
-    "ai_prompt",
-    "effective",
-    "key_for",
-    "parse_ai",
-    "preview",
-    "publish",
-    "replay",
-    "reset",
-    "set_theme",
-    "template",
-    "update_section",
-]
+__all__ = ["CANON_EVENT_LANDING", "SECTIONS", "THEMES", "Landing", "ai_prompt", "effective", "key_for", "parse_ai",
+    "preview", "publish", "replay", "reset", "set_theme", "template", "update_section"]

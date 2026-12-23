@@ -266,13 +266,30 @@ def test_owner_operational_cockpit_never_writes_directly_from_browser() -> None:
     assert 'operationRecovery?.kind === "draft"' in app and 'prepareMessage({ allowStaleRetry: true })' in app
     assert "Решение отклонено сервером (HTTP ${status}). Approval не менялся" in app
     assert 'catch (error)' in app and 'definitiveClientRejection' in app
-    assert 'disabled={operationQueueStale} value={activeOperationProvider?.provider_key || ""}' in app
-    assert 'disabled={operationQueueStale} value={operationRecipient}' in app
-    assert 'disabled={operationQueueStale} value={operationSubject}' in app
-    assert 'disabled={operationQueueStale} value={operationText}' in app
+    assert 'disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={activeOperationProvider?.provider_key || ""}' in app
+    assert 'disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={operationRecipient}' in app
+    assert 'disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={operationSubject}' in app
+    assert 'disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={operationText}' in app
+    # Protected lesson text is a channel-bound draft, not an ordinary free-form message.
+    assert 'if (pendingProgramLesson && !lessonBinding)' in app
+    assert 'pendingProgramLesson?.actionId === operationDraftKey' in app
+    assert 'pendingProgramLesson?.providerKey === providerKey' in app
+    assert 'pendingProgramLesson?.recipient === recipient' in app
+    assert 'pendingProgramLesson?.text === messageText' in app
+    assert '_program_lesson: lessonBinding' in app
+    assert 'Отменить черновик урока' in app and 'setPendingProgramLesson(null)' in app
     refresh_block = app.split('const refreshActionQueue = async () =>', 1)[1].split('const prepareMessage = async ({ allowStaleRetry = false } = {}) =>', 1)[0]
     assert refresh_block.count('setOperationDraftKey(crypto.randomUUID())') == 1
     assert 'if (alreadyPrepared)' in refresh_block and 'else {' in refresh_block
+    assert 'matches.length === 1' in refresh_block and 'approvalMatchesProtectedLesson(matches[0], pendingProgramLesson)' in refresh_block
+    assert '[pendingProgramLesson.key]: matches[0].approval_id' in refresh_block and 'setPendingProgramLesson(null)' in refresh_block
+    assert 'approval_completion_context?.program_lesson' in app
+    assert 'bound.enrollment_id === pending.binding.enrollment_id' in app
+    assert 'bound.program_id === pending.binding.program_id' in app
+    assert 'bound.lesson_position === pending.binding.lesson_position' in app
+    assert 'bound.channel === pending.binding.channel && bound.recipient === pending.recipient' in app
+    assert 'matchedApprovals.length === 1 && approvalMatchesProtectedLesson' in app
+
     refresh_operations_block = app.split('const refreshOperations = async (approvalId = \"\") =>', 1)[1].split('const refreshCustomers = async () =>', 1)[0]
     assert 'setOperationQueueStale(false)' not in refresh_operations_block
     assert 'clearOperationStale()' in refresh_block and 'markOperationStale(' in refresh_block

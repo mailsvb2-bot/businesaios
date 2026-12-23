@@ -1,11 +1,11 @@
 """Owner-scoped multi-lesson publication from ClientPlatform into canonical Business Facts."""
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
-from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
 from application.commerce.phase18_program_lesson_delivery import reconcile_program_lesson_provider_acceptance
+from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry, lesson_continuation
 
 
 def register_business_workspace_program_routes(
@@ -81,12 +81,14 @@ def register_business_workspace_program_routes(
     async def enroll_program_customer(program_id: str, request: Request):
         tenant_id, business_id, actor_id = scope(request)
         body = await json_body(request)
-        if set(body) != {"customer_id"} or not isinstance(body.get("customer_id"), str):
+        if (set(body) - {"order_id"} != {"customer_id"} or not isinstance(body.get("customer_id"), str)
+                or ("order_id" in body and (not isinstance(body["order_id"], str) or not body["order_id"]))):
             raise HTTPException(status_code=422, detail="enrollment_fields_invalid")
         try:
             return programs.enroll_customer(
                 tenant_id=tenant_id, business_id=business_id, actor_id=actor_id,
                 program_id=program_id, customer_id=body["customer_id"],
+                **({"expected_order_id": body["order_id"]} if "order_id" in body else {}),
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
@@ -94,6 +96,7 @@ def register_business_workspace_program_routes(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except RuntimeError as exc:
             if str(exc) in {
+                "enrollment_order_mismatch", "commercial_enrollment_order_missing_or_ambiguous",
                 "enrollment_program_not_active", "enrollment_customer_not_active",
                 "enrollment_creation_in_progress", "program_paid_entitlement_not_verified",
             }:
@@ -106,15 +109,15 @@ def register_business_workspace_program_routes(
             raise
 
     @router.get("/business-workspace/programs/{program_id}/enrollments/{enrollment_id}/lessons/{lesson_position}/send-plan", tags=["business-workspace"])
-    async def program_lesson_send_plan(program_id: str, enrollment_id: str, lesson_position: int, request: Request, channel: str = ""):
+    async def program_lesson_send_plan(program_id: str, enrollment_id: str, lesson_position: int, request: Request, response: Response, channel: str = ""):
         tenant_id, business_id, _ = scope(request)
         try:
-            response = programs.lesson_send_plan(
+            response.headers["Cache-Control"] = "private, no-store"
+            return programs.lesson_send_plan(
                 tenant_id=tenant_id, business_id=business_id,
                 program_id=program_id, enrollment_id=enrollment_id,
-                lesson_position=lesson_position, channel=channel,
+                lesson_position=lesson_position, channel=channel, pending_only=True,
             )
-            return response
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
         except (ValueError, TypeError) as exc:
@@ -128,6 +131,7 @@ def register_business_workspace_program_routes(
             if str(exc) in {
                 "enrollment_customer_not_active", "program_delivery_identity_missing",
                 "program_delivery_identity_ambiguous", "program_lesson_media_delivery_not_connected",
+                "program_lesson_already_provider_accepted",
                 "program_paid_entitlement_not_verified",
             }:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -142,22 +146,29 @@ def register_business_workspace_program_routes(
         return programs.lesson_completion_summary(tenant_id=tenant_id, business_id=business_id)
 
     @router.get("/business-workspace/programs/{program_id}/enrollments/{enrollment_id}/provider-outcomes", tags=["business-workspace"])
-    async def lesson_provider_outcomes(program_id: str, enrollment_id: str, request: Request):
+    async def lesson_provider_outcomes(program_id: str, enrollment_id: str, request: Request, response: Response):
         tenant_id, business_id, actor_id = scope(request)
         try:
-            response = {"outcomes": programs.list_lesson_provider_outcomes(
+            response.headers["Cache-Control"] = "private, no-store"
+            result = {"outcomes": programs.list_lesson_provider_outcomes(
                 tenant_id=tenant_id, business_id=business_id,
                 program_id=program_id, enrollment_id=enrollment_id,
             )}
             from config.env_flags import env_bool
             if env_bool("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", False):  # P3-44, default OFF
-                response["completions"] = programs.list_lesson_completions(
+                result["completions"] = programs.list_lesson_completions(
                     tenant_id=tenant_id, business_id=business_id, program_id=program_id, enrollment_id=enrollment_id)
+                program = programs.get(tenant_id=tenant_id, business_id=business_id, program_id=program_id)
+                result["continuation"] = lesson_continuation(
+                    (item["position"] for item in program["lessons"]),
+                    {item["lesson_position"] for item in result["outcomes"]},
+                    {item["lesson_position"] for item in result["completions"]},
+                )
                 # Marking completion is an owner action: /actions/execute -> DecisionCore -> executor op.
-                response["completion_action"] = {"endpoint": "/actions/execute", "action_type": "business_admin@v1",
+                result["completion_action"] = {"endpoint": "/actions/execute", "action_type": "business_admin@v1",
                                                  "op": "program_lesson_complete", "tenant_id": tenant_id,
                                                  "business_id": business_id, "actor_id": actor_id}
-            return response
+            return result
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
 
@@ -165,9 +176,9 @@ def register_business_workspace_program_routes(
     async def reconcile_lesson_provider_outcome(program_id: str, enrollment_id: str, lesson_position: int, request: Request):
         tenant_id, business_id, _ = scope(request)
         body = await json_body(request)
-        if set(body) != {"channel", "approval_id"} or (
+        if set(body) not in ({"channel"}, {"channel", "approval_id"}) or (
             not isinstance(body.get("channel"), str)
-            or not isinstance(body.get("approval_id"), str)
+            or ("approval_id" in body and not isinstance(body["approval_id"], str))
         ):
             raise HTTPException(status_code=422, detail="program_reconcile_fields_invalid")
         try:
@@ -176,7 +187,7 @@ def register_business_workspace_program_routes(
                 tenant_id=tenant_id, business_id=business_id,
                 program_id=program_id, enrollment_id=enrollment_id,
                 lesson_position=lesson_position,
-                channel=body["channel"], approval_id=body["approval_id"],
+                channel=body["channel"], approval_id=body.get("approval_id", ""),
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
@@ -196,6 +207,8 @@ def register_business_workspace_program_routes(
                 "program_paid_entitlement_not_verified",
                 "program_delivery_provider_timestamp_missing",
                 "program_delivery_provider_evidence_incomplete",
+                "program_delivery_approval_provenance_missing", "program_delivery_approval_provenance_invalid",
+                "program_delivery_canonical_decision_missing",
             }:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             raise
@@ -209,13 +222,13 @@ def register_business_workspace_program_routes(
     async def create_program_draft(request: Request):
         tenant_id, business_id, actor_id = scope(request)
         body = await json_body(request)
-        if set(body) != {"title", "lessons", "idempotency_key"}:
+        if set(body) - {"access_mode"} != {"title", "lessons", "idempotency_key"}:
             raise HTTPException(status_code=422, detail="program_draft_fields_invalid")
         try:
             return programs.create_draft(
                 tenant_id=tenant_id, business_id=business_id, actor_id=actor_id,
                 title=body["title"], lessons=body["lessons"],
-                idempotency_key=body["idempotency_key"],
+                idempotency_key=body["idempotency_key"], access_mode=body.get("access_mode", "free"),
             )
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

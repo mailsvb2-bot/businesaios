@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from runtime._internal.effects_clients.http_client import _run_coroutine_sync
-from runtime._internal.http_transport import HttpTransport, build_http_transport
+from runtime._internal.http_transport import HttpTransport, build_http_transport, url_with_params
 from runtime.platform.config.env_flags import env_bool, env_str
 
 
@@ -41,4 +41,45 @@ def visual_gateway_json(method: str, path: str, payload: dict[str, Any] | None, 
     return dict(body)
 
 
-__all__ = ["visual_gateway_json"]
+def visual_image_bytes(job_id: str, tenant: str, transport: HttpTransport | None, render_preview=None) -> bytes:
+    import hashlib
+    import re
+
+    if not tenant or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", job_id):
+        raise ValueError("invalid_visual_job")
+    base, headers = _gateway_config()
+    path, digest = f"generations/{job_id}/content", None
+    if render_preview is not None:
+        from application.business_flows.ad_media import render_key
+        project, fmt = render_preview
+        sizes = {"square": (1080, 1080), "feed": (1080, 1350), "story": (1080, 1920), "landscape": (1200, 628)}
+        if fmt not in sizes or project.kind != "image" or project.source_job_id != job_id:
+            raise ValueError("invalid_ad_preview")
+        pack = visual_gateway_json("POST", "/v1/creative/render-packs", {"scope_id": tenant, "source_job_id": job_id,
+            "idempotency_key": render_key(project, (fmt,)), "formats": [fmt], "composition": project.composition()}, transport=transport)
+        pid, assets = str(pack.get("id") or ""), pack.get("assets")
+        if (not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", pid) or pack.get("scope_id") != tenant or pack.get("source_job_id") != job_id
+                or pack.get("status") != "succeeded" or not isinstance(assets, list) or len(assets) != 1):
+            raise ValueError("ad_preview_unconfirmed")
+        a = assets[0]
+        if (not isinstance(a, dict) or a.get("format_id") != fmt or a.get("kind") != "image" or a.get("asset_ready") is not True
+                or (a.get("width"), a.get("height")) != sizes[fmt] or a.get("mime_type") not in {"image/png", "image/jpeg", "image/webp"}
+                or not re.fullmatch("[0-9a-f]{64}", str(a.get("sha256") or ""))):
+            raise ValueError("ad_preview_invalid_asset")
+        path, digest = f"render-packs/{pid}/content/{fmt}", a["sha256"]
+    url = url_with_params(url=f"{base}/v1/creative/{path}", params={"scope_id": tenant})
+    headers["Accept"] = "image/*"
+    data = (transport or build_http_transport()).get_bytes(url=url, headers=headers, limit=10_000_000)
+    if digest:
+        from io import BytesIO
+
+        from PIL import Image
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError("ad_preview_checksum_mismatch")
+        with Image.open(BytesIO(data)) as image:
+            if image.size != sizes[fmt] or Image.MIME.get(image.format) != a["mime_type"]:
+                raise ValueError("ad_preview_invalid_image")
+    return data
+
+
+__all__ = ["visual_gateway_json", "visual_image_bytes"]

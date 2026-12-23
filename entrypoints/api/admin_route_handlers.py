@@ -1,17 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from typing import Any, Iterable, Mapping
+from typing import Any
 
-from interfaces.api.business_autonomy_route_handlers import build_business_autonomy_route_handlers
-
-from application.capability.capability_operator_view import normalize_capability_view
 from application.admin.platform_control_center_service import PlatformControlCenterService
+from application.capability.capability_operator_view import normalize_capability_view
+from interfaces.api.business_autonomy_route_handlers import build_business_autonomy_route_handlers
 from tenancy.tenant_execution_budget_guard import TenantExecutionBudgetGuard, TenantExecutionUsage
 from tenancy.tenant_policy_store import InMemoryTenantPolicyStore, TenantPolicyBundle, build_default_tenant_policy_store
 from tenancy.tenant_quota_guard import TenantQuotaGuard
 from tenancy.tenant_registry import InMemoryTenantRegistry, build_default_tenant_registry
-
 
 CANON_API_ADMIN_ROUTE_HANDLERS_FINAL_OWNER = True
 CANON_API_ADMIN_ROUTE_HANDLERS = True
@@ -27,6 +26,7 @@ class AdminRouteHandlers:
     platform_control_center: PlatformControlCenterService = field(default_factory=PlatformControlCenterService.for_repo)
 
     llm_event_store: Any = None
+    directory_event_store: Any = None
 
     def __post_init__(self) -> None:
         if self.llm_event_store is not None:
@@ -52,6 +52,14 @@ class AdminRouteHandlers:
                 for item in self.tenant_registry.list_active()
             ]
         }
+
+    def search_platform_directory(self, *, actor: str, query_kind: str, query: str, limit: int = 20) -> dict[str, Any]:
+        from application.public_site.cta_intake import CTALandingIntakeService
+
+        if self.directory_event_store is None:
+            raise RuntimeError("platform_directory_unavailable")
+        return CTALandingIntakeService().search_platform_directory(actor, operator_ids=(actor,), query_kind=query_kind,
+            query=query, limit=limit, event_store=self.directory_event_store, tenant_ids=(t.tenant_id for t in self.tenant_registry.list_active()))
 
     def get_tenant_policy(self, *, tenant_id: str) -> dict[str, Any]:
         bundle = self.tenant_policy_store.require(tenant_id)

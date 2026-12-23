@@ -15,6 +15,8 @@ STATUS = {
     "draft": ("📝", "Черновик"),
     "scheduled": ("🗓", "Запланирована"),
     "published": ("✅", "Отмечена владельцем"),
+    "cancelled": ("⛔", "Отменена"),
+    "failed": ("⚠️", "Ошибка"),
     "retired": ("🗄", "В архиве"),
 }
 MAX_TITLE, MAX_BODY = 180, 4000
@@ -30,10 +32,12 @@ class Publication:
     status: str = "draft"
     scheduled_ms: int | None = None
     published_ms: int | None = None
+    status_ms: int | None = None
+    failure_reason: str = ""
 
     @property
     def effective_ms(self) -> int:
-        return self.published_ms or self.scheduled_ms or self.created_ms
+        return self.published_ms or self.scheduled_ms or self.status_ms or self.created_ms
 
 
 def replay(payloads: list[dict[str, Any]]) -> dict[str, Publication]:
@@ -48,10 +52,12 @@ def replay(payloads: list[dict[str, Any]]) -> dict[str, Publication]:
             continue
         if step == "pub_scheduled" and pub.status in {"draft", "scheduled"}:
             pub.status, pub.scheduled_ms = "scheduled", int(p["at_ms"])
-        elif step == "pub_unscheduled" and pub.status == "scheduled":
+        elif step == "pub_unscheduled" and pub.status == "scheduled" and p.get("expected_scheduled_ms", pub.scheduled_ms) == pub.scheduled_ms:
             pub.status, pub.scheduled_ms = "draft", None
-        elif step == "pub_published" and pub.status != "published":
-            pub.status, pub.published_ms = "published", int(p["at_ms"])
+        elif step == "pub_published" and pub.status in TRANSITIONS["publish"][0]:
+            pub.status, pub.published_ms, pub.failure_reason = "published", int(p["at_ms"]), ""
+        elif step in {"pub_cancelled", "pub_failed"} and pub.status == "draft" and p.get("import_ref"):
+            pub.status, pub.status_ms, pub.failure_reason = step.removeprefix("pub_"), int(p["at_ms"]), str(p.get("failure_reason") or "")
         elif step == "pub_retired":
             pub.status = "retired"
     return out
@@ -102,16 +108,21 @@ def schedule(pubs: dict[str, Publication], arg: str, *, now_ms: int, tz: str = "
     return {"step": "pub_scheduled", "pub_id": pub.pub_id, "at_ms": at_ms}
 
 
+TRANSITIONS = {
+    "unschedule": ({"scheduled"}, "pub_unscheduled", "↩️ Снято с расписания"),
+    "publish": ({"draft", "scheduled", "failed"}, "pub_published", "✅ Отмечено владельцем, внешняя публикация не проверена"),
+    "retire": (set(STATUS) | {"verified"}, "pub_retired", "🗄 В архиве"),
+}
+
+
 def transition(pubs: dict[str, Publication], verb: str, n: str, *, now_ms: int) -> dict[str, Any] | None:
-    allowed = {
-        "unschedule": ({"scheduled"}, "pub_unscheduled"),
-        "publish": ({"draft", "scheduled"}, "pub_published"),
-        "retire": ({"draft", "scheduled", "published", "verified", "retired"}, "pub_retired"),
-    }[verb]
-    pub = _pick(pubs, str(n or "").strip(), allowed[0])
-    if pub.status == "retired":
-        return None  # retiring twice is a no-op
-    return {"step": allowed[1], "pub_id": pub.pub_id, "at_ms": now_ms}
+    allowed, step, _ = TRANSITIONS[verb]
+    ref, _, expected = n.strip().partition(" ")
+    pub = _pick(pubs, ref, allowed)
+    if expected and (verb != "unschedule" or expected != str(pub.scheduled_ms)):
+        raise ValueError("Расписание изменилось. Откройте свежий календарь.")
+    return None if pub.status == "retired" else {"step": step, "pub_id": pub.pub_id, "at_ms": now_ms,
+            **({"expected_scheduled_ms": pub.scheduled_ms} if verb == "unschedule" else {})}
 
 
 def due(pubs: dict[str, Publication], *, now_ms: int) -> list[Publication]:
@@ -126,39 +137,50 @@ def fmt_ts(ms: int, tz: str = "Europe/Moscow") -> str:
 def calendar_lines(pubs: dict[str, Publication], *, tz: str = "Europe/Moscow", max_entries: int = 20) -> list[str]:
     """Donor format_publication_calendar_lines."""
     items = ordered(pubs)[:max_entries]
-    if not items:
-        return ["• Публикаций пока нет."]
     rows = []
     for p in items:
         icon, label = STATUS[p.status]
         title = p.title if len(p.title) <= 48 else p.title[:47].rstrip() + "…"
         rows.append(f"{p.pub_id} · {icon} {fmt_ts(p.effective_ms, tz)} · {CHANNELS[p.channel]} · {label} · {title}")
-    return rows
+    return rows or ["• Публикаций пока нет."]
 
 
 def handle(op, arg, facts, *, business_id, now_ms, tz):
+    from application.business_flows import cockpit
     from application.business_flows.bookings import zone_label
 
     pubs = replay([fact for fact in facts if str(fact.get("business_id") or "").strip() == business_id])
+    rows = [[("Календарь публикаций", "cp:section:posts")]]
     if op == "posts":
+        if arg and not arg.startswith("page:"):
+            pub = _pick(pubs, arg, set(STATUS))
+            if pub.status == "scheduled":
+                rows.insert(0, [("Отменить расписание", f"cpp:unschedule:{pub.pub_id}:{pub.scheduled_ms}")])
+            if pub.status in TRANSITIONS["publish"][0]:
+                rows.insert(0, [("Отметить опубликованной", f"cpp:publish:{pub.pub_id}")])
+            detail = pub.body if pub.status not in {"failed", "cancelled"} else f"{pub.body}\n\n{STATUS[pub.status][1]}: {pub.failure_reason or 'причина не указана'}"
+            return detail, None, cockpit.markup(rows)
         overdue = due(pubs, now_ms=now_ms)
-        return ("🗓 Календарь публикаций\n" + "\n".join(calendar_lines(pubs, tz=tz))
-                + (f"\n⏰ Пора опубликовать: {len(overdue)}" if overdue else "")), None
+        page = cockpit.page_number((arg[5:],) if arg else ())
+        items = ordered(pubs)[page * cockpit.PAGE_SIZE:(page + 1) * cockpit.PAGE_SIZE]
+        if page and not items:
+            raise ValueError("Обновите календарь публикаций.")
+        rows = [[(f"Открыть · {p.title[:28]}", f"cpp:view:{p.pub_id}")] for p in items]
+        rows += [nav] if (nav := [(label, f"cpp:page:{index}") for label, index in (("Назад", page-1), ("Далее", page+1)) if 0 <= index < -(-len(pubs)//cockpit.PAGE_SIZE)]) else []
+        return ("🗓 Календарь публикаций\n" + "\n".join(calendar_lines({p.pub_id: p for p in items}, tz=tz))
+                + (f"\n⏰ Пора опубликовать: {len(overdue)}" if overdue else "")), None, cockpit.markup(rows)
     if op == "post_add":
         change = draft(pubs, arg, now_ms=now_ms, business_id=business_id)
         text = "📝 Черновик сохранён" if change else "📝 Такой черновик уже есть"
     elif op == "post_schedule":
         change = schedule(pubs, arg, now_ms=now_ms, tz=tz)
         text = f"🗓 Запланировано на {fmt_ts(change['at_ms'], tz)} {zone_label(tz)} (опубликуете вы сами — напомню в /posts)"
+    elif (verb := op.removeprefix("post_")) in TRANSITIONS:
+        change = transition(pubs, verb, arg, now_ms=now_ms)
+        text = TRANSITIONS[verb][2] if change else "🗄 Уже в архиве"
     else:
-        messages = {"post_unschedule": "↩️ Снято с расписания",
-                    "post_publish": "✅ Отмечено владельцем, внешняя публикация не проверена",
-                    "post_retire": "🗄 В архиве"}
-        if op not in messages:
-            raise ValueError("publication_operation_unknown")
-        change = transition(pubs, op.removeprefix("post_"), arg, now_ms=now_ms)
-        text = messages[op] if change else "🗄 Уже в архиве"
-    return text, {**change, "business_id": business_id} if change and business_id else change
+        raise ValueError("publication_operation_unknown")
+    return text, {**change, "business_id": business_id} if change and business_id else change, cockpit.markup(rows)
 
 
 __all__ = ["Publication", "calendar_lines", "draft", "due", "ordered", "replay", "schedule", "transition"]

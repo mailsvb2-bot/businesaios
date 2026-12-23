@@ -23,19 +23,26 @@ STEP_SHA = "8d6789a4b0d9d30fcc28c8577045cdc3731613c1296bae8c59ce437d8db6f8b1"
 SOURCE_SHA = "3e10803fab762fcd7f2fb13cc9bd28a058e00d15cb5642363cd359e63d2ec326"
 EVENT_TITLE = "event landing owner journey: draft stays private, publish becomes public, unpublish revokes access"
 EVENT_SPEC = "event-landing-journey.spec.js"
-EVENT_SOURCE_SHA = "6d3b8436fbe1373351b0eba76573e46262ab6f943b0565a552b627ca3bec4f8a"
+EVENT_SOURCE_SHA = "e638a218512dad9fabc52a496091a80d6bfa09997a4f237776a6bed3e515c45d"
 SUPPORT_TITLE = "support console rejects owner credentials and processes bounded cases without key persistence"
 SUPPORT_SPEC = "support-operator-journey.spec.js"
 SUPPORT_SOURCE_SHA = "c4c3e46f2acfc0c2837f3e05374ec8017c45a5a327ace1ef6ad7b178ddb6f318"
 PROGRAM_TITLE = "owner creates and publishes a multi-lesson program through the canonical catalog"
 PROGRAM_SPEC = "program-publication-journey.spec.js"
-PROGRAM_SOURCE_SHA = "ac3861bc1e67161da09d6c4cf8684f9aa254c1920b803957364e25283c8e01d1"
+PROGRAM_SOURCE_SHA = "2ec004e092be79d1545e5fbcb6fe14267e11392604d17b014f342dd8b919cfa7"
 COMMERCIAL_TITLE = "owner can quote, create and recover a canonical sale without inventing payment"
 COMMERCIAL_SPEC = "commercial-sale-journey.spec.js"
 COMMERCIAL_SOURCE_SHA = "15d7247d470424a4e61afe9bf67e50d875f6186547076f83a38738cfab57ebe3"
+DIRECTORY_TITLE = "platform directory search is scoped, audited and cleared on revocation"
+DIRECTORY_SPEC = "platform-directory-journey.spec.js"
+DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
+RECOVERY_TITLE = "owner recovers an existing lesson approval without browser-local IDs or a duplicate send"
+RECOVERY_SPEC = "program-lesson-recovery.spec.js"
+RECOVERY_SOURCE_SHA = "6219759081f764609219a0b5126ac36568690cf8d1c612f8210f709361d456f2"
 BROWSER_SCENARIOS = (
     (TITLE, SPEC), (NO_PROVIDER_TITLE, SPEC), (EVENT_TITLE, EVENT_SPEC), (SUPPORT_TITLE, SUPPORT_SPEC),
-    (PROGRAM_TITLE, PROGRAM_SPEC), (COMMERCIAL_TITLE, COMMERCIAL_SPEC),
+    (PROGRAM_TITLE, PROGRAM_SPEC), (COMMERCIAL_TITLE, COMMERCIAL_SPEC), (DIRECTORY_TITLE, DIRECTORY_SPEC),
+    (RECOVERY_TITLE, RECOVERY_SPEC),
 )
 STEP_SHAPE = json.loads(Path("tests/fixtures/playwright/onboarding-step-shape.json").read_text(encoding="utf-8"))
 MATRIX = [
@@ -70,6 +77,12 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
         }, {
             "id": "commercial_owner_sale_checkout_ui", "title": COMMERCIAL_TITLE, "file": COMMERCIAL_SPEC,
             "proof_mode": "source_locked_execution", "source_sha256": COMMERCIAL_SOURCE_SHA,
+        }, {
+            "id": "platform_directory_access_review", "title": DIRECTORY_TITLE, "file": DIRECTORY_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": DIRECTORY_SOURCE_SHA,
+        }, {
+            "id": "program_lesson_approval_recovery", "title": RECOVERY_TITLE, "file": RECOVERY_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": RECOVERY_SOURCE_SHA,
         }],
     }
     assert browser_evidence.browser_project_names() == tuple(item["name"] for item in MATRIX)
@@ -84,6 +97,12 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
     commercial_spec = Path("frontend/e2e") / COMMERCIAL_SPEC
     assert hashlib.sha256(commercial_spec.read_bytes()).hexdigest() == COMMERCIAL_SOURCE_SHA
     assert f'test("{COMMERCIAL_TITLE}"' in commercial_spec.read_text(encoding="utf-8")
+    directory_spec = Path("frontend/e2e") / DIRECTORY_SPEC
+    assert hashlib.sha256(directory_spec.read_bytes()).hexdigest() == DIRECTORY_SOURCE_SHA
+    assert f'test("{DIRECTORY_TITLE}"' in directory_spec.read_text(encoding="utf-8")
+    recovery_spec = Path("frontend/e2e") / RECOVERY_SPEC
+    assert hashlib.sha256(recovery_spec.read_bytes()).hexdigest() == RECOVERY_SOURCE_SHA
+    assert f'test("{RECOVERY_TITLE}"' in recovery_spec.read_text(encoding="utf-8")
     assert 'test("support console rejects owner credentials' in operator_spec.read_text(encoding="utf-8")
     assert 'await page.getByRole("button", { name: "Взять в работу" }).click()' in operator_spec.read_text(encoding="utf-8")
     assert 'test("event landing owner journey: draft stays private' in Path("frontend/e2e/event-landing-journey.spec.js").read_text(encoding="utf-8")

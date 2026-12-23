@@ -58,6 +58,8 @@ class ProviderLiveSyncRuntime:
     incident_registry: FileProviderIncidentRegistry = field(default_factory=FileProviderIncidentRegistry)
     write_guard: ProviderRuntimeWriteGuard = field(default_factory=ProviderRuntimeWriteGuard)
     connector_quota_guard: ConnectorQuotaGuard | None = None
+    customer_event_store: Any | None = None
+    programs: Any | None = None
 
     def describe_runner(self, provider: ProviderDefinition) -> dict[str, Any]:
         planner = ProviderSyncRuntimePlanner().describe(provider)
@@ -106,70 +108,60 @@ class ProviderLiveSyncRuntime:
         execution_payload = {**caller_payload, **({'_decision_provenance': decision_provenance} if decision_provenance else {}), **({'_provider_queue_job_id': queue_job_id} if queue_job_id else {})}
         public_caller_payload = public_provider_media_payload(caller_payload)
         public_execution_payload = {**public_caller_payload, **({'_decision_provenance': decision_provenance} if decision_provenance else {}), **({'_provider_queue_job_id': queue_job_id} if queue_job_id else {})}
+        def finish(status, accepted=False, metadata=None, *, audit_payload=public_execution_payload):
+            return self._finalize_result(tenant_id=tenant_id, business_id=business_id, provider=provider,
+                operation=normalized_operation, mode=normalized_mode,
+                result=ProviderSyncRunResult(provider.provider_key, normalized_operation, normalized_mode, status, accepted, metadata or {}), payload=audit_payload)
+
         if normalized_operation not in planner.operations:
-            result = ProviderSyncRunResult(provider_key=provider.provider_key, operation=normalized_operation, mode=normalized_mode, status='unsupported_operation', accepted=False, metadata={'available_operations': list(planner.operations)})
-            return self._finalize_result(tenant_id=tenant_id, business_id=business_id, provider=provider, operation=normalized_operation, mode=normalized_mode, result=result, payload=execution_payload)
+            return finish('unsupported_operation', metadata={'available_operations': list(planner.operations)}, audit_payload=execution_payload)
         binding = ProviderTransportBindings().describe(provider)
         request_base = {'provider_key': provider.provider_key, 'operation': normalized_operation, 'tenant_id': str(tenant_id), 'business_id': str(business_id), 'payload': dict(public_caller_payload), 'domain': provider.domain, 'adapter_key': provider.adapter_key, 'transport_binding': binding, 'response_parser': self.response_parsers.describe(provider=provider)}
         if normalized_mode == 'live' and normalized_operation in planner.read_operations and not bool(binding.get('live_read_ready', binding.get('live_ready'))):
-            return self._finalize_result(tenant_id=tenant_id, business_id=business_id, provider=provider, operation=normalized_operation, mode=normalized_mode, result=ProviderSyncRunResult(provider_key=provider.provider_key, operation=normalized_operation, mode=normalized_mode, status='live_read_unsupported', accepted=False, metadata={'request_envelope': request_base, 'reason': 'live_read_transport_not_ready'}), payload=public_execution_payload)
+            return finish('live_read_unsupported', metadata={'request_envelope': request_base, 'reason': 'live_read_transport_not_ready'})
         write_guard_decision = self.write_guard.evaluate(provider=provider, operation=normalized_operation, mode=normalized_mode, tenant_id=str(tenant_id), business_id=str(business_id), payload=execution_payload, approval_completion_context=_approval_completion_context)
+        guard = {'provider_write_guard': write_guard_decision.to_metadata()}
         if not write_guard_decision.allowed:
-            result = ProviderSyncRunResult(provider_key=provider.provider_key, operation=normalized_operation, mode=normalized_mode, status=write_guard_decision.status, accepted=False, metadata={'provider_write_guard': write_guard_decision.to_metadata(), 'request_envelope': request_base})
-            return self._finalize_result(tenant_id=tenant_id, business_id=business_id, provider=provider, operation=normalized_operation, mode=normalized_mode, result=result, payload=public_execution_payload)
+            return finish(write_guard_decision.status, metadata={**guard, 'request_envelope': request_base})
         if normalized_mode == 'live' and write_guard_decision.is_write_operation and not queue_job_id:
-            return self._finalize_result(tenant_id=tenant_id, business_id=business_id, provider=provider, operation=normalized_operation, mode=normalized_mode, result=ProviderSyncRunResult(provider_key=provider.provider_key, operation=normalized_operation, mode=normalized_mode, status='rejected_provider_write_requires_queue', accepted=False, metadata={'provider_write_guard': write_guard_decision.to_metadata(), 'request_envelope': request_base}), payload=public_execution_payload)
+            return finish('rejected_provider_write_requires_queue', metadata={**guard, 'request_envelope': request_base})
         health = ProviderConnectorHealthService(self.secret_vault).probe(provider=provider, tenant_id=tenant_id, business_id=business_id, probe_mode=normalized_mode)
+        health_view = {'status': health.status, 'reason': health.reason}
         if health.status in PROVIDER_HEALTH_CONNECTION_BLOCKING_STATUSES:
-            result = ProviderSyncRunResult(provider_key=provider.provider_key, operation=normalized_operation, mode=normalized_mode, status='rejected_misconfigured', accepted=False, metadata={'health_probe': {'status': health.status, 'reason': health.reason, 'metadata': dict(health.metadata or {})}, 'provider_write_guard': write_guard_decision.to_metadata()})
-            return self._finalize_result(tenant_id=tenant_id, business_id=business_id, provider=provider, operation=normalized_operation, mode=normalized_mode, result=result, payload=public_execution_payload)
-        envelope = {**request_base, 'provider_write_guard': write_guard_decision.to_metadata()}
+            return finish('rejected_misconfigured', metadata={**guard, 'health_probe': {**health_view, 'metadata': dict(health.metadata or {})}})
+        envelope = {**request_base, **guard}
+        base_metadata = {**guard, 'request_envelope': envelope, 'health_probe': health_view}
         if normalized_mode != 'live':
-            result = ProviderSyncRunResult(provider_key=provider.provider_key, operation=normalized_operation, mode=normalized_mode, status='dry_run_ready', accepted=True, metadata={'request_envelope': envelope, 'health_probe': {'status': health.status, 'reason': health.reason}, 'provider_write_guard': write_guard_decision.to_metadata()})
-            return self._finalize_result(tenant_id=tenant_id, business_id=business_id, provider=provider, operation=normalized_operation, mode=normalized_mode, result=result, payload=public_execution_payload)
+            return finish('dry_run_ready', True, base_metadata)
         transport = self.transports.get(provider.provider_key)
         if transport is None:
-            result = ProviderSyncRunResult(provider_key=provider.provider_key, operation=normalized_operation, mode=normalized_mode, status='live_transport_unbound', accepted=False, metadata={'request_envelope': envelope, 'health_probe': {'status': health.status, 'reason': health.reason}, 'provider_write_guard': write_guard_decision.to_metadata()})
-            return self._finalize_result(tenant_id=tenant_id, business_id=business_id, provider=provider, operation=normalized_operation, mode=normalized_mode, result=result, payload=public_execution_payload)
+            return finish('live_transport_unbound', metadata=base_metadata)
         quota_evidence: dict[str, Any] = {}
         if self.connector_quota_guard is not None:
-            quota = self.connector_quota_guard.consume(
-                tenant_id=str(tenant_id),
-                connector_id=provider.connector_id,
-                requested_calls=1.0,
-            )
-            quota_evidence = {
-                'allowed': bool(quota.allowed),
-                'connector_id': provider.connector_id,
-                'requested_calls': float(quota.requested_calls),
-                'remaining': quota.remaining,
-                'reason': quota.reason,
-                'retry_after_seconds': quota.retry_after_seconds,
-                'source': 'connectors.platform.connector_quota_guard',
-            }
+            quota = self.connector_quota_guard.consume(tenant_id=str(tenant_id), connector_id=provider.connector_id, requested_calls=1.0)
+            quota_evidence = {'allowed': bool(quota.allowed), 'connector_id': provider.connector_id,
+                'requested_calls': float(quota.requested_calls), 'remaining': quota.remaining, 'reason': quota.reason,
+                'retry_after_seconds': quota.retry_after_seconds, 'source': 'connectors.platform.connector_quota_guard'}
             if not quota.allowed:
-                result = ProviderSyncRunResult(
-                    provider_key=provider.provider_key,
-                    operation=normalized_operation,
-                    mode=normalized_mode,
-                    status='connector_quota_exceeded',
-                    accepted=False,
-                    metadata={
-                        'request_envelope': envelope,
-                        'health_probe': {'status': health.status, 'reason': health.reason},
-                        'provider_write_guard': write_guard_decision.to_metadata(),
-                        'connector_quota': quota_evidence,
-                    },
-                )
-                return self._finalize_result(
-                    tenant_id=tenant_id,
-                    business_id=business_id,
-                    provider=provider,
-                    operation=normalized_operation,
-                    mode=normalized_mode,
-                    result=result,
-                    payload=public_execution_payload,
-                )
+                return finish('connector_quota_exceeded', metadata={**base_metadata, 'connector_quota': quota_evidence})
+        for kind in ('event_campaign', 'booking_reminder', 'booking_notice'):
+            if kind not in (_approval_completion_context or {}):
+                continue
+            from application.business_flows.bookings import validate_approved_reminder
+            from application.business_flows.event_consent import validate_approved_campaign
+            try:
+                validator = validate_approved_campaign if kind == 'event_campaign' else validate_approved_reminder
+                validator(self.customer_event_store, tenant_id, business_id, provider.provider_key, caller_payload, _approval_completion_context[kind],
+                    **({'notice': kind == 'booking_notice'} if kind.startswith('booking_') else {}))
+            except RuntimeError:
+                return finish(kind+'_blocked', metadata={'parsed_response': {'delivery_state': 'not_attempted'}, **guard})
+        if "program_lesson" in (_approval_completion_context or {}):
+            from application.commerce.phase18_program_lesson_delivery import validate_program_lesson_binding
+            try:
+                validate_program_lesson_binding(self.programs, tenant_id, business_id, provider.provider_key, caller_payload,
+                    _approval_completion_context["program_lesson"], (caller_payload.get("_approval") or {}).get("decision_id"))
+            except RuntimeError:
+                return finish("program_lesson_blocked", metadata={"parsed_response": {"delivery_state": "not_attempted"}, **guard})
         transport_started = perf_counter()
         try:
             transport_payload = {**caller_payload, '_allow_network': True, '_provider_write_approved': bool(write_guard_decision.allowed and write_guard_decision.is_write_operation), **({'_provider_queue_job_id': queue_job_id} if queue_job_id else {})}
@@ -183,16 +175,21 @@ class ProviderLiveSyncRuntime:
                 parsed_response = self.response_parsers.parse(provider=provider, operation=normalized_operation, response=response)
             response['parsed_response'] = parsed_response
             response_ok = bool(response.pop('_response_ok', parsed_response.get('ok', True))) and not parsed_response.get('error_code')
+            metadata = {**base_metadata, 'transport_response': response, 'response_parser': self.response_parsers.describe(provider=provider),
+                'connector_quota': quota_evidence, 'transport_latency_ms': (perf_counter()-transport_started)*1000.0}
             if response.pop('_prepared_only', False):
-                result = ProviderSyncRunResult(provider_key=provider.provider_key, operation=normalized_operation, mode=normalized_mode, status='live_prepared_only', accepted=False, metadata={'request_envelope': envelope, 'transport_response': response, 'health_probe': {'status': health.status, 'reason': health.reason}, 'response_parser': self.response_parsers.describe(provider=provider), 'provider_write_guard': write_guard_decision.to_metadata(), 'connector_quota': quota_evidence, 'transport_latency_ms': (perf_counter() - transport_started) * 1000.0})
+                status, response_ok = 'live_prepared_only', False
             else:
                 retry_metadata = self._retry_metadata(provider_key=provider.provider_key, category=str(parsed_response.get('error_category') or 'provider_runtime_error'), retryable=bool(parsed_response.get('retryable')), attempts=max(1, int(attempts or 1)), retry_after_seconds=parsed_response.get('retry_after_seconds')) if not response_ok else {}
-                result = ProviderSyncRunResult(provider_key=provider.provider_key, operation=normalized_operation, mode=normalized_mode, status='live_executed' if response_ok else 'live_execution_failed', accepted=response_ok, metadata={'request_envelope': envelope, 'transport_response': response, 'parsed_response': parsed_response, 'health_probe': {'status': health.status, 'reason': health.reason}, 'response_parser': self.response_parsers.describe(provider=provider), 'provider_write_guard': write_guard_decision.to_metadata(), 'connector_quota': quota_evidence, 'transport_latency_ms': (perf_counter() - transport_started) * 1000.0, **retry_metadata})
+                status = 'live_executed' if response_ok else 'live_execution_failed'
+                metadata = {**metadata, 'parsed_response': parsed_response, **retry_metadata}
         except Exception as exc:
             error_view = self.error_taxonomy.classify(provider_key=provider.provider_key, error=exc)
             retry_metadata = self._retry_metadata(provider_key=provider.provider_key, category=error_view.category, retryable=error_view.retryable, attempts=max(1, int(attempts or 1)))
-            result = ProviderSyncRunResult(provider_key=provider.provider_key, operation=normalized_operation, mode=normalized_mode, status='live_execution_failed', accepted=False, metadata={'request_envelope': envelope, 'health_probe': {'status': health.status, 'reason': health.reason}, 'provider_write_guard': write_guard_decision.to_metadata(), 'connector_quota': quota_evidence, 'transport_latency_ms': (perf_counter() - transport_started) * 1000.0, 'error': {'category': error_view.category, 'code': error_view.code, 'retryable': error_view.retryable, 'message': error_view.message, 'metadata': dict(error_view.metadata)}, **retry_metadata})
-        return self._finalize_result(tenant_id=tenant_id, business_id=business_id, provider=provider, operation=normalized_operation, mode=normalized_mode, result=result, payload=public_execution_payload)
+            status, response_ok = 'live_execution_failed', False
+            metadata = {**base_metadata, 'connector_quota': quota_evidence, 'transport_latency_ms': (perf_counter()-transport_started)*1000.0,
+                'error': {'category': error_view.category, 'code': error_view.code, 'retryable': error_view.retryable, 'message': error_view.message, 'metadata': dict(error_view.metadata)}, **retry_metadata}
+        return finish(status, response_ok, metadata)
 
 
 __all__ = ['CANON_PROVIDER_LIVE_SYNC_RUNTIME', 'ProviderLiveSyncRuntime', 'ProviderTransportPort']

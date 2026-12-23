@@ -13,11 +13,16 @@ from contracts.owner_decision_provenance import normalize_owner_decision_provena
 from runtime.business_autonomy.provider_live_sync_runtime import ProviderLiveSyncRuntime
 from runtime.business_autonomy.provider_media import (
     ProviderMediaPreparationCoordinator,
+    native_media_descriptor,
+    photo_directory,
     provider_media_file_digest,
     public_provider_media_payload,
 )
 from runtime.business_autonomy.provider_pacing import ProviderPacingCoordinator
-from runtime.business_autonomy.provider_runtime_write_guard import ProviderRuntimeWriteGuard
+from runtime.business_autonomy.provider_runtime_write_guard import (
+    GUARDED_MESSAGE_CONTEXT_KEYS,
+    ProviderRuntimeWriteGuard,
+)
 from runtime.queue.job_contract import JobClaimExpiryPolicy, JobDispatchRequest, JobResult
 from runtime.queue.job_dispatcher import JobDispatcher
 from runtime.queue.job_scheduler import JobScheduler
@@ -29,32 +34,17 @@ CANON_PROVIDER_QUEUE_EXECUTION = True
 _PROVIDER_QUEUE_NAME = 'provider_sync'
 
 
-def _native_audio_descriptor(payload: Mapping[str, Any], *, provider_key: str) -> tuple[str, str, str] | None:
-    if provider_key not in {'vk_messaging', 'max_messaging'}:
-        return None
-    raw = payload.get('attachments')
-    if not isinstance(raw, list) or not raw:
-        return None
-    items = [dict(item) for item in raw if isinstance(item, Mapping)]
-    if len(items) != 1:
-        raise ValueError(f'{provider_key} canonical audio send requires exactly one attachment')
-    item = items[0]
-    media_type = str(item.get('kind') or item.get('type') or '').strip().casefold()
-    if media_type not in {'audio', 'voice'}:
-        raise ValueError(f'{provider_key} canonical media attachment type is unsupported')
-    source = str(item.get('source') or item.get('path') or '').strip()
-    if not source:
-        raise ValueError(f'{provider_key} canonical media attachment source is required')
-    return source, 'audio', str(item.get('source_digest') or '').strip().lower()
-
-
-def _bind_native_audio_digest(payload: Mapping[str, Any], *, provider_key: str) -> dict[str, Any]:
+def _bind_native_media_digest(payload: Mapping[str, Any], *, provider_key: str, tenant: str, business: str) -> dict[str, Any]:
     public = dict(payload or {})
-    descriptor = _native_audio_descriptor(public, provider_key=provider_key)
+    descriptor = native_media_descriptor(public, provider_key=provider_key)
     if descriptor is None:
         return public
     source, _media_type, supplied_digest = descriptor
+    if _media_type == "image" and (Path(source).parent != photo_directory(tenant, business) or Path(source).is_symlink()):
+        raise ValueError("unscoped photo source")
     actual_digest = provider_media_file_digest(source)
+    if _media_type == "image" and Path(source).name != actual_digest + ".jpg":
+        raise ValueError("unexpected photo digest")
     if supplied_digest and supplied_digest != actual_digest:
         raise ValueError('canonical media source digest mismatch')
     attachments = [dict(item) for item in public.get('attachments', ()) if isinstance(item, Mapping)]
@@ -89,42 +79,44 @@ class ProviderQueueExecutionRuntime:
     def enqueue_sync(self, *, provider: ProviderDefinition, tenant_id: str, business_id: str, operation: str, mode: str = 'live', payload: Mapping[str, Any] | None = None, queue_name: str = _PROVIDER_QUEUE_NAME, approval_completion_context: Mapping[str, Any] | None = None) -> ProviderQueueDispatchResult:
         normalized_mode = str(mode or 'live').strip().lower() or 'live'
         normalized_operation = str(operation).strip()
+        common = {'queue_name': str(queue_name), 'job_type': _PROVIDER_JOB_TYPE, 'provider_key': provider.provider_key}
+        def blocked(status, **metadata):
+            return ProviderQueueDispatchResult('', False, status, {**common, 'fail_closed_before_queue': True, **metadata})
         source_payload = dict(payload or {})
         provenance_raw = source_payload.get('_decision_provenance')
         provenance = normalize_owner_decision_provenance(provenance_raw)
         if provenance_raw is not None and not provenance:
-            return ProviderQueueDispatchResult(
-                job_id='', queued=False, status='decision_provenance_invalid',
-                metadata={'queue_name': str(queue_name), 'job_type': _PROVIDER_JOB_TYPE, 'provider_key': provider.provider_key, 'fail_closed_before_queue': True},
-            )
+            return blocked('decision_provenance_invalid')
         if provenance:
             source_payload['_decision_provenance'] = provenance
         try:
-            canonical_payload = _bind_native_audio_digest(source_payload, provider_key=provider.provider_key) if normalized_mode == 'live' and normalized_operation == 'message_send' else source_payload
+            canonical_payload = _bind_native_media_digest(source_payload, provider_key=provider.provider_key, tenant=tenant_id, business=business_id) if normalized_mode == 'live' and normalized_operation == 'message_send' else source_payload
         except (FileNotFoundError, OSError, ValueError) as exc:
-            return ProviderQueueDispatchResult(
-                job_id='', queued=False, status='canonical_media_source_invalid',
-                metadata={'queue_name': str(queue_name), 'job_type': _PROVIDER_JOB_TYPE, 'provider_key': provider.provider_key, 'fail_closed_before_queue': True, 'reason': exc.__class__.__name__},
-            )
+            return blocked('canonical_media_source_invalid', reason=exc.__class__.__name__)
         guard_decision = self.write_guard.evaluate(provider=provider, operation=normalized_operation, mode=normalized_mode, tenant_id=str(tenant_id), business_id=str(business_id), payload=canonical_payload, approval_completion_context=approval_completion_context)
         if not guard_decision.allowed:
-            return ProviderQueueDispatchResult(
-                job_id='', queued=False, status=guard_decision.status,
-                metadata={'queue_name': str(queue_name), 'job_type': _PROVIDER_JOB_TYPE, 'provider_key': provider.provider_key, 'provider_write_guard': guard_decision.to_metadata(), 'fail_closed_before_queue': True},
-            )
+            return blocked(guard_decision.status, provider_write_guard=guard_decision.to_metadata())
         truth = provider_truth_map().get(provider.provider_key)
         guarded_message_send = normalized_mode == 'live' and normalized_operation == 'message_send' and bool(truth and truth.write_supported and truth.approval_required)
-        native_media = _native_audio_descriptor(canonical_payload, provider_key=provider.provider_key) if guarded_message_send else None
+        native_media = native_media_descriptor(canonical_payload, provider_key=provider.provider_key) if guarded_message_send else None
         max_media = native_media if provider.provider_key == 'max_messaging' else None
         if native_media is not None and self.media_preparation is None:
-            return ProviderQueueDispatchResult(
-                job_id='', queued=False, status='canonical_media_preparation_unavailable',
-                metadata={'queue_name': str(queue_name), 'job_type': _PROVIDER_JOB_TYPE, 'provider_key': provider.provider_key, 'fail_closed_before_queue': True},
-            )
+            return blocked('canonical_media_preparation_unavailable')
         approval_fingerprint = str(dict(guard_decision.metadata.get('approval') or {}).get('subject_fingerprint') or '').strip()
-        followup = (approval_completion_context or {}).get('sales_followup') if guarded_message_send else None
+        completion = {k: v for k, v in (approval_completion_context or {}).items() if guarded_message_send and k in GUARDED_MESSAGE_CONTEXT_KEYS}
+        if "program_lesson" in completion:
+            from application.commerce.phase18_program_lesson_delivery import validate_program_lesson_binding
+            try:
+                validate_program_lesson_binding(self.live_runtime.programs, tenant_id, business_id, provider.provider_key,
+                    canonical_payload, completion["program_lesson"], (canonical_payload.get("_approval") or {}).get("decision_id"))
+            except RuntimeError as exc:
+                return blocked("program_lesson_blocked", reason=str(exc))
         execution_identity = approval_fingerprint if guarded_message_send and approval_fingerprint else uuid4().hex
-        normalized_payload = {'provider_key': provider.provider_key, 'business_id': str(business_id), 'operation': normalized_operation, 'mode': normalized_mode, 'payload': canonical_payload, **({'sales_followup': followup} if followup is not None else {})}
+        if reminder := completion.get('booking_reminder') or completion.get('booking_notice'):
+            # Independent approval attempts for one reminder must converge on one durable job.
+            from application.business_flows.bookings import booking_message_identity
+            execution_identity = booking_message_identity(tenant_id, business_id, provider.provider_key, canonical_payload.get('provider_account_id'), reminder)
+        normalized_payload = {'provider_key': provider.provider_key, 'business_id': str(business_id), 'operation': normalized_operation, 'mode': normalized_mode, 'payload': canonical_payload, **completion}
         job_id = f"provider-sync-{provider.provider_key}-{execution_identity[:32]}"
         pacing = None
         if guarded_message_send and provider.provider_key == 'max_messaging' and self.pacing_coordinator is not None:
@@ -146,7 +138,7 @@ class ProviderQueueExecutionRuntime:
         )
         dispatch = JobDispatcher(store=self.store, idempotency_store=self.idempotency_store).dispatch(req)
         job = dispatch.job
-        return ProviderQueueDispatchResult(job_id='' if job is None else job.job_id, queued=dispatch.accepted, status='queued' if dispatch.reason == 'accepted' else dispatch.reason, metadata={'queue_name': str(queue_name), 'job_type': _PROVIDER_JOB_TYPE, 'provider_key': provider.provider_key, 'provider_write_guard': guard_decision.to_metadata(), 'idempotency_resolution': dispatch.idempotency_resolution, 'pacing': None if pacing is None else {'scheduled_at': pacing.scheduled_at.isoformat(), 'delay_ms': pacing.delay_ms, 'scope_key': pacing.scope_key}, **_job_metadata(job)})
+        return ProviderQueueDispatchResult(job_id='' if job is None else job.job_id, queued=dispatch.accepted, status='queued' if dispatch.reason == 'accepted' else dispatch.reason, metadata={**common, 'provider_write_guard': guard_decision.to_metadata(), 'idempotency_resolution': dispatch.idempotency_resolution, 'pacing': None if pacing is None else {'scheduled_at': pacing.scheduled_at.isoformat(), 'delay_ms': pacing.delay_ms, 'scope_key': pacing.scope_key}, **_job_metadata(job)})
     def tick(self, *, provider_registry: Mapping[str, ProviderDefinition], tenant_id: str, queue_name: str = _PROVIDER_QUEUE_NAME, worker_id: str = 'provider-runtime-worker', job_id: str | None = None) -> Mapping[str, Any]:
         scheduler = JobScheduler(store=self.store)
         worker = JobWorker(worker_id=str(worker_id).strip() or 'provider-runtime-worker', store=self.store, scheduler=scheduler, runner=self._runner(provider_registry))
@@ -187,7 +179,7 @@ class ProviderQueueExecutionRuntime:
                 job = self.store.set_claim_expiry_policy(tenant_id=job.tenant_id, job_id=job.job_id, policy=JobClaimExpiryPolicy.DEAD_LETTER_AMBIGUOUS, owner_id=job.lease.owner_id, fencing_token=job.lease.fencing_token)
             media_pre_final = False
             if provider_key == 'max_messaging' and operation == 'message_send' and self.media_preparation is not None:
-                descriptor = _native_audio_descriptor(source_payload, provider_key=provider_key)
+                descriptor = native_media_descriptor(source_payload, provider_key=provider_key)
                 if descriptor is not None:
                     source, media_type, source_digest = descriptor
                     source_digest = source_digest or provider_media_file_digest(source)
@@ -196,7 +188,16 @@ class ProviderQueueExecutionRuntime:
                     desired_policy = JobClaimExpiryPolicy.RETRY_IF_BUDGET if media_pre_final else JobClaimExpiryPolicy.DEAD_LETTER_AMBIGUOUS
                     if job.claim_expiry_policy is not desired_policy and job.lease is not None:
                         job = self.store.set_claim_expiry_policy(tenant_id=job.tenant_id, job_id=job.job_id, policy=desired_policy, owner_id=job.lease.owner_id, fencing_token=job.lease.fencing_token)
-            followup = payload.get('sales_followup')
+            completion = {k: payload[k] for k in GUARDED_MESSAGE_CONTEXT_KEYS if k in payload}
+            if 'event_campaign' in completion:
+                from application.business_flows.event_consent import validate_approved_campaign
+                try:
+                    validate_approved_campaign(self.customer_event_store, job.tenant_id, business_id, provider_key,
+                                               source_payload, completion['event_campaign'])
+                except RuntimeError as exc:
+                    return JobResult(ok=False, status='event_campaign_blocked', job_id=job.job_id, tenant_id=job.tenant_id,
+                                     attempts=job.attempts, error=f'NON_RETRYABLE:{exc}')
+            followup = completion.get('sales_followup')
             if followup is not None:
                 from application.business_flows import followup_execution
                 try:
@@ -206,7 +207,7 @@ class ProviderQueueExecutionRuntime:
                                      attempts=job.attempts, error=str(exc), retry_delay_seconds=exc.delay_seconds)
                 except RuntimeError as exc:
                     return JobResult(ok=False, status='sales_followup_blocked', job_id=job.job_id, tenant_id=job.tenant_id, attempts=job.attempts, error=f'NON_RETRYABLE:{exc}')
-            result: ProviderSyncRunResult = runtime.run(provider=provider, tenant_id=job.tenant_id, business_id=business_id, operation=operation, mode=mode, payload=source_payload, attempts=max(1, int(job.attempts)), _queue_job_id=job.job_id, **({'_approval_completion_context': {'sales_followup': followup}} if followup is not None else {}))
+            result: ProviderSyncRunResult = runtime.run(provider=provider, tenant_id=job.tenant_id, business_id=business_id, operation=operation, mode=mode, payload=source_payload, attempts=max(1, int(job.attempts)), _queue_job_id=job.job_id, **({'_approval_completion_context': completion} if completion else {}))
             if followup is not None:
                 followup_execution.accept_approved_followup(followup, job.tenant_id, business_id, result)
             ok, retry = bool(result.accepted), dict(result.metadata.get('retry_policy') or {})

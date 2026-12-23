@@ -61,6 +61,22 @@ def telegram_menu(*, role: str, is_admin: bool = False) -> dict:
     return {"inline_keyboard": rows}
 
 
+def customer_booking_menu() -> dict:
+    """Shared customer entry across managed Telegram bots and native VK/MAX."""
+    return {"inline_keyboard": [
+        [{"text": "📅 Доступные записи", "callback_data": "bk:list:0"}],
+        [{"text": "🗓 Мои записи", "callback_data": "bk:mine:0"}],
+        [{"text": "📚 Мои программы", "callback_data": "bk:programs:0"}],
+        [{"text": "🏠 Кабинет", "callback_data": "bk:home"}],
+    ]}
+
+
+def customer_booking_home(*, next_booking: str, open_count: int) -> str:
+    return (f"🏠 Личный кабинет\n\n{next_booking}\nСвободных слотов: {open_count}\n\n"
+            "/slots — расписание · /book N — записаться\n/my_bookings — мои записи · /cancel_booking N — отменить\n"
+            "/my_programs — мои программы\n/export_data — мои данные · /delete_my_data — удалить данные")
+
+
 def plain_channel_menu(*, channel: str, role: str, is_admin: bool = False) -> dict:
     """Provider-neutral UI, safe for VK/MAX without claiming unsupported buttons.
 

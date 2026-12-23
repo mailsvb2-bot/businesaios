@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -312,26 +313,18 @@ class ApprovalRouteHandlers:
             },
         }
 
-    def list_open(self, *, tenant_id: str, subject_type: str | None = None, resume_limit: int | None = 50) -> dict[str, Any]:
-        all_records = list_tenant_records(self.approval_store, tenant_id=tenant_id, include_terminal=True)
+    def list_open(self, *, tenant_id: str, subject_type: str | None = None, resume_limit: int | None = 50, record_scope: Callable[[dict[str, Any]], bool] | None = None) -> dict[str, Any]:
         normalized_subject_type = text(subject_type) or None
-        normalized_records = []
-        historical_records = []
-        for item in all_records:
-            row = record_dict(item)
-            if normalized_subject_type and row['subject_type'] != normalized_subject_type:
-                continue
-            historical_records.append(row)
-            if row['status'] == 'requested':
-                normalized_records.append(row)
-        normalized_records.sort(key=lambda item: (str(item.get('status') or ''), str(item.get('created_at') or ''), str(item.get('approval_id') or '')))
-        historical_records.sort(key=lambda item: (str(item.get('created_at') or ''), str(item.get('approval_id') or '')))
+        historical_records = sorted((row for row in map(record_dict, list_tenant_records(self.approval_store, tenant_id=tenant_id, include_terminal=True))
+                                     if (not normalized_subject_type or row['subject_type'] == normalized_subject_type)
+                                     and (not record_scope or record_scope(row))), key=lambda item: (str(item.get('created_at') or ''), str(item.get('approval_id') or '')))
+        normalized_records = [row for row in historical_records if row['status'] == 'requested']
         execution_pending = [item for item in normalized_records if item['subject_type'] == 'action_execution' and item.get('status') == 'requested']
         expiring = [item for item in execution_pending if bool(item.get('expires_at'))]
         operator_actions = tuple(route_action_summary(item) for item in execution_pending[:25])
         lifecycle = lifecycle_counts(tuple(historical_records))
         resume_ready = resume_candidates(tuple(reversed(historical_records)) if resume_limit is None else latest_records(tuple(historical_records), limit=resume_limit, timestamp_keys=('created_at', 'expires_at')))
-        audit_summary = audit_payload_summary(self.audit_log, tenant_id=tenant_id)
+        audit_summary = {'scope': 'tenant_audit_not_exposed'} if record_scope else audit_payload_summary(self.audit_log, tenant_id=tenant_id)
         timeline = build_control_plane_timeline(approvals=tuple(historical_records), overrides=(), audit_summary=audit_summary)
         return {
             'tenant_id': tenant_id,

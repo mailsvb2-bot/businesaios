@@ -20,7 +20,6 @@ TZ_FUNCS = {
     "automation_policy": {"check": None, "in_quiet_hours": 1},
     "bookings": {"parse_slot": None, "parse_sessions": None, "reschedule": None, "fmt": 1},
     "cockpit": {"business_window": 0},
-    "customer_menu": {"slots_screen": None, "booked_screen": 1},
     "event_notifications": {"local_label": 1, "render": None, "reminder_text": None, "rescheduled_text": 2},
     "event_schedule_edit": {"parse_window": None, "_window": 1, "edit_message": None, "edit_result": None},
     "event_wizard": {"step": None},

@@ -119,3 +119,34 @@ production PostgreSQL multi-worker contention, independently issued actual
 support credentials, real customer consent in deployment and ClientPlatform
 shutdown/migration all remain to be proven. These features must not be
 advertised as available in production solely from fixtures and CI.
+
+### Platform directory access review: donor main b2fdf2d05448c658888f19c9adf685ebdeca01ef
+
+The donor's hidden `/platformdirectory` command searched by business ID, user ID,
+or a literal name fragment, returned at most 20 rows, and recorded a
+fingerprinted audit receipt. BusinessAIOS exposes the analogous operator
+journey at `?directory_console=1` through the canonical control-plane
+`POST /control-plane/admin/directory` route. The existing authenticated
+platform-scope, security classification, RBAC, active tenant and quota
+guards apply to every query; a regular OWNER or SUPPORT credential cannot
+use it. An operator must have the configured platform tenant and existing
+privileged control-plane permissions; the console never creates or grants
+such a credential.
+
+The directory service reads actual Organization facts (including archived
+organizations of registered active tenants), canonical scope-aware grant
+history, and the existing intake association. A registration association
+is not reported as an active role. Counts describe explicit active role
+assignments, not inferred staff membership. Queries and returned rows are
+fingerprinted in the existing intake audit ledger before disclosure;
+failed audit persistence denies the response. No query or key is written
+to browser persistence or put in a URL. The console clears results on
+revocation, query changes and logout.
+
+Evidence is mapped, not parity-proven: the synthetic SQLite authenticated
+HTTP journey and source-locked browser fixture cover role revocation,
+operator scope, canonical naming and auditing. Disabled/deleting tenant
+history and donor account consolidation are not part of this bounded active
+tenant projection. Real platform credentials, PostgreSQL deployment and
+donor migration/cutover still require independent acceptance. No customer,
+membership or provider operation is changed by a lookup.

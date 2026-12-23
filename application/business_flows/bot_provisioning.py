@@ -201,19 +201,7 @@ def verify_identity(item: Provisioning, getme: dict[str, Any] | None) -> dict[st
 
 
 __all__ = [
-    "Provisioning",
-    "ProvisioningStatus",
-    "active",
-    "assert_event_is_current",
-    "begin_managed",
-    "has_active_bot",
-    "identity_error",
-    "owned",
-    "pending_for_user",
-    "record_created",
-    "normalize_username",
-    "replay",
-    "request",
-    "transition",
-    "verify_identity",
+    "Provisioning", "ProvisioningStatus", "active", "assert_event_is_current", "begin_managed",
+    "has_active_bot", "identity_error", "owned", "pending_for_user", "record_created", "normalize_username",
+    "replay", "request", "transition", "verify_identity",
 ]

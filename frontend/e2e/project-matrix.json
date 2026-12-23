@@ -52,7 +52,7 @@
       "title": "event landing owner journey: draft stays private, publish becomes public, unpublish revokes access",
       "file": "event-landing-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "6d3b8436fbe1373351b0eba76573e46262ab6f943b0565a552b627ca3bec4f8a"
+      "source_sha256": "e638a218512dad9fabc52a496091a80d6bfa09997a4f237776a6bed3e515c45d"
     },
     {
       "id": "support_operator_claim_resolve",
@@ -66,7 +66,7 @@
       "title": "owner creates and publishes a multi-lesson program through the canonical catalog",
       "file": "program-publication-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "ac3861bc1e67161da09d6c4cf8684f9aa254c1920b803957364e25283c8e01d1"
+      "source_sha256": "2ec004e092be79d1545e5fbcb6fe14267e11392604d17b014f342dd8b919cfa7"
     },
     {
       "id": "commercial_owner_sale_checkout_ui",
@@ -74,6 +74,20 @@
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
       "source_sha256": "15d7247d470424a4e61afe9bf67e50d875f6186547076f83a38738cfab57ebe3"
+    },
+    {
+      "id": "platform_directory_access_review",
+      "title": "platform directory search is scoped, audited and cleared on revocation",
+      "file": "platform-directory-journey.spec.js",
+      "proof_mode": "source_locked_execution",
+      "source_sha256": "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
+    },
+    {
+      "id": "program_lesson_approval_recovery",
+      "title": "owner recovers an existing lesson approval without browser-local IDs or a duplicate send",
+      "file": "program-lesson-recovery.spec.js",
+      "proof_mode": "source_locked_execution",
+      "source_sha256": "6219759081f764609219a0b5126ac36568690cf8d1c612f8210f709361d456f2"
     }
   ]
 }

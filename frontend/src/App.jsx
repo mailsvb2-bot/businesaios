@@ -301,6 +301,17 @@ function approvalMatchesDraftIdentity(row, tenantId, actionId) {
     .some((value) => String(value || "") === expectedDecisionId);
 }
 
+// A protected lesson may only be recovered from its exact persisted approval
+// context. Matching a generic message with the same text must not release it.
+function approvalMatchesProtectedLesson(row, pending) {
+  if (!pending) return true;
+  const bound = row?.metadata?.approval_completion_context?.program_lesson;
+  return Boolean(row?.approval_id && bound) && bound.program_id === pending.binding.program_id
+    && bound.enrollment_id === pending.binding.enrollment_id
+    && bound.lesson_position === pending.binding.lesson_position
+    && bound.channel === pending.binding.channel && bound.recipient === pending.recipient;
+}
+
 function providerKeyFromActionName(actionName) {
   const match = /^provider\.([^.]+)\.message_send$/.exec(String(actionName || ""));
   return match ? match[1] : "";
@@ -693,6 +704,11 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   }, [selectedCustomerId, apiKey]);
 
   const prepareForCustomer = (identity) => {
+    if (pendingProgramLesson) {
+      setOperationError("Сначала отмените или восстановите защищённый черновик урока.");
+      revealSection("business-operations-title");
+      return;
+    }
     if (operationQueueStale) {
       setOperationError("Сначала обновите очередь подтверждений. Неразрешённый запрос сохраняет прежний idempotency key и черновик нельзя менять до сверки.");
       revealSection("business-operations-title");
@@ -782,13 +798,20 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       const text = operationText.trim();
       const subject = operationSubject.trim();
       const actionId = String(recovery.actionId || operationDraftKey);
-      const alreadyPrepared = Boolean(providerKey && recipient && text)
-        && (snapshot.approvals || []).some((row) => approvalMatchesDraftIdentity(row, data.tenant_id, actionId)
-          && approvalMatchesPreparedMessage(row, { providerKey, recipient, text, subject }));
+      const matches = (snapshot.approvals || []).filter((row) => approvalMatchesDraftIdentity(row, data.tenant_id, actionId)
+        && approvalMatchesPreparedMessage(row, { providerKey, recipient, text, subject }));
+      const alreadyPrepared = Boolean(providerKey && recipient && text) && matches.length === 1
+        && approvalMatchesProtectedLesson(matches[0], pendingProgramLesson)
+        && (!pendingProgramLesson || pendingProgramLesson.actionId === actionId);
       if (alreadyPrepared) {
+        if (pendingProgramLesson) {
+          setProgramApprovalIds((current) => ({ ...current, [pendingProgramLesson.key]: matches[0].approval_id }));
+          setPendingProgramLesson(null);
+        }
         clearOperationStale();
         setOperationText(""); setOperationSubject("");
         setOperationOrigin(null);
+        setOperationWhatsappOptIn(false); setOperationWhatsappWindow(false);
         setOperationDraftKey(crypto.randomUUID());
         setOperationError("Действие уже найдено в очереди подтверждений. Повторная подготовка не нужна.");
       } else {
@@ -825,16 +848,23 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       source_decision_id: String(operationOrigin.decision_id || ""),
       source_action_id: String(operationOrigin.action_id || "")
     } : null;
+    const lessonBinding = pendingProgramLesson?.actionId === operationDraftKey &&
+      pendingProgramLesson?.providerKey === providerKey && pendingProgramLesson?.recipient === recipient &&
+      pendingProgramLesson?.text === messageText ? pendingProgramLesson.binding : null;
+    if (pendingProgramLesson && !lessonBinding) {
+      setOperationError("Черновик урока изменён. Отмените его и заново выберите урок, чтобы не обойти проверку доступа.");
+      return;
+    }
     const outcome = await runOperation("message_send", actionExecuteUrl, {
       action_type: "send_message@v1",
-      payload: { business_id: data.business_id, provider_key: providerKey, user_id: recipient, text: messageText, channel: messagingChannelForProvider(providerKey), kind: operationOrigin ? "owner_decision_draft" : "owner_manual", ...providerRecipientContext(providerKey, recipient), ...(providerKey === "whatsapp_cloud" ? { whatsapp_policy_attestation: { recipient_opted_in: operationWhatsappOptIn, customer_service_window: operationWhatsappWindow } } : {}), ...(subjectText ? { subject: subjectText } : {}), ...(draftOrigin ? { track_payload: draftOrigin } : {}) }
+      payload: { business_id: data.business_id, provider_key: providerKey, user_id: recipient, text: messageText, channel: messagingChannelForProvider(providerKey), kind: operationOrigin ? "owner_decision_draft" : "owner_manual", ...(lessonBinding && providerKey === "max_messaging" ? {} : providerRecipientContext(providerKey, recipient)), ...(providerKey === "whatsapp_cloud" ? { whatsapp_policy_attestation: { recipient_opted_in: operationWhatsappOptIn, customer_service_window: operationWhatsappWindow } } : {}), ...(subjectText ? { subject: subjectText } : {}), ...(draftOrigin || lessonBinding ? { track_payload: { ...(draftOrigin || {}), ...(lessonBinding ? { _program_lesson: lessonBinding } : {}) } } : {}) }
     }, { ...authHeaders, "X-Idempotency-Key": operationDraftKey, "X-Action-ID": operationDraftKey });
     if (!outcome || !outcome.nextOperations) return;
     const matchedApprovals = (outcome.nextOperations.approvals || []).filter((row) =>
       approvalMatchesDraftIdentity(row, data.tenant_id, operationDraftKey) &&
       approvalMatchesPreparedMessage(row, { providerKey, recipient, text: messageText, subject: subjectText }));
-    const preparedApproval = matchedApprovals.length > 0;
-    if (preparedApproval && matchedApprovals.length === 1 &&
+    const preparedApproval = matchedApprovals.length === 1 && approvalMatchesProtectedLesson(matchedApprovals[0], pendingProgramLesson);
+    if (preparedApproval &&
         pendingProgramLesson?.actionId === operationDraftKey &&
         pendingProgramLesson?.providerKey === providerKey &&
         pendingProgramLesson?.recipient === recipient &&
@@ -847,20 +877,21 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     const resultStatus = String(outcome.result?.status || "").toLowerCase();
     const resultReason = String(outcome.result?.reason || outcome.result?.details?.guard_stage || "").toLowerCase();
     const idempotencyInProgress = resultStatus === "blocked" && resultReason === "idempotency_in_progress";
-    if (resultStatus === "ok" || preparedApproval) {
+    if (preparedApproval || (resultStatus === "ok" && !pendingProgramLesson && matchedApprovals.length < 2)) {
       clearOperationStale();
       setOperationText("");
       setOperationSubject("");
       setOperationWhatsappOptIn(false);
       setOperationWhatsappWindow(false);
       setOperationOrigin(null);
+      setPendingProgramLesson(null);
       setOperationDraftKey(crypto.randomUUID());
-    } else if (idempotencyInProgress) {
+    } else if (idempotencyInProgress || matchedApprovals.length > 0 || (pendingProgramLesson && resultStatus === "ok")) {
       markOperationStale({ kind: "draft", actionId: operationDraftKey });
-      setOperationError("Этот же запрос ещё обрабатывается. Idempotency key сохранён — не создавайте новое действие, сначала обновите очередь.");
+      setOperationError(idempotencyInProgress ? "Этот же запрос ещё обрабатывается. Idempotency key сохранён — не создавайте новое действие, сначала обновите очередь." : "Точное подтверждение операции не доказано. Черновик и прежний ключ сохранены; сначала обновите очередь.");
     } else {
       clearOperationStale();
-      setOperationDraftKey(crypto.randomUUID());
+      if (!pendingProgramLesson) setOperationDraftKey(crypto.randomUUID());
       setOperationError("Действие не подготовлено. Текст оставлен в форме — проверьте причину в технических деталях и исправьте условия.");
     }
   };
@@ -1173,7 +1204,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
 
   const prepareDecisionAction = useCallback(async (goalResult) => {
     if (!apiKey) throw new Error("owner_session_required");
-    if (operationQueueStale) throw new Error("action_queue_stale");
+    if (operationQueueStale || pendingProgramLesson) throw new Error("action_queue_stale_or_protected_lesson");
     const step = Array.isArray(goalResult?.steps) ? goalResult.steps[0] : null;
     if (!goalResult?.run_id || !step?.decision_id || !step?.action_id) throw new Error("decision_draft_identity_missing");
     const draft = await postJson(decisionDraftUrl, { run_id: goalResult.run_id, decision_id: step.decision_id, action_id: step.action_id }, authHeaders);
@@ -1191,12 +1222,12 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     setOperationError(recipient ? "" : "Черновик DecisionCore перенесён. Перед подготовкой выберите клиента или укажите получателя — " + PUBLIC_BRAND + " не подставляет неизвестный адресат.");
     revealSection("business-operations-title");
     return draft;
-  }, [apiKey, authHeaders, decisionDraftUrl, operationQueueStale, readyOperationProviders, selectedCustomer]);
+  }, [apiKey, authHeaders, decisionDraftUrl, operationQueueStale, pendingProgramLesson, readyOperationProviders, selectedCustomer]);
 
   const prepareProgramLesson = async ({ programId, enrollmentId, lessonPosition, channel }) => {
     if (!apiKey) throw new Error("owner_session_required");
-    if (operationQueueStale || Boolean(operationBusy)) {
-      throw new Error("Очередь внешних действий требует восстановления. Обновите её перед новой отправкой.");
+    if (operationQueueStale || Boolean(operationBusy) || pendingProgramLesson) {
+      throw new Error("Сначала завершите, отмените или восстановите текущий защищённый черновик и очередь действий.");
     }
     const providerKeys = {
       telegram: "telegram_bot", vk: "vk_messaging", max: "max_messaging",
@@ -1226,8 +1257,9 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     const actionId = `program-${enrollmentId}-${lessonPosition}`;
     setOperationDraftKey(actionId);
     setPendingProgramLesson({
-      key: enrollmentId + ":" + lessonPosition, providerKey: provider.provider_key,
+      key: enrollmentId + ":" + lessonPosition + ":" + channel, providerKey: provider.provider_key,
       recipient: plan.recipient, text: plan.text, actionId,
+      binding: { program_id: programId, enrollment_id: enrollmentId, lesson_position: lessonPosition, channel },
     });
     setOperationError("Это только проверяемый черновик урока. Проверьте получателя, текст и одобрите действие отдельно. Доставка ещё не подтверждена.");
     revealSection("business-operations-title");
@@ -1655,11 +1687,12 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
             {operationOrigin ? <div className="decision-draft-origin" role="status"><strong>Черновик из DecisionCore</strong><span>Источник проверен по серверному ledger: run {operationOrigin.run_id}. Это только основа черновика — текст, канал и получателя нужно проверить перед созданием approval.</span>{!operationRecipient ? <button type="button" className="ghost small" onClick={() => revealSection("business-customers-title")}>Выбрать клиента</button> : null}</div> : null}
             {readyOperationProviders.length ? (
               <>
-                <label>Канал<select aria-label="Канал для действия" disabled={operationQueueStale} value={activeOperationProvider?.provider_key || ""} onChange={(event) => { setOperationProviderKey(event.target.value); setOperationRecipient(""); setOperationSubject(""); setOperationWhatsappOptIn(false); setOperationWhatsappWindow(false); setOperationDraftKey(crypto.randomUUID()); }}>{readyOperationProviders.map((item) => <option value={item.provider_key} key={item.provider_key}>{item.title}</option>)}</select></label>
-                <label>{operationRecipientCopy.label}<input disabled={operationQueueStale} value={operationRecipient} onChange={(event) => { setOperationRecipient(event.target.value); setOperationDraftKey(crypto.randomUUID()); }} placeholder={operationRecipientCopy.placeholder} /></label>
-                {activeOperationProvider?.provider_key === "email_connector" ? <label>Тема<input disabled={operationQueueStale} value={operationSubject} onChange={(event) => { setOperationSubject(event.target.value); setOperationDraftKey(crypto.randomUUID()); }} placeholder="Тема письма" /></label> : null}
-                {activeOperationProvider?.provider_key === "whatsapp_cloud" ? <div className="recovery-box"><strong>Условия WhatsApp plain-text</strong><label><input type="checkbox" disabled={operationQueueStale} checked={operationWhatsappOptIn} onChange={(event) => { setOperationWhatsappOptIn(event.target.checked); setOperationDraftKey(crypto.randomUUID()); }} /> Получатель дал согласие на сообщения</label><label><input type="checkbox" disabled={operationQueueStale} checked={operationWhatsappWindow} onChange={(event) => { setOperationWhatsappWindow(event.target.checked); setOperationDraftKey(crypto.randomUUID()); }} /> Диалог находится в допустимом 24-часовом customer-service window</label><small className="helper-text">Подтверждения войдут в approval fingerprint и не отправляются в Meta API. Template messages в этом контуре не включены.</small></div> : null}
-                <label>Сообщение<textarea disabled={operationQueueStale} value={operationText} onChange={(event) => { setOperationText(event.target.value); setOperationDraftKey(crypto.randomUUID()); }} placeholder={"Что " + PUBLIC_BRAND + " должен подготовить для отправки"} /></label>
+                {pendingProgramLesson ? <div className="recovery-box"><strong>Защищённый черновик урока</strong><small>Получатель и материал связаны сервером. Для другого сообщения сначала отмените этот черновик.</small><button type="button" className="ghost small" disabled={operationQueueStale || Boolean(operationBusy)} onClick={() => { setPendingProgramLesson(null); setOperationText(""); setOperationRecipient(""); setOperationSubject(""); setOperationDraftKey(crypto.randomUUID()); }}>Отменить черновик урока</button></div> : null}
+                <label>Канал<select aria-label="Канал для действия" disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={activeOperationProvider?.provider_key || ""} onChange={(event) => { setOperationProviderKey(event.target.value); setOperationRecipient(""); setOperationSubject(""); setOperationWhatsappOptIn(false); setOperationWhatsappWindow(false); setOperationDraftKey(crypto.randomUUID()); }}>{readyOperationProviders.map((item) => <option value={item.provider_key} key={item.provider_key}>{item.title}</option>)}</select></label>
+                <label>{operationRecipientCopy.label}<input disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={operationRecipient} onChange={(event) => { setOperationRecipient(event.target.value); setOperationDraftKey(crypto.randomUUID()); }} placeholder={operationRecipientCopy.placeholder} /></label>
+                {activeOperationProvider?.provider_key === "email_connector" ? <label>Тема<input disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={operationSubject} onChange={(event) => { setOperationSubject(event.target.value); setOperationDraftKey(crypto.randomUUID()); }} placeholder="Тема письма" /></label> : null}
+                {activeOperationProvider?.provider_key === "whatsapp_cloud" ? <div className="recovery-box"><strong>Условия WhatsApp plain-text</strong><label><input type="checkbox" disabled={operationQueueStale} checked={operationWhatsappOptIn} onChange={(event) => { setOperationWhatsappOptIn(event.target.checked); if (!pendingProgramLesson) setOperationDraftKey(crypto.randomUUID()); }} /> Получатель дал согласие на сообщения</label><label><input type="checkbox" disabled={operationQueueStale} checked={operationWhatsappWindow} onChange={(event) => { setOperationWhatsappWindow(event.target.checked); if (!pendingProgramLesson) setOperationDraftKey(crypto.randomUUID()); }} /> Диалог находится в допустимом 24-часовом customer-service window</label><small className="helper-text">Подтверждения войдут в approval fingerprint и не отправляются в Meta API. Template messages в этом контуре не включены.</small></div> : null}
+                <label>Сообщение<textarea disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={operationText} onChange={(event) => { setOperationText(event.target.value); setOperationDraftKey(crypto.randomUUID()); }} placeholder={"Что " + PUBLIC_BRAND + " должен подготовить для отправки"} /></label>
                 <button type="button" className="primary" disabled={Boolean(operationBusy) || operationQueueStale} onClick={prepareMessage}>{operationBusy === "message_send" ? "Готовим…" : "Подготовить к отправке"}</button>
                 <small className="helper-text">Это только создаёт действие для проверки. Нажатие этой кнопки само по себе ничего внешнему получателю не отправляет.</small>
               </>

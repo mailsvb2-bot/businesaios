@@ -75,11 +75,8 @@ def step(title: str, data: str, *, now_ms: int, tz: str = "Europe/Moscow") -> tu
         labels = {"0": "без прогрева", "1": "за 1 день", "31": "за 3 и 1 день", "731": "за 7, 3, 1"}
         return head + "Шаг 4/6 — прогрев:", [[(labels[k], f"{data}:{k}") for k in WARMUPS], back], None
     if len(parts) == 4:
-        return (
-            head + "Шаг 5/6 — формат:",
-            [[(f"💻 {MODES['on']}", f"{data}:on"), (f"📍 {MODES['off']}", f"{data}:off")], back],
-            None,
-        )
+        return (head + "Шаг 5/6 — формат:",
+            [[(f"💻 {MODES['on']}", f"{data}:on"), (f"📍 {MODES['off']}", f"{data}:off")], back], None)
     if len(parts) == 5:
         return head + "Шаг 6/6 — сколько дней подряд:", [[(f"{n} дн.", f"{data}:{n}") for n in DAY_COUNTS], back], None
     d, t, m, w, mode, n = parts[:6]
@@ -119,15 +116,8 @@ def parse_session_count(value: object) -> int:
 def normalize_event_timezone(value: object) -> str:
     """Donor normalize_event_timezone: Moscow aliases or a valid IANA zone."""
     raw = " ".join(str(value or "").strip().split())
-    if raw.casefold() in {
-        "москва",
-        "московское",
-        "московское время",
-        "мск",
-        "msk",
-        "moscow",
-        MOSCOW_TIMEZONE.casefold(),
-    }:
+    if raw.casefold() in {"москва", "московское", "московское время", "мск", "msk", "moscow",
+        MOSCOW_TIMEZONE.casefold()}:
         return MOSCOW_TIMEZONE
     if not raw or len(raw) > 80:
         raise ValueError("timezone_invalid")
@@ -193,16 +183,5 @@ def places(payloads: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
     return out
 
 
-__all__ = [
-    "PREFIX",
-    "draft",
-    "draft_title",
-    "mode_fact",
-    "normalize_event_timezone",
-    "normalize_session_join_url",
-    "parse_session_count",
-    "place_fact",
-    "places",
-    "step",
-    "validate_session_sequence",
-]
+__all__ = ["PREFIX", "draft", "draft_title", "mode_fact", "normalize_event_timezone", "normalize_session_join_url",
+    "parse_session_count", "place_fact", "places", "step", "validate_session_sequence"]

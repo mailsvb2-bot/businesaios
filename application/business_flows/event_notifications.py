@@ -33,10 +33,9 @@ def render(kind: str, slot: Slot, *, name: str = "", tz: str = "Europe/Moscow") 
     day = f"День {slot.position} из {slot.session_count}.\n" if slot.session_count > 1 else ""
     if kind == "24h":
         return f"Скоро: {slot.title}", f"{who}, напоминаем о мероприятии.\n\n{slot.title}\n{day}{when}\n\n{join}"
-    if kind == "3h":
-        return f"Через 3 часа: {slot.title}", f"{who}, {day.lower()}начинаем примерно через 3 часа.\n\n{join}"
-    if kind == "15m":
-        return f"Через 15 минут: {slot.title}", f"{who}, {day.lower()}начинаем примерно через 15 минут.\n\n{join}"
+    if kind in {"3h", "15m"}:
+        period = "3 часа" if kind == "3h" else "15 минут"
+        return f"Через {period}: {slot.title}", f"{who}, {day.lower()}начинаем примерно через {period}.\n\n{join}"
     raise ValueError("unsupported event notification kind")
 
 
@@ -51,6 +50,14 @@ def rescheduled_text(slot: Slot, previous_ms: int, tz: str = "Europe/Moscow") ->
         f"🔁 Время изменено: {slot.title}\nБыло: {old}\nСтало: {local_label(slot, tz)}\n\n"
         "Напоминания перенесены на новое время. Отменить: /my_bookings"
     )
+
+
+def schedule_change_text(old: Slot, new: Slot, tz: str = "Europe/Moscow") -> str:
+    if old.starts_at_ms != new.starts_at_ms:
+        return rescheduled_text(new, old.starts_at_ms, tz) + f"\nДлительность: {new.duration_min} мин."
+    return (f"✏️ Условия записи изменены.\nБыло: {old.title} ({old.duration_min} мин)\n"
+            f"Стало: {new.title} ({new.duration_min} мин)\nВремя: {local_label(new, tz)}. "
+            "Посмотреть или отменить запись: /my_bookings")
 
 
 __all__ = ["KINDS", "local_label", "reminder_text", "render", "rescheduled_text"]

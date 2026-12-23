@@ -36,8 +36,29 @@ def _world(*businesses):
     return store
 
 
+class BookingEffects(Effects):
+    """Model the executor's acknowledged append before messenger delivery."""
+
+    def __init__(self, store):
+        super().__init__()
+        self.store = store
+        self.sequence = []
+
+    def track_event(self, **kw):
+        super().track_event(**kw)
+        payload = kw["payload"]
+        self.store.append({"tenant_id": payload["tenant_id"], "event_type": kw["event_type"],
+                           "type": kw["event_type"], "timestamp_ms": NOW, "payload": payload})
+        self.sequence.append("stored")
+        return {"ok": True}
+
+    def send_message(self, **kw):
+        self.sequence.append("sent")
+        return super().send_message(**kw)
+
+
 def _run(store, op="list", arg="", user="100", **extra):
-    fx = Effects()
+    fx = BookingEffects(store)
     out = ops.handle_bookings({"tenant_id": "t", "user_id": user, "op": op, "arg": arg, **extra}, fx, ENV, event_store=store, now_ms=NOW)
     return out, fx
 
@@ -74,8 +95,13 @@ def test_customer_ops_use_verified_ingress_and_record_the_business():
     out, fx = _run(store, "list", user="555")
     assert out["reason"] == "business_selection_required" and "reply_markup" not in {k for k, v in fx.sent[0].items() if v}
     _, fx = _run(store, "book", "1", user="555", business_id="b2")
-    assert fx.sent[-1]["track_event_type"] == "bookings@v1" and fx.sent[-1]["track_payload"]["business_id"] == "b2"
-    assert fx.sent[-1]["track_payload"]["slot_id"] == "s2"
+    assert fx.sequence == ["stored", "sent"]
+    assert fx.tracked[-1]["event_type"] == "bookings@v1" and fx.tracked[-1]["payload"]["business_id"] == "b2"
+    assert fx.tracked[-1]["payload"]["slot_id"] == "s2"
+    assert "Вы записаны" in fx.sent[-1]["text"]
+    # A second customer cannot acquire the now occupied slot.
+    _, again = _run(store, "book", "1", user="556", business_id="b2")
+    assert not again.tracked and "Вы записаны" not in again.sent[-1]["text"]
     assert _run(store, "list", user="555", business_id="b9")[0]["reason"] == "business_not_allowed"
 
 
@@ -94,3 +120,21 @@ def test_policy_scope_owner_selection_vs_customer_ingress(monkeypatch):
     assert owner.action == "bookings@v1" and owner.payload["business_id"] == "b2"
     customer = routes.handle_business_flow_routes(make_ctx(cmd="/book", text="/book 1", args="1", product=unscoped, settings=stored), user_id="555")
     assert customer.action == "bookings@v1" and "business_id" not in customer.payload  # never the stored owner selection
+
+
+def test_revoked_staff_cannot_use_previously_open_booking_menu():
+    store = _world("b1", "b2")
+    _grant(store, "100", "operator", "b1", ts=10)
+    _, before = _run(store, "home_owner", business_id="b1")
+    assert before.sent
+    _grant(store, "100", "operator", "b1", enabled=False, ts=11)
+    out, after = _run(store, "home_owner", business_id="b1")
+    assert out["ok"] is False
+    assert "Йога" not in after.sent[-1]["text"] and "Пилатес" not in after.sent[-1]["text"]
+    assert not after.settings and not after.tracked
+    # Public users can still book in a verified business; revoking staff
+    # access must not remove the ordinary customer route.
+    _, customer = _run(store, "book", "1", user="100", business_id="b1")
+    assert customer.sequence == ["stored", "sent"]
+    assert customer.tracked[-1]["payload"]["slot_id"] == "s1"
+    assert "Вы записаны" in customer.sent[-1]["text"]

@@ -22,7 +22,7 @@ def _issued(flow):
 def _registered(flow):
     ids = itertools.count(1)
     flow.effects.ensure_customer_identity = lambda **kw: {"ok": True, "customer_id": f"cus_{next(ids)}"}
-    _run(flow, "owner", "pub_create", "Вебинар | 2027-02-01 19:00 | Europe/Moscow")
+    _run(flow, "u1", "pub_create", "Вебинар | 2027-02-01 19:00 | Europe/Moscow")
     slug = next(e["payload"]["slug"] for e in flow.store.events if e["payload"].get("step") == "pub_event_created")
     assert "Клиент привязан" in _run(flow, "u1", "pub_register", f"{slug} | Имя | a@example.com")
     reg = next(e for e in flow.store.events if e["payload"].get("step") == "pub_registration")

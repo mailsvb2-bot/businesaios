@@ -1,0 +1,316 @@
+{
+  "work": [
+    "📋 Работа\n\nСегодняшняя сводка и запись клиентов.",
+    [
+      [
+        "📊 Что сегодня",
+        "cpm:today"
+      ],
+      [
+        "📅 Запись",
+        "cpm:bookings:0"
+      ],
+      [
+        "🗓 Календарь",
+        "cpm:calendar"
+      ],
+      [
+        "👥 Клиенты",
+        "cpm:customers:0"
+      ],
+      [
+        "🎤 Встречи и серии",
+        "cpm:events"
+      ],
+      [
+        "💳 Деньги",
+        "cpm:money"
+      ],
+      [
+        "💬 Продажи",
+        "cpm:sales"
+      ],
+      [
+        "🗓 Календарь публикаций",
+        "cpm:content"
+      ],
+      [
+        "📊 Результаты бизнеса",
+        "cpm:reports"
+      ]
+    ]
+  ],
+  "growth": [
+    "📈 Рост\n\nПартнёры и лестница предложений.",
+    [
+      [
+        "🧭 Что делать сейчас",
+        "cpm:growth-now"
+      ],
+      [
+        "🤝 Партнёры",
+        "cpm:partners:0"
+      ],
+      [
+        "🪜 Лестница предложений",
+        "cpm:ladder"
+      ],
+      [
+        "📈 Отчёт о росте",
+        "cpm:growth-report"
+      ],
+      [
+        "📊 Аналитика 7/30 дн.",
+        "cpm:growth-an:7"
+      ],
+      [
+        "📣 Рекламные каналы",
+        "cp:section:ad-channels"
+      ],
+      [
+        "🧠 AI Growth Strategy",
+        "growth:menu"
+      ],
+      [
+        "📣 Реклама и креативы",
+        "cpm:advertising"
+      ],
+      [
+        "🤝 Партнёрские кампании",
+        "cpm:distribution"
+      ]
+    ]
+  ],
+  "manage": [
+    "⚙️ Управление",
+    [
+      [
+        "💬 Мессенджеры",
+        "cpm:messengers"
+      ],
+      [
+        "🧾 Услуги и цены",
+        "cpm:services"
+      ],
+      [
+        "🤖 Автоматизация",
+        "cpm:automation"
+      ],
+      [
+        "📚 Программы и уроки",
+        "prg:list"
+      ],
+      [
+        "🎨 Фирменный стиль",
+        "cpb:open"
+      ],
+      [
+        "🖼 Студия изображений",
+        "cps:open"
+      ],
+      [
+        "🔧 Настройки",
+        "cpm:settings"
+      ],
+      [
+        "👥 Команда",
+        "cpm:team:0"
+      ],
+      [
+        "🗂 Каталог бизнеса",
+        "cpm:catalog"
+      ],
+      [
+        "👥 Клиенты и команда",
+        "cpm:access"
+      ],
+      [
+        "🛡 Контроль автоматизации",
+        "cpm:control"
+      ]
+    ]
+  ],
+  "catalog": [
+    "🗂 Каталог бизнеса\n\nНачните с направления и добавьте услугу. Номера видны в списках.\n/direction_add Консультации | Онлайн и очно\n/direction_goal 1 | 10 встреч в месяц\n/offering_add individual | Знакомство | 30 минут | 1\n/offering_rename 1 | Первая консультация\n/offering_direction 1 | 1\n/format_on course\n/offering_retire 1\n/offering_restore 1",
+    [
+      [
+        "Профиль",
+        "cp:section:profile"
+      ],
+      [
+        "Направления",
+        "cp:section:directions"
+      ],
+      [
+        "Форматы",
+        "cp:section:formats"
+      ],
+      [
+        "Предложения",
+        "cp:section:offerings"
+      ],
+      [
+        "Услуги и цены",
+        "cpm:services"
+      ],
+      [
+        "Программы и уроки",
+        "prg:list"
+      ]
+    ]
+  ],
+  "access": [
+    "👥 Клиенты и команда\n\nСоздайте приглашение командой /invite_new. Клиент вводит /join и полученный код. Перед расширением тарифа проверьте доступные места через /commerce_check staff_seat 1.",
+    [
+      [
+        "Приглашения",
+        "cp:section:invites"
+      ],
+      [
+        "Клиенты",
+        "cpm:customers:0"
+      ],
+      [
+        "Команда",
+        "cpm:team:0"
+      ],
+      [
+        "Лимиты тарифа",
+        "cp:section:commerce"
+      ],
+      [
+        "Внешние продукты",
+        "cp:section:xp"
+      ]
+    ]
+  ],
+  "control": [
+    "🛡 Контроль автоматизации\n\nПроверьте правила, затем откройте запросы на согласование. Решение принимается отдельно для каждого запроса.\n/policy_draft allow=post,remind | channels=telegram | approve=post | days=30\n/policy_approve\n/policy_revoke",
+    [
+      [
+        "Правила",
+        "cp:section:policy"
+      ],
+      [
+        "На согласование",
+        "cp:section:approvals"
+      ],
+      [
+        "Журнал действий",
+        "cp:section:audit"
+      ],
+      [
+        "Настройки",
+        "cpm:settings"
+      ],
+      [
+        "Автопилот",
+        "cpm:automation"
+      ]
+    ]
+  ],
+  "content": [
+    "🗓 Календарь публикаций\n\nСоздайте черновик для telegram, vk или max.\n/post_add vk Анонс | Текст публикации\nВ календаре найдите номер записи и укажите местное время.\n/post_schedule 1 2027-12-30 10:00\n/post_unschedule 1\nПосле самостоятельного размещения отметьте публикацию через /post_publish 1. Чтобы убрать запись в архив, используйте /post_retire 1.",
+    [
+      [
+        "Открыть календарь",
+        "cp:section:posts"
+      ],
+      [
+        "Создать иллюстрацию",
+        "cps:open"
+      ],
+      [
+        "Фирменный стиль",
+        "cpb:open"
+      ]
+    ]
+  ],
+  "advertising": [
+    "📣 Реклама и креативы\n\nПодготовьте объявление через /ad_draft Заголовок | Текст | https://example.org\nОткройте список и проверьте объявление до согласования бюджета. Создание черновика не запускает рекламу.",
+    [
+      [
+        "Черновики объявлений",
+        "cp:section:ads"
+      ],
+      [
+        "Макеты объявлений",
+        "cp:section:adproject"
+      ],
+      [
+        "Каналы",
+        "cp:section:ad-channels"
+      ],
+      [
+        "Тесты креативов",
+        "cp:section:ad_trials"
+      ],
+      [
+        "Отчёт по рекламе",
+        "cp:section:ad_report"
+      ],
+      [
+        "Согласования",
+        "cp:section:approvals"
+      ],
+      [
+        "Создать изображение",
+        "cps:open"
+      ]
+    ]
+  ],
+  "distribution": [
+    "🤝 Партнёрские кампании\n\nДобавьте знакомого партнёра с его реальными данными.\n/partner_add Партнёр | обучение | 500 | existing | @contact\nДля продвижения события выберите его номер из /slots и введите /promote 1 vk.",
+    [
+      [
+        "Партнёры",
+        "cp:section:partners"
+      ],
+      [
+        "Согласование условий",
+        "cp:partner:quotes"
+      ],
+      [
+        "Входящие",
+        "cp:partner:inbox"
+      ],
+      [
+        "Промокампании",
+        "cp:section:promotions"
+      ]
+    ]
+  ],
+  "reports": [
+    "📊 Результаты бизнеса\n\nПосмотрите, откуда приходят клиенты, какие обращения приводят к продажам и кому стоит предложить повторную запись.",
+    [
+      [
+        "Сводка",
+        "cp:section:ops"
+      ],
+      [
+        "Требуют внимания",
+        "cp:section:attention"
+      ],
+      [
+        "Путь клиента",
+        "cp:section:journey"
+      ],
+      [
+        "Результаты",
+        "cp:section:outcomes"
+      ],
+      [
+        "Экономика",
+        "cp:section:economics"
+      ],
+      [
+        "Путь до выручки",
+        "cp:section:revenue_journey"
+      ],
+      [
+        "Удержание",
+        "cp:section:retention"
+      ]
+    ]
+  ]
+}

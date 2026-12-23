@@ -1,9 +1,12 @@
 """Import a ClientPlatform SQLite database into BusinessAIOS flow facts.
 
-    python -m scripts.migration.donor_import --donor clientplatform.db --business-id B --tenant T --owner-user-id U
+    python -m scripts.migration.donor_import --donor clientplatform.db --business-id B --target-business-id TARGET --tenant T --owner-user-id U
         (dry-run: prints what would be imported, writes nothing)
     ... --apply --events-db runtime/data/<tenant>/events.db
-        (appends missing facts; re-running is a no-op)
+        (appends missing facts; identical re-run is a no-op, conflicting imports fail)
+
+For existing businesses, use the explicit target and enabled business isolation.
+Unverified tenant-wide financial, partner and employee data is excluded and reported.
 
 The donor database is opened read-only (``mode=ro``).
 """
@@ -17,21 +20,33 @@ from collections import Counter
 from typing import Any
 
 from application.business_flows import donor_import as ci
+from application.business_flows.projection import bookings_business_scope_required
+from application.organization.registry import active_businesses
+from config.env_flags import env_bool
 from contracts.event_store import append_event_strict
+from core.admin import roles_read_model as rr
 from runtime.platform.donor_db_reader import read_donor
 
 
 def run(args: argparse.Namespace, *, store: Any = None) -> dict[str, Any]:
+    target = str(getattr(args, "target_business_id", "") or "").strip()
+    active = active_businesses(store, tenant_id=args.tenant) if store is not None else {}
+    if active and not target:
+        raise ValueError("--target-business-id is required for an existing business; no implicit attribution")
+    if target and store is not None:
+        if not (rr.business_role_bindings_enabled() and bookings_business_scope_required() and env_bool("BAI_SALES_BUSINESS_SCOPE_REQUIRED", False)):
+            raise ValueError("target business isolation must be enabled before import")
+        bindings = rr.role_bindings(store, tenant_id=args.tenant, user_id=args.owner_user_id)
+        if target not in active or not (rr.platform_admin(args.owner_user_id) or bindings.get("", set()) & rr.TENANT_OWNER_ROLES):
+            raise ValueError("target business or tenant owner is not verified")
     rows = read_donor(args.donor, args.business_id)
-    facts, skipped = ci.build_facts(rows, owner_user_id=args.owner_user_id)
-    refs = (
-        ci.existing_refs(store.iter_events, tenant_id=args.tenant, event_types=[f.event_type for f in facts])
-        if store
-        else set()
-    )
-    todo = ci.plan(facts, refs)
+    links = ci.verified_customer_links(rows, store=store, tenant_id=args.tenant, business_id=target) if target and store is not None else {}
+    facts, skipped = ci.build_facts(rows, owner_user_id=args.owner_user_id, target_business_id=target, source_business_id=args.business_id, customer_links=links)
+    todo = ci.plan(facts, iter_events=store.iter_events if store is not None else None, tenant_id=args.tenant, payment_rows=rows.get("business_payments", ()))
     report = {
-        "mode": "apply" if args.apply else "dry-run",
+        "mode": "apply" if args.apply else "dry-run", "target_business_id": target or None,
+        "target_verified": bool(target and store is not None), "verified_customer_links": len(links),
+        "payment_evidence_mode": "canonical_outcome" if {"business_payment_outcome_evidence", "business_outcome_events"} & rows.keys() else "legacy_owner_record",
         "donor_rows": {t: len(v) for t, v in rows.items()},
         "facts_total": len(facts),
         "already_imported": len(facts) - len(todo),
@@ -51,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--donor", required=True)
     ap.add_argument("--business-id", required=True)
+    ap.add_argument("--target-business-id", default="", help="Explicit active BusinessAIOS business; scoped import only")
     ap.add_argument("--tenant", required=True)
     ap.add_argument("--owner-user-id", required=True)
     ap.add_argument("--events-db", default="")

@@ -2,6 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from application.business_autonomy.provider_catalog import (
+    MESSAGING_CHANNEL_PROVIDER_KEYS,
+    MESSAGING_GUARDED_WRITE_PROVIDER_KEYS,
+)
 from contracts.owner_decision_provenance import normalize_owner_decision_provenance
 from interfaces.messaging.channel_common import (
     make_channel_adapter,
@@ -19,7 +23,10 @@ _SPECIAL_ADAPTER_FACTORIES = {
     "api": APIGatewayAdapter,
 }
 _PROVIDER_TRANSPORT_KINDS = frozenset({"provider_webhook", "smtp"})
-_NATIVE_QUEUE_PROVIDERS = {"telegram": "telegram_bot", "whatsapp": "whatsapp_cloud", "vk": "vk_messaging", "max": "max_messaging", "slack": "slack_messaging", "discord": "discord_messaging", "instagram": "instagram_messaging", "messenger": "messenger_messaging", "line": "line_messaging", "viber": "viber_messaging", "email": "email_connector"}
+_NATIVE_QUEUE_PROVIDERS = {channel: key for channel, key in MESSAGING_CHANNEL_PROVIDER_KEYS.items()
+                           if key in MESSAGING_GUARDED_WRITE_PROVIDER_KEYS}
+
+
 def _build_provider_adapter(channel: str):
     spec = CHANNEL_SPECS[channel]
     runner_type = make_channel_runner(
@@ -85,6 +92,15 @@ class _NativeProviderQueueAdapter:
         followup = (msg.track_payload or {}).get("_sales_followup")
         if self.channel in {"telegram", "vk", "max"} and isinstance(followup, Mapping):
             completion_context = {"sales_followup": {**followup, "delivery_key": msg.delivery_key, "recipient": msg.user_id}}
+        for key in ("event_campaign", "booking_reminder", "booking_notice", "program_lesson"):
+            context_value = (msg.track_payload or {}).get("_provider_"+key if key.startswith("booking_") else "_"+key)
+            if context_value is not None:
+                if (key != "program_lesson" and self.channel not in {"vk", "max"}) or not isinstance(context_value, Mapping) or not context_value or completion_context:
+                    return DeliveryResult(False, self.channel, "blocked", "", {"reason": f"{key}_context_invalid"})
+                completion_context = {key: {**context_value, "recipient": msg.user_id}}
+        # Keep the canonical rows in the approved payload. HTTP revalidates and renders them at write time.
+        if self.channel in {"vk", "max"} and payload.get("keyboard"):
+            payload["reply_markup"] = {"inline_keyboard": msg.reply_markup["inline_keyboard"]}
         outcome = service.execute_queued_provider_sync(tenant_id=msg.tenant_id, business_id=business_id, provider_key=self.provider_key, operation="message_send", mode="live", payload=payload, worker_id="provider-messaging-effect", approval_completion_context=completion_context if completion_context and all(completion_context.values()) else None)
         dispatch, result = dict(outcome.get("dispatch") or {}), outcome.get("result")
         if not bool(dispatch.get("queued")):

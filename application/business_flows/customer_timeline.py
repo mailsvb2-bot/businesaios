@@ -1,12 +1,12 @@
 """Customer chronology for the owner (partial port of ClientPlatform customer_timeline).
 
-Pure. Only facts this port records carry a time: booked slots (their start) and the
-attendance mark on them. Payments, attribution and external observations are not
-customer-linked in the business-flow facts, so they are not invented here.
+Pure read model of current bookings and accepted historical booking transitions.
+No synthetic effects, no alternate booking owner.
 """
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -44,6 +44,54 @@ def build(customer_id: str, slots: list[Any], series: Any, *, now_ms: int) -> li
     return sorted(out, key=lambda e: (e.at_ms, e.kind))
 
 
+def customer_ref(customer_id: str) -> str:
+    """Keep old safe callbacks; opaque native/long IDs must not become delimiters."""
+    if len(customer_id) <= 40 and ":" not in customer_id and not customer_id.startswith("~"):
+        return customer_id
+    return "~" + hashlib.sha256(customer_id.encode()).hexdigest()[:24]
+
+
+def resolve_customer_ref(ref: str, known_ids: list[str]) -> str:
+    if not ref.startswith("~"):
+        return ref
+    matches = {cid for cid in known_ids if customer_ref(cid) == ref}
+    if len(matches) != 1:
+        raise ValueError("unknown customer")
+    return matches.pop()
+
+
+def lifecycle_entries(rows: list[tuple[int, dict[str, Any]]]) -> dict[str, list[Entry]]:
+    """Keep the former participant after cancellation/closure or rebooking.
+
+    Use actual accepted changes from the existing booking reducer, not raw
+    events which may have lost a revision race or belong to another participant.
+    The event-store timestamp records the change; the appointment date remains
+    in the detail and is not mistaken for the time the change was made.
+    """
+    from application.business_flows import bookings
+
+    changes: list[tuple[int, str, bookings.Slot, bookings.Slot]] = []
+    bookings.replay([p for _, p in rows], changes=changes)
+    result: dict[str, list[Entry]] = {}
+    labels = {"booking_cancelled": "Запись отменена", "slot_closed": "Запись закрыта",
+              "slot_rescheduled": "Запись перенесена", "slot_edited": "Условия записи изменены"}
+    for index, step, before, after in changes:
+        if before.status != "booked" or not before.customer_id or step not in labels:
+            continue
+        at = rows[index][0]
+        if not isinstance(at, int) or at < 0:
+            continue
+        def when(slot: bookings.Slot) -> str:
+            return datetime.fromtimestamp(slot.starts_at_ms / 1000, MSK).strftime("%d.%m.%Y %H:%M МСК")
+        detail = f"{before.title[:120]} · {when(before)}"
+        if step == "slot_rescheduled":
+            detail += f" → {when(after)}"
+        elif step == "slot_edited":
+            detail += f" → {after.title[:120]}, {after.duration_min} мин."
+        result.setdefault(before.customer_id, []).append(Entry(at, f"booking:{step}", labels[step], detail))
+    return result
+
+
 def format_lines(entries: list[Entry], *, max_entries: int = 8) -> tuple[str, ...]:
     """Donor format_customer_timeline_lines: newest tail, hidden-count notice, dd.mm.yyyy dates (МСК)."""
     if isinstance(max_entries, bool) or not isinstance(max_entries, int) or max_entries < 1:
@@ -56,4 +104,4 @@ def format_lines(entries: list[Entry], *, max_entries: int = 8) -> tuple[str, ..
     return tuple(lines)
 
 
-__all__ = ["CANON_CUSTOMER_TIMELINE", "Entry", "build", "format_lines"]
+__all__ = ["CANON_CUSTOMER_TIMELINE", "Entry", "build", "format_lines", "lifecycle_entries", "customer_ref", "resolve_customer_ref"]

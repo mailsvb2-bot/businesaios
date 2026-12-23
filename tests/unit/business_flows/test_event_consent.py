@@ -141,3 +141,28 @@ def test_eg_breakdown_and_roas():
     assert ec.event_roas(ya, spend_minor=0, currency="USD").roas is None
     with pytest.raises(ValueError):
         ec.event_roas(ya, spend_minor=-1, currency="RUB")
+
+
+def test_audiences_use_strongest_observation_skip_paid_and_cancelled():
+    facts, first, _ = _setup()
+    event = facts[0]
+    ids = [first]
+    for i in range(5):
+        row, _ = pe.register(pe.replay(facts), slug=event["slug"], name="Guest", email=f"user{i}@example.org",
+                             consent=True, now=NOW)
+        facts.append(row)
+        ids.append(row["registration_id"])
+    board = pe.replay(facts)
+    marks = [ec.mark(rid, "join_clicked") for rid in ids[1:]]
+    marks += [ec.mark(rid, "attendance_confirmed") for rid in ids[2:]]
+    marks += [ec.mark(rid, "offer_clicked") for rid in ids[3:]]
+    marks += [ec.grant(board, registration_id=rid, channels=["vk", "telegram"], label="A", now=NOW) for rid in ids]
+    marks += ec.link_verified_payment(facts, event_id=event["event_id"], registration_id=ids[4],
+                                      payment_ref="ref", amount_minor=100, currency="rub", occurred_at=NOW)
+    marks += pe.cancel_registration(board.registrations[ids[5]])
+    facts.append({"step": "batch", "facts": marks})
+    result = ec.funnel(facts, event["event_id"])
+    assert result.registered == 5 and result.paid == 1
+    assert result.audiences == (("Открыли предложение", 1, 1, 0), ("Участвовали", 1, 1, 0),
+                                ("Открыли вход", 1, 1, 0), ("Без отметок", 1, 1, 0))
+    assert not ec.active_channels(facts, ids[5])

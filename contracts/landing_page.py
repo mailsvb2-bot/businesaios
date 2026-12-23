@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import Any
 
@@ -33,7 +33,7 @@ def _items(value: object, *, field: str, limit: int = 6) -> tuple[str, ...]:
         return ()
     if isinstance(value, str):
         source = [value]
-    elif isinstance(value, (list, tuple)):
+    elif isinstance(value, list | tuple):
         source = list(value)
     else:
         raise ValueError(f"{field} must be a list of strings")
@@ -66,7 +66,7 @@ class EventLandingFaq:
         return {"question": self.question, "answer": self.answer}
 
     @classmethod
-    def from_payload(cls, payload: object) -> "EventLandingFaq":
+    def from_payload(cls, payload: object) -> EventLandingFaq:
         if not isinstance(payload, dict) or set(payload) != {"question", "answer"}:
             raise ValueError("event landing faq item must contain only question and answer")
         return cls(question=str(payload["question"]), answer=str(payload["answer"]))
@@ -113,27 +113,13 @@ class EventLandingContent:
         object.__setattr__(self, "theme", self.theme if isinstance(self.theme, EventLandingTheme) else EventLandingTheme(str(self.theme)))
 
     def to_payload(self) -> dict[str, Any]:
-        return {
-            "eyebrow": self.eyebrow,
-            "hero_title": self.hero_title,
-            "hero_subtitle": self.hero_subtitle,
-            "audience_title": self.audience_title,
-            "audience_points": list(self.audience_points),
-            "outcomes_title": self.outcomes_title,
-            "outcome_points": list(self.outcome_points),
-            "agenda_title": self.agenda_title,
-            "agenda_points": list(self.agenda_points),
-            "speaker_title": self.speaker_title,
-            "speaker_text": self.speaker_text,
-            "faq_title": self.faq_title,
-            "faq": [item.to_payload() for item in self.faq],
-            "cta_title": self.cta_title,
-            "cta_text": self.cta_text,
-            "theme": self.theme.value,
-        }
+        # asdict serializes nested FAQ entries. The public JSON contract uses arrays and a theme string.
+        fields = asdict(self)
+        fields["theme"] = self.theme.value
+        return {name: list(value) if isinstance(value, tuple) else value for name, value in fields.items()}
 
     @classmethod
-    def from_payload(cls, payload: object) -> "EventLandingContent":
+    def from_payload(cls, payload: object) -> EventLandingContent:
         if not isinstance(payload, dict):
             raise ValueError("event landing content must be an object")
         expected = set(cls.__dataclass_fields__)
@@ -143,21 +129,5 @@ class EventLandingContent:
         missing = (expected - {"theme"}) - set(payload)
         if missing:
             raise ValueError("event landing content is missing required fields")
-        return cls(
-            eyebrow=payload["eyebrow"],
-            hero_title=payload["hero_title"],
-            hero_subtitle=payload["hero_subtitle"],
-            audience_title=payload["audience_title"],
-            audience_points=payload["audience_points"],
-            outcomes_title=payload["outcomes_title"],
-            outcome_points=payload["outcome_points"],
-            agenda_title=payload["agenda_title"],
-            agenda_points=payload["agenda_points"],
-            speaker_title=payload["speaker_title"],
-            speaker_text=payload["speaker_text"],
-            faq_title=payload["faq_title"],
-            faq=tuple(EventLandingFaq.from_payload(item) for item in payload["faq"]),
-            cta_title=payload["cta_title"],
-            cta_text=payload["cta_text"],
-            theme=payload.get("theme", EventLandingTheme.CALM.value),
-        )
+        faq = tuple(EventLandingFaq.from_payload(item) for item in payload["faq"])
+        return cls(**{**payload, "faq": faq})

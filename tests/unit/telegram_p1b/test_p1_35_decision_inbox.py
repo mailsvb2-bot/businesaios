@@ -7,7 +7,12 @@ from fastapi import HTTPException
 
 from adapters.api.fastapi import control_plane_routes
 from entrypoints.api.approval_route_support import owner_decision_card, owner_decision_inbox
-from tests.unit.adapters.test_control_plane_routes_coverage_wave5 import FakePrincipal, FakeRequest, FakeRequestContext, _build_router
+from tests.unit.adapters.test_control_plane_routes_coverage_wave5 import (
+    FakePrincipal,
+    FakeRequest,
+    FakeRequestContext,
+    _build_router,
+)
 
 
 def _row(aid, *, business="biz-1", status="requested", category="budget_change", cost=150000, approvers=1, expires="2026-11-20T10:00:00+00:00", action="ads.budget_change", payload=None):
@@ -30,7 +35,8 @@ def test_inbox_is_business_scoped_and_open_only():
     payload = {"records": [_row("own"), _row("tenant-wide", business=None), _row("foreign", business="biz-2"),
                            _row("done", status="approved"), _row("soon", expires="2026-11-19T00:00:00+00:00")]}
     view = owner_decision_inbox(payload, business_id="biz-1")
-    assert [c["approval_id"] for c in view["cards"]] == ["soon", "own", "tenant-wide"]
+    assert [c["approval_id"] for c in view["cards"]] == ["soon", "own"]
+    assert [c["approval_id"] for c in owner_decision_inbox(payload, business_id="")["cards"]] == ["tenant-wide"]
     assert view["decide_endpoint"] == "/control-plane/approvals/{approval_id}/decide"
 
 
@@ -40,7 +46,12 @@ class Approvals:
 
     def list_open(self, **kw):
         self.calls.append(kw)
-        return {"records": [_row("own"), _row("foreign", business="biz-2")]}
+        rows = [{**row, "tenant_id": tenant} for row, tenant in (
+            (_row("own"), "tenant-demo"), (_row("foreign", business="biz-2"), "tenant-demo"),
+            (_row("unbound", business=None), "tenant-demo"), (_row("other-tenant"), "other-tenant"),
+        )]
+        scope = kw.get("record_scope")
+        return {"records": [row for row in rows if scope is None or scope(row)]}
 
 
 @pytest.mark.asyncio
@@ -58,5 +69,11 @@ async def test_route_is_flagged_guarded_and_uses_principal_business(monkeypatch)
     monkeypatch.setenv("BAI_WEB_DECISION_INBOX_ENABLED", "1")
     view = await route.endpoint(FakeRequest(), business_id="biz-2")  # attacker-chosen id is ignored
     assert [c["approval_id"] for c in view["cards"]] == ["own"]
-    assert approvals.calls[-1] == {"tenant_id": "tenant-demo", "subject_type": "action_execution"}
+    args = approvals.calls[-1]
+    scope = args["record_scope"]
+    assert {key: value for key, value in args.items() if key != "record_scope"} == {"tenant_id": "tenant-demo", "subject_type": "action_execution"}
+    assert scope({**_row("own"), "tenant_id": "tenant-demo"})
+    assert not scope({**_row("foreign", business="biz-2"), "tenant_id": "tenant-demo"})
+    assert not scope({**_row("unbound", business=None), "tenant_id": "tenant-demo"})
+    assert not scope({**_row("foreign-tenant"), "tenant_id": "other-tenant"})
     assert any(c.get("action_name") == "api.control_plane.approvals.owner_inbox" for c in security.calls)

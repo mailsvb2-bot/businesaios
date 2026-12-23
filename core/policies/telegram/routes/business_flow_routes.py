@@ -1,7 +1,7 @@
 """Telegram commands for event-sourced business flows -> DecisionCore actions.
 
 One table, no logic: each command proposes exactly one action with an ``op``.
-Owner-only commands require ``ctx.is_admin``.
+Owner-only commands require the business_manage permission.
 """
 
 from __future__ import annotations
@@ -12,212 +12,119 @@ from core.policies.telegram.context import TelegramCtx, trusted_sales_business_s
 from core.policies.telegram.helpers import ProposedAction, propose
 from core.users.roles import cockpit_permission, has_permission
 
-# cmd -> (action, op, owner_only)
+
+def _owner_routes(action: str, *commands: str, **aliases: str) -> dict[str, tuple[str, str, bool]]:
+    """Owner commands default to the same operation name. Aliases specify the operation explicitly."""
+    routes = {f"/{cmd}": (action, cmd, True) for cmd in commands}
+    routes.update({f"/{cmd}": (action, op, True) for cmd, op in aliases.items()})
+    return routes
+
+
 BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
-    "/connect_bot": ("bot_provisioning@v1", "request", True),
-    "/bot_status": ("bot_provisioning@v1", "status", True),
-    "/cancel_bot": ("bot_provisioning@v1", "cancel", True),
-    "/add_slot": ("bookings@v1", "add_slot", True),
+    **_owner_routes("bot_provisioning@v1", connect_bot="request", bot_status="status", cancel_bot="cancel",
+        bot_secret="attach", verify_bot="verify", bot_disable="disable", bot_activate="activate",
+        bot_revoke="revoke", bot_managed="managed_begin"),
+    **_owner_routes("bookings@v1", "add_slot", "promote", "add_sessions", "edit_slot", "reschedule_slot",
+        "event_schedule", "schedule", "announce", "event_promo", "attention", "ad_channels", "ad_channel",
+        "setup_channel", "journey", "promotions", send_reminders="dispatch"),
+    **_owner_routes("partners@v1", partner_add="add", partner_invite="invite", partner_send="send",
+        partner_inbox="inbox", partners="rank", partner_quote="quote", partner_ai="ai_draft",
+        partner_quotes="quotes", partner_approve="approve_quote", partner_reject="reject_quote",
+        partner_status="status", partner_pitch="pitch", partner_ref="ref", partner_result="ref_result",
+        partner_campaign="campaign"),
+    **_owner_routes("offer_ladder@v1", ladder_add="add", ladder="show"),
+    **_owner_routes("business_ops_summary@v1", "cockpit", "outcomes", "economics", ops="show", attribution="trace",
+        revenue_journey="journey"),
+    **_owner_routes("business_admin@v1", "programs", "setting", "customer_archive", "autopilot", "price", "pay", "refund",
+        "approvals", "posts", "audit", "post_add", "post_schedule", "post_unschedule", "post_publish",
+        "post_retire", "approve", "reject", "revoke", "invites", "invite_new", "policy", "policy_draft",
+        "policy_approve", "policy_revoke", "policy_check", "ad_draft", "ad_consent", "ad_edit", "directions",
+        "direction", "direction_add", "direction_edit", "direction_goal", "direction_archive", "direction_restore",
+        "offering_direction", "offering_rename", "offerings", "offering_add", "offering_retire", "offering_restore",
+        "offering_process", "offering_process_purge", "commerce", "commerce_check", "commerce_expand", "formats",
+        "format_on", "format_off", "profile", "profile_set", "profile_details", "profile_confirm", "ad_stats",
+        "ad_report", "ad_creatives", "ad_trial", "ad_trials", "ad_trial_view", "ad_trial_apply", "xp_add",
+        "xp_activate", "xp_bind", "xp_disable", "xp_feedback", "xp_value", "xp_uiii_config", "xp_uiii_status",
+        "xp_uiii_key_add", "xp_uiii_key_revoke", "xp_uiii_allow", "xp_uiii_deny", payments="summary", ads="ad_list",
+        xp="xp_list"),
+    **_owner_routes("event_series@v1", "warmup_days", "attendance", "followups", "landing", "visual",
+        "visual_publish", "brand", "studio", "studio_note", "gen", "email_connect", "email_verify", "email_test", "adproject", "event_ads",
+        series="preview", series_text="text", series_reset="reset", send_series="dispatch",
+        new_event="wizard_start", event_place="place", event_create="pub_create", event_live="pub_live", events="pub_list",
+        event_message="pub_message", event_send="pub_send", event_limits="pub_limits", event_offer_set="pub_set_offer",
+        event_room_set="pub_target", event_cancel="pub_cancel",
+        event_asset="asset_set", event_asset_show="asset_show", event_asset_send="asset_send",
+        event_visual_prep="stage_visual", event_content="content_mode", ad_spend_prepare="spend_prepare",
+        ad_spend_consent="spend_consent", ad_spend_launch="spend_launch", ad_spend_stop="spend_stop",
+        ad_spend_status="spend_status", ad_spend_sync="spend_sync", ad_spend_process="spend_process",
+        ad_goal_preview="goal_preview", business_retire="retire", business_retire_confirm="retire_confirm",
+        business_retire_cancel="retire_cancel", business_restore="restore", event_video="video"),
+    **_owner_routes("sales_pipeline@v1", "retention", "reactivate", leads="list", lead_add="add", lead="event",
+        lead_reopen="reopen", lead_next="next", lead_note="note", lead_assign="assign", lead_claim="claim",
+        leads_handoff="handoffs", leads_closed="closed", lead_ai="ai", lead_card="card", leads_due="due",
+        lead_followups="followup", lead_followup="followup_plan", lead_followup_cancel="followup_cancel",
+        lead_optout="optout", send_followups="followup_dispatch", sales_business="business_pick",
+        sales_legacy_claim="legacy_attribute"),
+    # Public commands and the audited Direct cabinet routes retain explicit permissions.
     "/slots": ("bookings@v1", "list", False),
     "/book": ("bookings@v1", "book", False),
     "/my_bookings": ("bookings@v1", "mine", False),
+    "/my_programs": ("bookings@v1", "programs_list", False),
     "/cancel_booking": ("bookings@v1", "cancel", False),
     "/me": ("bookings@v1", "home", False),
     "/delete_my_data": ("privacy_delete@v1", "request", False),
-    "/partner_add": ("partners@v1", "add", True),
-    "/partner_invite": ("partners@v1", "invite", True),
     "/partner_join": ("partners@v1", "join", False),
     "/partner_message": ("partners@v1", "message_in", False),
     "/partner_stop": ("partners@v1", "stop", False),
-    "/partner_send": ("partners@v1", "send", True),
-    "/partner_inbox": ("partners@v1", "inbox", True),
-    "/partners": ("partners@v1", "rank", True),
-    "/partner_quote": ("partners@v1", "quote", True),
-    "/partner_ai": ("partners@v1", "ai_draft", True),
-    "/partner_quotes": ("partners@v1", "quotes", True),
-    "/partner_approve": ("partners@v1", "approve_quote", True),
-    "/partner_reject": ("partners@v1", "reject_quote", True),
-    "/ladder_add": ("offer_ladder@v1", "add", True),
-    "/ladder": ("offer_ladder@v1", "show", True),
-    "/ops": ("business_ops_summary@v1", "show", True),
-    "/cockpit": ("business_ops_summary@v1", "cockpit", True),
-    "/outcomes": ("business_ops_summary@v1", "outcomes", True),
-    "/attribution": ("business_ops_summary@v1", "trace", True),
-    "/economics": ("business_ops_summary@v1", "economics", True),
-    "/revenue_journey": ("business_ops_summary@v1", "journey", True),
-    "/send_reminders": ("bookings@v1", "dispatch", True),
-    "/promote": ("bookings@v1", "promote", True),
-    "/add_sessions": ("bookings@v1", "add_sessions", True),
-    "/edit_slot": ("bookings@v1", "edit_slot", True),
-    "/reschedule_slot": ("bookings@v1", "reschedule_slot", True),
-    "/event_schedule": ("bookings@v1", "event_schedule", True),
-    "/schedule": ("bookings@v1", "schedule", True),
     "/link_channels": ("bookings@v1", "link_channels", False),
-    "/announce": ("bookings@v1", "announce", True),
-    "/event_promo": ("bookings@v1", "event_promo", True),
-    "/attention": ("bookings@v1", "attention", True),
-    "/ad_channels": ("bookings@v1", "ad_channels", True),
-    "/ad_channel": ("bookings@v1", "ad_channel", True),
-    "/setup_channel": ("bookings@v1", "setup_channel", True),
-    "/journey": ("bookings@v1", "journey", True),
-    "/promotions": ("bookings@v1", "promotions", True),
     "/promo_book": ("bookings@v1", "promo_book", False),
-    "/bot_secret": ("bot_provisioning@v1", "attach", True),
-    "/verify_bot": ("bot_provisioning@v1", "verify", True),
-    "/bot_disable": ("bot_provisioning@v1", "disable", True),
-    "/bot_activate": ("bot_provisioning@v1", "activate", True),
-    "/bot_revoke": ("bot_provisioning@v1", "revoke", True),
-    "/bot_managed": ("bot_provisioning@v1", "managed_begin", True),
-    "/partner_status": ("partners@v1", "status", True),
-    "/partner_pitch": ("partners@v1", "pitch", True),
-    "/partner_ref": ("partners@v1", "ref", True),
-    "/partner_result": ("partners@v1", "ref_result", True),
-    "/partner_campaign": ("partners@v1", "campaign", True),
-    "/setting": ("business_admin@v1", "setting", True),
-    "/customer_archive": ("business_admin@v1", "customer_archive", True),
-    "/autopilot": ("business_admin@v1", "autopilot", True),
-    "/price": ("business_admin@v1", "price", True),
-    "/pay": ("business_admin@v1", "pay", True),
-    "/refund": ("business_admin@v1", "refund", True),
-    "/payments": ("business_admin@v1", "summary", True),
-    "/approvals": ("business_admin@v1", "approvals", True),
-    "/posts": ("business_admin@v1", "posts", True),
-    "/audit": ("business_admin@v1", "audit", True),
-    "/post_add": ("business_admin@v1", "post_add", True),
-    "/post_schedule": ("business_admin@v1", "post_schedule", True),
-    "/post_unschedule": ("business_admin@v1", "post_unschedule", True),
-    "/post_publish": ("business_admin@v1", "post_publish", True),
-    "/post_retire": ("business_admin@v1", "post_retire", True),
-    "/approve": ("business_admin@v1", "approve", True),
-    "/reject": ("business_admin@v1", "reject", True),
-    "/revoke": ("business_admin@v1", "revoke", True),
-    "/series": ("event_series@v1", "preview", True),
-    "/series_text": ("event_series@v1", "text", True),
-    "/series_reset": ("event_series@v1", "reset", True),
-    "/warmup_days": ("event_series@v1", "warmup_days", True),
-    "/attendance": ("event_series@v1", "attendance", True),
-    "/send_series": ("event_series@v1", "dispatch", True),
     "/offers_on": ("event_series@v1", "offers_on", False),
     "/offers_off": ("event_series@v1", "offers_off", False),
-    "/new_event": ("event_series@v1", "wizard_start", True),
-    "/event_place": ("event_series@v1", "place", True),
-    "/followups": ("event_series@v1", "followups", True),
-    "/landing": ("event_series@v1", "landing", True),
-    "/event_create": ("event_series@v1", "pub_create", True),
     "/event_register": ("event_series@v1", "pub_register", False),
+    "/event_room": ("event_series@v1", "pub_room", False),
+    "/event_leave": ("event_series@v1", "pub_leave", False),
+    "/event_offers": ("event_series@v1", "pub_offers", False),
+    "/event_allow": ("event_series@v1", "pub_allow", False),
+    "/event_revoke": ("event_series@v1", "pub_revoke", False),
+    "/event_offer": ("event_series@v1", "pub_offer", False),
     "/event_links": ("event_series@v1", "pub_links", False),
-    "/event_live": ("event_series@v1", "pub_live", True),
     "/event_verify": ("event_series@v1", "pub_verify", False),
-    "/visual": ("event_series@v1", "visual", True),
-    "/visual_publish": ("event_series@v1", "visual_publish", True),
-    "/event_asset": ("event_series@v1", "asset_set", True),
-    "/event_asset_show": ("event_series@v1", "asset_show", True),
-    "/event_asset_send": ("event_series@v1", "asset_send", True),
-    "/event_visual_prep": ("event_series@v1", "stage_visual", True),
-    "/event_content": ("event_series@v1", "content_mode", True),
-    "/gen": ("event_series@v1", "gen", True),
-    "/email_connect": ("event_series@v1", "email_connect", True),
-    "/email_verify": ("event_series@v1", "email_verify", True),
-    "/email_test": ("event_series@v1", "email_test", True),
-    "/adproject": ("event_series@v1", "adproject", True),
-    "/ad_spend_prepare": ("event_series@v1", "spend_prepare", True),
-    "/ad_spend_consent": ("event_series@v1", "spend_consent", True),
-    "/ad_spend_launch": ("event_series@v1", "spend_launch", True),
-    "/ad_spend_stop": ("event_series@v1", "spend_stop", True),
-    "/ad_spend_status": ("event_series@v1", "spend_status", True),
-    "/ad_spend_sync": ("event_series@v1", "spend_sync", True),
-    "/ad_spend_process": ("event_series@v1", "spend_process", True),
-    "/ad_goal_preview": ("event_series@v1", "goal_preview", True),
-    "/business_retire": ("event_series@v1", "retire", True),
-    "/business_retire_confirm": ("event_series@v1", "retire_confirm", True),
-    "/business_retire_cancel": ("event_series@v1", "retire_cancel", True),
-    "/business_restore": ("event_series@v1", "restore", True),
-    "/event_video": ("event_series@v1", "video", True),
-    "/event_ads": ("event_series@v1", "event_ads", True),
-    "/invites": ("business_admin@v1", "invites", True),
-    "/invite_new": ("business_admin@v1", "invite_new", True),
     "/join": ("business_admin@v1", "join", False),
-    "/policy": ("business_admin@v1", "policy", True),
-    "/policy_draft": ("business_admin@v1", "policy_draft", True),
-    "/policy_approve": ("business_admin@v1", "policy_approve", True),
-    "/policy_revoke": ("business_admin@v1", "policy_revoke", True),
-    "/policy_check": ("business_admin@v1", "policy_check", True),
-    "/ads": ("business_admin@v1", "ad_list", True),
-    "/ad_draft": ("business_admin@v1", "ad_draft", True),
-    "/ad_consent": ("business_admin@v1", "ad_consent", True),
-    "/ad_edit": ("business_admin@v1", "ad_edit", True),
-    "/directions": ("business_admin@v1", "directions", True),
-    "/direction": ("business_admin@v1", "direction", True),
-    "/direction_add": ("business_admin@v1", "direction_add", True),
-    "/direction_edit": ("business_admin@v1", "direction_edit", True),
-    "/direction_goal": ("business_admin@v1", "direction_goal", True),
-    "/direction_archive": ("business_admin@v1", "direction_archive", True),
-    "/direction_restore": ("business_admin@v1", "direction_restore", True),
-    "/offering_direction": ("business_admin@v1", "offering_direction", True),
-    "/offerings": ("business_admin@v1", "offerings", True),
-    "/offering_add": ("business_admin@v1", "offering_add", True),
-    "/offering_retire": ("business_admin@v1", "offering_retire", True),
-    "/offering_restore": ("business_admin@v1", "offering_restore", True),
-    "/offering_process": ("business_admin@v1", "offering_process", True),
-    "/offering_process_purge": ("business_admin@v1", "offering_process_purge", True),
-    "/commerce": ("business_admin@v1", "commerce", True),
-    "/commerce_check": ("business_admin@v1", "commerce_check", True),
-    "/commerce_expand": ("business_admin@v1", "commerce_expand", True),
-    "/formats": ("business_admin@v1", "formats", True),
-    "/format_on": ("business_admin@v1", "format_on", True),
-    "/format_off": ("business_admin@v1", "format_off", True),
-    "/profile": ("business_admin@v1", "profile", True),
-    "/profile_set": ("business_admin@v1", "profile_set", True),
-    "/profile_details": ("business_admin@v1", "profile_details", True),
-    "/profile_confirm": ("business_admin@v1", "profile_confirm", True),
-    "/ad_stats": ("business_admin@v1", "ad_stats", True),
-    "/ad_report": ("business_admin@v1", "ad_report", True),
-    "/ad_creatives": ("business_admin@v1", "ad_creatives", True),
-    "/ad_trial": ("business_admin@v1", "ad_trial", True),
-    "/ad_trials": ("business_admin@v1", "ad_trials", True),
-    "/ad_trial_view": ("business_admin@v1", "ad_trial_view", True),
-    "/ad_trial_apply": ("business_admin@v1", "ad_trial_apply", True),
     "/ad_publish": ("business_admin@v1", "ad_publish", True),
-    "/ad_targets": ("business_admin@v1", "ad_targets", True),  # P4-1: cabinet campaigns / ad groups (read)
+    "/ad_targets": ("business_admin@v1", "ad_targets", True),
     "/ad_target": ("business_admin@v1", "ad_target", True),
     "/ad_creative": ("business_admin@v1", "ad_creative", True),
     "/ad_status": ("business_admin@v1", "ad_status", True),
-    "/xp": ("business_admin@v1", "xp_list", True),
-    "/xp_add": ("business_admin@v1", "xp_add", True),
-    "/xp_activate": ("business_admin@v1", "xp_activate", True),
-    "/xp_bind": ("business_admin@v1", "xp_bind", True),
-    "/xp_disable": ("business_admin@v1", "xp_disable", True),
-    "/xp_feedback": ("business_admin@v1", "xp_feedback", True),
-    "/xp_value": ("business_admin@v1", "xp_value", True),
-    "/xp_uiii_config": ("business_admin@v1", "xp_uiii_config", True),
-    "/xp_uiii_status": ("business_admin@v1", "xp_uiii_status", True),
-    "/xp_uiii_key_add": ("business_admin@v1", "xp_uiii_key_add", True),
-    "/xp_uiii_key_revoke": ("business_admin@v1", "xp_uiii_key_revoke", True),
-    "/xp_uiii_allow": ("business_admin@v1", "xp_uiii_allow", True),
-    "/xp_uiii_deny": ("business_admin@v1", "xp_uiii_deny", True),
-    "/leads": ("sales_pipeline@v1", "list", True),
-    "/lead_add": ("sales_pipeline@v1", "add", True),
-    "/retention": ("sales_pipeline@v1", "retention", True),
-    "/reactivate": ("sales_pipeline@v1", "reactivate", True),
-    "/lead": ("sales_pipeline@v1", "event", True),
-    "/lead_reopen": ("sales_pipeline@v1", "reopen", True),
-    "/lead_next": ("sales_pipeline@v1", "next", True),
-    "/lead_note": ("sales_pipeline@v1", "note", True),
-    "/lead_assign": ("sales_pipeline@v1", "assign", True),
-    "/lead_claim": ("sales_pipeline@v1", "claim", True),
-    "/leads_handoff": ("sales_pipeline@v1", "handoffs", True),
-    "/leads_closed": ("sales_pipeline@v1", "closed", True),
-    "/lead_ai": ("sales_pipeline@v1", "ai", True),
-    "/lead_card": ("sales_pipeline@v1", "card", True),
-    "/leads_due": ("sales_pipeline@v1", "due", True),
-    "/lead_followups": ("sales_pipeline@v1", "followup", True),
-    "/lead_followup": ("sales_pipeline@v1", "followup_plan", True),
-    "/lead_followup_cancel": ("sales_pipeline@v1", "followup_cancel", True),
-    "/lead_optout": ("sales_pipeline@v1", "optout", True),
-    "/send_followups": ("sales_pipeline@v1", "followup_dispatch", True),
-    "/sales_business": ("sales_pipeline@v1", "business_pick", True),
-    "/sales_legacy_claim": ("sales_pipeline@v1", "legacy_attribute", True),
 }
+
+
+def booking_deeplink(ctx, user_id, args, route):
+    promo = args.startswith("cpa_")
+    return propose("bookings@v1", {"user_id": user_id, "op": "promo_open" if promo else "channel_verify",
+                                  "arg": args[:64 if promo else 200], **trusted_sales_business_scope(ctx, owner=False), **route})
+
+
+def booking_callback(ctx, user_id, data, route, ack):
+    # Same scoped customer ingress and execution action as the booking menu.
+    # The enrollment is only a selection, never an identity credential.
+    if match := re.fullmatch(r"bk:programs:([0-9]{1,6})", data):
+        return propose("bookings@v1", {"user_id": user_id, "op": "programs_list", "arg": match[1],
+                                       **trusted_sales_business_scope(ctx, owner=False), **route, **ack})
+    if match := re.fullmatch(r"bk:program:([a-f0-9-]{36}):([0-9]{1,6})", data):
+        return propose("bookings@v1", {"user_id": user_id, "op": "program_detail", "arg": f"{match[1]}:{match[2]}",
+                                       **trusted_sales_business_scope(ctx, owner=False), **route, **ack})
+    if match := re.fullmatch(r"bk:done:([a-f0-9-]{36}):([0-9]{1,3}):([0-9]{1,6})", data):
+        return propose("bookings@v1", {"user_id": user_id, "op": "program_complete", "arg": f"{match[1]}:{match[2]}:{match[3]}",
+                                       **trusted_sales_business_scope(ctx, owner=False), **route, **ack})
+    match = re.fullmatch(r"bk:(?:(home)|(list|mine):([0-9]{1,6})|(book|cancel|confirm):([a-f0-9]{20}))", data)
+    if not match:
+        return None
+    home, view, page, verb, token = match.groups()
+    op = "home" if home else view or ("cancel" if verb == "confirm" else verb)
+    arg = "" if home else "page:" + page if view else ("preview:" if verb == "cancel" else "pick:") + token
+    return propose("bookings@v1", {"user_id": user_id, "op": op, "arg": arg,
+                                   **trusted_sales_business_scope(ctx, owner=False), **route, **ack})
+
 
 
 def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAction | None:
@@ -235,6 +142,54 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     data = str(getattr(ctx, "callback_data", "") or "")
     cbq = str(getattr(ctx, "callback_query_id", "") or "").strip()
     ack = {"callback_query_id": cbq} if cbq else {}  # stop the Telegram button spinner
+    native = {"channel": session["channel"]} if session.get("channel") in {"vk", "max"} else {}
+    ack.update(native)
+    booking_route = {"channel": str(session["channel"]), "provider_account_id": str(session.get("verified_provider_account_id") or "")} if session.get("channel") not in (None, "", "telegram") else {}
+    if data.startswith("bk:"):
+        return booking_callback(ctx, user_id, data, booking_route, ack)
+    if re.fullmatch(r"pev:(?:(live|room|links|offers|revoke|leave|cancel|leave_yes|cancel_yes):[a-zA-Z0-9_-]{32}|"
+                    r"limits:[a-zA-Z0-9_-]{32}(?::(?:all|[1-4]|telegram|vk|max):[0-9]{1,9})?|"
+                    r"send:[a-zA-Z0-9_-]{32}:[a-f0-9]{20}|(?:allow|offer):[a-zA-Z0-9_-]{32}:[a-f0-9]{16})", data):
+        _, verb, slug = data.split(":", 2)
+        slug = slug.replace(":", "|")
+        owner = verb in {"live", "limits", "send", "cancel", "cancel_yes"}
+        if owner and not has_permission(ctx, "business_manage"):
+            return None
+        return propose("event_series@v1", {"user_id": user_id, "op": "pub_" + verb, "arg": slug, **trusted_sales_business_scope(ctx, owner=owner), **ack})
+    if re.fullmatch(r"eap:p:[a-f0-9-]{36}:[0-9]{1,9}:(square|feed|story|landscape)", data) and has_permission(ctx, "business_manage"):
+        return propose("event_series@v1", {"user_id": user_id, "op": "adproject", "arg": "preview " + data[6:].replace(":", " | "),
+                                           **trusted_sales_business_scope(ctx), **ack})
+    if re.fullmatch(r"eap:(create:addraft_[a-f0-9]{16}|show:[a-f0-9-]{36}|list:[0-9]{1,6})", data) and has_permission(ctx, "business_manage"):
+        return propose("event_series@v1", {"user_id": user_id, "op": "adproject", "arg": data[4:].replace(":", " "),
+                                           **trusted_sales_business_scope(ctx), **ack})
+    if re.fullmatch(r"cpp:(?:(view|publish):pub_[a-f0-9]{16}|unschedule:pub_[a-f0-9]{16}:[0-9]{1,14}|page:[0-9]{1,4})", data) and has_permission(ctx, "business_manage"):
+        _, verb, arg = data.split(":", 2)
+        return propose("business_admin@v1", {"user_id": user_id, "op": "posts" if verb in {"view", "page"} else "post_" + verb,
+                                             "arg": f"page:{arg}" if verb == "page" else arg.replace(":", " "), **trusted_sales_business_scope(ctx), **ack})
+    if data.startswith("prg:") and has_permission(ctx, "business_manage"):
+        if re.fullmatch(r"prg:(list(:[0-9]{1,6})?|(open|publish|archive|view|up|down|remove|delete):[a-f0-9-]{36}:[0-9]{1,9}(:[0-9]{1,3})?)", data):
+            arg = data[4:].replace(":", " ", 2).replace(":", " | ")
+            return propose("business_admin@v1", {"user_id": user_id, "op": "programs", "arg": arg,
+                                                 **trusted_sales_business_scope(ctx), **ack})
+        return None
+    if data.startswith(("cps:", "cpg:")) and has_permission(ctx, "business_manage"):
+        if data == "cps:open":
+            op, arg = "studio", ""
+        elif re.fullmatch(r"cp[sg]:[a-z0-9_]{1,22}:[a-f0-9-]{36}", data):
+            prefix, verb, rid = data.split(":")
+            if prefix == "cpg" and verb not in {"submit", "refresh", "receive"}:
+                return None
+            op, arg = ("gen", f"{verb} {rid}") if prefix == "cpg" else ("studio", f"@{verb} {rid}")
+        else:
+            return None
+        return propose("event_series@v1", {"user_id": user_id, "op": op, "arg": arg,
+                                           **trusted_sales_business_scope(ctx), **ack})
+    if data.startswith("cpb:") and has_permission(ctx, "business_manage"):
+        if data == "cpb:open" or re.fullmatch(r"cpb:(apply|cancel|font:[a-z_]{1,12}):[a-f0-9]{20}", data):
+            arg = "" if data == "cpb:open" else data[4:].replace(":", " ")
+            return propose("event_series@v1", {"user_id": user_id, "op": "brand", "arg": arg,
+                                               **trusted_sales_business_scope(ctx), **ack})
+        return None
     if data.startswith("xp:") and has_permission(ctx, "business_manage"):
         parts = data.split(":")
         scope = trusted_sales_business_scope(ctx)
@@ -257,10 +212,8 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
             "business_ops_summary@v1",
             {"user_id": user_id, "op": "cockpit", "arg": f"cpm:customers:{q}" if q else "cpm:customers"},
         )
-    if ctx.cmd == "/start" and args.startswith("cpa_"):  # promotion deep link -> verified opened touch
-        return propose("bookings@v1", {"user_id": user_id, "op": "promo_open", "arg": args[:64], **trusted_sales_business_scope(ctx, owner=False)})
-    if ctx.cmd == "/start" and args.startswith("ecv_"):  # booking messenger verification link
-        return propose("bookings@v1", {"user_id": user_id, "op": "channel_verify", "arg": args[:200], **trusted_sales_business_scope(ctx, owner=False)})
+    if ctx.cmd == "/start" and args.startswith(("cpa_", "ecv_")):
+        return booking_deeplink(ctx, user_id, args, booking_route)
     if ctx.cmd == "/delete_my_data" and session.get("channel") not in (None, "", "telegram"):
         return None  # External identities require verified account linkage before erasure.
     route = BUSINESS_FLOW_COMMANDS.get(str(ctx.cmd or ""))
@@ -272,12 +225,25 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if owner_only and not has_permission(ctx, "business_manage"):
         return None
     cap = 2400 if op in {"message_in", "send"} else (1200 if op in {"event_schedule", "quote", "ai_draft"} else 200)
+    if op in {"adproject", "asset_set", "pub_message", "pub_set_offer", "pub_target", "pub_create", "post_add", "profile_details", "profile_set", "ad_draft", "ad_edit", "ad_trial", "direction_add",
+              "direction_edit", "offering_add", "offering_rename", "policy_draft", "text", "ad_stats"}:
+        cap = 4096
     if op.startswith("xp_uiii_") and len(args) > cap:
         return None  # Reject rather than silently truncate public keys or rights.
     scoped = op.startswith(("ad_", "xp_", "post")) or op in {"adproject", "approvals", "approve", "reject", "revoke"}
     scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or scoped else {}
     if action == "bookings@v1":  # P5-7: owner ops may use the stored selection; customer ops verified ingress only
         scope = trusted_sales_business_scope(ctx, owner=owner_only or op == "home_owner")
+        scope.update(booking_route)
+    if op == "programs" or action == "event_series@v1" and op in {"brand", "studio", "studio_note", "stage_visual", "gen", "content_mode"}:
+        scope = trusted_sales_business_scope(ctx)
+        cap = 2400 if op == "programs" else 800
+    if action == "event_series@v1" or op in {"setting", "ai_draft"}:
+        scope = trusted_sales_business_scope(ctx, owner=owner_only)
+    if action in {"event_series@v1", "business_admin@v1"}:
+        scope.update(native)
+    if len(args) > cap and (owner_only or op.startswith("pub_")):
+        return propose("send_message@v1", {"user_id": user_id, "text": f"Сократите сообщение до {cap} символов."})
     partner_source = ({"channel": str(session.get("channel") or "telegram"),
                        "source_message_key": str(session.get("transport_message_id") or session.get("telegram_update_id") or "")[:120],
                        "source_chat_id": str(session.get("messaging_chat_id") or session.get("telegram_chat_id") or session.get("chat_id") or "")[:120]}
@@ -297,7 +263,7 @@ LIST_BUTTONS = {  # callback -> sales_pipeline op (same as the command)
     "sales:menu": "list", "sales:leads": "list", "sales:due": "due", "sales:followups": "followup",
     "sales:handoffs": "handoffs", "sales:closed": "closed",
 }
-LEAD_BUTTONS = {"claim": "claim", "card": "card", "take": "assign", "followup": "followup", "followup_cancel": "followup_cancel"}  # sales:do:<op>:<lead_id>
+LEAD_BUTTONS = {"ai": "ai", "claim": "claim", "card": "card", "take": "assign", "followup": "followup", "followup_cancel": "followup_cancel"}  # sales:do:<op>:<lead_id>
 INPUT_PROMPTS = {  # sales:in:<op>[:<lead_id>] -> prompt
     "add": "➕ Новый лид. Отправьте одним сообщением: Имя | источник\nНапример: Анна | Instagram",
     "note": "📝 Напишите текст заметки к лиду.",
@@ -430,20 +396,23 @@ def handle_clientplatform_callbacks(ctx: TelegramCtx, *, user_id: str, pm) -> Pr
             **({"callback_query_id": ctx.callback_query_id} if ctx.callback_query_id else {}),
         })
 
-    if ctx.callback_data in {"cp:section:customers", "cp:section:sales", "cp:section:partners", "cp:partner:quotes", "cp:partner:rank", "cp:partner:inbox", "cp:section:ad-channels"}:
-        permission = {"cp:section:customers": "customers", "cp:section:sales": "sales",
-                      "cp:section:partners": "business_manage", "cp:partner:quotes": "business_manage",
-                      "cp:partner:rank": "business_manage", "cp:partner:inbox": "business_manage",
-                      "cp:section:ad-channels": "marketing"}[ctx.callback_data]
+    # Only these read operations can be opened from owner navigation.
+    targets = {"cp:section:customers": ("customers", "cpm:customers"), "cp:section:sales": ("sales", "/leads"),
+               "cp:section:ad-channels": ("marketing", "/ad_channels"), "cp:partner:quotes": ("business_manage", "/partner_quotes"),
+               "cp:partner:rank": ("business_manage", "/partners"), "cp:partner:inbox": ("business_manage", "/partner_inbox")}
+    targets.update({f"cp:section:{cmd}": ("business_manage", f"/{cmd}") for cmd in (
+        "profile", "directions", "formats", "offerings", "invites", "commerce", "xp", "policy", "approvals", "audit",
+        "events", "posts", "ads", "adproject", "ad_trials", "ad_report", "partners", "promotions", "ops", "attention", "journey", "outcomes",
+        "economics", "revenue_journey", "retention")})
+    if ctx.callback_data in targets:
+        permission, target = targets[ctx.callback_data]
         if not has_permission(ctx, permission):
             return pm(text="Доступ к данным бизнеса запрещён.", reply_markup=kb_back_main())
-        target = {"cp:section:customers": "cpm:customers",
-                  "cp:section:sales": "/leads", "cp:section:partners": "/partners", "cp:partner:quotes": "/partner_quotes", "cp:partner:rank": "/partners", "cp:partner:inbox": "/partner_inbox", "cp:section:ad-channels": "/ad_channels"}[ctx.callback_data]
         route_ctx = (replace(ctx, callback_data=target) if target.startswith("cpm:") else
                      replace(ctx, callback_data="", cmd=target, args=""))
         outcome = handle_business_flow_routes(route_ctx, user_id=str(user_id))
         if outcome is None:
-            raise RuntimeError("clientplatform_canonical_owner_route_missing")
+            return pm(text="Раздел недоступен для этой роли.", reply_markup=kb_back_main())
         ack = {"callback_query_id": ctx.callback_query_id} if ctx.callback_query_id else {}
         return replace(outcome, payload={**outcome.payload, **ack})
     return None

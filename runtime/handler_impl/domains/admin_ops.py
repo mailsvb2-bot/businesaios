@@ -416,7 +416,7 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None
 
 # --- P5-7: bookings@v1 in one trusted business (same stored selection key as main's sales gate). ---
 SALES_BUSINESS_KEY = "sales:business"  # executor-written selection (main's handle_sales_pipeline uses the same key)
-BOOKING_CUSTOMER_OPS = frozenset({"list", "book", "mine", "cancel", "home", "link_channels", "channel_verify", "promo_open", "promo_book"})
+BOOKING_CUSTOMER_OPS = frozenset({"offers_on", "offers_off", "list", "book", "mine", "cancel", "home", "link_channels", "channel_verify", "promo_open", "promo_book", "programs_list", "program_detail", "program_complete"})
 
 
 def _pick_business(send, allowed: dict[str, str], text: str, reason: str):
@@ -576,3 +576,30 @@ def _external_products(done, op, arg, facts_, *, tenant_id, body, now_ms, vault=
     except xp.SignatureError as exc:
         return done(f"rejected:{exc}")
     return done(f"accepted:{rid}" if fact else f"duplicate:{rid}", fact)
+
+def customer_program_reply(body, op, arg, env, *, event_store, idempotency_path, send):
+    """Apply the existing business scope gate before customer program access."""
+    import time
+
+    from application.business_flows import catalog, projection
+    from application.business_flows.cockpit import markup
+    from application.organization.registry import active_businesses
+    from config.env_flags import env_bool
+    from runtime.execution.context import current_execution_business_id
+    from runtime.handler_impl.domains.business_catalog_ops import _program_completion_registry
+
+    scope = str(body.get("business_id") or "")
+    tenant_id = str(body["tenant_id"])
+    if (not projection.bookings_business_scope_required() or not scope
+            or scope not in dict(active_businesses(event_store, tenant_id=tenant_id))
+            or current_execution_business_id() not in ("", None, scope)):
+        return send(text="Откройте программы в боте нужного бизнеса.", ok=False, reason="business_scope_required")
+    if not idempotency_path:
+        return send(text="Программы пока недоступны. Попробуйте позже.",
+                    reply_markup=markup([[("📚 Мои программы", "bk:programs:0"), ("🏠 Кабинет", "bk:home")]]))
+    programs = _program_completion_registry(event_store=event_store, idempotency_path=idempotency_path)
+    text, rows = catalog.customer_program_view(programs, op, arg, tenant_id=tenant_id, business_id=scope,
+        channel=str(body.get("channel") or "telegram"), external_subject=str(body["user_id"]),
+        completion_enabled=env_bool("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", False),
+        decision_id=str(env.decision.decision_id), recorded_at_ms=int(time.time()*1000))
+    return send(text=text, reply_markup=markup(rows))

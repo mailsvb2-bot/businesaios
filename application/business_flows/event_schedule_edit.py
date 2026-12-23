@@ -12,7 +12,6 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from datetime import datetime
-from typing import Any
 from zoneinfo import ZoneInfo
 
 from application.business_flows import bookings as bk
@@ -61,7 +60,7 @@ def edit_message(series: list[bk.Slot], *, tz: str = "Europe/Moscow") -> str:
     )  # fmt: skip
 
 
-def edit_result(series: list[bk.Slot], raw: str, *, now_ms: int, tz: str = "Europe/Moscow"):
+def edit_result(series: list[bk.Slot], raw: str, *, now_ms: int, tz: str = "Europe/Moscow", slots: dict[str, bk.Slot] | None = None):
     """-> (text, change | None, moved [(old, new)]) ; change is None when nothing was applied."""
     live = [s for s in series if s.status != "closed"]
     if not live:
@@ -70,9 +69,7 @@ def edit_result(series: list[bk.Slot], raw: str, *, now_ms: int, tz: str = "Euro
     if len(lines) != len(live):
         return (f"Нужно {len(live)} {_plural(len(live))} — по одной на каждый эфир. "
                 "Ничего не изменено. Пришлите расписание ещё раз."), None, []  # fmt: skip
-    changes: list[dict[str, Any]] = []
-    moved: list[tuple[bk.Slot, bk.Slot]] = []
-    prev = None
+    changes, moved, prev = [], [], None
     try:
         for pos, (line, cur) in enumerate(zip(lines, live, strict=True), start=1):
             at, minutes = parse_window(line, tz=tz)
@@ -81,22 +78,22 @@ def edit_result(series: list[bk.Slot], raw: str, *, now_ms: int, tz: str = "Euro
             if not 5 <= minutes <= bk.MAX_DURATION_MIN:
                 raise ValueError(f"эфир {pos}: длительность")
             prev = validate_session_sequence({"starts_at_ms": at, "duration_min": minutes}, previous=prev)
-            if minutes != cur.duration_min:
-                changes.append({"step": "slot_edited", "slot_id": cur.slot_id, "title": "", "duration_min": minutes})
+            edit = bk.edit_fact(cur, title="", duration=minutes) if minutes != cur.duration_min else None
+            if edit:
+                changes.append(edit)
             if at != cur.starts_at_ms:
-                new = replace(cur, starts_at_ms=at, duration_min=minutes, revision=cur.revision + 1)
-                changes.append({
-                    "step": "slot_rescheduled", "slot_id": cur.slot_id, "starts_at_ms": at,
-                    "previous_starts_at_ms": cur.starts_at_ms, "revision": new.revision,
-                    "reminders_at_ms": [ms for ms, _ in bk.reminder_plan(new, now_ms=now_ms)],
-                })  # fmt: skip
-                moved.append((cur, new))
+                changes.append(bk.reschedule_fact(cur, at, now_ms=now_ms))
+            if edit or at != cur.starts_at_ms:
+                revision = cur.revision + 1 if at != cur.starts_at_ms else edit["revision"]
+                moved.append((cur, replace(cur, starts_at_ms=at, duration_min=minutes, revision=revision)))
     except ValueError as exc:
         return f"Строка не распознана ({exc}). Формат: {FORMAT}. Ничего не изменено.", None, []
     if not changes:
         return "Расписание не изменилось.", None, []
+    if slots is not None:
+        bk.validate_schedule_changes(slots, changes)
     text = f"✅ Расписание обновлено: {len(changes)} изм." + ("\nНапоминания пересчитаны." if moved else "")
-    return text, {"step": "series_rescheduled", "series_id": live[0].series_id, "changes": changes}, moved
+    return text, {"step": "series_rescheduled", "series_id": live[0].series_id, "interval_contract": bk.INTERVAL_CONTRACT, "changes": changes}, moved
 
 
 __all__ = ["FORMAT", "edit_message", "edit_result", "parse_window"]

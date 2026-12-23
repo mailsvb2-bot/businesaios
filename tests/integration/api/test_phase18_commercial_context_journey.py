@@ -473,7 +473,8 @@ def test_program_completion_preserves_canonical_provider_receipt_lineage():
 
 @pytest.mark.parametrize("channel,route", [("telegram", "123"), ("vk", "123"), ("max", "197")])
 @pytest.mark.parametrize("cancel", [None, "optout", "incoming"])
-def test_web_crm_submits_real_provider_approval(tmp_path, monkeypatch, channel, route, cancel):
+@pytest.mark.parametrize("origin", ["crm", "scheduled"])
+def test_web_crm_submits_real_provider_approval(tmp_path, monkeypatch, channel, route, cancel, origin):
     import json
     from datetime import UTC, datetime
 
@@ -541,6 +542,8 @@ def test_web_crm_submits_real_provider_approval(tmp_path, monkeypatch, channel, 
     def send_message(**kw):
         if kw.get("track_event_type"):
             return track_event(event_type=kw["track_event_type"], payload=kw["track_payload"])
+        if kw.get("user_id") == "owner-a":  # owner feedback is not a customer send
+            return {"ok": True}
         msg = build_outbound_message(**kw, reply_markup=None, callback_query_id=None,
             track_event_type=None, priority="normal", critical=True)
         result = _NativeProviderQueueAdapter(channel, service_factory=Service).send(msg)
@@ -560,26 +563,76 @@ def test_web_crm_submits_real_provider_approval(tmp_path, monkeypatch, channel, 
             event_store=events, now_ms=now, lead_idempotency_path=str(tmp_path / "claims.jsonl"))
         return result, decision
 
-    assert not execute("canonical-lead", "Wrong or unverified")[0]["ok"]
-    result, archived = execute("verified", "Approved test follow-up")
-    assert result["ok"] and result["reason"] == "approval_requested", result
+    if origin == "crm":
+        assert not execute("canonical-lead", "Wrong or unverified")[0]["ok"]
+        result, archived = execute("verified", "Approved test follow-up")
+        assert result["ok"] and result["reason"] == "approval_requested", result
+        approval_id = result["approval_id"]
+        assert store.get(approval_id).request.metadata["approval_completion_context"]["sales_followup"]["crm_lead_id"] == "verified"
+        assert not execute("verified", "A competing message")[0]["ok"]
+    else:
+        def owner_op(op, arg, at):
+            payload = {**base, "op": op, "arg": arg}
+            decision = SimpleNamespace(decision_id="scheduled-" + op, correlation_id="scheduled-" + op,
+                                       action="sales_pipeline@v1", payload=payload)
+            result = handle_sales_pipeline(payload, effects, SimpleNamespace(decision=decision),
+                event_store=events, now_ms=at, lead_idempotency_path=str(tmp_path / "claims.jsonl"))
+            return result, decision
+
+        owner_op("followup_plan", "1 | 1 | Approved test follow-up", now - 7_200_000)
+        _, archived = owner_op("followup_dispatch", "", now)
+        approval, = store.list_open(tenant_id=scope["tenant_id"])
+        approval_id = approval.request.approval_id
+        completion = approval.request.metadata.get("approval_completion_context", {}).get("sales_followup")
+        assert completion and completion["lead_id"] == "native" and not completion.get("crm_lead_id")
     assert sent == enqueued == []
-    approval_id = result["approval_id"]
-    assert store.get(approval_id).request.metadata["approval_completion_context"]["sales_followup"]["crm_lead_id"] == "verified"
-    assert not execute("verified", "A competing message")[0]["ok"]
     workflow.evaluate(ApprovalDecision(approval_id=approval_id, tenant_id=scope["tenant_id"],
         actor_id="owner-reviewer", role_id=RoleId.OWNER, outcome=ApprovalOutcome.APPROVE, rationale="verified"))
     handler = ProviderAdminRouteHandlers(service_factory=lambda **_: Service(), customer_event_store=events,
         decision_loader=lambda **_: SimpleNamespace(decision=archived), approval_store_factory=lambda: store)
+    if origin == "scheduled":
+        # Old Telegram approvals lacking a follow-up binding cannot be
+        # replayed as a generic, unguarded provider send.
+        from dataclasses import replace
+        approved = store.get(approval_id)
+        metadata = {k: v for k, v in approved.request.metadata.items() if k != "approval_completion_context"}
+        unbound = replace(approved, request=replace(approved.request, metadata=metadata))
+        store.save(unbound, expected=approved)
+        with pytest.raises(RuntimeError, match="sales_followup_approval_context_missing"):
+            handler.resume_approved_message(tenant_id=scope["tenant_id"], approval_id=approval_id)
+        assert not enqueued and not sent
+        store.save(approved, expected=unbound)
     handler.resume_approved_message(tenant_id=scope["tenant_id"], approval_id=approval_id)
     assert len(enqueued) == 1 and not sent
     if cancel == "incoming":
         inbound("new-reply")
+        if origin == "scheduled":
+            track_event(event_type="sales_pipeline@v1", payload={
+                **scope, "step": "lead_inbound", "lead_id": "native", "name": "Test",
+                "source": channel, "customer_id": "123", "conversation_ref": route, "provider_account_id": "77",
+                "dedupe_key": "new-reply",
+            })
     elif cancel == "optout":
-        ctx["leads"].update(**scope, lead_id="verified", status="do_not_contact", idempotency_key="no-contact")
+        if origin == "crm":
+            ctx["leads"].update(**scope, lead_id="verified", status="do_not_contact", idempotency_key="no-contact")
+        else:
+            owner_op("optout", "1 | подтвердить", now)
     worker = ProviderQueueExecutionRuntime(**queue_args, store=SqliteJobStore(sqlite))
     worker.tick(provider_registry=provider_map(), tenant_id=scope["tenant_id"], job_id=enqueued[0])
     worker.tick(provider_registry=provider_map(), tenant_id=scope["tenant_id"], job_id=enqueued[0])
     assert len(sent) == (0 if cancel else 1)
     if not cancel:
         assert sent[0]["payload"]["peer_id" if channel == "vk" else "chat_id"] == route
+    if origin == "scheduled":
+        owner_op("followup_dispatch", "", now)
+        from application.business_flows import sales as sales_projection
+        from application.business_flows.projection import flow_payloads
+        lead = sales_projection.replay(flow_payloads(events, **scope, event_type="sales_pipeline@v1")).leads["native"]
+        if not cancel:
+            assert not lead.followup_id and not lead.followup_pending_id
+            assert len([e for e in events if e.get("event_type") == "sales_pipeline@v1"
+                        and e["payload"].get("step") == "followup_settled"
+                        and e["payload"].get("delivery_ref") == "external-test-id"]) == 1
+        else:
+            assert not lead.followup_id
+        assert len(sent) == (0 if cancel else 1)

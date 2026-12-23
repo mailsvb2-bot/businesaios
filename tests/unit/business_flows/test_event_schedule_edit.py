@@ -58,7 +58,7 @@ def test_series_edit_end_to_end(flow):
     assert "Расписание обновлено" in text
     s1, s2, s3 = _slots(flow)
     assert s1.duration_min == 90 and s1.revision == 0
-    assert s2.revision == 1 and s2.status == "booked" and s2.customer_id == "cust" and s3.revision == 1
+    assert s2.revision == 2 and s2.status == "booked" and s2.customer_id == "cust" and s3.revision == 1
     notices = flow.effects.sent[sent:]
     assert any(n.get("user_id") == "cust" and "Время изменено" in n["text"] for n in notices)
     assert (
@@ -67,3 +67,40 @@ def test_series_edit_end_to_end(flow):
             flow, op="event_schedule", arg="1\n20.01.2027 19:00-20:30\n23.01.2027 18:00-19:00\n24.01.2027 19:00-20:00"
         )[1]
     )
+
+
+
+def test_series_revision_conflict_is_atomic(flow):
+    _run(flow, op="add_sessions", arg="2027-01-20 19:00 60 3 Марафон")
+    _run(flow, op="book", arg="2", user_id="cust")
+    original = _slots(flow)
+    _, stale, _ = ese.edit_result(original, "20.01.2027 19:00-20:30\n23.01.2027 18:00-19:00\n24.01.2027 19:00-20:00", now_ms=NOW)
+    _run(flow, op="reschedule_slot", arg="2 2027-01-25 18:00")
+    current = _slots(flow)
+    assert bk.replay([e["payload"] for e in flow.store.events] + [stale]) == {slot.slot_id: slot for slot in current}
+    assert current[0].duration_min == 60 and current[2].revision == 0
+
+
+def test_failed_schedule_commit_never_notifies_customer(flow, monkeypatch):
+    _run(flow, op="add_sessions", arg="2027-01-20 19:00 60 3 Марафон")
+    _run(flow, op="book", arg="2", user_id="cust")
+    original, sent = _slots(flow), len(flow.effects.sent)
+    monkeypatch.setattr(flow.effects, "track_event", lambda **_: {"ok": False})
+    for op, arg in [("reschedule_slot", "2 2027-01-25 18:00"),
+        ("event_schedule", "1 20.01.2027 19:00-20:30\n23.01.2027 18:00-19:00\n24.01.2027 19:00-20:00")]:
+        result, _ = _run(flow, op=op, arg=arg)
+        assert not result["ok"] and result["reason"] == "booking_change_not_recorded"
+        assert _slots(flow) == original and len(flow.effects.sent) == sent
+
+
+def test_series_cannot_move_participant_into_existing_appointment(flow):
+    _run(flow,op="add_sessions",arg="2027-01-20 19:00 60 2 Webinar")
+    _run(flow,op="add_slot",arg="2027-01-22 18:30 90 Consultation")
+    _run(flow,op="book",arg="2",user_id="cust")
+    _run(flow,op="book",arg="2",user_id="cust")
+    original=_slots(flow)
+    count=len(flow.store.events)
+    text=_run(flow,op="event_schedule",arg="1\n20.01.2027 19:00-20:30\n22.01.2027 19:00-20:00")[1]
+    assert "Расписание не изменено" in text and _slots(flow)==original and len(flow.store.events)==count
+    text=_run(flow,op="event_schedule",arg="1\n20.01.2027 19:00-20:30\n22.01.2027 20:00-21:00")[1]
+    assert "Расписание обновлено" in text

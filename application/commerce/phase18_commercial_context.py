@@ -63,6 +63,14 @@ class CommercialJourneyContext:
         return self.lead_active and self.customer_active and self.conversation_open
 
 
+def _web_lesson(item):
+    from application.commerce.phase18_commercial_checkout import _secure_url
+    ref = item["content_ref"]
+    public = item["content_kind"] in {"text", "task"} or _secure_url(ref)
+    return {**item, "content_ref": ref if public else None,
+            "materials": [_web_lesson(m) for m in item.get("materials", ())]}
+
+
 class CommercialJourneyContextReader:
     """No writes, no plaintext PII, no invented payments or inferred revenue."""
 
@@ -74,6 +82,29 @@ class CommercialJourneyContextReader:
         self._programs, self._orders, self._invoices = programs, orders, invoices
         self._checkouts = checkouts
         self._paid_access = paid_access
+
+    def participant_orders(self, *, tenant_id, business_id, lead_id):
+        scope = dict(tenant_id=tenant_id, business_id=business_id)
+        ctx = self.read(**scope, lead_id=lead_id)
+        if ctx.channel != "event_registration" or not ctx.customer_active:
+            return
+        for order in ctx.orders:
+            parent = dict(**scope, program_id=order.program_id)
+            program = self._programs.get(**parent)
+            row = dict(title=program["title"], amount_minor=order.amount_minor, currency=order.currency, status="pending")
+            if order.current_payment_eligible and order.external_payment_verified:
+                row["status"] = "paid"
+                for enrolled in self._programs.list_enrollments(**parent):
+                    if (enrolled["customer_id"] == ctx.customer_id and enrolled.get("commercial_order_id") == order.order_id
+                            and program["status"] == "active" and program.get("access_mode") == "paid"):
+                        self._programs._require_program_access(**parent, customer_id=ctx.customer_id,
+                                                               program=program, enrollment=enrolled)
+                        row.update(status="available", lessons=[_web_lesson(item) for item in program["lessons"]])
+            elif order.order_status != "active" or order.billing_status != "issued" or order.paid_minor:
+                row["status"] = "unavailable"
+            elif order.checkout_created and program["status"] == "active" and ctx.lead_active:
+                row["checkout_url"] = self._checkouts._saved(**scope, order_id=order.order_id).checkout_url
+            yield row
 
     def read(self, *, tenant_id: str, business_id: str,
              lead_id: str) -> CommercialJourneyContext:

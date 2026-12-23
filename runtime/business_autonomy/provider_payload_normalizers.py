@@ -14,73 +14,56 @@ VK_MAX_BUTTON_ROWS = 6
 VK_MAX_INLINE_CALLBACK_BUTTONS = 10
 
 
-def _vk_button_payload(callback_data: object) -> str:
-    value = str(callback_data or '').strip()
-    if not value:
-        raise ValueError('VK callback button requires callback_data')
-    return json.dumps({'callback_data': value}, ensure_ascii=False, separators=(',', ':'))
+def _inline_rows(markup: object, provider: str):
+    """Read canonical inline rows once; each native channel enforces its own limits and encoding."""
+    if not isinstance(markup, Mapping) or not isinstance(markup.get("inline_keyboard"), list):
+        return
+    for raw_row in markup["inline_keyboard"]:
+        row = []
+        for button in raw_row if isinstance(raw_row, list) else ():
+            if not isinstance(button, Mapping):
+                continue
+            label = str(button.get("text") or "").strip()
+            if not label:
+                raise ValueError(f"{provider} button label is required")
+            url = button.get("url") or (button["web_app"].get("url") if isinstance(button.get("web_app"), Mapping) else None)
+            if button.get("callback_data") is not None:
+                raw = button["callback_data"]
+                value = str((raw or "") if provider == "VK" else raw).strip()
+                if provider == "VK" and not value:
+                    raise ValueError("VK callback button requires callback_data")
+                if not value or (provider == "MAX" and len(value.encode("utf-8")) > MAX_CALLBACK_PAYLOAD_BYTES):
+                    raise ValueError(f"{provider} callback button payload is invalid")
+                row.append(("callback", label, value))
+            elif url:
+                row.append(("link", label, str(url).strip()))
+            else:
+                raise ValueError(f"{provider} button requires callback_data or url")
+        if row:
+            yield row
 
 
 def _vk_keyboard_from_reply_markup(reply_markup: object) -> str | None:
-    if not isinstance(reply_markup, Mapping):
+    rows = list(_inline_rows(reply_markup, "VK"))
+    if not rows:
         return None
-    raw_rows = reply_markup.get('inline_keyboard')
-    if not isinstance(raw_rows, list):
-        return None
-    buttons: list[dict[str, Any]] = []
-    row_sizes: list[int] = []
-    for raw_row in raw_rows:
-        if not isinstance(raw_row, list):
-            continue
-        row_count = 0
-        for raw_button in raw_row:
-            if not isinstance(raw_button, Mapping):
-                continue
-            label = str(raw_button.get('text') or '').strip()
-            if not label:
-                raise ValueError('VK button label is required')
-            callback_data = raw_button.get('callback_data')
-            url = raw_button.get('url')
-            if not url and isinstance(raw_button.get('web_app'), Mapping):
-                url = raw_button['web_app'].get('url')
-            if callback_data is not None:
-                buttons.append({'kind': 'callback', 'label': label, 'payload': _vk_button_payload(callback_data)})
-            elif url:
-                buttons.append({'kind': 'open_link', 'label': label, 'link': str(url).strip()})
-            else:
-                raise ValueError('VK button requires callback_data or url')
-            row_count += 1
-        if row_count:
-            row_sizes.append(row_count)
-    if not buttons:
-        return None
+    buttons = [button for row in rows for button in row]
     if len(buttons) > VK_MAX_BUTTONS_PER_ROW * VK_MAX_BUTTON_ROWS:
-        raise ValueError('VK keyboard exceeds provider button capacity')
-    callback_count = sum(1 for button in buttons if button['kind'] == 'callback')
-    inline = callback_count <= VK_MAX_INLINE_CALLBACK_BUTTONS
-    if inline and len(row_sizes) <= VK_MAX_BUTTON_ROWS and all(size <= VK_MAX_BUTTONS_PER_ROW for size in row_sizes):
-        sizes = row_sizes
-    else:
-        width = 2 if len(buttons) > VK_MAX_INLINE_CALLBACK_BUTTONS else VK_MAX_BUTTONS_PER_ROW
-        sizes = [min(width, len(buttons) - index) for index in range(0, len(buttons), width)]
-        if len(sizes) > VK_MAX_BUTTON_ROWS:
-            width = VK_MAX_BUTTONS_PER_ROW
-            sizes = [min(width, len(buttons) - index) for index in range(0, len(buttons), width)]
-        if len(sizes) > VK_MAX_BUTTON_ROWS:
-            raise ValueError('VK keyboard exceeds provider row capacity')
-    rows: list[list[dict[str, Any]]] = []
-    offset = 0
-    for size in sizes:
-        row: list[dict[str, Any]] = []
-        for button in buttons[offset : offset + size]:
-            if button['kind'] == 'open_link':
-                action = {'type': 'open_link', 'label': button['label'], 'link': button['link']}
-            else:
-                action = {'type': 'callback' if inline else 'text', 'label': button['label'], 'payload': button['payload']}
-            row.append({'action': action})
-        rows.append(row)
-        offset += size
-    return json.dumps({'inline': inline, 'buttons': rows}, ensure_ascii=False, separators=(',', ':'))
+        raise ValueError("VK keyboard exceeds provider button capacity")
+    inline = sum(kind == "callback" for kind, _, _ in buttons) <= VK_MAX_INLINE_CALLBACK_BUTTONS
+    if not inline or len(rows) > VK_MAX_BUTTON_ROWS or any(len(row) > VK_MAX_BUTTONS_PER_ROW for row in rows):
+        width = 2 if VK_MAX_INLINE_CALLBACK_BUTTONS < len(buttons) <= 2 * VK_MAX_BUTTON_ROWS else VK_MAX_BUTTONS_PER_ROW
+        rows = [buttons[i:i + width] for i in range(0, len(buttons), width)]
+
+    def action(kind, label, value):
+        if kind == "link":
+            return {"type": "open_link", "label": label, "link": value}
+        payload = json.dumps({"callback_data": value}, ensure_ascii=False, separators=(",", ":"))
+        return {"type": "callback" if inline else "text", "label": label, "payload": payload}
+
+    encoded = [[{"action": action(*button)} for button in row] for row in rows]
+    return json.dumps({"inline": inline, "buttons": encoded}, ensure_ascii=False, separators=(",", ":"))
+
 
 MAX_BUTTONS_PER_ROW = 7
 MAX_LINK_BUTTONS_PER_ROW = 3
@@ -102,32 +85,12 @@ def max_keyboard_from_reply_markup(reply_markup: object) -> list[list[dict[str, 
     inbound decoder (``callback.payload``) returns exactly what was sent. Like
     VK, a keyboard the provider cannot carry is refused, never silently cut.
     """
-    if not isinstance(reply_markup, Mapping) or not isinstance(reply_markup.get('inline_keyboard'), list):
-        return None
-    rows: list[list[dict[str, str]]] = []
-    for raw_row in reply_markup['inline_keyboard']:
-        row: list[dict[str, str]] = []
-        for raw_button in raw_row if isinstance(raw_row, list) else ():
-            if not isinstance(raw_button, Mapping):
-                continue
-            label = str(raw_button.get('text') or '').strip()
-            if not label:
-                raise ValueError('MAX button label is required')
-            url = raw_button.get('url') or (raw_button['web_app'].get('url') if isinstance(raw_button.get('web_app'), Mapping) else None)
-            if raw_button.get('callback_data') is not None:
-                value = str(raw_button['callback_data']).strip()
-                if not value or len(value.encode('utf-8')) > MAX_CALLBACK_PAYLOAD_BYTES:
-                    raise ValueError('MAX callback button payload is invalid')
-                row.append({'type': 'callback', 'text': label, 'payload': value})
-            elif url:
-                row.append({'type': 'link', 'text': label, 'url': str(url).strip()})
-            else:
-                raise ValueError('MAX button requires callback_data or url')
-        if row:
-            links = sum(1 for button in row if button['type'] == 'link')
-            if len(row) > MAX_BUTTONS_PER_ROW or links > MAX_LINK_BUTTONS_PER_ROW:
-                raise ValueError('MAX keyboard exceeds provider row capacity')
-            rows.append(row)
+    rows = []
+    for row in _inline_rows(reply_markup, "MAX"):
+        if len(row) > MAX_BUTTONS_PER_ROW or sum(kind == "link" for kind, _, _ in row) > MAX_LINK_BUTTONS_PER_ROW:
+            raise ValueError("MAX keyboard exceeds provider row capacity")
+        rows.append([{"type": kind, "text": label, ("payload" if kind == "callback" else "url"): value}
+                     for kind, label, value in row])
     if len(rows) > MAX_BUTTON_ROWS:
         raise ValueError('MAX keyboard exceeds provider button capacity')
     return rows or None

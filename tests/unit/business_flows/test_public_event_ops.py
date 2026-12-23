@@ -221,11 +221,14 @@ def test_adproject_lifecycle_and_render_expiry(flow) -> None:
     assert "Не получилось" in _run(flow, "adproject", "create nodraft | image | A | B")
     assert "Не получилось" in _run(flow, "adproject", f"render {pid}")  # no source bound yet
     _run(flow, "adproject", f"bind {pid} | job1")
-    flow.effects.poll_visual_creative = lambda **kw: {"status": "succeeded", "asset_ready": False, "kind": "image"}
+    job = {"id": "job1", "scope_id": "t1", "status": "succeeded", "asset_ready": True, "kind": "image"}
+    flow.effects.poll_visual_creative = lambda **kw: {"ok": True, "job": dict(job)}
+    assert "Источник готов" in _run(flow, "adproject", f"render {pid}")
+    job["asset_ready"] = False
     assert "устарел" in _run(flow, "adproject", f"render {pid}")
     assert any(f.get("step") == "eap_set" for f in _facts(flow, "batch") + _facts(flow, "eap_set"))
     assert "source_expired" in _run(flow, "adproject", f"show {pid}")
-    flow.effects.poll_visual_creative = lambda **kw: {"status": "succeeded", "asset_ready": True, "kind": "image"}
+    job["asset_ready"] = True
     assert "Не получилось" in _run(flow, "adproject", f"render {pid}")  # expired source cannot render
     assert "r" in _run(flow, "adproject", f"new_source {pid}")
 
@@ -377,3 +380,280 @@ def test_event_ads_link_carries_ads_source(flow, monkeypatch) -> None:
     _run(flow, "pub_create", "Вебинар | 2027-02-01 19:00 | Europe/Moscow")
     out = _run(flow, "event_ads", _slug(flow))
     assert "source=ads" in out and "campaign_ref=" in out and "BAI_AD_SPEND_PROVIDER_ENABLED" in out
+
+
+def test_public_event_management_to_attendee_room_withdrawal_and_closure(flow, monkeypatch):
+    from application.business_flows import event_series, public_events
+    from core.policies.telegram.router import handle
+    from tests.unit.telegram_p1a._support import make_ctx, validate_proposal_binding
+
+    flow.effects.ensure_customer_identity = lambda **kw: {"ok": True, "customer_id": "cus1"}
+    monkeypatch.setenv("ADMIN_USER_IDS", "u1,u9")
+
+    def send(value, uid="u1"):
+        cmd, _, arg = value.partition(" ")
+        update = ({"cmd": cmd, "args": arg, "text": value} if value.startswith("/") else
+                  {"callback_data": value, "callback_query_id": "q"})
+        ctx = make_ctx(user_id=uid, tenant="t1", roles=["owner"] if uid in {"u1", "u9"} else [],
+                       product={"product_id": "organization_platform"}, **update)
+        action, payload = validate_proposal_binding(handle(ctx, default_price_rub=990), ctx)
+        assert action == "event_series@v1", (value, payload)
+        start = len(flow.effects.sent)
+        _, text = flow.run(partial(handle_event_series, now_ms=NOW), **payload)
+        if "callback_data" in update:
+            assert [x.get("callback_query_id") for x in flow.effects.sent[start:]].count("q") == 1
+        return text
+
+    def button(verb):
+        return next(b["callback_data"] for m in reversed(flow.effects.sent)
+                    for row in (m.get("reply_markup") or {}).get("inline_keyboard", []) for b in row
+                    if b["callback_data"].startswith(f"pev:{verb}:"))
+
+    assert "часовой пояс" in send("/event_create Встреча | 2027-02-01 19:00 | Invalid/Zone")
+    create = "/event_create Встреча | 2027-02-01 19:00 | Europe/Moscow"
+    assert "Опубликовано" in send(create)
+    assert "уже существует" in send(create)
+    slug = _slug(flow)
+    assert "Публичные события" in send("cp:section:events")
+    assert "ссылка не задана" in send(button("live"))
+    target = f"/event_room_set {slug} | https://telemost.yandex.ru/j/123"
+    assert "создателю" in send(target, "u9")
+    assert "Клиент привязан" in send(f"/event_register {slug} | Участник | user@example.org", "u2")
+    room = button("room")
+    assert "недоступна" in send(room, "u2")
+    assert "обновлена" in send(target)
+    assert "telemost" not in send(room, "u3")
+    assert "telemost" in send(room, "u2")
+    assert "Переходов — 1" in send(button("live"))
+    token = send(button("links"), "u2").split("/event_verify ")[1].split()[0]
+    assert "Отменить свою" in send(button("leave"), "u2")
+    assert "отменена" not in send(button("leave_yes"), "u3")
+    assert "отменена" in send(button("leave_yes"), "u2")
+    assert "telemost" not in send(room, "u2")
+    assert "напоминания о событии придут" not in send("/event_verify " + token, "u2")
+    assert "Регистраций — 0" in send(button("live"))
+    assert "Клиент привязан" in send(f"/event_register {slug} | Гость | guest@example.org", "u3")
+    token = send(button("links"), "u3").split("/event_verify ")[1].split()[0]
+    assert "для всех" in send(button("cancel"))
+    assert "создателю" in send(button("cancel_yes"), "u9")
+    assert "отменено" in send(button("cancel_yes"))
+    assert "отменено" in send(room, "u3")
+    assert "напоминания о событии придут" not in send("/event_verify " + token, "u3")
+    facts = [e["payload"] for e in flow.store.events]
+    assert public_events.by_slug(public_events.replay(facts), slug).status == "cancelled"
+    assert sum(x["step"] == "event_dispatch_cancelled" for x in event_series.expand(facts)) == 2
+
+
+def test_resume_interrupted_publication_preserves_slug(flow) -> None:
+    arg = "Вебинар | 2027-02-01 19:00 | Europe/Moscow"
+    assert "Опубликовано" in _run(flow, "pub_create", arg)
+    slug = _slug(flow)
+    flow.store.events[:] = [e for e in flow.store.events if e["payload"]["step"] != "pub_event_status"]
+    assert f"/event_register {slug}" in _run(flow, "pub_create", arg)
+    assert sum(e["payload"]["step"] == "pub_event_created" for e in flow.store.events) == 1
+
+
+def test_public_registration_projects_only_to_active_organizer_business(flow, monkeypatch):
+    from application.organization.facts import ORGANIZATION_CREATED
+    from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
+
+    for business in ("a", "b"):
+        flow.store.events.append({"tenant_id": "t1", "user_id": "u1", "timestamp_ms": 1,
+                                  "event_type": BUSINESS_FACT_EVENT_TYPE,
+                                  "payload": {"business_id": business, "fact_type": ORGANIZATION_CREATED,
+                                              "entity_id": business, "payload": {"name": business}}})
+    calls = []
+    flow.effects.ensure_customer_identity = lambda **kw: calls.append(kw) or {"ok": True, "customer_id": "c1"}
+
+    def send(op, arg, business="", uid="u1"):
+        return flow.run(partial(handle_event_series, now_ms=NOW), op=op, arg=arg, business_id=business, user_id=uid)[1]
+
+    meeting = "Вебинар | 2027-02-01 19:00 | Europe/Moscow"
+    assert "Выберите бизнес" in send("pub_create", meeting)
+    assert "Выберите бизнес" in send("pub_create", meeting, "other")
+    assert "Опубликовано" in send("pub_create", meeting, "a")
+    slug = _slug(flow)
+    assert "Опубликовано" in send("pub_create", meeting, "b")
+    assert "недоступно" in send("pub_cancel_yes", slug, "b")
+    arg = f"{slug} | Клиент | customer@example.org"
+    assert "недоступно" in send("pub_register", arg, "b", "u2")
+    assert "Клиент привязан" in send("pub_register", arg, uid="u2")
+    assert [call["business_id"] for call in calls] == ["a"]
+    token = send("pub_links", slug, uid="u2").split("/event_verify ")[1].split()[0]
+    assert "придут сюда" not in send("pub_verify", token, "b", "u2")
+    assert "придут сюда" in send("pub_verify", token, "a", "u2")
+    monkeypatch.setenv("ADMIN_USER_IDS", "u9")
+    assert "нет активного сотрудника" in send("pub_register", f"{slug} | Гость | guest@example.org", uid="u3")
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("channel", ["telegram", "vk", "max"])
+def test_scoped_consent_callbacks_replay_and_withdrawal(flow, channel):
+    from application.business_flows import brand_discovery as bd
+    from application.business_flows import event_consent as ec
+    from application.business_flows import event_series as es
+    from core.policies.telegram.router import handle
+    from runtime.messaging.inbound_message import InboundMessage
+    from runtime.messaging.inbound_to_world_state import map_inbound_to_world_state
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+    from tests.unit.telegram_p1a._support import make_ctx, validate_proposal_binding
+
+    _open_business(flow, "a")
+    flow.effects.ensure_customer_identity = lambda **kw: {"ok": True, "customer_id": "c1"}
+    run = partial(flow.run, partial(handle_event_series, now_ms=NOW))
+
+    def send(value, uid="77", scope="a"):
+        inbound = map_inbound_to_world_state(InboundMessage(tenant_id="t1", channel=channel, user_id=uid,
+            text=value, verified_business_id=scope, transport_message_id="m1"))
+        session = inbound.session
+        ctx = make_ctx(user_id=uid, tenant="t1", roles=[], is_admin=uid == "u1", product=inbound.product, session=session,
+                       cmd=session["command"], args=session["args"], text=value, callback_data=session["callback_data"])
+        action, payload = validate_proposal_binding(handle(ctx, default_price_rub=990), ctx)
+        assert action == "event_series@v1" and payload["business_id"] == scope
+        return run(**payload)[1]
+
+    def button(verb):
+        value = next(b["callback_data"] for row in flow.effects.sent[-1]["reply_markup"]["inline_keyboard"]
+                     for b in row if b["callback_data"].startswith(f"pev:{verb}:"))
+        assert len(value.encode()) <= 64
+        return value
+
+    def brand(label):
+        flow.store.events.append(dict(tenant_id="t1", user_id="u1", timestamp_ms=len(flow.store.events),
+            event_type="event_series@v1", payload=bd.save_brand(bd.Brand("a", display_name=label))))
+
+    def history():
+        return [e["payload"] for e in flow.store.events if e["event_type"] == "event_series@v1"]
+
+    brand("Школа")
+    assert "Опубликовано" in run(op="pub_create", arg="Урок | 2027-02-01 19:00 | UTC", business_id="a")[1]
+    slug = _slug(flow)
+    assert "Клиент привязан" in send(f"/event_register {slug} | Ольга | o@example.org")
+    rid = _facts(flow, "pub_registration")[0]["registration_id"]
+    assert not ec.active_channels(history(), rid)
+    assert "Школа" in send(button("offers"))
+    stale = button("allow")
+    assert "нет вашей" in send(stale, "78")
+    assert "недоступно" in send(stale, scope="b")
+    brand("Академия")
+    assert "Академия" in send(stale)
+    assert not ec.active_channels(history(), rid)
+    allow = button("allow")
+    assert "Согласие сохранено" in send(allow)
+    assert ec.active_channels(history(), rid) == (channel,)
+    assert channel in send(allow)
+    assert len(_facts(flow, "event_commercial_consent_granted")) == 1
+    assert "с согласием — 1, канал подтверждён — 0" in run(op="pub_live", business_id="a", arg=slug)[1]
+    links = send("/event_links " + slug)
+    token = links.split(channel + ": /event_verify ")[1].split()[0]
+    assert "придут сюда" in send("/event_verify " + token)
+    assert "с согласием — 1, канал подтверждён — 1" in run(op="pub_live", business_id="a", arg=slug)[1]
+    command = f"/event_message {slug} | 4 | Начало занятий"
+    assert "получателей 1" in send(command, "u1")
+    stale_send = button("send")
+    assert "нет вашей" not in send("/event_offers " + slug)
+    assert channel in send("/event_offers " + slug)
+    revoke = button("revoke")
+    assert "отозвано" in send(revoke)
+    assert "отозвано" in send(revoke)
+    assert "изменился" in send(stale_send, "u1")
+    assert "Академия" in send(allow)
+    assert not ec.active_channels(history(), rid)
+    assert "Без отметок — 1, с согласием — 0" in run(op="pub_live", business_id="a", arg=slug)[1]
+    cancelled = [p for p in es.expand(history()) if p["step"] == "event_dispatch_cancelled"]
+    assert len(cancelled) == 1 and cancelled[0]["scope"] == "commercial" and cancelled[0]["registration_ids"] == [rid]
+    assert "Академия" in send("/event_offers " + slug)
+    fresh = button("allow")
+    assert fresh != allow and "Согласие сохранено" in send(fresh)
+    assert "изменился" in send(stale_send, "u1")
+    assert "получателей 1" in send(command, "u1")
+    confirm = button("send")
+    original = flow.effects.send_message
+    delivered = []
+
+    def guarded(**kw):
+        if guard := kw.get("transport_guard"):
+            assert kw["user_id"] == "77" and kw["channel"] == channel and kw["business_id"] == "a"
+            assert guard(SimpleNamespace(**kw)) == ""
+            assert guard(SimpleNamespace(**{**kw, "user_id": "unverified"}))
+            delivered.append(kw["text"])
+            return {**original(**kw), "meta": {"delivery_finalized": True}}
+        return original(**kw)
+
+    flow.effects.send_message = guarded
+    assert "1 из 1" in send(confirm, "u1")
+    assert "заблокирован" in send(confirm, "u1")
+    assert len(delivered) == 1 and "Начало занятий" in delivered[0] and "/event_offers" in delivered[0]
+    assert "отменено" in run(op="pub_cancel_yes", business_id="a", arg=slug)[1]
+    assert "отменено" in send(fresh)
+    assert "отозвано" in send(revoke)
+    assert not ec.active_channels(history(), rid)
+
+
+def test_campaign_rechecks_payment_at_transport_and_counts_only_final_receipts(flow):
+    from application.business_flows import brand_discovery as bd
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+
+    _open_business(flow, "a")
+    run = partial(flow.run, partial(handle_event_series, now_ms=NOW), business_id="a")
+    def append(change):
+        flow.store.events.append(dict(tenant_id="t1", user_id="u1", timestamp_ms=len(flow.store.events),
+                                      event_type="event_series@v1", payload=change))
+
+    append(bd.save_brand(bd.Brand("a", display_name="Курсы")))
+    run(op="pub_create", arg="Семинар | 2027-02-01 19:00 | UTC")
+    slug = _slug(flow)
+    for channel, uid in (("telegram", "11"), ("vk", "22"), ("max", "33")):
+        flow.effects.ensure_customer_identity = lambda **kw: {"ok": True, "customer_id": "c" + uid}
+        client = partial(run, user_id=uid, channel=channel)
+        client(op="pub_register", arg=f"{slug} | Клиент | u{uid}@example.org")
+        client(op="pub_offers", arg=slug)
+        key = flow.effects.sent[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":")[-1]
+        client(op="pub_allow", arg=slug + "|" + key)
+        token = client(op="pub_links", arg=slug)[1].split(channel + ": /event_verify ")[1].split()[0]
+        client(op="pub_verify", arg=token)
+    assert "получателей 3" in run(op="pub_message", arg=slug + "|4|Занятия")[1]
+    key = _facts(flow, "event_preview")[-1]["key"]
+    arg = slug + "|" + key
+    assert "недоступен" in flow.run(partial(handle_event_series, now_ms=NOW + 900_000),
+                                     op="pub_send", business_id="a", arg=arg)[1]
+    original, attempted = flow.effects.send_message, []
+
+    def transport(**kw):
+        if not (guard := kw.get("transport_guard")):
+            return original(**kw)
+        msg = SimpleNamespace(**kw)
+        assert not guard(msg)
+        attempted.append((msg.channel, msg.user_id))
+        if len(attempted) == 2:
+            reg = next(p for p in _facts(flow, "pub_registration") if p["registered_by"] == f"{msg.channel}:{msg.user_id}")
+            append({"step": "event_payment_linked", "registration_id": reg["registration_id"],
+                    "event_id": reg["event_id"], "payment_ref": "test"})
+            assert guard(msg) == "event_changed"
+            return {"ok": False}
+        return {"ok": True, "meta": {"delivery_finalized": False}, "evidence": {"source": "ledger"}}
+
+    flow.effects.send_message = transport
+    assert "0 из 3" in run(op="pub_send", arg=arg)[1]
+    assert len(set(attempted)) == 2
+    assert "получателей 2" in run(op="pub_message", arg=slug + "|4|Занятия")[1]
+
+
+def test_event_video_owner_preview_replacement_and_scope(flow):
+    from tests.unit.business_flows.test_brand_discovery import _open_business, _route
+
+    for business in ("a", "b"):
+        _open_business(flow, business)
+        assert "ревизия 1" in _route(flow, "/event_asset e1 | warmup | k1 | video | https://example.org/" + business, business)
+    preview = "/event_asset_send e1 | warmup | k1"
+    assert "https://example.org/a" in _route(flow, preview, "a")
+    assert "https://example.org/b" in _route(flow, preview, "b")
+    assert "Недостаточно прав" in _route(flow, preview, "a", member="guest")
+    assert "Выберите доступный" in _route(flow, preview, "missing")
+    replacement = "https://example.org/" + "v" * 250
+    assert "ревизия 2" in _route(flow, "/event_asset e1 | warmup | k1 | video | " + replacement)
+    assert replacement in _route(flow, preview)
+    assert "https://example.org/b" in _route(flow, preview, "b")
+    for value in ("/internal/video", "https://user:pass@example.org/v", "http://example.org", "https://example.org/ bad"):
+        _route(flow, "/event_asset e1 | warmup | k1 | video | " + value)
+        assert value not in _route(flow, preview)

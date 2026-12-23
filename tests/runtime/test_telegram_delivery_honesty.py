@@ -237,3 +237,28 @@ def test_video_gate_is_off_by_default_and_refuses_foreign_providers(monkeypatch)
     assert fx._video_gate("d", "c", "t1", "u", "yandexart_motion") is None
     with pytest.raises(PermissionError):
         fx._video_gate("d", "c", "t1", "u", "sora")
+
+
+def test_visual_download_transport_is_bounded_and_disabled_by_default(monkeypatch):
+    from io import BytesIO
+
+    from runtime._internal import http_transport as http
+
+    calls = []
+
+    def opened(request, timeout):
+        calls.append(request.full_url)
+        result = BytesIO(b"12345")
+        result.status = 200
+        return result
+
+    monkeypatch.setattr(http, "_authenticated_urlopen", lambda url: opened)
+    args = {"url": "https://gateway.invalid/content", "headers": {}}
+    with pytest.raises(RuntimeError):
+        http.build_http_transport(allow_network=False).get_bytes(**args, limit=5)
+    assert not calls
+    transport = http.build_http_transport(allow_network=True)
+    with pytest.raises(RuntimeError):
+        transport.get_bytes(**args, limit=4)
+    assert transport.get_bytes(**args, limit=5) == b"12345"
+    assert calls == [args["url"]] * 2

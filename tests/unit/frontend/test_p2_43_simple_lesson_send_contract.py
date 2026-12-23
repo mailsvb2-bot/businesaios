@@ -15,7 +15,9 @@ def test_approval_id_is_not_typed_in_the_simple_flow_but_server_checks_stay() ->
     ui = (ROOT / "ProgramPublicationWorkspace.jsx").read_text(encoding="utf-8")
     simple = ui[ui.index('{SIMPLE_LESSON_SEND && enrollments.length ? (() =>'):ui.index("Подробный режим")]
     assert "<input" not in simple  # no approval ID field in the simple flow
-    assert "suggestedApprovalIds[key]" in simple  # linked by the workspace after the owner's approval
+    assert 'const approvalKey = key + ":" + channel' in simple
+    assert "suggestedApprovalIds[approvalKey]" in simple  # exact enrollment/lesson/channel
+    assert "lessonUnresolved(enrollment, lesson)" in simple  # no duplicate while acceptance is unresolved
     # Same server boundaries as before: prepare -> Центр действий (approval), reconcile -> provider proof.
     assert "prepareLesson(enrollment, lesson, channel)" in simple
     assert "reconcileLesson(enrollment, lesson, channel, approvalId)" in simple

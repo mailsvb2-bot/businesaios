@@ -145,3 +145,58 @@ def test_prepared_vk_media_reuses_attachment_after_local_file_is_removed(tmp_pat
         provider_base_url=_VK_BASE_URL,
     )
     assert attachment == "doc11_22_key"
+
+
+def test_vk_photo_upload_reuses_prepared_reference_and_writes_only_after_approval(tmp_path, monkeypatch):
+    from urllib.parse import parse_qs
+
+    from runtime.business_autonomy import provider_http_live_clients as live
+
+    source = tmp_path / "image.jpg"
+    source.write_bytes(b"jpeg")
+    calls = []
+
+    def upload(**kw):
+        assert kw["field_name"] == "photo" and kw["path"] == str(source)
+        calls.append("upload")
+        return _http_result({"server": 1, "photo": "[photo]", "hash": "h"})
+
+    def vk(*, method, params, **kw):
+        calls.append(method)
+        if method == "photos.getMessagesUploadServer":
+            assert params == {"peer_id": "77"}
+            return {"response": {"upload_url": "https://upload.vk.com/image"}}
+        assert method == "photos.saveMessagesPhoto"
+        assert params == {"server": "1", "photo": "[photo]", "hash": "h"}
+        return {"response": [{"owner_id": -55, "id": 31, "access_key": "private-key"}]}
+
+    def send(**kw):
+        assert kw["url"].endswith("/messages.send")
+        form = parse_qs(kw["body"].decode())
+        assert form["attachment"] == ["photo-55_31_private-key"] and form["random_id"] == ["901"]
+        assert form["peer_id"] == ["77"] and "attachments" not in form
+        calls.append("send")
+        response = _http_result({"response": 19})
+        response.text = '{"response":19}'
+        return response
+
+    monkeypatch.setattr(vk_media_http, "_vk_call", vk)
+    monkeypatch.setattr(vk_media_http, "_sync_multipart_file", upload)
+    monkeypatch.setattr(live, "_sync_request", send)
+    monkeypatch.setattr(live.VendorHttpLiveTransport, "_load_secrets", lambda *a, **k: {"access_token": "test-key"})
+    coordinator = _coordinator(tmp_path / "vk.sqlite3")
+    sender = live.VendorHttpLiveTransport(secret_vault=None, provider_key="vk_messaging", bind_live_network=True,
+                                         media_preparation=coordinator)
+    item = {"kind": "photo", "source": str(source), "source_digest": provider_media_file_digest(source)}
+    payload = {"attachments": [item], "peer_id": "77", "random_id": 901, "_provider_queue_job_id": "job",
+               "_allow_network": True, "message": "Курс"}
+    scope = dict(provider=provider_map()["vk_messaging"], tenant_id="t", business_id="b", operation="message_send")
+    pending = sender.execute(**scope, payload=payload)
+    assert pending["_prepared_only"] and not calls and str(source) not in str(pending)
+    result = sender.execute(**scope, payload={**payload, "_provider_write_approved": True})
+    assert result["_response_ok"] and "private-key" not in str(result["request"])
+    source.unlink()
+    assert vk_media_http.prepare_vk_attachment(tenant_id="t", business_id="b", queue_job_id="job",
+        peer_id="77", payload=payload, access_token="test-key", media_preparation=coordinator,
+        timeout_seconds=5, provider_base_url=_VK_BASE_URL) == "photo-55_31_private-key"
+    assert calls == ["photos.getMessagesUploadServer", "upload", "photos.saveMessagesPhoto", "send"]

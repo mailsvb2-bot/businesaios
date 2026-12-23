@@ -86,6 +86,30 @@ test("event landing owner journey: draft stays private, publish becomes public, 
     await expect(publicPage.getByRole("heading", { name: title, level: 1 })).toBeVisible();
     await expect(publicPage.getByText("Описание создаётся в черновике владельца.")).toBeVisible();
     await expect(publicPage.getByRole("heading", { name: "Страница мероприятия" })).toHaveCount(0);
+    await publicPage.getByLabel("Email для заявки").fill("guest-" + eventId + "@example.test");
+    await publicPage.getByLabel(/Согласен на регистрацию/).check();
+    await publicPage.getByRole("button", { name: "Оставить заявку" }).click();
+    await expect(publicPage.getByText("Заявка на участие получена.")).toBeVisible();
+    await expect(publicPage.getByRole("button", { name: "Скопировать личную ссылку" })).toBeVisible();
+    const personalUrl = publicPage.url();
+    expect(new URL(personalUrl).search).toEqual(new URL(publicUrl).search);
+    expect(new URL(personalUrl).hash.startsWith("#participant=")).toBe(true);
+    const show = panel.getByRole("button", { name: "Показать заявки участников" });
+    await show.click();
+    await expect(panel.getByText("Активных заявок 1")).toBeVisible();
+    await publicPage.reload();
+    await publicPage.getByRole("button", { name: "Отменить участие" }).click();
+    await publicPage.getByRole("button", { name: "Остаться" }).click();
+    await publicPage.getByRole("button", { name: "Отменить участие" }).click();
+    await publicPage.getByRole("button", { name: "Да, отменить регистрацию" }).click();
+    await expect(publicPage.getByRole("heading", { name: "Регистрация отменена" })).toBeVisible();
+    await show.click();
+    await expect(panel.getByText("Активных заявок 0")).toBeVisible();
+    await expect(panel.getByText("Отменили 1")).toBeVisible();
+    await publicPage.goto(personalUrl);
+    await publicPage.reload();
+    await expect(publicPage.getByRole("alert")).toContainText("Регистрация недоступна");
+    expect(await publicPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
   } finally {
     await publicPage.close();
   }

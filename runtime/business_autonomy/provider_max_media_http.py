@@ -6,6 +6,7 @@ from typing import Any
 
 from runtime.business_autonomy.provider_media import (
     ProviderMediaPreparationCoordinator,
+    native_media_descriptor,
     provider_media_file_digest,
 )
 from runtime.business_autonomy.provider_response_parsers import json_mapping as _json_mapping
@@ -31,21 +32,6 @@ def _sync_multipart_file(**kwargs: Any):
     return import_internal_attr("runtime._internal.http_transport", "sync_multipart_file")(**kwargs)
 
 
-def _single_audio_attachment(payload: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    raw = payload.get("attachments")
-    if not isinstance(raw, list) or not raw:
-        return None
-    items = [dict(item) for item in raw if isinstance(item, Mapping)]
-    if len(items) != 1:
-        raise ValueError("MAX canonical audio send requires exactly one attachment")
-    item = items[0]
-    media_type = str(item.get("kind") or item.get("type") or "").strip().casefold()
-    if media_type not in {"audio", "voice"}:
-        raise ValueError("MAX canonical media attachment type is unsupported")
-    source = str(item.get("source") or item.get("path") or "").strip()
-    if not source:
-        raise ValueError("MAX canonical media attachment source is required")
-    return {"media_type": "audio", "source": source, "source_digest": str(item.get("source_digest") or "").strip().lower()}
 
 
 
@@ -71,7 +57,7 @@ def _extract_upload_token(upload_meta: Mapping[str, Any], uploaded: Mapping[str,
     raise ValueError("MAX media upload token missing")
 
 
-def _prepared_retry_response(*, source_digest: str) -> dict[str, Any]:
+def _prepared_retry_response(*, source_digest: str, media_type: str) -> dict[str, Any]:
     parsed = {
         "provider_key": "max_messaging",
         "operation": "message_send",
@@ -93,27 +79,26 @@ def _prepared_retry_response(*, source_digest: str) -> dict[str, Any]:
         "http_status": 425,
         "response_body": '{"code":"media.prepared"}',
         "response_headers": {},
-        "request": {"method": "PREPARE", "media_type": "audio", "source_digest": source_digest},
+        "request": {"method": "PREPARE", "media_type": media_type, "source_digest": source_digest},
         "parsed_response": parsed,
         "_response_ok": False,
-        "media_preparation": {"status": "prepared", "source_digest": source_digest, "media_type": "audio"},
+        "media_preparation": {"status": "prepared", "source_digest": source_digest, "media_type": media_type},
     }
 
 
 def _prepare_media_token(
     *,
-    source: str,
+    source: str, media_type: str,
     access_token: str,
-    timeout_seconds: float,
-    provider_base_url: str,
+    timeout_seconds: float, provider_base_url: str,
 ) -> str:
     upload_meta_result = _sync_request(
         method="POST",
-        url=f"{provider_base_url.rstrip('/')}/uploads?type=audio",
+        url=f"{provider_base_url.rstrip('/')}/uploads?type={media_type}",
         headers={"Authorization": access_token},
         body=None,
         timeout_s=timeout_seconds,
-        tls_ca_file=max_tls_ca_file(f"{provider_base_url.rstrip('/')}/uploads?type=audio"),
+        tls_ca_file=max_tls_ca_file(f"{provider_base_url.rstrip('/')}/uploads?type={media_type}"),
     )
     upload_meta = _json_mapping(upload_meta_result)
     status = int(getattr(upload_meta_result, "status", 0) or 0)
@@ -122,34 +107,38 @@ def _prepare_media_token(
     upload_url = str(upload_meta.get("url") or "").strip()
     if not upload_url:
         direct = str(upload_meta.get("token") or "").strip()
-        if direct:
+        if direct and media_type == "audio":
             return direct
         raise ValueError("MAX media upload URL missing")
     uploaded_result = _sync_multipart_file(
         url=upload_url,
         path=source,
         field_name="data",
+        headers={"Authorization": access_token} if media_type == "image" and upload_url.startswith("https://iu.oneme.ru/") else {},
         timeout_s=max(30.0, timeout_seconds),
     )
     uploaded = _json_mapping(uploaded_result)
     uploaded_status = int(getattr(uploaded_result, "status", 0) or 0)
     if not 200 <= uploaded_status < 300:
         raise ConnectionError(f"MAX media upload failed: http_status={uploaded_status}")
+    if media_type == "image":
+        photos = uploaded.get("photos")
+        if photos is not None and (not isinstance(photos, dict) or len(photos) != 1):
+            raise ValueError("unexpected MAX image count")
+        item = next(iter(photos.values())) if photos else uploaded
+        if not isinstance(item, dict) or not isinstance(item.get("token"), str) or not item["token"].strip():
+            raise ValueError("MAX image upload token missing")
+        return str(item["token"]).strip()
     return _extract_upload_token(upload_meta, uploaded)
 
 
 def execute_max_media_message(
-    *,
-    tenant_id: str,
-    business_id: str,
-    queue_job_id: str,
-    payload: Mapping[str, Any],
-    access_token: str,
+    *, tenant_id: str, business_id: str, queue_job_id: str,
+    payload: Mapping[str, Any], access_token: str,
     media_preparation: ProviderMediaPreparationCoordinator,
-    timeout_seconds: float,
-    provider_base_url: str,
+    timeout_seconds: float, provider_base_url: str,
 ) -> dict[str, Any] | None:
-    attachment = _single_audio_attachment(payload)
+    attachment = native_media_descriptor(payload, provider_key="max_messaging")
     if attachment is None:
         return None
     base_url = str(provider_base_url or "").strip().rstrip("/")
@@ -158,36 +147,23 @@ def execute_max_media_message(
     job_id = str(queue_job_id or "").strip()
     if not job_id:
         raise ValueError("MAX media send requires durable queue job identity")
-    source = str(attachment["source"])
-    source_digest = str(attachment.get("source_digest") or "").strip().lower() or provider_media_file_digest(source)
-    prepared = media_preparation.read(
-        tenant_id=tenant_id,
-        business_id=business_id,
-        provider_key="max_messaging",
-        job_id=job_id,
-        media_type="audio",
-        source_digest=source_digest,
-    )
+    source, media_type, digest = attachment
+    source_digest = digest or provider_media_file_digest(source)
+    scope = dict(tenant_id=tenant_id, business_id=business_id, provider_key="max_messaging",
+                 job_id=job_id, media_type=media_type, source_digest=source_digest)
+    prepared = media_preparation.read(**scope)
     if prepared is None:
         actual_digest = provider_media_file_digest(source)
         if actual_digest != source_digest:
             raise ValueError("MAX media source changed after approval/enqueue")
         token = _prepare_media_token(
-            source=source,
+            source=source, media_type=media_type,
             access_token=access_token,
             timeout_seconds=timeout_seconds,
             provider_base_url=base_url,
         )
-        media_preparation.store_prepared(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            provider_key="max_messaging",
-            job_id=job_id,
-            media_type="audio",
-            source_digest=source_digest,
-            remote_token=token,
-        )
-        return _prepared_retry_response(source_digest=source_digest)
+        media_preparation.store_prepared(**scope, remote_token=token)
+        return _prepared_retry_response(source_digest=source_digest, media_type=media_type)
     recipient_key = "chat_id" if str(payload.get("chat_id") or "").strip() else "user_id"
     recipient = str(payload.get(recipient_key) or "").strip()
     if not recipient:
@@ -198,7 +174,7 @@ def execute_max_media_message(
     )
     body = {
         "text": str(payload.get("text") or ""),
-        "attachments": [{"type": "audio", "payload": {"token": prepared.remote_token}}],
+        "attachments": [{"type": media_type, "payload": {"token": prepared.remote_token}}],
     }
     result = _sync_request(
         method="POST",
@@ -232,13 +208,13 @@ def execute_max_media_message(
             "headers": {"Authorization": "***", "Content-Type": "application/json"},
             "json_body": {
                 "text": body["text"],
-                "attachments": [{"type": "audio", "payload": {"token": "***"}}],
+                "attachments": [{"type": media_type, "payload": {"token": "***"}}],
             },
         },
         "media_preparation": {
             "status": "final_write",
             "source_digest": source_digest,
-            "media_type": "audio",
+            "media_type": media_type,
         },
     }
 

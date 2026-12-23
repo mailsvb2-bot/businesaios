@@ -9,7 +9,7 @@ function SafeList({ items }) {
     : <p>Информация появится после уточнения организатором.</p>;
 }
 
-export function EventLandingPreview({ content }) {
+export function EventLandingPreview({ content, registered = false }) {
   if (!content) return null;
   return (
     <article className={"event-public-card theme-" + (content.theme || "calm")}>
@@ -29,7 +29,7 @@ export function EventLandingPreview({ content }) {
           {content.faq.map((item, index) => <details key={index}><summary>{item.question}</summary><p>{item.answer}</p></details>)}
         </section>
       ) : null}
-      <footer className="event-public-cta"><h2>{content.cta_title}</h2><p>{content.cta_text}</p></footer>
+      {registered ? null : <footer className="event-public-cta"><h2>{content.cta_title}</h2><p>{content.cta_text}</p></footer>}
     </article>
   );
 }
@@ -42,8 +42,140 @@ export function parsePublicEventQuery(search) {
   return eventId && tenantId && businessId ? { eventId, tenantId, businessId } : null;
 }
 
+async function participantRequest(endpoint, ticket, action, position) {
+  const response = await fetch(endpoint, {
+    method: "POST", cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ticket, action, position })
+  });
+  if (!response.ok) throw new Error("Ссылка устарела или регистрация недоступна.");
+  return response.json();
+}
+
+function Material({ item }) {
+  const ref = item.content_ref;
+  if (!ref) return <p>Материал выдаёт организатор.</p>;
+  if (["text", "task"].includes(item.content_kind)) return <p style={{whiteSpace: "pre-wrap"}}>{ref}</p>;
+  return /^https:\/\//i.test(ref) ? <a href={ref} target="_blank" rel="noopener noreferrer">Открыть материал</a> : null;
+}
+
+function Purchases({ endpoint, ticket }) {
+  const [orders, setOrders] = useState(null);
+  const [status, setStatus] = useState("");
+  async function load() {
+    setOrders(null);
+    setStatus("Проверяем доступ…");
+    try {
+      const result = await participantRequest(endpoint, ticket, "purchases");
+      setOrders(result.orders);
+      setStatus(result.orders.length ? "" : "Для этой регистрации пока нет заказов.");
+    } catch { setStatus("Не удалось проверить покупки. Попробуйте ещё раз."); }
+  }
+  useEffect(() => {
+    const clear = () => { if (document.hidden) setOrders(null); };
+    document.addEventListener("visibilitychange", clear);
+    return () => document.removeEventListener("visibilitychange", clear);
+  }, []);
+  return <section className="event-ticket-actions">
+    <button type="button" className="ghost" disabled={status === "Проверяем доступ…"} onClick={load}>
+      {orders ? "Обновить покупки" : "Мои покупки и уроки"}
+    </button>
+    {status && <span role="status">{status}</span>}
+    {orders?.map((order, i) => <section key={i} style={{width: "100%"}}>
+      <h3>{order.title} · {order.amount_minor / (order.currency === "XTR" ? 1 : 100)} {order.currency}</h3>
+      {order.checkout_url ? <a href={order.checkout_url} target="_blank" rel="noopener noreferrer">Оплатить заказ</a>
+        : <p>{{pending:"Ждём подтверждения оплаты.", paid:"Оплата подтверждена. Организатор ещё не открыл уроки.",
+          available:"Доступ открыт", unavailable:"Доступ к заказу закрыт или требует проверки."}[order.status]}</p>}
+      {order.lessons?.map(lesson => <details key={lesson.position}>
+        <summary>{lesson.position}. {lesson.title}</summary>
+        <Material item={lesson} />
+        {lesson.materials.map(m => <div key={m.position}><strong>{m.title}</strong><Material item={m} /></div>)}
+      </details>)}
+    </section>)}
+  </section>;
+}
+
+function ParticipantPage({ endpoint, ticket, receipt, title }) {
+  const [details, setDetails] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [cancel, setCancel] = useState(false);
+  const [link, setLink] = useState(null);
+  const [copy, setCopy] = useState("");
+  useEffect(() => {
+    let active = true;
+    participantRequest(endpoint, ticket, title ? "view" : "settings")
+      .then(data => { if (active) setDetails(data); })
+      .catch(() => { if (active) setError("Регистрация недоступна. Проверьте личную ссылку."); });
+    return () => { active = false; };
+  }, [ticket, endpoint, title]);
+
+  const request = async (action, position) => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setLink(null);
+    try {
+      const data = await participantRequest(endpoint, ticket, action, position);
+      if (action === "cancel" && data.status === "cancelled") {
+        setDetails(data);
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      } else if (action === "revoke" && data.status === "revoked") {
+        setDetails(previous => ({ ...previous, reminders: false }));
+        setCopy("Согласие отозвано, адрес для напоминаний удалён.");
+      } else if (data.url && new URL(data.url).protocol === "https:") {
+        setLink({ url: data.url, title: action === "join" ? "Войти в комнату" : "Перейти к предложению" });
+      } else throw new Error();
+    } catch {
+      setError("Действие не подтверждено. Обновите страницу и проверьте доступ.");
+    } finally { setBusy(false); }
+  };
+  if (details?.status === "cancelled") return <section className="event-ticket" role="status">
+    <h2>Регистрация отменена</h2><p>Личная ссылка больше не действует.</p>
+  </section>;
+  return <section className="event-ticket" aria-labelledby="ticket-heading">
+    <h2 id="ticket-heading">Моя регистрация</h2>
+    {error ? <p role="alert">{error}</p> : null}
+    {!details && !error ? <p role="status">Проверяем регистрацию…</p> : null}
+    {details ? <>
+      {title ? <p className="event-ticket-title">{title}</p> : <p>Публикация недоступна. Вы по-прежнему можете управлять своей заявкой.</p>}
+      {receipt ? <p role="status">{receipt}</p> : null}
+      <p>Сохраните личную ссылку для управления заявкой. Не передавайте её другим людям.</p>
+      <button className="ghost" type="button" onClick={async () => {
+        try { await navigator.clipboard.writeText(window.location.href); setCopy("Личная ссылка скопирована."); }
+        catch { setCopy("Скопируйте адрес этой страницы из строки браузера."); }
+      }}>Скопировать личную ссылку</button>
+      {copy ? <p role="status">{copy}</p> : null}
+      {!title ? null : details.sessions.length ? <>
+        <h3>Расписание · {details.timezone}</h3>
+        {details.sessions.map(session => <div className="event-session" key={session.position}>
+          <strong>{session.start}</strong>
+          {session.available ? <button className="primary" type="button" disabled={busy} onClick={() => request("join", session.position)}>Получить ссылку для входа</button>
+            : <span>Организатор пока не открыл вход</span>}
+        </div>)}
+      </> : <p>Организатор сообщит подробности участия.</p>}
+      {details.offer ? <button className="ghost" type="button" disabled={busy} onClick={() => request("offer")}>Посмотреть предложение</button> : null}
+      {link ? <p role="status"><a href={link.url} referrerPolicy="no-referrer" rel="noopener noreferrer" target="_blank">{link.title}</a></p> : null}
+      <Purchases endpoint={endpoint} ticket={ticket} />
+      <div className="event-ticket-actions">
+        {details.reminders ? <button type="button" className="ghost" disabled={busy} onClick={() => request("revoke")}>Отозвать согласие на напоминания</button> : null}
+        {cancel ? <>
+          <p>Отменить регистрацию и отключить напоминания по этой заявке? Личная ссылка перестанет открывать и вебинар, и покупки. Если вы оплатили курс, сначала уточните у организатора другой способ доступа. Отмена участия не оформляет возврат денег.</p>
+          <button type="button" className="primary" disabled={busy} onClick={() => request("cancel")}>Да, отменить регистрацию</button>
+          <button type="button" className="ghost" disabled={busy} onClick={() => setCancel(false)}>Остаться</button>
+        </> : <button type="button" className="ghost" disabled={busy} onClick={() => setCancel(true)}>Отменить участие</button>}
+      </div>
+    </> : null}
+  </section>;
+}
+
+function participantTicket() {
+  return new URLSearchParams(location.hash.slice(1)).get("participant") || "";
+}
+
 export function PublicEventLanding({ apiBase, identity }) {
   const [state, setState] = useState({ loading: true, content: null, error: "" });
+  const [ticket, setTicket] = useState(participantTicket);
 
   const [email, setEmail] = useState("");
   const [consent, setConsent] = useState(false);
@@ -55,6 +187,14 @@ export function PublicEventLanding({ apiBase, identity }) {
   const [reminderConsent, setReminderConsent] = useState(false);
   const [revokeStatus, setRevokeStatus] = useState("");
   const pendingRegistration = useRef(null);
+  useEffect(() => {
+    function updateTicket() {
+      setReceipt("");
+      setTicket(participantTicket());
+    }
+    window.addEventListener("hashchange", updateTicket);
+    return () => window.removeEventListener("hashchange", updateTicket);
+  }, []);
   const registrationEndpoint = apiBase.replace(/\/$/, "") + "/public-site/events/"
     + encodeURIComponent(identity.tenantId) + "/" + encodeURIComponent(identity.businessId)
     + "/" + encodeURIComponent(identity.eventId) + "/registrations";
@@ -65,21 +205,29 @@ export function PublicEventLanding({ apiBase, identity }) {
     setRegistrationError("");
     const normalizedEmail = String(email).trim().toLowerCase();
     if (!pendingRegistration.current || pendingRegistration.current.email !== normalizedEmail) {
-      pendingRegistration.current = { email: normalizedEmail, key: crypto.randomUUID() };
+      const secret = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
+      pendingRegistration.current = { email: normalizedEmail, key: crypto.randomUUID(), secret };
     }
     try {
       const response = await fetch(registrationEndpoint, {
         method: "POST", credentials: "omit", cache: "no-store",
         headers: { "Content-Type": "application/json", "X-Idempotency-Key": pendingRegistration.current.key },
-        body: JSON.stringify(reminderOffer
-          ? { email: normalizedEmail, consent: true, reminder_consent: reminderConsent, reminder_consent_version: reminderOffer.version }
-          : { email: normalizedEmail, consent: true })
+        body: JSON.stringify({ email: normalizedEmail, consent: true, participant_key: pendingRegistration.current.secret,
+          ...(reminderOffer ? { reminder_consent: reminderConsent, reminder_consent_version: reminderOffer.version } : {}) })
       });
       const data = await response.json();
       if (!response.ok || !data.ok || data.delivery_enabled !== false || data.payment_status !== "not_requested") {
         throw new Error("Сервер не подтвердил заявку.");
       }
-      setReceipt(data.reminder_contact_stored ? "Заявка получена. Пришлём напоминание на этот e-mail." : "Заявка на участие получена.");
+      if (data.personal_page && /^registration:[0-9a-f]{64}$/.test(data.registration_id)) {
+        const access = data.registration_id.slice("registration:".length) + "." + pendingRegistration.current.secret;
+        window.history.replaceState(null, "", "#participant=" + access);
+        setTicket(access);
+        setReceipt(data.reminder_contact_stored ? "Заявка получена. Согласие на напоминания сохранено." : "Заявка на участие получена.");
+        setEmail("");
+      } else {
+        setReceipt("Заявка принята. Для доступа к ранее созданной регистрации используйте сохранённую личную ссылку.");
+      }
       pendingRegistration.current = null;
     } catch (error) {
       setRegistrationError(error.message || "Не удалось отправить заявку. Попробуйте снова.");
@@ -115,9 +263,9 @@ export function PublicEventLanding({ apiBase, identity }) {
         const payload = await response.json();
         if (!payload.ok || !payload.content) throw new Error("Публикация не подтверждена сервером.");
         if (active) setReminderOffer(payload.reminder_consent && payload.reminder_consent.version ? payload.reminder_consent : null);
-        return payload.content;
+        return { content: payload.content, open: payload.registration_open !== false };
       })
-      .then((content) => { if (active) setState({ loading: false, content, error: "" }); })
+      .then((result) => { if (active) setState({ loading: false, ...result, error: "" }); })
       .catch((error) => { if (active) setState({ loading: false, content: null, error: error.message }); });
     return () => { active = false; };
   }, [apiBase, identity.tenantId, identity.businessId, identity.eventId]);
@@ -126,11 +274,13 @@ export function PublicEventLanding({ apiBase, identity }) {
     <main className="event-public-shell">
       <div className="event-public-brand">{PUBLIC_BRAND} · Мероприятие</div>
       {state.loading ? <p role="status">Загружаем опубликованную страницу…</p> : null}
-      {state.error ? <p role="alert" className="error-box">{state.error}</p> : null}
+      {state.error && !ticket ? <p role="alert" className="error-box">{state.error}</p> : null}
+      {ticket && !state.loading ? <ParticipantPage key={ticket} endpoint={registrationEndpoint.replace(/\/registrations$/, "/participant")}
+        ticket={ticket} receipt={receipt} title={state.content?.hero_title} /> : null}
 
       {state.content ? <>
-        <EventLandingPreview content={state.content} />
-        <form className="event-public-registration" onSubmit={registerInterest}>
+        <EventLandingPreview content={state.content} registered={Boolean(ticket)} />
+        {ticket ? null : !state.open ? <p className="event-ticket" role="status">Регистрация завершена.</p> : <form className="event-public-registration" onSubmit={registerInterest}>
           <h2>Оставить заявку на участие</h2>
           <label>Email для заявки
             <input type="email" required maxLength={254} autoComplete="email" value={email}
@@ -141,16 +291,16 @@ export function PublicEventLanding({ apiBase, identity }) {
             onChange={(event) => setConsent(event.target.checked)} /> Согласен на регистрацию заявки на это мероприятие</label>
           {reminderOffer ? <label><input type="checkbox" checked={reminderConsent} disabled={registering || Boolean(receipt)}
             onChange={(event) => setReminderConsent(event.target.checked)} /> {reminderOffer.text}</label> : null}
-          <button type="submit" disabled={!consent || registering || Boolean(receipt)}>
+          <button type="submit" className="primary" disabled={!consent || registering || Boolean(receipt)}>
             {registering ? "Отправляем…" : "Оставить заявку"}
           </button>
-          {receipt ? <p role="status">{receipt} Напоминания и оплата здесь пока не подключены.</p> : null}
+          {receipt ? <p role="status">{receipt}</p> : null}
           {registrationError ? <p role="alert">{registrationError}</p> : null}
           {reminderOffer ? <p><button type="button" disabled={!email} onClick={revokeReminders}>Отозвать согласие на напоминания</button>
             {revokeStatus ? <span role="status"> {revokeStatus}</span> : null}</p> : null}
-        </form>
+        </form>}
       </> : null}
-      <p className="event-public-footer">Данные страницы получены из опубликованной версии мероприятия.</p>
+      {state.content ? <p className="event-public-footer">Данные страницы получены из опубликованной версии мероприятия.</p> : null}
     </main>
   );
 }

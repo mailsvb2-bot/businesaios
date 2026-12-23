@@ -6,15 +6,15 @@ This module centralizes security evaluation for privileged API surfaces so route
 files do not grow their own security brains.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Mapping
+from typing import Any
 
-from governance.rbac_contract import RoleId
 from entrypoints.api.auth_contract import AuthPrincipal
 from entrypoints.api.request_context import RequestContext
 from entrypoints.api.security_surface_guard import ApiSecuritySurfaceGuard
+from governance.rbac_contract import RoleId
 from security.access_policy import SecurityAction
-
 
 CANON_API_CONTROL_PLANE_SECURITY_GUARD = True
 CANON_API_FINAL_OWNER = True
@@ -84,6 +84,7 @@ class ControlPlaneSecurityGuard:
             'api.control_plane.approvals.list_open': ControlPlaneSecurityRouteSpec('approval_queue', SecurityAction.READ, ('internal', 'approval', 'control_plane')),
             'api.control_plane.approvals.submit': ControlPlaneSecurityRouteSpec('approval_workflow', SecurityAction.WRITE, ('internal', 'approval', 'write', 'control_plane')),
             'api.control_plane.approvals.decide': ControlPlaneSecurityRouteSpec('approval_workflow', SecurityAction.ADMIN, ('internal', 'approval', 'control_plane', 'privileged')),
+            'api.control_plane.admin.directory': ControlPlaneSecurityRouteSpec('tenant_registry', SecurityAction.READ, ('internal', 'tenant', 'control_plane', 'privileged')),
             'api.control_plane.admin.list_tenants': ControlPlaneSecurityRouteSpec('tenant_registry', SecurityAction.READ, ('internal', 'tenant', 'control_plane', 'privileged')),
             'api.control_plane.admin.get_tenant_policy': ControlPlaneSecurityRouteSpec('tenant_policy', SecurityAction.ADMIN, ('internal', 'tenant', 'policy', 'control_plane', 'privileged')),
             'api.control_plane.admin.agent_identity.register': ControlPlaneSecurityRouteSpec('agent_identity', SecurityAction.ADMIN, ('internal', 'agent_identity', 'delegation', 'control_plane', 'privileged')),

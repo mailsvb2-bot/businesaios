@@ -51,37 +51,22 @@ class HTTPResponse:
     text: str
 
 class HttpTransport:
-    async def post_json(
-        self,
-        *,
-        url: str,
-        headers: dict[str, str] | None = None,
-        data: dict[str, Any] | None = None,
-        timeout_s: int = 30,
-    ) -> HTTPResponse:
+    async def post_json(self, *, url: str, headers: dict[str, str] | None = None,
+                        data: dict[str, Any] | None = None, timeout_s: int = 30) -> HTTPResponse:
         raise NotImplementedError
 
-    async def get_json(
-        self,
-        *,
-        url: str,
-        headers: dict[str, str] | None = None,
-        params: dict[str, Any] | None = None,
-        timeout_s: int = 30,
-    ) -> HTTPResponse:
+    async def get_json(self, *, url: str, headers: dict[str, str] | None = None,
+                       params: dict[str, Any] | None = None, timeout_s: int = 30) -> HTTPResponse:
         raise NotImplementedError
 
-    async def post_multipart_file(
-        self,
-        *,
-        url: str,
-        path: str | Path,
-        field_name: str,
-        fields: dict[str, Any] | None = None,
-        headers: dict[str, str] | None = None,
-        timeout_s: int = 120,
-    ) -> HTTPResponse:
+    async def post_multipart_file(self, *, url: str, path: str | Path, field_name: str,
+                                  fields: dict[str, Any] | None = None, headers: dict[str, str] | None = None,
+                                  timeout_s: int = 120) -> HTTPResponse:
         raise NotImplementedError
+
+    def get_bytes(self, *, url: str, headers: dict[str, str], limit: int) -> bytes:
+        raise RuntimeError("binary_download_disabled")
+
 
 @dataclass(frozen=True)
 class SyncHTTPResult:
@@ -190,64 +175,39 @@ class DisabledNetworkTransport(HttpTransport):
         raise RuntimeError("network_disabled_in_this_runtime")
 
 class UrllibHttpTransport(HttpTransport):
-    async def post_json(
-        self,
-        *,
-        url: str,
-        headers: dict[str, str] | None = None,
-        data: dict[str, Any] | None = None,
-        timeout_s: int = 30,
-    ) -> HTTPResponse:
+    def get_bytes(self, *, url: str, headers: dict[str, str], limit: int) -> bytes:
+        if not 0 < limit <= 20_000_000:
+            raise ValueError("invalid_download_limit")
+        request = _urllib_request().Request(_normalized_url(url), headers=headers, method="GET")
+        with _authenticated_urlopen(url)(request, timeout=30) as response:
+            data = response.read(limit + 1)
+            if response.status != 200 or not data or len(data) > limit:
+                raise RuntimeError("invalid_binary_response")
+            return data
+
+    async def post_json(self, *, url: str, headers: dict[str, str] | None = None,
+                        data: dict[str, Any] | None = None, timeout_s: int = 30) -> HTTPResponse:
         import asyncio
 
-        return await asyncio.to_thread(
-            sync_post_json,
-            url=str(url),
-            headers=dict(headers or {}),
-            data=dict(data or {}),
-            timeout_s=int(timeout_s or 30),
-        )
+        return await asyncio.to_thread(sync_post_json, url=str(url), headers=dict(headers or {}),
+                                       data=dict(data or {}), timeout_s=int(timeout_s or 30))
 
-    async def get_json(
-        self,
-        *,
-        url: str,
-        headers: dict[str, str] | None = None,
-        params: dict[str, Any] | None = None,
-        timeout_s: int = 30,
-    ) -> HTTPResponse:
+    async def get_json(self, *, url: str, headers: dict[str, str] | None = None,
+                       params: dict[str, Any] | None = None, timeout_s: int = 30) -> HTTPResponse:
         import asyncio
 
-        return await asyncio.to_thread(
-            sync_get,
-            url=str(url),
-            headers=dict(headers or {}),
-            params=dict(params or {}),
-            timeout_s=int(timeout_s or 30),
-        )
+        return await asyncio.to_thread(sync_get, url=str(url), headers=dict(headers or {}),
+                                       params=dict(params or {}), timeout_s=int(timeout_s or 30))
 
-    async def post_multipart_file(
-        self,
-        *,
-        url: str,
-        path: str | Path,
-        field_name: str,
-        fields: dict[str, Any] | None = None,
-        headers: dict[str, str] | None = None,
-        timeout_s: int = 120,
-    ) -> HTTPResponse:
+    async def post_multipart_file(self, *, url: str, path: str | Path, field_name: str,
+                                  fields: dict[str, Any] | None = None, headers: dict[str, str] | None = None,
+                                  timeout_s: int = 120) -> HTTPResponse:
         import asyncio
 
-        result = await asyncio.to_thread(
-            sync_multipart_file,
-            url=str(url),
-            path=path,
-            field_name=str(field_name),
-            fields=dict(fields or {}),
-            headers=dict(headers or {}),
-            timeout_s=float(timeout_s or 120),
-        )
+        result = await asyncio.to_thread(sync_multipart_file, url=str(url), path=path, field_name=str(field_name),
+                                         fields=dict(fields or {}), headers=dict(headers or {}), timeout_s=float(timeout_s or 120))
         return HTTPResponse(status=int(result.status or 0), json=result.json, text=result.text)
+
 
 def _normalized_url(url: str) -> str:
     value = str(url or "").strip()
@@ -342,6 +302,41 @@ def _upload_target(url: str) -> tuple[object, str]:
     target = _urllib_parse().urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
     return parsed, target
 
+
+
+def brand_page(url: str, *, business_id: str, current) -> dict:
+    """Pin each validated HTTPS hop to a numeric address, keeping the hostname for TLS."""
+    from application.business_flows.brand_discovery import MAX_HTML, discover
+
+    if runtime_network_mode() != "enabled":
+        raise RuntimeError("network_disabled_in_this_runtime")
+    socket, client = _socket_module(), _http_client()
+    pins = {}
+
+    def resolve(host):
+        addresses = [row[4][0] for row in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)]
+        pins[host] = addresses
+        return addresses
+
+    def fetch(target):
+        parsed = _urllib_parse().urlsplit(target)
+        if parsed.scheme != "https" or parsed.port not in (443, None):
+            raise ValueError("brand_https_required")
+        ip = pins[parsed.hostname][0]
+        conn = client.HTTPSConnection(parsed.hostname, 443, timeout=5)
+        conn._create_connection = lambda addr, timeout, source: socket.create_connection((ip, 443), timeout, source)
+        try:
+            path = _urllib_parse().urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+            conn.request("GET", path, headers={"Accept": "text/html", "Accept-Encoding": "identity"})
+            with conn.getresponse() as response:
+                return response.status, dict(response.getheaders()), response.read(MAX_HTML + 1) if response.status == 200 else b""
+        finally:
+            conn.close()
+
+    try:
+        return discover(business_id=business_id, website_url=url, current=current, fetch=fetch, resolve=resolve)
+    except (OSError, client.HTTPException, UnicodeError) as exc:
+        raise ValueError("brand_website_unavailable") from exc
 
 
 def validate_public_https_url(url: str) -> str:

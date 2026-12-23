@@ -205,6 +205,23 @@ class CommercialMerchantBundle:
 
 
 
+def _lookup_checkout(purchases, checkout, conflict, *, tenant_id, business_id, order_id=None,
+                     invoice_id=None, provider_name=None, external_reference=None):
+    scope = dict(tenant_id=tenant_id, business_id=business_id)
+    matches = []
+    for order in purchases.orders.list_for_business(**scope):
+        if order.order_kind != "commercial_program" or (order_id is not None and order.order_id != order_id):
+            continue
+        saved = checkout._saved(**scope, order_id=order.order_id)
+        if saved and (invoice_id is None or saved.invoice_id == invoice_id) and (
+            provider_name is None or saved.provider_name == provider_name
+        ) and (external_reference is None or saved.external_reference == external_reference):
+            matches.append(saved)
+    if len(matches) > 1:
+        raise RuntimeError(conflict)
+    return matches[0] if matches else None
+
+
 def build_yookassa_commercial_bundle(
     *, purchases: Any, event_store: Any, idempotency_store: Any,
     merchant_id: str, sealed_create_payment: Callable[..., object],
@@ -219,33 +236,8 @@ def build_yookassa_commercial_bundle(
     effects from the existing sealed runtime and its authorized credential
     scope. Missing or ambiguous facts fail closed.
     """
-    def canonical_checkout_reader(
-        *, tenant_id: str, business_id: str, order_id: str | None = None,
-        invoice_id: str | None = None, provider_name: str | None = None,
-        external_reference: str | None = None,
-    ):
-        matched = []
-        for order in purchases.orders.list_for_business(
-            tenant_id=tenant_id, business_id=business_id,
-        ):
-            if order.order_kind != "commercial_program":
-                continue
-            if order_id is not None and order.order_id != order_id:
-                continue
-            saved = checkout._saved(
-                tenant_id=tenant_id, business_id=business_id, order_id=order.order_id,
-            )
-            if saved is None:
-                continue
-            if (invoice_id is not None and invoice_id != saved.invoice_id
-                    or provider_name is not None and provider_name != saved.provider_name
-                    or external_reference is not None
-                    and external_reference != saved.external_reference):
-                continue
-            matched.append(saved)
-        if len(matched) > 1:
-            raise RuntimeError("commercial_merchant_reference_not_unique")
-        return matched[0] if matched else None
+    def canonical_checkout_reader(**scope):
+        return _lookup_checkout(purchases, checkout, "commercial_merchant_reference_not_unique", **scope)
 
     authority = YooKassaCommercialAuthority(
         merchant_id=merchant_id, create_payment=sealed_create_payment,
@@ -286,35 +278,8 @@ def build_telegram_stars_commercial_bundle(
     """One XTR path through existing checkout, Billing and paid-access owners."""
     from billing.telegram_stars_commercial_proof import TelegramStarsCommercialAuthority
 
-    def canonical_checkout_reader(
-        *, tenant_id: str, business_id: str,
-        order_id: str | None = None, invoice_id: str | None = None,
-        provider_name: str | None = None, external_reference: str | None = None,
-    ) -> CommercialCheckout | None:
-        matched = []
-        for order in purchases.orders.list_for_business(
-            tenant_id=tenant_id, business_id=business_id,
-        ):
-            if order.order_kind != "commercial_program":
-                continue
-            if order_id is not None and order_id != order.order_id:
-                continue
-            saved = checkout._saved(
-                tenant_id=tenant_id, business_id=business_id, order_id=order.order_id,
-            )
-            if saved is None:
-                continue
-            if (
-                invoice_id is not None and saved.invoice_id != invoice_id
-                or provider_name is not None and saved.provider_name != provider_name
-                or external_reference is not None
-                and saved.external_reference != external_reference
-            ):
-                continue
-            matched.append(saved)
-        if len(matched) > 1:
-            raise RuntimeError("stars_checkout_reference_not_unique")
-        return matched[0] if matched else None
+    def canonical_checkout_reader(**scope):
+        return _lookup_checkout(purchases, checkout, "stars_checkout_reference_not_unique", **scope)
 
     authority = TelegramStarsCommercialAuthority(
         bot_id=bot_id, signing_secret=signing_secret, purchases=purchases,
@@ -400,35 +365,8 @@ def build_dual_commercial_merchant_bundle(
     """Select fiat/Stars based on immutable invoice currency, never user status."""
     from billing.telegram_stars_commercial_proof import TelegramStarsCommercialAuthority
 
-    def canonical_checkout_reader(
-        *, tenant_id: str, business_id: str,
-        order_id: str | None = None, invoice_id: str | None = None,
-        provider_name: str | None = None, external_reference: str | None = None,
-    ) -> CommercialCheckout | None:
-        matched = []
-        for order in purchases.orders.list_for_business(
-            tenant_id=tenant_id, business_id=business_id,
-        ):
-            if order.order_kind != "commercial_program":
-                continue
-            if order_id is not None and order_id != order.order_id:
-                continue
-            saved = checkout._saved(
-                tenant_id=tenant_id, business_id=business_id, order_id=order.order_id,
-            )
-            if saved is None:
-                continue
-            if (
-                invoice_id is not None and saved.invoice_id != invoice_id
-                or provider_name is not None and saved.provider_name != provider_name
-                or external_reference is not None
-                and saved.external_reference != external_reference
-            ):
-                continue
-            matched.append(saved)
-        if len(matched) > 1:
-            raise RuntimeError("commercial_merchant_reference_not_unique")
-        return matched[0] if matched else None
+    def canonical_checkout_reader(**scope):
+        return _lookup_checkout(purchases, checkout, "commercial_merchant_reference_not_unique", **scope)
 
     rub = YooKassaCommercialAuthority(
         merchant_id=merchant_id, create_payment=sealed_create_payment,

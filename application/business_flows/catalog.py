@@ -459,3 +459,202 @@ def process_text(view: dict[str, Any]) -> str:
     on = ", ".join(k for k, v in {**view["mechanics"], **view["ai_profile"]}.items() if v) or "—"
     tail = f"\nОчистка после: {view['purge_after_ms']} ms" if view["purge_after_ms"] else ""
     return f"⚙️ Процесс «{view['title']}»: {label[view['state']]}\nМеханики: {on}{tail}"
+
+
+def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id):
+    """Owner catalogue UI. Revisions and all mutations belong to ProgramPublicationRegistry."""
+    from hashlib import sha256
+
+    scope = dict(tenant_id=tenant_id, business_id=business_id)
+    key = sha256(f"{decision_id}|{arg}".encode()).hexdigest()
+    write = dict(**scope, actor_id=actor, idempotency_key=key)
+    verb, _, tail = (arg or "list").partition(" ")
+    nav = [[("📚 Программы", "prg:list"), ("Управление", "cpm:manage")]]
+    if verb == "list":
+        page = int(tail or 0)
+        if not 0 <= page <= 999999:
+            raise ValueError
+        items = programs.list_drafts(**scope) + programs.list_for_business(**scope, limit=100)
+        rows = [[(("✏️ " if x["status"] == "draft" else "📗 ") + x["title"][:45],
+                  f"prg:open:{x['id']}:{x.get('revision', 1)}")] for x in items[page * 8:page * 8 + 8]]
+        if page:
+            rows.append([("Назад", f"prg:list:{page-1}")])
+        if len(items) > page * 8 + 8:
+            rows.append([("Далее", f"prg:list:{page+1}")])
+        return f"📚 Программы · {business_id}\n✏️ Черновики и 📗 опубликованные\nСоздать — /programs new Название\nПлатная — /programs paid Название", rows + [nav[0][1:]]
+    if verb in {"new", "paid"}:
+        row = programs.create_draft(**write, title=tail, lessons=[], access_mode="paid" if verb == "paid" else "free")
+    else:
+        header, *fields = (x.strip() for x in tail.split("|", {"edit": 4, "attach": 4, "replace": 5}.get(verb, 3)))
+        pid, version = header.split()
+        row = programs.get(**scope, program_id=pid)
+        change = dict(**write, program_id=pid, expected_revision=int(version))
+        if verb in {"publish", "archive"} and not fields:
+            row = programs.change_draft(**change, action=verb)
+        elif verb in {"add", "edit", "remove", "rename", "delete", "view", "up", "down", "attach", "detach", "replace", "move"}:
+            lessons, title = list(row["lessons"]), row["title"]
+            if verb == "rename":
+                title, = fields
+            else:
+                index = len(lessons) if verb == "add" else int(fields.pop(0) if fields else "0") - 1
+                if verb != "add" and not 0 <= index < len(lessons):
+                    raise ValueError
+                if row.get("revision", 1) != int(version) or row["status"] == "archived":
+                    raise ValueError
+                if verb in {"view", "remove"} and not fields:
+                    item, ref = lessons[index], f"{pid}:{version}"
+                    back = [("К программе", f"prg:open:{ref}")]
+                    if verb == "remove":
+                        return f"Удалить урок «{item['title']}»?", [[("Удалить", f"prg:delete:{ref}:{index+1}"), ("Отмена", f"prg:view:{ref}:{index+1}")]]
+                    text = f"{index+1}. {item['title']}\n{item['content_kind']}\n{item['content_ref']}"
+                    for material in item.get("materials", []):
+                        text += f"\n+ {material['position']}. {material['title'][:45]} ({material['content_kind']})"
+                    moves = [("Назад", "view", index), ("Далее", "view", index+2)]
+                    rows = [[(label, f"prg:{op}:{ref}:{n}") for label, op, n in moves if 1 <= n <= len(lessons)]]
+                    if row["status"] == "draft":
+                        text += f"\n/programs edit {header} | {index+1} | Название | text | Содержание"
+                        if programs.materials_enabled():
+                            text += f"\n/programs attach {header} | {index+1} | Название | link | https://…"
+                            if item.get("materials"):
+                                text += (f"\n/programs detach {header} | {index+1} | номер материала"
+                                         f"\n/programs replace {header} | {index+1} | 1 | Название | video | https://…"
+                                         f"\n/programs move {header} | {index+1} | откуда | куда")
+                        rows.append([(label, f"prg:{op}:{ref}:{index+1}") for label, op, ok in
+                                     (("↑", "up", index > 0), ("↓", "down", index+1 < len(lessons)), ("Удалить", "remove", True)) if ok])
+                    return text, [r for r in rows if r] + [back]
+                if verb == "delete" and not fields:
+                    lessons.pop(index)
+                elif verb in {"up", "down"} and not fields:
+                    target = index + (1 if verb == "down" else -1)
+                    if not 0 <= target < len(lessons):
+                        raise ValueError
+                    lessons[index], lessons[target] = lessons[target], lessons[index]
+                elif verb in {"attach", "detach", "replace", "move"} and programs.materials_enabled():
+                    lesson = dict(lessons[index])
+                    materials = list(lesson.pop("materials", []))
+                    if verb == "attach":
+                        materials.append(dict(zip(("title", "content_kind", "content_ref"), fields, strict=True)))
+                    else:
+                        pos = int(fields.pop(0) if fields else "0") - 1
+                        if not 0 <= pos < len(materials):
+                            raise ValueError
+                        if verb == "replace":
+                            materials[pos] = dict(zip(("title", "content_kind", "content_ref"), fields, strict=True))
+                        elif verb == "move" and len(fields) == 1 and 1 <= int(fields[0]) <= len(materials):
+                            materials.insert(int(fields[0])-1, materials.pop(pos))
+                        elif verb == "detach" and not fields:
+                            materials.pop(pos)
+                        else:
+                            raise ValueError
+                    if materials:
+                        lesson["materials"] = [dict(m, position=i) for i, m in enumerate(materials, 1)]
+                    lessons[index] = lesson
+                elif verb in {"add", "edit"}:
+                    item = dict(zip(("title", "content_kind", "content_ref"), fields, strict=True))
+                    lessons[index:index+1] = [{**(lessons[index] if verb == "edit" else {}), **item}]
+                else:
+                    raise ValueError
+                lessons = [dict(x, position=i) for i, x in enumerate(lessons, 1)]
+            row = programs.change_draft(**change, action="save", lessons=lessons, title=title)
+        elif verb != "open":
+            raise ValueError
+    lessons = row["lessons"]
+    text = f"📚 {row['title']} · уроков {len(lessons)}\n" + "\n".join(f"{x['position']}. {x['title']}" for x in lessons)[:2700]
+    if row.get("access_mode") == "paid":
+        text += "\n🔒 Платная программа. Для зачисления требуется подтверждённый доступ."
+    blocked = [str(x["position"]) for x in lessons if not programs.supports_lesson_message(x)]
+    if blocked:
+        text += "\n⚠️ Для отправки нужен текст или HTTPS-ссылка на каждый материал. Не поддерживается доставка уроков " + ", ".join(blocked)
+    if lessons and row["status"] != "archived":
+        nav.insert(0, [("Открыть уроки", f"prg:view:{row['id']}:{row.get('revision', 1)}:1")])
+    if row["status"] != "draft":
+        return text + ("\nВ архиве" if row["status"] == "archived" else "\nОпубликовано в каталоге. Рассылка не запускалась."), nav
+    ref = f"{row['id']} {row['revision']}"
+    text += (f"\nЧерновик · /programs add {ref} | Урок | text | Содержание"
+             f"\n/programs rename {ref} | Название\nВиды материалов — text, link, video, image, document, task, mixed, audio.")
+    if lessons:
+        text += f"\n/programs edit {ref} | 1 | Урок | link | https://example.org\n/programs remove {ref} | 1"
+    actions = ([("Опубликовать", "publish")] if lessons else []) + [("В архив", "archive")]
+    return text, [[(label, f"prg:{op}:{row['id']}:{row['revision']}") for label, op in actions], *nav]
+
+def customer_program_view(programs, op, arg, *, tenant_id, business_id, channel, external_subject,
+                          completion_enabled, decision_id, recorded_at_ms):
+    """Render the scoped customer program view using the canonical registry."""
+    from uuid import UUID
+
+    from contracts.customer import CustomerIdentityConflict
+
+    home = [("📚 Мои программы", "bk:programs:0"), ("🏠 Кабинет", "bk:home")]
+    scope = dict(tenant_id=tenant_id, business_id=business_id, channel=channel, external_subject=external_subject)
+    confirmed = False
+    try:
+        if op == "programs_list":
+            raw_page = arg or "0"
+            if not raw_page.isascii() or not raw_page.isdigit() or len(raw_page) > 6:
+                raise ValueError("program_customer_page_invalid")
+            enrollment_id = None
+            page = int(raw_page)
+        else:
+            if op == "program_complete":
+                identifier, position_raw, page_raw = arg.split(":")
+                if not completion_enabled:
+                    return "Самостоятельное подтверждение пока недоступно.", [home]
+                if not position_raw.isascii() or not position_raw.isdigit() or not 1 <= int(position_raw) <= 100:
+                    raise ValueError("program_lesson_position_invalid")
+            else:
+                identifier, page_raw = arg.split(":")
+            enrollment_id = str(UUID(identifier))
+            if not page_raw.isascii() or not page_raw.isdigit() or len(page_raw) > 6:
+                raise ValueError("program_customer_page_invalid")
+            page = int(page_raw)
+            if op == "program_complete":
+                current = programs.customer_program_progress(**scope, page=page, enrollment_id=enrollment_id, page_size=4)
+                candidates = [lesson for lesson in current["lessons"] if lesson["position"] == int(position_raw)]
+                if len(candidates) != 1 or not (candidates[0]["can_complete"] or candidates[0]["status"] == "completed"):
+                    raise ValueError("program_customer_selection_stale")
+                programs.complete_customer_lesson(**scope, enrollment_id=enrollment_id, lesson_position=int(position_raw),
+                                                  decision_id=decision_id, recorded_at_ms=recorded_at_ms)
+                confirmed = True
+        view = programs.customer_program_progress(**scope, page=page, enrollment_id=enrollment_id, page_size=4)
+    except (ValueError, KeyError, RuntimeError, CustomerIdentityConflict):
+        return "Программа или кнопка недоступна. Откройте актуальный список своих программ.", [home]
+    rows = []
+    if enrollment_id is None:
+        items = view["items"]
+        if not items:
+            message = "Вам пока не выдали ни одной программы." if view["identity_verified"] else "Не удалось подтвердить Ваш аккаунт в этом бизнесе. Обратитесь к владельцу."
+            return message, [home]
+        lines = ["📚 Мои программы"]
+        for item in items:
+            lines.append(f"• {item['title']} — {item['completed']}/{item['total']}")
+            rows.append([(item["title"][:45], f"bk:program:{item['id']}:0")])
+        prefix = "bk:programs:"
+    else:
+        item = view["item"]
+        lines = (["✅ Подтверждение учтено."] if confirmed else []) + [f"📖 {item['title']}", f"Пройдено: {item['completed']}/{item['total']}"]
+        if not item["free"]:
+            lines.append("Платная программа: подтверждение прохождения и доступ проверяет владелец. Здесь показан только прогресс.")
+        elif confirmed:
+            continuation = item["continuation"]
+            if continuation["state"] == "completed":
+                lines.append("Программа завершена.")
+            elif continuation["state"] == "requires_owner_review":
+                lines.append(f"Следующий материал (урок {continuation['lesson_position']}) ожидает подготовки владельцем. Отправка пока не подтверждена.")
+            elif continuation["state"] == "awaiting_completion":
+                lines.append(f"Урок {continuation['lesson_position']} принят площадкой; прохождение ещё не подтверждено.")
+        labels = {"pending": "⏳ ожидает отправки", "delivered": "📬 площадка приняла отправку", "completed": "✅ подтверждён"}
+        for lesson in view["lessons"]:
+            lines.append(f"{lesson['position']}. {lesson['title']} — {labels[lesson['status']]}")
+            if completion_enabled and lesson["can_complete"]:
+                rows.append([(f"✅ Готово · урок {lesson['position']}", f"bk:done:{enrollment_id}:{lesson['position']}:{page}")])
+        prefix = f"bk:program:{enrollment_id}:"
+    navigation = []
+    if page:
+        navigation.append(("⬅️ Назад", prefix + str(page-1)))
+    if page+1 < view["pages"]:
+        navigation.append(("Далее ➡️", prefix + str(page+1)))
+    if navigation:
+        rows.append(navigation)
+    lines.append(f"Страница {page+1}/{view['pages']}")
+    rows.append(home)
+    return "\n".join(lines), rows

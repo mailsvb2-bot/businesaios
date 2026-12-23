@@ -323,17 +323,25 @@ class CustomerRegistry:
         return _CUSTOMER_CREATED in kinds and _CUSTOMER_ARCHIVED not in kinds
 
     @classmethod
-    def owns_active_identity(cls, event_store, *, tenant_id, business_id, customer_id, channel, external_subject):
-        """Check the canonical scoped binding without decrypting identities."""
+    def active_identity_owner(cls, event_store, *, tenant_id, business_id, channel, external_subject) -> str | None:
+        """Resolve exactly one canonical identity owner without reading its encrypted PII."""
         channel, subject = normalize_customer_subject(channel, external_subject)
         digest = _identity_digest(tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject)
-        facts = [row for row in cls._read_facts(event_store, tenant_id=tenant_id, business_id=business_id)
-                 if row["entity_id"] == customer_id]
-        kinds = {row["fact_type"] for row in facts}
-        return _CUSTOMER_CREATED in kinds and _CUSTOMER_ARCHIVED not in kinds and any(
-            row["fact_type"] == _IDENTITY_ATTACHED and row["payload"].get("subject_digest") == digest
-            for row in facts
-        )
+        facts = cls._read_facts(event_store, tenant_id=tenant_id, business_id=business_id)
+        owners = {r["entity_id"] for r in facts if r["fact_type"] == _IDENTITY_ATTACHED and r["payload"].get("subject_digest") == digest}
+        if len(owners) > 1:
+            raise CustomerIdentityConflict("ambiguous identity ownership")
+        owner = next(iter(owners), None)
+        return owner if owner and cls.is_active_customer(event_store, tenant_id=tenant_id, business_id=business_id, customer_id=owner) else None
+
+    @classmethod
+    def owns_active_identity(cls, event_store, *, tenant_id, business_id, customer_id, channel, external_subject):
+        """Check the canonical scoped binding without decrypting identities."""
+        try:
+            return bool(customer_id and cls.active_identity_owner(event_store, tenant_id=tenant_id, business_id=business_id,
+                                                                  channel=channel, external_subject=external_subject) == customer_id)
+        except CustomerIdentityConflict:
+            return False
 
     def get_customer(self, *, tenant_id: str, business_id: str, customer_id: str) -> CustomerRecord:
         return self._project(

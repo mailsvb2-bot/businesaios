@@ -3,12 +3,19 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from adapters.api.fastapi.analytics_ops_routes import register_analytics_ops_routes
 from adapters.api.fastapi.analytics_signed_export_routes import register_analytics_signed_export_routes
 from adapters.api.fastapi.provider_webhook_routes import register_provider_webhook_routes
-from adapters.api.fastapi.router_support import authorize_request, first_role, json_body, require_platform_scope, tenant_if_present
+from adapters.api.fastapi.router_support import (
+    authorize_request,
+    first_role,
+    json_body,
+    require_platform_scope,
+    tenant_if_present,
+)
+from entrypoints.api.approval_route_support import approval_business_id, owner_decision_inbox
 from entrypoints.api.control_plane_security_guard import ControlPlaneSecurityGuard
 from entrypoints.api.rbac_route_guards import RoutePermissionGuard
 from entrypoints.api.request_context import RequestContext
@@ -30,6 +37,20 @@ def register_control_plane_routes(*, router: APIRouter, auth_bundle, authz_bundl
             )
         except PermissionError as exc:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    def approval_scope(row, tenant_id, business_id):
+        if not isinstance(row, dict) or str(row.get('tenant_id') or '') != str(tenant_id):
+            return False
+        resolved = approval_business_id(row) if business_id else ''
+        if business_id and resolved == '' and row.get('status') == 'approved':
+            try:
+                resolved = provider_admin_handlers.resolve_approved_message_business_id(tenant_id=tenant_id, approval_id=str(row.get('approval_id') or ''))
+            except (KeyError, RuntimeError, ValueError):
+                return False
+        return not business_id or resolved == business_id
+    def require_approval_scope(principal, tenant_id, approval_id):
+        business_id = str(dict(getattr(principal, 'metadata', {}) or {}).get('business_id') or '').strip()
+        if business_id and not approval_scope(approval_handlers.get(approval_id=approval_id), tenant_id, business_id):
+            raise HTTPException(status_code=404, detail='approval_not_found')
     @router.get('/control-plane/audit/actions')
     async def control_plane_list_action_audit(request: Request, trace_id: str | None = None, limit: int = 100) -> dict[str, Any]:
         request_context, principal = authorize_request(request=request, auth_bundle=auth_bundle)
@@ -56,32 +77,19 @@ def register_control_plane_routes(*, router: APIRouter, auth_bundle, authz_bundl
         action_name = 'api.control_plane.approvals.list_open'
         RoutePermissionGuard(permission=Permission.VIEW_APPROVALS, action_name=action_name).enforce(principal=principal, request_context=request_context, authz=authz_bundle)
         enforce_control_plane_security(principal=principal, request_context=request_context, action_name=action_name, tenant_id=tenant_id, resource_id=f'approval-open:{tenant_id}:{approval_id or "all"}:{business_id or "all"}')
-        payload = approval_handlers.list_open(tenant_id=tenant_id, **({'resume_limit': None} if business_id else {}))
+        payload = approval_handlers.list_open(tenant_id=tenant_id, **({'resume_limit': None, 'record_scope': lambda row: approval_scope(row, tenant_id, business_id)} if business_id else {}))
         if str(business_id or '').strip():
-            scoped = []
-            for raw in tuple(payload.get('resume_candidates') or ()):
-                row, resolved = dict(raw), str(dict(raw).get('business_id') or '').strip()
-                if not resolved:
-                    try:
-                        resolved = provider_admin_handlers.resolve_approved_message_business_id(tenant_id=tenant_id, approval_id=str(row.get('approval_id') or ''))
-                    except (KeyError, RuntimeError, ValueError):
-                        resolved = ''
-                if resolved == str(business_id).strip():
-                    scoped.append({**row, 'business_id': resolved})
-            dispositions = provider_admin_handlers.approved_message_completion_dispositions(tenant_id=tenant_id, business_id=business_id, candidates=tuple(scoped))
+            scoped = [{**raw, 'business_id': business_id} for raw in tuple(payload.get('resume_candidates') or ()) if approval_scope({**raw, 'tenant_id': tenant_id, 'status': 'approved'}, tenant_id, business_id)]
+            dispositions = provider_admin_handlers.approved_message_completion_dispositions(tenant_id=tenant_id, business_id=business_id, candidates=tuple(scoped)) if scoped else {}
             scoped = [{**row, 'completion_disposition': dispositions.get(str(row.get('approval_id') or ''), 'unknown')} for row in scoped]
             scoped.sort(key=lambda row: (str(row.get('approval_id') or '') != str(approval_id or ''), str(row.get('completion_disposition') or '') in {'delivered', 'terminal_non_delivery'}))
             payload = {**payload, 'resume_candidates': scoped[:50]}
         record = approval_handlers.get(approval_id=str(approval_id).strip()) if str(approval_id or '').strip() else None
-        record_metadata = dict(record.get('metadata') or {}) if isinstance(record, dict) else {}
-        record_business_id = str(dict(record_metadata.get('approval_resume_context') or {}).get('business_id') or record_metadata.get('business_id') or '').strip()
-        return {**payload, **({'lookup': record if isinstance(record, dict) and str(record.get('tenant_id') or '') == str(tenant_id) and (not business_id or record_business_id == str(business_id).strip()) else None} if str(approval_id or '').strip() else {})}
+        return {**payload, **({'lookup': record if approval_scope(record, tenant_id, business_id) else None} if str(approval_id or '').strip() else {})}
     @router.get('/control-plane/approvals/owner-inbox')
     async def control_plane_owner_decision_inbox(request: Request, business_id: str = '') -> dict[str, Any]:
         """P1-35: «Требуют моего решения» - open approvals as owner cards; decisions use /approvals/{id}/decide."""
         from config.env_flags import env_bool
-        from entrypoints.api.approval_route_support import owner_decision_inbox
-
         request_context, principal = authorize_request(request=request, auth_bundle=auth_bundle)
         tenant_id = tenant_guard.enforce(principal=principal, request_context=request_context, body=None)
         business_id = str(dict(getattr(principal, 'metadata', {}) or {}).get('business_id') or business_id).strip()
@@ -90,7 +98,7 @@ def register_control_plane_routes(*, router: APIRouter, auth_bundle, authz_bundl
         enforce_control_plane_security(principal=principal, request_context=request_context, action_name=action_name, tenant_id=tenant_id, resource_id=f'approval-owner-inbox:{tenant_id}:{business_id or "all"}')
         if not env_bool('BAI_WEB_DECISION_INBOX_ENABLED', False):  # default OFF
             raise HTTPException(status_code=404, detail='decision_inbox_disabled')
-        return owner_decision_inbox(approval_handlers.list_open(tenant_id=tenant_id, subject_type='action_execution'), business_id=business_id)
+        return owner_decision_inbox(approval_handlers.list_open(tenant_id=tenant_id, subject_type='action_execution', **({'record_scope': lambda row: approval_scope(row, tenant_id, business_id)} if business_id else {})), business_id=business_id)
     @router.get('/control-plane/recovery/telegram-dead-letter')
     async def control_plane_telegram_dead_letter(request: Request, limit: int = 20) -> dict[str, Any]:
         """P1-36 / P0-12: Telegram ingress dead-letter (per bot token) - platform operators only, read-only."""
@@ -123,7 +131,7 @@ def register_control_plane_routes(*, router: APIRouter, auth_bundle, authz_bundl
         RoutePermissionGuard(permission=Permission.APPROVE_CHANGE, action_name=action_name).enforce(principal=principal, request_context=request_context, authz=authz_bundle)
         enforce_control_plane_security(principal=principal, request_context=request_context, action_name=action_name, tenant_id=tenant_id, resource_id=f'approval-submit:{tenant_id}:{body.get("subject_type") or "unknown"}:{body.get("subject_id") or "unknown"}', body=body)
         role_groups = tuple(tuple(RoleId(str(role)) for role in group) for group in body.get('required_role_groups', []))
-        return approval_handlers.submit(tenant_id=tenant_id, subject_type=str(body.get('subject_type') or ''), subject_id=str(body.get('subject_id') or ''), requested_by=principal.actor_id or principal.subject, reason=str(body.get('reason') or ''), required_role_groups=role_groups, min_distinct_approvers=int(body.get('min_distinct_approvers', 1) or 1), prohibit_self_approval=bool(body.get('prohibit_self_approval', True)), metadata={'via': 'api.control-plane', 'request_id': request_context.normalized_request_id()})
+        return approval_handlers.submit(tenant_id=tenant_id, subject_type=str(body.get('subject_type') or ''), subject_id=str(body.get('subject_id') or ''), requested_by=principal.actor_id or principal.subject, reason=str(body.get('reason') or ''), required_role_groups=role_groups, min_distinct_approvers=int(body.get('min_distinct_approvers', 1) or 1), prohibit_self_approval=bool(body.get('prohibit_self_approval', True)), metadata={'via': 'api.control-plane', 'request_id': request_context.normalized_request_id(), 'business_id': str(dict(getattr(principal, 'metadata', {}) or {}).get('business_id') or '').strip()})
     @router.post('/control-plane/approvals/{approval_id}/decide')
     async def control_plane_decide_approval(approval_id: str, request: Request) -> dict[str, Any]:
         request_context, principal = authorize_request(request=request, auth_bundle=auth_bundle)
@@ -132,6 +140,7 @@ def register_control_plane_routes(*, router: APIRouter, auth_bundle, authz_bundl
         action_name = 'api.control_plane.approvals.decide'
         RoutePermissionGuard(permission=Permission.APPROVE_CHANGE, action_name=action_name).enforce(principal=principal, request_context=request_context, authz=authz_bundle)
         enforce_control_plane_security(principal=principal, request_context=request_context, action_name=action_name, tenant_id=tenant_id, resource_id=f'approval-decision:{tenant_id}:{approval_id}', body=body, approval_id=approval_id)
+        require_approval_scope(principal, tenant_id, approval_id)
         return approval_handlers.evaluate(approval_id=approval_id, tenant_id=tenant_id, actor_id=principal.actor_id or principal.subject, role_id=first_role(principal), outcome=ApprovalOutcome(str(body.get('outcome') or 'approve')), rationale=str(body.get('rationale') or ''), metadata={'via': 'api.control-plane', 'request_id': request_context.normalized_request_id()})
     @router.get('/control-plane/admin/tenants')
     async def control_plane_list_active_tenants(request: Request) -> dict[str, Any]:
@@ -141,6 +150,25 @@ def register_control_plane_routes(*, router: APIRouter, auth_bundle, authz_bundl
         RoutePermissionGuard(permission=Permission.MANAGE_TENANT_POLICY, action_name=action_name).enforce(principal=principal, request_context=request_context, authz=authz_bundle)
         enforce_control_plane_security(principal=principal, request_context=request_context, action_name=action_name, tenant_id=principal.tenant_id, resource_id='tenant-registry')
         return admin_handlers.list_active_tenants()
+    @router.post('/control-plane/admin/directory')
+    async def control_plane_directory(request: Request, response: Response) -> dict[str, Any]:
+        request_context, principal = authorize_request(request=request, auth_bundle=auth_bundle)
+        require_platform_scope(principal)
+        tenant_guard.enforce(principal=principal, request_context=request_context, tenant_id=principal.tenant_id)
+        response.headers['Cache-Control'] = 'no-store'
+        action_name = 'api.control_plane.admin.directory'
+        RoutePermissionGuard(permission=Permission.EXECUTE_SAFE_READ, action_name=action_name).enforce(principal=principal, request_context=request_context, authz=authz_bundle)
+        enforce_control_plane_security(principal=principal, request_context=request_context, action_name=action_name, tenant_id=principal.tenant_id, resource_id='platform-directory')
+        rate_limit_bundle.require_quota(principal=principal, request_context=request_context, dimension='api_requests_per_hour')
+        body = await json_body(request)
+        if set(body) - {'query_kind', 'query', 'limit'} or not isinstance(body.get('query'), str):
+            raise HTTPException(status_code=422, detail='invalid_directory_query')
+        try:
+            return admin_handlers.search_platform_directory(actor=f'{principal.tenant_id}/{principal.actor_id or principal.subject}', query_kind=body.get('query_kind'), query=body['query'], limit=body.get('limit', 20))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail='invalid_directory_query') from exc
+        except (RuntimeError, OSError) as exc:
+            raise HTTPException(status_code=503, detail='platform_directory_unavailable') from exc
     @router.get('/control-plane/admin/tenant-policy/{tenant_id}')
     async def control_plane_get_tenant_policy(tenant_id: str, request: Request) -> dict[str, Any]:
         request_context, principal = authorize_request(request=request, auth_bundle=auth_bundle)
@@ -696,6 +724,7 @@ def register_control_plane_routes(*, router: APIRouter, auth_bundle, authz_bundl
         approval_id, action_name = str(body.get('approval_id') or '').strip(), 'api.control_plane.provider_runtime.approval_resume'
         RoutePermissionGuard(permission=Permission.APPROVE_CHANGE, action_name=action_name).enforce(principal=principal, request_context=request_context, authz=authz_bundle)
         enforce_control_plane_security(principal=principal, request_context=request_context, action_name=action_name, tenant_id=tenant_id, resource_id=f'provider-runtime-approval-resume:{tenant_id}:{approval_id}', body=body, approval_id=approval_id)
+        require_approval_scope(principal, tenant_id, approval_id)
         return provider_admin_handlers.resume_approved_message(tenant_id=tenant_id, approval_id=approval_id)
 
     @router.post('/control-plane/provider-runtime/queue-tick')

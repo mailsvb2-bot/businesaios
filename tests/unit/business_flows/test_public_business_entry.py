@@ -3,7 +3,7 @@ import uuid
 import pytest
 
 from application.business_flows import public_business_entry as pbe
-from application.business_flows.customer_menu import uuid_token
+from application.business_flows.public_business_entry import uuid_token
 
 BID = str(uuid.UUID(int=7))
 

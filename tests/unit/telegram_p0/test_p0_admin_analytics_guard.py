@@ -14,7 +14,7 @@ from runtime.handler_impl.domains import business_flow_ops as ops
 def test_executor_analytics_checks_roles(monkeypatch, roles, allowed):
     observed = []
     monkeypatch.setattr("core.admin.roles_read_model.roles_for_user",
-                        lambda store, *, tenant_id, user_id: roles)
+                        lambda store, *, tenant_id, user_id, business_id=None: roles)
     monkeypatch.setattr("runtime.platform.config.env_flags.env_csv", lambda name: [])
     monkeypatch.setattr(ops, "render_admin_analytics",
                         lambda **kwargs: observed.append(kwargs) or "real report")

@@ -63,4 +63,4 @@ def flow(monkeypatch):
         out = handler({"tenant_id": "t1", "user_id": "u1", **payload}, effects, env, event_store=store)
         return out, effects.sent[-1]["text"]
 
-    return SimpleNamespace(store=store, effects=effects, run=run)
+    return SimpleNamespace(store=store, effects=effects, env=env, run=run)

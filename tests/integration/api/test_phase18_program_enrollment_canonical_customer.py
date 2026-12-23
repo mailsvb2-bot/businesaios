@@ -131,11 +131,13 @@ def test_lesson_send_plan_resolves_only_active_canonical_identity_and_does_not_s
             channel="telegram")
 
 def test_provider_acceptance_is_durable_but_never_claims_recipient_delivery():
+    from types import SimpleNamespace
+
+    import pytest
+
     from application.commerce.phase18_program_lesson_delivery import (
         reconcile_program_lesson_provider_acceptance,
     )
-    from types import SimpleNamespace
-    import pytest
 
     events, claims, vault = MemoryEventStore(), InMemoryIdempotencyStore(), InMemorySecretVault()
     customers = CustomerRegistry(event_store=events, idempotency_store=claims, pii_vault=vault)
@@ -151,10 +153,14 @@ def test_provider_acceptance_is_durable_but_never_claims_recipient_delivery():
     plan = programs.lesson_send_plan(tenant_id="t", business_id="b",
         program_id=program["id"], enrollment_id=enrolled["id"], lesson_position=1,
         channel="telegram")
-    fingerprint = "a" * 64
+    from execution.approval_gate_support import build_approval_request_fingerprint
+    subject_fingerprint = "b" * 64
+    fingerprint = build_approval_request_fingerprint(tenant_id="t", subject_fingerprint=subject_fingerprint,
+        required_role_groups=(), min_distinct_approvers=1)
     approval = SimpleNamespace(
         status="approved",
-        request=SimpleNamespace(tenant_id="t", subject_fingerprint="s" * 64, metadata={
+        request=SimpleNamespace(tenant_id="t", required_role_groups=(), min_distinct_approvers=1, metadata={
+            "subject_fingerprint": subject_fingerprint,
             "action_name": "provider.telegram_bot.message_send",
             "decision_id": "decision1",
             "approval_request_fingerprint": fingerprint,
@@ -170,7 +176,7 @@ def test_provider_acceptance_is_durable_but_never_claims_recipient_delivery():
         payload={"business_id": "b", "provider_key": "telegram_bot",
                  "user_id": plan["recipient"], "text": plan["text"]},
     )
-    job_id = "provider-sync-telegram_bot-" + ("s" * 32)
+    job_id = "provider-sync-telegram_bot-" + subject_fingerprint[:32]
     rows = {}
     class FakeService:
         def find_provider_sync_history_jobs(self, *, tenant_id, business_id, provider_key, queue_job_ids):

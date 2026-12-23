@@ -203,3 +203,18 @@ def live_text(snap: dict[str, Any]) -> str:
     rows = [f"{s['position']}. {s['local_start']} · {s['provider_key']} · "
             + (s["join_url"] if s["join_ready"] else "ссылка не задана") for s in snap["sessions"]]
     return f"🔴 {snap['title']} ({snap['status']}, {snap['timezone']})\n" + "\n".join(rows)
+
+
+def owner_screen(history, ev, funnel):
+    groups = "\n".join(f"{i}. {label} — {n}, с согласием — {count}, канал подтверждён — {linked}"
+                       for i, (label, n, count, linked) in enumerate(funnel.audiences, 1))
+    text = (live_text(live_snapshot(history, ev.slug)) +
+            f"\nРегистраций — {funnel.registered}. Переходов — {funnel.join_clicked}. "
+            f"Запросов предложения — {funnel.offer_clicked}. Оплат — {funnel.paid}."
+            f"\nПредложение — {ev.offer_url or 'не задано'}\n/event_offer_set {ev.slug} | https://ссылка или -"
+            f"\nБез оплаты по данным регистрации\n{groups}\n/event_message {ev.slug} | номер группы | текст"
+            f"\n/event_limits {ev.slug}\n/event_room_set {ev.slug} | https://адрес-комнаты\n/event_register {ev.slug} | имя | email")
+    if ev.business_id and ev.kind == "webinar" and ev.status == "published":
+        text += "\nДля регистрации через сайт откройте в кабинете «Страница мероприятия» → «Мои мероприятия»."
+    return text, [[("Настройки рассылок", f"pev:limits:{ev.slug}")],
+                  [("Отменить событие", f"pev:cancel:{ev.slug}"), ("События", "cp:section:events")]]
