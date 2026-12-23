@@ -1560,6 +1560,15 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
                   <article><small>Проиграно</small><strong>{selectedSalesSource.funnel.lost}</strong><span>отказ или проигранная сделка</span></article>
                   <article><small>Зависло</small><strong>{selectedSalesSource.funnel.stale}</strong><span>{`открыты и без движения дольше ${selectedSalesSource.funnel.stale_after_days} дн. (из ${selectedSalesSource.funnel.open} открытых)`}</span></article>
                 </div>
+                {selectedSalesSource.funnel.loss_stages && (() => {
+                  const losses = Object.entries(selectedSalesSource.funnel.loss_stages).filter(([, count]) => count > 0).sort((a, b) => b[1] - a[1]);
+                  const key = losses[0] && losses[0][1] >= 3 && losses[0][1] > (losses[1]?.[1] ?? 0) ? losses[0] : null;
+                  return <div className="recovery-box"><h4>Коммерческие потери</h4>
+                    <p>{key ? `Приоритет проверки: ${FUNNEL_STAGE_LABELS[key[0]] || key[0]} — ${key[1]} закрытых отказов.` : "Убедительного ключевого этапа пока нет."}</p>
+                    {losses.map(([stage, count]) => <p key={stage}>{FUNNEL_STAGE_LABELS[stage] || stage}: {count}</p>)}
+                    <small>Последний достигнутый этап перед отказом — наблюдение, не доказанная причина потери. Открытые сделки не считаются отказами.</small>
+                  </div>;
+                })()}
                 <div className="timeline-list">
                   {selectedSalesSource.funnel.stage_conversion.map((row) => <article className="timeline-row" key={`${row.from}-${row.to}`}>
                     <strong>{FUNNEL_STAGE_LABELS[row.from] || row.from} → {FUNNEL_STAGE_LABELS[row.to] || row.to}</strong>
