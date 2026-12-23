@@ -98,6 +98,7 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
   const [webinars, setWebinars] = useState(null);
   const [webinar, setWebinar] = useState(false);
   const pending = useRef(null);
+  const writeInFlight = useRef(false);
   const currentId = eventId.trim();
   const loaded = Boolean(snapshot && snapshot.event_id === currentId);
   const published = loaded && snapshot.status === "published";
@@ -109,6 +110,7 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
   try { previewContent = toPayload(editor); } catch { /* Form errors are shown on save, never crash the owner UI. */ }
 
   const changeEventId = (value) => {
+    if (writeInFlight.current) return;
     setEventId(value);
     setWebinar(false);
     setSnapshot(null);
@@ -122,6 +124,7 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
   };
 
   const changeContent = (field, value) => {
+    if (writeInFlight.current) return;
     setEditor((old) => ({ ...old, [field]: value }));
     setDirty(true);
     setNotice("");
@@ -182,8 +185,8 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
   };
 
   const commit = async (action) => {
-    if (!apiKey || !currentId || busy) return;
-    if (action !== "create" && !loaded) return;
+    if (!apiKey || !currentId || busy || writeInFlight.current) return;
+    if ((action === "create" && loaded) || (action !== "create" && !loaded)) return;
     if ((action === "publish" || action === "unpublish") && dirty) {
       setError("Сначала сохраните изменения черновика. Несохранённые поля нельзя публиковать.");
       return;
@@ -203,18 +206,24 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
     // A retry after an ambiguous network failure must reuse exactly the same
     // idempotency key for the same action, revision and content.
     const signature = JSON.stringify([currentId, payload]);
-    if (!pending.current || pending.current.signature !== signature) {
-      pending.current = { signature, key: "landing-" + crypto.randomUUID() };
-    }
+    writeInFlight.current = true;
     setBusy(action);
     setError("");
     setNotice("");
     try {
+      if (!pending.current || pending.current.signature !== signature) {
+        // CSPRNG, including WebKit contexts without randomUUID; never leave
+        // a rejected key generation outside the visible error boundary.
+        const nonce = crypto.getRandomValues(new Uint8Array(16));
+        pending.current = { signature, key: "landing-" + Array.from(nonce, (v) => v.toString(16).padStart(2, "0")).join("") };
+      }
       const result = await postJson(endpoint, { ...payload, idempotency_key: pending.current.key }, headers);
       // An idempotent replay can return the current event after another
       // operator changed its status. Never tell the owner "published" when
       // the canonical publication receipt is no longer the requested one.
       if (result.event_id !== currentId ||
+          (action === "create" && (result.status !== "draft" || result.revision !== 1)) ||
+          (action === "save" && result.revision !== payload.expected_revision + 1) ||
           (action === "publish" && (result.status !== "published" || result.published_revision !== payload.expected_revision)) ||
           (action === "unpublish" && result.status !== "draft")) {
         setSnapshot(null);
@@ -237,6 +246,7 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
         setError("Сервер не подтвердил действие: " + (reason.message || "ошибка сети") + ". Повтор того же действия использует прежний ключ.");
       }
     } finally {
+      writeInFlight.current = false;
       setBusy("");
     }
   };
@@ -318,6 +328,7 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
   };
 
   const adjustFaq = (index, key, value) => {
+    if (writeInFlight.current) return;
     setEditor((old) => ({
       ...old,
       faq: old.faq.map((item, i) => i === index ? { ...item, [key]: value } : item)
@@ -375,12 +386,12 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
         {EDITOR_FIELDS.map(([key, label, maxLength, required]) => (
           <label key={key}>{label}{required ? " *" : ""}
             {MULTILINE.has(key)
-              ? <textarea value={editor[key]} rows={key === "speaker_text" ? 2 : 3} onChange={(e) => changeContent(key, e.target.value)} />
-              : <input value={editor[key]} maxLength={maxLength} required={required} onChange={(e) => changeContent(key, e.target.value)} />}
+              ? <textarea disabled={Boolean(busy)} value={editor[key]} rows={key === "speaker_text" ? 2 : 3} onChange={(e) => changeContent(key, e.target.value)} />
+              : <input disabled={Boolean(busy)} value={editor[key]} maxLength={maxLength} required={required} onChange={(e) => changeContent(key, e.target.value)} />}
           </label>
         ))}
         <label>Внешний вид страницы
-          <select value={editor.theme} onChange={(e) => changeContent("theme", e.target.value)}>
+          <select disabled={Boolean(busy)} value={editor.theme} onChange={(e) => changeContent("theme", e.target.value)}>
             <option value="calm">Спокойный</option>
             <option value="bold">Выразительный</option>
             <option value="minimal">Минималистичный</option>
@@ -390,13 +401,13 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
       <h3>Вопросы посетителей</h3>
       {editor.faq.map((item, index) => (
         <div className="event-faq-editor" key={index}>
-          <label>Вопрос <input maxLength={220} value={item.question} onChange={(e) => adjustFaq(index, "question", e.target.value)} /></label>
-          <label>Ответ <textarea maxLength={700} rows={2} value={item.answer} onChange={(e) => adjustFaq(index, "answer", e.target.value)} /></label>
-          <button className="ghost" type="button" onClick={() => changeContent("faq", editor.faq.filter((_, i) => index !== i))}>Удалить</button>
+          <label>Вопрос <input disabled={Boolean(busy)} maxLength={220} value={item.question} onChange={(e) => adjustFaq(index, "question", e.target.value)} /></label>
+          <label>Ответ <textarea disabled={Boolean(busy)} maxLength={700} rows={2} value={item.answer} onChange={(e) => adjustFaq(index, "answer", e.target.value)} /></label>
+          <button className="ghost" type="button" disabled={Boolean(busy)} onClick={() => changeContent("faq", editor.faq.filter((_, i) => index !== i))}>Удалить</button>
         </div>
       ))}
       <div className="event-landing-actions">
-        <button className="ghost" type="button" disabled={editor.faq.length >= 6} onClick={() => changeContent("faq", [...editor.faq, { question: "", answer: "" }])}>Добавить вопрос</button>
+        <button className="ghost" type="button" disabled={Boolean(busy) || editor.faq.length >= 6} onClick={() => changeContent("faq", [...editor.faq, { question: "", answer: "" }])}>Добавить вопрос</button>
         <button className="primary" type="button" disabled={!currentId || !apiKey || loaded || Boolean(busy)} onClick={() => commit("create")}>{busy === "create" ? "Создаём…" : "Создать черновик"}</button>
         <button className="primary" type="button" disabled={!loaded || !apiKey || Boolean(busy) || !dirty} onClick={() => commit("save")}>{busy === "save" ? "Сохраняем…" : "Сохранить изменения"}</button>
         <button className="primary" type="button" disabled={!canPublish || Boolean(busy)} onClick={() => commit("publish")}>{busy === "publish" ? "Публикуем…" : "Опубликовать"}</button>
