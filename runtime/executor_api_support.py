@@ -144,3 +144,112 @@ def build_sealed_stars_commercial_merchant_bundle(**kwargs):
 def build_sealed_dual_commercial_merchant_bundle(**kwargs):
     from runtime.executor import build_sealed_dual_commercial_merchant_bundle as compose
     return compose(**kwargs)
+
+
+def build_canonical_program_commerce(*, event_store, idempotency_store, canonical_customers,
+                                     commercial_payment_adapter=None, commercial_payment_verifier=None,
+                                     commercial_reversal_reader=None, commercial_merchant_id=None):
+    """Compose the same Program/commerce owners for the API and durable provider worker."""
+    from application.commerce.phase18_commercial_order import CommercialProgramPurchaseService
+    from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
+    from application.lead.registry import LeadRegistry
+    from billing.invoice_registry import InvoiceRegistry
+    from core.offers.offer_catalog_resolver import OfferCatalogResolver
+    from lead_outcomes.client_outcome_order_store import OrderStore
+    from runtime.platform.client_outcome_persistence import ClientOutcomePersistenceOwner
+
+    canonical_programs = ProgramPublicationRegistry(
+        event_store=event_store,
+        idempotency_store=idempotency_store,
+        customer_registry=canonical_customers,
+    )
+    commercial_purchases = CommercialProgramPurchaseService(
+        leads=LeadRegistry(event_store=event_store, idempotency_store=idempotency_store),
+        customers=canonical_customers,
+        programs=canonical_programs,
+        offers=OfferCatalogResolver(),
+        orders=OrderStore(
+            backend=ClientOutcomePersistenceOwner.default().registry("order"),
+            event_store=event_store, require_event_spine=True,
+        ),
+        invoices=InvoiceRegistry(event_store=event_store, idempotency_store=idempotency_store),
+    )
+    # Configure the *existing* checkout and Billing owners only when
+    # all external money and reversal authorities are explicitly supplied
+    # by server bootstrap. Partial configuration is a startup error.
+    from runtime.platform.config.env_flags import env_str
+
+    commercial_yookassa_opt_in = env_str("BUSINESAIOS_COMMERCIAL_PSP_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
+    commercial_stars_opt_in = env_str("BUSINESAIOS_COMMERCIAL_STARS_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
+    commercial_provider_parts = (commercial_payment_adapter, commercial_payment_verifier, commercial_reversal_reader, commercial_merchant_id)
+    injected = tuple(part is not None for part in commercial_provider_parts)
+    if (commercial_yookassa_opt_in or commercial_stars_opt_in) and any(injected):
+        raise RuntimeError("commercial_conflicting_payment_authorities")
+    if any(injected) and not all(injected):
+        raise RuntimeError("commercial_payment_authorities_incomplete")
+    commercial_checkout = commercial_settlement = commercial_paid_access = None
+    if all(injected):
+        from application.commerce.phase18_commercial_access import CanonicalPaidProgramAccess
+        from application.commerce.phase18_commercial_checkout import CommercialCheckoutCoordinator
+        from billing.phase18_commercial_settlement import CommercialSettlementReconciler
+
+        commercial_checkout = CommercialCheckoutCoordinator(
+            purchase_service=commercial_purchases,
+            payment_adapter=commercial_payment_adapter,
+            event_store=event_store,
+            idempotency_store=idempotency_store,
+        )
+        commercial_settlement = CommercialSettlementReconciler(
+            purchases=commercial_purchases, checkouts=commercial_checkout,
+            payment_verifier=commercial_payment_verifier,
+            configured_merchant_id=commercial_merchant_id,
+        )
+        commercial_paid_access = CanonicalPaidProgramAccess(
+            purchases=commercial_purchases, checkouts=commercial_checkout,
+            reversal_reader=commercial_reversal_reader,
+        )
+        canonical_programs.bind_paid_access_authority(commercial_paid_access)
+    if commercial_stars_opt_in:
+        from contracts.customer import CustomerIdentityStatus, CustomerStatus
+
+        def canonical_stars_payer(*, tenant_id, business_id, customer_id):
+            customer = canonical_customers.get_customer(
+                tenant_id=tenant_id, business_id=business_id,
+                customer_id=customer_id,
+            )
+            if customer.customer.status is not CustomerStatus.ACTIVE:
+                raise RuntimeError("stars_customer_inactive")
+            identities = [
+                identity for identity in customer.identities
+                if identity.channel == "telegram"
+                and identity.status is CustomerIdentityStatus.ACTIVE
+            ]
+            if len(identities) != 1:
+                raise RuntimeError("stars_telegram_identity_missing_or_ambiguous")
+            subject = identities[0].external_subject
+            if (not isinstance(subject, str) or not subject.isascii()
+                    or not subject.isdecimal() or int(subject) < 1):
+                raise RuntimeError("stars_telegram_payer_id_invalid")
+            return int(subject)
+
+        builder = (
+            build_sealed_dual_commercial_merchant_bundle
+            if commercial_yookassa_opt_in
+            else build_sealed_stars_commercial_merchant_bundle
+        )
+        merchant_bundle = builder(
+            purchases=commercial_purchases, event_store=event_store,
+            idempotency_store=idempotency_store,
+            payer_resolver=canonical_stars_payer,
+        )
+    elif commercial_yookassa_opt_in:
+        merchant_bundle = build_sealed_commercial_merchant_bundle(
+            purchases=commercial_purchases, event_store=event_store,
+            idempotency_store=idempotency_store,
+        )
+    if commercial_stars_opt_in or commercial_yookassa_opt_in:
+        commercial_checkout = merchant_bundle.checkout
+        commercial_settlement = merchant_bundle.settlement
+        commercial_paid_access = merchant_bundle.paid_access
+        canonical_programs.bind_paid_access_authority(commercial_paid_access)
+    return canonical_programs, commercial_purchases, commercial_checkout, commercial_settlement, commercial_paid_access

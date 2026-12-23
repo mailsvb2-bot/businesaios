@@ -184,8 +184,12 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
         # non-existent subject_fingerprint property. The guard performs no send.
         payload = {target: plan["recipient"], message: plan["text"],
                    "_approval": {"decision_id": decision_id, "execution_id": "program-exec-1"}}
+        completion_context = {"program_lesson": {
+            "program_id": program["id"], "enrollment_id": enrollment["id"], "lesson_position": 1,
+            "channel": channel, "recipient": plan["recipient"],
+        }}
         requested = guard.evaluate(provider=provider_map()[provider], operation="message_send", mode="live",
-                                   tenant_id="tenant", business_id="business", payload=payload)
+                                   tenant_id="tenant", business_id="business", payload=payload, approval_completion_context=completion_context)
         assert not requested.allowed and requested.reason == "approval_submitted_awaiting_operator"
         approval_id = requested.metadata["approval"]["approval_id"]
         approval = PersistentApprovalStore(approval_store_path).get(approval_id)
@@ -207,7 +211,7 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
             role_id=RoleId.OWNER, outcome=ApprovalOutcome.APPROVE, rationale="synthetic test"))
         payload["_approval"]["approval_id"] = approval_id
         allowed = guard.evaluate(provider=provider_map()[provider], operation="message_send", mode="live",
-                                 tenant_id="tenant", business_id="business", payload=payload)
+                                 tenant_id="tenant", business_id="business", payload=payload, approval_completion_context=completion_context)
         assert allowed.allowed
         assert allowed.metadata["approval"]["subject_fingerprint"] == subject_fingerprint
         pending = client.post(rec_path, headers=owner, json={"channel": channel})
@@ -312,16 +316,17 @@ def test_lesson_provider_recipient_projection_rejects_ambiguous_or_boolean_alias
 
     from application.commerce.phase18_program_lesson_delivery import _recipient_and_text
 
-    with pytest.raises(ValueError, match="program_delivery_recipient_ambiguous"):
-        _recipient_and_text(
-            provider_key="max_messaging",
-            payload={"user_id": "customer-A", "chat_id": "customer-B", "text": "Lesson"},
-        )
-    assert _recipient_and_text(
-        provider_key="max_messaging",
-        payload={"user_id": "customer-A", "chat_id": "customer-A", "text": "Lesson"},
-    ) == ("customer-A", "Lesson")
-    assert _recipient_and_text(
-        provider_key="max_messaging",
-        payload={"user_id": True, "chat_id": "customer-A", "text": "Lesson"},
-    ) == ("customer-A", "Lesson")
+    # MAX's chat_id is not the verified learner's user_id, even if the
+    # numeric values happen to be equal. Never attest that wrong coordinate.
+    for payload in (
+        {"user_id": "customer-A", "chat_id": "customer-B", "text": "Lesson"},
+        {"user_id": "customer-A", "chat_id": "customer-A", "text": "Lesson"},
+        {"user_id": True, "chat_id": "customer-A", "text": "Lesson"},
+        {"chat_id": "customer-A", "text": "Lesson"},
+    ):
+        with pytest.raises(ValueError, match="program_delivery_max_requires_user_id"):
+            _recipient_and_text(provider_key="max_messaging", payload=payload)
+    assert _recipient_and_text(provider_key="max_messaging",
+        payload={"user_id": "customer-A", "text": "Lesson"}) == ("customer-A", "Lesson")
+    assert _recipient_and_text(provider_key="max_messaging",
+        payload={"user_id": True, "text": "Lesson"}) == ("", "Lesson")

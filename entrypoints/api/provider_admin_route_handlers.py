@@ -33,10 +33,15 @@ class ProviderAdminRouteHandlers:
     approval_completion_handler: Any = None
     customer_event_store: Any = None
     customer_registry: Any = None
+    programs: Any = None
+    def _programs(self):
+        return self.programs() if callable(self.programs) else self.programs
     def _service(self, business_id: str):
         kwargs = {"business_id": business_id}
         if self.customer_event_store is not None:
             kwargs["customer_event_store"] = self.customer_event_store
+        if (programs := self._programs()) is not None:
+            kwargs["programs"] = programs
         service = self.service_factory(**kwargs)
         return getattr(service, "_provider_admin_service", service)
     def list_provider_catalog(self, *, tenant_id: str, business_id: str) -> dict[str, Any]:
@@ -326,6 +331,15 @@ class ProviderAdminRouteHandlers:
         provider_payload = {**provider_payload, **({'_decision_provenance': decision_provenance} if decision_provenance else {}), '_approval': {'decision_id': decision_id, 'execution_id': str(record.request.subject_id), 'approval_id': str(record.request.approval_id)}}
         completion = request_metadata.get('approval_completion_context')
         completion = dict(completion) if isinstance(completion, Mapping) else {}
+        from application.commerce.phase18_program_lesson_delivery import (
+            is_program_lesson_decision,
+            validate_program_lesson_binding,
+        )
+        program_binding = completion.get("program_lesson")
+        _reject(is_program_lesson_decision(tenant_id, decision_id) != isinstance(program_binding, Mapping),
+                "program_lesson_approval_context_missing_or_unexpected")
+        if program_binding is not None:
+            validate_program_lesson_binding(self._programs(), tenant_id, business_id, provider_key, provider_payload, program_binding, decision_id)
         if 'event_campaign' in completion:
             from application.business_flows.event_consent import validate_approved_campaign
             validate_approved_campaign(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload,

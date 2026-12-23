@@ -19,7 +19,10 @@ from runtime.business_autonomy.provider_media import (
     public_provider_media_payload,
 )
 from runtime.business_autonomy.provider_pacing import ProviderPacingCoordinator
-from runtime.business_autonomy.provider_runtime_write_guard import ProviderRuntimeWriteGuard
+from runtime.business_autonomy.provider_runtime_write_guard import (
+    GUARDED_MESSAGE_CONTEXT_KEYS,
+    ProviderRuntimeWriteGuard,
+)
 from runtime.queue.job_contract import JobClaimExpiryPolicy, JobDispatchRequest, JobResult
 from runtime.queue.job_dispatcher import JobDispatcher
 from runtime.queue.job_scheduler import JobScheduler
@@ -100,7 +103,14 @@ class ProviderQueueExecutionRuntime:
         if native_media is not None and self.media_preparation is None:
             return blocked('canonical_media_preparation_unavailable')
         approval_fingerprint = str(dict(guard_decision.metadata.get('approval') or {}).get('subject_fingerprint') or '').strip()
-        completion = {k: v for k, v in (approval_completion_context or {}).items() if guarded_message_send and k in ('sales_followup', 'event_campaign', 'booking_reminder', 'booking_notice')}
+        completion = {k: v for k, v in (approval_completion_context or {}).items() if guarded_message_send and k in GUARDED_MESSAGE_CONTEXT_KEYS}
+        if "program_lesson" in completion:
+            from application.commerce.phase18_program_lesson_delivery import validate_program_lesson_binding
+            try:
+                validate_program_lesson_binding(self.live_runtime.programs, tenant_id, business_id, provider.provider_key,
+                    canonical_payload, completion["program_lesson"], (canonical_payload.get("_approval") or {}).get("decision_id"))
+            except RuntimeError as exc:
+                return blocked("program_lesson_blocked", reason=str(exc))
         execution_identity = approval_fingerprint if guarded_message_send and approval_fingerprint else uuid4().hex
         if reminder := completion.get('booking_reminder') or completion.get('booking_notice'):
             # Independent approval attempts for one reminder must converge on one durable job.
@@ -178,7 +188,7 @@ class ProviderQueueExecutionRuntime:
                     desired_policy = JobClaimExpiryPolicy.RETRY_IF_BUDGET if media_pre_final else JobClaimExpiryPolicy.DEAD_LETTER_AMBIGUOUS
                     if job.claim_expiry_policy is not desired_policy and job.lease is not None:
                         job = self.store.set_claim_expiry_policy(tenant_id=job.tenant_id, job_id=job.job_id, policy=desired_policy, owner_id=job.lease.owner_id, fencing_token=job.lease.fencing_token)
-            completion = {k: payload[k] for k in ('sales_followup', 'event_campaign', 'booking_reminder', 'booking_notice') if k in payload}
+            completion = {k: payload[k] for k in GUARDED_MESSAGE_CONTEXT_KEYS if k in payload}
             if 'event_campaign' in completion:
                 from application.business_flows.event_consent import validate_approved_campaign
                 try:

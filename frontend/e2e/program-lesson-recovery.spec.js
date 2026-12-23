@@ -22,12 +22,15 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
   });
   const reply = (route, value) => route.fulfill({ json: value });
   const program = { id: "program-recovery", title: "Курс с сохранённой отправкой", status: "active", access_mode: "free",
-    lessons: [{ position: 1, title: "Урок после перезапуска", content_kind: "text", content_ref: "Материал" }] };
+    lessons: [{ position: 1, title: "Урок после перезапуска", content_kind: "text", content_ref: "Материал" }, { position: 2, title: "Новый защищённый урок", content_kind: "text", content_ref: "Защищённый материал" }] };
   const enrollment = { id: "enrollment-recovery", customer_id: "customer-recovery", program_id: program.id, status: "awaiting_delivery",
-    progress: [{ position: 1, status: "pending" }] };
+    progress: [{ position: 1, status: "pending" }, { position: 2, status: "pending" }] };
   const outcomes = [];
   let providerAccepted = false, writes = 0;
   const checks = [];
+  const lessonBinding = { program_id: program.id, enrollment_id: enrollment.id, lesson_position: 2, channel: "telegram" };
+  const freshPlan = { ...lessonBinding, provider_key: "telegram_bot", recipient: "1001", text: "Защищённый материал · код урока", status: "requires_owner_review_and_approval", action_type: "send_message@v1", execution_allowed: false };
+  let submitted;
   await page.route("**/api/business-workspace/providers", async route => {
     if (route.request().method() !== "GET") throw Error("unexpected provider write");
     const response = await route.fetch();
@@ -49,6 +52,7 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
   });
   await page.route("**/api/business-workspace/programs/program-recovery/enrollments**", route => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/lessons/2/send-plan")) return reply(route, freshPlan);
     if (path.endsWith("/provider-outcomes")) return reply(route, { outcomes });
     if (path.endsWith("/reconcile")) {
       const body = route.request().postDataJSON();
@@ -62,7 +66,7 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
     if (route.request().method() !== "GET") throw Error("unexpected enrollment mutation");
     return reply(route, { enrollments: [enrollment] });
   });
-  await page.route("**/api/actions/execute", route => { writes++; return route.abort(); });
+  await page.route("**/api/actions/execute", route => { writes++; submitted = { body: route.request().postDataJSON(), actionId: route.request().headers()["x-action-id"] }; return route.abort(); });
   await page.getByRole("button", { name: /Создать мой ClientPlatform/ }).click();
   await ownerReady;
   const panel = page.getByRole("region", { name: "Программы обучения" });
@@ -71,7 +75,7 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
   const simple = panel.locator(".simple-lesson-send");
   const usesSimple = Boolean(await simple.count());
   const controls = usesSimple ? simple : panel;
-  const verify = controls.getByRole("button", { name: usesSimple ? "4. Проверить результат" : "Проверить подтверждение у провайдера", exact: true });
+  const verify = usesSimple ? controls.getByRole("button", { name: "4. Проверить результат", exact: true }) : panel.getByText(/^Урок 1: Урок после перезапуска/).locator("..").getByRole("button", { name: "Проверить подтверждение у провайдера", exact: true });
   const prepare = controls.getByRole("button", { name: usesSimple ? "3. Отправить на подтверждение" : "Подготовить урок 1 к отправке", exact: true });
   const channel = controls.getByRole("combobox", { name: usesSimple ? "Канал" : "Канал урока 1", exact: true });
   const pendingText = usesSimple ? "Ждёт вашего подтверждения в Центре действий." : "Ожидается подтверждение владельца.";
@@ -99,4 +103,20 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
   }
   expect(checks).toEqual(["telegram", "vk", "telegram"]);
   expect(writes).toBe(0);
+  // A new protected lesson uses the same canonical send-message boundary,
+  // but carries the enrolled recipient/material binding instead of a generic draft.
+  if (usesSimple) {
+    await simple.getByLabel("2. Урок").selectOption("2");
+    await simple.getByRole("button", { name: "3. Отправить на подтверждение", exact: true }).click();
+  } else {
+    await panel.getByRole("button", { name: "Подготовить урок 2 к отправке", exact: true }).click();
+  }
+  await expect(page.getByText("Защищённый черновик урока", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Канал для действия")).toBeDisabled();
+  await expect(page.getByRole("textbox", { name: "Сообщение", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Подготовить к отправке", exact: true }).click();
+  await expect.poll(() => writes).toBe(1);
+  expect(submitted.actionId).toBe("program-" + enrollment.id + "-2");
+  expect(submitted.body.payload.track_payload._program_lesson).toEqual(lessonBinding);
+  expect(submitted.body.payload.text).toBe(freshPlan.text);
 });
