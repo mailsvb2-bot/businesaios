@@ -164,12 +164,12 @@ def test_business_approval_http_does_not_expose_or_decide_another_business(tmp_p
         inbox = client.get('/control-plane/approvals/owner-inbox', headers=b)
         assert inbox.status_code == 200, inbox.text
         assert [x['approval_id'] for x in inbox.json()['cards']] == [id_b]
-        def decide(key, approval, idem):
+        def submit_approval_outcome(key, approval, idem):
             return client.post(f'/control-plane/approvals/{approval}/decide', headers={**key,'X-Idempotency-Key':idem}, json={'outcome':'approve','rationale':'synthetic'})
-        denied = decide(a,id_b,'denied-b')
+        denied = submit_approval_outcome(a,id_b,'denied-b')
         assert denied.status_code == 404, denied.text
         assert handlers.get(approval_id=id_b)['status'] == 'requested'
-        allowed = decide(b,id_b,'allowed-b')
+        allowed = submit_approval_outcome(b,id_b,'allowed-b')
         assert allowed.status_code == 200 and allowed.json()['status'] == 'approved', allowed.text
         assert handlers.get(approval_id=id_a)['status'] == 'requested'
         resumed = []
