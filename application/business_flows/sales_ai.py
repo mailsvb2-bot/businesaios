@@ -44,6 +44,17 @@ def scoped_settings(facts: list[dict[str, Any]], business_id: str | None) -> dic
             and p.get("key") in SALES_AI_SETTINGS and str(p.get("business_id") or "") == (business_id or "")}
 
 
+def capture_context(facts: list[dict[str, Any]], scope: str | None, provider: str) -> str:
+    """The consent receipt at inbound; no historical text may be authorized retroactively."""
+    try:
+        egress_permit(scoped_settings(facts, scope), provider)
+    except PermissionError:
+        return ""
+    history = [(p["key"], p["value"]) for p in facts if p.get("step") == "setting_set"
+               and p.get("key") in SALES_AI_SETTINGS and str(p.get("business_id") or "") == (scope or "")]
+    return hashlib.sha256(json.dumps([scope or "", provider, history], separators=(",", ":")).encode()).hexdigest()
+
+
 def normalize_setting(key: str, value: str) -> str:
     value = value.strip().casefold()
     if key == "sales_ai" and value in {"on", "1", "true", "off", "0", "false"}:
@@ -53,10 +64,12 @@ def normalize_setting(key: str, value: str) -> str:
     raise ValueError("sales_ai: on | off; sales_ai_mode: redacted | standard | no_cloud")
 
 
-def latest_customer_evidence(facts: list[dict[str, Any]], lead_id: str) -> tuple[str, str]:
+def latest_customer_evidence(facts: list[dict[str, Any]], lead_id: str, *, capture: str | None = None) -> tuple[str, str]:
     """The latest inbound only, with an opaque receipt bound to this lead."""
     for fact in reversed(facts):
         if fact.get("step") == "lead_inbound" and fact.get("lead_id") == lead_id:
+            if capture is not None and (not capture or fact.get("ai_capture_context") != capture):
+                return "", ""
             note = str(fact.get("note") or "")
             key = str(fact.get("dedupe_key") or "")
             digest = hashlib.sha256(f"{lead_id}:{key}".encode()).hexdigest() if key else ""
@@ -78,7 +91,7 @@ def review_context(lead: sl.Lead, facts: list[dict[str, Any]], consent_facts: li
     """
     consent = [(p["key"], p["value"]) for p in consent_facts if p.get("step") == "setting_set"
                and p.get("key") in SALES_AI_SETTINGS and str(p.get("business_id") or "") == (scope or "")]
-    text, receipt = latest_customer_evidence(facts, lead.lead_id)
+    text, receipt = latest_customer_evidence(facts, lead.lead_id, capture=capture_context(consent_facts, scope, provider))
     transitions = [(p.get("step"), p.get("event"), p.get("dedupe_key")) for p in facts
                    if p.get("lead_id") == lead.lead_id and p.get("step") in
                    ("lead_added", "lead_event", "lead_reopened", "lead_inbound")]
@@ -88,12 +101,10 @@ def review_context(lead: sl.Lead, facts: list[dict[str, Any]], consent_facts: li
     return hashlib.sha256(json.dumps(material, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
-def prior_source_draft(facts: list[dict[str, Any]], lead_id: str, receipt: str, context: str) -> str:
-    if not receipt:
-        return ""
-    return next((str(f.get("ai_draft_reply") or "") for f in reversed(facts)
-                 if f.get("step") == "lead_note" and f.get("lead_id") == lead_id
-                 and f.get("ai_source_digest") == receipt and f.get("ai_review_context") == context), "")
+def prior_source_draft(facts: list[dict[str, Any]], lead_id: str, receipt: str, context: str) -> dict[str, Any]:
+    latest = next((f for f in reversed(facts) if f.get("step") == "lead_note"
+                   and f.get("lead_id") == lead_id and f.get("ai_review_token")), {})
+    return latest if receipt and latest.get("ai_source_digest") == receipt and latest.get("ai_review_context") == context else {}
 
 
 def review_args(args: tuple[str, ...], facts: list[dict[str, Any]], consent_facts: list[dict[str, Any]],

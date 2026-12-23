@@ -53,3 +53,73 @@ def test_route_is_flagged_and_owner_scoped(monkeypatch):
     monkeypatch.setenv("BAI_WEB_TEAM_ROLES_ENABLED", "1")
     assert http.get("/business-workspace/team").json() == {"staff": []}
     assert seen == {"tenant_id": "t1", "actor_id": "owner-1"}
+
+
+def test_account_consolidation_preview_uses_only_existing_scoped_iam(monkeypatch):
+    from copy import deepcopy
+    from core.admin.roles_read_model import account_consolidation_preview
+
+    def scoped(uid, role, business, tenant="t1"):
+        event = _ev("admin_role_set", uid, role, tenant=tenant)
+        event["payload"]["business_id"] = business
+        return event
+
+    monkeypatch.setenv("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", "1")
+    store = Store([scoped("42", "operator", "b1"), scoped("43", "marketer", "b1"),
+                   scoped("42", "admin", "b2"), scoped("99", "owner", "b2"),
+                   scoped("98", "owner", "b1", "t2")])
+    before = deepcopy(store.events)
+    scope = dict(tenant_id="t1", business_id="b1", source_user_id="42", target_user_id="43")
+    result = account_consolidation_preview(store, **scope)
+    assert result["source_roles"] == ["operator"]
+    assert result["target_roles"] == ["marketer"]
+    assert result["proposed_role_expansion"] == ["operator"]
+    assert result["can_apply"] is False
+    assert "ownership_not_verified" in result["blockers"]
+    assert "nonlocal_access_requires_platform_review" in result["blockers"]
+    assert account_consolidation_preview(store, **scope) == result
+    assert store.events == before
+    for target in ("99", "98", "404"):
+        import pytest
+        with pytest.raises(KeyError, match="account_pair_not_found"):
+            account_consolidation_preview(store, **{**scope, "target_user_id": target})
+    for target in ("42", "043", "４３", "-43"):
+        with pytest.raises(ValueError, match="invalid_account_pair"):
+            account_consolidation_preview(store, **{**scope, "target_user_id": target})
+    store.events.append(scoped("43", "operator", "b1"))
+    changed = account_consolidation_preview(store, **scope)
+    assert changed["proposed_role_expansion"] == []
+    assert changed["preview_fingerprint"] != result["preview_fingerprint"]
+    assert changed["can_apply"] is False
+    monkeypatch.delenv("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", raising=False)
+    with pytest.raises(ValueError, match="scoped_identity_authority_unavailable"):
+        account_consolidation_preview(store, **scope)
+
+
+def test_account_preview_endpoint_rechecks_business_and_refuses_mutation(monkeypatch):
+    from fastapi import HTTPException
+
+    monkeypatch.setenv("BAI_WEB_TEAM_ROLES_ENABLED", "1")
+    monkeypatch.setenv("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", "1")
+    events = [_ev("admin_role_set", uid, "operator") for uid in ("42", "43")]
+    for event in events:
+        event["payload"]["business_id"] = "b1"
+    store = Store(events)
+    def scope(**kw):
+        if kw["request"].headers.get("X-Test-Owner") != "yes":
+            raise HTTPException(403)
+        return SimpleNamespace(actor_id="owner-1"), "t1", "b1"
+    monkeypatch.setattr(routes, "_workspace_scope", scope)
+    router = APIRouter()
+    routes.register_business_workspace_provider_routes(
+        router=router, auth_bundle=None, provider_admin_handlers=ProviderAdminRouteHandlers(customer_event_store=store))
+    app = FastAPI()
+    app.include_router(router)
+    http = TestClient(app)
+    path = "/business-workspace/team/account-consolidation?source_user_id=42&target_user_id=43"
+    assert http.get(path).status_code == 403
+    response = http.get(path + "&business_id=b2&tenant_id=t2", headers={"X-Test-Owner": "yes"})
+    assert response.status_code == 200 and not response.json()["can_apply"]
+    assert http.post(path, headers={"X-Test-Owner": "yes"}).status_code == 405
+    assert http.get(path.replace("43", "99"), headers={"X-Test-Owner": "yes"}).status_code == 404
+    assert len(store.events) == 2

@@ -6,10 +6,10 @@ This module gates access to sensitive resources. It does not choose business
 strategy and must never become a second decision path.
 """
 
-from dataclasses import dataclass, field
 import re
+from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Mapping
+from typing import Mapping
 
 from compliance.data_classification import (
     DataCategory,
@@ -22,7 +22,6 @@ from governance.rbac_contract import AccessRequest, ActorContext, Permission, Re
 from governance.rbac_policy import RbacPolicy
 from governance.role_catalog import RoleCatalog
 
-
 CANON_SECURITY_ACCESS_POLICY = True
 
 # Explicit server-controlled path allowlist; no generic audit-read escalation.
@@ -33,7 +32,7 @@ _SUPPORT_CASE_API_ROUTE = re.compile(
     r"^(?:GET:/platform-support/(?:session|cases)"
     r"|GET:/platform-support/cases/" + _SUPPORT_CASE_ID_PATTERN + r"(?:/history|/access)?"
     r"|POST:/platform-support/cases/" + _SUPPORT_CASE_ID_PATTERN
-    + r"/(?:claim|release|resolve|diagnostics))$"
+    + r"/(?:claim|release|resolve|diagnostics|revoke-access))$"
 )
 
 

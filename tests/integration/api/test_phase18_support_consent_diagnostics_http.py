@@ -139,6 +139,28 @@ def test_consent_claim_operator_diagnostics_audit_and_revocation_on_real_http(tm
         second_grant = client.post(owner_access + "/grant-access", headers=owner,
             json={**grant_body, "idempotency_key": "new-consent"})
         assert second_grant.status_code == 200 and second_grant.json()["active"] is True
+        end_body = {"grant_id": second_grant.json()["grant_id"],
+                    "idempotency_key": "operator-stop"}
+        assert client.post(operator_access + "/revoke-access", headers=owner,
+                           json=end_body).status_code == 403
+        assert client.post(operator_access + "/revoke-access", headers=alien,
+                           json=end_body).status_code == 404
+        assert client.post(operator_access + "/revoke-access", headers=other_operator,
+                           json=end_body).status_code == 409
+        ended = client.post(operator_access + "/revoke-access", headers=support, json=end_body)
+        assert ended.status_code == 200 and ended.json()["reason"] == "revoked"
+        assert client.post(operator_access + "/revoke-access", headers=support,
+                           json=end_body).json() == ended.json()
+        assert client.get(operator_access, headers=support).json()["status"] == "claimed"
+        assert client.post(operator_access + "/diagnostics", headers=support,
+                           json={"idempotency_key": "no-consent"}).status_code == 409
+        assert client.get(owner_access + "/access", headers=owner).json()["entries"][-1]["actor_role"] == "operator"
+        third_grant = client.post(owner_access + "/grant-access", headers=owner,
+            json={**grant_body, "idempotency_key": "fresh-consent"})
+        assert third_grant.status_code == 200 and third_grant.json()["active"]
+        assert client.post(operator_access + "/revoke-access", headers=support,
+                           json=end_body).status_code == 409
+        assert client.get(operator_access + "/access", headers=support).json()["active"]
         resolve = client.post(operator_access + "/resolve", headers=support,
             json={"expected_revision": 2, "idempotency_key": "close"})
         assert resolve.status_code == 200 and resolve.json()["status"] == "resolved"

@@ -378,3 +378,53 @@ def test_ai_review_reference_cannot_cross_business_even_for_dual_owner(flow, mon
                   for b in row if b["callback_data"].endswith(":need"))
     assert "устарел" in flow.run(handle_business_ops_summary, op="cockpit", arg=button, business_id="b")[1]
     assert "потребность ясна" in flow.run(handle_business_ops_summary, op="cockpit", arg=button, business_id="a")[1]
+
+
+@pytest.mark.parametrize("channel", ["telegram", "vk", "max"])
+def test_ingress_consent_receipt_and_reopened_owner_review(flow, monkeypatch, tmp_path, channel):
+    from application.business_flows.projection import flow_payloads
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+    _open_business(flow, "a")
+    monkeypatch.setenv("LLM_PROVIDER", "gigachat")
+    monkeypatch.setenv("BAI_SALES_BUSINESS_SCOPE_REQUIRED", "1")
+    calls = []
+    flow.effects.marketing_llm_complete = lambda **kw: (calls.append(kw) or {"ok": True, "text": json.dumps(GOOD)})
+    handler = partial(handle_sales_pipeline, lead_idempotency_path=str(tmp_path / "ai.jsonl"))
+    def settings(change):
+        flow.run(handle_business_admin, op="setting", arg=change, business_id="a")
+    def message(event, text):
+        flow.env.decision.correlation_id = event
+        handler({"tenant_id":"t1", "business_id":"a", "user_id":"customer", "channel":channel,
+                 "provider_account_id":"managed", "chat_id":"customer", "op":"inbound", "arg":text},
+                flow.effects, flow.env, event_store=flow.store)
+        return flow_payloads(flow.store, tenant_id="t1", event_type="sales_pipeline@v1", business_id="a")[-1]
+    def draft(lead):
+        return flow.run(handler, op="ai", arg=lead, business_id="a")[1]
+
+    settings("sales_ai = on")
+    old = message("1", "Старый приватный текст")
+    settings("sales_ai = off")
+    settings("sales_ai = on")
+    assert "разрешением" in draft(old["lead_id"])
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compat")
+    no_provider = message("2", "Не хранится для внешнего провайдера")
+    assert "note" not in no_provider and "ai_capture_context" not in no_provider
+    monkeypatch.setenv("LLM_PROVIDER", "gigachat")
+    settings("sales_ai_mode = no_cloud")
+    no_cloud = message("3", "Не хранится в режиме no_cloud")
+    assert "note" not in no_cloud
+    settings("sales_ai_mode = redacted")
+    assert "разрешением" in draft(old["lead_id"])
+    fresh = message("4", "Нужна запись, contact@example.org")
+    monkeypatch.setenv("LLM_PROVIDER", "yandexgpt")
+    assert "разрешением" in draft(fresh["lead_id"])
+    assert calls == []
+    monkeypatch.setenv("LLM_PROVIDER", "gigachat")
+    assert "не отправлен клиенту" in draft(fresh["lead_id"])
+    def review():
+        return next(b["callback_data"] for row in flow.effects.sent[-1]["reply_markup"]["inline_keyboard"]
+                    for b in row if b["callback_data"].endswith(":need"))
+    token = review()
+    assert "уже сохранённый" in draft(fresh["lead_id"]) and review() == token
+    assert len(calls) == 1 and "contact@example.org" not in calls[0]["user"]
+    assert flow.effects.sent[-1].get("track_payload") is None

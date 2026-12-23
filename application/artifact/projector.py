@@ -3,8 +3,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+from application.ontology import read_event_fact_rows
 from contracts.artifact import Artifact, ArtifactNotFound, ArtifactStatus
-from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
 
 ARTIFACT_CREATED = "artifact.created"
 ARTIFACT_ARCHIVED = "artifact.archived"
@@ -24,36 +24,9 @@ class ArtifactProjector:
     def _facts(
         self, *, tenant_id: str, business_id: str, artifact_id: str | None = None
     ) -> list[dict[str, object]]:
-        rows: list[dict[str, object]] = []
-        for append_order, event in enumerate(
-            self._events.iter_events(
-                tenant_id=str(tenant_id), start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE
-            )
-        ):
-            envelope = dict(event.get("payload") or {})
-            if str(envelope.get("business_id") or "") != str(business_id):
-                continue
-            fact_type = str(envelope.get("fact_type") or "")
-            entity_id = str(envelope.get("entity_id") or "")
-            if fact_type not in ARTIFACT_FACT_TYPES:
-                continue
-            if artifact_id is not None and entity_id != str(artifact_id):
-                continue
-            rows.append({
-                "fact_id": str(event.get("event_id") or ""),
-                "fact_type": fact_type,
-                "entity_id": entity_id,
-                "event_time_ms": int(envelope.get("event_time_ms") or event.get("timestamp_ms") or 0),
-                "observed_at_ms": int(envelope.get("observed_at_ms") or event.get("timestamp_ms") or 0),
-                "append_order": append_order,
-                "payload": dict(envelope.get("payload") or {}),
-            })
-        rows.sort(
-            key=lambda row: (
-                row["event_time_ms"], row["observed_at_ms"], row["append_order"], row["fact_id"]
-            )
+        return read_event_fact_rows(self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=ARTIFACT_FACT_TYPES, entity_id=artifact_id,
         )
-        return rows
 
     def get(self, *, tenant_id: str, business_id: str, artifact_id: str) -> Artifact:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, artifact_id=artifact_id)

@@ -218,17 +218,17 @@ export function SupportCasesWorkspace({ apiBase, apiKey, getJson, postJson }) {
                   {historyBusy === item.id ? "Загружаем историю…" :
                     caseHistory?.case_id === item.id ? "Скрыть историю" : "Показать историю"}
                 </button>
-                {item.status === "claimed" ? (
+                {(
                   <button type="button" className="ghost" disabled={Boolean(busy)}
                     onClick={() => void accessState(item)}>
                     Проверить диагностический доступ
                   </button>
-                ) : null}
+                )}
                 {diagnosticAccess[item.id] ? (
                   <div aria-label={"Согласие на диагностику " + item.id}>
                     <p>Диагностика: {diagnosticAccess[item.id].active
                       ? "разрешена" : "запрещена"}.
-                      Просмотров: {diagnosticAccess[item.id].total ?? 0} событий аудита.</p>
+                      Событий аудита: {diagnosticAccess[item.id].total ?? 0}.</p>
                     {diagnosticAccess[item.id].active ? (
                       <button type="button" className="ghost" disabled={Boolean(busy)}
                         onClick={() => void changeAccess(item, "revoke")}>
@@ -254,7 +254,7 @@ export function SupportCasesWorkspace({ apiBase, apiKey, getJson, postJson }) {
                       {diagnosticAccess[item.id].entries.map((entry, index) => (
                         <li key={index}>
                           {entry.action === "granted" ? "Согласие выдано" :
-                           entry.action === "revoked" ? "Согласие отозвано" : "Просмотр диагностики"}
+                           entry.action === "revoked" ? (entry.actor_role === "operator" ? "Доступ прекращён оператором" : "Согласие отозвано") : "Просмотр диагностики"}
                           {" · "}{new Date(entry.at_ms).toLocaleString("ru-RU")}
                         </li>
                       ))}

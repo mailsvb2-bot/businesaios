@@ -58,6 +58,14 @@ test("support console rejects owner credentials and processes bounded cases with
         window_hours: 24, counts: { messages: 3, payments: 0, programs: 1, support: 2 },
       });
     }
+    if (req.method() === "POST" && path.endsWith("/cases/" + item.id + "/revoke-access")) {
+      expect(req.postDataJSON().grant_id).toBe("consent-fixture");
+      expect(req.postDataJSON().idempotency_key).toMatch(/^support-diagnostic-/);
+      diagnosticGrant = false;
+      return respond(200, {
+        case_id: item.id, grant_id: "consent-fixture", active: false, reason: "revoked",
+      });
+    }
     if (req.method() === "GET" && path.endsWith("/cases/" + item.id)) {
       return respond(200, item);
     }
@@ -111,6 +119,11 @@ test("support console rejects owner credentials and processes bounded cases with
   await expect(page.getByText(/сообщения — 3/)).toBeVisible();
   await expect(page.getByText(/программы — 1/)).toBeVisible();
   expect(diagnosticViews).toBe(1);
+  await page.getByRole("button", { name: "Прекратить диагностический доступ" }).click();
+  await expect(page.getByText("Диагностический доступ прекращён. Обращение осталось в работе.")).toBeVisible();
+  await expect(page.getByText(/сообщения — 3/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Просмотреть ограниченную диагностику" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Закрыть обращение" })).toBeVisible();
   await page.getByRole("button", { name: "Закрыть обращение" }).click();
   await expect(page.getByText("В очереди нет открытых обращений.")).toBeVisible();
   await expect(page.getByText("Messages are not delivered")).toHaveCount(0);

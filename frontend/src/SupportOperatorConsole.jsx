@@ -304,9 +304,24 @@ export function SupportOperatorConsole({ apiBase }) {
         if (!state?.active || !state.grant_id) {
           throw new Error("Владелец ещё не разрешил диагностику.");
         }
-        const signature = [item.id, item.revision, state.grant_id].join(":");
+        const signature = [item.id, item.revision, state.grant_id, action].join(":");
         if (diagnosticPending.current?.signature !== signature) {
           diagnosticPending.current = { signature, key: "support-diagnostic-" + crypto.randomUUID() };
+        }
+        if (action === "revoke") {
+          const ended = await request(session.key,
+            "/cases/" + encodeURIComponent(item.id) + "/revoke-access",
+            { grant_id: state.grant_id, idempotency_key: diagnosticPending.current.key });
+          if (generation !== epoch.current) return;
+          if (ended?.case_id !== item.id || ended?.grant_id !== state.grant_id ||
+              ended.active !== false || ended.reason !== "revoked") {
+            throw new Error("Прекращение доступа не подтверждено.");
+          }
+          diagnosticPending.current = null;
+          setDiagnosticState((old) => ({ ...old, [item.id]: ended }));
+          setDiagnosticReceipt((old) => ({ ...old, [item.id]: null }));
+          setNotice("Диагностический доступ прекращён. Обращение осталось в работе.");
+          return;
         }
         const receipt = await request(session.key,
           "/cases/" + encodeURIComponent(item.id) + "/diagnostics",
@@ -422,10 +437,16 @@ export function SupportOperatorConsole({ apiBase }) {
                         <p>Согласие: {diagnosticState[item.id].active ? "действует" : "отсутствует"}.</p>
                       ) : null}
                       {diagnosticState[item.id]?.active ? (
+                        <>
                         <button type="button" className="ghost" disabled={Boolean(busy)}
                           onClick={() => void diagnostics(item, "view")}>
                           Просмотреть ограниченную диагностику
                         </button>
+                        <button type="button" className="ghost" disabled={Boolean(busy)}
+                          onClick={() => void diagnostics(item, "revoke")}>
+                          Прекратить диагностический доступ
+                        </button>
+                        </>
                       ) : null}
                       {diagnosticReceipt[item.id] ? (
                         <p>За последние 24 часа: сообщения — {diagnosticReceipt[item.id].counts.messages},

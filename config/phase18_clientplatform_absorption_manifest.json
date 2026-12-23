@@ -251,13 +251,18 @@
       "canonical_owner": null,
       "source_of_truth": null,
       "evidence": [
-        "runtime/business_autonomy/provider_inbound_webhook_service.py"
+        "runtime/business_autonomy/provider_inbound_webhook_service.py",
+        "application/business_flows/sales_ai.py",
+        "application/business_flows/sales_ai_execution.py",
+        "runtime/handler_impl/domains/business_catalog_ops.py",
+        "tests/unit/business_flows/test_sales_ai.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "inventory",
       "pr472_claimed_runtime_dependency_removed": false,
       "integration_missing_evidence": [
-        "clientplatform/application/sales_ai_orchestration.py"
+        "clientplatform/application/sales_ai_orchestration.py",
+        "donor durable automatic inference scheduling and full messenger parity; owner-triggered canonical draft receipt now checked"
       ]
     },
     {
@@ -401,11 +406,18 @@
       "status": "inventory",
       "canonical_owner": null,
       "source_of_truth": null,
-      "evidence": [],
+      "evidence": [
+        "core/admin/roles_read_model.py",
+        "adapters/api/fastapi/business_workspace_provider_routes.py",
+        "frontend/src/OwnerControlWorkspace.jsx",
+        "tests/unit/telegram_p1b/test_p1_27_web_team_roles.py"
+      ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "inventory",
       "pr472_claimed_runtime_dependency_removed": false,
-      "integration_missing_evidence": []
+      "integration_missing_evidence": [
+        "verified ownership of both platform accounts and canonical account-alias/apply authority remain unavailable; scoped read-only readiness preview implemented"
+      ]
     },
     {
       "id": "messaging.broadcast_publication_cohorts",
@@ -456,7 +468,8 @@
       "integration_missing_evidence": [
         "real deployed PostgreSQL multi-process delegated-consent E2E",
         "live support/operator credential issuance and revocation on production",
-        "ClientPlatform support-data migration parity and donor cutover"
+        "ClientPlatform support-data migration parity and donor cutover",
+        "operator self-termination and owner audit readback tested without altering case claim; historical donor-data parity still pending"
       ]
     },
     {
@@ -702,12 +715,17 @@
       "source_of_truth": "canonical retention owner",
       "evidence": [
         "core/retention",
-        "application/partner/registry.py"
+        "application/partner/registry.py",
+        "application/business_flows/retention.py",
+        "runtime/handler_impl/domains/business_catalog_ops.py",
+        "tests/unit/business_flows/test_retention.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "mapped",
       "pr472_claimed_runtime_dependency_removed": false,
-      "integration_missing_evidence": []
+      "integration_missing_evidence": [
+        "paid-customer cohort and deduplicated lead journey implemented; referral and live migrated cohort parity still required"
+      ]
     },
     {
       "id": "messenger.canonical_navigation_parity",

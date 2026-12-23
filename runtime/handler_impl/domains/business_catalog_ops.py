@@ -183,12 +183,14 @@ def _retention(done, st, op, arg, now, *, tenant_id, event_store, business_id=No
     scope = str(business_id or "").strip()
     if not scope:
         return done("Выберите бизнес для просмотра клиентов.")
-    settings = ad.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=scope)).settings
+    rows = lambda kind: projection.flow_rows(event_store, tenant_id=tenant_id, event_type=kind, business_id=scope)
+    admin_rows = rows("business_admin@v1")
+    settings = ad.replay([p for _, p in admin_rows]).settings
     days = int(settings.get("retention_days", "45")) if settings.get("retention_days", "45").isdigit() else 45
     slots = bk.replay(projection.flow_payloads(
         event_store, tenant_id=tenant_id, event_type="bookings@v1", business_id=scope,
     ))
-    cands = rt.candidates(slots, now_ms=now, inactive_days=days)
+    cands = rt.commercial_candidates(slots, admin_rows, rows("sales_pipeline@v1"), now_ms=now, inactive_days=days)
     if op == "retention":
         return done(rt.text(cands, st, inactive_days=days, tenant_id=tenant_id, business_id=scope))
     ch, cand = rt.prepare(st, cands, arg, tenant_id=tenant_id, business_id=scope)
@@ -216,11 +218,12 @@ def _sales_inbound(done, body, env, *, tenant_id, event_store, effects):
     from application.business_flows import sales_inbound as si
     reply = str(body.get("reply") or "Спасибо, сообщение получено.")[:1000]
     scope = str(body.get("business_id") or "").strip() or None
-    settings = sa.scoped_settings(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"), scope) if scope or not active_businesses(event_store, tenant_id=tenant_id) else {}
+    consent = projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1") if scope or not active_businesses(event_store, tenant_id=tenant_id) else []
     account = str(body.get("provider_account_id") or "").strip() if scope else ""
     channel = str(body.get("channel") or "telegram").strip().lower()
     chat = str(body.get("chat_id") or "").strip()
-    ai = settings.get("sales_ai", "off").strip().casefold() in ("on", "1", "true")
+    provider = env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
+    capture = sa.capture_context(consent, scope, provider)
     try:
         fact = si.record_message(
             projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1",
@@ -233,10 +236,12 @@ def _sales_inbound(done, body, env, *, tenant_id, event_store, effects):
             provider_account_id=account or None,
             event_id=str(getattr(env.decision, "correlation_id", "") or getattr(env.decision, "decision_id", "")),
             text=body.get("arg"),
-            ai_allowed=ai,
+            ai_allowed=bool(capture),
         )
     except ValueError:
         fact = None
+    if capture and fact:
+        fact["ai_capture_context"] = capture
     if channel in {"vk", "max"} and scope:
         if not fact or not account:
             return {"ok": True}

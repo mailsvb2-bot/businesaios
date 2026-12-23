@@ -27,6 +27,41 @@ function useGatedView(url, headers, getJson) {
   return [view, error, reload];
 }
 
+function AccountReview({ baseApi, headers, getJson }) {
+  const [source, setSource] = useState("");
+  const [target, setTarget] = useState("");
+  const [plan, setPlan] = useState(null);
+  const [error, setError] = useState("");
+  const generation = useRef(0);
+  useEffect(() => { generation.current++; setPlan(null); setError(""); }, [headers, source, target]);
+  const preview = async (e) => {
+    e.preventDefault();
+    const id = ++generation.current;
+    setPlan(null); setError("");
+    try {
+      const pair = new URLSearchParams({ source_user_id: source.trim(), target_user_id: target.trim() });
+      const response = await getJson(`${baseApi}/business-workspace/team/account-consolidation?${pair}`, headers);
+      if (id === generation.current) setPlan(response);
+    } catch {
+      if (id === generation.current) setError("Проверка недоступна: нужны два действующих сотрудника этого бизнеса.");
+    }
+  };
+  return <form onSubmit={preview}>
+    <h3>Проверка объединения аккаунтов сотрудников</h3>
+    <p>Только предварительный анализ ролей. Аккаунты, клиенты и доступы не изменяются.</p>
+    <label>Исходный ID<input value={source} inputMode="numeric" onChange={e => setSource(e.target.value)} required /></label>
+    <label>Целевой ID<input value={target} inputMode="numeric" onChange={e => setTarget(e.target.value)} required /></label>
+    <button className="ghost" type="submit">Проверить последствия</button>
+    {error && <p role="alert">{error}</p>}
+    {plan && <div role="status"><p>Исходные роли: {plan.source_roles.join(", ")}</p>
+      <p>Целевые роли: {plan.target_roles.join(", ")}</p>
+      <p>Дополнительные роли: {plan.proposed_role_expansion.join(", ") || "нет"}</p>
+      <p>Объединение запрещено: необходимы подтверждение владельца обоих аккаунтов и полномочия платформы.</p>
+      {plan.blockers.includes("nonlocal_access_requires_platform_review") && <p>Необходимо отдельное рассмотрение доступов за пределами бизнеса.</p>}
+    </div>}
+  </form>;
+}
+
 function TeamSection({ baseApi, headers, getJson, postJson }) {
   const [view, error, reload] = useGatedView(`${baseApi}/business-workspace/team`, headers, getJson);
   const [target, setTarget] = useState("");
@@ -72,6 +107,7 @@ function TeamSection({ baseApi, headers, getJson, postJson }) {
           <button type="submit" className="primary">Назначить роль</button>
         </form>
         {result ? <p role="status">{result}</p> : null}
+        <AccountReview baseApi={baseApi} headers={headers} getJson={getJson} />
       </> : null}
     </section>
   );

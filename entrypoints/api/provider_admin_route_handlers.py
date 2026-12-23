@@ -160,6 +160,11 @@ class ProviderAdminRouteHandlers:
                 # action pipeline (DecisionCore + approvals + executor).
                 'change_actions': {'role': 'admin_set_role@v1', 'permission': 'admin_set_perm@v1'},
                 'change_endpoint': '/actions/execute', 'approval_required': True}
+    def preview_account_consolidation(self, *, tenant_id: str, business_id: str, source_user_id: str, target_user_id: str) -> dict[str, Any]:
+        from core.admin.roles_read_model import account_consolidation_preview
+
+        return account_consolidation_preview(self.customer_event_store, tenant_id=tenant_id,
+            business_id=business_id, source_user_id=source_user_id, target_user_id=target_user_id)
     def get_tariff_history(self, *, tenant_id: str, business_id: str) -> dict[str, Any]:
         """P1-29: governed tariff changes of this business (versions, approvals, authors), read-only."""
         from core.admin.read_models.pricing import pricing_change_history

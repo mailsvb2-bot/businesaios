@@ -93,6 +93,32 @@ def business_fact_from_event(event: dict[str, Any]) -> BusinessFactV1:
     )
 
 
+def read_event_fact_rows(event_store: Any, *, tenant_id: str, business_id: str,
+                         fact_types: frozenset[str], entity_id: str | None = None,
+                         source_contract: tuple[str, type[Exception], str] | None = None) -> list[dict[str, Any]]:
+    """Shared, read-only durable fact chronology; domain projectors own meaning and vocabulary."""
+    rows: list[dict[str, Any]] = []
+    for append_order, event in enumerate(event_store.iter_events(
+        tenant_id=str(tenant_id), start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE,
+    )):
+        envelope = dict(event.get("payload") or {})
+        if str(envelope.get("business_id") or "") != str(business_id):
+            continue
+        fact_type, actual_id = str(envelope.get("fact_type") or ""), str(envelope.get("entity_id") or "")
+        if fact_type not in fact_types or (entity_id is not None and actual_id != str(entity_id)):
+            continue
+        if source_contract is not None and str(event.get("source") or "") != source_contract[0]:
+            raise source_contract[1](source_contract[2])
+        rows.append({
+            "fact_id": str(event.get("event_id") or ""), "fact_type": fact_type, "entity_id": actual_id,
+            "event_time_ms": int(envelope.get("event_time_ms") or event.get("timestamp_ms") or 0),
+            "observed_at_ms": int(envelope.get("observed_at_ms") or event.get("timestamp_ms") or 0),
+            "append_order": append_order, "payload": dict(envelope.get("payload") or {}),
+        })
+    rows.sort(key=lambda row: (row["event_time_ms"], row["observed_at_ms"], row["append_order"], row["fact_id"]))
+    return rows
+
+
 class EventFactLifecycleWriter:
     """Shared durable mutation primitive for canonical ontology entities.
 

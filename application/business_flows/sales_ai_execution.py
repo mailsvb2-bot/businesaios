@@ -62,13 +62,15 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
         return send(f"🔒 {exc}")
     receipt = ""
     if not sep:
-        text, receipt = sa.latest_customer_evidence(facts, lead.lead_id)
+        text, receipt = sa.latest_customer_evidence(facts, lead.lead_id, capture=sa.capture_context(consent, scope, provider))
         if not text or not receipt:
-            return send("Последнего доступного сообщения клиента нет. Введите текст: /lead_ai ID | сообщение.")
+            return send("Последнего сообщения с текущим разрешением ИИ нет. Повтор автоматически не отправляется. Введите текст: /lead_ai ID | сообщение.")
         cached = sa.prior_source_draft(facts, lead.lead_id, receipt, context)
-        if cached and is_current():
-            return send(f"🤖 {lead.name}: уже сохранённый черновик (не отправлен клиенту)\n\n{cached}",
-                        None, cp.markup([[("💬 Карточка лида", f"cpm:sales-lead:{lead.lead_id}")]]))
+        if cached.get("ai_draft_reply") and is_current():
+            event = cached.get("ai_review_event")
+            rows = [[(cs.EVENT_LABELS[event], f"cpm:sales-ev:{cached['ai_review_token']}:{event}")]] if event else []
+            rows.append([("💬 Карточка лида", f"cpm:sales-lead:{lead.lead_id}")])
+            return send(f"🤖 {lead.name}: уже сохранённый черновик (не отправлен клиенту)\n\n{cached['ai_draft_reply']}", None, cp.markup(rows))
     clean, redacted = sa.prepare_text(text, mode=mode)
     system, user = sa.prompt(lead, clean)
     if receipt and not reserve_source_draft(idempotency_path, tenant_id, scope, lead.lead_id, receipt):

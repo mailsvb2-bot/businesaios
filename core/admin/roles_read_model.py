@@ -132,3 +132,45 @@ def team_cards(event_store: Any, *, tenant_id: str) -> dict[str, Any]:
               "permissions": sorted(permissions_for(is_platform_admin=False, roles=roles.get(uid, ())) | set(perms.get(uid, ())))}
              for uid in sorted(set(roles) | set(perms))]
     return {"staff": staff, "grantable_roles": sorted(GRANTABLE_ROLES - {"marketing"}), "permissions": sorted(PERMISSIONS)}
+
+
+def account_consolidation_preview(event_store: Any, *, tenant_id: str, business_id: str,
+                                  source_user_id: str, target_user_id: str) -> dict[str, Any]:
+    """Read-only scoped IAM impact, never proof of personhood or merge permission."""
+    import json
+    from hashlib import sha256
+
+    source, target = source_user_id, target_user_id
+    if not tenant_id or not business_id or any(
+        not isinstance(uid, str) or not uid.isascii() or not uid.isdecimal()
+        or uid.startswith("0") or len(uid) > 20 for uid in (source, target)
+    ) or source == target:
+        raise ValueError("invalid_account_pair")
+    if event_store is None or not business_role_bindings_enabled():
+        raise ValueError("scoped_identity_authority_unavailable")
+    grants = role_grants(event_store, tenant_id=tenant_id)
+    # No existence oracle about foreign businesses: both accounts must have
+    # a current, explicit grant here. Legacy unscoped owner defaults do not count.
+    local = [{role for (role, scope), on in grants.get(uid, {}).items()
+              if on and scope == business_id} for uid in (source, target)]
+    if not all(local):
+        raise KeyError("account_pair_not_found")
+    blockers = ["ownership_not_verified", "platform_account_merge_authority_missing"]
+    # Extra permissions are tenant-wide in the current IAM. Never imply that
+    # they or any outside-business grants can be carried into this workspace.
+    if any(on and scope != business_id for uid in (source, target)
+           for (_, scope), on in grants.get(uid, {}).items()) or any(
+        perms_for_user(event_store, tenant_id=tenant_id, user_id=uid) or platform_admin(uid)
+        for uid in (source, target)
+    ):
+        blockers.append("nonlocal_access_requires_platform_review")
+    expansion = sorted(local[0] - local[1])
+    if expansion:
+        blockers.append("access_expansion_requires_review")
+    snapshot = {"source_user_id": source, "target_user_id": target,
+                "source_roles": sorted(local[0]), "target_roles": sorted(local[1]),
+                "proposed_role_expansion": expansion, "blockers": blockers,
+                "can_apply": False, "read_only": True}
+    fingerprint = sha256(json.dumps([tenant_id, business_id, snapshot],
+                                   sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return {**snapshot, "preview_fingerprint": fingerprint}
