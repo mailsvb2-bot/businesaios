@@ -283,7 +283,7 @@ async def test_approval_open_targeted_lookup_is_tenant_scoped(monkeypatch: pytes
 @pytest.mark.asyncio
 async def test_approval_open_targeted_lookup_is_owner_business_scoped(monkeypatch: pytest.MonkeyPatch) -> None:
     class Handler(FakeApprovalLookupHandler):
-        def list_open(self, *, tenant_id: str, resume_limit=None) -> dict[str, object]:
+        def list_open(self, *, tenant_id: str, resume_limit=None, record_scope=None) -> dict[str, object]:
             return {"tenant_id": tenant_id, "records": [], "resume_candidates": []}
         def get(self, *, approval_id: str) -> dict[str, object] | None:
             business_id = "business-2" if approval_id == "cross-business" else "business-1"
@@ -397,7 +397,7 @@ async def test_processed_max_webhook_can_ack_with_plain_http_success(monkeypatch
 async def test_business_scoped_resume_filters_before_limit_and_recovers_legacy_business(monkeypatch: pytest.MonkeyPatch) -> None:
     class ApprovalHandler(FakeApprovalLookupHandler):
         resume_limit = 'unset'
-        def list_open(self, *, tenant_id: str, resume_limit=None) -> dict[str, object]:
+        def list_open(self, *, tenant_id: str, resume_limit=None, record_scope=None) -> dict[str, object]:
             self.resume_limit = resume_limit
             newer = [{'approval_id': f'other-{idx}', 'action_name': 'provider.slack_messaging.message_send', 'business_id': 'other-business', 'resume_ready': True} for idx in range(60)]
             completed = [{'approval_id': f'done-{idx}', 'action_name': 'provider.slack_messaging.message_send', 'business_id': 'business-1', 'subject_fingerprint': f'done-{idx}', 'resume_ready': True} for idx in range(50)]
@@ -430,7 +430,7 @@ async def test_business_scoped_resume_filters_before_limit_and_recovers_legacy_b
 @pytest.mark.asyncio
 async def test_targeted_resume_candidate_survives_actionable_recovery_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     class ApprovalHandler(FakeApprovalLookupHandler):
-        def list_open(self, *, tenant_id: str, resume_limit=None) -> dict[str, object]:
+        def list_open(self, *, tenant_id: str, resume_limit=None, record_scope=None) -> dict[str, object]:
             rows = [{"approval_id": f"new-{idx}", "action_name": "provider.slack_messaging.message_send", "business_id": "business-1", "subject_fingerprint": f"new-{idx}", "resume_ready": True} for idx in range(60)]
             rows.append({"approval_id": "target", "action_name": "provider.slack_messaging.message_send", "business_id": "business-1", "subject_fingerprint": "target", "resume_ready": True})
             return {"tenant_id": tenant_id, "records": [], "resume_candidates": rows}
@@ -463,3 +463,47 @@ async def test_platform_snapshot_refuses_unconfirmed_receipt(monkeypatch, receip
     with pytest.raises(HTTPException) as exc:
         await route.endpoint(FakeRequest())
     assert exc.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_business_owner_approval_list_and_decision_are_isolated(monkeypatch, tmp_path):
+    from entrypoints.api.approval_route_handlers import ApprovalRouteHandlers
+    from governance.approval_store import PersistentApprovalStore
+    from governance.control_plane_audit_log import PersistentGovernanceAuditLog
+
+    handlers = ApprovalRouteHandlers(approval_store=PersistentApprovalStore(tmp_path / 'approvals.json'),
+                                     audit_log=PersistentGovernanceAuditLog(tmp_path / 'audit.jsonl'))
+    def requested(business_id, subject):
+        return handlers.submit(tenant_id='tenant-demo', subject_type='action_execution', subject_id=subject,
+            requested_by='runtime', reason=subject, required_role_groups=((RoleId.OWNER,),),
+            metadata={'approval_resume_context': {'business_id': business_id, 'payload': {'text': subject}}})['approval_id']
+    own = requested('business-1', 'own private message')
+    foreign = requested('business-2', 'other private message')
+    unbound = requested('', 'unbound private message')
+    conflict = handlers.submit(tenant_id='tenant-demo', subject_type='action_execution', subject_id='conflict',
+        requested_by='runtime', reason='conflicting stored scope', required_role_groups=((RoleId.OWNER,),),
+        metadata={'business_id':'business-1', 'approval_resume_context': {'business_id':'business-2'}})['approval_id']
+    router, _ = _build_router(monkeypatch, approval_handlers=handlers)
+    principal = FakePrincipal(roles=(RoleId.OWNER,))
+    principal.metadata = {'business_id': 'business-1'}
+    monkeypatch.setattr(control_plane_routes, 'authorize_request', lambda **_: (FakeRequestContext(), principal))
+    monkeypatch.setattr(control_plane_routes, 'first_role', lambda _: RoleId.OWNER)
+    monkeypatch.setenv('BAI_WEB_DECISION_INBOX_ENABLED', '1')
+    endpoints = {r.path:r.endpoint for r in router.routes}
+    result = await endpoints['/control-plane/approvals/open'](FakeRequest(), business_id='business-2', approval_id=foreign)
+    assert [row['approval_id'] for row in result['records']] == [own]
+    assert result['lookup'] is None and result['count'] == result['history_count'] == 1
+    assert foreign not in str(result) and unbound not in str(result) and conflict not in str(result) and 'other private message' not in str(result)
+    inbox = await endpoints['/control-plane/approvals/owner-inbox'](FakeRequest(), business_id='business-2')
+    assert [card['approval_id'] for card in inbox['cards']] == [own]
+    decide = endpoints['/control-plane/approvals/{approval_id}/decide']
+    for wrong in (foreign, unbound, conflict, 'missing'):
+        with pytest.raises(HTTPException) as exc:
+            await decide(wrong, FakeRequest())
+        assert exc.value.status_code == 404
+    assert handlers.get(approval_id=foreign)['status'] == handlers.get(approval_id=unbound)['status'] == 'requested'
+    assert (await decide(own, FakeRequest()))['status'] == 'approved'
+    # Tenant-level governance can still read its own complete audit scope.
+    del principal.metadata
+    tenant = await endpoints['/control-plane/approvals/open'](FakeRequest())
+    assert set(row['approval_id'] for row in tenant['records']) == {foreign, unbound, conflict}

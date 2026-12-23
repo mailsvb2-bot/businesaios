@@ -108,6 +108,7 @@ def build_approval_request(*, ctx: ActionExecutionContext, impact: ActionImpact,
         metadata={
             'decision_id': decision_id,
             'action_name': ctx.action_name,
+            **({'business_id': _text(ctx.payload.get('business_id'))} if _text(ctx.payload.get('business_id')) else {}),
             'subject_fingerprint': subject_fingerprint,
             'approval_request_fingerprint': request_fingerprint,
             'autonomy_tier': autonomy_tier,
