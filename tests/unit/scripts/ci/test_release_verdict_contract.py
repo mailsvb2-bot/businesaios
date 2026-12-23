@@ -30,6 +30,7 @@ BROWSER_SCENARIOS = (
     ("owner can quote, create and recover a canonical sale without inventing payment", "commercial-sale-journey.spec.js"),
     ("platform directory search is scoped, audited and cleared on revocation", "platform-directory-journey.spec.js"),
     ("owner recovers an existing lesson approval without browser-local IDs or a duplicate send", "program-lesson-recovery.spec.js"),
+    ("owner sees imported history only for the selected customer without overwriting current work", "customer-imported-history.spec.js"),
 )
 
 STEP_SHAPE = json.loads(Path("tests/fixtures/playwright/onboarding-step-shape.json").read_text(encoding="utf-8"))
@@ -255,6 +256,16 @@ def test_release_verdict_rejects_development_browser_evidence(monkeypatch, tmp_p
     verdict = release_verdict(_report_for("release"))
     assert verdict["status"] == "FAIL"
     assert verdict["browser_e2e"]["evidence_status"] == "FAIL"
+
+
+def test_release_verdict_rejects_missing_customer_history_browser_journey(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("BAIOS_CI_TARGET_SHA", "c" * 40)
+    _write_scenario_evidence(monkeypatch, tmp_path, "c" * 40)
+    monkeypatch.setitem(globals(), "BROWSER_SCENARIOS", BROWSER_SCENARIOS[:-1])
+    _write_browser_evidence(tmp_path, "c" * 40)
+    verdict = release_verdict(_report_for("release"))
+    assert verdict["status"] == "FAIL"
+    assert verdict["browser_e2e"]["status"] == "FAIL"
 
 
 def test_release_verdict_rejects_vacuous_browser_evidence(monkeypatch, tmp_path) -> None:
