@@ -196,3 +196,92 @@ def test_two_providers_keep_one_invoice_owner_and_strict_provider_scope():
     assert purchases.invoices.get(
         **scope, invoice_id=orders["XTR"].invoice_id,
     ).paid_minor == 42
+
+
+@pytest.mark.parametrize("dual", [False, True])
+def test_sealed_executor_merchant_assembly_keeps_actual_transport_and_single_purchase_owner(monkeypatch, dual):
+    from runtime.executor_api_support import (
+        build_sealed_commercial_merchant_bundle,
+        build_sealed_dual_commercial_merchant_bundle,
+    )
+
+    # No real network/provider secrets: both assemblies must pass the same
+    # injected transport through the actual sealed client and canonical Billing.
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("BUSINESAIOS_ALLOW_NETWORK", "0")
+    monkeypatch.setenv("YOOKASSA_SHOP_ID", "fixture-shop")
+    monkeypatch.setenv("YOOKASSA_SECRET_KEY", "fixture-only")
+    monkeypatch.setenv("YOOKASSA_API_BASE", "https://api.yookassa.ru")
+    monkeypatch.setenv("YOOKASSA_RETURN_URL", "https://shop.example/return")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "fixture-only")
+    monkeypatch.setenv("TELEGRAM_STARS_SIGNING_KEY", "x" * 32)
+
+    class Transport:
+        def __init__(self):
+            self.payment = {}
+            self.calls = []
+            self.transactions = []
+
+        async def get_json(self, *, url, headers, params, timeout_s):
+            self.calls.append(("GET", url))
+            if url.endswith("/getMe"):
+                return SimpleNamespace(status=200, json={"ok": True, "result": {"id": 987, "is_bot": True}}, text="")
+            assert url == "https://api.yookassa.ru/v3/payments/fixture-payment"
+            assert headers["Authorization"].startswith("Basic ")
+            return SimpleNamespace(status=200, json=dict(self.payment), text="")
+
+        async def post_json(self, *, url, headers, data, timeout_s):
+            self.calls.append(("POST", url))
+            if url.endswith("/createInvoiceLink"):
+                assert data["currency"] == "XTR"
+                self.invoice_payload = data["payload"]
+                return SimpleNamespace(status=200, json={"ok": True, "result": "https://t.me/$fixture"}, text="")
+            if url.endswith("/getStarTransactions"):
+                return SimpleNamespace(status=200, json={"ok": True, "result": {"transactions": self.transactions}}, text="")
+            assert url == "https://api.yookassa.ru/v3/payments"
+            assert headers["Authorization"].startswith("Basic ") and headers["Idempotence-Key"]
+            assert data["amount"] == {"value": "890.00", "currency": "RUB"}
+            self.payment = {
+                "id": "fixture-payment", "status": "pending", "paid": False,
+                "amount": data["amount"], "metadata": data["metadata"],
+                "confirmation": {"confirmation_url": "https://yookassa.ru/checkout/fixture"},
+            }
+            return SimpleNamespace(status=200, json=dict(self.payment), text="")
+
+    scope, events, claims, purchases, program = _environment()
+    transport = Transport()
+    factory = build_sealed_dual_commercial_merchant_bundle if dual else build_sealed_commercial_merchant_bundle
+    kwargs = {"payer_resolver": lambda **kw: 183} if dual else {}
+    bound = factory(purchases=purchases, event_store=events, idempotency_store=claims,
+                    transport=transport, **kwargs)
+    order = purchases.prepare_purchase(
+        **scope, lead_id="lead-a", customer_id="customer-a", program_id=program["id"],
+        offer_id="course", idempotency_key="rub-owner-fixture", currency="RUB",
+    )
+    checkout = bound.checkout.open_checkout(**scope, order_id=order.order_id)
+    assert checkout.external_reference == "fixture-payment"
+    assert bound.checkout.open_checkout(**scope, order_id=order.order_id) == checkout
+    assert transport.calls.count(("POST", "https://api.yookassa.ru/v3/payments")) == 1
+    assert transport.payment["metadata"]["invoice_id"] == order.invoice_id
+    assert bound.settlement.reconcile(**scope, order_id=order.order_id).provider_verified is False
+    transport.payment.update(status="succeeded", paid=True, captured_at="2026-10-14T13:00:00Z")
+    assert bound.settlement.reconcile(**scope, order_id=order.order_id).provider_verified is True
+    assert bound.paid_access.require_access(**scope, program_id=program["id"], customer_id="customer-a") is True
+    if dual:
+        stars = purchases.prepare_purchase(
+            **scope, lead_id="lead-a", customer_id="customer-a", program_id=program["id"],
+            offer_id="course", idempotency_key="xtr-owner-fixture", currency="XTR",
+        )
+        xtr_checkout = bound.checkout.open_checkout(**scope, order_id=stars.order_id)
+        assert xtr_checkout.provider_name == "telegram_stars" and xtr_checkout.currency == "XTR"
+        transport.transactions.append(_transaction(transport.invoice_payload))
+        assert bound.settlement.reconcile(**scope, order_id=stars.order_id).provider_verified is True
+        assert purchases.invoices.get(**scope, invoice_id=stars.invoice_id).paid_minor == 42
+    assert purchases.invoices.get(**scope, invoice_id=order.invoice_id).paid_minor == 89000
+
+    monkeypatch.setenv("YOOKASSA_SECRET_KEY", "")
+    prior = list(transport.calls)
+    with pytest.raises(RuntimeError, match="commercial_merchant_configuration_missing"):
+        factory(purchases=purchases, event_store=events, idempotency_store=claims,
+                transport=transport, **kwargs)
+    assert transport.calls == prior
