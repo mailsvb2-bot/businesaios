@@ -67,7 +67,7 @@ def _native_account_evidence(rows: Rows) -> dict[str, str]:
     from application.business_flows.delivery_routing import CUSTOMER_CONNECTION_TYPES
 
     accounts: dict[str, str] = {}
-    for platform in ("vk", "max"):
+    for platform in ("telegram", "vk", "max"):
         active = [r for r in rows.get("connections", []) if r.get("platform") == platform
                   and r.get("status") == "active" and r.get("connection_type") in CUSTOMER_CONNECTION_TYPES[platform]]
         # Do not silently choose another bot, even for the same provider.
@@ -97,7 +97,8 @@ def _verified_native_inbound_routes(store: Any, *, tenant_id: str, business_id: 
         account = accounts.get(platform)
         subject = str(p.get("customer_id") or "")
         correlation = ev.get("correlation_id") or ev.get("decision_id")
-        if (not account or ev.get("source") != "tracking" or not ev.get("decision_id") or not correlation
+        expected_source = "runtime_effects.track" if platform == "telegram" else "tracking"
+        if (not account or ev.get("source") != expected_source or not ev.get("decision_id") or not correlation
                 or p.get("surface") != "messenger" or str(ev.get("user_id")) != subject or str(p.get("user_id")) != subject
                 or not _decimal_subject(subject) or p.get("provider_account_id") != account):
             continue
@@ -172,23 +173,33 @@ def verified_native_lead_links(rows: Rows, *, store: Any, tenant_id: str, busine
     active_customers = {str(r["id"]) for r in rows.get("customers", []) if r.get("status") == "active"}
     connections = {str(r["id"]): r for r in rows.get("connections", [])}
     routes = {str(r["id"]): r for r in rows.get("messenger_ingress_routes", [])}
+    managed = {str(r["id"]): r for r in rows.get("managed_bots", [])}
     linked, deferred = {}, {}
     seen_targets = {}
     for row in rows.get("clientplatform_sales_leads", []):
         platform, lid, cid = str(row.get("source_kind") or ""), str(row["id"]), str(row["customer_id"])
         opportunity = str(row.get("opportunity_key") or "")
         prefix = f"channel:{platform}:route:"
-        if platform not in ("vk", "max") or not opportunity.startswith(prefix):
+        if platform == "telegram" and opportunity.startswith("managed-bot:"):
+            route_id, sep, tail = opportunity.removeprefix("managed-bot:").partition(":telegram:")
+            subject = tail
+            route = managed.get(route_id, {})
+            route_account = route.get("external_bot_id")
+            expected_source_ref = f"managed_bot:{route_id}"
+        elif platform in ("vk", "max") and opportunity.startswith(prefix):
+            route_id, sep, subject = opportunity[len(prefix):].partition(":")
+            route = routes.get(route_id, {})
+            route_account = route.get("external_route_id")
+            expected_source_ref = f"{platform}:route:{route_id}"
+        else:
             continue  # legacy or non-messenger rows retain the existing historical mapping
         deferred[lid] = "native_route_requires_reconciliation"
-        route_id, sep, subject = opportunity[len(prefix):].partition(":")
-        route = routes.get(route_id, {})
         connection = connections.get(str(route.get("connection_id") or ""), {})
         account = accounts.get(platform)
         if (not sep or not _decimal_subject(subject) or not account or cid not in active_customers
-                or row.get("source_ref") != f"{platform}:route:{route_id}"
+                or row.get("source_ref") != expected_source_ref
                 or route.get("platform") != platform or route.get("status") != "active"
-                or str(route.get("external_route_id") or "") != account
+                or str(route_account or "") != account
                 or connection.get("platform") != platform or connection.get("status") != "active"
                 or str(connection.get("external_account_id") or "") != account):
             continue

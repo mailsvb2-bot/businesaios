@@ -11,6 +11,7 @@ TABLES = (
     "customer_identities",
     "connections",
     "messenger_ingress_routes",
+    "managed_bots",
     "business_offering_prices",
     "booking_slots",
     "business_payments",
@@ -34,6 +35,7 @@ def read_donor(path: str, business_id: str) -> dict[str, list[dict[str, Any]]]:
         projections = {
             "connections": "id,business_id,platform,connection_type,external_account_id,status",
             "messenger_ingress_routes": "id,business_id,connection_id,platform,external_route_id,status",
+            "managed_bots": "id,business_id,connection_id,platform,external_bot_id,status",
         }
         for table, columns in projections.items():
             if table in have:

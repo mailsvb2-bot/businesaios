@@ -618,7 +618,7 @@ def test_cutover_writer_reservation_and_atomic_rollback_then_retry(tmp_path, mon
 
 
 def _native_donor_connection(donor, platform, account, *, status="active"):
-    ctype = "vk_community" if platform == "vk" else "max_personal_bot"
+    ctype = {"vk": "vk_community", "max": "max_personal_bot", "telegram": "telegram_managed_bot"}[platform]
     with sqlite3.connect(donor) as conn:
         conn.execute("DELETE FROM customer_identities")
         conn.execute("INSERT INTO customer_identities VALUES ('native-id','B','c1',?,'77','active')", (platform,))
@@ -645,13 +645,28 @@ def _native_record_contact(store, platform, account, business, *, subject="77"):
         return {"ok": True}
 
     effects.track_event = track
+    if platform == "telegram":
+        # Telegram's real effect records business facts only after an accepted
+        # reply. Keep the actual tracker/provenance; replace transport with a
+        # synthetic accepted send and freeze its event timestamp.
+        from runtime._internal.effects_actions.telegram.messaging_parts.tracking import track_business_event
+
+        event_log = SimpleNamespace(emit=lambda **kw: EventLog(store, tenant="t1").emit(timestamp_ms=1790000000000, **kw))
+        send = effects.send_message
+
+        def accepted_send(**kw):
+            result = send(**kw)
+            track_business_event(SimpleNamespace(event_log=event_log), user_id=kw["user_id"], decision_id=kw["decision_id"],
+                                 correlation_id=kw["correlation_id"], track_event_type=kw["track_event_type"], track_payload=kw["track_payload"])
+            return result
+        effects.send_message = accepted_send
     # This is the production sales action receiving verified webhook metadata;
     # the fixture replaces the signed provider ingress with synthetic values.
     result = handle_sales_pipeline({"tenant_id": "t1", "business_id": business, "user_id": subject,
                                     "op": "inbound", "channel": platform, "provider_account_id": account,
-                                    "chat_id": subject if platform == "vk" else "700", "arg": "Запись"},
+                                    "chat_id": subject if platform in ("vk", "telegram") else "700", "arg": "Запись"},
                                    effects, env, event_store=store)
-    assert result["ok"] and not effects.sent
+    assert result["ok"] and (len(effects.sent) == 1 if platform == "telegram" else not effects.sent)
 
 
 @pytest.mark.parametrize("platform,account", [("vk", "900"), ("max", "901")])
@@ -766,7 +781,7 @@ def test_legacy_connection_metadata_cannot_break_the_existing_read_only_import(t
     assert rows["booking_slots"]
     assert donor.read_bytes() == original
 
-@pytest.mark.parametrize("platform,account", [("vk", "900"), ("max", "901")])
+@pytest.mark.parametrize("platform,account", [("vk", "900"), ("max", "901"), ("telegram", "902")])
 def test_native_sales_cutover_preserves_history_on_exact_live_lead(tmp_path, monkeypatch, platform, account):
     from core.events.log import EventLog
     from runtime.handler_impl.domains.business_flow_ops import handle_sales_pipeline
@@ -781,14 +796,20 @@ def test_native_sales_cutover_preserves_history_on_exact_live_lead(tmp_path, mon
         with sqlite3.connect(donor) as conn:
             conn.execute("ALTER TABLE clientplatform_sales_leads ADD COLUMN opportunity_key")
             conn.execute("ALTER TABLE clientplatform_sales_leads ADD COLUMN source_ref")
+            if platform == "telegram":
+                opportunity, source_ref = "managed-bot:r1:telegram:77", "managed_bot:r1"
+                table, account_col = "managed_bots", "external_bot_id"
+            else:
+                opportunity, source_ref = f"channel:{platform}:route:r1:77", f"{platform}:route:r1"
+                table, account_col = "messenger_ingress_routes", "external_route_id"
             conn.execute("UPDATE clientplatform_sales_leads SET source_kind=?,opportunity_key=?,source_ref=? WHERE id='l1'",
-                         (platform, f"channel:{platform}:route:r1:77", f"{platform}:route:r1"))
-            conn.execute("CREATE TABLE messenger_ingress_routes(id,business_id,connection_id,platform,external_route_id,status,webhook_secret_reference)")
-            conn.execute("INSERT INTO messenger_ingress_routes VALUES ('r1','B','conn',?,?,'active','vault://synthetic-never-read')", (platform,account))
-            conn.execute("INSERT INTO messenger_ingress_routes VALUES ('foreign','OTHER','other',?,'999','active','secret://not-in-snapshot')", (platform,))
+                         (platform, opportunity, source_ref))
+            conn.execute(f"CREATE TABLE {table}(id,business_id,connection_id,platform,{account_col},status,webhook_secret_reference)")
+            conn.execute(f"INSERT INTO {table} VALUES ('r1','B','conn',?,?,'active','vault://synthetic-never-read')", (platform, account))
+            conn.execute(f"INSERT INTO {table} VALUES ('foreign','OTHER','other',?,'999','active','secret://not-in-snapshot')", (platform,))
         source = read_donor(str(donor), "B")
-        assert source["messenger_ingress_routes"] == [{"id":"r1","business_id":"B","connection_id":"conn",
-                                                      "platform":platform,"external_route_id":account,"status":"active"}]
+        assert source[table] == [{"id": "r1", "business_id": "B", "connection_id": "conn",
+                                  "platform": platform, account_col: account, "status": "active"}]
         original = donor.read_bytes()
         args.apply = False
         assert tool.run(args)["deferred_native_leads"] == 1
@@ -841,7 +862,7 @@ def test_native_sales_cutover_preserves_history_on_exact_live_lead(tmp_path, mon
         assert answer["ok"] and "История ClientPlatform" in effects.sent[0]["text"] and "Позвонить" in effects.sent[0]["text"]
         assert donor.read_bytes()==original
         with sqlite3.connect(donor) as conn:
-            conn.execute("UPDATE messenger_ingress_routes SET status='disabled' WHERE id='r1'")
+            conn.execute(f"UPDATE {table} SET status='disabled' WHERE id='r1'")
         snapshot = list(store.iter_events(tenant_id="t1",start_ms=0))
         with pytest.raises(ValueError,match="sales opportunity conflict"):
             tool.run(args,store=store)
