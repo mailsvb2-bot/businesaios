@@ -1686,11 +1686,20 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       <CommercialSalesWorkspace key={"commercial:" + data.tenant_id + ":" + data.business_id}
         apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id}
         businessId={data.business_id} getJson={getJson} postJson={postJson}
-        findFollowupApproval={async (actionId, leadId) => {
-          const snapshot = await refreshOperations();
-          return snapshot.approvals.some((row) => row.approval_id &&
+        findFollowupApproval={async (actionId, leadId, approvalId) => {
+          const snapshot = await refreshOperations(approvalId);
+          const matches = (row) => row?.approval_id &&
+            (!approvalId || row.approval_id === approvalId) &&
             approvalMatchesDraftIdentity(row, data.tenant_id, actionId) &&
-            row.metadata?.approval_completion_context?.sales_followup?.crm_lead_id === leadId);
+            String(row.metadata?.approval_resume_context?.business_id || row.metadata?.business_id || "") === String(data.business_id) &&
+            row.metadata?.approval_completion_context?.sales_followup?.crm_lead_id === leadId;
+          if (approvalId && snapshot.lookup && !matches(snapshot.lookup)) return null;
+          const rows = [...snapshot.approvals, ...(snapshot.lookup ? [snapshot.lookup] : [])].filter(matches);
+          if (!rows.length || new Set(rows.map((row) => row.approval_id)).size !== 1) return null;
+          const row = rows.at(-1);
+          const candidate = snapshot.resumeCandidates.find((item) => item.approval_id === row.approval_id);
+          return { approvalId: row.approval_id, status: String(row.status || "").toLowerCase(),
+            disposition: candidate?.completion_disposition || "unknown" };
         }} />
       </div>
 

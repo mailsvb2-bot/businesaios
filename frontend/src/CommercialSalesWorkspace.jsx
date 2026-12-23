@@ -55,55 +55,119 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFol
   const [assignee, setAssignee] = useState("");
   const [note, setNote] = useState("");
   const [followup, setFollowup] = useState("");
-  const [acceptedFollowup, setAcceptedFollowup] = useState("");
+  // Only opaque identifiers are retained, never message text, recipient data or API keys.
+  const scopeKey = ["crm-followup-v1", work.tenant_id, work.business_id, work.actor_id, lead.lead_id].map(encodeURIComponent).join(":");
+  const [recovery, setRecovery] = useState(() => {
+    try {
+      const row = JSON.parse(sessionStorage.getItem(scopeKey) || "null");
+      return /^lead-work-[a-f0-9]{32}$/.test(row?.key || "") && typeof row.approvalId === "string" && row.approvalId.length <= 200
+        ? row : null;
+    } catch { return null; }
+  });
   const [stage, setStage] = useState(lead.sales_stage || "new");
   const [nextAt, setNextAt] = useState("");
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState(recovery ? "Предыдущую команду нужно сверить. Не создавайте повторно." : "");
+  const [completed, setCompleted] = useState(false);
   const pending = useRef(null);
+  const followupPending = useRef(null);
+  const checking = useRef(false);
   const sending = useRef(false);
-  const checkFollowup = async (key) => {
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const saveRecovery = (value) => {
+    if (!mounted.current) return false;
     try {
-      if (await findFollowupApproval(key, lead.lead_id)) {
-        setStatus("Запрос передан в «Согласования». Сообщение не отправлено.");
+      if (value) sessionStorage.setItem(scopeKey, JSON.stringify(value));
+      else sessionStorage.removeItem(scopeKey);
+      setRecovery(value);
+      return true;
+    } catch {
+      if (value?.accepted) setRecovery(value);
+      setStatus("Не удалось сохранить ключ запроса. Проверьте согласования, повторная отправка заблокирована."); return false;
+    }
+  };
+  const checkFollowup = async (saved) => {
+    if (checking.current) return;
+    checking.current = true;
+    try {
+      const observed = await findFollowupApproval(saved.key, lead.lead_id, saved.approvalId);
+      if (!mounted.current) return;
+      if (observed?.approvalId) {
+        const confirmed = { key: saved.key, approvalId: observed.approvalId, accepted: true };
+        saveRecovery(confirmed);
+        const approved = observed.status === "approved";
+        setCompleted(approved && observed.disposition === "delivered");
+        if (observed.status === "requested") setStatus("Запрос передан в «Согласования». Сообщение не отправлено.");
+        else if (approved && observed.disposition === "delivered") setStatus("Провайдер подтвердил приём сообщения. Это не подтверждение прочтения клиентом.");
+        else if (approved && observed.disposition === "terminal_non_delivery") setStatus("Провайдер подтвердил окончательный отказ. Повтор требует сверки исходной заявки.");
+        else if (["rejected", "cancelled", "expired"].includes(observed.status)) setStatus("Согласование завершено без одобрения. Повтор требует сверки исходной заявки.");
+        else if (observed.status === "approved") setStatus("Согласование подтверждено, приём сообщения провайдером ещё не подтверждён.");
+        else setStatus("Согласование найдено, результат ещё не подтверждён.");
         return;
       }
-    } catch { /* The action was accepted; do not resubmit if the read failed. */ }
-    setStatus("Команда принята, но согласование ещё не подтверждено. Проверьте очередь.");
+    } catch { /* No new action on an unconfirmed read. */ }
+    finally { checking.current = false; }
+    if (!mounted.current) return;
+    setCompleted(false);
+    setStatus("Ключ сохранён для сверки, согласование пока не подтверждено. Проверьте очередь.");
   };
   const run = async (op, data) => {
     if (sending.current) return;
     sending.current = true;
     const signature = JSON.stringify([op, lead.lead_id, data]);
-    if (!pending.current || pending.current.signature !== signature) pending.current = { signature, key: workKey() };
+    const isFollowup = op === "crm_followup";
+    const slot = isFollowup ? followupPending : pending;
+    if (isFollowup && recovery && (recovery.accepted || slot.current?.key !== recovery.key || slot.current?.signature !== signature)) {
+      sending.current = false; setStatus("Сначала проверьте предыдущую команду."); return;
+    }
+    if (!slot.current || slot.current.signature !== signature) slot.current = { signature, key: workKey() };
+    const saved = { key: slot.current.key, approvalId: "", accepted: false };
+    if (isFollowup && !saveRecovery(saved)) { sending.current = false; return; }
     try {
       const outcome = await postJson(apiBase.replace(/\/$/, "") + work.endpoint, {
         action_type: work.action_type,
         payload: { tenant_id: work.tenant_id, user_id: work.actor_id, business_id: work.business_id, channel: "web", op,
           arg: JSON.stringify({ lead_id: lead.lead_id, ...data }) },
-      }, { ...auth, "X-Idempotency-Key": pending.current.key, "X-Action-ID": pending.current.key });
-      if (op === "crm_followup" && outcome?.status === "accepted") {
-        const key = pending.current.key;
-        setAcceptedFollowup(key);
-        setStatus("Команда принята. Проверяем, появилось ли согласование.");
-        await checkFollowup(key);
+      }, { ...auth, "X-Idempotency-Key": slot.current.key, "X-Action-ID": slot.current.key });
+      if (!mounted.current) return;
+      const resultStatus = String(outcome?.status || "").toLowerCase();
+      const reason = outcome?.reason || outcome?.details?.guard_stage;
+      if (isFollowup) {
+        if (resultStatus === "blocked" && reason === "governance_rejected" && !recovery) {
+          if (saveRecovery(null)) slot.current = null;
+          setStatus("Команда отклонена правилами. Согласование не создано."); return;
+        }
+        const accepted = { ...saved, accepted: true };
+        saveRecovery(accepted);
+        setStatus("Проверяем фактическое состояние согласования.");
+        await checkFollowup(accepted);
         return;
       }
-      const ok = String(outcome?.status || "").toLowerCase() === "ok" || outcome?.ok === true;
+      const ok = resultStatus === "ok" || outcome?.ok === true;
       setStatus(ok ? "Сохранено." : `Не сохранено: ${outcome?.reason || outcome?.status || "отказ"}`);
-      pending.current = null;
+      slot.current = null;
       if (ok) onDone();
     } catch (reason) {
-      setStatus("Результат неизвестен: " + (reason?.message || "ошибка сети") + ". Повтор использует тот же ключ.");
+      if (!mounted.current) return;
+      // Only a definitive rejection on the first attempt can clear its key.
+      const http = Number(reason?.httpStatus || 0);
+      if (isFollowup && !recovery && reason?.serverResponded === true && [400, 401, 403, 422].includes(http)) {
+        if (saveRecovery(null)) slot.current = null;
+        setStatus("Команда отклонена сервером. Внешнее действие не подтверждено.");
+      } else setStatus("Результат неизвестен: " + (reason?.message || "ошибка сети") + ". Повтор использует тот же ключ.");
     } finally { sending.current = false; }
   };
   return (
     <div className="recovery-box" aria-label="Работа с лидом">
       {work.ops.includes("crm_followup") && ["telegram", "vk", "max"].includes(lead.channel) ? (
         <form onSubmit={(e) => { e.preventDefault(); if (followup.trim()) void run("crm_followup", { text: followup.trim() }); }}>
-          <label>Сообщение в исходный диалог<textarea value={followup} maxLength={1000} required disabled={Boolean(acceptedFollowup)}
+          <label>Сообщение в исходный диалог<textarea value={followup} maxLength={1000} required disabled={Boolean(recovery)}
             onChange={(e) => setFollowup(e.target.value)} /></label>
-          <button type="submit" className="ghost" disabled={Boolean(acceptedFollowup)}>Запросить согласование</button>
-          {acceptedFollowup ? <button type="button" className="ghost" onClick={() => void checkFollowup(acceptedFollowup)}>Проверить очередь</button> : null}
+          <button type="submit" className="ghost" disabled={Boolean(recovery && (recovery.accepted || followupPending.current?.key !== recovery.key))}>Запросить согласование</button>
+          {recovery ? <button type="button" className="ghost" onClick={() => void checkFollowup(recovery)}>Проверить очередь</button> : null}
+          {completed ? <button type="button" className="ghost" onClick={() => {
+            if (saveRecovery(null)) { followupPending.current = null; setFollowup(""); setCompleted(false); setStatus(""); }
+          }}>Подготовить новое сообщение</button> : null}
         </form>
       ) : null}
       {work.ops.includes("crm_take") ? <>

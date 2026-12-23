@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 // Browser contract fixture only. The canonical payment/store HTTP implementation
 // is independently covered by Python integration tests; this is NOT live PSP proof.
-test("owner can quote, create and recover a canonical sale without inventing payment", async ({ page }, info) => {
-  const suffix = info.project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+async function exerciseSale(page, info, finalApproval) {
+  const suffix = info.project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-" + finalApproval;
   await page.goto("/");
   await page.getByLabel("Название бизнеса").fill("Commercial E2E " + suffix);
   await page.getByLabel("Email владельца").fill("sales-" + suffix + "@example.test");
@@ -48,6 +48,8 @@ test("owner can quote, create and recover a canonical sale without inventing pay
   let reconcileAttempts = 0;
   let capturedAuthorization = 0;
   const followupKeys = [];
+  let approvalStatus = "requested";
+  let lookupForeign = false;
   const json = (route, body, status = 200) => route.fulfill({
     status, contentType: "application/json", body: JSON.stringify(body)
   });
@@ -73,16 +75,25 @@ test("owner can quote, create and recover a canonical sale without inventing pay
   });
   await page.route("**/api/control-plane/approvals/open?*", async (route) => {
     const owner = await ownerReady;
-    const records = followupKeys.length < 2 ? [] : [{
-      approval_id: "approval-fixture",
+    const row = {
+      approval_id: "approval-fixture", status: approvalStatus,
       metadata: {
         decision_id: "api-command:" + owner.tenant_id + ":" + followupKeys[0],
         action_name: "provider.telegram_bot.message_send",
         approval_resume_context: { business_id: owner.business_id },
         approval_completion_context: { sales_followup: { crm_lead_id: lead.lead_id } }
       }
-    }];
-    return json(route, { records });
+    };
+    const exact = new URL(route.request().url()).searchParams.get("approval_id");
+    const records = followupKeys.length < 2 || approvalStatus !== "requested" ? [] : [row];
+    const lookup = exact === row.approval_id ? (lookupForeign ? {
+      ...row, metadata: { ...row.metadata, approval_completion_context: { sales_followup: { crm_lead_id: "other-lead" } } }
+    } : row) : null;
+    const resume_candidates = approvalStatus === "approved" ? [{
+      approval_id: row.approval_id, action_name: row.metadata.action_name,
+      business_id: owner.business_id, resume_ready: true, completion_disposition: "delivered"
+    }] : [];
+    return json(route, { records, lookup, resume_candidates });
   });
   await page.route("**/api/business-workspace/commercial/**", async (route) => {
     const owner = await ownerReady;
@@ -171,6 +182,31 @@ test("owner can quote, create and recover a canonical sale without inventing pay
   await expect(work.getByRole("status")).toContainText("Сообщение не отправлено");
   expect(followupKeys).toEqual([followupKeys[0], followupKeys[0]]);
   expect(followupKeys[0]).toBeTruthy();
+  expect(await page.evaluate(() => Object.values(sessionStorage).some((value) => value.includes("Уточнить удобное время")))).toBe(false);
+  // Closing and reopening the lead must reconcile the previous request,
+  // not create a new command. No message content is persisted in the browser.
+  await leadButton.click();
+  await expect(work).toHaveCount(0);
+  await leadButton.click();
+  await expect(work.getByLabel("Сообщение в исходный диалог")).toHaveValue("");
+  await expect(approve).toBeDisabled();
+  approvalStatus = finalApproval === "delivered" ? "approved" : "rejected";
+  lookupForeign = true;
+  await work.getByRole("button", { name: "Проверить очередь" }).click();
+  await expect(work.getByRole("status")).toContainText("согласование пока не подтверждено");
+  lookupForeign = false;
+  await work.getByRole("button", { name: "Проверить очередь" }).click();
+  if (finalApproval === "delivered") {
+    await expect(work.getByRole("status")).toContainText("Провайдер подтвердил приём сообщения");
+    await expect(approve).toBeDisabled();
+    await work.getByRole("button", { name: "Подготовить новое сообщение" }).click();
+    await expect(work.getByLabel("Сообщение в исходный диалог")).toBeEnabled();
+  } else {
+    await expect(work.getByRole("status")).toContainText("Согласование завершено без одобрения");
+    await expect(approve).toBeDisabled();
+  }
+  expect(followupKeys).toHaveLength(2);
+  if (finalApproval === "delivered") return;
   await leadButton.click();
   const submit = panel.getByRole("button", { name: "Создать заказ и счёт" });
   await expect(submit).toBeDisabled();
@@ -223,4 +259,13 @@ test("owner can quote, create and recover a canonical sale without inventing pay
     [...Object.entries(localStorage), ...Object.entries(sessionStorage)]
       .some(([key, value]) => (key + value).includes("ak_")));
   expect(leaked).toBe(false);
+}
+test("owner can quote, create and recover a canonical sale without inventing payment", async ({ page, browser }, info) => {
+  await exerciseSale(page, info, "rejected");
+  // The second owner needs a new signed browser session with the same device
+  // profile. A new tab in the previous context inherits its owner cookies.
+  const { viewport, userAgent, deviceScaleFactor, isMobile, hasTouch } = info.project.use;
+  const second = await browser.newContext({ baseURL: new URL(page.url()).origin, viewport, userAgent, deviceScaleFactor, isMobile, hasTouch });
+  try { await exerciseSale(await second.newPage(), info, "delivered"); }
+  finally { await second.close(); }
 });
