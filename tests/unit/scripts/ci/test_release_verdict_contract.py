@@ -29,6 +29,7 @@ BROWSER_SCENARIOS = (
     ("owner creates and publishes a multi-lesson program through the canonical catalog", "program-publication-journey.spec.js"),
     ("owner can quote, create and recover a canonical sale without inventing payment", "commercial-sale-journey.spec.js"),
     ("platform directory search is scoped, audited and cleared on revocation", "platform-directory-journey.spec.js"),
+    ("owner recovers an existing lesson approval without browser-local IDs or a duplicate send", "program-lesson-recovery.spec.js"),
 )
 
 STEP_SHAPE = json.loads(Path("tests/fixtures/playwright/onboarding-step-shape.json").read_text(encoding="utf-8"))
