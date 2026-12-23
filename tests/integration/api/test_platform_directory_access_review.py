@@ -115,3 +115,78 @@ def test_platform_directory_uses_canonical_membership_and_never_grants_access(tm
                 assert denied.status_code == 503 and "matches" not in denied.json()
             keys.revoke(op_record.key_id)
             assert lookup(operator, query_kind="business_name", query="Studio").status_code == 401
+
+
+def test_business_approval_http_does_not_expose_or_decide_another_business(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from entrypoints.api.approval_route_handlers import ApprovalRouteHandlers
+    from entrypoints.api.provider_admin_route_handlers import ProviderAdminRouteHandlers
+    from governance.approval_store import PersistentApprovalStore
+    from governance.control_plane_audit_log import PersistentGovernanceAuditLog
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('BAI_WEB_DECISION_INBOX_ENABLED', '1')
+    registry = InMemoryTenantRegistry((TenantRecord(tenant_id='shared-tenant', display_name='Shared'),))
+    policies = InMemoryTenantPolicyStore()
+    policies.save(replace(_bundle('shared-tenant'), quotas={'api_requests_per_hour': 100}))
+    keys = PersistentApiKeyStore(path=tmp_path / 'keys.json', pepper='test-pepper')
+    policy = ApiKeyPolicy(store=keys)
+    _, owner_a = policy.issue_owner_session(tenant_id='shared-tenant', business_id='studio-a', subject='owner-a')
+    _, owner_b = policy.issue_owner_session(tenant_id='shared-tenant', business_id='studio-b', subject='owner-b')
+    security = ApiSecurityOwnerBundle.default(audit_path=tmp_path / 'security.jsonl').api_surface_guard
+    auth = AuthDependencyBundle(auth_policy=CompositeAuthPolicy(api_key_policy=policy), security_guard=security)
+    handlers = ApprovalRouteHandlers(approval_store=PersistentApprovalStore(tmp_path/'approvals.json'),
+                                     audit_log=PersistentGovernanceAuditLog(tmp_path/'approvals-audit.jsonl'))
+    def request(business, message):
+        return handlers.submit(tenant_id='shared-tenant', subject_type='action_execution', subject_id=message,
+                               requested_by='runtime', reason=message, required_role_groups=((RoleId.OWNER,),),
+                               metadata={'approval_resume_context': {'business_id': business, 'payload': {'text':message}}})['approval_id']
+    id_a, id_b, unknown = request('studio-a','lesson A'), request('studio-b','foreign lesson B'), request('','unbound old request')
+    router = APIRouter()
+    register_control_plane_routes(router=router, auth_bundle=auth, authz_bundle=AuthzDependencyBundle.default(),
+        tenant_guard=TenantRouteGuard(tenant_registry=registry, require_active_tenant=True, security_guard=security),
+        rate_limit_bundle=RateLimitDependencyBundle(tenant_quota_guard=TenantQuotaGuard(policy_store=policies)),
+        audit_handlers=None, approval_handlers=handlers, admin_handlers=None, connector_admin_handlers=None,
+        provider_admin_handlers=ProviderAdminRouteHandlers(service_factory=lambda **_: SimpleNamespace()),
+        metrics_handlers=None, webhook_handlers=None, queue_ops_handlers=None,
+        security_guard=ControlPlaneSecurityGuard(security_guard=security))
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app, base_url='https://testserver') as client:
+        a, b = {'X-API-Key': owner_a}, {'X-API-Key': owner_b}
+        path = '/control-plane/approvals/open'
+        r = client.get(path, headers=a, params={'business_id':'studio-b','approval_id':id_b})
+        assert r.status_code == 200, r.text
+        assert [x['approval_id'] for x in r.json()['records']] == [id_a]
+        assert r.json()['lookup'] is None and r.json()['history_count'] == 1
+        assert id_b not in r.text and unknown not in r.text and 'foreign lesson B' not in r.text
+        inbox = client.get('/control-plane/approvals/owner-inbox', headers=b)
+        assert inbox.status_code == 200, inbox.text
+        assert [x['approval_id'] for x in inbox.json()['cards']] == [id_b]
+        def decide(key, approval, idem):
+            return client.post(f'/control-plane/approvals/{approval}/decide', headers={**key,'X-Idempotency-Key':idem}, json={'outcome':'approve','rationale':'synthetic'})
+        denied = decide(a,id_b,'denied-b')
+        assert denied.status_code == 404, denied.text
+        assert handlers.get(approval_id=id_b)['status'] == 'requested'
+        allowed = decide(b,id_b,'allowed-b')
+        assert allowed.status_code == 200 and allowed.json()['status'] == 'approved', allowed.text
+        assert handlers.get(approval_id=id_a)['status'] == 'requested'
+        resumed = []
+        def synthetic_resume(self, *, tenant_id, approval_id, resolve_only=False):
+            assert not resolve_only
+            resumed.append((tenant_id, approval_id))
+            return {'synthetic': True, 'approval_id': approval_id}
+        monkeypatch.setattr(ProviderAdminRouteHandlers, 'resume_approved_message', synthetic_resume)
+        resume_path = '/control-plane/provider-runtime/approval-resume'
+        denied_resume = client.post(resume_path, headers={**a,'X-Idempotency-Key':'resume-foreign'}, json={'approval_id':id_b})
+        assert denied_resume.status_code == 404 and resumed == [], denied_resume.text
+        allowed_resume = client.post(resume_path, headers={**b,'X-Idempotency-Key':'resume-own'}, json={'approval_id':id_b})
+        assert allowed_resume.status_code == 200 and resumed == [('shared-tenant',id_b)], allowed_resume.text
+        submitted = client.post('/control-plane/approvals/submit', headers={**a, 'X-Idempotency-Key':'scoped-submit'},
+            json={'subject_type':'change','subject_id':'owner-change','reason':'synthetic request','business_id':'studio-b',
+                  'required_role_groups':[['owner']]})
+        assert submitted.status_code == 200, submitted.text
+        assert submitted.json()['metadata']['business_id'] == 'studio-a'
+        hidden = client.get(path, headers=b, params={'approval_id':submitted.json()['approval_id']})
+        assert hidden.status_code == 200 and hidden.json()['lookup'] is None, hidden.text
