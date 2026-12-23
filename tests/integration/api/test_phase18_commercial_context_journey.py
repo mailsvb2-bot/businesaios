@@ -472,7 +472,7 @@ def test_program_completion_preserves_canonical_provider_receipt_lineage():
 
 
 @pytest.mark.parametrize("channel,route", [("telegram", "123"), ("vk", "123"), ("max", "197")])
-@pytest.mark.parametrize("cancel", [None, "optout", "incoming", "alias_incoming"])
+@pytest.mark.parametrize("cancel", [None, "optout", "incoming", "alias_incoming", "owner_rejected"])
 @pytest.mark.parametrize("origin", ["crm", "scheduled"])
 def test_web_crm_submits_real_provider_approval(tmp_path, monkeypatch, channel, route, cancel, origin):
     import json
@@ -557,7 +557,7 @@ def test_web_crm_submits_real_provider_approval(tmp_path, monkeypatch, channel, 
     base = {**scope, "user_id": "owner-a", "op": "crm_followup", "channel": "web"}
     def execute(lead, text):
         payload = {**base, "arg": json.dumps({"lead_id": lead, "text": text})}
-        decision = SimpleNamespace(decision_id="crm-request", correlation_id="crm-request",
+        decision = SimpleNamespace(decision_id=f"crm-request-{now}", correlation_id=f"crm-request-{now}",
                                    action="sales_pipeline@v1", payload=payload)
         result = handle_sales_pipeline(payload, effects, SimpleNamespace(decision=decision),
             event_store=events, now_ms=now, lead_idempotency_path=str(tmp_path / "claims.jsonl"))
@@ -573,7 +573,7 @@ def test_web_crm_submits_real_provider_approval(tmp_path, monkeypatch, channel, 
     else:
         def owner_op(op, arg, at):
             payload = {**base, "op": op, "arg": arg}
-            decision = SimpleNamespace(decision_id="scheduled-" + op, correlation_id="scheduled-" + op,
+            decision = SimpleNamespace(decision_id=f"scheduled-{op}-{at}", correlation_id=f"scheduled-{op}-{at}",
                                        action="sales_pipeline@v1", payload=payload)
             result = handle_sales_pipeline(payload, effects, SimpleNamespace(decision=decision),
                 event_store=events, now_ms=at, lead_idempotency_path=str(tmp_path / "claims.jsonl"))
@@ -586,6 +586,40 @@ def test_web_crm_submits_real_provider_approval(tmp_path, monkeypatch, channel, 
         completion = approval.request.metadata.get("approval_completion_context", {}).get("sales_followup")
         assert completion and completion["lead_id"] == "native" and not completion.get("crm_lead_id")
     assert sent == enqueued == []
+    if cancel == "owner_rejected":
+        from governance.approval_contract import ApprovalStatus
+        monkeypatch.setattr("governance.approval_store.build_default_approval_store", lambda: store)
+        old_id = approval_id
+        rejected = workflow.evaluate(ApprovalDecision(approval_id=old_id, tenant_id=scope["tenant_id"],
+            actor_id="owner-reviewer", role_id=RoleId.OWNER, outcome=ApprovalOutcome.REJECT, rationale="not this message"))
+        assert rejected.status is ApprovalStatus.REJECTED
+        old_handler = ProviderAdminRouteHandlers(service_factory=lambda **_: Service(), customer_event_store=events,
+            decision_loader=lambda **_: SimpleNamespace(decision=archived), approval_store_factory=lambda: store)
+        with pytest.raises(RuntimeError, match="provider_approval_not_approved"):
+            old_handler.resume_approved_message(tenant_id=scope["tenant_id"], approval_id=old_id)
+        assert sent == enqueued == []
+        now += 60_000
+        # A new owner intent, never an automatic retry of the rejected one.
+        if origin == "crm":
+            result, archived = execute("verified", "New explicit follow-up")
+            assert result["ok"] and result["approval_id"] != old_id, result
+            approval_id = result["approval_id"]
+        else:
+            owner_op("followup_dispatch", "", now)
+            _, _ = owner_op("followup_plan", "1 | 1 | New explicit follow-up", now)
+            now += 3_600_001
+            _, archived = owner_op("followup_dispatch", "", now)
+            fresh, = store.list_open(tenant_id=scope["tenant_id"])
+            approval_id = fresh.request.approval_id
+            assert approval_id != old_id
+        assert sent == enqueued == []
+        assert store.get(old_id).status is ApprovalStatus.REJECTED
+        declined = [e["payload"] for e in events if e.get("event_type") == "sales_pipeline@v1" and e["payload"].get("step") == "followup_declined"]
+        assert len(declined) == 1 and declined[0]["approval_id"] == old_id
+        cancel = None
+        expected_text = "New explicit follow-up"
+    else:
+        expected_text = "Approved test follow-up"
     workflow.evaluate(ApprovalDecision(approval_id=approval_id, tenant_id=scope["tenant_id"],
         actor_id="owner-reviewer", role_id=RoleId.OWNER, outcome=ApprovalOutcome.APPROVE, rationale="verified"))
     handler = ProviderAdminRouteHandlers(service_factory=lambda **_: Service(), customer_event_store=events,
@@ -629,6 +663,7 @@ def test_web_crm_submits_real_provider_approval(tmp_path, monkeypatch, channel, 
     assert len(sent) == (0 if cancel else 1)
     if not cancel:
         assert sent[0]["payload"]["peer_id" if channel == "vk" else "chat_id"] == route
+        assert (sent[0]["payload"].get("message") or sent[0]["payload"].get("text")) == expected_text
     if origin == "scheduled":
         owner_op("followup_dispatch", "", now)
         from application.business_flows import sales as sales_projection

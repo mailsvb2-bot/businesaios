@@ -2,6 +2,7 @@
 import hashlib
 import json
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from uuid import uuid4
 
@@ -74,7 +75,8 @@ def outcome(delivery):
             meta.get("delivery_finalized") is True or meta.get("provider_status") == "live_executed"):
         return {"step": "followup_settled", "delivery_ref": ref, "delivery_key": key}
     return {"step": "followup_pending", "delivery_key": key,
-            "reason": str(meta.get("mode") or meta.get("reason") or "acceptance_unknown")[:80]}
+            "reason": str(meta.get("mode") or meta.get("reason") or "acceptance_unknown")[:80],
+            **({"approval_id": str(meta["approval_id"])} if meta.get("mode") == "approval_required" and meta.get("approval_id") else {})}
 
 
 def receipt_outcome(receipt, *, tenant_id, business_id, recipient, delivery_key):
@@ -93,6 +95,37 @@ def receipt_outcome(receipt, *, tenant_id, business_id, recipient, delivery_key)
     if not ref or ref == delivery_key:
         return None
     return {"step": "followup_settled", "delivery_ref": ref, "delivery_key": delivery_key}
+
+
+def declined_approval(lead, tenant_id, business_id, approvals):
+    from governance.approval_contract import ApprovalStatus
+
+    expected = {"lead_id": lead.lead_id, "followup_id": lead.followup_pending_id, "delivery_key": lead.followup_pending_key, "recipient": lead.followup_pending_recipient}
+    channel, account, conversation = lead.followup_pending_route
+    route = native_context(channel, business_id, expected["recipient"], conversation, account).get("_provider_native", {})
+    if not all(expected.values()) or not route:
+        return None
+    matches = []
+    for record in approvals:
+        meta = record.request.metadata
+        resume, completion = meta.get("approval_resume_context"), meta.get("approval_completion_context")
+        binding = completion.get("sales_followup") if isinstance(completion, Mapping) else None
+        if not isinstance(resume, Mapping) or not isinstance(binding, Mapping):
+            continue
+        provider = resume.get("provider_key")
+        if record.request.tenant_id == tenant_id and resume.get("business_id") == business_id and all(binding.get(key) == value for key, value in expected.items()):
+            # A matching but malformed or nonterminal record is also ambiguity.
+            payload = resume.get("payload")
+            if (provider != route["provider_key"] or resume.get("operation") != "message_send"
+                    or meta.get("action_name") != f"provider.{provider}.message_send" or not isinstance(payload, Mapping)
+                    or str(payload.get("provider_account_id") or "") != account
+                    or str(payload.get("peer_id" if channel == "vk" else "chat_id") or "") != conversation):
+                return None
+            matches.append(record)
+    if len(matches) != 1 or matches[0].status not in {ApprovalStatus.REJECTED, ApprovalStatus.CANCELLED, ApprovalStatus.EXPIRED}:
+        return None
+    record = matches[0]
+    return {"step": "followup_declined", "delivery_key": lead.followup_pending_key, "approval_id": record.request.approval_id, "reason": record.status.value}
 
 
 def crm_followup_target(event_store, *, scope, lead_id, leads):
@@ -239,9 +272,21 @@ def dispatch_sales_followups(done, st, op, arg, now, *, body, effects, env, tena
     scope = str(body.get("business_id") or "").strip()
     coords = {"tenant_id": tenant_id, "business_id": scope}
 
-    def reconciled(key, recipient):
-        return receipt_outcome(get_receipt(key), tenant_id=tenant_id,
-            business_id=scope, recipient=recipient, delivery_key=key)
+    approvals = None
+    def reconciled(lead, key, recipient):
+        nonlocal approvals
+        receipt = get_receipt(key)
+        if receipt is not None:
+            return receipt_outcome(receipt, tenant_id=tenant_id, business_id=scope, recipient=recipient, delivery_key=key)
+        if not lead.followup_pending_id:
+            return None
+        if approvals is None:
+            from governance.approval_store import build_default_approval_store
+            try:
+                approvals = build_default_approval_store().list_for_tenant(tenant_id=tenant_id)
+            except Exception:
+                approvals = ()  # Unavailable authority is not proof of non-delivery.
+        return declined_approval(lead, tenant_id, scope, approvals)
 
     def record(lead_id, followup_id, recipient, fact):
         return effects.track_event(decision_id=env.decision.decision_id,
@@ -251,12 +296,16 @@ def dispatch_sales_followups(done, st, op, arg, now, *, body, effects, env, tena
                 "tenant_id": tenant_id, "user_id": recipient, **fact})
 
     # Read-only at the provider boundary. Never resend an uncertain operation.
-    if op == "followup_dispatch" and scope:
+    if scope and op in {"followup_dispatch", "crm_followup", "followup_plan", "followup"}:
+        settled = False
         for lead in st.leads.values():
             if lead.followup_pending_id and lead.followup_pending_key and lead.followup_pending_recipient:
-                fact = reconciled(lead.followup_pending_key, lead.followup_pending_recipient)
+                fact = reconciled(lead, lead.followup_pending_key, lead.followup_pending_recipient)
                 if fact is not None:
-                    record(lead.lead_id, lead.followup_pending_id, lead.followup_pending_recipient, fact)
+                    saved = record(lead.lead_id, lead.followup_pending_id, lead.followup_pending_recipient, fact)
+                    settled |= isinstance(saved, dict) and saved.get("ok") is True
+        if settled:
+            st = sl.replay(flow_payloads(event_store, **coords, event_type="sales_pipeline@v1"))
 
     approval = {}
 
@@ -289,7 +338,7 @@ def dispatch_sales_followups(done, st, op, arg, now, *, body, effects, env, tena
         if not isinstance(started, dict) or started.get("ok") is not True:
             return "pending"
         if not may_send:
-            fact = reconciled(delivery_key, lead.customer_id)
+            fact = reconciled(lead, delivery_key, lead.customer_id)
             saved = record(*identity, fact) if fact is not None else None
             return "settled" if isinstance(saved, dict) and saved.get("ok") is True else "pending"
         try:
@@ -299,14 +348,13 @@ def dispatch_sales_followups(done, st, op, arg, now, *, body, effects, env, tena
                 channel=lead.source, track_payload=route)
         except Exception:
             delivery = None
-        meta = delivery.get("meta", {}) if isinstance(delivery, dict) else {}
-        if meta.get("mode") == "approval_required" and meta.get("approval_id"):
-            approval["approval_id"] = str(meta["approval_id"])
         fact = outcome(delivery)
         if fact.get("delivery_key") != delivery_key:
             fact = {"step": "followup_pending", "reason": "receipt_key_unconfirmed",
                     "delivery_key": delivery_key}
         saved = record(*identity, fact)
+        if fact.get("approval_id") and isinstance(saved, dict) and saved.get("ok") is True:
+            approval["approval_id"] = fact["approval_id"]
         return "settled" if (fact["step"] == "followup_settled" and
                              isinstance(saved, dict) and saved.get("ok") is True) else "pending"
 

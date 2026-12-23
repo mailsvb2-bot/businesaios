@@ -57,6 +57,7 @@ class Lead:
     followup_pending_reason: str = ""
     followup_pending_key: str = ""
     followup_pending_recipient: str = ""
+    followup_pending_route: tuple[str, str, str] = ("", "", "")
     followup_route_block: str = ""  # conflict is permanent for the plan; busy is derived on replay
 
 
@@ -175,18 +176,21 @@ def replay(payloads: list[dict[str, Any]]) -> State:
             st.leads[lid] = replace(lead, followup_pending_id=lead.followup_id,
                                     followup_pending_reason="execution_reserved",
                                     followup_pending_key=str(p.get("delivery_key") or ""),
-                                    followup_pending_recipient=str(p.get("recipient") or lead.customer_id))
+                                    followup_pending_recipient=str(p.get("recipient") or lead.customer_id),
+                                    followup_pending_route=(lead.source, lead.provider_account_id, lead.conversation_ref))
         elif step == "followup_pending" and lead.followup_pending_id == p.get("followup_id"):
             key = str(p.get("delivery_key") or "")
             if lead.followup_pending_key and key and key != lead.followup_pending_key:
                 continue
             st.leads[lid] = replace(lead, followup_pending_reason=str(p.get("reason") or "acceptance_unknown"),
                                     followup_pending_key=lead.followup_pending_key or key)
-        elif step == "followup_settled" and lead.followup_pending_id == p.get("followup_id"):
+        elif step in ("followup_settled", "followup_declined") and lead.followup_pending_id == p.get("followup_id"):
             ref, key = p.get("delivery_ref"), p.get("delivery_key")
-            if ref and ref != key and (not lead.followup_pending_key or lead.followup_pending_key == key):
+            accepted = step == "followup_settled" and ref and ref != key and (not lead.followup_pending_key or lead.followup_pending_key == key)
+            declined = step == "followup_declined" and key and key == lead.followup_pending_key and p.get("approval_id") and p.get("reason") in {"rejected", "cancelled", "expired"}
+            if accepted or declined:
                 st.leads[lid] = _stop_followup(lead, followup_pending_id="", followup_pending_reason="",
-                                              followup_pending_key="", followup_pending_recipient="")
+                                              followup_pending_key="", followup_pending_recipient="", followup_pending_route=("", "", ""))
         elif step == "followup_planned":
             if lead.followup_pending_id or (lead.followup_id and p.get("crm_followup_lead_id")):
                 continue

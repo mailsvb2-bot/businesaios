@@ -1686,9 +1686,11 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       <CommercialSalesWorkspace key={"commercial:" + data.tenant_id + ":" + data.business_id}
         apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id}
         businessId={data.business_id} getJson={getJson} postJson={postJson}
-        findFollowupApproval={async (actionId, leadId, approvalId) => {
+        findFollowupApproval={async (actionId, leadId, approvalId, channel) => {
           const snapshot = await refreshOperations(approvalId);
-          const matches = (row) => row?.approval_id &&
+          const provider = { telegram: "telegram_bot", vk: "vk_messaging", max: "max_messaging" }[channel];
+          const matches = (row) => provider && row?.approval_id &&
+            row.metadata?.action_name === `provider.${provider}.message_send` &&
             (!approvalId || row.approval_id === approvalId) &&
             approvalMatchesDraftIdentity(row, data.tenant_id, actionId) &&
             String(row.metadata?.approval_resume_context?.business_id || row.metadata?.business_id || "") === String(data.business_id) &&

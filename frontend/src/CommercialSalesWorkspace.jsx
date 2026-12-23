@@ -67,7 +67,7 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFol
   const [stage, setStage] = useState(lead.sales_stage || "new");
   const [nextAt, setNextAt] = useState("");
   const [status, setStatus] = useState(recovery ? "Предыдущую команду нужно сверить. Не создавайте повторно." : "");
-  const [completed, setCompleted] = useState(false);
+  const [canPrepareNew, setCanPrepareNew] = useState(false);
   const pending = useRef(null);
   const followupPending = useRef(null);
   const checking = useRef(false);
@@ -90,17 +90,18 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFol
     if (checking.current) return;
     checking.current = true;
     try {
-      const observed = await findFollowupApproval(saved.key, lead.lead_id, saved.approvalId);
+      const observed = await findFollowupApproval(saved.key, lead.lead_id, saved.approvalId, lead.channel);
       if (!mounted.current) return;
       if (observed?.approvalId) {
         const confirmed = { key: saved.key, approvalId: observed.approvalId, accepted: true };
         saveRecovery(confirmed);
         const approved = observed.status === "approved";
-        setCompleted(approved && observed.disposition === "delivered");
+        const declined = ["rejected", "cancelled", "expired"].includes(observed.status);
+        setCanPrepareNew(approved && observed.disposition === "delivered" || declined);
         if (observed.status === "requested") setStatus("Запрос передан в «Согласования». Сообщение не отправлено.");
         else if (approved && observed.disposition === "delivered") setStatus("Провайдер подтвердил приём сообщения. Это не подтверждение прочтения клиентом.");
         else if (approved && observed.disposition === "terminal_non_delivery") setStatus("Провайдер подтвердил окончательный отказ. Повтор требует сверки исходной заявки.");
-        else if (["rejected", "cancelled", "expired"].includes(observed.status)) setStatus("Согласование завершено без одобрения. Повтор требует сверки исходной заявки.");
+        else if (declined) setStatus("Согласование завершено без одобрения. Можно подготовить новое сообщение; сервер проверит исходный запрос.");
         else if (observed.status === "approved") setStatus("Согласование подтверждено, приём сообщения провайдером ещё не подтверждён.");
         else setStatus("Согласование найдено, результат ещё не подтверждён.");
         return;
@@ -108,7 +109,7 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFol
     } catch { /* No new action on an unconfirmed read. */ }
     finally { checking.current = false; }
     if (!mounted.current) return;
-    setCompleted(false);
+    setCanPrepareNew(false);
     setStatus("Ключ сохранён для сверки, согласование пока не подтверждено. Проверьте очередь.");
   };
   const run = async (op, data) => {
@@ -165,8 +166,8 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFol
             onChange={(e) => setFollowup(e.target.value)} /></label>
           <button type="submit" className="ghost" disabled={Boolean(recovery && (recovery.accepted || followupPending.current?.key !== recovery.key))}>Запросить согласование</button>
           {recovery ? <button type="button" className="ghost" onClick={() => void checkFollowup(recovery)}>Проверить очередь</button> : null}
-          {completed ? <button type="button" className="ghost" onClick={() => {
-            if (saveRecovery(null)) { followupPending.current = null; setFollowup(""); setCompleted(false); setStatus(""); }
+          {canPrepareNew ? <button type="button" className="ghost" onClick={() => {
+            if (saveRecovery(null)) { followupPending.current = null; setFollowup(""); setCanPrepareNew(false); setStatus(""); }
           }}>Подготовить новое сообщение</button> : null}
         </form>
       ) : null}

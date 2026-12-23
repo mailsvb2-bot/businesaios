@@ -66,19 +66,20 @@ async function exerciseSale(page, info, finalApproval) {
     expect(body.action_type).toBe("sales_pipeline@v1");
     expect(body.payload.business_id).toBe(owner.business_id);
     expect(body.payload.op).toBe("crm_followup");
-    expect(JSON.parse(body.payload.arg)).toEqual({ lead_id: lead.lead_id, text: "Уточнить удобное время" });
+    expect(JSON.parse(body.payload.arg)).toEqual({ lead_id: lead.lead_id, text: followupKeys.length < 2 ? "Уточнить удобное время" : "Новая явная заявка" });
     followupKeys.push(req.headers()["x-idempotency-key"]);
     if (followupKeys.length === 1) return json(route, { detail: "response_lost" }, 503);
+    if (followupKeys.length > 2) approvalStatus = "requested";
     return json(route, { status: "accepted", details: {
-      decision_id: "api-command:" + owner.tenant_id + ":" + followupKeys[0]
+      decision_id: "api-command:" + owner.tenant_id + ":" + followupKeys.at(-1)
     } });
   });
   await page.route("**/api/control-plane/approvals/open?*", async (route) => {
     const owner = await ownerReady;
     const row = {
-      approval_id: "approval-fixture", status: approvalStatus,
+      approval_id: followupKeys.length > 2 ? "approval-new-fixture" : "approval-fixture", status: approvalStatus,
       metadata: {
-        decision_id: "api-command:" + owner.tenant_id + ":" + followupKeys[0],
+        decision_id: "api-command:" + owner.tenant_id + ":" + followupKeys.at(-1),
         action_name: "provider.telegram_bot.message_send",
         approval_resume_context: { business_id: owner.business_id },
         approval_completion_context: { sales_followup: { crm_lead_id: lead.lead_id } }
@@ -204,8 +205,17 @@ async function exerciseSale(page, info, finalApproval) {
   } else {
     await expect(work.getByRole("status")).toContainText("Согласование завершено без одобрения");
     await expect(approve).toBeDisabled();
+    await work.getByRole("button", { name: "Подготовить новое сообщение" }).click();
+    await expect(work.getByLabel("Сообщение в исходный диалог")).toHaveValue("");
+    await expect(work.getByLabel("Сообщение в исходный диалог")).toBeEnabled();
+    expect(followupKeys).toHaveLength(2); // Preparing is not a send or approval.
+    await work.getByLabel("Сообщение в исходный диалог").fill("Новая явная заявка");
+    await approve.click();
+    await expect(work.getByRole("status")).toContainText("Сообщение не отправлено");
+    expect(followupKeys).toHaveLength(3);
+    expect(followupKeys[2]).not.toBe(followupKeys[0]);
   }
-  expect(followupKeys).toHaveLength(2);
+  expect(followupKeys).toHaveLength(finalApproval === "delivered" ? 2 : 3);
   if (finalApproval === "delivered") return;
   await leadButton.click();
   const submit = panel.getByRole("button", { name: "Создать заказ и счёт" });
