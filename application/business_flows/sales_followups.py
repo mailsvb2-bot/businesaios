@@ -1,10 +1,4 @@
-"""Per-lead customer follow-ups (port of ClientPlatform sales follow-up interactions).
-
-Pure. A follow-up goes only through the lead's original channel, only
-after the owner's explicit command, never at night (shifted to 08:00 business time),
-and never after the customer asked not to be written to (opt-out is permanent).
-A customer reply cancels the pending follow-up (see ``sales.replay``).
-"""
+"""Owner-approved follow-ups via the original dialog, outside quiet hours and never after opt-out."""
 
 from __future__ import annotations
 
@@ -22,7 +16,7 @@ MAX_ATTEMPTS = 3
 
 
 def allowed(lead: sl.Lead) -> bool:
-    return not assess_followup_constraints(FollowupConstraintContext(
+    return not lead.followup_route_block and not assess_followup_constraints(FollowupConstraintContext(
         paid=lead.stage == sl.Stage.WON, lead_closed=lead.stage in CLOSED,
         opted_out=lead.followup_suppressed,
         channel_available=bool(lead.customer_id) and (lead.source == "telegram" or (
@@ -45,6 +39,9 @@ def status(lead: sl.Lead) -> str:
         return "Клиент попросил больше не писать по этому каналу."
     if lead.followup_pending_id:
         return "Предыдущая отправка ожидает сверки; повтор запрещён."
+    if lead.followup_route_block:
+        return ("В другом обращении уже было запланировано сообщение. Отмените этот конфликтующий план и подтвердите новое решение вручную."
+                if lead.followup_route_block == "conflict" else "В другом обращении этого клиента уже есть план или отправка на сверке. Повтор пока запрещён.")
     if lead.followup_id:
         day = datetime.fromtimestamp(lead.followup_due_ms / 1000, UTC).strftime("%d.%m %H:%M UTC")
         failed = (f"\nНе доставлено попыток: {lead.followup_attempts} из {MAX_ATTEMPTS}, повтор при следующей отправке."
@@ -70,7 +67,7 @@ def plan(st: sl.State, arg: str, *, now_ms: int, tz: str) -> dict[str, Any]:
 
 def plan_for_lead(lead, text, *, now_ms, tz, hours):
     if not allowed(lead):
-        raise ValueError("напоминание недоступно (нет исходного канала или клиент отказался)")
+        raise ValueError(status(lead) if lead.followup_route_block else "напоминание недоступно (нет исходного канала или клиент отказался)")
     if lead.followup_pending_id:
         raise ValueError("предыдущая отправка ожидает сверки; повтор запрещён")
     if lead.followup_id:
@@ -103,11 +100,8 @@ def optout(st: sl.State, arg: str) -> dict[str, Any]:
 
 
 def due(st: sl.State, *, now_ms: int) -> list[sl.Lead]:
-    return [
-        x
-        for x in st.leads.values()
-        if x.followup_id and not x.followup_pending_id and x.followup_due_ms <= now_ms and allowed(x)
-    ]
+    return [x for x in st.leads.values()
+            if x.followup_id and not x.followup_pending_id and x.followup_due_ms <= now_ms and allowed(x)]
 
 
 __all__ = ["CANON_SALES_FOLLOWUPS", "MAX_ATTEMPTS", "allowed", "cancel", "due", "optout", "plan", "shift_out_of_night", "status"]

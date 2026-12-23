@@ -472,7 +472,7 @@ def test_program_completion_preserves_canonical_provider_receipt_lineage():
 
 
 @pytest.mark.parametrize("channel,route", [("telegram", "123"), ("vk", "123"), ("max", "197")])
-@pytest.mark.parametrize("cancel", [None, "optout", "incoming"])
+@pytest.mark.parametrize("cancel", [None, "optout", "incoming", "alias_incoming"])
 @pytest.mark.parametrize("origin", ["crm", "scheduled"])
 def test_web_crm_submits_real_provider_approval(tmp_path, monkeypatch, channel, route, cancel, origin):
     import json
@@ -612,6 +612,12 @@ def test_web_crm_submits_real_provider_approval(tmp_path, monkeypatch, channel, 
                 "source": channel, "customer_id": "123", "conversation_ref": route, "provider_account_id": "77",
                 "dedupe_key": "new-reply",
             })
+    elif cancel == "alias_incoming":
+        track_event(event_type="sales_pipeline@v1", payload={
+            **scope, "step": "lead_inbound", "lead_id": "native-alias", "name": "Same verified dialog",
+            "source": channel, "customer_id": "123", "conversation_ref": route, "provider_account_id": "77",
+            "dedupe_key": "new-verified-alias-reply",
+        })
     elif cancel == "optout":
         if origin == "crm":
             ctx["leads"].update(**scope, lead_id="verified", status="do_not_contact", idempotency_key="no-contact")

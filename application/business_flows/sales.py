@@ -1,11 +1,4 @@
-"""Owner sales pipeline: leads, conversation stage, next action, notes, human handoff.
-
-Port of clientplatform ``sales_state_machine`` / ``sales_operations`` / ``sales_workspace`` /
-``sales_handoff`` / ``sales_metrics`` onto ``sales_pipeline@v1`` facts. Stage names reuse the
-canonical ``advisory.funnel_intelligence.contracts.DerivedConversationStage``; the reducer is
-the donor's: monotonic one-step progress, payment wins, decline/disqualify loses, handoff
-signals never rewind the funnel. Nothing here messages a customer.
-"""
+"""Sales pipeline fact owner: monotonic stages, lead work, returns and verified dialog follow-ups. No sends."""
 
 from __future__ import annotations
 
@@ -64,6 +57,7 @@ class Lead:
     followup_pending_reason: str = ""
     followup_pending_key: str = ""
     followup_pending_recipient: str = ""
+    followup_route_block: str = ""  # conflict is permanent for the plan; busy is derived on replay
 
 
 @dataclass
@@ -102,20 +96,49 @@ def _followup_route(lead: Lead, business: str) -> tuple[str, str, str, str, str]
     return None
 
 
+def native_followup_route(business: str, channel: str, recipient: str, account: str, chat: str) -> tuple[str, str, str, str, str] | None:
+    """Exact executor dialog identity; legacy IDs never join another lead's route."""
+    if (channel not in {"telegram", "vk", "max"} or not business
+            or (channel != "max" and chat != recipient)
+            or not all(isinstance(value, str) and value.isascii() and value.isdecimal() and value.strip("0")
+                       for value in (recipient, chat, account))):
+        return None
+    return business, channel, recipient, account, chat
+
+
+def _occupies_followup_route(lead: Lead) -> bool:
+    return bool(lead.followup_pending_id or (lead.followup_id and lead.followup_route_block != "conflict"
+        and not lead.followup_suppressed and lead.stage not in (Stage.WON, Stage.LOST)))
+
+
 def _stop_followup(lead: Lead, **changes: Any) -> Lead:
-    return replace(lead, followup_id="", followup_due_ms=0, followup_text="", followup_attempts=0, **changes)
+    return replace(lead, followup_id="", followup_due_ms=0, followup_text="", followup_attempts=0, followup_route_block="", **changes)
 
 
 def replay(payloads: list[dict[str, Any]]) -> State:
     st = State()
-    seen_inbound: set[tuple[str, str, str, str]] = set()
+    seen_inbound: set[tuple[str, ...]] = set()
     inbound_businesses: dict[str, str] = {}
     opted_out_routes: set[tuple[str, str, str, str, str]] = set()
+    native_routes: dict[tuple[str, str, str, str, str], set[str]] = {}
+    lead_routes: dict[str, tuple[str, str, str, str, str]] = {}
+
+    def move_native_route(lid, route):
+        if prior := lead_routes.pop(lid, None):
+            native_routes[prior].discard(lid)
+        if route:
+            lead_routes[lid] = route
+            native_routes.setdefault(route, set()).add(lid)
+
+    def aliases(lid):
+        return native_routes.get(lead_routes.get(lid), set()) - {lid}
+
     for p in payloads:
         step, lid = p.get("step"), str(p.get("lead_id") or "")
         lead = st.leads.get(lid)
         if step == "lead_added":
             inbound_businesses.pop(lid, None)
+            move_native_route(lid, None)
             st.leads[lid] = Lead(lid, p["name"], p.get("source", ""),
                                  customer_id=str(p.get("customer_id") or ""))
         elif step == "lead_inbound":  # sales_inbound.record_message
@@ -123,11 +146,15 @@ def replay(payloads: list[dict[str, Any]]) -> State:
             key, business = str(p.get("dedupe_key") or ""), str(p.get("business_id") or "").strip()
             source = str(p.get("source") or "")
             scoped_key = (business, lid, source, key)
-            if key and scoped_key in seen_inbound:
+            route = native_followup_route(business, source, str(p.get("customer_id") or ""),
+                                          str(p.get("provider_account_id") or ""), str(p.get("conversation_ref") or ""))
+            exact_key = (*route, key) if route else scoped_key
+            if key and (scoped_key in seen_inbound or exact_key in seen_inbound):
                 continue
             if key:
-                seen_inbound.add(scoped_key)
+                seen_inbound.update((scoped_key, exact_key))
             inbound_businesses[lid] = business
+            move_native_route(lid, route)
             lead = lead or Lead(lid, p["name"], source)
             source = source or lead.source
             # A reply cancels the queued plan, but never erases a delivery reservation.
@@ -138,6 +165,8 @@ def replay(payloads: list[dict[str, Any]]) -> State:
                 conversation_ref=str(p.get("conversation_ref") or ""),
                 provider_account_id=str(p.get("provider_account_id") or ""), crm_followup_lead_id="", crm_followup_inbound="",
             )
+            for sibling in aliases(lid):  # preserve any reserved receipt while cancelling the plan
+                st.leads[sibling] = _stop_followup(st.leads[sibling])
         elif lead is None:
             continue
         elif step == "followup_started" and lead.followup_id == p.get("followup_id"):
@@ -161,9 +190,11 @@ def replay(payloads: list[dict[str, Any]]) -> State:
         elif step == "followup_planned":
             if lead.followup_pending_id or (lead.followup_id and p.get("crm_followup_lead_id")):
                 continue
+            conflict = any(_occupies_followup_route(st.leads[sibling]) for sibling in aliases(lid))
             st.leads[lid] = replace(
                 lead, followup_id=p["followup_id"], followup_due_ms=int(p["due_ms"]), followup_text=p["text"], crm_followup_lead_id=str(p.get("crm_followup_lead_id") or ""),
                 followup_attempts=0, crm_followup_inbound=str(p.get("crm_followup_inbound") or ""),
+                followup_route_block="conflict" if conflict else "",
             )
         elif step in ("followup_cancelled", "followup_sent") and lead.followup_id == p.get("followup_id"):
             st.leads[lid] = _stop_followup(lead)
@@ -193,13 +224,14 @@ def replay(payloads: list[dict[str, Any]]) -> State:
             st.leads[lid] = replace(lead, next_action="", due_ms=0)
         elif step == "lead_note":
             st.leads[lid] = replace(lead, notes=(*lead.notes, p["text"])[-20:])
-    # CRM leads can be opened by different entry points for the same recipient.
-    # Preserve the opt-out on those aliases without inventing cross-channel
-    # identity. Keep reserved/uncertain sends for receipt reconciliation.
-    if opted_out_routes:
-        for lid, lead in st.leads.items():
-            if _followup_route(lead, inbound_businesses.get(lid, "")) in opted_out_routes:
-                st.leads[lid] = _stop_followup(lead, followup_suppressed=True)
+    for lid, lead in st.leads.items():
+        if _followup_route(lead, inbound_businesses.get(lid, "")) in opted_out_routes:
+            st.leads[lid] = _stop_followup(lead, followup_suppressed=True)
+    for members in native_routes.values():
+        occupied = {lid for lid in members if _occupies_followup_route(st.leads[lid])}
+        for lid in members:
+            if occupied - {lid} and not st.leads[lid].followup_route_block:
+                st.leads[lid] = replace(st.leads[lid], followup_route_block="busy")
     return st
 
 
@@ -260,7 +292,6 @@ def local_to_utc(local: datetime, zone: ZoneInfo) -> datetime:
 
 
 def recent_closed(st: State, *, limit: int = 12) -> list[Lead]:
-    """Donor list_recent_closed_sales_work: won/lost leads, most recently closed first."""
     return [st.leads[x] for x in reversed(st.closed_order) if st.leads[x].stage in (Stage.WON, Stage.LOST)][:limit]
 
 
@@ -302,7 +333,6 @@ def assign(st: State, arg: str, *, members: set[str]) -> dict[str, Any] | None:
 
 
 def claim_handoff(st: State, ref: str, *, user_id: str) -> dict[str, Any] | None:
-    """Donor claim_sales_handoff: the requesting staff member takes an open human handoff."""
     lead = pick(st, str(ref or "").strip())
     _open(lead)
     if not lead.handoff_open:
@@ -313,13 +343,11 @@ def claim_handoff(st: State, ref: str, *, user_id: str) -> dict[str, Any] | None
 
 
 def clear_next(st: State, ref: str) -> dict[str, Any] | None:
-    """Donor clear_sales_next_action; None when there is nothing to clear."""
     lead = pick(st, str(ref or "").strip())
     return {"step": "lead_next_cleared", "lead_id": lead.lead_id} if lead.next_action else None
 
 
 def handoff_work(st: State) -> list[Lead]:
-    """Donor list/count_sales_handoff_work: open leads waiting for a human."""
     return [x for x in ordered(st) if x.handoff_open and x.stage not in (Stage.WON, Stage.LOST)]
 
 
@@ -350,5 +378,5 @@ def render(st: State, *, now_ms: int) -> str:
 __all__ = [
     "CANON_SALES_PIPELINE_FLOW", "Lead", "State", "add_lead", "add_note", "apply_event", "assign",
     "claim_handoff", "clear_next", "handoff_work", "local_to_utc", "recent_closed", "due_actions", "funnel",
-    "ordered", "pick", "reduce", "render", "reopen", "replay", "set_next",
+    "ordered", "pick", "reduce", "render", "reopen", "replay", "set_next", "native_followup_route",
 ]

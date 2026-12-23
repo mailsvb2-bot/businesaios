@@ -46,9 +46,7 @@ def reserve_followup(path, tenant_id, business_id, lead, delivery_key):
 
 def native_context(channel, business_id, recipient, chat, account):
     route = {"telegram": ("telegram_bot", "chat_id"), "vk": ("vk_messaging", "peer_id"), "max": ("max_messaging", "chat_id")}.get(channel)
-    if not route or not business_id or (channel != "max" and chat != recipient) or not all(
-        value.isascii() and value.isdecimal() and value.strip("0") for value in (recipient, chat, account)
-    ):
+    if not route or not sl.native_followup_route(business_id, channel, recipient, account, chat):
         return {}
     provider, field = route
     return {"_provider_native": {"provider_key": provider, "business_id": business_id, field: chat, "provider_account_id": account}}
@@ -56,12 +54,11 @@ def native_context(channel, business_id, recipient, chat, account):
 
 def expected_delivery_key(*, decision_id, correlation_id, tenant_id, business_id, lead, track_payload=None):
     from runtime.messaging.outbound_message import build_outbound_message
-    msg = build_outbound_message(decision_id=decision_id, correlation_id=correlation_id,
+    return build_outbound_message(decision_id=decision_id, correlation_id=correlation_id,
         tenant_id=tenant_id, business_id=business_id, user_id=lead.customer_id,
         text=lead.followup_text, reply_markup=None, callback_query_id=None,
         track_event_type=None, track_payload=track_payload, channel=lead.source,
-        priority="normal", critical=True)
-    return msg.delivery_key
+        priority="normal", critical=True).delivery_key
 
 
 def outcome(delivery):
@@ -190,6 +187,13 @@ def accept_approved_followup(context, tenant_id, business_id, result):
 FOLLOWUP_OPS = frozenset({"followup", "followup_plan", "followup_cancel", "optout", "followup_dispatch", "crm_followup"})
 
 
+def _recorded_lead(event_store, scope, record, change, actor):
+    saved = record(change["lead_id"], change["followup_id"], actor, change)
+    if not isinstance(saved, dict) or saved.get("ok") is not True:
+        return None
+    return sl.replay(flow_payloads(event_store, **scope, event_type="sales_pipeline@v1")).leads.get(change["lead_id"])
+
+
 def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id="", dispatch, record, actor):
     from application.business_flows import automation_policy as ap
     from application.business_flows import sales_followups as sf
@@ -200,10 +204,18 @@ def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id=""
                 return done(f"✉️ К отправке: {len(sf.due(st, now_ms=now))}. Откройте карточку лида для плана; /send_followups — обработать готовые.")
             lead = sl.pick(st, arg)
             return done(f"✉️ Напоминание клиенту {lead.name}\n\n{sf.status(lead)}")
-        if op == "followup_plan":
-            return done("✉️ Напоминание запланировано", sf.plan(st, arg, now_ms=now, tz=tz))
-        if op == "followup_cancel":
-            return done("✖️ Напоминание отменено", sf.cancel(st, arg))
+        if op in {"followup_plan", "followup_cancel"}:
+            change = (sf.plan(st, arg, now_ms=now, tz=tz) if op == "followup_plan" else sf.cancel(st, arg))
+            current = _recorded_lead(event_store, {"tenant_id": tenant_id, "business_id": business_id or None}, record, change, actor)
+            if current is None:
+                return done("⚠️ Изменение напоминания не подтверждено: откройте карточку лида.")
+            if op == "followup_plan":
+                if current.followup_id != change["followup_id"] or current.followup_text != change["text"] or not sf.allowed(current):
+                    return done("⚠️ Напоминание не подтверждено. " + sf.status(current))
+                return done("✉️ Напоминание запланировано")
+            if current.followup_id:
+                return done("⚠️ Отмена не подтверждена: проверьте текущий план.")
+            return done("✖️ Напоминание отменено" + ("; предыдущая отправка требует сверки." if current.followup_pending_id else ""))
         if op == "optout":
             change = sf.optout(st, arg)
             saved = record(change["lead_id"], "", actor, change)
@@ -316,11 +328,8 @@ def dispatch_sales_followups(done, st, op, arg, now, *, body, effects, env, tena
         except (LookupError, ValueError, TypeError) as exc:
             return {"ok": False, "reason": str(exc)}
         plan.update(crm_followup_lead_id=request["lead_id"], crm_followup_inbound=inbound)
-        saved = record(target.lead_id, plan["followup_id"], target.customer_id, plan)
-        if not isinstance(saved, dict) or saved.get("ok") is not True:
-            return {"ok": False, "reason": "crm_followup_plan_unconfirmed"}
-        target = sl.replay(flow_payloads(event_store, **coords, event_type="sales_pipeline@v1")).leads[target.lead_id]
-        if target.followup_id != plan["followup_id"] or target.followup_text != plan["text"] or not sf.allowed(target):
+        target = _recorded_lead(event_store, coords, record, plan, target.customer_id)
+        if not target or target.followup_id != plan["followup_id"] or target.followup_text != plan["text"] or not sf.allowed(target):
             return {"ok": False, "reason": "crm_followup_plan_unconfirmed"}
         dispatch(target)
         return {"ok": bool(approval), "reason": "approval_requested" if approval else "approval_unconfirmed", **approval}

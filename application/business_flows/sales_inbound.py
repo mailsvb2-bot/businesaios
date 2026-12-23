@@ -1,8 +1,4 @@
-"""Inbound customer message -> sales evidence (port of ClientPlatform sales_intelligence).
-
-Pure: builds sales_pipeline@v1 facts; never replies. Message text is kept only when the
-business allowed sales AI (donor ``business_sales_ai_enabled_in_conn`` gate).
-"""
+"""Build inbound sales evidence, retaining message text only with business AI authorization."""
 
 from __future__ import annotations
 
@@ -62,11 +58,7 @@ def record_message(
     conversation_ref: str | None = None,
     provider_account_id: str | None = None,
 ) -> dict[str, Any] | None:
-    """One ``lead_inbound`` fact: create-or-refresh lead + inbound transition; replays yield None.
-
-    ``sales.replay`` applies it (new lead, DISCOVERED->ENGAGED, stop pending follow-up,
-    text note only when ``ai_allowed``).
-    """
+    """Create or refresh one lead; duplicate receipts yield None."""
     if channel not in CHANNELS:
         raise ValueError("sales ingress supports only Telegram, VK or MAX")
     subj = printable(subject, field_name="external_subject", maximum=512)
@@ -82,20 +74,16 @@ def record_message(
     opp = opportunity_key or f"channel:{channel}:{src}:{subj}"
     for field_name, value in (("opportunity_key", opp), ("source_event_key", key)):
         printable(value, field_name=field_name, maximum=240)
-    if key in seen_keys(payloads):
-        # Never silently suppress an unrelated customer because a provider
-        # event identifier was reused with a different recipient or channel.
-        expected_lead = stable_id("lead", opp)
-        for previous in payloads:
-            if previous.get("step") == "lead_inbound" and previous.get("dedupe_key") == key:
-                if (previous.get("lead_id") != expected_lead
-                        or previous.get("source") != channel
-                        or str(previous.get("customer_id") or "") != subj):
-                    raise ValueError("sales_inbound_event_identity_conflict")
+    lead_id = stable_id("lead", opp)
+    duplicates = [p for p in payloads if p.get("step") == "lead_inbound" and p.get("dedupe_key") == key]
+    if duplicates:
+        if any((p.get("lead_id"), p.get("source"), str(p.get("customer_id") or "")) != (lead_id, channel, subj)
+               for p in duplicates):
+            raise ValueError("sales_inbound_event_identity_conflict")
         return None
     fact = {
         "step": "lead_inbound",
-        "lead_id": stable_id("lead", opp),
+        "lead_id": lead_id,
         "surface": surf,
         "name": (str(name or "").strip() or f"Клиент {subj[-6:]}")[:80],
         "source": channel,
