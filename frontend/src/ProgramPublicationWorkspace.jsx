@@ -60,7 +60,9 @@ const RESULT_COPY = {
   awaiting_owner_approval: "Ждёт вашего подтверждения в Центре действий.",
   awaiting_provider_evidence: "Отправка выполняется. Повторять нельзя — проверьте позже.",
   provider_not_confirmed: "Провайдер не подтвердил отправку. Результата доставки нет.",
-  approval_not_granted: "Подтверждение не дано или отозвано. Нужна новая отправка."
+  approval_not_granted: "Подтверждение не дано или отозвано. Отправки по этому действию не будет.",
+  approval_lookup_unconfirmed: "В доступном архиве подтверждение не найдено. Это не доказывает, что отправки не было; проверьте Центр действий.",
+  approval_lookup_ambiguous: "В архиве несколько действий. Выберите точное подтверждение в подробном режиме."
 };
 
 // P2-44: learners and progress from existing enrollments + provider outcomes only (default OFF).
@@ -164,8 +166,20 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
       .filter((channel, index, all) => all.indexOf(channel) === index);
   };
 
+  // The canonical program action identity is one per enrollment/lesson.
+  // Switching the messenger must not make an unresolved previous action
+  // look like a new lesson. Only a terminal denial permits a new review.
+  const lessonUnresolved = (enrollment, lesson) => {
+    const prefix = enrollment.id + ":" + lesson.position + ":";
+    const pending = new Set(["awaiting_owner_approval", "awaiting_provider_evidence",
+      "provider_not_confirmed", "approval_lookup_ambiguous"]);
+    return Object.entries(reconcileStatus).some(([key, status]) => key.startsWith(prefix) && pending.has(status))
+      || Object.entries(suggestedApprovalIds).some(([key, id]) => key.startsWith(prefix) && id
+        && reconcileStatus[key] !== "approval_not_granted" && reconcileStatus[key] !== "provider_accepted");
+  };
+
   const prepareLesson = async (enrollment, lesson, channel) => {
-    if (busy || !channel || !onPrepareLessonSend || !progressKnown(enrollment)) return;
+    if (busy || !channel || !onPrepareLessonSend || !progressKnown(enrollment) || lessonUnresolved(enrollment, lesson)) return;
     setBusy(true);
     setError("");
     setPreparedNotice("");
@@ -207,18 +221,18 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
   };
 
   const reconcileLesson = async (enrollment, lesson, channel, approvalId) => {
-    if (!approvalId || busy) return;
+    if (!channel || busy || !apiKey) return;
     setBusy(true);
     setError("");
-    const key = enrollment.id + ":" + lesson.position;
+    const key = enrollment.id + ":" + lesson.position + ":" + channel;
     try {
       const result = await postJson(
         endpoint + "/" + encodeURIComponent(enrollment.id) +
         "/lessons/" + encodeURIComponent(lesson.position) + "/reconcile",
-        { channel, approval_id: approvalId.trim() }, headers,
+        { channel, ...(approvalId?.trim() ? { approval_id: approvalId.trim() } : {}) }, headers,
       );
       if (!["provider_accepted", "awaiting_owner_approval", "awaiting_provider_evidence",
-            "provider_not_confirmed", "approval_not_granted"].includes(result?.status)) {
+            "provider_not_confirmed", "approval_not_granted", "approval_lookup_unconfirmed", "approval_lookup_ambiguous"].includes(result?.status)) {
         throw new Error("Неизвестный ответ сверки с провайдером.");
       }
       setReconcileStatus((current) => ({ ...current, [key]: result.status }));
@@ -278,7 +292,7 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
           <strong>{name} · следующий шаг</strong>
           {next.state === "completed" ? <p>Программа завершена.</p> : next.state === "awaiting_completion" && lesson ? <p>Урок {lesson.position} принят провайдером; ждём подтверждения прохождения.</p>
             : next.state === "requires_owner_review" && lesson ? <><p>Урок {lesson.position}: {lesson.title}. Отправка материала не подтверждена.</p>
-              <button type="button" className="primary small" disabled={busy || !channel || !lessonSendable(lesson)} onClick={() => prepareLesson(enrollment, lesson, channel)}>Подготовить следующий урок</button>
+              <button type="button" className="primary small" disabled={busy || !channel || !lessonSendable(lesson) || lessonUnresolved(enrollment, lesson)} onClick={() => prepareLesson(enrollment, lesson, channel)}>Подготовить следующий урок</button>
               {!channel ? <small>Подключите подтверждённый канал клиента.</small> : null}</> : <p>Прогресс противоречив. Обновите сведения перед отправкой.</p>}
         </div>;
       })}
@@ -311,7 +325,8 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
         const channels = routesFor(enrollment.customer_id);
         const key = enrollment.id + ":" + lesson.position;
         const channel = channels.includes(deliveryChoice[key]) ? deliveryChoice[key] : (channels[0] || "");
-        const approvalId = String(Object.prototype.hasOwnProperty.call(approvalIds, key) ? approvalIds[key] : (suggestedApprovalIds[key] || "")).trim();
+        const approvalKey = key + ":" + channel;
+        const approvalId = String(Object.prototype.hasOwnProperty.call(approvalIds, approvalKey) ? approvalIds[approvalKey] : (suggestedApprovalIds[approvalKey] || "")).trim();
         const proven = (providerOutcomes[enrollment.id] || []).some((item) => item.lesson_position === lesson.position && item.status === "provider_accepted");
         const nameOf = (item) => activeCustomers.find((customer) => customer.customer_id === item.customer_id)?.display_name || item.customer_id;
         return (
@@ -320,10 +335,10 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
               <li><label>1. Ученик<select value={enrollment.id} disabled={busy} onChange={(event) => setSimple((current) => ({ ...current, enrollmentId: event.target.value }))}>{enrollments.map((item) => <option key={item.id} value={item.id}>{nameOf(item)}</option>)}</select></label></li>
               <li><label>2. Урок<select value={lesson.position} disabled={busy} onChange={(event) => setSimple((current) => ({ ...current, lessonPosition: event.target.value }))}>{program.lessons.map((item) => <option key={item.position} value={item.position}>{item.position}. {item.title}</option>)}</select></label>
                 {channels.length > 1 ? <label>Канал<select value={channel} disabled={busy} onChange={(event) => setDeliveryChoice((current) => ({ ...current, [key]: event.target.value }))}>{channels.map((item) => <option key={item} value={item}>{item}</option>)}</select></label> : null}</li>
-              <li><button type="button" className="primary small" disabled={busy || !apiKey || !progressKnown(enrollment) || proven || !channel || !lessonSendable(lesson)} onClick={() => prepareLesson(enrollment, lesson, channel)}>3. Отправить на подтверждение</button>
+              <li><button type="button" className="primary small" disabled={busy || !apiKey || !progressKnown(enrollment) || proven || !channel || !lessonSendable(lesson) || lessonUnresolved(enrollment, lesson)} onClick={() => prepareLesson(enrollment, lesson, channel)}>3. Отправить на подтверждение</button>
                 {!lessonSendable(lesson) ? <small>{mediaHint}</small> : !channel ? <small>У ученика нет подключённого канала с подтверждением владельца.</small> : null}</li>
-              <li><button type="button" className="ghost small" disabled={busy || !apiKey || !approvalId} onClick={() => reconcileLesson(enrollment, lesson, channel, approvalId)}>4. Проверить результат</button>
-                <span role="status">{!progressKnown(enrollment) ? "Прогресс не проверен; обновите сведения." : proven ? RESULT_COPY.provider_accepted : reconcileStatus[key] ? RESULT_COPY[reconcileStatus[key]] : approvalId ? "Можно проверить результат." : "Сначала подтвердите отправку в Центре действий."}</span></li>
+              <li><button type="button" className="ghost small" disabled={busy || !apiKey || !channel || proven} onClick={() => reconcileLesson(enrollment, lesson, channel, approvalId)}>4. Проверить результат</button>
+                <span role="status">{!progressKnown(enrollment) ? "Прогресс не проверен; обновите сведения." : proven ? RESULT_COPY.provider_accepted : reconcileStatus[approvalKey] ? RESULT_COPY[reconcileStatus[approvalKey]] : approvalId ? "Можно проверить результат." : "Проверка восстановит подтверждение из архива, если оно имеется."}</span></li>
             </ol>
             <small>Подтверждение владельца, проверка получателя и сверка с провайдером выполняются сервером как раньше.</small>
           </div>
@@ -345,6 +360,7 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
             {program.lessons.map((lesson) => {
               const key = enrollment.id + ":" + lesson.position;
               const channel = channels.includes(deliveryChoice[key]) ? deliveryChoice[key] : (channels[0] || "");
+              const approvalKey = key + ":" + channel;
               const supported = lessonSendable(lesson);
               const proven = (providerOutcomes[enrollment.id] || []).find((item) =>
                 item.lesson_position === lesson.position && item.status === "provider_accepted"
@@ -362,29 +378,29 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
                           {channels.map((item) => <option key={item} value={item}>{item}</option>)}
                         </select>
                       </label>
-                      <button className="ghost" type="button" disabled={busy || !apiKey || !progressKnown(enrollment)}
+                      <button className="ghost" type="button" disabled={busy || !apiKey || !progressKnown(enrollment) || lessonUnresolved(enrollment, lesson)}
                         onClick={() => prepareLesson(enrollment, lesson, channel)}>
                         Подготовить урок {lesson.position} к отправке
                       </button>
-                      <label>ID подтверждённого действия для урока {lesson.position}
-                        <input type="text" autoComplete="off" value={Object.prototype.hasOwnProperty.call(approvalIds, key)
-                          ? approvalIds[key] : (suggestedApprovalIds[key] || "")}
+                      <label>ID подтверждённого действия для урока {lesson.position} (необязательно)
+                        <input type="text" autoComplete="off" value={Object.prototype.hasOwnProperty.call(approvalIds, approvalKey)
+                          ? approvalIds[approvalKey] : (suggestedApprovalIds[approvalKey] || "")}
                           disabled={busy}
                           onChange={(event) => setApprovalIds((current) => ({
-                            ...current, [key]: event.target.value,
+                            ...current, [approvalKey]: event.target.value,
                           }))} />
                       </label>
-                      <button className="ghost" type="button" disabled={busy || !apiKey || !(Object.prototype.hasOwnProperty.call(approvalIds, key)
-                          ? approvalIds[key] : (suggestedApprovalIds[key] || "")).trim()}
+                      <button className="ghost" type="button" disabled={busy || !apiKey || !channel}
                         onClick={() => reconcileLesson(enrollment, lesson, channel,
-                          Object.prototype.hasOwnProperty.call(approvalIds, key)
-                            ? approvalIds[key] : (suggestedApprovalIds[key] || ""))}>
+                          Object.prototype.hasOwnProperty.call(approvalIds, approvalKey)
+                            ? approvalIds[approvalKey] : (suggestedApprovalIds[approvalKey] || ""))}>
                         Проверить подтверждение у провайдера
                       </button>
-                      {reconcileStatus[key] === "awaiting_owner_approval" ? <p>Ожидается подтверждение владельца.</p> : null}
-                      {reconcileStatus[key] === "approval_not_granted" ? <p role="alert">Подтверждение не предоставлено или отозвано. Отправка запрещена; необходимо новое разрешённое действие.</p> : null}
-                      {reconcileStatus[key] === "awaiting_provider_evidence" ? <p>Выполнение ожидается; повторять отправку нельзя.</p> : null}
-                      {reconcileStatus[key] === "provider_not_confirmed" ? <p>Отправка не подтверждена провайдером; результата доставки нет.</p> : null}
+                      {reconcileStatus[approvalKey] === "awaiting_owner_approval" ? <p>Ожидается подтверждение владельца.</p> : null}
+                      {reconcileStatus[approvalKey] === "approval_not_granted" ? <p role="alert">Подтверждение не предоставлено или отозвано. Отправка по этому действию запрещена.</p> : null}
+                      {reconcileStatus[approvalKey] === "awaiting_provider_evidence" ? <p>Выполнение ожидается; повторять отправку нельзя.</p> : null}
+                      {reconcileStatus[approvalKey] === "provider_not_confirmed" ? <p>Отправка не подтверждена провайдером; результата доставки нет.</p> : null}
+                      {["approval_lookup_unconfirmed", "approval_lookup_ambiguous"].includes(reconcileStatus[approvalKey]) ? <p role="status">{RESULT_COPY[reconcileStatus[approvalKey]]}</p> : null}
                     </>
                   ) : !supported ? <p>{mediaHint}</p> : null}
                 </div>

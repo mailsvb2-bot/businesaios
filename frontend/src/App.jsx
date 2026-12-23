@@ -1226,7 +1226,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     const actionId = `program-${enrollmentId}-${lessonPosition}`;
     setOperationDraftKey(actionId);
     setPendingProgramLesson({
-      key: enrollmentId + ":" + lessonPosition, providerKey: provider.provider_key,
+      key: enrollmentId + ":" + lessonPosition + ":" + channel, providerKey: provider.provider_key,
       recipient: plan.recipient, text: plan.text, actionId,
     });
     setOperationError("Это только проверяемый черновик урока. Проверьте получателя, текст и одобрите действие отдельно. Доставка ещё не подтверждена.");

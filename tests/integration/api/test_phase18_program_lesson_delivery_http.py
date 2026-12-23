@@ -1,10 +1,11 @@
 """Phase 18: authenticated HTTP publication -> real customer -> approval -> provider proof.
 
-Provider and approval observations are controlled test fixtures. This exercises
+The real durable approval gate is exercised; provider observations are controlled test fixtures. This exercises
 real FastAPI auth, owner role, real CRM and Event Spine, not a live provider.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -14,13 +15,21 @@ from fastapi.testclient import TestClient
 from adapters.api.fastapi.auth_dependencies import AuthDependencyBundle, CompositeAuthPolicy
 from adapters.api.fastapi.business_workspace_program_routes import register_business_workspace_program_routes
 from adapters.api.fastapi.business_workspace_provider_routes import register_business_workspace_provider_routes
+from application.business_autonomy.provider_catalog import provider_map
 from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
 from crm.customer_registry import CustomerRegistry
 from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
 from entrypoints.api.provider_admin_route_handlers import ProviderAdminRouteHandlers
 from entrypoints.api.security_owner_bundle import ApiSecurityOwnerBundle
+from execution.approval_execution_gate import ApprovalExecutionGate
+from execution.approval_policy_engine import ApprovalPolicyEngine
+from governance.approval_contract import ApprovalDecision, ApprovalOutcome
+from governance.approval_store import PersistentApprovalStore
+from governance.approval_workflow import ApprovalWorkflow
+from governance.change_control_policy import ChangeControlPolicy
 from governance.rbac_contract import RoleId
 from reliability.idempotency_store import InMemoryIdempotencyStore
+from runtime.business_autonomy.provider_runtime_write_guard import ProviderRuntimeWriteGuard
 from runtime.platform.event_store.memory_event_store import MemoryEventStore
 from security.secret_vault import InMemorySecretVault
 
@@ -68,10 +77,12 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
         scopes=("support_case_manage",), ttl_seconds=3600,
         metadata={"business_id": "business", "principal_kind": "user"},
     )
-    approval_id, decision_id = "approval-phase18-one", "decision-phase18-one"
-    fingerprint = "d" * 64
-    subject_fingerprint = "e" * 64
-    approval = None
+    approval_store_path = tmp_path / "approvals.json"
+    approvals = PersistentApprovalStore(approval_store_path)
+    workflow = ApprovalWorkflow(store=approvals)
+    guard = ProviderRuntimeWriteGuard(approval_gate=ApprovalExecutionGate(
+        approval_policy_engine=ApprovalPolicyEngine(change_control_policy=ChangeControlPolicy()),
+        approval_workflow=workflow), approval_store=approvals)
     decision = None
     history = {}
     class FakeProviderService:
@@ -80,9 +91,7 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
             return {key: history[key] for key in queue_job_ids if key in history}
 
     class FakeProviderAdmin:
-        approval_store_factory = staticmethod(lambda: SimpleNamespace(
-            get=lambda key: approval if key == approval_id else None,
-        ))
+        approval_store_factory = staticmethod(lambda: PersistentApprovalStore(approval_store_path))
         decision_loader = staticmethod(lambda **kwargs: SimpleNamespace(decision=decision))
         _service = staticmethod(lambda business_id: FakeProviderService())
 
@@ -158,19 +167,7 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
         assert client.get(lesson_path + "/send-plan?channel=email", headers=owner).status_code == 409
         assert client.get(lesson_path + "/send-plan?channel=wrong", headers=owner).status_code == 422
 
-        approval = SimpleNamespace(
-            status="approved",
-            request=SimpleNamespace(tenant_id="tenant", subject_fingerprint=subject_fingerprint, metadata={
-                "action_name": f"provider.{provider}.message_send",
-                "decision_id": decision_id,
-                "approval_request_fingerprint": fingerprint,
-                "approval_resume_context": {
-                    "business_id": "business", "provider_key": provider,
-                    "operation": "message_send",
-                    "payload": {target: plan["recipient"], message: plan["text"]},
-                },
-            }),
-        )
+        decision_id = f"api-command:tenant:program-{enrollment['id']}-1"
         decision = SimpleNamespace(decision_id=decision_id, action="send_message@v1",
             payload={
                 "business_id": "business", "provider_key": provider,
@@ -181,33 +178,39 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
         initial = client.get(outcomes_path, headers=owner)
         assert initial.status_code == 200 and initial.headers["cache-control"] == "private, no-store"
         assert initial.json()["continuation"] == {"state": "requires_owner_review", "lesson_position": 1}
-        body = {"channel": channel, "approval_id": approval_id}
         before = len(event_store)
+        assert client.post(rec_path, headers=owner, json={"channel": channel}).json()["status"] == "approval_lookup_unconfirmed"
+        # Obtain the real persisted request shape, not a SimpleNamespace with a
+        # non-existent subject_fingerprint property. The guard performs no send.
+        payload = {target: plan["recipient"], message: plan["text"],
+                   "_approval": {"decision_id": decision_id, "execution_id": "program-exec-1"}}
+        requested = guard.evaluate(provider=provider_map()[provider], operation="message_send", mode="live",
+                                   tenant_id="tenant", business_id="business", payload=payload)
+        assert not requested.allowed and requested.reason == "approval_submitted_awaiting_operator"
+        approval_id = requested.metadata["approval"]["approval_id"]
+        approval = PersistentApprovalStore(approval_store_path).get(approval_id)
+        assert approval is not None and not hasattr(approval.request, "subject_fingerprint")
+        subject_fingerprint = approval.request.metadata["subject_fingerprint"]
+        assert subject_fingerprint == requested.metadata["approval"]["subject_fingerprint"]
+        assert approval.request.metadata["approval_request_fingerprint"] != subject_fingerprint
+        body = {"channel": channel, "approval_id": approval_id}
         for headers, status in (({}, 401), (support, 403), (stranger, 404)):
             assert client.post(rec_path, headers=headers, json=body).status_code == status
+            assert client.post(rec_path, headers=headers, json={"channel": channel}).status_code == status
             assert client.get(outcomes_path, headers=headers).status_code == status
-        assert client.post(rec_path, headers=owner, json={
-            **body, "delivered": True,
-        }).status_code == 422
-        assert client.post(rec_path, headers=owner, json={
-            "channel": channel, "approval_id": "not-owned",
-        }).status_code == 404
-        # Terminal rejection must not masquerade as an approval still pending.
-        approval.status = "rejected"
-        denied = client.post(rec_path, headers=owner, json=body)
-        assert denied.status_code == 200, denied.text
-        assert denied.json() == {
-            "status": "approval_not_granted",
-            "provider_accepted": False, "recipient_delivery_confirmed": False,
-        }
+        assert client.post(rec_path, headers=owner, json={**body, "delivered": True}).status_code == 422
+        assert client.post(rec_path, headers=owner, json={"channel": channel, "approval_id": "not-owned"}).status_code == 404
+        waiting = client.post(rec_path, headers=owner, json={"channel": channel})
+        assert waiting.status_code == 200 and waiting.json()["status"] == "awaiting_owner_approval"
         assert len(event_store) == before
-        approval.status = "pending"
-        waiting = client.post(rec_path, headers=owner, json=body)
-        assert waiting.status_code == 200
-        assert waiting.json()["status"] == "awaiting_owner_approval"
-        assert len(event_store) == before
-        approval.status = "approved"
-        pending = client.post(rec_path, headers=owner, json=body)
+        workflow.evaluate(ApprovalDecision(approval_id=approval_id, tenant_id="tenant", actor_id="owner-approver",
+            role_id=RoleId.OWNER, outcome=ApprovalOutcome.APPROVE, rationale="synthetic test"))
+        payload["_approval"]["approval_id"] = approval_id
+        allowed = guard.evaluate(provider=provider_map()[provider], operation="message_send", mode="live",
+                                 tenant_id="tenant", business_id="business", payload=payload)
+        assert allowed.allowed
+        assert allowed.metadata["approval"]["subject_fingerprint"] == subject_fingerprint
+        pending = client.post(rec_path, headers=owner, json={"channel": channel})
         assert pending.status_code == 200 and pending.json()["status"] == "awaiting_provider_evidence"
         assert len(event_store) == before
 
@@ -221,7 +224,7 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
             "history_id": "real-provider-evidence-1",
             "recorded_at_utc": "2026-10-10T16:10:00+00:00",
         }
-        first = client.post(rec_path, headers=owner, json=body)
+        first = client.post(rec_path, headers=owner, json={"channel": channel})
         assert first.status_code == 200, first.text
         assert first.json()["status"] == "provider_accepted"
         assert first.json()["recipient_delivery_confirmed"] is False
@@ -286,6 +289,20 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
         assert forged_reconciliation.status_code == 422, forged_reconciliation.text
         assert forged_reconciliation.json()["detail"] == "program_delivery_approval_content_mismatch"
         assert len(event_store) == before_second_program + 2
+        # Explicit rejected record is terminal; multiple matching archived
+        # attempts require owner disambiguation, no further fact or send.
+        denied_id = "denied-" + approval_id
+        workflow.submit(replace(approval.request, approval_id=denied_id))
+        workflow.evaluate(ApprovalDecision(approval_id=denied_id, tenant_id="tenant", actor_id="owner-approver",
+            role_id=RoleId.OWNER, outcome=ApprovalOutcome.REJECT, rationale="synthetic rejection"))
+        denied = client.post(rec_path, headers=owner, json={"channel": channel, "approval_id": denied_id})
+        assert denied.status_code == 200 and denied.json()["status"] == "approval_not_granted"
+        ambiguous = client.post(rec_path, headers=owner, json={"channel": channel})
+        assert ambiguous.status_code == 200 and ambiguous.json()["status"] == "approval_lookup_ambiguous"
+        assert len(event_store) == before_second_program + 2
+        # Non-approved records must also match the exact enrollment.
+        assert client.post(twin_lesson + "/reconcile", headers=owner,
+            json={"channel": channel, "approval_id": denied_id}).status_code == 422
 
 
 
