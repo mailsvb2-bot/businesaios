@@ -31,6 +31,8 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
   const lessonBinding = { program_id: program.id, enrollment_id: enrollment.id, lesson_position: 2, channel: "telegram" };
   const freshPlan = { ...lessonBinding, provider_key: "telegram_bot", recipient: "1001", text: "Защищённый материал · код урока", status: "requires_owner_review_and_approval", action_type: "send_message@v1", execution_allowed: false };
   let submitted;
+  let queueMode = "empty";
+  const recoveredApprovalId = "approval-protected-lesson-2";
   await page.route("**/api/business-workspace/providers", async route => {
     if (route.request().method() !== "GET") throw Error("unexpected provider write");
     const response = await route.fetch();
@@ -39,6 +41,17 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
       ? { ...row, connected: true, write_supported: true, approval_required: true,
           bound_secret_fields: row.transport_binding?.live_required_secrets || [] } : row);
     return reply(route, data);
+  });
+  await page.route("**/api/control-plane/approvals/open?*", async route => {
+    const owner=await ownerReady;
+    if(!submitted||queueMode==="empty")return reply(route,{records:[],resume_candidates:[]});
+    const row={approval_id:recoveredApprovalId,tenant_id:owner.tenant_id,status:"requested",metadata:{
+      action_name:"provider.telegram_bot.message_send",decision_id:`api-command:${owner.tenant_id}:${submitted.actionId}`,
+      approval_resume_context:{business_id:owner.business_id,provider_key:"telegram_bot",operation:"message_send",payload:{chat_id:freshPlan.recipient,text:freshPlan.text}},
+      approval_completion_context:{program_lesson:{...lessonBinding,recipient:freshPlan.recipient,
+        ...(queueMode==="wrong-binding"?{enrollment_id:"different-enrollment"}:{})}}
+    }};
+    return reply(route,{records:queueMode==="ambiguous"?[row,{...row,approval_id:"second-ambiguous-approval"}]:[row],resume_candidates:[]});
   });
   await page.route("**/api/business-workspace/customers**", route => reply(route, { customers: [{
     customer_id: enrollment.customer_id, display_name: "Тестовый ученик", status: "active",
@@ -56,6 +69,10 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
     if (path.endsWith("/provider-outcomes")) return reply(route, { outcomes });
     if (path.endsWith("/reconcile")) {
       const body = route.request().postDataJSON();
+      if(path.includes("/lessons/2/")){
+        expect(body).toEqual({channel:"telegram",approval_id:recoveredApprovalId});
+        return reply(route,{status:"awaiting_owner_approval",provider_accepted:false});
+      }
       expect(body).toEqual({ channel: body.channel }); // no lost browser ID or fabricated receipt
       checks.push(body.channel);
       if (body.channel === "vk") return reply(route, { status: "approval_lookup_unconfirmed", provider_accepted: false });
@@ -119,4 +136,20 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
   expect(submitted.actionId).toBe("program-" + enrollment.id + "-2");
   expect(submitted.body.payload.track_payload._program_lesson).toEqual(lessonBinding);
   expect(submitted.body.payload.text).toBe(freshPlan.text);
+  const refreshQueue=page.getByRole("button",{name:"Обновить очередь",exact:true});
+  await expect(refreshQueue).toBeVisible();
+  for(const mode of ["ambiguous","wrong-binding"]){
+    queueMode=mode;await refreshQueue.click();
+    await expect(page.getByText(/Неопределённый запрос остаётся заблокированным/)).toBeVisible();
+    await expect(page.getByText("Защищённый черновик урока",{exact:true})).toBeVisible();
+    await expect(page.getByLabel("Канал для действия")).toBeDisabled();
+    expect(writes).toBe(1);
+  }
+  queueMode="exact";await refreshQueue.click();
+  await expect(page.getByText("Действие уже найдено в очереди подтверждений. Повторная подготовка не нужна.")).toBeVisible();
+  await expect(page.getByText("Защищённый черновик урока",{exact:true})).toHaveCount(0);
+  await expect(page.getByLabel("Канал для действия")).toBeEnabled();
+  const verifySecond=usesSimple?simple.getByRole("button",{name:"4. Проверить результат",exact:true}):panel.getByText(/^Урок 2: Новый защищённый урок/).locator("..").getByRole("button",{name:"Проверить подтверждение у провайдера",exact:true});
+  await verifySecond.click();await expect(panel.getByText(pendingText,{exact:true})).toBeVisible();
+  expect(writes).toBe(1);
 });
