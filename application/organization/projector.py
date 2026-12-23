@@ -9,6 +9,7 @@ from application.organization.facts import (
     ORGANIZATION_FACT_TYPES,
     ORGANIZATION_UPDATED,
 )
+from application.ontology import read_event_fact_rows
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
 from contracts.organization import Organization, OrganizationNotFound, OrganizationStatus
 
@@ -22,32 +23,9 @@ class OrganizationProjector:
         self._events = event_store
 
     def _facts(self, *, tenant_id: str, business_id: str, organization_id: str | None = None) -> list[dict[str, Any]]:
-        rows: list[dict[str, Any]] = []
-        for append_order, event in enumerate(
-            self._events.iter_events(tenant_id=str(tenant_id), start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
-        ):
-            envelope = dict(event.get("payload") or {})
-            if str(envelope.get("business_id") or "") != str(business_id):
-                continue
-            fact_type = str(envelope.get("fact_type") or "")
-            entity_id = str(envelope.get("entity_id") or "")
-            if fact_type not in ORGANIZATION_FACT_TYPES:
-                continue
-            if organization_id is not None and entity_id != str(organization_id):
-                continue
-            rows.append(
-                {
-                    "fact_id": str(event.get("event_id") or ""),
-                    "fact_type": fact_type,
-                    "entity_id": entity_id,
-                    "event_time_ms": int(envelope.get("event_time_ms") or event.get("timestamp_ms") or 0),
-                    "observed_at_ms": int(envelope.get("observed_at_ms") or event.get("timestamp_ms") or 0),
-                    "append_order": append_order,
-                    "payload": dict(envelope.get("payload") or {}),
-                }
-            )
-        rows.sort(key=lambda row: (row["event_time_ms"], row["observed_at_ms"], row["append_order"], row["fact_id"]))
-        return rows
+        return read_event_fact_rows(self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=ORGANIZATION_FACT_TYPES, entity_id=organization_id,
+        )
 
     def get(self, *, tenant_id: str, business_id: str, organization_id: str) -> Organization:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, organization_id=organization_id)

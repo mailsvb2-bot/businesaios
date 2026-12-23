@@ -4,8 +4,7 @@ import time
 from dataclasses import replace
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter
-from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
+from application.ontology import EventFactLifecycleWriter, read_event_fact_rows
 from contracts.risk import (
     RISK_SCHEMA_VERSION,
     Risk,
@@ -38,45 +37,10 @@ class RiskProjector:
         business_id: str,
         risk_id: str | None = None,
     ) -> list[dict[str, object]]:
-        rows: list[dict[str, object]] = []
-        for append_order, event in enumerate(
-            self._events.iter_events(
-                tenant_id=str(tenant_id),
-                start_ms=0,
-                event_type=BUSINESS_FACT_EVENT_TYPE,
-            )
-        ):
-            envelope = dict(event.get("payload") or {})
-            if str(envelope.get("business_id") or "") != str(business_id):
-                continue
-            fact_type = str(envelope.get("fact_type") or "")
-            entity_id = str(envelope.get("entity_id") or "")
-            if fact_type not in RISK_FACT_TYPES:
-                continue
-            if risk_id is not None and entity_id != str(risk_id):
-                continue
-            if str(event.get("source") or "") != "risk_registry":
-                raise RiskHistoryInvariantViolation("risk facts must be written by canonical risk_registry")
-            rows.append(
-                {
-                    "fact_id": str(event.get("event_id") or ""),
-                    "fact_type": fact_type,
-                    "entity_id": entity_id,
-                    "event_time_ms": int(envelope.get("event_time_ms") or event.get("timestamp_ms") or 0),
-                    "observed_at_ms": int(envelope.get("observed_at_ms") or event.get("timestamp_ms") or 0),
-                    "append_order": append_order,
-                    "payload": dict(envelope.get("payload") or {}),
-                }
-            )
-        rows.sort(
-            key=lambda row: (
-                row["event_time_ms"],
-                row["observed_at_ms"],
-                row["append_order"],
-                row["fact_id"],
-            )
+        return read_event_fact_rows(self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=RISK_FACT_TYPES, entity_id=risk_id,
+            source_contract=("risk_registry", RiskHistoryInvariantViolation, "risk facts must be written by canonical risk_registry"),
         )
-        return rows
 
     @staticmethod
     def _assert_schema(payload: dict[str, object]) -> None:
