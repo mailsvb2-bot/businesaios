@@ -140,11 +140,10 @@ def test_existing_generation_download_uses_signed_scope_and_canonical_receipt(tm
     from runtime._internal.effects_clients import visual_gateway_client
     monkeypatch.setattr(visual_gateway_client, "visual_gateway_json", read_job)
     monkeypatch.setattr(visual_gateway_client, "visual_image_bytes", read_asset)
-    def reader(*, job_id,tenant_id):
-        return visual_gateway_client.read_stored_visual_image(job_id,tenant_id)
+    from runtime.executor_api_support import read_stored_owner_visual_image
     router=APIRouter()
     module.register_business_workspace_commercial_routes(router=router,auth_bundle=auth,purchases=SimpleNamespace(),
-        event_store=events,visual_asset_reader=reader)
+        event_store=events,visual_asset_reader=read_stored_owner_visual_image)
     app=FastAPI()
     app.include_router(router)
     api=TestClient(app,base_url="https://testserver")

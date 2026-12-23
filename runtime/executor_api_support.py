@@ -255,7 +255,7 @@ def build_canonical_program_commerce(*, event_store, idempotency_store, canonica
     return canonical_programs, commercial_purchases, commercial_checkout, commercial_settlement, commercial_paid_access
 
 
-def read_stored_owner_visual_image(*, job_id, tenant_id):
-    """Read-only delivery of already generated, owner-approved content."""
-    from runtime._internal.effects_clients.visual_gateway_client import read_stored_visual_image
-    return read_stored_visual_image(job_id, tenant_id)
+def read_stored_owner_visual_image(*, job_id: str, tenant_id: str) -> tuple[bytes, str]:
+    from runtime.executor import read_stored_owner_visual_image as read
+
+    return read(job_id=job_id, tenant_id=tenant_id)
