@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from application.business_autonomy.provider_admin_contract import ProviderDefinition
 from application.business_autonomy.provider_runtime_contract import ProviderWebhookReplayDecision
-from reliability.idempotency_contract import IdempotencyResolution, IdempotencyStore
+from reliability.idempotency_contract import IdempotencyKey, IdempotencyResolution, IdempotencyState, IdempotencyStore
 from reliability.idempotency_scope import build_idempotency_key
 
 CANON_PROVIDER_WEBHOOK_REPLAY_GUARD = True
@@ -14,6 +14,15 @@ CANON_PROVIDER_WEBHOOK_REPLAY_GUARD = True
 class ProviderWebhookReplayGuard:
     idempotency_store: IdempotencyStore
     owner_prefix: str = 'provider-webhook'
+
+    def legacy_receipt_resolution(self, *, provider, tenant_id, business_id, event_key, payload_digest, topic):
+        key = IdempotencyKey(str(tenant_id), 'provider_webhook', provider.provider_key, _scoped_event_key(tenant_id, business_id, provider.provider_key, event_key))
+        record = self.idempotency_store.get(key=key)
+        if record is None:
+            return None
+        if record.metadata.get('payload_digest') != payload_digest or record.metadata.get('topic') != topic:
+            return IdempotencyResolution.REJECTED_SCOPE_MISMATCH.value
+        return IdempotencyResolution.REPLAY_COMPLETED.value if record.state is IdempotencyState.COMPLETED else IdempotencyResolution.REJECTED_IN_PROGRESS.value
 
     def reserve_event(
         self,
