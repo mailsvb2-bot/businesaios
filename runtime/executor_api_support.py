@@ -253,3 +253,9 @@ def build_canonical_program_commerce(*, event_store, idempotency_store, canonica
         commercial_paid_access = merchant_bundle.paid_access
         canonical_programs.bind_paid_access_authority(commercial_paid_access)
     return canonical_programs, commercial_purchases, commercial_checkout, commercial_settlement, commercial_paid_access
+
+
+def read_stored_owner_visual_image(*, job_id, tenant_id):
+    """Read-only delivery of already generated, owner-approved content."""
+    from runtime._internal.effects_clients.visual_gateway_client import read_stored_visual_image
+    return read_stored_visual_image(job_id, tenant_id)

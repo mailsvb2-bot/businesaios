@@ -8,7 +8,8 @@
 For existing businesses, use the explicit target and enabled business isolation.
 Unverified tenant-wide financial, partner and employee data is excluded and reported.
 
-The donor database is opened read-only (``mode=ro``).
+The donor database is opened read-only (``mode=ro``). Apply uses one SQLite
+writer transaction from target authorization and planning through durable append.
 """
 
 from __future__ import annotations
@@ -29,6 +30,18 @@ from runtime.platform.donor_db_reader import read_donor
 
 
 def run(args: argparse.Namespace, *, store: Any = None) -> dict[str, Any]:
+    if not args.apply:
+        return _run(args, store=store)
+    if store is None:
+        raise SystemExit("--apply requires --events-db")
+    atomic_write = getattr(store, "atomic_write", None)
+    if not callable(atomic_write):
+        raise ValueError("donor apply requires an atomic target event store")
+    with atomic_write():
+        return _run(args, store=store)
+
+
+def _run(args: argparse.Namespace, *, store: Any) -> dict[str, Any]:
     target = str(getattr(args, "target_business_id", "") or "").strip()
     active = active_businesses(store, tenant_id=args.tenant) if store is not None else {}
     if active and not target:

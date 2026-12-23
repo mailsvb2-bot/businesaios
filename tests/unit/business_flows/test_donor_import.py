@@ -85,37 +85,36 @@ def _args(donor, apply):
     return argparse.Namespace(donor=str(donor), business_id="B", tenant="t1", owner_user_id="100", apply=apply)
 
 
-def test_dry_run_writes_nothing_and_apply_is_idempotent(tmp_path, flow):
+def test_dry_run_writes_nothing_and_apply_is_idempotent(tmp_path):
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
     _donor(tmp_path / "cp.db")
-    store = flow.store
-    store.append_event = lambda ev, commit=True: store.events.append(ev)
-    store.commit = lambda: None
-    dry = tool.run(_args(tmp_path / "cp.db", False), store=store)
-    assert dry["mode"] == "dry-run" and store.events == [] and dry["facts_total"] > 0
-    assert dry["skipped"] == {"business_members:owner_is_tenant": 1}
-    first = tool.run(_args(tmp_path / "cp.db", True), store=store)
-    assert first["written"] == dry["facts_total"]
-    again = tool.run(_args(tmp_path / "cp.db", True), store=store)
-    assert again["written"] == 0 and again["already_imported"] == dry["facts_total"]
+    with SqliteEventStore(str(tmp_path / "events.db")) as store:
+        dry = tool.run(_args(tmp_path / "cp.db", False), store=store)
+        assert dry["mode"] == "dry-run" and not list(store.iter_events(tenant_id="t1", start_ms=0)) and dry["facts_total"] > 0
+        assert dry["skipped"] == {"business_members:owner_is_tenant": 1}
+        first = tool.run(_args(tmp_path / "cp.db", True), store=store)
+        assert first["written"] == dry["facts_total"]
+        again = tool.run(_args(tmp_path / "cp.db", True), store=store)
+        assert again["written"] == 0 and again["already_imported"] == dry["facts_total"]
 
-    def facts(et):
-        return flow_payloads(store, tenant_id="t1", event_type=et)
+        def facts(et):
+            return flow_payloads(store, tenant_id="t1", event_type=et)
 
-    slots = sorted(bk.replay(facts("bookings@v1")).values(), key=lambda s: s.starts_at_ms)
-    assert [(s.title, s.status, s.customer_id, s.duration_min) for s in slots] == [
-        ("Разбор", "booked", "cp:c1", 60),
-        ("Разбор", "open", "", 30),
-    ]
-    adm = ad.replay(facts("business_admin@v1"))
-    assert adm.prices == {"Разбор": (150000, "RUB")}
-    pay = next(iter(adm.payments.values()))
-    assert pay.reference == "INV-7" and pay.refunded_minor == 150000
-    lead = next(iter(sl.replay(facts("sales_pipeline@v1")).leads.values()))
-    assert lead.name == "Анна" and lead.stage == sl.Stage.QUALIFIED and lead.next_action == "Позвонить"
-    assert list(pt.replay(facts("partners@v1")).values())[0].tags == ("йога", "спорт")
-    assert [p.status for p in pb.replay(facts("business_admin@v1")).values()] == ["scheduled"]
-    assert rr.team_roles_snapshot(store, tenant_id="t1") == {"200": ["marketing"]}
-
+        slots = sorted(bk.replay(facts("bookings@v1")).values(), key=lambda s: s.starts_at_ms)
+        assert [(s.title, s.status, s.customer_id, s.duration_min) for s in slots] == [
+            ("Разбор", "booked", "cp:c1", 60),
+            ("Разбор", "open", "", 30),
+        ]
+        adm = ad.replay(facts("business_admin@v1"))
+        assert adm.prices == {"Разбор": (150000, "RUB")}
+        pay = next(iter(adm.payments.values()))
+        assert pay.reference == "INV-7" and pay.refunded_minor == 150000
+        lead = next(iter(sl.replay(facts("sales_pipeline@v1")).leads.values()))
+        assert lead.name == "Анна" and lead.stage == sl.Stage.QUALIFIED and lead.next_action == "Позвонить"
+        assert list(pt.replay(facts("partners@v1")).values())[0].tags == ("йога", "спорт")
+        assert [p.status for p in pb.replay(facts("business_admin@v1")).values()] == ["scheduled"]
+        assert rr.team_roles_snapshot(store, tenant_id="t1") == {"200": ["marketing"]}
 
 def test_real_sqlite_event_store_roundtrip(tmp_path):
     from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
@@ -464,3 +463,148 @@ def test_modern_donor_money_requires_exact_outcome_and_refund_evidence(tmp_path)
         report = tool.run(_args(donor, True), store=store)
         assert report["skipped"]["business_payments:canonical_outcome_missing_or_mismatch"] == 2
         assert not ad.replay(flow_payloads(store, tenant_id="t1", event_type="business_admin@v1")).payments
+
+
+def _cutover_fixture(donor, monkeypatch, store):
+    from application.organization import OrganizationRegistry
+    from crm.customer_registry import CustomerRegistry
+    from reliability.idempotency_store import InMemoryIdempotencyStore
+    from security.secret_vault import InMemorySecretVault
+
+    _donor(donor)
+    with sqlite3.connect(donor) as conn:
+        conn.execute("ALTER TABLE customers ADD COLUMN status")
+        conn.execute("UPDATE customers SET status='active'")
+        conn.execute("CREATE TABLE customer_identities (id,business_id,customer_id,platform,external_subject,status)")
+        conn.execute("INSERT INTO customer_identities VALUES ('i1','B','c1','telegram','123456789','active')")
+    for flag in ("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", "BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "BAI_SALES_BUSINESS_SCOPE_REQUIRED"):
+        monkeypatch.setenv(flag, "1")
+    monkeypatch.setenv("ADMIN_USER_IDS", "100")
+    reg = OrganizationRegistry(event_store=store, idempotency_store=InMemoryIdempotencyStore())
+    for bid in ("target-a", "target-b"):
+        reg.create(tenant_id="t1", business_id=bid, organization_id=bid, idempotency_key=bid, name=bid)
+    crm = CustomerRegistry(event_store=store, idempotency_store=InMemoryIdempotencyStore(), pii_vault=InMemorySecretVault())
+    args = _args(donor, True)
+    args.target_business_id = "target-a"
+    return args, crm
+
+
+def _booking_write(store, bid, ts, payload):
+    store.append_event({
+        "event_id": f"live:{bid}:{ts}:{payload['step']}", "tenant_id": "t1",
+        "user_id": "100", "source": "telegram", "event_type": "bookings@v1",
+        "timestamp_ms": ts, "decision_id": None, "correlation_id": "live",
+        "payload": {**payload, "business_id": bid},
+    })
+
+
+def _calendar(store, bid="target-a"):
+    return bk.replay(flow_payloads(store, tenant_id="t1", event_type="bookings@v1", business_id=bid))
+
+
+def test_calendar_cutover_rejects_overlap_and_preserves_live_history(tmp_path, monkeypatch):
+    import pytest
+
+    from application.business_flows import donor_import as ci
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    donor = tmp_path / "source.db"
+    with SqliteEventStore(str(tmp_path / "target.db")) as store:
+        args, crm = _cutover_fixture(donor, monkeypatch, store)
+        original = donor.read_bytes()
+        starts = ci.iso_ms("2027-02-01T12:30:00Z")
+        now = ci.iso_ms("2026-12-01T12:00:00Z")
+        for bid in ("target-a", "target-b"):
+            _booking_write(store, bid, now, {"step": "slot_opened", "slot_id": "native", "title": "Существующая", "starts_at_ms": starts, "duration_min": 60})
+            slots = _calendar(store, bid)
+            _booking_write(store, bid, now + 1, bk.book(slots, slots["native"], customer_id="123456789", now_ms=now))
+        assert tool.run(args, store=store)["verified_customer_links"] == 0
+        imported = next(s for s in _calendar(store).values() if s.customer_id == "cp:c1")
+        crm.ensure_customer_identity(tenant_id="t1", business_id="target-a", channel="telegram", external_subject="123456789")
+        before = _calendar(store)
+        for apply in (False, True):
+            args.apply = apply
+            with pytest.raises(ValueError, match="interval conflict"):
+                tool.run(args, store=store)
+            assert _calendar(store) == before
+        assert donor.read_bytes() == original
+        assert _calendar(store, "target-b")["native"].status == "booked"
+        # Late replay must not silently erase the revision of the live claim.
+        _booking_write(store, "target-a", now + 2, bk.cancel(before["native"], customer_id="123456789", now_ms=now))
+        cancelled = _calendar(store)["native"]
+        with pytest.raises(ValueError, match="interval conflict"):
+            tool.run(args, store=store)
+        assert _calendar(store)["native"] == cancelled
+        assert _calendar(store)[imported.slot_id].customer_id == "cp:c1"
+        assert _calendar(store, "target-b")["native"].status == "booked"
+
+
+def test_late_identity_link_cannot_resurrect_cancelled_imported_booking(tmp_path, monkeypatch):
+    import pytest
+
+    from application.business_flows import donor_import as ci
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    with SqliteEventStore(str(tmp_path / "target.db")) as store:
+        args, crm = _cutover_fixture(tmp_path / "source.db", monkeypatch, store)
+        tool.run(args, store=store)
+        imported = next(s for s in _calendar(store).values() if s.customer_id == "cp:c1")
+        now = ci.iso_ms("2026-12-01T12:00:00Z")
+        _booking_write(store, "target-a", now, bk.cancel(imported, customer_id="cp:c1", now_ms=now))
+        assert _calendar(store)[imported.slot_id].status == "open"
+        crm.ensure_customer_identity(tenant_id="t1", business_id="target-a", channel="telegram", external_subject="123456789")
+        with pytest.raises(ValueError, match="live history requires reconciliation"):
+            tool.run(args, store=store)
+        assert _calendar(store)[imported.slot_id].status == "open"
+
+
+def test_cutover_writer_reservation_and_atomic_rollback_then_retry(tmp_path, monkeypatch, capsys):
+    import json
+
+    import pytest
+
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    donor, event_db = tmp_path / "source.db", tmp_path / "target.db"
+    _donor(donor)
+    source_bytes = donor.read_bytes()
+    with SqliteEventStore(str(event_db)) as store, sqlite3.connect(event_db, timeout=0) as observer:
+        original = store.append_event
+        calls = 0
+
+        def fail_third(event, *, commit=True):
+            nonlocal calls
+            calls += 1
+            # A separate runtime connection cannot write while preflight and
+            # canonical append share the reservation, and sees no partial data.
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                observer.execute("BEGIN IMMEDIATE")
+            assert observer.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
+            original(event, commit=commit)
+            if calls == 3:
+                raise RuntimeError("interrupted import")
+
+        monkeypatch.setattr(store, "append_event", fail_third)
+        args = _args(donor, True)
+        with pytest.raises(RuntimeError, match="interrupted import"):
+            tool.run(args, store=store)
+        assert calls == 3
+        assert not list(store.iter_events(tenant_id="t1", start_ms=0))
+        assert observer.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
+        assert observer.execute("SELECT last_seq FROM event_append_sequence").fetchone()[0] == 0
+        assert donor.read_bytes() == source_bytes
+        observer.execute("BEGIN IMMEDIATE")
+        observer.rollback()
+        # Real command-line entrypoint retries after the failed transaction,
+        # then idempotently returns zero on an identical second execution.
+    argv = ["--donor", str(donor), "--business-id", "B", "--tenant", "t1",
+            "--owner-user-id", "100", "--events-db", str(event_db), "--apply"]
+    assert tool.main(argv) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["written"] > 0
+    assert tool.main(argv) == 0
+    assert json.loads(capsys.readouterr().out)["written"] == 0
+    assert donor.read_bytes() == source_bytes
+    with SqliteEventStore(str(event_db)) as store:
+        assert len(bk.replay(flow_payloads(store, tenant_id="t1", event_type="bookings@v1"))) == 2
+        assert len(sl.replay(flow_payloads(store, tenant_id="t1", event_type="sales_pipeline@v1")).leads) == 1

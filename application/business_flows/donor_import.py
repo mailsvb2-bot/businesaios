@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from application.business_flows import admin, publications, sales
+from application.business_flows import admin, bookings, publications, sales
 from application.business_flows.projection import scoped_flow_events, stable_id
 
 SOURCE = "donor_import"
@@ -267,11 +267,16 @@ def plan(facts: list[Fact], *, iter_events: Callable[..., Iterable[Mapping[str, 
             openings[key] = f
     blocked = {f"pay:{r['id']}" for r in payment_rows} - {ref for et, ref in expected if et == "business_admin@v1"}
     collisions = set()
+    # Read the actual scoped calendar, not just imported references. Pending
+    # historical facts are replayed in the same order as the live read model.
+    booking_history: dict[str | None, list[tuple[int, dict[str, Any]]]] = {}
     if iter_events:
         for et in {f.event_type for f in facts} | ({"business_admin@v1"} if blocked else set()):
             for ev in iter_events(tenant_id=tenant_id, start_ms=0, end_ms=None, event_type=et):
                 payload = ev.get("payload") or {}
                 key = (et, str(payload.get("import_ref") or ""))
+                if et == "bookings@v1":
+                    booking_history.setdefault(payload.get("business_id"), []).append((int(ev["timestamp_ms"]), dict(payload)))
                 if et == "business_admin@v1" and key[1] in blocked:
                     raise ValueError("donor payment conflict: prior import now lacks admissible evidence")
                 if (f := expected.get(key)) is not None:
@@ -283,11 +288,34 @@ def plan(facts: list[Fact], *, iter_events: Callable[..., Iterable[Mapping[str, 
                     if payload.get("step") == "booking_customer_linked" and ekey in openings:
                         raise ValueError("donor booking identity conflict: prior verified link is no longer available")
                     collisions.add(ekey)
-                    collisions.update((et, payload.get("business_id"), item.get("slot_id")) for item in payload.get("sessions", []))
+                    collisions.update((et, payload.get("business_id"), item.get("slot_id"))
+                                      for item in (*payload.get("sessions", []), *payload.get("changes", [])))
     for key in collisions & openings.keys():
         f = openings[key]
         if (f.event_type, f.import_ref) in pending:
             raise ValueError("donor appointment conflicts with existing target calendar" if key[0] == "bookings@v1" else "donor payment reference collides with existing target evidence")
+    affected: dict[str | None, set[str]] = {}
+    before = {business: bookings.replay([p for _, p in sorted(history, key=lambda row: row[0])])
+              for business, history in booking_history.items()}
+    for f in pending.values():
+        if f.event_type != "bookings@v1":
+            continue
+        _, business, sid = entity_key(f.event_type, f.payload)
+        # Importing a late identity or state fact behind live cancellation,
+        # rescheduling, or reminder evidence could retroactively alter replay.
+        # Require explicit reconciliation instead of rewriting that history.
+        if (f.event_type, business, sid) in collisions:
+            raise ValueError("donor appointment conflicts with existing target calendar: live history requires reconciliation")
+        affected.setdefault(business, set()).add(sid)
+        booking_history.setdefault(business, []).append((f.timestamp_ms, f.payload))
+    for business, slots in affected.items():
+        history = sorted(booking_history[business], key=lambda row: row[0])
+        after = bookings.replay([p for _, p in history])
+        # Historical insertion may make a later valid live "booked" fact fail
+        # replay, hiding its reservation rather than creating a visible overlap.
+        if any(after.get(sid) != slot for sid, slot in before.get(business, {}).items() if sid not in slots):
+            raise ValueError("donor booking interval conflict: import would change existing target calendar")
+        bookings.validate_imported_calendar(after, slots)
     return list(pending.values())
 
 

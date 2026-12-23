@@ -82,4 +82,30 @@ def visual_image_bytes(job_id: str, tenant: str, transport: HttpTransport | None
     return data
 
 
-__all__ = ["visual_gateway_json", "visual_image_bytes"]
+def read_stored_visual_image(job_id: str, tenant: str, transport=None) -> tuple[bytes, str]:
+    """Read an existing immutable image, not a generation/poll mutation."""
+    import re
+
+    from runtime._internal.effects_domains.visual_creative_gateway import (
+        assert_visual_creative_binding,
+        visual_creative_job_payload,
+    )
+
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", job_id):
+        raise ValueError("invalid_visual_job")
+    job = visual_creative_job_payload(visual_gateway_json(
+        "GET", f"/v1/creative/generations/{job_id}", {"scope_id": tenant}, transport=transport))
+    assert_visual_creative_binding(tenant_id=tenant, job=job, expected_kind="image", expected_job_id=job_id)
+    mime = job["mime_type"]
+    if job["status"] != "succeeded" or not job["asset_ready"] or mime not in {"image/png", "image/jpeg", "image/webp"}:
+        raise ValueError("visual_asset_unavailable")
+    data = visual_image_bytes(job_id, tenant, transport)
+    matches = {"image/png": data.startswith(b"\x89PNG\r\n\x1a\n"),
+               "image/jpeg": data.startswith(b"\xff\xd8\xff"),
+               "image/webp": data.startswith(b"RIFF") and data[8:12] == b"WEBP"}
+    if not matches[mime] or len(data) > 10_000_000:
+        raise ValueError("visual_asset_invalid")
+    return data, mime
+
+
+__all__ = ["visual_gateway_json", "visual_image_bytes", "read_stored_visual_image"]

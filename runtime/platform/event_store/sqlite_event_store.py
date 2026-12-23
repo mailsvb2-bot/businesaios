@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from contextlib import contextmanager
 
 from runtime.platform.event_store import sqlite_read_queries as _rq
 from runtime.platform.event_store.sqlite_event_store_query_api import SqliteEventStoreQueryApi
@@ -35,6 +36,7 @@ class SqliteEventStore(
     def __init__(self, path: str):
         self._path = str(path)
         self._db: sqlite3.Connection | None = None
+        self._atomic_write_active = False
 
     def __enter__(self):
         self._db = sqlite3.connect(self._path, timeout=5.0, check_same_thread=False)
@@ -57,8 +59,33 @@ class SqliteEventStore(
         except Exception:
             return False
 
+    @contextmanager
+    def atomic_write(self):
+        """One exclusive write transaction on a dedicated maintenance connection.
+
+        Obtain the SQLite writer reservation before reading preconditions so
+        another connection cannot change the approved snapshot before append.
+        The existing append owner writes indexes and projections in this same
+        transaction; interruption or any failed append rolls everything back.
+        """
+        db = self._db
+        if db is None or self._atomic_write_active or db.in_transaction:
+            raise RuntimeError("SQLITE_ATOMIC_WRITE_REQUIRES_IDLE_CONNECTION")
+        db.execute("BEGIN IMMEDIATE")
+        self._atomic_write_active = True
+        try:
+            yield
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            self._atomic_write_active = False
+
     def commit(self) -> None:
         assert self._db is not None
+        if self._atomic_write_active:
+            raise RuntimeError("SQLITE_ATOMIC_WRITE_EARLY_COMMIT")
         self._db.commit()
 
     def get_events_for_decision(
