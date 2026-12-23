@@ -59,6 +59,7 @@ class ProviderLiveSyncRuntime:
     write_guard: ProviderRuntimeWriteGuard = field(default_factory=ProviderRuntimeWriteGuard)
     connector_quota_guard: ConnectorQuotaGuard | None = None
     customer_event_store: Any | None = None
+    programs: Any | None = None
 
     def describe_runner(self, provider: ProviderDefinition) -> dict[str, Any]:
         planner = ProviderSyncRuntimePlanner().describe(provider)
@@ -154,6 +155,13 @@ class ProviderLiveSyncRuntime:
                     **({'notice': kind == 'booking_notice'} if kind.startswith('booking_') else {}))
             except RuntimeError:
                 return finish(kind+'_blocked', metadata={'parsed_response': {'delivery_state': 'not_attempted'}, **guard})
+        if "program_lesson" in (_approval_completion_context or {}):
+            from application.commerce.phase18_program_lesson_delivery import validate_program_lesson_binding
+            try:
+                validate_program_lesson_binding(self.programs, tenant_id, business_id, provider.provider_key, caller_payload,
+                    _approval_completion_context["program_lesson"], (caller_payload.get("_approval") or {}).get("decision_id"))
+            except RuntimeError:
+                return finish("program_lesson_blocked", metadata={"parsed_response": {"delivery_state": "not_attempted"}, **guard})
         transport_started = perf_counter()
         try:
             transport_payload = {**caller_payload, '_allow_network': True, '_provider_write_approved': bool(write_guard_decision.allowed and write_guard_decision.is_write_operation), **({'_provider_queue_job_id': queue_job_id} if queue_job_id else {})}

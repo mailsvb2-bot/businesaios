@@ -79,6 +79,8 @@ def _build_send_kwargs(payload: dict, env) -> dict:
             "provider_key": expected_provider_key,
             **{key: payload.get(key) for key in ("business_id", "approval_id", "peer_id", "chat_id", "random_id", "channel_id", "recipient_id", "to", "receiver") if payload.get(key) not in {None, ""}},
         }
+        if channel == "max" and isinstance(track_payload.get("_program_lesson"), dict):
+            native_context["chat_id"] = ""  # Verified learner identity is a MAX user ID, not a chat ID.
         if channel == "whatsapp" and isinstance(payload.get("whatsapp_policy_attestation"), dict):
             native_context["whatsapp_policy_attestation"] = dict(payload["whatsapp_policy_attestation"])
         track_payload["_provider_native"] = native_context

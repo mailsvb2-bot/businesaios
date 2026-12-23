@@ -14,6 +14,7 @@ from runtime.execution.governance_runtime_support import build_default_approval_
 
 CANON_PROVIDER_RUNTIME_WRITE_GUARD = True
 PROVIDER_WRITE_BLOCK_STATUS = "rejected_provider_write_guard"
+GUARDED_MESSAGE_CONTEXT_KEYS = ("sales_followup", "event_campaign", "booking_reminder", "booking_notice", "program_lesson")
 @dataclass(frozen=True)
 class ProviderRuntimeWriteGuardDecision:
     provider_key: str
@@ -67,6 +68,9 @@ class ProviderRuntimeWriteGuard:
         business_scope = str(business_id).strip()
         resume_context = {"provider_key": provider.provider_key, "business_id": business_scope, "operation": operation, "payload": visible}
         completion = dict(approval_completion_context or {}) if isinstance(approval_completion_context, Mapping) else None
+        from application.commerce.phase18_program_lesson_delivery import is_program_lesson_decision
+        if is_program_lesson_decision(tenant_id, decision_id) != isinstance((completion or {}).get("program_lesson"), Mapping):
+            return {"allowed": False, "reason": "program_lesson_approval_context_missing_or_unexpected"}
         ctx = ActionExecutionContext(tenant_id=str(tenant_id).strip(), user_id=None, action_name=action_name, payload={"provider_key": provider.provider_key, "business_id": business_scope, "operation": operation, "payload": visible}, metadata={"decision_id": decision_id, "approval_resume_context": resume_context, **({"decision_provenance": provenance} if provenance else {}), **({"approval_completion_context": completion} if completion else {})}, execution_id=execution_id)
         impact = ActionImpact(action_name=action_name, category=ActionCategory.OUTBOUND, outbound_count=1, requires_human_approval=True, dimensions={"provider_key": provider.provider_key, "business_id": business_scope})
         verdict = gate.evaluate(ctx=ctx, impact=impact, autonomy_tier="supervised", external_confirmation_mode="required", approval_policy={"force_human_approval": True, "allow_operator_override": False, "auto_submit_approval": True}, metadata={"decision_id": decision_id, "requires_manual_review": True, "tags": ["provider_outbound", provider.provider_key]}, approval_id=str(approval.get("approval_id") or "").strip() or None, requested_by="provider_runtime")
@@ -76,7 +80,7 @@ class ProviderRuntimeWriteGuard:
             stored = {} if record is None else dict(record.request.metadata)
             stored_fingerprint = str(stored.get('approval_request_fingerprint') or '').strip()
             bound = dict(stored.get('approval_completion_context') or {})
-            for kind in ("sales_followup", "event_campaign", "booking_reminder", "booking_notice"):
+            for kind in GUARDED_MESSAGE_CONTEXT_KEYS:
                 if bound.get(kind) != (completion or {}).get(kind):
                     return {**evidence, "allowed": False, "status": PROVIDER_WRITE_BLOCK_STATUS, "reason": f"{kind}_approval_context_mismatch"}
             if not stored_fingerprint:

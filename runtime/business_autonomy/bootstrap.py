@@ -510,7 +510,7 @@ def _build_typed_channel_registry() -> TypedChannelAdapterRegistry:
     return registry
 
 
-def build_business_autonomy_guarded_service(*, business_id: str = 'external_business', seed_admin_read_model: bool = False, customer_event_store: Any | None = None) -> BusinessAutonomyGuardedService:
+def build_business_autonomy_guarded_service(*, business_id: str = 'external_business', seed_admin_read_model: bool = False, customer_event_store: Any | None = None, programs: Any | None = None) -> BusinessAutonomyGuardedService:
     ontology_event_store, ontology_event_store_stack = ontology_runtime.build_canonical_ontology_event_store(customer_event_store)
     try:
         admin_dependencies = build_business_autonomy_admin_dependencies(
@@ -710,6 +710,13 @@ def build_business_autonomy_guarded_service(*, business_id: str = 'external_busi
         service._ontology_event_store_finalizer = weakref.finalize(
             ontology_event_store, ontology_event_store_stack.close
         )
+    if programs is None:
+        from functools import lru_cache
+        @lru_cache(maxsize=1)
+        def programs():
+            from runtime.executor_api_support import build_canonical_program_commerce
+            return build_canonical_program_commerce(event_store=ontology_event_store,
+                idempotency_store=distributed['idempotency'], canonical_customers=customer_registry)[0]
     provider_runtime_audit = build_provider_runtime_audit_recorder()
     service._provider_admin_service = ProviderAdminService(
         onboarding_service=onboarding,
@@ -719,7 +726,7 @@ def build_business_autonomy_guarded_service(*, business_id: str = 'external_busi
         route_state=distributed['region_state'],
         idempotency_store=distributed['idempotency'],
         customer_event_store=ontology_event_store,
-        customer_registry=customer_registry,
+        programs=programs, customer_registry=customer_registry,
         conversation_registry=getattr(service, '_conversation_registry', None),
         message_registry=getattr(service, '_message_registry', None),
         lead_registry=getattr(service, '_lead_registry', None),

@@ -21,13 +21,15 @@ CANON_PHASE18_LESSON_DELIVERY_VERIFIER = True
 _RECIPIENT_FIELD = {
     "telegram_bot": ("chat_id",),
     "vk_messaging": ("peer_id",),
-    "max_messaging": ("user_id", "chat_id"),
+    "max_messaging": ("user_id",),
     "email_connector": ("recipient",),
     "whatsapp_cloud": ("to",),
 }
 
 
 def _recipient_and_text(*, provider_key: str, payload: Mapping[str, Any]) -> tuple[str, str]:
+    if provider_key == "max_messaging" and payload.get("chat_id"):
+        raise ValueError("program_delivery_max_requires_user_id")
     fields = _RECIPIENT_FIELD.get(provider_key, ())
     recipients = {str(payload[key]).strip() for key in fields if type(payload.get(key)) in (str, int) and str(payload[key]).strip()}
     if len(recipients) > 1:
@@ -39,6 +41,32 @@ def _recipient_and_text(*, provider_key: str, payload: Mapping[str, Any]) -> tup
     else:
         message = str(raw or payload.get("message") or payload.get("body") or "")
     return recipient, message
+
+
+def program_lesson_decision_id(tenant_id, enrollment_id, position):
+    return f"api-command:{tenant_id}:program-{enrollment_id}-{position}"
+
+
+def is_program_lesson_decision(tenant_id, decision_id):
+    return str(decision_id).startswith(f"api-command:{tenant_id}:program-")
+
+
+def validate_program_lesson_binding(programs, tenant_id, business_id, provider_key, payload, binding, decision_id):
+    """Re-read the existing enrolment owner at every external-write boundary."""
+    if not isinstance(binding, Mapping) or set(binding) != {"program_id", "enrollment_id", "lesson_position", "channel", "recipient"}:
+        raise RuntimeError("program_delivery_binding_invalid")
+    if decision_id != program_lesson_decision_id(tenant_id, binding["enrollment_id"], binding["lesson_position"]):
+        raise RuntimeError("program_delivery_decision_binding_mismatch")
+    try:
+        programs = programs() if callable(programs) else programs
+        if programs is None:
+            raise RuntimeError("program_delivery_authority_unavailable")
+        plan = programs.lesson_send_plan(tenant_id=tenant_id, business_id=business_id, **{key: value for key, value in binding.items() if key != "recipient"}, pending_only=True)
+        if binding["recipient"] != plan["recipient"] or provider_key != plan["provider_key"] or _recipient_and_text(provider_key=provider_key, payload=payload) != (plan["recipient"], plan["text"]):
+            raise ValueError("program_delivery_binding_content_mismatch")
+    except (ValueError, KeyError) as exc:
+        raise RuntimeError("program_delivery_binding_invalid") from exc
+    return plan
 
 
 def _approval_status(record) -> str:
@@ -109,7 +137,7 @@ def _lookup_lesson_approval(store, *, plan, tenant_id, business_id, decision_loa
     lookup = getattr(store, "list_for_tenant", None)
     if not callable(lookup):
         return None, "approval_lookup_unconfirmed"
-    decision_id = f'api-command:{tenant_id}:program-{plan["enrollment_id"]}-{plan["lesson_position"]}'
+    decision_id = program_lesson_decision_id(tenant_id, plan["enrollment_id"], plan["lesson_position"])
     matches = []
     for record in lookup(tenant_id=tenant_id, include_terminal=True):
         if str(record.request.tenant_id) != tenant_id:

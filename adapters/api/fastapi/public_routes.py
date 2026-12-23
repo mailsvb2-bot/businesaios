@@ -27,7 +27,6 @@ from adapters.api.fastapi.public_site_routes import (
 from adapters.api.fastapi.router_support import authorize_request
 from application.business_autonomy.provider_catalog import provider_map
 from application.business_autonomy.support_case_registry import SupportCaseRegistry
-from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
 from application.public_site.event_landing_registry import EventLandingRegistry
 from crm.customer_registry import CustomerRegistry
 from entrypoints.api.owner_action_draft import OwnerActionDraftProjector
@@ -230,9 +229,10 @@ def register_public_api_routes(
                 pii_vault=dependency_container.secret_vault,
             ) if event_landing_registry is not None else None
         )
+        canonical_programs = None
         provider_handlers = ProviderAdminRouteHandlers(
             customer_event_store=event_store if canonical_customers is not None else None,
-            customer_registry=canonical_customers,
+            customer_registry=canonical_customers, programs=lambda: canonical_programs,
         )
         register_business_workspace_provider_routes(
             router=router, auth_bundle=auth_bundle, provider_admin_handlers=provider_handlers,
@@ -251,133 +251,16 @@ def register_public_api_routes(
                 )
         if event_landing_registry is not None:
             from application.commerce.phase18_commercial_context import CommercialJourneyContextReader
-            from application.commerce.phase18_commercial_order import CommercialProgramPurchaseService
-            from application.lead.registry import LeadRegistry
-            from billing.invoice_registry import InvoiceRegistry
-            from core.offers.offer_catalog_resolver import OfferCatalogResolver
-            from lead_outcomes.client_outcome_order_store import OrderStore
+            from runtime.executor_api_support import build_canonical_program_commerce
             from runtime.messaging.conversation_registry import ConversationRegistry
             from runtime.messaging.message_registry import MessageRegistry
-            from runtime.platform.client_outcome_persistence import ClientOutcomePersistenceOwner
-
-            canonical_programs = ProgramPublicationRegistry(
-                event_store=event_store,
-                idempotency_store=dependency_container.api_idempotency_store,
-                customer_registry=canonical_customers,
+            (canonical_programs, commercial_purchases, commercial_checkout, commercial_settlement,
+             commercial_paid_access) = build_canonical_program_commerce(
+                event_store=event_store, idempotency_store=dependency_container.api_idempotency_store,
+                canonical_customers=canonical_customers, commercial_payment_adapter=commercial_payment_adapter,
+                commercial_payment_verifier=commercial_payment_verifier, commercial_reversal_reader=commercial_reversal_reader,
+                commercial_merchant_id=commercial_merchant_id,
             )
-            commercial_purchases = CommercialProgramPurchaseService(
-                leads=LeadRegistry(event_store=event_store, idempotency_store=dependency_container.api_idempotency_store),
-                customers=canonical_customers,
-                programs=canonical_programs,
-                offers=OfferCatalogResolver(),
-                orders=OrderStore(
-                    backend=ClientOutcomePersistenceOwner.default().registry("order"),
-                    event_store=event_store, require_event_spine=True,
-                ),
-                invoices=InvoiceRegistry(event_store=event_store, idempotency_store=dependency_container.api_idempotency_store),
-            )
-            # Configure the *existing* checkout and Billing owners only when
-            # all external money and reversal authorities are explicitly supplied
-            # by server bootstrap. Partial configuration is a startup error.
-            from runtime.platform.config.env_flags import env_str
-
-            commercial_yookassa_opt_in = env_str(
-                "BUSINESAIOS_COMMERCIAL_PSP_ENABLED", "0",
-            ).strip().lower() in {"1", "true", "yes", "on"}
-            commercial_stars_opt_in = env_str(
-                "BUSINESAIOS_COMMERCIAL_STARS_ENABLED", "0",
-            ).strip().lower() in {"1", "true", "yes", "on"}
-            if (commercial_yookassa_opt_in or commercial_stars_opt_in) and any(
-                part is not None for part in (
-                    commercial_payment_adapter, commercial_payment_verifier,
-                    commercial_reversal_reader, commercial_merchant_id,
-                )
-            ):
-                raise RuntimeError("commercial_conflicting_payment_authorities")
-            commercial_provider_parts = (
-                commercial_payment_adapter, commercial_payment_verifier,
-                commercial_reversal_reader, commercial_merchant_id,
-            )
-            if any(part is not None for part in commercial_provider_parts) and not all(
-                part is not None for part in commercial_provider_parts
-            ):
-                raise RuntimeError("commercial_payment_authorities_incomplete")
-            commercial_checkout = None
-            commercial_settlement = None
-            commercial_paid_access = None
-            if all(part is not None for part in commercial_provider_parts):
-                from application.commerce.phase18_commercial_access import CanonicalPaidProgramAccess
-                from application.commerce.phase18_commercial_checkout import CommercialCheckoutCoordinator
-                from billing.phase18_commercial_settlement import CommercialSettlementReconciler
-
-                commercial_checkout = CommercialCheckoutCoordinator(
-                    purchase_service=commercial_purchases,
-                    payment_adapter=commercial_payment_adapter,
-                    event_store=event_store,
-                    idempotency_store=dependency_container.api_idempotency_store,
-                )
-                commercial_settlement = CommercialSettlementReconciler(
-                    purchases=commercial_purchases, checkouts=commercial_checkout,
-                    payment_verifier=commercial_payment_verifier,
-                    configured_merchant_id=commercial_merchant_id,
-                )
-                commercial_paid_access = CanonicalPaidProgramAccess(
-                    purchases=commercial_purchases, checkouts=commercial_checkout,
-                    reversal_reader=commercial_reversal_reader,
-                )
-                canonical_programs.bind_paid_access_authority(commercial_paid_access)
-            if commercial_stars_opt_in:
-                from contracts.customer import CustomerIdentityStatus, CustomerStatus
-                from runtime.executor_api_support import (
-                    build_sealed_dual_commercial_merchant_bundle,
-                    build_sealed_stars_commercial_merchant_bundle,
-                )
-
-                def canonical_stars_payer(*, tenant_id, business_id, customer_id):
-                    customer = canonical_customers.get_customer(
-                        tenant_id=tenant_id, business_id=business_id,
-                        customer_id=customer_id,
-                    )
-                    if customer.customer.status is not CustomerStatus.ACTIVE:
-                        raise RuntimeError("stars_customer_inactive")
-                    identities = [
-                        identity for identity in customer.identities
-                        if identity.channel == "telegram"
-                        and identity.status is CustomerIdentityStatus.ACTIVE
-                    ]
-                    if len(identities) != 1:
-                        raise RuntimeError("stars_telegram_identity_missing_or_ambiguous")
-                    subject = identities[0].external_subject
-                    if (not isinstance(subject, str) or not subject.isascii()
-                            or not subject.isdecimal() or int(subject) < 1):
-                        raise RuntimeError("stars_telegram_payer_id_invalid")
-                    return int(subject)
-
-                builder = (
-                    build_sealed_dual_commercial_merchant_bundle
-                    if commercial_yookassa_opt_in
-                    else build_sealed_stars_commercial_merchant_bundle
-                )
-                merchant_bundle = builder(
-                    purchases=commercial_purchases, event_store=event_store,
-                    idempotency_store=dependency_container.api_idempotency_store,
-                    payer_resolver=canonical_stars_payer,
-                )
-                commercial_checkout = merchant_bundle.checkout
-                commercial_settlement = merchant_bundle.settlement
-                commercial_paid_access = merchant_bundle.paid_access
-                canonical_programs.bind_paid_access_authority(commercial_paid_access)
-            elif commercial_yookassa_opt_in:
-                from runtime.executor_api_support import build_sealed_commercial_merchant_bundle
-
-                merchant_bundle = build_sealed_commercial_merchant_bundle(
-                    purchases=commercial_purchases, event_store=event_store,
-                    idempotency_store=dependency_container.api_idempotency_store,
-                )
-                commercial_checkout = merchant_bundle.checkout
-                commercial_settlement = merchant_bundle.settlement
-                commercial_paid_access = merchant_bundle.paid_access
-                canonical_programs.bind_paid_access_authority(commercial_paid_access)
             register_business_workspace_program_routes(
                 router=router, auth_bundle=auth_bundle,
                 provider_admin_handlers=provider_handlers, programs=canonical_programs,
