@@ -266,10 +266,18 @@ def test_owner_operational_cockpit_never_writes_directly_from_browser() -> None:
     assert 'operationRecovery?.kind === "draft"' in app and 'prepareMessage({ allowStaleRetry: true })' in app
     assert "Решение отклонено сервером (HTTP ${status}). Approval не менялся" in app
     assert 'catch (error)' in app and 'definitiveClientRejection' in app
-    assert 'disabled={operationQueueStale} value={activeOperationProvider?.provider_key || ""}' in app
-    assert 'disabled={operationQueueStale} value={operationRecipient}' in app
-    assert 'disabled={operationQueueStale} value={operationSubject}' in app
-    assert 'disabled={operationQueueStale} value={operationText}' in app
+    assert 'disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={activeOperationProvider?.provider_key || ""}' in app
+    assert 'disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={operationRecipient}' in app
+    assert 'disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={operationSubject}' in app
+    assert 'disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={operationText}' in app
+    # Protected lesson text is a channel-bound draft, not an ordinary free-form message.
+    assert 'if (pendingProgramLesson && !lessonBinding)' in app
+    assert 'pendingProgramLesson?.actionId === operationDraftKey' in app
+    assert 'pendingProgramLesson?.providerKey === providerKey' in app
+    assert 'pendingProgramLesson?.recipient === recipient' in app
+    assert 'pendingProgramLesson?.text === messageText' in app
+    assert '_program_lesson: lessonBinding' in app
+    assert 'Отменить черновик урока' in app and 'setPendingProgramLesson(null)' in app
     refresh_block = app.split('const refreshActionQueue = async () =>', 1)[1].split('const prepareMessage = async ({ allowStaleRetry = false } = {}) =>', 1)[0]
     assert refresh_block.count('setOperationDraftKey(crypto.randomUUID())') == 1
     assert 'if (alreadyPrepared)' in refresh_block and 'else {' in refresh_block
