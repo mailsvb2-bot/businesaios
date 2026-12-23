@@ -980,7 +980,8 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
         if op == "card":
             lead = sl.pick(st, arg)
             notes = "\n".join(f"• {n}" for n in lead.notes) or "Заметок нет."
-            return done( f"👤 {lead.name} ({lead.source or 'источник не указан'})\nСтадия: {sl.LABELS[lead.stage]}\n{notes}" )
+            history = f"\n\n{lead.imported_history}" if lead.imported_history else ""
+            return done( f"👤 {lead.name} ({lead.source or 'источник не указан'})\nСтадия: {sl.LABELS[lead.stage]}\n{notes}{history}" )
         if op == "due":
             due = sl.due_actions(st, now_ms=now)
             return done( "⏰ Пора сделать\n\n" + ("\n".join(f"• {x.name}: {x.next_action}" for x in due) or "Ничего не просрочено.") )

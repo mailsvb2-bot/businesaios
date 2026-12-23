@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AcquisitionPlanner } from "./AcquisitionPlanner.jsx";
 import { AdvertisingStudioWorkspace } from "./AdvertisingStudioWorkspace.jsx";
 import { BusinessIntelligencePanel, OwnerStartDashboard } from "./BusinessIntelligencePanel.jsx";
@@ -483,7 +483,23 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const [customerSales, setCustomerSales] = useState(null);
   const [salesSources, setSalesSources] = useState(null);
   const [communications, setCommunications] = useState(null);
-  const [customerBusy, setCustomerBusy] = useState(false);
+  const [customerListBusy, setCustomerListBusy] = useState(false);
+  const [customerDetailBusy, setCustomerDetailBusy] = useState(false);
+  const customerBusy = customerListBusy || customerDetailBusy;
+  const customerScope = useMemo(() => ({}), [apiKey, data.tenant_id, data.business_id, customersUrl]);
+  const customerScopeRef = useRef(customerScope);
+  const customerListOwner = useRef(null);
+  const customerListRequest = useRef(0);
+  const customerDetailRequest = useRef(0);
+  useLayoutEffect(() => {
+    customerScopeRef.current = customerScope;
+    customerListOwner.current = null;
+    ++customerListRequest.current;
+    ++customerDetailRequest.current;
+    setCustomers([]); setSelectedCustomerId(""); setCustomerTimeline([]); setCustomerSales(null);
+    setCustomerError(""); setCustomerListBusy(false); setCustomerDetailBusy(false);
+    return () => { customerScopeRef.current = null; customerListOwner.current = null; ++customerListRequest.current; ++customerDetailRequest.current; };
+  }, [customerScope]);
   const [customerError, setCustomerError] = useState("");
   const [salesBusy, setSalesBusy] = useState(false);
   const [salesError, setSalesError] = useState("");
@@ -531,25 +547,30 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   };
 
   const refreshCustomers = async () => {
+    if (customerScopeRef.current !== customerScope) return [];
+    const request = ++customerListRequest.current;
+    const current = () => customerScopeRef.current === customerScope && request === customerListRequest.current;
     if (!apiKey) {
-      setCustomers([]);
-      setSelectedCustomerId("");
-      setCustomerTimeline([]);
+      setCustomers([]); setSelectedCustomerId(""); setCustomerTimeline([]); setCustomerSales(null);
       return [];
     }
-    setCustomerBusy(true);
+    setCustomerListBusy(true);
     setCustomerError("");
     try {
       const payload = await getJson(customersUrl, authHeaders);
+      if (!current()) return [];
+      if ((payload.business_id && payload.business_id !== data.business_id) ||
+          (payload.tenant_id && payload.tenant_id !== data.tenant_id)) throw Error("customer_scope_mismatch");
       const rows = Array.isArray(payload.customers) ? payload.customers : [];
+      customerListOwner.current = customerScope;
       setCustomers(rows);
-      setSelectedCustomerId((current) => current && rows.some((row) => row.customer_id === current) ? current : (rows[0]?.customer_id || ""));
+      setSelectedCustomerId((previous) => previous && rows.some((row) => row.customer_id === previous) ? previous : (rows[0]?.customer_id || ""));
       return rows;
     } catch {
-      setCustomerError("Не удалось загрузить клиентов. Внешние действия не выполнялись.");
+      if (current()) setCustomerError("Не удалось загрузить клиентов. Внешние действия не выполнялись.");
       return [];
     } finally {
-      setCustomerBusy(false);
+      if (current()) setCustomerListBusy(false);
     }
   };
 
@@ -580,22 +601,27 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   };
 
   const loadCustomerTimeline = async (customerId) => {
-    if (!apiKey || !customerId) { setCustomerTimeline([]); setCustomerSales(null); return []; }
-    setCustomerBusy(true);
+    if (!apiKey || !customerId || customerScopeRef.current !== customerScope || customerListOwner.current !== customerScope) return [];
+    const request = ++customerDetailRequest.current;
+    const current = () => customerScopeRef.current === customerScope && request === customerDetailRequest.current;
+    setCustomerDetailBusy(true);
     setCustomerError("");
     try {
       const payload = await getJson(`${customersUrl}?customer_id=${encodeURIComponent(customerId)}`, authHeaders);
+      if (!current()) return [];
+      if ((payload.business_id && payload.business_id !== data.business_id) ||
+          (payload.tenant_id && payload.tenant_id !== data.tenant_id)) throw Error("customer_scope_mismatch");
       const rows = Array.isArray(payload.timeline?.entries) ? payload.timeline.entries : [];
       setCustomerTimeline(rows);
       setCustomerSales(payload.sales?.available && Array.isArray(payload.sales.leads) ? payload.sales.leads : null);
       return rows;
     } catch {
-      setCustomerTimeline([]);
-      setCustomerSales(null);
-      setCustomerError("Не удалось открыть историю клиента.");
+      if (current()) {
+        setCustomerTimeline([]); setCustomerSales(null); setCustomerError("Не удалось открыть историю клиента.");
+      }
       return [];
     } finally {
-      setCustomerBusy(false);
+      if (current()) setCustomerDetailBusy(false);
     }
   };
 
@@ -629,7 +655,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         if (!cancelled) setWorkspaceLoading(false);
       });
     return () => { cancelled = true; };
-  }, [apiKey]);
+  }, [apiKey, customerScope]);
 
   const providers = catalog
     .filter((row) => row.connected || row.customer_selectable || selectedKeys.has(row.provider_key))
@@ -698,10 +724,12 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const providerKeyForChannel = (channel) => channel === "telegram" ? "telegram_bot" : channel === "whatsapp" ? "whatsapp_cloud" : channel === "email" ? "email_connector" : `${channel}_messaging`;
   const readyIdentityProvider = (identity) => readyOperationProviders.find((row) => row.provider_key === providerKeyForChannel(identity.channel));
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    ++customerDetailRequest.current;
+    setCustomerTimeline([]); setCustomerSales(null); setCustomerDetailBusy(false);
     if (selectedCustomerId) void loadCustomerTimeline(selectedCustomerId);
-    else { setCustomerTimeline([]); setCustomerSales(null); }
-  }, [selectedCustomerId, apiKey]);
+    return () => { ++customerDetailRequest.current; };
+  }, [selectedCustomerId, customerScope]);
 
   const prepareForCustomer = (identity) => {
     if (pendingProgramLesson) {
@@ -1612,6 +1640,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
                     {customerSales.length ? customerSales.map((lead) => <article className="timeline-row" key={lead.lead_id}>
                       <strong>{lead.name} · {lead.stage_label}</strong>
                       <span>{lead.closed ? (lead.confirmed_result === "paid" ? "Подтверждённый результат: оплата получена" : "Сделка закрыта без покупки") : `Следующий шаг: ${lead.next_action || "не задан"}${lead.overdue ? " (просрочен)" : ""}`}</span>
+                      {lead.imported_history ? <small>{lead.imported_history}</small> : null}
                       <small>{lead.channel || "канал не указан"} · {lead.owner ? `ведёт ${lead.owner}` : "ответственный не назначен"}{lead.handoff_open ? " · нужен человек" : ""}{lead.notes?.length ? ` · заметка: ${lead.notes[lead.notes.length - 1]}` : ""}</small>
                     </article>) : <p className="empty-state">Обращений и сделок по этому клиенту пока нет.</p>}
                   </div>

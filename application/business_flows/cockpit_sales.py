@@ -79,6 +79,8 @@ def screen(action: str, args: tuple[str, ...], st: Any, *, now_ms: int) -> tuple
             f"Следующий шаг: {nxt}\nОтветственный: {lead.assignee or 'не назначен'}"
             + ("\nНужно Ваше личное участие" if lead.handoff_open else "")
         )
+        if lead.imported_history:
+            text += "\n\n" + lead.imported_history
         rows = []
         if lead.stage not in CLOSED and not lead.assignee:
             rows.append([("✋ Взять в работу", f"sales:do:take:{lead.lead_id}")])
@@ -141,6 +143,8 @@ def customer_sales_lines(leads: list[sl.Lead], *, now_ms: int) -> str:
         elif x.stage not in CLOSED:
             late = " — просрочен" if x.due_ms and x.due_ms <= now_ms else ""
             lines.append(f"  ▶️ Следующий шаг: {x.next_action}{late}" if x.next_action else "  ▶️ Следующий шаг не задан")
+        if x.imported_history:
+            lines.append("  " + x.imported_history)
         if x.notes:
             lines.append(f"  📝 {x.notes[-1][:80]}")
     return "\n\n💬 Обращения и сделки\n" + "\n".join(lines)
@@ -160,6 +164,7 @@ def customer_sales_view(st: Any, identities: list[Any], *, now_ms: int) -> list[
             "next_action": x.next_action, "next_due_ms": x.due_ms or None,
             "overdue": bool(x.due_ms and x.due_ms <= now_ms and x.stage not in CLOSED),
             "handoff_open": x.handoff_open, "notes": list(x.notes[-5:]),
+            "imported_history": x.imported_history,
             "followup_planned_ms": x.followup_due_ms or None,
             "confirmed_result": "paid" if x.stage == S.WON else ("lost" if x.stage == S.LOST else None),
         })

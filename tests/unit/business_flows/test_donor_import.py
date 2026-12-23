@@ -354,8 +354,10 @@ def test_verified_donor_booking_reaches_real_scoped_customer_handler(tmp_path, m
 
 
 def test_migration_only_recognizes_confirmed_money_and_never_reopens_completed_visit(tmp_path):
-    import pytest
     from types import SimpleNamespace
+
+    import pytest
+
     from application.business_flows import cockpit_money
     from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
 
@@ -392,6 +394,7 @@ def test_migration_only_recognizes_confirmed_money_and_never_reopens_completed_v
 
 def test_import_rejects_conflicting_payment_references_before_any_write(tmp_path):
     import pytest
+
     from application.business_flows import donor_import as ci
     from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
 
@@ -419,7 +422,9 @@ def test_import_rejects_conflicting_payment_references_before_any_write(tmp_path
 
 def test_modern_donor_money_requires_exact_outcome_and_refund_evidence(tmp_path):
     import hashlib
+
     import pytest
+
     from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
 
     donor = tmp_path / "donor.db"
@@ -760,3 +765,84 @@ def test_legacy_connection_metadata_cannot_break_the_existing_read_only_import(t
     assert "connections" not in rows
     assert rows["booking_slots"]
     assert donor.read_bytes() == original
+
+@pytest.mark.parametrize("platform,account", [("vk", "900"), ("max", "901")])
+def test_native_sales_cutover_preserves_history_on_exact_live_lead(tmp_path, monkeypatch, platform, account):
+    from core.events.log import EventLog
+    from runtime.handler_impl.domains.business_flow_ops import handle_sales_pipeline
+    from runtime.platform.donor_db_reader import read_donor
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+    from tests.unit.p5.test_p5_5_business_role_bindings import ENV, Effects
+
+    donor = tmp_path / "source.db"
+    with SqliteEventStore(str(tmp_path / "target.db")) as store:
+        args, crm = _cutover_fixture(donor, monkeypatch, store)
+        _native_donor_connection(donor, platform, account)
+        with sqlite3.connect(donor) as conn:
+            conn.execute("ALTER TABLE clientplatform_sales_leads ADD COLUMN opportunity_key")
+            conn.execute("ALTER TABLE clientplatform_sales_leads ADD COLUMN source_ref")
+            conn.execute("UPDATE clientplatform_sales_leads SET source_kind=?,opportunity_key=?,source_ref=? WHERE id='l1'",
+                         (platform, f"channel:{platform}:route:r1:77", f"{platform}:route:r1"))
+            conn.execute("CREATE TABLE messenger_ingress_routes(id,business_id,connection_id,platform,external_route_id,status,webhook_secret_reference)")
+            conn.execute("INSERT INTO messenger_ingress_routes VALUES ('r1','B','conn',?,?,'active','vault://synthetic-never-read')", (platform,account))
+            conn.execute("INSERT INTO messenger_ingress_routes VALUES ('foreign','OTHER','other',?,'999','active','secret://not-in-snapshot')", (platform,))
+        source = read_donor(str(donor), "B")
+        assert source["messenger_ingress_routes"] == [{"id":"r1","business_id":"B","connection_id":"conn",
+                                                      "platform":platform,"external_route_id":account,"status":"active"}]
+        original = donor.read_bytes()
+        args.apply = False
+        assert tool.run(args)["deferred_native_leads"] == 1
+        args.apply = True
+        first = tool.run(args,store=store)
+        assert first["skipped"]["clientplatform_sales_leads:awaiting_verified_live_route"] == 1
+
+        def state(business="target-a"):
+            return sl.replay(flow_payloads(store,tenant_id="t1",event_type="sales_pipeline@v1",business_id=business))
+
+        assert not state().leads
+        for business in ("target-a","target-b"):
+            crm.ensure_customer_identity(tenant_id="t1", business_id=business, channel=platform, external_subject="77")
+        _native_record_contact(store, platform, account, "target-b")
+        _native_record_contact(store, platform, "999", "target-a")
+        assert tool.run(args,store=store)["verified_native_lead_links"] == 0
+        _native_record_contact(store, platform, account,"target-a")
+        lead = next(x for x in state().leads.values() if x.provider_account_id==account)
+        log = EventLog(store,tenant="t1")
+        for step, payload in (("lead_next",{"text":"Новый шаг владельца","due_ms":1900000000000}),
+                              ("followup_optout",{})):
+            log.emit(source="tracking",event_type="sales_pipeline@v1",user_id="100",timestamp_ms=1790000000002,
+                     decision_id=f"owner-{step}",correlation_id=f"owner-{step}",
+                     payload={"step":step,"lead_id":lead.lead_id,"business_id":"target-a","tenant_id":"t1",**payload})
+        args.apply = False
+        preview = tool.run(args,store=store)
+        assert preview["verified_native_lead_links"] == 1
+        assert preview["to_import"]["sales_pipeline@v1:lead_imported_context"] == 1
+        assert not state().leads[lead.lead_id].imported_history
+        args.apply = True
+        before = len(state().leads)
+        result = tool.run(args,store=store)
+        assert result["verified_native_lead_links"] == 1
+        assert tool.run(args,store=store)["written"] == 0
+        current = state().leads[lead.lead_id]
+        assert len(state().leads)==before
+        assert current.stage==sl.Stage.ENGAGED and current.next_action=="Новый шаг владельца"
+        assert current.followup_suppressed and not current.followup_id
+        assert "История ClientPlatform" in current.imported_history and "Позвонить" in current.imported_history and "квалифицирован" in current.imported_history
+        assert not any(x.imported_history for x in state("target-b").leads.values())
+        from application.business_flows import cockpit_sales
+        view = cockpit_sales.customer_sales_view(state(), [{"channel":platform,"external_subject":"77"}], now_ms=1790000000003)
+        exact = next(x for x in view if x["lead_id"] == lead.lead_id)
+        assert exact["imported_history"] == current.imported_history and exact["next_action"] == "Новый шаг владельца"
+        assert exact["confirmed_result"] is None
+        assert "История ClientPlatform" in cockpit_sales.screen("sales-lead", (lead.lead_id,), state(), now_ms=1790000000003)[0]
+        effects = Effects()
+        answer = handle_sales_pipeline({"tenant_id":"t1","business_id":"target-a","user_id":"100","op":"card","arg":lead.lead_id},
+                                       effects,ENV,event_store=store)
+        assert answer["ok"] and "История ClientPlatform" in effects.sent[0]["text"] and "Позвонить" in effects.sent[0]["text"]
+        assert donor.read_bytes()==original
+        with sqlite3.connect(donor) as conn:
+            conn.execute("UPDATE messenger_ingress_routes SET status='disabled' WHERE id='r1'")
+        snapshot = list(store.iter_events(tenant_id="t1",start_ms=0))
+        with pytest.raises(ValueError,match="sales opportunity conflict"):
+            tool.run(args,store=store)
+        assert list(store.iter_events(tenant_id="t1",start_ms=0))==snapshot

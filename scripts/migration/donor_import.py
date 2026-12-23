@@ -54,11 +54,14 @@ def _run(args: argparse.Namespace, *, store: Any) -> dict[str, Any]:
             raise ValueError("target business or tenant owner is not verified")
     rows = read_donor(args.donor, args.business_id)
     links = ci.verified_customer_links(rows, store=store, tenant_id=args.tenant, business_id=target) if target and store is not None else {}
-    facts, skipped = ci.build_facts(rows, owner_user_id=args.owner_user_id, target_business_id=target, source_business_id=args.business_id, customer_links=links)
-    todo = ci.plan(facts, iter_events=store.iter_events if store is not None else None, tenant_id=args.tenant, payment_rows=rows.get("business_payments", ()))
+    lead_links, deferred_leads = ci.verified_native_lead_links(rows, store=store, tenant_id=args.tenant, business_id=target) if target else ({}, {})
+    facts, skipped = ci.build_facts(rows, owner_user_id=args.owner_user_id, target_business_id=target, source_business_id=args.business_id, customer_links=links, lead_links=lead_links, deferred_leads=deferred_leads)
+    todo = ci.plan(facts, iter_events=store.iter_events if store is not None else None, tenant_id=args.tenant, payment_rows=rows.get("business_payments", ()), deferred_leads=deferred_leads)
     report = {
         "mode": "apply" if args.apply else "dry-run", "target_business_id": target or None,
         "target_verified": bool(target and store is not None), "verified_customer_links": len(links),
+        "verified_native_lead_links": len(lead_links),
+        "deferred_native_leads": len(deferred_leads),
         "payment_evidence_mode": "canonical_outcome" if {"business_payment_outcome_evidence", "business_outcome_events"} & rows.keys() else "legacy_owner_record",
         "donor_rows": {t: len(v) for t, v in rows.items()},
         "facts_total": len(facts),
