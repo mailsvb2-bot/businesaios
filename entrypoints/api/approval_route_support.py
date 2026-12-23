@@ -341,10 +341,10 @@ def owner_decision_card(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def owner_decision_inbox(payload: Mapping[str, Any], *, business_id: str) -> dict[str, Any]:
-    """Open approvals of this business (plus tenant-wide ones); other businesses never leak."""
+    """Open approvals with the requested exact business scope; unbound is not a business."""
     wanted = text(business_id)
     cards = [owner_decision_card(row) for row in tuple(payload.get('records') or ())
-             if text(row.get('status')) == 'requested' and approval_business_id(row) in {'', wanted}]
+             if text(row.get('status')) == 'requested' and approval_business_id(row) == wanted]
     cards.sort(key=lambda card: (card['expires_at'] is None, card['expires_at'] or '', card['created_at'] or ''))
     return {'business_id': wanted or None, 'count': len(cards), 'cards': cards,
             'decide_endpoint': '/control-plane/approvals/{approval_id}/decide', 'outcomes': ['approve', 'reject']}
