@@ -119,8 +119,18 @@ class ProviderWebhookRouteRegistry:
             recipient = msg.get('recipient') if isinstance(msg, Mapping) else None
             if isinstance(recipient, Mapping) and recipient.get('chat_type') == 'dialog':
                 sales_account = str(recipient.get('user_id') or '')
+        # HTTP request IDs can change with each provider retry. For native
+        # Telegram and Kakao requests use the verified event/turn identity.
+        native_event_key = ''
+        if provider.provider_key == 'telegram_bot':
+            update = raw_payload.get('update_id')
+            if isinstance(update, int) and not isinstance(update, bool) and update >= 0:
+                native_event_key = str(update)
+        elif provider.provider_key == 'kakaotalk_messaging' and isinstance(raw_payload.get('userRequest'), Mapping):
+            native_event_key = str(ingress.get('transport_message_id') or '')
         return {
             **coordinate,
+            'native_event_key': native_event_key,
             'messaging_ingress': ingress,
             'sales_account': sales_account,
             'external_user_ref': ingress.get('external_user_ref') or None,

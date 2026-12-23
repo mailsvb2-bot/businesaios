@@ -25,7 +25,10 @@ def test_inbound_webhook_service_emits_messaging_handoff_for_telegram(monkeypatc
     )
     handoff = dict(out.metadata).get('messaging_handoff') or {}
     assert handoff['inbound_message']['channel'] == 'telegram'
-    assert handoff['world_state_input']['transport_message_id'] == '9'
+    from contracts.messaging_event_identity import stable_transport_message_id
+    assert handoff['world_state_input']['transport_message_id'] == stable_transport_message_id(
+        channel='telegram', payload={'chat_id': '777', 'message_id': '9'})
+    assert handoff['inbound_message']['transport_message_id'] == handoff['world_state_input']['transport_message_id']
 
 
 def test_unverified_webhook_cannot_publish_executable_inbound_handoff(monkeypatch):

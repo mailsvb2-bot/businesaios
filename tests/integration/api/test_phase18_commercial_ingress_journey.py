@@ -345,3 +345,63 @@ def test_exact_legacy_meta_envelope_replay_is_not_resent(monkeypatch, tmp_path):
     service.replay_guard.mark_completed(**args, owner_id=reserved.owner_id)
     replay = _signed_meta(service, provider, payload)
     assert replay.status == 'replayed' and not processor.handoffs and service.transport_ack_safe(replay)
+
+@pytest.mark.parametrize('channel', ['telegram', 'kakaotalk'])
+def test_distinct_customer_turns_with_reused_provider_local_identifier(monkeypatch, tmp_path, channel):
+    """Two users may both have Telegram message #1 or hit the very same Kakao block."""
+    monkeypatch.setenv('DATA_DIR', str(tmp_path / 'data'))
+    provider = provider_map()[{'telegram': 'telegram_bot', 'kakaotalk': 'kakaotalk_messaging'}[channel]]
+    vault = InMemorySecretVault()
+    secrets = ({'webhook_secret': 'fixture-secret', 'bot_token': '10001:fixture-token'}
+               if channel == 'telegram' else {'webhook_secret': 'fixture-secret', 'bot_id': '10001'})
+    for key, value in secrets.items():
+        vault.seed_plaintext(ref=SecretRef(tenant_id='tenant-a', connector_id=provider.connector_id,
+            scope='business-a', secret_name=f'{provider.connector_id}.{key}'), plaintext=value)
+    service, processor, customers, conversations, messages, leads, *_ = _wired(monkeypatch, vault=vault)
+    def submit(event, sender, text, number, *, proxy_id=None, legacy=None):
+        if channel == 'telegram':
+            payload = {'update_id': 100 + event, 'message': {'message_id': number, 'text': text,
+                       'from': {'id': sender}, 'chat': {'id': sender, 'type': 'private'}}}
+            headers = {'X-Telegram-Bot-Api-Secret-Token': 'fixture-secret'}
+        else:
+            payload = {'bot': {'id': '10001'}, 'userRequest': {'user': {'id': str(sender),
+                       'properties': {'botUserKey': str(sender)}},
+                       'utterance': text, 'block': {'id': 'shared-scenario-block'},
+                       'timestamp': f'2026-12-23T12:00:0{event}Z'}}
+            headers = {'X-BusinessAIOS-Webhook-Secret': 'fixture-secret'}
+        body = json.dumps(payload).encode()
+        key = proxy_id or f'event-{event}'
+        if legacy:
+            # Simulate the durable pre-upgrade receipt, without creating or
+            # mutating any production customer data or executing an effect.
+            args = dict(provider=provider, tenant_id='tenant-a', business_id='business-a',
+                        event_key=key, payload_digest=hashlib.sha256(body).hexdigest(),
+                        topic='telegram_update' if channel == 'telegram' else '')
+            claim = service.replay_guard.reserve_event(**args)
+            if legacy == 'completed':
+                service.replay_guard.mark_completed(**args, owner_id=claim.owner_id)
+        return service.ingest(provider=provider, tenant_id='tenant-a', business_id='business-a',
+            headers=headers, body=body, event_key=key)
+    first = submit(1, 42, 'I want a product', 1)
+    second = submit(2, 43, 'I want a different product', 1)
+    third = submit(3, 42, 'Please tell me more', 2)
+    replay = submit(3, 42, 'Please tell me more', 2)
+    proxy_replay = submit(3, 42, 'Please tell me more', 2, proxy_id='new-proxy-id')
+    assert proxy_replay.status == 'replayed' and service.transport_ack_safe(proxy_replay)
+    assert all(service.transport_ack_safe(row) for row in (first, second, third, replay))
+    assert replay.status == 'replayed'
+    if channel == 'telegram':
+        changed = submit(3, 42, 'Changed content for already processed update', 2, proxy_id='tamper')
+        assert changed.status == 'replayed' and not service.transport_ack_safe(changed)
+    prior = submit(4, 42, 'Previously processed', 3, legacy='completed')
+    assert prior.status == 'replayed' and service.transport_ack_safe(prior)
+    pending = submit(5, 42, 'Prior pending receipt', 4, legacy='pending')
+    assert pending.status == 'replayed' and not service.transport_ack_safe(pending)
+    assert len(processor.handoffs) == 3
+    assert len(messages.list_for_business(tenant_id='tenant-a', business_id='business-a')) == 3
+    receipts = [row.metadata['commercial_lead'] for row in (first, second, third)]
+    assert receipts[0]['customer_id'] != receipts[1]['customer_id']
+    assert receipts[0]['customer_id'] == receipts[2]['customer_id']
+    assert receipts[0]['lead_id'] == receipts[2]['lead_id'] != receipts[1]['lead_id']
+    assert len({row['message_id'] for row in receipts}) == 3
+    assert len(leads.list_for_business(tenant_id='tenant-a', business_id='business-a')) == 2
