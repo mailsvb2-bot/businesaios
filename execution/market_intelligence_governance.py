@@ -9,7 +9,6 @@ from execution.market_intelligence_provider_matrix import MarketIntelligenceProv
 from execution.market_intelligence_risk_policy import MarketIntelligenceRiskPolicy
 from execution.market_intelligence_tenancy_scope import MarketIntelligenceTenancyScope
 
-
 CANON_MARKET_INTELLIGENCE_GOVERNANCE = True
 
 
@@ -22,7 +21,7 @@ class MarketIntelligenceGovernance:
     max_metadata_value_length: int = 1024
     restricted_providers: tuple[str, ...] = field(default_factory=tuple)
     allowed_metadata_keys: tuple[str, ...] = field(default_factory=lambda: (
-        'category', 'country', 'currency', 'domain', 'keyword', 'language', 'page', 'segment', 'sort', 'tag', 'topic'
+        'category', 'country', 'currency', 'domain', 'keyword', 'language', 'page', 'segment', 'sort', 'tag', 'topic', 'schedule_occurrence'
     ))
     forbidden_metadata_keys: tuple[str, ...] = field(default_factory=lambda: (
         'authorization', 'cookie', 'password', 'secret', 'token', 'x-api-key'

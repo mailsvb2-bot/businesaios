@@ -364,6 +364,24 @@ class SqliteMarketIntelligenceStateStore:
                 raise ValueError(f"running market-intelligence run not found: {run_id}")
             conn.commit()
 
+    def load_successful_replay_checkpoint(
+        self, *, tenant_id: str, provider: str, source_family: str, scope_key: str, replay_key: str
+    ) -> SyncCheckpoint | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """SELECT checkpoint_after_json FROM mi_run_journal
+                   WHERE tenant_id=? AND provider=? AND source_family=? AND scope_key=?
+                   AND replay_key=? AND status='succeeded' LIMIT 1""",
+                (tenant_id, provider, source_family, scope_key, replay_key),
+            ).fetchone()
+        if row is None:
+            return None
+        values = _json_mapping(row["checkpoint_after_json"], field="replay checkpoint")
+        checkpoint = SyncCheckpoint(**values)
+        if (checkpoint.tenant_id, checkpoint.provider, checkpoint.source_family, checkpoint.scope_key) != (tenant_id, provider, source_family, scope_key):
+            raise ValueError("replay checkpoint scope mismatch")
+        return checkpoint
+
     def has_successful_replay(
         self,
         *,

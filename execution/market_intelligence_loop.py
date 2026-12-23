@@ -70,6 +70,12 @@ class MarketIntelligenceLoop:
     def run(self, request: MarketIntelligenceIngestionRequest, *, tenancy_scope: MarketIntelligenceTenancyScope | None = None) -> dict[str, Any]:
         validated = self.policy.validate_request(request)
         scoped, risk = self.governance.enforce(validated, tenancy_scope=tenancy_scope)
+        if scoped.dry_run:
+            return {
+                'ok': True, 'executed': False, 'code': 'dry_run', 'provider': scoped.provider,
+                'tenant_id': scoped.tenant_id, 'source_family': scoped.source_family,
+                'records': [], 'dataset_rows': [], 'world_state_patch': {}, 'risk': risk,
+            }
         idempotency_key = build_market_intelligence_idempotency_key(scoped)
         cached = self.idempotency_store.get(idempotency_key)
         if cached is not None:

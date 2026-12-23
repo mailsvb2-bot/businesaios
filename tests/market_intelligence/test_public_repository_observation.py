@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from execution.market_intelligence_connector_resolver import MarketIntelligenceConnectorResolver
+from execution.market_intelligence_effector_router import MarketIntelligenceProviderRoutedEffector
+from execution.market_intelligence_loop import MarketIntelligenceLoop
+from execution.market_intelligence_models import MarketIntelligenceIngestionRequest
+from execution.market_intelligence_orchestration import MarketIntelligenceOrchestration, SyncSchedule
+from execution.market_intelligence_schedule_store import PersistentMarketIntelligenceScheduleStore
+from execution.market_intelligence_scheduler_service import MarketIntelligenceSchedulerService
+from interfaces.market_intelligence.github_open_products import GithubOpenProductsConnector
+from runtime._internal.market_intelligence.http_transport import HttpResponse
+from runtime._internal.market_intelligence.provider_clients import MarketIntelligenceProviderClient
+from runtime._internal.market_intelligence.provider_runtime import ProviderRuntimeError, ProviderRuntimeFactory
+from runtime._internal.market_intelligence.state_store import SqliteMarketIntelligenceStateStore
+
+
+def repository(identity=123, **changes):
+    return {'id': identity, 'full_name': 'example/appointments', 'private': False,
+            'visibility': 'public', 'html_url': 'https://github.com/example/appointments',
+            'description': 'Public scheduling project', 'stargazers_count': 123,
+            'forks_count': 10, 'open_issues_count': 2, 'updated_at': '2026-12-01T10:00:00Z',
+            'owner': {'email': 'must-not-copy@example.invalid'}, **changes}
+
+
+class ProviderFixture:
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def execute(self, provider, request):
+        self.calls.append((provider, request))
+        return HttpResponse(200, {}, '', self.responses.pop(0), requested_at='2026-12-23T19:00:00Z')
+
+
+def raw(*rows, **changes):
+    return {'items': list(rows), 'total_count': 20, 'incomplete_results': False, **changes}
+
+
+def build_client(tmp_path, transport):
+    return MarketIntelligenceProviderClient(transport=transport,
+        state_store=SqliteMarketIntelligenceStateStore(tmp_path / 'provider.sqlite'))
+
+
+def request(**changes):
+    return MarketIntelligenceIngestionRequest(
+        tenant_id='market-test-a', provider='github_open_products', source_family='content_platform',
+        action_type='sync_content_publications', query='appointment scheduling', limit=3, **changes)
+
+
+def loop_for(client):
+    resolver = MarketIntelligenceConnectorResolver(factories={
+        'github_open_products': lambda: GithubOpenProductsConnector(provider_client=client)})
+    def execute(action, payload):
+        effector = MarketIntelligenceProviderRoutedEffector(action_type=action, connector_resolver=resolver)
+        result = effector.execute({'payload': payload})
+        return {**result.payload.get('connector_payload', {}), 'ok': result.verified, 'executed': result.executed,
+                'code': result.code, 'message': result.message}
+    return MarketIntelligenceLoop(execute_action=execute)
+
+
+def test_one_actual_provider_contract_public_only_no_token_and_bounded_page(monkeypatch):
+    monkeypatch.setenv('MI_GITHUB_OPEN_PRODUCTS_BASE_URL', 'https://private.example.invalid')
+    monkeypatch.setenv('GITHUB_OPEN_PRODUCTS_TOKEN', 'never-send-this')
+    factory = ProviderRuntimeFactory()
+    plan = factory.build_plan(provider='github_open_products', operation='sync_publications',
+                              payload={'query': 'appointment scheduling', 'limit': 500, 'max_pages': 10})
+    assert plan.request.url == 'https://api.github.com/search/repositories'
+    assert dict(plan.request.params) == {'q': 'appointment scheduling is:public', 'per_page': 100}
+    assert 'Authorization' not in plan.request.headers
+    assert plan.max_pages == 1
+    assert plan.manifest['supported_operations'] == ['sync_publications', 'fetch_repos']
+    with pytest.raises((KeyError, ProviderRuntimeError)):
+        factory.build_plan(provider='github_open_products', operation='fetch_articles', payload={'query': 'appointments'})
+    with pytest.raises(ProviderRuntimeError):
+        factory.build_plan(provider='github_open_products', operation='sync_publications',
+                           payload={'query': 'appointments', 'region': 'RU'})
+
+
+def test_actual_routed_effector_to_world_state_and_replay(tmp_path, monkeypatch):
+    monkeypatch.setenv('DATA_DIR', str(tmp_path))
+    fixture = ProviderFixture(raw(repository()))
+    first = loop_for(build_client(tmp_path, fixture)).run(request())
+    assert len(fixture.calls) == 1
+    assert first['provider'] == 'github_open_products'
+    row = first['records'][0]
+    assert row['title'] == 'example/appointments'
+    assert row['evidence']['stars'] == 123 and row['evidence']['not_customer_count'] is True
+    assert row['price'] is None and row['rating'] is None
+    assert 'must-not-copy' not in str(first['records'])
+    assert first['dataset_rows'][0]['features']['public_repository_activity']['stars'] == 123
+    summary = first['world_state_patch']['summary']
+    assert summary['matching_public_repositories'] == 20
+    assert summary['sample_limited'] is True and summary['observation_replayed'] is False
+    assert summary['evidence_kind'] == 'public_repository_activity'
+    assert 'not buyers' in summary['interpretation']
+    restarted_loop = loop_for(build_client(tmp_path, fixture))
+    replay = restarted_loop.run(request())
+    assert len(fixture.calls) == 1
+    assert replay['records'] == first['records']
+    assert replay['world_state_patch']['summary']['observation_replayed'] is True
+    assert replay['world_state_patch']['summary']['observed_at'] == summary['observed_at']
+
+
+@pytest.mark.parametrize('bad', [
+    raw(repository(private=True)),
+    raw(repository(stargazers_count=-1)),
+    raw(repository(html_url='https://attacker.invalid/')),
+    raw(repository(), incomplete_results=True),
+    raw(repository(), total_count=0),
+    raw('not-an-object'),
+])
+def test_malformed_provider_data_fails_closed(tmp_path, bad):
+    fixture = ProviderFixture(bad)
+    client = build_client(tmp_path, fixture)
+    with pytest.raises(ProviderRuntimeError, match='invalid|incomplete'):
+        client.execute_market_intelligence(provider='github_open_products', source_family='content_platform',
+            operation='sync_publications', payload={'tenant_id':'test', 'query':'appointments', 'limit':3}, dry_run=False)
+    assert len(fixture.calls) == 1
+
+
+def test_empty_is_not_fabricated_and_dry_run_never_executes(tmp_path, monkeypatch):
+    monkeypatch.setenv('DATA_DIR', str(tmp_path))
+    fixture = ProviderFixture(raw(total_count=0))
+    loop = loop_for(build_client(tmp_path, fixture))
+    preview = loop.run(request(dry_run=True))
+    assert preview['executed'] is False and not preview['records'] and not fixture.calls
+    result = loop.run(request())
+    assert result['records'] == [] and result['dataset_rows'] == []
+    assert result['world_state_patch']['summary']['matching_public_repositories'] == 0
+
+
+def test_real_schedule_runs_new_observation_at_next_cadence_and_scopes_tenants(tmp_path, monkeypatch):
+    monkeypatch.setenv('DATA_DIR', str(tmp_path))
+    fixture = ProviderFixture(raw(repository()), raw(repository(stargazers_count=124)), raw(repository(stargazers_count=125)))
+    client = build_client(tmp_path, fixture)
+    store = PersistentMarketIntelligenceScheduleStore(tmp_path / 'schedule.json')
+    orchestration = MarketIntelligenceOrchestration(store=store)
+    schedule = SyncSchedule(provider='github_open_products', source_family='content_platform', cadence_minutes=1,
+                            cooldown_minutes=0, query='appointment scheduling', limit=3)
+    orchestration.register('public-products', schedule)
+    scheduler = MarketIntelligenceSchedulerService(loop=loop_for(client), orchestration=orchestration)
+    first = scheduler.run_due(tenant_id='a')[0]
+    assert first['records'][0]['evidence']['stars'] == 123
+    assert scheduler.run_due(tenant_id='a') == ()
+    restarted = MarketIntelligenceOrchestration(store=PersistentMarketIntelligenceScheduleStore(tmp_path / 'schedule.json'))
+    restarted.register('public-products', schedule)
+    scheduler = MarketIntelligenceSchedulerService(loop=loop_for(build_client(tmp_path, fixture)), orchestration=restarted)
+    assert scheduler.run_due(tenant_id='a') == ()
+    other = scheduler.run_due(tenant_id='b')[0]
+    assert other['records'][0]['evidence']['stars'] == 124
+    key = restarted._schedule_key('public-products', 'a')
+    restarted.last_run_at[key] = (datetime.now(UTC) - timedelta(minutes=2)).isoformat()
+    second = scheduler.run_due(tenant_id='a')[0]
+    assert second['records'][0]['evidence']['stars'] == 125
+    assert first['idempotency_key'] != second['idempotency_key']
+    assert len(fixture.calls) == 3

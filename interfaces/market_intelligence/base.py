@@ -430,11 +430,12 @@ class MarketIntelConnectorBase(BaseConnector):
                     rating=item.get('rating'),
                     currency=_safe_text(item.get('currency')),
                     evidence=_safe_dict(item.get('evidence')),
-                    metadata={**_safe_dict(item.get('metadata')), 'source_payload': dict(item)},
+                    metadata={**_safe_dict(item.get('metadata')),
+                              **({'source_payload': dict(item)} if self.provider_key != 'github_open_products' else {})},
                     tags=_normalize_tags(item.get('tags'), defaults=(self.source_family, self.provider_key)),
                 )
             )
-        if not records:
+        if not records and self.provider_key != 'github_open_products':
             records.append(
                 MarketIntelligenceRecord(
                     source_family=self.source_family,
@@ -455,7 +456,9 @@ class MarketIntelConnectorBase(BaseConnector):
             records=tuple(records),
             cursor=_safe_text(normalized_raw.get('cursor')),
             summary={'records_count': len(records), 'provider_status': str(normalized_raw.get('status') or 'ok'), 'requested_limit': target.limit},
-            metadata={'source_payload_keys': sorted(str(key) for key in payload), 'provider_metadata': _safe_dict(normalized_raw.get('metadata'))},
+            metadata={'source_payload_keys': sorted(str(key) for key in payload), 'provider_metadata': _safe_dict(normalized_raw.get('metadata')),
+                      **({'observation_replayed': normalized_raw.get('code') == 'replay_hit',
+                          'page_metadata': _safe_list(normalized_raw.get('page_metadata'))} if self.provider_key == 'github_open_products' else {})},
         )
 
     def _to_result(
