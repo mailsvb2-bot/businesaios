@@ -176,9 +176,9 @@ def register_business_workspace_program_routes(
     async def reconcile_lesson_provider_outcome(program_id: str, enrollment_id: str, lesson_position: int, request: Request):
         tenant_id, business_id, _ = scope(request)
         body = await json_body(request)
-        if set(body) != {"channel", "approval_id"} or (
+        if set(body) not in ({"channel"}, {"channel", "approval_id"}) or (
             not isinstance(body.get("channel"), str)
-            or not isinstance(body.get("approval_id"), str)
+            or ("approval_id" in body and not isinstance(body["approval_id"], str))
         ):
             raise HTTPException(status_code=422, detail="program_reconcile_fields_invalid")
         try:
@@ -187,7 +187,7 @@ def register_business_workspace_program_routes(
                 tenant_id=tenant_id, business_id=business_id,
                 program_id=program_id, enrollment_id=enrollment_id,
                 lesson_position=lesson_position,
-                channel=body["channel"], approval_id=body["approval_id"],
+                channel=body["channel"], approval_id=body.get("approval_id", ""),
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
@@ -207,6 +207,8 @@ def register_business_workspace_program_routes(
                 "program_paid_entitlement_not_verified",
                 "program_delivery_provider_timestamp_missing",
                 "program_delivery_provider_evidence_incomplete",
+                "program_delivery_approval_provenance_missing", "program_delivery_approval_provenance_invalid",
+                "program_delivery_canonical_decision_missing",
             }:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             raise

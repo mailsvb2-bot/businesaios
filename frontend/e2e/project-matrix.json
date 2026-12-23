@@ -81,6 +81,13 @@
       "file": "platform-directory-journey.spec.js",
       "proof_mode": "source_locked_execution",
       "source_sha256": "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
+    },
+    {
+      "id": "program_lesson_approval_recovery",
+      "title": "owner recovers an existing lesson approval without browser-local IDs or a duplicate send",
+      "file": "program-lesson-recovery.spec.js",
+      "proof_mode": "source_locked_execution",
+      "source_sha256": "5b8ae305b3e8f15a590578c40b4c7054abcb68d472fdade66c156fbff1473976"
     }
   ]
 }

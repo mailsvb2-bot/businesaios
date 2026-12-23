@@ -6,6 +6,7 @@ as the canonical outbound runtime. Provider acceptance != recipient delivery.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -13,6 +14,7 @@ from typing import Any
 
 from billing.commercial_cycle_contract import InvoiceLifecycleStatus
 from billing.invoice_lifecycle import CommercialInvoiceEnvelope
+from execution.approval_gate_support import build_approval_request_fingerprint
 
 CANON_PHASE18_LESSON_DELIVERY_VERIFIER = True
 
@@ -39,45 +41,23 @@ def _recipient_and_text(*, provider_key: str, payload: Mapping[str, Any]) -> tup
     return recipient, message
 
 
-def reconcile_program_lesson_provider_acceptance(
-    *, programs, provider_admin_handlers, tenant_id: str, business_id: str,
-    program_id: str, enrollment_id: str, lesson_position: int,
-    channel: str, approval_id: str,
-) -> dict[str, object]:
-    """Resolve approved canonical send; never trust user-supplied delivery flags."""
-    plan = programs.lesson_send_plan(
-        tenant_id=tenant_id, business_id=business_id,
-        program_id=program_id, enrollment_id=enrollment_id,
-        lesson_position=lesson_position, channel=channel,
-    )
-    if provider_admin_handlers is None:
-        raise RuntimeError("program_delivery_verifier_unavailable")
-    approval_id = str(approval_id or "").strip()
-    if not approval_id:
-        raise ValueError("program_delivery_approval_id_required")
-    record = provider_admin_handlers.approval_store_factory().get(approval_id)
+def _approval_status(record) -> str:
+    return str(getattr(record.status, "value", record.status)).lower()
+
+
+def _validate_lesson_approval(*, record, plan, tenant_id, business_id, decision_loader):
+    """Bind the existing durable approval to the enrolled recipient and exact lesson.
+
+    The canonical gate persists both fingerprints in ApprovalRequest.metadata,
+    not as attributes on the dataclass. Only the subject digest identifies the
+    guarded provider queue job. Check authority even for non-approved records.
+    """
     if record is None or str(record.request.tenant_id) != tenant_id:
         raise KeyError("program_delivery_approval_not_found")
     meta = dict(record.request.metadata or {})
     action = f'provider.{plan["provider_key"]}.message_send'
     if str(meta.get("action_name") or "") != action:
         raise ValueError("program_delivery_approval_action_mismatch")
-    approval_status = str(getattr(record.status, "value", record.status)).lower()
-    if approval_status != "approved":
-        # A rejected, revoked or expired approval is not waiting for the owner.
-        # Never turn a terminal denial into a plausible pending send.
-        pending = approval_status in {"pending", "requested", "awaiting_approval"}
-        return {"status": "awaiting_owner_approval" if pending else "approval_not_granted",
-                "provider_accepted": False, "recipient_delivery_confirmed": False}
-    decision_id = str(meta.get("decision_id") or "").strip()
-    request_fingerprint = str(meta.get("approval_request_fingerprint") or "").strip()
-    # Queue dispatch uses gate.evidence.subject_fingerprint, which is the
-    # approval request's canonical subject_fingerprint. The separate
-    # approval_request_fingerprint authenticates the approval but must NEVER
-    # be substituted for the queue/dedupe job identity.
-    subject_fingerprint = str(getattr(record.request, "subject_fingerprint", "") or "").strip()
-    if not decision_id or not request_fingerprint or not subject_fingerprint:
-        raise RuntimeError("program_delivery_approval_provenance_missing")
     context = meta.get("approval_resume_context")
     if not isinstance(context, Mapping) or (
         str(context.get("business_id") or "") != business_id
@@ -91,9 +71,19 @@ def reconcile_program_lesson_provider_acceptance(
     )
     if (approved_recipient, approved_text) != (plan["recipient"], plan["text"]):
         raise ValueError("program_delivery_approval_content_mismatch")
-    envelope = provider_admin_handlers.decision_loader(
-        tenant_id=tenant_id, decision_id=decision_id,
+    decision_id = str(meta.get("decision_id") or "").strip()
+    request_fingerprint = str(meta.get("approval_request_fingerprint") or "").strip()
+    subject_fingerprint = str(meta.get("subject_fingerprint") or "").strip()
+    if not decision_id or not re.fullmatch(r"[a-f0-9]{64}", subject_fingerprint):
+        raise RuntimeError("program_delivery_approval_provenance_missing")
+    expected = build_approval_request_fingerprint(
+        tenant_id=tenant_id, subject_fingerprint=subject_fingerprint,
+        required_role_groups=record.request.required_role_groups,
+        min_distinct_approvers=record.request.min_distinct_approvers,
     )
+    if request_fingerprint != expected:
+        raise RuntimeError("program_delivery_approval_provenance_invalid")
+    envelope = decision_loader(tenant_id=tenant_id, decision_id=decision_id)
     decision = getattr(envelope, "decision", None)
     if decision is None or str(getattr(decision, "decision_id", "")) != decision_id or (
         str(getattr(decision, "action", "")) != "send_message@v1"
@@ -107,6 +97,70 @@ def reconcile_program_lesson_provider_acceptance(
         or str(archived.get("text") or "") != plan["text"]
     ):
         raise ValueError("program_delivery_decision_content_mismatch")
+    return decision_id, subject_fingerprint
+
+
+def _lookup_lesson_approval(store, *, plan, tenant_id, business_id, decision_loader):
+    """Recover the stable workspace action after losing browser state.
+
+    A bounded archive lookup cannot prove an action never happened. No match
+    or ambiguity never authorizes resending and never creates another approval.
+    """
+    lookup = getattr(store, "list_for_tenant", None)
+    if not callable(lookup):
+        return None, "approval_lookup_unconfirmed"
+    decision_id = f'api-command:{tenant_id}:program-{plan["enrollment_id"]}-{plan["lesson_position"]}'
+    matches = []
+    for record in lookup(tenant_id=tenant_id, include_terminal=True):
+        if str(record.request.tenant_id) != tenant_id:
+            continue
+        if str((record.request.metadata or {}).get("decision_id") or "") != decision_id:
+            continue
+        try:
+            _validate_lesson_approval(record=record, plan=plan, tenant_id=tenant_id,
+                                      business_id=business_id, decision_loader=decision_loader)
+        except (ValueError, KeyError):
+            continue
+        matches.append(record)
+    if len(matches) != 1:
+        return None, "approval_lookup_ambiguous" if matches else "approval_lookup_unconfirmed"
+    return matches[0], ""
+
+
+def reconcile_program_lesson_provider_acceptance(
+    *, programs, provider_admin_handlers, tenant_id: str, business_id: str,
+    program_id: str, enrollment_id: str, lesson_position: int,
+    channel: str, approval_id: str = "",
+) -> dict[str, object]:
+    """Resolve approved canonical send; never trust user-supplied delivery flags."""
+    plan = programs.lesson_send_plan(
+        tenant_id=tenant_id, business_id=business_id,
+        program_id=program_id, enrollment_id=enrollment_id,
+        lesson_position=lesson_position, channel=channel,
+    )
+    if provider_admin_handlers is None:
+        raise RuntimeError("program_delivery_verifier_unavailable")
+    approval_id = str(approval_id or "").strip()
+    store = provider_admin_handlers.approval_store_factory()
+    if approval_id:
+        record = store.get(approval_id)
+    else:
+        record, reason = _lookup_lesson_approval(
+            store, plan=plan, tenant_id=tenant_id, business_id=business_id,
+            decision_loader=provider_admin_handlers.decision_loader,
+        )
+        if record is None:
+            return {"status": reason, "provider_accepted": False, "recipient_delivery_confirmed": False}
+        approval_id = str(record.request.approval_id)
+    decision_id, subject_fingerprint = _validate_lesson_approval(
+        record=record, plan=plan, tenant_id=tenant_id, business_id=business_id,
+        decision_loader=provider_admin_handlers.decision_loader,
+    )
+    approval_status = _approval_status(record)
+    if approval_status != "approved":
+        pending = approval_status in {"pending", "requested", "awaiting_approval"}
+        return {"status": "awaiting_owner_approval" if pending else "approval_not_granted",
+                "provider_accepted": False, "recipient_delivery_confirmed": False}
     queue_job_id = f'provider-sync-{plan["provider_key"]}-{subject_fingerprint[:32]}'
     history = provider_admin_handlers._service(business_id).find_provider_sync_history_jobs(
         tenant_id=tenant_id, business_id=business_id,
@@ -126,7 +180,7 @@ def reconcile_program_lesson_provider_acceptance(
     ):
         raise RuntimeError("program_delivery_provider_history_scope_invalid")
     parsed = dict(row.get("parsed_response") or {})
-    accepted = bool(row.get("accepted")) and row.get("status") == "live_executed"
+    accepted = row.get("accepted") is True and row.get("status") == "live_executed"
     resource_id = str(parsed.get("resource_id") or "").strip()
     if not accepted or not resource_id:
         return {"status": "provider_not_confirmed", "provider_accepted": False,

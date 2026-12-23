@@ -36,9 +36,13 @@ COMMERCIAL_SOURCE_SHA = "15d7247d470424a4e61afe9bf67e50d875f6186547076f83a38738c
 DIRECTORY_TITLE = "platform directory search is scoped, audited and cleared on revocation"
 DIRECTORY_SPEC = "platform-directory-journey.spec.js"
 DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
+RECOVERY_TITLE = "owner recovers an existing lesson approval without browser-local IDs or a duplicate send"
+RECOVERY_SPEC = "program-lesson-recovery.spec.js"
+RECOVERY_SOURCE_SHA = "5b8ae305b3e8f15a590578c40b4c7054abcb68d472fdade66c156fbff1473976"
 BROWSER_SCENARIOS = (
     (TITLE, SPEC), (NO_PROVIDER_TITLE, SPEC), (EVENT_TITLE, EVENT_SPEC), (SUPPORT_TITLE, SUPPORT_SPEC),
     (PROGRAM_TITLE, PROGRAM_SPEC), (COMMERCIAL_TITLE, COMMERCIAL_SPEC), (DIRECTORY_TITLE, DIRECTORY_SPEC),
+    (RECOVERY_TITLE, RECOVERY_SPEC),
 )
 STEP_SHAPE = json.loads(Path("tests/fixtures/playwright/onboarding-step-shape.json").read_text(encoding="utf-8"))
 MATRIX = [
@@ -76,6 +80,9 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
         }, {
             "id": "platform_directory_access_review", "title": DIRECTORY_TITLE, "file": DIRECTORY_SPEC,
             "proof_mode": "source_locked_execution", "source_sha256": DIRECTORY_SOURCE_SHA,
+        }, {
+            "id": "program_lesson_approval_recovery", "title": RECOVERY_TITLE, "file": RECOVERY_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": RECOVERY_SOURCE_SHA,
         }],
     }
     assert browser_evidence.browser_project_names() == tuple(item["name"] for item in MATRIX)
@@ -93,6 +100,9 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
     directory_spec = Path("frontend/e2e") / DIRECTORY_SPEC
     assert hashlib.sha256(directory_spec.read_bytes()).hexdigest() == DIRECTORY_SOURCE_SHA
     assert f'test("{DIRECTORY_TITLE}"' in directory_spec.read_text(encoding="utf-8")
+    recovery_spec = Path("frontend/e2e") / RECOVERY_SPEC
+    assert hashlib.sha256(recovery_spec.read_bytes()).hexdigest() == RECOVERY_SOURCE_SHA
+    assert f'test("{RECOVERY_TITLE}"' in recovery_spec.read_text(encoding="utf-8")
     assert 'test("support console rejects owner credentials' in operator_spec.read_text(encoding="utf-8")
     assert 'await page.getByRole("button", { name: "Взять в работу" }).click()' in operator_spec.read_text(encoding="utf-8")
     assert 'test("event landing owner journey: draft stays private' in Path("frontend/e2e/event-landing-journey.spec.js").read_text(encoding="utf-8")
