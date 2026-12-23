@@ -150,3 +150,98 @@ def test_optout_durability_does_not_depend_on_confirmation_delivery(saved):
     assert ("больше не пишем" in feedback[0][0]) is saved
     state = sl.replay([original, sibling, *recorded])
     assert state.leads["lead_other"].followup_suppressed is saved
+
+
+def _native_inbound(lid, *, key=None, channel="vk", business="b1", customer="42", account="91", chat="42"):
+    return {"step": "lead_inbound", "lead_id": lid, "name": "Клиент", "business_id": business,
+            "source": channel, "customer_id": customer, "provider_account_id": account,
+            "conversation_ref": chat, "dedupe_key": key or lid}
+
+
+def _plan_fact(lid, fid):
+    return {"step": "followup_planned", "lead_id": lid, "followup_id": fid, "due_ms": NOON, "text": "Запись"}
+
+
+@pytest.mark.parametrize("channel", ["telegram", "vk", "max"])
+def test_new_native_reply_cancels_alias_plans_but_retains_uncertain_provider_receipt(channel):
+    entry = _native_inbound("a", channel=channel)
+    alias = _native_inbound("b", channel=channel)
+    other_account = _native_inbound("different-bot", channel=channel, account="92")
+    other_business = _native_inbound("different-business", channel=channel, business="b2")
+    plan = _plan_fact("a", "f-a")
+    started = {"step": "followup_started", "lead_id": "a", "followup_id": "f-a",
+               "recipient": "42", "delivery_key": "a" * 64}
+    old = [entry, alias, other_account, other_business, plan,
+           _plan_fact("different-bot", "f-bot"), _plan_fact("different-business", "f-business"), started]
+    reply = {**alias, "dedupe_key": "new-verified-event"}
+    after = sl.replay([*old, reply])
+    assert not after.leads["a"].followup_id
+    assert after.leads["a"].followup_pending_id == "f-a"
+    assert after.leads["a"].followup_pending_key == "a" * 64
+    assert after.leads["different-bot"].followup_id == "f-bot"
+    assert after.leads["different-business"].followup_id == "f-business"
+    assert {lead.lead_id for lead in sf.due(after, now_ms=NOON)} == {"different-bot", "different-business"}
+    with pytest.raises(ValueError):
+        sf.plan_for_lead(after.leads["b"], "Не дублировать", now_ms=NOON, tz="UTC", hours=1)
+
+
+@pytest.mark.parametrize("channel", ["telegram", "vk", "max"])
+def test_duplicate_alias_planning_is_blocked_and_never_automatically_released(channel):
+    first = _native_inbound("a", channel=channel)
+    alias = _native_inbound("b", channel=channel)
+    plan_a, plan_b = _plan_fact("a", "f-a"), _plan_fact("b", "f-b")
+    state = sl.replay([first, alias, plan_a])
+    with pytest.raises(ValueError):
+        sf.plan_for_lead(state.leads["b"], "another", now_ms=NOON, tz="UTC", hours=1)
+    racing = sl.replay([first, alias, plan_a, plan_b])
+    assert [lead.lead_id for lead in sf.due(racing, now_ms=NOON)] == ["a"]
+    cancelled = {"step": "followup_cancelled", "lead_id": "a", "followup_id": "f-a"}
+    after = sl.replay([first, alias, plan_a, plan_b, cancelled])
+    assert not sf.due(after, now_ms=NOON)
+    assert "другом обращении" in sf.status(after.leads["b"])
+    # A new owner decision can re-plan only after explicit cancellation of the conflict.
+    discard = {"step": "followup_cancelled", "lead_id": "b", "followup_id": "f-b"}
+    after_discard = sl.replay([first, alias, plan_a, plan_b, cancelled, discard])
+    assert sf.plan_for_lead(after_discard.leads["b"], "новое решение", now_ms=NOON, tz="UTC", hours=1)
+    # Historical in-flight receipt must not disappear, even if its plan conflicts.
+    started = {"step": "followup_started", "lead_id": "b", "followup_id": "f-b",
+               "recipient": "42", "delivery_key": "b" * 64}
+    historical = sl.replay([first, alias, plan_a, plan_b, started])
+    assert historical.leads["b"].followup_pending_key == "b" * 64
+    assert not sf.due(historical, now_ms=NOON)
+
+
+def test_same_native_inbound_replay_does_not_cancel_later_plan_via_alias():
+    first = _native_inbound("a", key="same-provider-event")
+    alias = _native_inbound("b", key="same-provider-event")
+    state = sl.replay([first, _plan_fact("a", "f-a"), alias])
+    assert state.leads["a"].followup_id == "f-a"
+    assert "b" not in state.leads
+
+@pytest.mark.parametrize("operation", ["followup_plan", "followup_cancel"])
+def test_owner_feedback_cannot_be_authority_for_followup_plan_or_cancellation(flow, monkeypatch, operation):
+    sales = partial(flow.run, partial(handle_sales_pipeline, now_ms=NOON))
+    sales(op="inbound", arg="Привет", reply="ok", user_id="cust1")
+    if operation == "followup_cancel":
+        sales(op="followup_plan", arg="1 | 1 | Напоминание")
+    arg = "1 | 1 | Напоминание" if operation == "followup_plan" else "1"
+    send = flow.effects.send_message
+    def unavailable_confirmation(**kw):
+        assert not kw.get("track_event_type")
+        send(**kw)
+        return {"ok": False}
+    monkeypatch.setattr(flow.effects, "send_message", unavailable_confirmation)
+    sales(op=operation, arg=arg)
+    lead, = sl.replay([e["payload"] for e in flow.store.events]).leads.values()
+    assert bool(lead.followup_id) == (operation == "followup_plan")
+    assert len([e for e in flow.store.events if e["payload"].get("step") ==
+                ("followup_planned" if operation == "followup_plan" else "followup_cancelled")]) == 1
+
+
+def test_owner_must_not_see_success_if_plan_was_not_persisted(flow, monkeypatch):
+    sales = partial(flow.run, partial(handle_sales_pipeline, now_ms=NOON))
+    sales(op="inbound", arg="Привет", reply="ok", user_id="cust1")
+    monkeypatch.setattr(flow.effects, "track_event", lambda **_: {"ok": True})
+    _, text = sales(op="followup_plan", arg="1 | 1 | Напоминание")
+    assert "не подтверждено" in text
+    assert not next(iter(sl.replay([e["payload"] for e in flow.store.events]).leads.values())).followup_id

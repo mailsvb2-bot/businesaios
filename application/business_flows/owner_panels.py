@@ -175,7 +175,7 @@ def journey_text(*, leads: int, slots: dict[str, Any], attendance: dict[tuple[st
     return (
         "\n\nДеньги и путь клиента\n"
         f"• Лиды: {leads} → записи: {len(booked)} → пришли: {completion} → оплатили: {len(paid)}\n"
-        f"• Вернувшиеся клиенты: {reactivated}\n"
+        f"• Вернувшиеся клиенты: {reactivated} (новое подтверждённое посещение после создания лида на возврат)\n"
         f"• Подтверждённая выручка: {_money(verified, 'пока нет подтверждённой выручки')}\n"
         f"• Связано с источником: {_money(attributed, 'пока не связана с источниками')}\n"
         f"• Без подтверждённого источника: {_money(unattr, '0')}\n"

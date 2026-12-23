@@ -77,3 +77,85 @@ def test_reactivation_code_does_not_change_recipient_after_the_cohort_reorders()
     with pytest.raises(ValueError, match="код из /retention"):
         rt.prepare(State(), [anna], code, tenant_id="t2", business_id="b1")
     assert fact["lead_id"] == rt.lead_id_for(anna)
+
+
+def test_owner_return_metric_requires_new_accepted_booking_and_attendance_in_same_business(flow):
+    """Past booking and preparation of a lead alone never establish a return."""
+    from application.business_flows.sales import State
+
+    def fact(kind, at, business, **payload):
+        flow.store.events.append({"tenant_id": "t1", "user_id": "u1", "event_type": kind,
+                                  "timestamp_ms": at, "payload": {"business_id": business, **payload}})
+
+    def visit(business, key, *, booked_at, starts_at, customer="anna"):
+        fact("bookings@v1", booked_at - 1, business, step="slot_opened", slot_id=key, title="Встреча",
+             starts_at_ms=starts_at, duration_min=60)
+        fact("bookings@v1", booked_at, business, step="booked", slot_id=key, customer_id=customer,
+             revision=1, interval_contract=2)
+
+    def attendance(business, key, at, status):
+        fact("event_series@v1", at, business, step="attendance", slot_id=key, customer_id="anna", status=status)
+
+    def journey(op="journey", business="b1"):
+        return flow.run(partial(handle_bookings, now_ms=NOW), op=op, business_id=business)[1]
+
+    old_start = NOW - 70 * DAY
+    lead_at = NOW - 10 * DAY
+    visit("b1", "old", booked_at=old_start - DAY, starts_at=old_start)
+    attendance("b1", "old", old_start + 3_600_000, "attended")
+    c = rt.Candidate("anna", "winback", 1, old_start, 60)
+    scope = {"tenant_id": "t1", "business_id": "b1"}
+    change, _ = rt.prepare(State(), [c], rt.candidate_code(c, **scope), **scope)
+    fact("sales_pipeline@v1", lead_at, "b1", **change)
+    # A different business can even use the same local customer reference.
+    fact("sales_pipeline@v1", lead_at, "b2", step="lead_added", lead_id="other", name="Другой", customer_id="anna")
+    visit("b2", "other-slot", booked_at=NOW - 9 * DAY, starts_at=NOW - 8 * DAY)
+    attendance("b2", "other-slot", NOW - 8 * DAY + 3_600_000, "attended")
+    assert "Лиды: 1 → записи: 1 → пришли: 1" in journey()
+    assert "Вернувшиеся клиенты: 0" in journey()
+    assert "Вернувшиеся клиенты: 0" in journey("home_owner")
+    # Replay of a rejected duplicate booking and later edit of old attendance
+    # cannot transform the historical booking into a new accepted return.
+    fact("bookings@v1", lead_at + 1, "b1", step="booked", slot_id="old",
+         customer_id="anna", revision=1, interval_contract=2)
+    attendance("b1", "old", lead_at + 2, "attended")
+    assert "Вернувшиеся клиенты: 0" in journey()
+    new_start = NOW - 5 * DAY
+    visit("b1", "return", booked_at=new_start - DAY, starts_at=new_start)
+    assert "Вернувшиеся клиенты: 0" in journey()
+    attendance("b1", "return", new_start + 3_600_000, "attended")
+    assert "Вернувшиеся клиенты: 1" in journey()
+    assert "Вернувшиеся клиенты: 1" in journey("home_owner")
+    # Repeated attendance cannot count a customer twice; latest correction wins.
+    attendance("b1", "return", new_start + 7_200_000, "attended")
+    assert "Вернувшиеся клиенты: 1" in journey()
+    attendance("b1", "return", new_start + 10_800_000, "no_show")
+    assert "Вернувшиеся клиенты: 0" in journey()
+    # Cross-business return never appears in b1.
+    assert "Лиды: 1 → записи: 1 → пришли: 1" in journey(business="b2")
+
+
+def test_registered_business_owner_journey_requires_authorized_scope_even_in_legacy_flag(flow, monkeypatch):
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+
+    monkeypatch.setenv("BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "0")
+    monkeypatch.setenv("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", "1")
+    for bid in ("b1", "b2"):
+        _open_business(flow, bid)
+    # A scoped staff grant, not the legacy implicit tenant owner with no grants.
+    flow.store.events.append({"tenant_id": "t1", "user_id": "u1", "event_type": "admin_role_set",
+                              "timestamp_ms": 2, "payload": {"target_user_id": "outsider", "role": "marketing",
+                                                             "business_id": "b2", "enabled": True}})
+    run = partial(flow.run, partial(handle_bookings, now_ms=NOW))
+    for op in ("journey", "home_owner"):
+        out, text = run(op=op)
+        assert not out["ok"] and "Выберите бизнес" in text
+        assert "Деньги и путь клиента" not in text
+        out, text = run(op=op, business_id="unregistered")
+        assert not out["ok"] and "Нет доступа" in text
+        assert "Деньги и путь клиента" not in text
+        out, text = run(op=op, business_id="b1")
+        assert out["ok"] and "Лиды: 0 → записи: 0" in text
+        out, text = run(op=op, business_id="b1", user_id="outsider")
+        assert not out["ok"] and "Нет доступа" in text
+        assert "Деньги и путь клиента" not in text

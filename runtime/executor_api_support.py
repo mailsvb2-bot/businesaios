@@ -181,25 +181,14 @@ def build_canonical_program_commerce(*, event_store, idempotency_store, canonica
 
     commercial_yookassa_opt_in = env_str("BUSINESAIOS_COMMERCIAL_PSP_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
     commercial_stars_opt_in = env_str("BUSINESAIOS_COMMERCIAL_STARS_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
-    if (commercial_yookassa_opt_in or commercial_stars_opt_in) and any(
-        part is not None for part in (
-            commercial_payment_adapter, commercial_payment_verifier,
-            commercial_reversal_reader, commercial_merchant_id,
-        )
-    ):
+    commercial_provider_parts = (commercial_payment_adapter, commercial_payment_verifier, commercial_reversal_reader, commercial_merchant_id)
+    injected = tuple(part is not None for part in commercial_provider_parts)
+    if (commercial_yookassa_opt_in or commercial_stars_opt_in) and any(injected):
         raise RuntimeError("commercial_conflicting_payment_authorities")
-    commercial_provider_parts = (
-        commercial_payment_adapter, commercial_payment_verifier,
-        commercial_reversal_reader, commercial_merchant_id,
-    )
-    if any(part is not None for part in commercial_provider_parts) and not all(
-        part is not None for part in commercial_provider_parts
-    ):
+    if any(injected) and not all(injected):
         raise RuntimeError("commercial_payment_authorities_incomplete")
-    commercial_checkout = None
-    commercial_settlement = None
-    commercial_paid_access = None
-    if all(part is not None for part in commercial_provider_parts):
+    commercial_checkout = commercial_settlement = commercial_paid_access = None
+    if all(injected):
         from application.commerce.phase18_commercial_access import CanonicalPaidProgramAccess
         from application.commerce.phase18_commercial_checkout import CommercialCheckoutCoordinator
         from billing.phase18_commercial_settlement import CommercialSettlementReconciler

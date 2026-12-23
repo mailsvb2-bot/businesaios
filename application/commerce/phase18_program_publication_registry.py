@@ -598,6 +598,12 @@ class ProgramPublicationRegistry:
         outcomes.sort(key=lambda item: (int(item["recorded_at_ms"]), str(item["approval_id"])))
         return outcomes
 
+    def _authorized_enrollment(self, *, tenant_id, business_id, program_id, enrollment_id):
+        scope = dict(tenant_id=tenant_id, business_id=business_id, program_id=program_id)
+        enrollment = self.get_enrollment(**scope, enrollment_id=enrollment_id)
+        self._require_program_access(**scope, customer_id=enrollment["customer_id"], enrollment=enrollment)
+        return enrollment
+
     def record_provider_acceptance(
         self, *, tenant_id: str, business_id: str, program_id: str,
         enrollment_id: str, lesson_position: int, provider_key: str,
@@ -605,14 +611,8 @@ class ProgramPublicationRegistry:
         history_id: str, recorded_at_ms: int,
     ) -> dict[str, object]:
         """Only a verifier supplied with server-held provider proof calls this."""
-        enrollment = self.get_enrollment(
-            tenant_id=tenant_id, business_id=business_id,
-            program_id=program_id, enrollment_id=enrollment_id,
-        )
-        self._require_program_access(
-            tenant_id=tenant_id, business_id=business_id,
-            program_id=program_id, customer_id=enrollment["customer_id"], enrollment=enrollment,
-        )
+        enrollment = self._authorized_enrollment(tenant_id=tenant_id, business_id=business_id,
+                                                 program_id=program_id, enrollment_id=enrollment_id)
         if type(lesson_position) is not int or not 1 <= lesson_position <= len(enrollment["progress"]):
             raise ValueError("program_lesson_position_invalid")
         provider_key = _required(provider_key, "provider_key")
@@ -811,14 +811,8 @@ class ProgramPublicationRegistry:
         provider_key = _LESSON_MESSAGE_CHANNELS.get(channel)
         if provider_key is None:
             raise ValueError("program_delivery_channel_unsupported")
-        enrollment = self.get_enrollment(
-            tenant_id=tenant_id, business_id=business_id,
-            program_id=program_id, enrollment_id=enrollment_id,
-        )
-        self._require_program_access(
-            tenant_id=tenant_id, business_id=business_id,
-            program_id=program_id, customer_id=enrollment["customer_id"], enrollment=enrollment,
-        )
+        enrollment = self._authorized_enrollment(tenant_id=tenant_id, business_id=business_id,
+                                                 program_id=program_id, enrollment_id=enrollment_id)
         if pending_only and any(row["lesson_position"] == lesson_position for row in self.list_lesson_provider_outcomes(
                 tenant_id=tenant_id, business_id=business_id, program_id=program_id, enrollment_id=enrollment_id)):
             raise RuntimeError("program_lesson_already_provider_accepted")

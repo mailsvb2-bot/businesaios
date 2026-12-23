@@ -105,10 +105,10 @@ def scoped_flow_events() -> tuple[str, ...]:
     return ("sales_pipeline@v1", "bookings@v1")
 
 
-def bookings_facts(payloads: list[dict[str, Any]], *, business_id: str) -> list[dict[str, Any]]:
+def bookings_facts(payloads: list[dict[str, Any]], *, business_id: str, strict_scope: bool = False) -> list[dict[str, Any]]:
     """P5-7: bookings@v1 facts of ONE business (same strict rule as flow_payloads(business_id=...): unscoped
     legacy facts are never shown to a business). Flag off -> unchanged tenant-wide list."""
-    if not bookings_business_scope_required():
+    if not strict_scope and not bookings_business_scope_required():
         return payloads
     wanted = str(business_id or "").strip()
     return [p for p in payloads if wanted and isinstance(p, dict) and str(p.get("business_id") or "").strip() == wanted]

@@ -1,20 +1,19 @@
 from __future__ import annotations
-CANON_EXECUTE_ACTION_WITH_CONTROL_PLANE_FINAL_OWNER = True
-
 
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from infra.runtime_guardrails import RuntimeGuardrails
 from entrypoints.api.action_models import ExecuteActionRequest, ExecuteActionResponse
 from entrypoints.api.execute_action_audit_payload import build_execute_action_audit_payload
+from entrypoints.api.execute_action_request_envelope import resolve_execute_action_tenant
 from entrypoints.api.request_context import RequestContext
 from entrypoints.api.response_presenter import present_blocked_execute_action_response
-from entrypoints.api.signature_binding import supported_kwargs
+from entrypoints.api.signature_binding import invoke_supported, supported_kwargs
+from infra.runtime_guardrails import RuntimeGuardrails
 from observability.action_audit_log import ActionAuditLog
 from tenancy.tenant_quota_guard import QuotaDimension, TenantQuotaGuard
 
-
+CANON_EXECUTE_ACTION_WITH_CONTROL_PLANE_FINAL_OWNER = True
 CANON_API_EXECUTE_ACTION_WITH_CONTROL_PLANE = True
 
 
@@ -52,8 +51,8 @@ class ExecuteActionWithControlPlane:
             request_context=request_context,
             action_id=action_id,
         )
-        trace_id = self._resolve_trace_id(request_context=request_context)
-        tenant_id = self._resolve_tenant_id(
+        trace_id = request_context.normalized_correlation_id() if request_context is not None else None
+        tenant_id = resolve_execute_action_tenant(
             request=request,
             request_context=request_context,
         )
@@ -188,7 +187,7 @@ class ExecuteActionWithControlPlane:
             )
 
         try:
-            response = self._invoke_handler(
+            response = invoke_supported(self.handler.handle,
                 request=request,
                 request_context=request_context,
                 idempotency_key=idempotency_key,
@@ -266,23 +265,6 @@ class ExecuteActionWithControlPlane:
         return status not in {'blocked', 'error', 'failed', 'denied'}
 
     @staticmethod
-    def _resolve_tenant_id(
-        *,
-        request: ExecuteActionRequest,
-        request_context: RequestContext | None,
-    ) -> str | None:
-        if request_context is not None:
-            tenant_id = request_context.validated_tenant_id(required=False)
-            if tenant_id:
-                return tenant_id
-
-        payload_tenant_id = request.payload.get('tenant_id')
-        if payload_tenant_id is None:
-            return None
-        text = str(payload_tenant_id).strip()
-        return text or None
-
-    @staticmethod
     def _resolve_action_id(
         *,
         request: ExecuteActionRequest,
@@ -301,12 +283,6 @@ class ExecuteActionWithControlPlane:
             return request_context.normalized_request_id()
 
         return f'api:{request.action_type}'
-
-    @staticmethod
-    def _resolve_trace_id(*, request_context: RequestContext | None) -> str | None:
-        if request_context is None:
-            return None
-        return request_context.normalized_correlation_id()
 
     def _handler_idempotency_state(
         self,
@@ -336,24 +312,6 @@ class ExecuteActionWithControlPlane:
             idempotency_key=idempotency_key,
         )
         return 'completed' if bool(has_completed(**kwargs)) else 'missing'
-
-    def _invoke_handler(
-        self,
-        *,
-        request: ExecuteActionRequest,
-        request_context: RequestContext | None,
-        idempotency_key: str | None,
-        action_id: str | None,
-    ) -> ExecuteActionResponse:
-        handle = self.handler.handle
-        kwargs = supported_kwargs(
-            handle,
-            request=request,
-            request_context=request_context,
-            idempotency_key=idempotency_key,
-            action_id=action_id,
-        )
-        return handle(**kwargs)
 
     def _record_audit(
         self,
@@ -398,7 +356,7 @@ def build_execute_action_control_plane(
     quota_dimension: str = QuotaDimension.ACTIONS_PER_HOUR.value,
     quota_amount: float = 1.0,
     consume_quota_after_success_only: bool = True,
-) -> "ExecuteActionWithControlPlane":
+) -> ExecuteActionWithControlPlane:
     return ExecuteActionWithControlPlane(
         handler=handler,
         guardrails=guardrails,

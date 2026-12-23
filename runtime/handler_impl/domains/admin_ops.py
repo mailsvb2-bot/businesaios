@@ -433,9 +433,12 @@ def _bookings_business_gate(body, effects, env, *, event_store, op, send):
     from application.business_flows.projection import bookings_business_scope_required
     from application.organization.registry import active_businesses
 
-    if not bookings_business_scope_required():
-        return None
     tenant_id, actor = required_str(body, "tenant_id"), required_str(body, "user_id")
+    # Selected owner analytics may expose customer and revenue aggregates.
+    # Do not let the staged legacy booking flag widen that read boundary.
+    if not bookings_business_scope_required() and not (
+            op in {"journey", "home_owner"} and active_businesses(event_store, tenant_id=tenant_id)):
+        return None
     business = str(body.get("business_id") or "").strip()
     if op in BOOKING_CUSTOMER_OPS:
         active = dict(active_businesses(event_store, tenant_id=tenant_id))

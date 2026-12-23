@@ -47,6 +47,62 @@ def candidates(slots: dict[str, Any], *, now_ms: int, inactive_days: int = 45) -
     return sorted(out, key=lambda c: (-c.past_bookings, -c.inactive_days, c.customer_id))
 
 
+def confirmed_return_customers(
+    sales_rows: list[tuple[int, dict]], booking_rows: list[tuple[int, dict]],
+    series_rows: list[tuple[int, dict]], *, now_ms: int,
+) -> set[str]:
+    """A return is a new accepted booking *after* a reactivation lead,
+    with later attendance for the same current customer and slot. Creating
+    a lead, past bookings, duplicate facts, cancelled slots and no-shows
+    are not returns. This is chronological evidence, not proof of causal
+    attribution to a message or payment.
+    """
+    from application.business_flows import bookings, event_series
+
+    lead_at: dict[str, int] = {}
+    for at, fact in sales_rows:
+        customer = str(fact.get("customer_id") or "")
+        if (0 < at <= now_ms and customer and fact.get("lead_id") and fact.get("step") == "lead_added"
+                and fact.get("source") in {"reactivation:repeat", "reactivation:winback"}):
+            lead_at[customer] = min(at, lead_at.get(customer, at))
+    if not lead_at:
+        return set()
+
+    changes: list[tuple[int, str, bookings.Slot, bookings.Slot]] = []
+    slots = bookings.replay([fact for _, fact in booking_rows], changes=changes)
+    claims: dict[str, tuple[str, int]] = {}
+    for index, step, before, after in changes:
+        if step == "booked" and before.status == "open" and after.status == "booked":
+            # Use only state transitions accepted by the canonical booking reducer.
+            claims[after.slot_id] = (after.customer_id, booking_rows[index][0])
+        elif step in {"booking_cancelled", "slot_closed", "booking_customer_linked"}:
+            claims.pop(after.slot_id, None)
+
+    observed: dict[tuple[str, str], tuple[str, int]] = {}
+    for at, fact in series_rows:
+        if not 0 < at <= now_ms:
+            continue
+        for row in event_series.expand([fact]):
+            if row.get("step") == "attendance" and row.get("slot_id") and row.get("customer_id"):
+                key = (str(row["slot_id"]), str(row["customer_id"]))
+                status = str(row.get("status") or "")
+                prior = observed.get(key)
+                if prior is None or at >= prior[1]:
+                    # Contradictory same-time attestations cannot prove a return.
+                    observed[key] = (status if prior is None or at > prior[1] or prior[0] == status else "unknown", at)
+
+    returned = set()
+    for sid, (customer, claim_at) in claims.items():
+        slot = slots.get(sid)
+        status, attended_at = observed.get((sid, customer), ("", 0))
+        if (customer in lead_at and lead_at[customer] < claim_at <= now_ms
+                and slot and slot.status == "booked" and slot.customer_id == customer
+                and slot.starts_at_ms <= attended_at <= now_ms and claim_at < attended_at
+                and status == "attended"):
+            returned.add(customer)
+    return returned
+
+
 def lead_id_for(c: Candidate) -> str:
     return stable_id("lead", f"reactivation:{c.customer_id}:{c.last_ms}")
 

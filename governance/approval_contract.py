@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 """
 Approval contract.
 
@@ -8,20 +6,22 @@ DecisionCore decides the action.
 Governance checks whether execution is authorized.
 """
 
+from __future__ import annotations
+
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
-from typing import Mapping, Protocol
+from typing import Protocol
 
 from core.tenancy.normalization import require_tenant_id
 from governance.rbac_contract import RoleId
-
 
 CANON_GOVERNANCE_APPROVAL_CONTRACT = True
 
 
 def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class ApprovalStatus(str, Enum):
@@ -116,6 +116,7 @@ class ApprovalStoreContract(Protocol):
     def get(self, approval_id: str) -> ApprovalRecord | None: ...
     def save(self, record: ApprovalRecord, *, expected: ApprovalRecord | None = None) -> ApprovalRecord: ...
     def list_open(self, *, tenant_id: str) -> tuple[ApprovalRecord, ...]: ...
+    def list_for_tenant(self, *, tenant_id: str, include_terminal: bool = True) -> tuple[ApprovalRecord, ...]: ...
 
 
 __all__ = [

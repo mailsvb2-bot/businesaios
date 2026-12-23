@@ -106,7 +106,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
         return admin_ops.customer_program_reply(body, op, arg, env, event_store=event_store,
             idempotency_path=organization_idempotency_path, send=partial(send_tracked, body, effects, env, event_type=None, event_payload=None))
     raw = flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1")
-    facts = bookings_facts(raw, business_id=str(body.get("business_id") or ""))  # P5-7: one business; legacy quarantined
+    facts = bookings_facts(raw, business_id=str(body.get("business_id") or ""), strict_scope=op in {"journey", "home_owner"} and bool(body.get("business_id")))  # owner journey never mixes selected businesses
     slots = bk.replay(facts)
     if op in {"dispatch", "attention"} or channel != "telegram":
         facts = catalog_ops.reconcile_native_reminders(body, effects, env, slots, facts, now, None if op in {"dispatch", "attention"} else customer_id)
@@ -155,7 +155,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
             text = customer_booking_home(next_booking=nxt, open_count=len(open_slots))
             if op == "home_owner":
                 text += admin_ops._bookings_quarantine_note(raw, facts is raw, tenant_id=tenant_id, actor=user_id, event_store=event_store)
-                text += catalog_ops._owner_journey(bk, slots, tenant_id=tenant_id, event_store=event_store)
+                text += catalog_ops._owner_journey(bk, slots, tenant_id=tenant_id, event_store=event_store, business_id=str(body.get("business_id") or ""), now=now)
         else:
             change = None
             rows = mine if op == "mine" else open_slots

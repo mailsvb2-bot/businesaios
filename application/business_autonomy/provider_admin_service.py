@@ -68,6 +68,38 @@ class ProviderAdminService:
     connector_quota_guard: ConnectorQuotaGuard | None = None
     customer_event_store: Any | None = None
     programs: Any | None = None
+    @staticmethod
+    def _provider_live_endpoints():
+        return {name.replace("-", "_")+"_endpoint": "/control-plane/provider-runtime/"+name
+                for name in ("sync-history", "response-parser", "live-probe", "paginate", "incidents", "queue-metrics")
+                if name != "paginate"} | {"pagination_endpoint": "/control-plane/provider-runtime/paginate"}
+
+    def _register_provider_secret_scope(self, provider, tenant_id, business_id, names):
+        self.connector_secret_scope.register(SecretScopeBinding(
+            tenant_id=tenant_id, connector_id=provider.connector_id, allowed_secret_names=tuple(sorted(names)),
+            allowed_secret_kinds=tuple(sorted({field.secret_kind for field in provider.secret_fields})),
+            allowed_operations=(SecretAccessOperation.READ, SecretAccessOperation.WRITE, SecretAccessOperation.ROTATE),
+            metadata={"provider_key": provider.provider_key, "business_id": business_id},
+        ))
+
+    def _probe_provider_runtime(self, provider, tenant_id, business_id, probe_mode):
+        health = ProviderConnectorHealthService(self.secret_vault).probe(
+            provider=provider, tenant_id=tenant_id, business_id=business_id, probe_mode=probe_mode)
+        plan = ProviderSyncRuntimePlanner().describe(provider)
+        webhook = ProviderWebhookRuntime(self.secret_vault).describe(provider)
+        runner = self._live_sync_runtime().describe_runner(provider)
+        reconciliation = self._reconcile_provider_webhook(provider=provider, tenant_id=tenant_id, business_id=business_id)
+        return health, plan, webhook, runner, reconciliation
+
+    @staticmethod
+    def _provider_runtime_metadata(health, plan, webhook, runner):
+        return {
+            "health_probe": {"status": health.status, "probe_mode": health.probe_mode, "reason": health.reason, "metadata": dict(health.metadata or {})},
+            "runtime_plan": {"operations": list(plan.operations), "read_operations": list(plan.read_operations), "write_operations": list(plan.write_operations), "webhook_enabled": plan.webhook_enabled, "metadata": dict(plan.metadata or {})},
+            "webhook_contract": {"verification_kind": webhook.verification_kind, "header_names": list(webhook.header_names), "enabled": webhook.enabled, "metadata": dict(webhook.metadata or {})},
+            "live_sync_runner": dict(runner or {}),
+        }
+
     def _live_transports(self):
         if self.provider_media is None:
             return build_provider_vendor_transports(self.secret_vault)
@@ -173,12 +205,7 @@ class ProviderAdminService:
             'route_parser': {'supported': True, 'samples': route_registry.extract(provider, headers={}, body=b'{}')},
             'retry_jobs_endpoint': '/control-plane/provider-runtime/retry-jobs',
             'export_history_endpoint': '/control-plane/provider-runtime/export-history',
-            'sync_history_endpoint': '/control-plane/provider-runtime/sync-history',
-            'response_parser_endpoint': '/control-plane/provider-runtime/response-parser',
-            'live_probe_endpoint': '/control-plane/provider-runtime/live-probe',
-            'pagination_endpoint': '/control-plane/provider-runtime/paginate',
-            'incidents_endpoint': '/control-plane/provider-runtime/incidents',
-            'queue_metrics_endpoint': '/control-plane/provider-runtime/queue-metrics',
+            **self._provider_live_endpoints(),
         }
     def activate_provider(self, submission: ProviderCredentialSubmission) -> ProviderActivationStatus:
         submission.validate()
@@ -210,15 +237,7 @@ class ProviderAdminService:
             )
             self.secret_vault.put(record, plaintext=raw_value.encode("utf-8"))
             secret_names.append(secret_ref.secret_name)
-        binding = SecretScopeBinding(
-            tenant_id=normalized_tenant,
-            connector_id=provider.connector_id,
-            allowed_secret_names=tuple(sorted(secret_names)),
-            allowed_secret_kinds=tuple(sorted({secret_field.secret_kind for field in provider.secret_fields})),
-            allowed_operations=(SecretAccessOperation.READ, SecretAccessOperation.WRITE, SecretAccessOperation.ROTATE),
-            metadata={"provider_key": provider.provider_key, "business_id": normalized_business},
-        )
-        self.connector_secret_scope.register(binding)
+        self._register_provider_secret_scope(provider, normalized_tenant, normalized_business, secret_names)
         metadata = {
             **dict(submission.metadata or {}),
             "provider_key": provider.provider_key,
@@ -233,11 +252,6 @@ class ProviderAdminService:
         onboarding_ready = True
         governance_enabled = False
         runtime_activation: dict[str, Any] | None = None
-        health_probe = None
-        runtime_plan = None
-        webhook_contract = None
-        live_sync_runner = None
-        webhook_replay_guard = None
         if provider.supports_business_onboarding:
             onboarding = self.onboarding_service.onboard(
                 BusinessOnboardingRequest(
@@ -266,31 +280,12 @@ class ProviderAdminService:
                     failover_region="us-east-1" if region != "us-east-1" else "eu-west-1",
                 )
         probe_mode = str(submission.metadata.get('probe_mode') or 'dry_run')
-        health_probe = ProviderConnectorHealthService(self.secret_vault).probe(
-            provider=provider,
-            tenant_id=normalized_tenant,
-            business_id=normalized_business,
-            probe_mode=probe_mode,
-        )
-        runtime_plan = ProviderSyncRuntimePlanner().describe(provider)
-        webhook_contract = ProviderWebhookRuntime(self.secret_vault).describe(provider)
-        live_sync_runner = self._live_sync_runtime().describe_runner(provider)
-        webhook_reconciliation = self._reconcile_provider_webhook(
-            provider=provider, tenant_id=normalized_tenant, business_id=normalized_business
-        )
+        health_probe, runtime_plan, webhook_contract, live_sync_runner, webhook_reconciliation = self._probe_provider_runtime(
+            provider, normalized_tenant, normalized_business, probe_mode)
         derived_secret_names = tuple(webhook_reconciliation.get('derived_secret_names') or ())
         if derived_secret_names:
             secret_names.extend(name for name in derived_secret_names if name not in secret_names)
-            self.connector_secret_scope.register(
-                SecretScopeBinding(
-                    tenant_id=normalized_tenant,
-                    connector_id=provider.connector_id,
-                    allowed_secret_names=tuple(sorted(secret_names)),
-                    allowed_secret_kinds=tuple(sorted({field.secret_kind for field in provider.secret_fields})),
-                    allowed_operations=(SecretAccessOperation.READ, SecretAccessOperation.WRITE, SecretAccessOperation.ROTATE),
-                    metadata={'provider_key': provider.provider_key, 'business_id': normalized_business},
-                )
-            )
+            self._register_provider_secret_scope(provider, normalized_tenant, normalized_business, secret_names)
         messaging_binding = describe_provider_messaging_binding(provider)
         webhook_replay_guard = {
             'enabled': bool(webhook_contract.enabled),
@@ -335,26 +330,7 @@ class ProviderAdminService:
                 "autonomy_tier": metadata["autonomy_tier"],
                 "requested_by": submission.requested_by,
                 "runtime_activation": dict(runtime_activation or {}),
-                "health_probe": {
-                    'status': health_probe.status,
-                    'probe_mode': health_probe.probe_mode,
-                    'reason': health_probe.reason,
-                    'metadata': dict(health_probe.metadata or {}),
-                } if health_probe is not None else {},
-                "runtime_plan": {
-                    'operations': list(runtime_plan.operations),
-                    'read_operations': list(runtime_plan.read_operations),
-                    'write_operations': list(runtime_plan.write_operations),
-                    'webhook_enabled': runtime_plan.webhook_enabled,
-                    'metadata': dict(runtime_plan.metadata or {}),
-                } if runtime_plan is not None else {},
-                "webhook_contract": {
-                    'verification_kind': webhook_contract.verification_kind,
-                    'header_names': list(webhook_contract.header_names),
-                    'enabled': webhook_contract.enabled,
-                    'metadata': dict(webhook_contract.metadata or {}),
-                } if webhook_contract is not None else {},
-                "live_sync_runner": dict(live_sync_runner or {}),
+                **self._provider_runtime_metadata(health_probe, runtime_plan, webhook_contract, live_sync_runner),
                 "webhook_replay_guard": dict(webhook_replay_guard or {}),
                 "webhook_reconciliation": dict(webhook_reconciliation or {}),
                 "transport_binding": transport_binding,
@@ -403,26 +379,12 @@ class ProviderAdminService:
         provider = self.provider_registry.get(provider_key)
         transport_binding = ProviderTransportBindings().describe(provider)
         webhook_route = ProviderWebhookRouteRegistry().describe(provider)
-        health_probe = ProviderConnectorHealthService(self.secret_vault).probe(provider=provider, tenant_id=normalized_tenant, business_id=normalized_business, probe_mode=probe_mode)
-        runtime_plan = ProviderSyncRuntimePlanner().describe(provider)
-        webhook_contract = ProviderWebhookRuntime(self.secret_vault).describe(provider)
-        live_sync_runner = self._live_sync_runtime().describe_runner(provider)
-        webhook_reconciliation = self._reconcile_provider_webhook(
-            provider=provider, tenant_id=normalized_tenant, business_id=normalized_business
-        )
+        health_probe, runtime_plan, webhook_contract, live_sync_runner, webhook_reconciliation = self._probe_provider_runtime(
+            provider, normalized_tenant, normalized_business, probe_mode)
         derived_secret_names = tuple(webhook_reconciliation.get('derived_secret_names') or ())
         bound_secret_names = tuple(sorted(set((*current.secret_fields_bound, *derived_secret_names))))
         if derived_secret_names:
-            self.connector_secret_scope.register(
-                SecretScopeBinding(
-                    tenant_id=normalized_tenant,
-                    connector_id=provider.connector_id,
-                    allowed_secret_names=bound_secret_names,
-                    allowed_secret_kinds=tuple(sorted({field.secret_kind for field in provider.secret_fields})),
-                    allowed_operations=(SecretAccessOperation.READ, SecretAccessOperation.WRITE, SecretAccessOperation.ROTATE),
-                    metadata={'provider_key': provider.provider_key, 'business_id': normalized_business},
-                )
-            )
+            self._register_provider_secret_scope(provider, normalized_tenant, normalized_business, bound_secret_names)
         messaging_binding = describe_provider_messaging_binding(provider)
         runtime_activation = {}
         if provider.domain == 'platform_infra' or activate_runtime:
@@ -430,10 +392,7 @@ class ProviderAdminService:
             runtime_activation = ProviderRuntimeActivationService(self.secret_vault).activate(provider=provider, tenant_id=normalized_tenant, business_id=normalized_business, probe_mode=probe_mode)
         metadata = {
             **dict(current.metadata or {}),
-            'health_probe': {'status': health_probe.status, 'probe_mode': health_probe.probe_mode, 'reason': health_probe.reason, 'metadata': dict(health_probe.metadata or {})},
-            'runtime_plan': {'operations': list(runtime_plan.operations), 'read_operations': list(runtime_plan.read_operations), 'write_operations': list(runtime_plan.write_operations), 'webhook_enabled': runtime_plan.webhook_enabled, 'metadata': dict(runtime_plan.metadata or {})},
-            'webhook_contract': {'verification_kind': webhook_contract.verification_kind, 'header_names': list(webhook_contract.header_names), 'enabled': webhook_contract.enabled, 'metadata': dict(webhook_contract.metadata or {})},
-            'live_sync_runner': dict(live_sync_runner or {}),
+            **self._provider_runtime_metadata(health_probe, runtime_plan, webhook_contract, live_sync_runner),
             'runtime_activation': dict(runtime_activation or {}),
             'transport_binding': transport_binding,
             'messaging_binding': messaging_binding_to_metadata(messaging_binding),
@@ -576,12 +535,7 @@ class ProviderAdminService:
             'queue_dispatch_endpoint': '/control-plane/provider-runtime/queue-dispatch',
             'queue_tick_endpoint': '/control-plane/provider-runtime/queue-tick',
             'queue_jobs_endpoint': '/control-plane/provider-runtime/queue-jobs',
-            'sync_history_endpoint': '/control-plane/provider-runtime/sync-history',
-            'response_parser_endpoint': '/control-plane/provider-runtime/response-parser',
-            'live_probe_endpoint': '/control-plane/provider-runtime/live-probe',
-            'pagination_endpoint': '/control-plane/provider-runtime/paginate',
-            'incidents_endpoint': '/control-plane/provider-runtime/incidents',
-            'queue_metrics_endpoint': '/control-plane/provider-runtime/queue-metrics',
+            **self._provider_live_endpoints(),
         }
 
 __all__ = ["CANON_PROVIDER_ADMIN_SERVICE", "ProviderAdminService", "ProviderDefinitionRegistry"]
