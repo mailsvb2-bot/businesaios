@@ -59,11 +59,63 @@ def iso_ms(value: object, default: int = 0) -> int:
 Rows = Mapping[str, list[Mapping[str, Any]]]
 
 
+def _decimal_subject(value: str) -> bool:
+    return value.isascii() and value.isdecimal() and not value.startswith("0")
+
+
+def _native_account_evidence(rows: Rows) -> dict[str, str]:
+    from application.business_flows.delivery_routing import CUSTOMER_CONNECTION_TYPES
+
+    accounts: dict[str, str] = {}
+    for platform in ("vk", "max"):
+        active = [r for r in rows.get("connections", []) if r.get("platform") == platform
+                  and r.get("status") == "active" and r.get("connection_type") in CUSTOMER_CONNECTION_TYPES[platform]]
+        # Do not silently choose another bot, even for the same provider.
+        if len(active) == 1 and _decimal_subject(account := str(active[0].get("external_account_id") or "")):
+            accounts[platform] = account
+    return accounts
+
+
+def _verified_native_inbound_routes(store: Any, *, tenant_id: str, business_id: str, accounts: Mapping[str, str]) -> set[tuple[str, str]]:
+    """Only existing canonical runtime inbound facts may prove a target bot route.
+
+    The CRM identity establishes customer ownership. This separate evidence
+    binds the same customer to the exact previously received provider
+    account, not to an arbitrary account ID imported from the donor.
+    """
+    if not accounts:
+        return set()
+    routes: set[tuple[str, str]] = set()
+    for ev in store.iter_events(tenant_id=tenant_id, start_ms=0, end_ms=None, event_type="sales_pipeline@v1"):
+        p = ev.get("payload") or {}
+        if p.get("business_id") != business_id or p.get("tenant_id") != tenant_id or p.get("step") != "lead_inbound":
+            continue
+        platform = str(p.get("source") or "")
+        account = accounts.get(platform)
+        subject = str(p.get("customer_id") or "")
+        correlation = ev.get("correlation_id") or ev.get("decision_id")
+        if (not account or ev.get("source") != "tracking" or not ev.get("decision_id") or not correlation
+                or p.get("surface") != "messenger" or str(ev.get("user_id")) != subject or str(p.get("user_id")) != subject
+                or not _decimal_subject(subject) or p.get("provider_account_id") != account):
+            continue
+        source_ref = f"{platform}-bot:{account}"
+        if p.get("dedupe_key") != f"customer-message:{platform}:{source_ref}:{correlation}":
+            continue
+        if p.get("lead_id") != stable_id("lead", f"channel:{platform}:{source_ref}:{subject}"):
+            continue
+        if sales.native_followup_route(business_id, platform, subject, account, str(p.get("conversation_ref") or "")):
+            routes.add((platform, subject))
+    return routes
+
+
 def verified_customer_links(rows: Rows, *, store: Any, tenant_id: str, business_id: str) -> dict[str, tuple[str, str]]:
     from crm.customer_registry import CustomerRegistry
 
     active = {str(r["id"]) for r in rows.get("customers", []) if r.get("status") == "active"}
+    accounts = _native_account_evidence(rows)
+    inbound = _verified_native_inbound_routes(store, tenant_id=tenant_id, business_id=business_id, accounts=accounts)
     owners, links = {}, {}
+    alternatives: dict[str, set[tuple[str, str]]] = {}
     for r in rows.get("customer_identities", []):
         cid, platform, subject = str(r["customer_id"]), str(r["platform"]), str(r.get("external_subject") or "")
         if cid not in active or r.get("status") != "active" or platform not in {"telegram", "vk", "max"} or not subject:
@@ -71,10 +123,21 @@ def verified_customer_links(rows: Rows, *, store: Any, tenant_id: str, business_
         owner = CustomerRegistry.active_identity_owner(store, tenant_id=tenant_id, business_id=business_id, channel=platform, external_subject=subject)
         if owner and owners.setdefault(cid, owner) != owner:
             raise ValueError("donor identities resolve to different target customers")
-        if (owner and platform == "telegram" and subject.isascii() and subject.isdecimal() and not subject.startswith("0")
-                and links.setdefault(cid, (owner, subject)) != (owner, subject)):
-            raise ValueError("ambiguous donor Telegram booking identity")
-    if len(set(links.values())) != len(links):
+        if not owner or not _decimal_subject(subject):
+            continue
+        if platform == "telegram":
+            if links.setdefault(cid, (owner, subject)) != (owner, subject):
+                raise ValueError("ambiguous donor Telegram booking identity")
+        elif (platform, subject) in inbound:
+            route = bookings.booking_customer_key(subject, platform, accounts[platform])
+            alternatives.setdefault(cid, set()).add((owner, route))
+    for cid, candidates in alternatives.items():
+        # Preserve the already supported Telegram mapping. Without it, a
+        # single proven native route may activate the appointment; multiple
+        # equally valid routes require explicit owner reconciliation.
+        if cid not in links and len(candidates) == 1:
+            links[cid] = next(iter(candidates))
+    if len({owner for owner, _ in links.values()}) != len(links):
         raise ValueError("multiple donor customers share a target booking identity")
     return links
 
