@@ -9,8 +9,8 @@ from application.document.facts import (
     DOCUMENT_FACT_TYPES,
     DOCUMENT_REVISED,
 )
-from contracts.document import Document, DocumentNotFound, DocumentStatus
 from application.ontology import read_event_fact_rows
+from contracts.document import Document, DocumentNotFound, DocumentStatus
 
 CANON_DOCUMENT_PROJECTOR = True
 

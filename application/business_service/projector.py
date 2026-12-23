@@ -9,8 +9,8 @@ from application.business_service.facts import (
     BUSINESS_SERVICE_FACT_TYPES,
     BUSINESS_SERVICE_UPDATED,
 )
-from contracts.business_service import BusinessService, BusinessServiceNotFound, BusinessServiceStatus
 from application.ontology import read_event_fact_rows
+from contracts.business_service import BusinessService, BusinessServiceNotFound, BusinessServiceStatus
 
 CANON_BUSINESS_SERVICE_PROJECTOR = True
 

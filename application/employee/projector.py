@@ -3,8 +3,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from contracts.employee import Employee, EmployeeNotFound, EmployeeStatus
 from application.ontology import read_event_fact_rows
+from contracts.employee import Employee, EmployeeNotFound, EmployeeStatus
 
 EMPLOYEE_CREATED = "employee.created"
 EMPLOYEE_ARCHIVED = "employee.archived"

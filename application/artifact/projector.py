@@ -3,8 +3,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from contracts.artifact import Artifact, ArtifactNotFound, ArtifactStatus
 from application.ontology import read_event_fact_rows
+from contracts.artifact import Artifact, ArtifactNotFound, ArtifactStatus
 
 ARTIFACT_CREATED = "artifact.created"
 ARTIFACT_ARCHIVED = "artifact.archived"

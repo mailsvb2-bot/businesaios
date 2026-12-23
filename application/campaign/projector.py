@@ -3,8 +3,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from contracts.campaign import Campaign, CampaignLifecycleStatus, CampaignNotFound
 from application.ontology import read_event_fact_rows
+from contracts.campaign import Campaign, CampaignLifecycleStatus, CampaignNotFound
 
 CAMPAIGN_CREATED = "campaign.created"
 CAMPAIGN_UPDATED = "campaign.updated"

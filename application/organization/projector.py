@@ -3,13 +3,13 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+from application.ontology import read_event_fact_rows
 from application.organization.facts import (
     ORGANIZATION_ARCHIVED,
     ORGANIZATION_CREATED,
     ORGANIZATION_FACT_TYPES,
     ORGANIZATION_UPDATED,
 )
-from application.ontology import read_event_fact_rows
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
 from contracts.organization import Organization, OrganizationNotFound, OrganizationStatus
 

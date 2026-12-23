@@ -9,7 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
 from application.business_discovery.ingress import OwnerBusinessAssertion
-from application.business_discovery.workspace import BusinessDiscoveryWorkspace
+from application.business_discovery.workspace import BusinessDiscoveryWorkspace, PublicMarketReadConflict
 
 CANON_BUSINESS_WORKSPACE_DISCOVERY_ROUTES = True
 _ALLOWED_GOAL_KEYS = frozenset(
@@ -150,8 +150,6 @@ def register_business_workspace_discovery_routes(
         body = await json_body(request)
         if set(body) != {"query", "confirmed_public_query"} or body["confirmed_public_query"] is not True or not isinstance(body["query"], str):
             raise HTTPException(status_code=422, detail="explicit_public_query_required")
-        from application.business_discovery.public_market_read import PublicMarketReadConflict
-
         try:
             return await run_in_threadpool(workspace.read_public_market, tenant_id=tenant_id, business_id=business_id,
                 query=body["query"], idempotency_key=_idempotency_key(request))
