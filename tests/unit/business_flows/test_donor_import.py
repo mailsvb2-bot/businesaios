@@ -353,8 +353,10 @@ def test_verified_donor_booking_reaches_real_scoped_customer_handler(tmp_path, m
 
 
 def test_migration_only_recognizes_confirmed_money_and_never_reopens_completed_visit(tmp_path):
-    import pytest
     from types import SimpleNamespace
+
+    import pytest
+
     from application.business_flows import cockpit_money
     from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
 
@@ -391,6 +393,7 @@ def test_migration_only_recognizes_confirmed_money_and_never_reopens_completed_v
 
 def test_import_rejects_conflicting_payment_references_before_any_write(tmp_path):
     import pytest
+
     from application.business_flows import donor_import as ci
     from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
 
@@ -418,7 +421,9 @@ def test_import_rejects_conflicting_payment_references_before_any_write(tmp_path
 
 def test_modern_donor_money_requires_exact_outcome_and_refund_evidence(tmp_path):
     import hashlib
+
     import pytest
+
     from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
 
     donor = tmp_path / "donor.db"
@@ -464,3 +469,114 @@ def test_modern_donor_money_requires_exact_outcome_and_refund_evidence(tmp_path)
         report = tool.run(_args(donor, True), store=store)
         assert report["skipped"]["business_payments:canonical_outcome_missing_or_mismatch"] == 2
         assert not ad.replay(flow_payloads(store, tenant_id="t1", event_type="business_admin@v1")).payments
+
+
+def test_donor_support_import_replays_history_requeues_and_never_grants_access(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    import pytest
+    from fastapi import APIRouter, FastAPI
+    from fastapi.testclient import TestClient
+
+    from adapters.api.fastapi.auth_dependencies import AuthDependencyBundle, CompositeAuthPolicy
+    from adapters.api.fastapi.business_workspace_support_case_routes import (
+        register_business_workspace_support_case_routes,
+    )
+    from application.business_autonomy.support_case_registry import SupportCaseRegistry
+    from application.organization import OrganizationRegistry
+    from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
+    from entrypoints.api.security_owner_bundle import ApiSecurityOwnerBundle
+    from reliability.idempotency_store import InMemoryIdempotencyStore
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+    from scripts.support.issue_case_operator_access import issue_operator_access
+
+    donor = tmp_path / "cp.db"
+    _donor(donor)
+    ids = {state: str(uuid4()) for state in ("resolved", "claimed", "open", "foreign", "bad")}
+    stamp = "2026-01-02T00:00:00+00:00"
+    with sqlite3.connect(donor) as conn:
+        conn.execute("CREATE TABLE clientplatform_support_cases(id,business_id,category,summary,status,created_by_member_id,claimed_by_operator_user_id,created_at,updated_at,claimed_at,resolved_at)")
+        conn.execute("CREATE TABLE clientplatform_support_case_audit_events(id,case_id,business_id,event_type,actor_kind,actor_ref,detail,created_at)")
+        conn.execute("CREATE TABLE clientplatform_platform_support_sessions(id,business_id,status)")
+        for state, case_id in ids.items():
+            src = "OTHER" if state == "foreign" else "B"
+            current = state if state in ("claimed", "resolved") else "open"
+            op = 42 if current != "open" else None
+            conn.execute("INSERT INTO clientplatform_support_cases VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (case_id, src, "technical", state + " support case", current, "m0", op, stamp, stamp,
+                 stamp if op else None, stamp if state == "resolved" else None))
+            trail = [("created", "tenant_member", "m0", "open")]
+            if op:
+                trail += [("claimed", "platform_operator", "42", "claimed")]
+            if state == "resolved":
+                trail += [("resolved", "platform_operator", "42", "resolved")]
+            for action, kind, actor, status in trail if state != "bad" else []:
+                conn.execute("INSERT INTO clientplatform_support_case_audit_events VALUES(?,?,?,?,?,?,?,?)",
+                    (str(uuid4()), case_id, src, action, kind, actor,
+                     f'{{"category":"technical","status":"{status}"}}', stamp))
+        conn.execute("INSERT INTO clientplatform_platform_support_sessions VALUES(?,?,?)",
+                     (str(uuid4()), "B", "active"))
+    before = donor.read_bytes()
+    for flag in ("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", "BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "BAI_SALES_BUSINESS_SCOPE_REQUIRED"):
+        monkeypatch.setenv(flag, "1")
+    monkeypatch.setenv("ADMIN_USER_IDS", "100")
+    keys = PersistentApiKeyStore(path=tmp_path / "keys.json", pepper="test-pepper")
+    policy = ApiKeyPolicy(store=keys)
+    claims = InMemoryIdempotencyStore()
+    with SqliteEventStore(str(tmp_path / "event.db")) as store:
+        reg = OrganizationRegistry(event_store=store, idempotency_store=claims)
+        for bid in ("target-a", "target-b"):
+            reg.create(tenant_id="t1", business_id=bid, organization_id=bid, idempotency_key=bid, name=bid)
+        args = _args(donor, False)
+        args.target_business_id = "target-a"
+        dry = tool.run(args, store=store)
+        assert dry["to_import"]["support_case.created"] == 3
+        assert dry["to_import"]["support_case.migration_requeued"] == 1
+        assert dry["skipped"]["clientplatform_support_cases:unverified_history"] == 1
+        assert "clientplatform_platform_support_sessions" not in dry["donor_rows"]
+        cases = SupportCaseRegistry(event_store=store, idempotency_store=claims)
+        assert not cases.list(tenant_id="t1", business_id="target-a")
+        args.apply = True
+        assert tool.run(args, store=store)["written"] == dry["facts_total"]
+        assert tool.run(args, store=store)["written"] == 0
+        args.target_business_id = "target-b"
+        with pytest.raises(ValueError, match="conflict"):
+            tool.run(args, store=store)
+        assert not cases.list(tenant_id="t1", business_id="target-b")
+        assert donor.read_bytes() == before
+        # Same real authenticated owner/operator endpoints as native records.
+        _, owner_key = policy.issue_owner_session(tenant_id="t1", business_id="target-a", subject="owner")
+        _, wrong_key = policy.issue_owner_session(tenant_id="t1", business_id="target-b", subject="wrong")
+        _, op_key = issue_operator_access(store=keys, tenant_id="t1", business_id="target-a", operator_id="operator")
+        auth = AuthDependencyBundle(auth_policy=CompositeAuthPolicy(api_key_policy=policy),
+             security_guard=ApiSecurityOwnerBundle.default(audit_path=tmp_path / "audit.jsonl").api_surface_guard)
+        router = APIRouter()
+        register_business_workspace_support_case_routes(router=router, auth_bundle=auth, support_cases=cases)
+        app = FastAPI()
+        app.include_router(router)
+        owner, other, operator = ({"X-API-Key": k} for k in (owner_key, wrong_key, op_key))
+        with TestClient(app, base_url="https://testserver") as client:
+            owner_path, op_path = "/business-workspace/support-cases", "/platform-support/cases"
+            assert {r["id"]: r["status"] for r in client.get(owner_path, headers=owner).json()["cases"]} == {
+                ids["resolved"]: "resolved", ids["claimed"]: "open", ids["open"]: "open"}
+            assert client.get(owner_path, headers=other).json()["cases"] == []
+            queue = client.get(op_path, headers=operator).json()["cases"]
+            assert {r["id"] for r in queue} == {ids["open"], ids["claimed"]}
+            trail = client.get(owner_path + "/" + ids["claimed"] + "/history", headers=owner).json()
+            assert [r["action"] for r in trail["entries"]] == ["created", "claimed", "migration_requeued"]
+            assert [r["source"] for r in trail["entries"]] == ["clientplatform", "clientplatform", "migration"]
+            access = client.get(owner_path + "/" + ids["claimed"] + "/access", headers=owner).json()
+            assert access["reason"] == "not_granted" and access["total"] == 0
+            claim = client.post(op_path + "/" + ids["claimed"] + "/claim", headers=operator,
+                               json={"expected_revision": 3, "idempotency_key": "claim-import"})
+            assert claim.status_code == 200 and claim.json()["claimed_by_operator_user_id"] == "operator"
+            assert client.post(op_path + "/" + ids["claimed"] + "/diagnostics", headers=operator,
+                               json={"idempotency_key": "no-imported-grant"}).status_code == 409
+        args.target_business_id = "target-a"
+        assert tool.run(args, store=store)["written"] == 0  # native lifecycle is not overwritten
+        with sqlite3.connect(donor) as conn:
+            conn.execute("UPDATE clientplatform_support_cases SET summary='changed after import' WHERE id=?",
+                         (ids["resolved"],))
+        with pytest.raises(ValueError, match="support_case_donor_import_conflict"):
+            tool.run(args, store=store)
+        assert cases.get(tenant_id="t1", business_id="target-a", case_id=ids["resolved"])["summary"] == "resolved support case"

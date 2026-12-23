@@ -19,6 +19,7 @@ import sys
 from collections import Counter
 from typing import Any
 
+from application.business_autonomy.support_case_registry import SupportCaseRegistry
 from application.business_flows import donor_import as ci
 from application.business_flows.projection import bookings_business_scope_required
 from application.organization.registry import active_businesses
@@ -43,22 +44,29 @@ def run(args: argparse.Namespace, *, store: Any = None) -> dict[str, Any]:
     links = ci.verified_customer_links(rows, store=store, tenant_id=args.tenant, business_id=target) if target and store is not None else {}
     facts, skipped = ci.build_facts(rows, owner_user_id=args.owner_user_id, target_business_id=target, source_business_id=args.business_id, customer_links=links)
     todo = ci.plan(facts, iter_events=store.iter_events if store is not None else None, tenant_id=args.tenant, payment_rows=rows.get("business_payments", ()))
+    support, support_pending, support_skipped = SupportCaseRegistry.plan_clientplatform_import(
+        rows=rows, tenant_id=args.tenant, business_id=target if store is not None else "",
+        source_business_id=args.business_id, event_store=store,
+    )
     report = {
         "mode": "apply" if args.apply else "dry-run", "target_business_id": target or None,
         "target_verified": bool(target and store is not None), "verified_customer_links": len(links),
         "payment_evidence_mode": "canonical_outcome" if {"business_payment_outcome_evidence", "business_outcome_events"} & rows.keys() else "legacy_owner_record",
         "donor_rows": {t: len(v) for t, v in rows.items()},
-        "facts_total": len(facts),
-        "already_imported": len(facts) - len(todo),
-        "to_import": dict(Counter(f"{f.event_type}:{f.payload.get('step', 'role')}" for f in todo)),
-        "skipped": skipped,
+        "facts_total": len(facts) + len(support),
+        "already_imported": len(facts) - len(todo) + len(support) - len(support_pending),
+        "to_import": dict(Counter([f"{f.event_type}:{f.payload.get('step', 'role')}" for f in todo] +
+                                  [e["payload"]["fact_type"] for e in support_pending])),
+        "skipped": {**skipped, **support_skipped},
     }
     if args.apply:
         if store is None:
             raise SystemExit("--apply requires --events-db")
         for f in todo:
             append_event_strict(store, tenant_id=args.tenant, event=ci.to_event(f, tenant_id=args.tenant))
-        report["written"] = len(todo)
+        for event in support_pending:
+            append_event_strict(store, tenant_id=args.tenant, event=event)
+        report["written"] = len(todo) + len(support_pending)
     return report
 
 

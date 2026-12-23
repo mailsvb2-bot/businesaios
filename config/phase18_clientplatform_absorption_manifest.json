@@ -262,7 +262,8 @@
       "pr472_claimed_runtime_dependency_removed": false,
       "integration_missing_evidence": [
         "clientplatform/application/sales_ai_orchestration.py",
-        "donor durable automatic inference scheduling and full messenger parity; owner-triggered canonical draft receipt now checked"
+        "owner cockpit triage shows consent-bound pending, completed and uncertain source; opaque attempt fact verified before inference",
+        "donor durable automatic scheduling requires delegated service actor, canonical production queue consumer and consent barrier; full messenger parity remains"
       ]
     },
     {
@@ -468,8 +469,8 @@
       "integration_missing_evidence": [
         "real deployed PostgreSQL multi-process delegated-consent E2E",
         "live support/operator credential issuance and revocation on production",
-        "ClientPlatform support-data migration parity and donor cutover",
-        "operator self-termination and owner audit readback tested without altering case claim; historical donor-data parity still pending"
+        "synthetic SQLite queue and historical audit imported with read-only donor, verified target and native readback; diagnostic sessions/grants intentionally excluded",
+        "historical diagnostic-session archive, production migration and donor cutover remain"
       ]
     },
     {
@@ -487,12 +488,15 @@
         "frontend/src/SupportOperatorConsole.jsx",
         "scripts/support/issue_case_operator_access.py",
         "tests/integration/api/test_phase18_support_full_http_journey.py",
-        "tests/unit/security/test_support_case_route_access_policy_phase18.py"
+        "tests/unit/security/test_support_case_route_access_policy_phase18.py",
+        "scripts/migration/donor_import.py",
+        "runtime/platform/donor_db_reader.py",
+        "tests/unit/business_flows/test_donor_import.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "mapped",
       "pr472_claimed_runtime_dependency_removed": true,
-      "integration_missing_evidence": []
+      "integration_missing_evidence": ["real production import/cutover; historical diagnostic session archive and live operator parity"]
     },
     {
       "id": "analytics.business_platform_observability",

@@ -107,6 +107,20 @@ def prior_source_draft(facts: list[dict[str, Any]], lead_id: str, receipt: str, 
     return latest if receipt and latest.get("ai_source_digest") == receipt and latest.get("ai_review_context") == context else {}
 
 
+def triage_status(lead: sl.Lead, facts: list[dict[str, Any]], consent: list[dict[str, Any]], scope: str, provider: str) -> str:
+    """Live owner queue projection; no model, no queue dispatcher, no historical consent fallback."""
+    scoped = [p for p in facts if str(p.get("business_id") or "") == scope]
+    _, receipt = latest_customer_evidence(scoped, lead.lead_id, capture=capture_context(consent, scope, provider))
+    if not receipt or lead.stage in (sl.Stage.WON, sl.Stage.LOST):
+        return ""
+    if prior_source_draft(scoped, lead.lead_id, receipt, review_context(lead, scoped, consent, scope, provider)):
+        return "черновик сохранён — открыть и проверить"
+    previous = [p for p in scoped if p.get("lead_id") == lead.lead_id and p.get("ai_source_digest") == receipt]
+    if any(p.get("ai_review_token") for p in previous):
+        return "черновик уже получен — повтор не запускается"
+    return "требуется сверка — повтора нет" if any(p.get("step") == "ai_triage_attempt" for p in previous) else "новое сообщение — ждёт Вашего решения"
+
+
 def review_args(args: tuple[str, ...], facts: list[dict[str, Any]], consent_facts: list[dict[str, Any]],
                 scope: str | None, provider: str) -> tuple[str, str]:
     """Resolve only a current, server-persisted AI recommendation; no model action."""

@@ -18,8 +18,9 @@ function SupportCaseHistory({ history }) {
           <li key={entry.revision}>
             {entry.action === "created" ? "Создано" :
               entry.action === "claimed" ? "Взято в работу" :
-                entry.action === "released" ? "Возвращено в очередь" : "Решено"}
-            {" · "}{entry.occurred_at}
+                entry.action === "released" ? "Возвращено в очередь" :
+                entry.action === "migration_requeued" ? "Возвращено в очередь при переносе" : "Решено"}
+            {" · "}{entry.occurred_at}{entry.source === "clientplatform" ? " · Из истории ClientPlatform" : ""}
           </li>
         ))}
       </ol>
@@ -163,7 +164,7 @@ export function SupportOperatorConsole({ apiBase }) {
           !Number.isInteger(result.revision) || result.revision < item.revision ||
           !Number.isInteger(result.total) || result.total < result.entries.length ||
           result.entries.some((entry) => !Number.isInteger(entry.revision) ||
-            !["created", "claimed", "released", "resolved"].includes(entry.action) ||
+            !["created", "claimed", "released", "resolved", "migration_requeued"].includes(entry.action) ||
             typeof entry.occurred_at !== "string")) {
         throw new Error("Сервер вернул некорректную историю обращения.");
       }
@@ -214,7 +215,7 @@ export function SupportOperatorConsole({ apiBase }) {
           !Number.isInteger(trail.revision) || trail.revision !== detail.revision ||
           !Number.isInteger(trail.total) || trail.total < trail.entries.length ||
           trail.entries.some((entry) => !Number.isInteger(entry.revision) ||
-            !["created", "claimed", "released", "resolved"].includes(entry.action) ||
+            !["created", "claimed", "released", "resolved", "migration_requeued"].includes(entry.action) ||
             typeof entry.occurred_at !== "string")) {
         throw new Error("Состояние обращения изменилось или история некорректна. Повторите поиск.");
       }

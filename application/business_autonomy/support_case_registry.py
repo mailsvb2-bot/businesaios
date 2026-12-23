@@ -7,6 +7,7 @@ requires a separately audited access capability before it can be enabled.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -22,14 +23,15 @@ from application.business_autonomy.support_case_contract import (
     normalize_support_summary,
 )
 from application.ontology import EventFactLifecycleWriter
-from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
+from contracts.event_store import BUSINESS_FACT_EVENT_TYPE, BusinessFactV1
 from reliability.idempotency_scope import hash_scope_seed
 
 _CREATED = "support_case.created"
 _CLAIMED = "support_case.claimed"
 _RELEASED = "support_case.released"
 _RESOLVED = "support_case.resolved"
-_TYPES = frozenset({_CREATED, _CLAIMED, _RELEASED, _RESOLVED})
+_REQUEUED = "support_case.migration_requeued"
+_TYPES = frozenset({_CREATED, _CLAIMED, _RELEASED, _RESOLVED, _REQUEUED})
 _KEY = re.compile(r"^[a-zA-Z0-9:_-]{1,128}$")
 
 
@@ -127,7 +129,7 @@ class SupportCaseRegistry:
                 case = replace(case, status=SupportCaseStatus.CLAIMED,
                     claimed_by_operator_user_id=str(data["operator_id"]),
                     claimed_at=str(data["occurred_at"]), updated_at=str(data["occurred_at"]))
-            elif kind == _RELEASED and case.status is SupportCaseStatus.CLAIMED and case.claimed_by_operator_user_id == data.get("operator_id"):
+            elif kind in {_RELEASED, _REQUEUED} and case.status is SupportCaseStatus.CLAIMED and case.claimed_by_operator_user_id == data.get("operator_id"):
                 case = replace(case, status=SupportCaseStatus.OPEN,
                     claimed_by_operator_user_id=None, claimed_at=None, updated_at=str(data["occurred_at"]))
             elif kind == _RESOLVED and case.status is SupportCaseStatus.CLAIMED and case.claimed_by_operator_user_id == data.get("operator_id"):
@@ -136,6 +138,127 @@ class SupportCaseRegistry:
             else:
                 raise RuntimeError("support_case_durable_transition_invalid")
         return case, len(rows)
+
+    @classmethod
+    def plan_clientplatform_import(cls, *, rows, tenant_id, business_id, source_business_id, event_store=None):
+        """Map attributable historical queue events, not legacy credentials or diagnostic grants.
+
+        The existing offline donor importer appends the preflighted facts. A
+        claimed donor case is explicitly requeued because the former operator
+        identity does not authorize anything in the receiving product.
+        """
+        imported, pending, skipped = [], [], {}
+        if "clientplatform_support_cases" not in rows:
+            return [], [], {}
+        cases = rows["clientplatform_support_cases"]
+        if cases and not business_id:
+            return [], [], {"clientplatform_support_cases:verified_target_required": len(cases)}
+        member_ids = {str(r["id"]) for r in rows.get("business_members", ())
+                      if r.get("business_id") == source_business_id}
+        audit_by_case = {}
+        for row in rows.get("clientplatform_support_case_audit_events", ()):
+            audit_by_case.setdefault(row["case_id"], []).append(row)
+        live = {}
+        if event_store is not None:
+            for event in event_store.iter_events(tenant_id=tenant_id, start_ms=0,
+                    event_type=BUSINESS_FACT_EVENT_TYPE, after_append_seq=0):
+                envelope = event.get("payload") or {}
+                if event.get("source") == "support_case_registry" and envelope.get("fact_type") in _TYPES:
+                    live.setdefault(envelope["entity_id"], []).append(event)
+        expected_ids = set()
+        for row in cases:
+            try:
+                case_id = normalize_support_case_id(row["id"])
+                history = audit_by_case[row["id"]]
+                if len({r["id"] for r in history}) != len(history) or not history:
+                    raise ValueError("duplicate or empty legacy audit")
+                member = str(row["created_by_member_id"])
+                if row["business_id"] != source_business_id or member not in member_ids:
+                    raise ValueError("unverified source owner")
+                drafts = []
+                state = claims = claim_stamp = resolved_stamp = None
+                last_ms = 0
+
+                def emit(kind, audit_id, actor, stamp, body):
+                    assert_ts = datetime.fromisoformat(stamp)
+                    if assert_ts.tzinfo is None:
+                        raise ValueError("missing timezone")
+                    ms = int(assert_ts.timestamp() * 1000)
+                    fact_id = "support-case-import:" + str(uuid5(NAMESPACE_URL,
+                        f"{tenant_id}:{source_business_id}:{case_id}:{audit_id}"))
+                    body.update(import_source="clientplatform" if kind != _REQUEUED else "migration")
+                    return BusinessFactV1(fact_id=fact_id, tenant_id=tenant_id, business_id=business_id,
+                        entity_id=case_id, event_time_ms=ms, observed_at_ms=ms,
+                        fact_type=kind, source="support_case_registry", actor_id=actor, payload=body,
+                        provenance={"source_business_id": source_business_id, "source_case_id": case_id,
+                                    "source_audit_id": audit_id if kind != _REQUEUED else None}).as_event()
+
+                for index, audit in enumerate(history):
+                    action, stamp = audit["event_type"], audit["created_at"]
+                    donor_actor = str(audit["actor_ref"])
+                    if audit["business_id"] != source_business_id:
+                        raise ValueError("cross-business audit")
+                    actor = "clientplatform:" + audit["actor_kind"] + ":" + donor_actor
+                    if action == "created" and index == 0 and donor_actor == member and audit["actor_kind"] == "tenant_member":
+                        if stamp != row["created_at"]:
+                            raise ValueError("create timestamp differs")
+                        kind, state = _CREATED, "open"
+                        body = dict(tenant_id=tenant_id, business_id=business_id, category=normalize_support_category(row["category"]).value,
+                                    summary=normalize_support_summary(row["summary"]), created_by_member_id=actor, created_at=stamp)
+                    elif audit["actor_kind"] == "platform_operator" and donor_actor.isdecimal() and int(donor_actor) > 0:
+                        if action == "claimed" and state == "open":
+                            kind, state, claims, claim_stamp = _CLAIMED, "claimed", donor_actor, stamp
+                        elif action == "released" and state == "claimed" and claims == donor_actor:
+                            kind, state, claims, claim_stamp = _RELEASED, "open", None, None
+                        elif action == "resolved" and state == "claimed" and claims == donor_actor:
+                            kind, state, resolved_stamp = _RESOLVED, "resolved", stamp
+                        else:
+                            raise ValueError("invalid legacy transition")
+                        body = dict(operator_id=actor, expected_revision=index, occurred_at=stamp)
+                    else:
+                        raise ValueError("invalid legacy audit actor")
+                    if json.loads(audit["detail"]) != {"category": row["category"], "status": state}:
+                        raise ValueError("legacy audit detail differs")
+                    draft = emit(kind, normalize_support_case_id(audit["id"]), actor, stamp, body)
+                    if draft["timestamp_ms"] < last_ms:
+                        raise ValueError("invalid legacy audit chronology")
+                    last_ms = draft["timestamp_ms"]
+                    drafts.append(draft)
+                claim_id = None if row["claimed_by_operator_user_id"] is None else str(row["claimed_by_operator_user_id"])
+                if last_ms > int(datetime.now(UTC).timestamp() * 1000):
+                    raise ValueError("legacy case timestamp is in the future")
+                if (state, claims, claim_stamp, resolved_stamp, stamp) != (
+                    row["status"], claim_id, row["claimed_at"], row["resolved_at"], row["updated_at"]):
+                    raise ValueError("legacy case snapshot differs")
+            except (KeyError, ValueError, TypeError, AttributeError):
+                skipped["clientplatform_support_cases:unverified_history"] = skipped.get("clientplatform_support_cases:unverified_history", 0) + 1
+                continue
+            existing = live.get(case_id, [])
+            if state == "claimed":
+                previous = next((e for e in existing if (e.get("payload") or {}).get("fact_type") == _REQUEUED), None)
+                requeued_at = previous["payload"]["payload"]["occurred_at"] if previous else _now()
+                actor = "clientplatform:platform_operator:" + claims
+                drafts.append(emit(_REQUEUED, "handoff", "clientplatform:migration", requeued_at,
+                                   dict(operator_id=actor, expected_revision=len(drafts), occurred_at=requeued_at)))
+            # The entire previously imported prefix must still match. Never
+            # rebind imported data or overwrite native cases/changes.
+            for index, event in enumerate(existing[:len(drafts)]):
+                if any(event.get(k) != v for k, v in drafts[index].items()):
+                    raise ValueError("support_case_donor_import_conflict")
+            if len(existing) > len(drafts) and any((e["payload"]["payload"]).get("import_source") for e in existing[len(drafts):]):
+                raise ValueError("support_case_donor_import_conflict")
+            ids = {d["event_id"] for d in drafts}
+            if expected_ids & ids:
+                raise ValueError("support_case_donor_import_duplicate")
+            expected_ids.update(ids)
+            imported.extend(drafts)
+            pending.extend(drafts[len(existing):])
+        for events in live.values():
+            for event in events:
+                provenance = event["payload"].get("provenance") or {}
+                if provenance.get("source_business_id") == source_business_id and event["event_id"] not in expected_ids:
+                    raise ValueError("support_case_donor_import_conflict")
+        return imported, pending, skipped
 
     def get(self, *, tenant_id: str, business_id: str, case_id: str):
         case_id = normalize_support_case_id(case_id)
@@ -192,6 +315,7 @@ class SupportCaseRegistry:
             _CREATED: ("created", "open"),
             _CLAIMED: ("claimed", "claimed"),
             _RELEASED: ("released", "open"),
+            _REQUEUED: ("migration_requeued", "open"),
             _RESOLVED: ("resolved", "resolved"),
         }
         entries = []
@@ -205,6 +329,7 @@ class SupportCaseRegistry:
                 "action": action,
                 "status": status,
                 "occurred_at": when,
+                **({"source": data["import_source"]} if "import_source" in data else {}),
             })
         if len(entries) != current["revision"]:
             raise RuntimeError("support_case_durable_revision_invalid")

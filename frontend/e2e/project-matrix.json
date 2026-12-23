@@ -59,7 +59,7 @@
       "title": "support console rejects owner credentials and processes bounded cases without key persistence",
       "file": "support-operator-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "0644928f7f1782a5bdd93cd03c5d4e1de1e0ba0a919f030308d2badf794a3025"
+      "source_sha256": "4fa5e36ead481cd8e429d88f30d5c94a2422a2dee98ebbd85db6851f3bdfdf66"
     },
     {
       "id": "program_publication_owner_journey",

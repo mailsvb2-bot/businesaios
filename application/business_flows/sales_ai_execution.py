@@ -80,6 +80,13 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
     if not is_current():
         return send("Запрос ИИ устарел. Запрос не отправлен.")
     dec = decision
+    if receipt:
+        attempt = {"step":"ai_triage_attempt", "lead_id":lead.lead_id, "ai_source_digest":receipt,
+                   "tenant_id":tenant_id, "business_id":scope or "", "user_id":str(body["user_id"])}
+        recorded = effects.track_event(decision_id=dec.decision_id, correlation_id=dec.correlation_id,
+            user_id=attempt["user_id"], event_type="sales_pipeline@v1", payload=attempt)
+        if not (isinstance(recorded, dict) and recorded.get("ok") is True and attempt in read_context()[1] and is_current()):
+            return send("Запрос ИИ не запущен: журнал или разрешение изменились. Повтор автоматически не отправляется.")
     out = effects.marketing_llm_complete(
         decision_id=str(dec.decision_id),
         correlation_id=str(dec.correlation_id),
@@ -94,7 +101,7 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
             return {"ok": False, "reason": "sales_ai_access_revoked"}
         return send("Черновик ИИ устарел. Откройте актуальную карточку лида.")
     if not (isinstance(out, dict) and out.get("ok")):
-        return send("⚠️ ИИ сейчас недоступен, попробуйте позже.")
+        return send("⚠️ ИИ сейчас недоступен. Результат запроса не подтверждён; автоматического повтора не будет." if receipt else "⚠️ ИИ сейчас недоступен.")
     analysis = sa.parse_analysis(str(out.get("text") or ""))
     note, event = sa.suggestion(lead, analysis)
     token = "ai_" + uuid4().hex[:24]

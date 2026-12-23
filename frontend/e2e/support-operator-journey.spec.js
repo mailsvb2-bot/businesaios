@@ -27,6 +27,20 @@ test("support console rejects owner credentials and processes bounded cases with
         can_manage_cases: true
       });
     }
+    const importedId = "00000000-0000-0000-0000-000000000098";
+    if (req.method() === "GET" && path.endsWith("/cases/" + importedId + "/history")) {
+      return respond(200, {
+        case_id: importedId, revision: 3, total: 3, truncated: false,
+        entries: [
+          { revision: 1, action: "created", status: "open", occurred_at: item.created_at, source: "clientplatform" },
+          { revision: 2, action: "claimed", status: "claimed", occurred_at: item.created_at, source: "clientplatform" },
+          { revision: 3, action: "migration_requeued", status: "open", occurred_at: item.updated_at, source: "migration" },
+        ]
+      });
+    }
+    if (req.method() === "GET" && path.endsWith("/cases/" + importedId))
+      return respond(200, { ...item, id: importedId, summary: "Imported support case", status: "open", revision: 3,
+        claimed_by_operator_user_id: null, resolved_at: null });
     if (path.endsWith("/cases")) return respond(200, { cases: item.status === "resolved" ? [] : [item] });
     if (req.method() === "GET" && path.endsWith("/cases/" + item.id + "/history")) {
       const entries = [{ revision: 1, action: "created", status: "open", occurred_at: item.created_at }];
@@ -142,6 +156,11 @@ test("support console rejects owner credentials and processes bounded cases with
   await expect(page.getByText("Подтверждено событий: 3")).toBeVisible();
   await expect(page.getByText(/Взято в работу ·/)).toBeVisible();
   await expect(page.getByText(/Решено ·/)).toBeVisible();
+  await lookup.fill("00000000-0000-0000-0000-000000000098");
+  await page.getByRole("button", { name: "Найти историю" }).click();
+  await expect(page.getByRole("region", { name: "Результат поиска истории" })).toContainText("Imported support case");
+  await expect(page.getByText(/Возвращено в очередь при переносе ·/)).toBeVisible();
+  await expect(page.getByText(/Из истории ClientPlatform/)).toHaveCount(2);
   expect(observed.map((row) => row.action)).toEqual(["claim", "resolve"]);
   expect(observed.map((row) => row.expected_revision)).toEqual([1, 2]);
   expect(observed.every((row) => String(row.idempotency_key).startsWith("support-op-"))).toBe(true);

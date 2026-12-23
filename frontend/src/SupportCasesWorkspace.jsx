@@ -273,8 +273,9 @@ export function SupportCasesWorkspace({ apiBase, apiKey, getJson, postJson }) {
                           {event.action === "created" ? "Создано" :
                             event.action === "claimed" ? "Взято в работу" :
                             event.action === "released" ? "Возвращено в очередь" :
+                            event.action === "migration_requeued" ? "Возвращено в очередь при переносе" :
                             event.action === "resolved" ? "Решено" : "Действие неизвестно"}
-                          {" · "}{event.occurred_at}
+                          {" · "}{event.occurred_at}{event.source === "clientplatform" ? " · Из истории ClientPlatform" : ""}
                         </li>
                       ))}
                     </ol>
