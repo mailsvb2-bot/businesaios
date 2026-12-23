@@ -70,6 +70,8 @@ from runtime.execution.executor_trace_runtime import (
 )
 from runtime.executor_api_support import (
     _deny_autonomy_execution as executor_api_deny_autonomy_execution,
+)
+from runtime.executor_api_support import (
     _dispatch as executor_api_dispatch,
 )
 from runtime.executor_api_support import (
@@ -590,3 +592,10 @@ def build_sealed_dual_commercial_merchant_bundle(
         sealed_create_invoice_link=client.create_stars_invoice_link,
         sealed_read_transactions=client.list_stars_transactions,
     )
+
+
+def read_stored_owner_visual_image(*, job_id: str, tenant_id: str) -> tuple[bytes, str]:
+    """Serve existing owner-approved visual content through the canonical gateway."""
+    from runtime._internal.effects_clients.visual_gateway_client import read_stored_visual_image
+
+    return read_stored_visual_image(job_id, tenant_id)
