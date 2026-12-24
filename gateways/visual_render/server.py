@@ -986,12 +986,12 @@ def _render_video(config: GatewayConfig, source: bytes, mime: str, pack_dir: Pat
         _durable_write(overlay_path, overlay_bytes.getvalue())
         target = pack_dir / f"{format_id}.mp4"
         cmd = [
-            "ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", str(source_path), "-i", str(overlay_path),
+            "-nostdin", "-y", "-loglevel", "error", "-i", str(source_path), "-i", str(overlay_path),
             "-filter_complex", f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}[b];[b][1:v]overlay=0:0[v]",
             "-map", "[v]", "-map", "0:a?", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(target),
         ]
         try:
-            subprocess.run(cmd, check=True, capture_output=True, timeout=240)
+            subprocess.run(["ffmpeg", *cmd], check=True, capture_output=True, timeout=240)
         except (FileNotFoundError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
             raise GatewayError(500, "video_render_backend_failed") from None
         assets.append({
@@ -1114,7 +1114,7 @@ def create_app(config: GatewayConfig | None = None) -> web.Application:
         proxy_generation_semantic_qa,
     )
     app.router.add_get("/v1/creative/generations/{job_id}/content", proxy_generation_content)
-    app.router.add_get("/v1/{endpoint:providers|usage}", proxy_simple_get)
+    app.router.add_get("/v1/{endpoint:providers|usage|billing}", proxy_simple_get)
     app.router.add_post("/v1/creative/render-packs", create_render_pack)
     app.router.add_get("/v1/creative/render-packs/{pack_id}", get_render_pack)
     app.router.add_get("/v1/creative/render-packs/{pack_id}/content/{format_id}", render_content)

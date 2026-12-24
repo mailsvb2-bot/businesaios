@@ -866,7 +866,6 @@ def _render_motion_video(
         "format=yuv420p"
     )
     command = [
-        "ffmpeg",
         "-hide_banner",
         "-loglevel",
         "error",
@@ -892,7 +891,7 @@ def _render_motion_video(
     ]
     try:
         completed = subprocess.run(
-            command,
+            ["ffmpeg", *command],
             check=False,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,

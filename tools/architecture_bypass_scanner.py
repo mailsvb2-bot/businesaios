@@ -66,6 +66,13 @@ APPROVED_RAW_EFFECT_PREFIXES = (
     "adapters/",
     "entrypoints/",
 )
+# Standalone generation servers run in their own containers and cannot use the application's owners
+# (tests/arch/test_gateway_isolation.py). Only this file may run only this tool, named literally in the call.
+APPROVED_GATEWAY_TOOLS = {
+    "gateways/visual_provider/providers.py": "ffmpeg",
+    "gateways/visual_provider/yandex_iam_token.py": "openssl",
+    "gateways/visual_render/server.py": "ffmpeg",
+}
 APPROVED_DYNAMIC_IMPORT_FILES = {
     "runtime/handler_loader.py",
     "runtime/boot/actions_registry.py",
@@ -202,6 +209,19 @@ def _is_approved_raw_effect(rel: str) -> bool:
     return rel.startswith(
         APPROVED_RAW_EFFECT_PREFIXES
     ) or _is_test_or_script(rel)
+
+
+def _is_approved_gateway_tool(rel: str, name: str, node: ast.Call) -> bool:
+    command = node.args[0] if node.args else None
+    return (
+        rel in APPROVED_GATEWAY_TOOLS
+        and name == "run"
+        and isinstance(command, ast.List)
+        and bool(command.elts)
+        and isinstance(command.elts[0], ast.Constant)
+        and command.elts[0].value == APPROVED_GATEWAY_TOOLS[rel]
+        and not any(keyword.arg in {None, "shell", "executable"} for keyword in node.keywords)
+    )
 
 
 def _is_approved_decision_owner(rel: str) -> bool:
@@ -378,6 +398,7 @@ def _scan_ast(
             and name is not None
             and (raw_owner, name) in RAW_SIDE_EFFECT_CALLS
             and not _is_approved_raw_effect(rel)
+            and not _is_approved_gateway_tool(rel, name, node)
         ):
             findings.append(
                 Finding(

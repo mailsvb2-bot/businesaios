@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -69,16 +67,16 @@ def execute_authenticated_tenant_worker(*, tenant_id: str, envelope: Any) -> dic
     verifies the tenant, signature and authority before invoking RuntimeExecutor.
     Never retry a timeout or unknown completion.
     """
+    from runtime.effects import run_isolated_module
+
     try:
-        completed = subprocess.run(
-            [sys.executable, "-m", "bootstrap.authenticated_runtime_worker"],
-            env={**os.environ, "TENANT_ID": tenant_id},
+        answer = run_isolated_module(
+            module="bootstrap.authenticated_runtime_worker", env={**os.environ, "TENANT_ID": tenant_id},
             cwd=Path(__file__).resolve().parents[2],
-            input=json.dumps(decision_envelope_recovery_snapshot(envelope)),
-            text=True, capture_output=True, timeout=30, check=False,
+            stdin=json.dumps(decision_envelope_recovery_snapshot(envelope)), timeout_s=30,
         )
-        result = json.loads(completed.stdout) if completed.returncode == 0 else None
-    except (OSError, subprocess.TimeoutExpired, ValueError):
+        result = None if answer is None else json.loads(answer)
+    except ValueError:
         return None
     return result if isinstance(result, dict) else None
 

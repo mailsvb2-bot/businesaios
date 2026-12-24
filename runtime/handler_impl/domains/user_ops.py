@@ -318,3 +318,46 @@ def merge_accounts(plan, effects, env, *, event_store, tenant_id: str, operator_
     facts.append(("account_consolidation_review@v1", {"step": "merged", **{key: plan[key] for key in ("business_id", "review_id", "preview_fingerprint")}}))
     return all((effects.track_event(**trace, user_id=operator_id, event_type=event_type, payload={"tenant_id": tenant_id, "user_id": operator_id, **payload})
                 or {}).get("ok") for event_type, payload in facts)  # stops at the first unsaved fact, "merged" is the last one
+
+
+def platform_resources(body, effects, env, *, event_store, done):
+    """Operator only. A typed command shows the status; the schedule warns the operator chats when something changes."""
+    from application.business_flows import platform_resources as pr
+    from config.env_flags import env_csv, env_str
+    from core.admin.roles_read_model import platform_admin
+
+    tenant_id, user_id = required_str(body, "tenant_id"), required_str(body, "user_id")
+    if not platform_admin(user_id):
+        return done("Доступно только администратору платформы.")
+    trace = {"decision_id": env.decision.decision_id, "correlation_id": env.decision.correlation_id, "tenant_id": tenant_id}
+    snapshot = effects.read_platform_resources(**trace, user_id=user_id)
+    if not snapshot["usage"].get("error"):
+        try:
+            pr.counters(snapshot["usage"])
+        except ValueError as exc:
+            snapshot["usage"] = {"error": str(exc)}
+    chats = env_csv("BAI_RESOURCE_ALERT_CHAT_IDS")  # never the administrators' private chats by default
+    if body["op"] != "platform_watch":
+        return done(pr.status_text(snapshot) + ("" if chats else "\n\nАвтоматические предупреждения выключены: не заданы чаты BAI_RESOURCE_ALERT_CHAT_IDS."))
+    from application.business_flows.projection import flow_payloads
+    from runtime.handler_impl.domains.admin_ops import _card_outcome
+
+    saved = pr.last_state(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
+    state, alerts = pr.evaluate(snapshot, saved.get("state"), balance_thresholds=env_str("BAI_BALANCE_ALERT_THRESHOLDS", pr.DEFAULT_BALANCE_THRESHOLDS))
+    queue = [x for x in saved.get("pending") or [] if x["chat"] in chats]  # what an operator chat has not received yet
+    if alerts:
+        text = "🧠 Ресурсы платформы\n\n" + "\n\n".join(alerts)
+        queue += [{"chat": chat, "text": text[:3900]} for chat in chats]
+    left = []
+    for item in queue:
+        try:
+            out = effects.send_message(**trace, user_id=item["chat"], text=item["text"], channel="telegram", channel_policy=None)
+        except OSError:  # a repeated warning is better than a lost one
+            out = {"ok": False}
+        outcome = _card_outcome(delivery=out, ok=True)
+        body.setdefault("_scheduled_deliveries", []).append(outcome)
+        if not outcome["ok"]:
+            left.append(item)
+    fact = {"step": pr.STEP, "state": state, "pending": left[-20:]}
+    changed = fact != {key: saved.get(key) for key in fact}
+    return done("", fact if changed else None)

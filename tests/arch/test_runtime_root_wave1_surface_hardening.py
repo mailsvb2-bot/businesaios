@@ -33,6 +33,8 @@ def test_root_runtime_critical_factories_stays_lazy_shim_only() -> None:
 
 
 def test_runtime_public_api_alias_has_fail_closed_collision_guard() -> None:
-    source = (ROOT / "runtime/public_api_alias.py").read_text(encoding="utf-8")
+    shim = (ROOT / "runtime/public_api_alias.py").read_text(encoding="utf-8")
+    assert "from shared.alias_modules import install_public_api_alias" in shim and "def " not in shim
+    source = (ROOT / "shared/alias_modules.py").read_text(encoding="utf-8")
     assert "public api alias collision" in source
     assert "public api attribute collision" in source

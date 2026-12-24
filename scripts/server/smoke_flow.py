@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 import tarfile
 import tempfile
@@ -12,6 +11,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from scripts.ci.http_probe_io import fetch_json
+from scripts.ci.subprocess_io import subprocess
 
 CANON_SERVER_SMOKE_FLOW = True
 

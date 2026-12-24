@@ -71,6 +71,7 @@ def test_authenticated_worker_transport_is_fixed_and_never_retries(monkeypatch) 
     import sys
     from types import SimpleNamespace
 
+    import runtime._internal._effects_impl as process_owner
     import runtime.execution.decision_execution_service as owner
 
     snapshot = {"signed": "test"}
@@ -82,14 +83,16 @@ def test_authenticated_worker_transport_is_fixed_and_never_retries(monkeypatch) 
         calls.append((args, kwargs))
         if len(calls) == 1:
             raise subprocess.TimeoutExpired(args, kwargs["timeout"])
-        return SimpleNamespace(returncode=0, stdout="[]")
+        if len(calls) == 2:
+            raise subprocess.CalledProcessError(1, args, output='{"status": "verified"}')
+        return SimpleNamespace(stdout="[]")
 
-    monkeypatch.setattr(owner.subprocess, "run", run)
-    for count in (1, 2):
+    monkeypatch.setattr(process_owner.subprocess, "run", run)
+    for count in (1, 2, 3):
         assert owner.execute_authenticated_tenant_worker(tenant_id="isolated", envelope=object()) is None
         assert len(calls) == count
         args, kwargs = calls[-1]
         assert args == [sys.executable, "-m", "bootstrap.authenticated_runtime_worker"]
         assert kwargs["env"]["TENANT_ID"] == "isolated"
         assert owner.os.environ["TENANT_ID"] == "parent"
-        assert kwargs["input"] == '{"signed": "test"}' and kwargs["timeout"] == 30
+        assert kwargs["input"] == '{"signed": "test"}' and kwargs["timeout"] == 30 and kwargs["check"] is True

@@ -474,10 +474,11 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
                                                bound_business_id=current_execution_business_id(), merge=partial(user_ops.merge_accounts, effects=effects, env=env,
                                                event_store=event_store, tenant_id=tenant_id, operator_id=str(body["user_id"])))
         return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, ok=ok, reason="" if ok else "account_review_unavailable")
+    done = partial(_flow_send, "business_admin@v1", body, effects, env)
+    if op in {"platform_resources", "platform_watch"}:
+        return user_ops.platform_resources(body, effects, env, event_store=event_store, done=done)
     admin_facts = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
     st = ad.replay(admin_facts)
-
-    done = partial(_flow_send, "business_admin@v1", body, effects, env)
     if op in {"pay", "refund", "price", "customer_archive", "audit", "autopilot"} | catalog_ops.CATALOG_OPS or op.startswith("policy"):
         scope = _owner_view_scope(body, event_store, tenant_id, "payments" if op in {"pay", "refund", "price"} else "customers" if op == "customer_archive" else "business_manage")
         if scope is None:

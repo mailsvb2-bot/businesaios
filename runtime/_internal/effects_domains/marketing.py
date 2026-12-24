@@ -295,6 +295,20 @@ class MarketingEffectsMixin:
         assert_visual_creative_binding(tenant_id=tenant, job=job, expected_job_id=token)
         return self._visual_result(tenant=tenant, user=user, decision=decision, correlation=correlation, job=job, event_type="visual_creative_polled")
 
+    def read_platform_resources(self, *, tenant_id, user_id, decision_id, correlation_id) -> dict[str, Any]:
+        """Read-only look at the generation server: limits, services, balance. A part that cannot be read says why."""
+        assert_called_from_executor()
+        self._visual_tenant(tenant_id, "read_platform_resources")
+        _visual_identity(decision_id=decision_id, correlation_id=correlation_id, user_id=user_id)
+        out: dict[str, Any] = {}
+        for part in ("usage", "providers", "billing"):
+            try:
+                out[part] = visual_gateway_json("GET", f"/v1/{part}", None, timeout_s=15, transport=self.http_transport)
+            except (OSError, RuntimeError, ValueError) as exc:
+                code = str(exc)
+                out[part] = {"error": code if code.startswith("visual_gateway_") else f"visual_gateway_{type(exc).__name__}"}
+        return out
+
     def _record_variant(self, event_type: str, *, decision_id: str, correlation_id: str, user_id: str, step_key: str, variant: str) -> dict[str, bool]:
         assert_called_from_executor()
         self.event_log.emit(event_type=event_type, source="marketing", user_id=str(user_id), decision_id=str(decision_id), correlation_id=str(correlation_id), payload={"step_key": str(step_key), "variant": str(variant)})

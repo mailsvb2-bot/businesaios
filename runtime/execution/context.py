@@ -32,12 +32,12 @@ def reply_capture_scope(user_id: str) -> Iterator[list[dict[str, Any]]]:
         _REPLY_CAPTURE.reset(token)
 
 
-def capture_reply(*, user_id: str, text: str, reply_markup: Any) -> bool:
+def capture_reply(message: Any) -> bool:
     capture = _REPLY_CAPTURE.get()
-    if capture is None or capture[0] != str(user_id):
+    if capture is None or capture[0] != str(message.user_id):
         return False
     assert_called_from_executor()
-    capture[1].append({"text": str(text or ""), "reply_markup": reply_markup})
+    capture[1].append({"text": str(message.text or ""), "reply_markup": message.reply_markup})
     return True
 
 

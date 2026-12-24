@@ -45,7 +45,7 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
         "format_on", "format_off", "profile", "profile_set", "profile_details", "profile_confirm", "ad_stats",
         "ad_report", "ad_creatives", "ad_trial", "ad_trials", "ad_trial_view", "ad_trial_apply", "xp_add",
         "xp_activate", "xp_bind", "xp_disable", "xp_attendance", "xp_feedback", "xp_value", "xp_uiii_config", "xp_uiii_status",
-        "xp_uiii_key_add", "xp_uiii_key_revoke", "xp_uiii_allow", "xp_uiii_deny", payments="summary", ads="ad_list",
+        "xp_uiii_key_add", "xp_uiii_key_revoke", "xp_uiii_allow", "xp_uiii_deny", payments="summary", resources="platform_resources", ads="ad_list",
         xp="xp_list"),
     **_owner_routes("event_series@v1", "warmup_days", "attendance", "followups", "landing", "visual",
         "visual_publish", "brand", "studio", "studio_note", "gen", "email_connect", "email_verify", "email_test", "adproject", "event_ads",

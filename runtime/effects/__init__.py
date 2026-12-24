@@ -50,6 +50,10 @@ def load_effects_impl() -> Any:
         return _effects_impl().Effects
 
 
+def run_isolated_module(**kwargs: Any) -> str | None:
+    return _effects_impl().run_isolated_module(**kwargs)
+
+
 def serve_asgi_app(app: Any, *, host: str, port: int) -> None:
     with allow_internal_import():
         servers = importlib.import_module("runtime._internal.effects_servers")

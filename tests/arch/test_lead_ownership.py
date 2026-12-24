@@ -82,6 +82,6 @@ def test_business_autonomy_wires_lead_to_existing_event_store() -> None:
 
 def test_lead_registry_reuses_shared_transition_writer_without_second_fact_path() -> None:
     source = (ROOT / REGISTRY).read_text(encoding="utf-8")
-    assert source.count("append_transition_once(") == 2
+    assert source.count("append_transition_once(") == 1  # update, work and archive share one writer
     assert "BusinessFactV1" not in source
     assert "append_event(" not in source

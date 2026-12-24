@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .service import VisualGatewayService
+from .yandex_billing import billing_snapshot
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +152,12 @@ def providers(principal: Principal, country_code: str = "") -> dict[str, Any]:
 @app.get("/v1/usage")
 def usage(principal: Principal) -> dict[str, Any]:
     return service().usage_snapshot(principal.client_id)
+
+
+@app.get("/v1/billing")
+def billing(principal: Principal) -> dict[str, Any]:
+    del principal
+    return billing_snapshot()
 
 
 @app.post("/v1/creative/generations")

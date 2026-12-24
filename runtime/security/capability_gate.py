@@ -82,6 +82,9 @@ class GuardedEffectsPort(EffectsPort):
     def discover_partners(self, **kwargs):
         return self._forward("discover_partners", **kwargs)
 
+    def read_platform_resources(self, **kwargs):
+        return self._forward("read_platform_resources", **kwargs)
+
     def generate_visual_creative(self, **kwargs):  # type: ignore[override]
         return self._forward("generate_visual_creative", **kwargs)
 

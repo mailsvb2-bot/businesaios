@@ -143,7 +143,8 @@ def test_sdk_imports_only_in_private_effects_impl():
                             f"or under prefixes {ALLOWED_SDK_PREFIXES}"
                         )
                     if base == "sqlite3":
-                        ok = rel.startswith(("runtime/platform/", "observability/platform/"))
+                        # gateways/ = separate containers with their own job state; isolation: tests/arch/test_gateway_isolation.py
+                        ok = rel.startswith(("runtime/platform/", "observability/platform/", "gateways/"))
                         assert ok, (
                             f"sqlite3 import forbidden in {rel}; persistence belongs under "
                             "runtime/platform or observability/platform"

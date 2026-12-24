@@ -16,7 +16,12 @@ from application.business_flows import (
 from application.business_flows.projection import flow_payloads
 from contracts.action_budget import AUTOMATION_POLICY_ID
 from core.policies.offer_outcome_emit_policy import AUTOMATION_JOBS, BusinessAutomationPolicyV1
-from runtime.handler_impl.domains.business_flow_ops import handle_bookings, handle_event_series, handle_sales_pipeline
+from runtime.handler_impl.domains.business_flow_ops import (
+    handle_bookings,
+    handle_business_admin,
+    handle_event_series,
+    handle_sales_pipeline,
+)
 from runtime.integration import business_automation_loop as loop
 
 NOW = 1_800_000_000_000  # 2027-01-15 11:00 Moscow
@@ -65,12 +70,13 @@ def world(monkeypatch):
     monkeypatch.setattr("application.organization.registry.active_businesses", active)
     monkeypatch.setattr("runtime.handler_impl.domains.business_flow_ops.active_businesses", active)
     clock = {"now": NOW}
-    handlers = {"bookings@v1": handle_bookings, "event_series@v1": handle_event_series, "sales_pipeline@v1": handle_sales_pipeline}
+    handlers = {"bookings@v1": handle_bookings, "event_series@v1": handle_event_series, "sales_pipeline@v1": handle_sales_pipeline,
+                "business_admin@v1": handle_business_admin}
     decided = []
 
     def run(state):
         action = BusinessAutomationPolicyV1().propose(state)
-        decided.append((action.action, action.payload["op"], action.payload["business_id"]))
+        decided.append((action.action, action.payload["op"], action.payload.get("business_id", "")))
         env = SimpleNamespace(decision=SimpleNamespace(decision_id=f"d{len(decided)}", correlation_id="c", policy_id=AUTOMATION_POLICY_ID))
         out = handlers[action.action](action.payload, fx, env, event_store=store, now_ms=clock["now"])
         return SimpleNamespace(ok=out.get("ok"), error=out.get("reason"))
@@ -128,6 +134,48 @@ def test_public_event_reminder_goes_out_once_and_refused_one_is_retried(world, m
     assert [world.tick(2), world.tick(2)] == [1, 0]
     assert set(world.decided) == {("event_series@v1", "pub_notices", "b")} and [to for to, _ in world.fx.sent] == ["555", "555"]
     assert [p["state"] for p in flow_payloads(world.store, tenant_id="t", event_type="event_series@v1") if p["step"] == "event_notice"] == ["sent"]
+
+
+def test_resource_monitor_warns_operator_chats_once_and_retries_only_the_missed_one(world, monkeypatch):
+    from tests.unit.business_flows.test_platform_resources import DOWN, GOOD
+
+    answers = [GOOD, DOWN, DOWN, DOWN, GOOD]
+    world.fx.read_platform_resources = lambda **_: answers.pop(0)
+    monkeypatch.setenv("VISUAL_GATEWAY_URL", "http://gateway")
+
+    def watch():
+        world.loop._next_watch = 0.0
+        return world.tick(5)
+
+    assert watch() == 0 and world.decided == []  # no operator chats: no monitor and no fallback to the administrators
+    monkeypatch.setenv("BAI_RESOURCE_ALERT_CHAT_IDS", "-1001,-1002")
+    assert watch() == 1 and world.fx.sent == []
+    send = world.fx.send_message
+
+    def one_chat_refuses(**kw):
+        world.fx.fail = kw["user_id"] == "-1002"
+        return send(**kw)
+
+    world.fx.send_message = one_chat_refuses
+    assert watch() == 1
+    world.fx.send_message, world.fx.fail = send, False
+    assert watch() == 1 and [to for to, _ in world.fx.sent] == ["-1001", "-1002", "-1002"]
+    assert watch() == 1 and len(world.fx.sent) == 3
+    assert watch() == 1 and [to for to, _ in world.fx.sent[3:]] == ["-1001", "-1002"] and "снова доступен" in world.fx.sent[-1][1]
+    assert set(world.decided) == {("business_admin@v1", "platform_watch", "")}
+    states = [p for p in flow_payloads(world.store, tenant_id="t", event_type="business_admin@v1") if p["step"] == "platform_resource_state"]
+    assert len(states) == 4 and states[-1]["pending"] == []
+
+
+def test_resource_status_is_for_the_platform_administrator_only(world, monkeypatch):
+    from tests.unit.business_flows.test_platform_resources import GOOD
+
+    asked = []
+    world.fx.read_platform_resources = lambda **_: asked.append(1) or GOOD
+    env = SimpleNamespace(decision=SimpleNamespace(decision_id="d", correlation_id="c", policy_id="telegram"))
+    for user in ("100", "555"):
+        handle_business_admin({"tenant_id": "t", "user_id": user, "op": "platform_resources"}, world.fx, env, event_store=world.store, now_ms=NOW)
+    assert "Баланс Yandex Cloud: 9000.5 RUB" in world.fx.sent[0][1] and "Доступно только" in world.fx.sent[1][1] and len(asked) == 1
 
 
 def test_off_by_default_and_silent_without_an_owner(world, monkeypatch):

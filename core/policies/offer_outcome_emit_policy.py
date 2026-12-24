@@ -41,6 +41,7 @@ AUTOMATION_JOBS = frozenset({
     ("bookings@v1", "dispatch"), ("event_series@v1", "dispatch"), ("event_series@v1", "pub_notices"),
     ("event_series@v1", "spend_guard"),
     ("event_series@v1", "spend_process"), ("sales_pipeline@v1", "followup_dispatch"), ("sales_pipeline@v1", "ai"),
+    ("business_admin@v1", "platform_watch"),
 })
 
 

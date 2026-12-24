@@ -156,7 +156,7 @@ def build_single_sender(self):
         native_context = (selected_msg.track_payload or {}).get("_provider_native") if isinstance(selected_msg.track_payload, dict) else None
         business_telegram = selected_msg.channel == "telegram" and isinstance(native_context, Mapping) and str(native_context.get("provider_key") or "") == "telegram_bot"
         if selected_msg.channel == "telegram" and not business_telegram:
-            if capture_reply(user_id=selected_msg.user_id, text=selected_msg.text, reply_markup=selected_msg.reply_markup):
+            if capture_reply(selected_msg):
                 return True, {"channel": "telegram", "mode": "mini_app", "delivery_key": selected_msg.delivery_key,
                               "payload_digest": getattr(selected_msg, "payload_digest", None), "delivery_finalized": True}
             telegram_pre_send(self, msg=selected_msg)

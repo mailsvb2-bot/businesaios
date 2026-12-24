@@ -29,10 +29,11 @@ from application.business_flows.projection import (
     stable_id,
 )
 from application.organization.registry import active_businesses, business_timezone
-from config.env_flags import env_bool, env_int, env_str
+from config.env_flags import env_bool, env_csv, env_int, env_str
 
 _LOG = logging.getLogger(__name__)
 AUTOMATION_ENV = "BAI_BUSINESS_AUTOMATION_ENABLED"  # default OFF: without it nothing is sent on a schedule
+WATCH_ENV = "BAI_RESOURCE_ALERT_CHAT_IDS"  # operator chats of the resource monitor; empty = no monitor
 AI_DRAFTS_PER_TICK = 1  # donor claim limit: one model request per tick
 
 
@@ -86,11 +87,19 @@ class BusinessAutomationLoop:
 
     def __init__(self, *, tenant_id: str, event_store: Any, run: Callable[[Any], Any]) -> None:
         self._tenant, self._store, self._run = tenant_id, event_store, run
-        self._next = 0.0
+        self._next = self._next_watch = 0.0
         self._repeats: dict[tuple[str, ...], tuple[float, float]] = {}  # undelivered work -> (not before, delay)
         self.health: dict[str, Any] = {"jobs": 0, "failed": 0, "last_tick_ms": 0, "last_error": ""}
 
+    def _watch(self) -> Iterator[dict[str, str]]:
+        """The platform itself, not one business: limits, generation services and balance, for the operator."""
+        operator = next(iter([*env_csv("ADMIN_USER_IDS"), *env_csv("ADMIN_IDS")]), "")
+        if operator and env_csv(WATCH_ENV) and env_str("VISUAL_GATEWAY_URL", "").strip() and time.monotonic() >= self._next_watch:
+            self._next_watch = time.monotonic() + max(60, env_int("BAI_RESOURCE_WATCH_INTERVAL_S", 300))
+            yield {"action": "business_admin@v1", "op": "platform_watch", "business_id": "", "user_id": operator}
+
     def _jobs(self, now_ms: int) -> Iterator[dict[str, str]]:
+        yield from self._watch()
         for business in active_businesses(self._store, tenant_id=self._tenant):
             actor = ap.schedule_actor(self._store, tenant_id=self._tenant, business_id=business)
             if not actor:

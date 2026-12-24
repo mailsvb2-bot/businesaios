@@ -93,9 +93,9 @@ class ActionExecutor(SealedType):
             self._binding.reset(token)
 
     def bind_runtime(self, *, runtime_executor: Any, command_authority: Any):
-        from runtime.executor import RuntimeExecutor
+        from runtime.execution.contracts import is_canonical_runtime_executor
 
-        if not isinstance(runtime_executor, RuntimeExecutor) or not callable(command_authority):
+        if not is_canonical_runtime_executor(runtime_executor) or not callable(command_authority):
             raise RuntimeError("runtime_action_owner_binding_invalid")
         return partial(self._scope, runtime_executor, command_authority, None)
 
