@@ -8,6 +8,8 @@ from runtime._internal.market_intelligence.http_transport import CanonicalHttpTr
 
 
 def test_owner_public_market_observation_through_actual_runtime(tmp_path, monkeypatch):
+    # The public CTA ledger and cross-process lock are intentionally relative to the runtime cwd.
+    monkeypatch.chdir(tmp_path)
     for name in ("APP_PROFILE", "APP_ENV", "ENV"):
         monkeypatch.setenv(name, "api" if name == "APP_PROFILE" else "dev")
     monkeypatch.setenv("HOME", str(tmp_path))
