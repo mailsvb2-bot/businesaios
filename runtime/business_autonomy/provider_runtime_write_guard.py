@@ -14,7 +14,7 @@ from runtime.execution.governance_runtime_support import build_default_approval_
 
 CANON_PROVIDER_RUNTIME_WRITE_GUARD = True
 PROVIDER_WRITE_BLOCK_STATUS = "rejected_provider_write_guard"
-GUARDED_MESSAGE_CONTEXT_KEYS = ("sales_followup", "event_campaign", "booking_reminder", "booking_notice", "program_lesson")
+GUARDED_MESSAGE_CONTEXT_KEYS = ("sales_followup", "event_campaign", "booking_reminder", "booking_notice", "program_lesson", "program_customer_reply")
 @dataclass(frozen=True)
 class ProviderRuntimeWriteGuardDecision:
     provider_key: str

@@ -138,3 +138,104 @@ def test_account_preview_endpoint_rechecks_business_and_refuses_mutation(monkeyp
     assert http.post(path, headers={"X-API-Key": owner}).status_code == 405
     assert http.get(path.replace("43", "99"), headers={"X-API-Key": owner}).status_code == 404
     assert len(store.events) == 2
+
+
+def test_account_review_dual_authenticated_consent_survives_restart_without_merging(monkeypatch, tmp_path):
+    import time
+
+    from adapters.api.fastapi.auth_dependencies import AuthDependencyBundle, CompositeAuthPolicy
+    from core.events.event_types import ACCOUNT_CONSOLIDATION_REVIEW
+    from core.events.log import EventLog
+    from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
+    from entrypoints.api.security_owner_bundle import ApiSecurityOwnerBundle
+    from governance.rbac_contract import RoleId
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    monkeypatch.setenv("BAI_WEB_TEAM_ROLES_ENABLED", "1")
+    monkeypatch.setenv("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", "1")
+    monkeypatch.setenv("PRODUCTION_STRICT_EVENTS", "1")
+    key_path, event_path = tmp_path / "keys.json", str(tmp_path / "events.sqlite")
+    store = PersistentApiKeyStore(path=key_path, pepper="test")
+    policy = ApiKeyPolicy(store=store)
+
+    def issue(actor, business="b1", *, tenant="t1", kind="user", subject=None):
+        return store.issue(tenant_id=tenant, subject=subject or actor, actor_id=actor, roles=(RoleId.OPERATOR,), scopes=("account_consolidation_consent",),
+                           metadata={"principal_kind": kind, "business_id": business})[1]
+
+    _, owner = policy.issue_owner_session(tenant_id="t1", business_id="b1", subject="owner")
+    source, target = issue("42"), issue("43")
+    other, alien, cross = issue("44"), issue("42", "b2"), issue("42", tenant="t2")
+    service, delegated = issue("42", kind="service"), issue("42", subject="other-account")
+    endpoint = "/business-workspace/team/account-consolidation/review"
+
+    def http_for(events):
+        auth = AuthDependencyBundle(auth_policy=CompositeAuthPolicy(api_key_policy=ApiKeyPolicy(
+            store=PersistentApiKeyStore(path=key_path, pepper="test"))),
+            security_guard=ApiSecurityOwnerBundle.default(audit_path=tmp_path / "audit.jsonl").api_surface_guard)
+        router = APIRouter()
+        routes.register_business_workspace_provider_routes(
+            router=router, auth_bundle=auth, provider_admin_handlers=ProviderAdminRouteHandlers(customer_event_store=events))
+        app = FastAPI()
+        app.include_router(router)
+        return TestClient(app, base_url="https://testserver")
+
+    def grant(events, uid, on=True):
+        EventLog(events, tenant="t1").emit(event_type="admin_role_set", source="admin_state", user_id="owner",
+            payload={"target_user_id": uid, "role": "operator", "enabled": on, "business_id": "b1"})
+
+    review_id = "0123456789abcdef" * 2
+    with SqliteEventStore(event_path) as events:
+        for actor in ("42", "43", "44"):
+            grant(events, actor)
+        http = http_for(events)
+
+        def post(key, action, **data):
+            return http.post(endpoint, headers={"X-API-Key": key}, json={"action": action, "review_id": review_id, **data})
+
+        preview = http.get("/business-workspace/team/account-consolidation?source_user_id=42&target_user_id=43",
+                           headers={"X-API-Key": owner}).json()
+        pair = {key: preview[key] for key in ("source_user_id", "target_user_id", "preview_fingerprint")}
+        assert post(source, "request", **pair).status_code == 403
+        assert post(owner, "request", **{**pair, "preview_fingerprint": "forged"}).status_code == 409
+        request = post(owner, "request", **pair).json()
+        assert request["review_valid"] and request["confirmed_account_ids"] == []
+        assert post(owner, "request", **pair).json() == request
+        assert post(owner, "participant_status").status_code == 403
+        for key, label in ((other, "other"), (alien, "alien"), (cross, "cross")):
+            response = post(key, "participant_status")
+            assert response.status_code == 404, (label, response.json())
+        for key in (service, delegated):
+            assert post(key, "participant_status").status_code == 403
+        participant = post(source, "participant_status").json()
+        assert not participant["self_confirmed"] and "target_roles" not in participant
+        assert post(source, "confirm", preview_fingerprint="wrong").status_code == 409
+        assert post(source, "confirm", preview_fingerprint=participant["preview_fingerprint"],
+                    actor_id="43", tenant_id="t2", business_id="b2").json()["self_confirmed"]
+        assert post(source, "confirm", preview_fingerprint=participant["preview_fingerprint"]).json()["self_confirmed"]
+        status = post(owner, "status").json()
+        assert status["confirmed_account_ids"] == ["42"] and not status["both_accounts_confirmed"]
+        assert len(list(events.iter_events(tenant_id="t1", event_type=ACCOUNT_CONSOLIDATION_REVIEW))) == 2
+
+    with SqliteEventStore(event_path) as events:
+        http = http_for(events)
+        assert post(target, "confirm", preview_fingerprint=pair["preview_fingerprint"]).json()["self_confirmed"]
+        status = post(owner, "status").json()
+        assert status["both_accounts_confirmed"] and status["confirmed_account_ids"] == ["42", "43"]
+        assert status["can_apply"] is False
+        assert len(list(events.iter_events(tenant_id="t1", event_type=ACCOUNT_CONSOLIDATION_REVIEW))) == 3
+        assert len(list(events.iter_events(tenant_id="t1", event_type="admin_role_set"))) == 3
+        # Same role restored later does not restore prior consent.
+        grant(events, "43", False)
+        grant(events, "43", True)
+        stale = post(owner, "status").json()
+        assert not stale["review_valid"] and not stale["both_accounts_confirmed"]
+        assert post(target, "confirm", preview_fingerprint=pair["preview_fingerprint"]).status_code == 409
+        # A fresh request also expires, with no further effect.
+        preview = http.get("/business-workspace/team/account-consolidation?source_user_id=42&target_user_id=43",
+                           headers={"X-API-Key": owner}).json()
+        review_id = "f" * 32
+        fresh = post(owner, "request", **{key: preview[key] for key in pair}).json()
+        with monkeypatch.context() as clock:
+            clock.setattr(time, "time", lambda: fresh["expires_at_ms"] / 1000)
+            assert not post(owner, "status").json()["review_valid"]
+            assert post(source, "confirm", preview_fingerprint=fresh["preview_fingerprint"]).status_code == 409

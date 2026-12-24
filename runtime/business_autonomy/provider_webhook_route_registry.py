@@ -25,6 +25,44 @@ _PROVIDER_HEADERS: Mapping[str, Mapping[str, tuple[str, ...]]] = {
 }
 
 
+def _obj(value):
+    return value if isinstance(value, Mapping) else {}
+
+
+def _private_program_coordinate(key, raw, ingress):
+    """Only native, private, customer-originated text with an event ID may authorize program UX."""
+    subject, chat = ingress.get('user_id'), ingress.get('chat_id')
+    text = ingress.get('text')
+    if not subject or chat != subject:
+        return "", ""
+    if key == 'line_messaging':
+        events = raw.get('events')
+        event = events[0] if isinstance(events, list) and events and isinstance(events[0], Mapping) else {}
+        source, message = _obj(event.get('source')), _obj(event.get('message'))
+        if source.get('type') == 'user' and not (source.get('groupId') or source.get('roomId')) and source.get('userId') == subject and event.get('type') == 'message' and event.get('mode') != 'standby' and message.get('type') == 'text' and isinstance(message.get('text'), str) and message['text'].strip() == text and message.get('id') and event.get('webhookEventId'):
+            return str(raw.get('destination') or ''), ""
+    elif key == 'viber_messaging':
+        message = _obj(raw.get('message'))
+        if raw.get('event') == 'message' and str(_obj(raw.get('sender')).get('id') or '') == subject and message.get('type') == 'text' and isinstance(message.get('text'), str) and message['text'].strip() == text and raw.get('message_token'):
+            return 'native-viber', ""
+    elif key in {'instagram_messaging', 'messenger_messaging'}:
+        if raw.get('object') != ('instagram' if key == 'instagram_messaging' else 'page'):
+            return "", ""
+        entries = raw.get('entry')
+        if not (isinstance(entries, list) and len(entries) == 1 and isinstance(entries[0], Mapping)):
+            return "", ""
+        events = entries[0].get('messaging')
+        if not (isinstance(events, list) and len(events) == 1 and isinstance(events[0], Mapping)):
+            return "", ""
+        event, account = events[0], str(entries[0].get('id') or '')
+        message = _obj(event.get('message'))
+        if (account and str(_obj(event.get('recipient')).get('id') or '') == account
+                and str(_obj(event.get('sender')).get('id') or '') == subject != account
+                and isinstance(message.get('text'), str) and message['text'].strip() == text and message.get('mid') and not message.get('is_echo')):
+            return account, str(message['mid'])
+    return "", ""
+
+
 @dataclass(frozen=True)
 class ProviderWebhookRouteRegistry:
     normalizers: ProviderPayloadNormalizers = field(default_factory=ProviderPayloadNormalizers)
@@ -39,13 +77,24 @@ class ProviderWebhookRouteRegistry:
 
     def extract_many(self, provider: ProviderDefinition, headers: Mapping[str, str], body: bytes) -> tuple[dict[str, Any], ...]:
         raw_payload = self.normalizers.parse_webhook_json(body)
+        if provider.provider_key in {'instagram_messaging', 'messenger_messaging'} and isinstance(raw_payload.get('entry'), list):
+            payloads = [dict(raw_payload, entry=[dict(entry, messaging=[event])])
+                        for entry in raw_payload['entry'] if isinstance(entry, Mapping) and isinstance(entry.get('messaging'), list)
+                        for event in entry['messaging'] if isinstance(event, Mapping)]
+            if payloads:
+                routes = tuple(self._extract(provider, headers, json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()) for payload in payloads)
+                for route in routes:
+                    if len(routes) > 1 and not route['program_private_account']:
+                        route['event_key'] = f"{provider.provider_key}:{route['payload_digest'][:24]}"
+                return routes
         if provider.provider_key == 'line_messaging' and isinstance(raw_payload.get('events'), list):
             event_payloads = [dict(raw_payload, events=[event]) for event in raw_payload['events'] if isinstance(event, Mapping)]
             if event_payloads:
                 routes = []
                 for payload in event_payloads:
                     route = self._extract(provider, headers, json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8'))
-                    stable_event = dict(payload['events'][0]); stable_event.pop('deliveryContext', None)
+                    stable_event = dict(payload['events'][0])
+                    stable_event.pop('deliveryContext', None)
                     route['payload_digest'] = hashlib.sha256(json.dumps(dict(payload, events=[stable_event]), sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')).hexdigest()
                     routes.append(route)
                 return tuple(routes)
@@ -71,8 +120,10 @@ class ProviderWebhookRouteRegistry:
             recipient = msg.get('recipient') if isinstance(msg, Mapping) else None
             if isinstance(recipient, Mapping) and recipient.get('chat_type') == 'dialog':
                 sales_account = str(recipient.get('user_id') or '')
+        program_account, program_event = _private_program_coordinate(provider.provider_key, raw_payload, ingress)
         return {
-            'event_key': event_key,
+            'event_key': program_event or event_key,
+            'program_private_account': program_account,
             'topic': self._first(normalized_headers, route['topic_headers']) or str(normalized_payload.get('topic') or ''),
             'source_ref': self._first(normalized_headers, route.get('source_headers', ())) or str(normalized_payload.get('source_ref') or ''),
             'resource_id': str(normalized_payload.get('resource_id') or ''),

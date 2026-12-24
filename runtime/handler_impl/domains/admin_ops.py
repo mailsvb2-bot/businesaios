@@ -601,8 +601,23 @@ def customer_program_reply(body, op, arg, env, *, event_store, idempotency_path,
         return send(text="Программы пока недоступны. Попробуйте позже.",
                     reply_markup=markup([[("📚 Мои программы", "bk:programs:0"), ("🏠 Кабинет", "bk:home")]]))
     programs = _program_completion_registry(event_store=event_store, idempotency_path=idempotency_path)
+    channel = str(body.get("channel") or "telegram")
+    from application.business_autonomy.provider_messaging_binding import PRIVATE_PROGRAM_RECIPIENTS
+    plain = channel in PRIVATE_PROGRAM_RECIPIENTS
+    if plain:
+        from crm.customer_registry import CustomerRegistry
+        customer_id = CustomerRegistry.active_identity_owner(event_store, tenant_id=tenant_id, business_id=scope,
+                                                              channel=channel, external_subject=str(body["user_id"]),
+                                                              provider_account_id=body["provider_account_id"])
+        if not customer_id:
+            return send(text="Не удалось подтвердить Ваш аккаунт в этом бизнесе. Обратитесь к владельцу.")
+        body["_program_customer_reply"] = {"customer_id": customer_id, "account": body["provider_account_id"]}
     text, rows = catalog.customer_program_view(programs, op, arg, tenant_id=tenant_id, business_id=scope,
-        channel=str(body.get("channel") or "telegram"), external_subject=str(body["user_id"]),
+        channel=channel, external_subject=str(body["user_id"]),
         completion_enabled=env_bool("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", False),
-        decision_id=str(env.decision.decision_id), recorded_at_ms=int(time.time()*1000))
+        decision_id=str(env.decision.decision_id), recorded_at_ms=int(time.time()*1000),
+        **({"page_size": 2, "title_limit": 45} if plain else {}))
+    if plain:
+        commands = [f"{label[:30]}:\n{command}" for row in rows for label, command in row if command.startswith(("bk:program", "bk:done:"))]
+        return send(text=text + "\n\nОтправьте код нужного действия отдельным сообщением:\n" + "\n".join(commands))
     return send(text=text, reply_markup=markup(rows))

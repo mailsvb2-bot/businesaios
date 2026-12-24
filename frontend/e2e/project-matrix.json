@@ -88,6 +88,20 @@
       "file": "program-lesson-recovery.spec.js",
       "proof_mode": "source_locked_execution",
       "source_sha256": "b0dc235c9b11b119d1855d748f514033b039af862aa17a790d2dd29d3628160f"
+    },
+    {
+      "id": "owner_publication_calendar",
+      "title": "owner publication calendar distinguishes unprovisioned accounts and manual status",
+      "file": "publication-calendar-journey.spec.js",
+      "proof_mode": "source_locked_execution",
+      "source_sha256": "26c4888031eb7875cbb7e9732db2fefbb065207cd85bd332f5a54c08424f73ee"
+    },
+    {
+      "id": "account_consolidation_dual_review",
+      "title": "owner requests and two account holders independently confirm access without merging",
+      "file": "account-review-journey.spec.js",
+      "proof_mode": "source_locked_execution",
+      "source_sha256": "18133766724ad171f885b6fe93522dfbbaae0f4fc13041fa7256fa9cb0969cb9"
     }
   ]
 }

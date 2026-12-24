@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from application.business_autonomy.provider_catalog import MESSAGING_CHANNEL_PROVIDER_KEYS
+from application.business_autonomy.provider_messaging_binding import PRIVATE_PROGRAM_RECIPIENTS
 from application.ontology import EventFactLifecycleWriter
 from contracts.customer import CustomerIdentityStatus, CustomerNotFound, CustomerStatus
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
@@ -850,6 +851,8 @@ class ProgramPublicationRegistry:
             + "".join(f'{item["title"]}: {item["content_ref"]}\n' for item in materials)
             + f'Код материала: {lesson_marker}'
         )
+        if channel in PRIVATE_PROGRAM_RECIPIENTS:
+            message += "\nЧтобы открыть свои программы, отправьте /my_programs."
         if len(message) > 3072 or channel in {"instagram", "messenger"} and len(message.encode("utf-16-le")) // 2 > 1000:
             raise ValueError("program_lesson_message_too_long")
         return {

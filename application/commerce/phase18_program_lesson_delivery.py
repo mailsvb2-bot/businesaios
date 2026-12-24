@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from application.business_autonomy.provider_messaging_binding import line_text_message
+from application.business_autonomy.provider_messaging_binding import PRIVATE_PROGRAM_RECIPIENTS, line_text_message
 from billing.commercial_cycle_contract import InvoiceLifecycleStatus
 from billing.invoice_lifecycle import CommercialInvoiceEnvelope
 from execution.approval_gate_support import build_approval_request_fingerprint
@@ -22,8 +22,7 @@ CANON_PHASE18_LESSON_DELIVERY_VERIFIER = True
 _RECIPIENT_FIELD = {
     "telegram_bot": "chat_id", "vk_messaging": "peer_id", "max_messaging": "user_id",
     "email_connector": "recipient", "whatsapp_cloud": "to",
-    "line_messaging": "to", "viber_messaging": "receiver",
-    "instagram_messaging": "recipient_id", "messenger_messaging": "recipient_id",
+    **{f"{channel}_messaging": recipient for channel, recipient in PRIVATE_PROGRAM_RECIPIENTS.items()},
 }
 
 
@@ -312,3 +311,21 @@ def evaluate_sale_evidence(
     )
 
 __all__ = ["CANON_PHASE18_LESSON_DELIVERY_VERIFIER", "reconcile_program_lesson_provider_acceptance", "SaleEvidence", "evaluate_sale_evidence"]
+
+
+def validate_program_customer_reply(event_store, tenant_id, business_id, provider_key, payload, binding):
+    """Do not deliver a saved progress card after the identity/business has been revoked."""
+    from application.organization.registry import active_businesses
+    from crm.customer_registry import CustomerRegistry
+
+    channel = provider_key.removesuffix("_messaging")
+    target = PRIVATE_PROGRAM_RECIPIENTS.get(channel)
+    if (event_store is None or not target or not isinstance(binding, Mapping)
+            or set(binding) != {"customer_id", "account", "recipient"}
+            or not binding["recipient"] or payload.get(target) != binding["recipient"]
+            or not binding["account"] or payload.get("provider_account_id") != binding["account"]
+            or business_id not in dict(active_businesses(event_store, tenant_id=tenant_id))
+            or not binding["customer_id"]
+            or CustomerRegistry.active_identity_owner(event_store, tenant_id=tenant_id, business_id=business_id,
+                channel=channel, external_subject=binding["recipient"], provider_account_id=binding["account"]) != binding["customer_id"]):
+        raise RuntimeError("program_customer_reply_binding_invalid")

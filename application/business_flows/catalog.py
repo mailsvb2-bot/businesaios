@@ -578,7 +578,7 @@ def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id)
     return text, [[(label, f"prg:{op}:{row['id']}:{row['revision']}") for label, op in actions], *nav]
 
 def customer_program_view(programs, op, arg, *, tenant_id, business_id, channel, external_subject,
-                          completion_enabled, decision_id, recorded_at_ms):
+                          completion_enabled, decision_id, recorded_at_ms, page_size=4, title_limit=200):
     """Render the scoped customer program view using the canonical registry."""
     from uuid import UUID
 
@@ -608,14 +608,14 @@ def customer_program_view(programs, op, arg, *, tenant_id, business_id, channel,
                 raise ValueError("program_customer_page_invalid")
             page = int(page_raw)
             if op == "program_complete":
-                current = programs.customer_program_progress(**scope, page=page, enrollment_id=enrollment_id, page_size=4)
+                current = programs.customer_program_progress(**scope, page=page, enrollment_id=enrollment_id, page_size=page_size)
                 candidates = [lesson for lesson in current["lessons"] if lesson["position"] == int(position_raw)]
                 if len(candidates) != 1 or not (candidates[0]["can_complete"] or candidates[0]["status"] == "completed"):
                     raise ValueError("program_customer_selection_stale")
                 programs.complete_customer_lesson(**scope, enrollment_id=enrollment_id, lesson_position=int(position_raw),
                                                   decision_id=decision_id, recorded_at_ms=recorded_at_ms)
                 confirmed = True
-        view = programs.customer_program_progress(**scope, page=page, enrollment_id=enrollment_id, page_size=4)
+        view = programs.customer_program_progress(**scope, page=page, enrollment_id=enrollment_id, page_size=page_size)
     except (ValueError, KeyError, RuntimeError, CustomerIdentityConflict):
         return "Программа или кнопка недоступна. Откройте актуальный список своих программ.", [home]
     rows = []
@@ -626,12 +626,12 @@ def customer_program_view(programs, op, arg, *, tenant_id, business_id, channel,
             return message, [home]
         lines = ["📚 Мои программы"]
         for item in items:
-            lines.append(f"• {item['title']} — {item['completed']}/{item['total']}")
+            lines.append(f"• {item['title'][:title_limit]} — {item['completed']}/{item['total']}")
             rows.append([(item["title"][:45], f"bk:program:{item['id']}:0")])
         prefix = "bk:programs:"
     else:
         item = view["item"]
-        lines = (["✅ Подтверждение учтено."] if confirmed else []) + [f"📖 {item['title']}", f"Пройдено: {item['completed']}/{item['total']}"]
+        lines = (["✅ Подтверждение учтено."] if confirmed else []) + [f"📖 {item['title'][:title_limit]}", f"Пройдено: {item['completed']}/{item['total']}"]
         if not item["free"]:
             lines.append("Платная программа: подтверждение прохождения и доступ проверяет владелец. Здесь показан только прогресс.")
         elif confirmed:
@@ -644,7 +644,7 @@ def customer_program_view(programs, op, arg, *, tenant_id, business_id, channel,
                 lines.append(f"Урок {continuation['lesson_position']} принят площадкой; прохождение ещё не подтверждено.")
         labels = {"pending": "⏳ ожидает отправки", "delivered": "📬 площадка приняла отправку", "completed": "✅ подтверждён"}
         for lesson in view["lessons"]:
-            lines.append(f"{lesson['position']}. {lesson['title']} — {labels[lesson['status']]}")
+            lines.append(f"{lesson['position']}. {lesson['title'][:title_limit]} — {labels[lesson['status']]}")
             if completion_enabled and lesson["can_complete"]:
                 rows.append([(f"✅ Готово · урок {lesson['position']}", f"bk:done:{enrollment_id}:{lesson['position']}:{page}")])
         prefix = f"bk:program:{enrollment_id}:"

@@ -1,0 +1,104 @@
+import { expect, test } from "@playwright/test";
+
+// Browser contract fixture; the authenticated backend/SQLite proof is separate.
+test("owner requests and two account holders independently confirm access without merging", async ({ page, context }, info) => {
+  const suffix = info.project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  await page.goto("/");
+  await page.getByLabel("Название бизнеса").fill("Account review " + suffix);
+  await page.getByLabel("Email владельца").fill("account-review-" + suffix + "@example.test");
+  await page.getByLabel("Сфера").fill("services");
+  await page.getByLabel("Город").fill("Amsterdam");
+  await page.getByRole("button", { name: /Продолжить/ }).click();
+  await page.getByRole("button", { name: /Больше клиентов/ }).click();
+  await page.getByRole("button", { name: /Продолжить/ }).click();
+  await page.locator("button.integration-card:not([disabled])").first().click();
+  await page.getByRole("button", { name: /Продолжить/ }).click();
+  await page.getByRole("button", { name: /Советник/ }).click();
+  const ownerReady = page.waitForResponse(response => response.url().includes("/api/public-site/cta/start") &&
+    response.request().method() === "POST").then(async response => {
+    expect(response.status()).toBe(200);
+    return response.json();
+  });
+  const fingerprint = "a".repeat(64);
+  const plan = { source_user_id: "42", target_user_id: "43", source_roles: ["operator"], target_roles: ["operator"],
+    proposed_role_expansion: [], blockers: ["ownership_not_verified", "platform_account_merge_authority_missing"],
+    preview_fingerprint: fingerprint, read_only: true, can_apply: false };
+  let reviewId, active = true;
+  const confirmed = new Set();
+  await context.route("**/api/business-workspace/team", async route => {
+    const owner = await ownerReady;
+    return route.fulfill({ json: {tenant_id: owner.tenant_id, business_id: owner.business_id, actor_id: owner.user_id,
+      staff: [], grantable_roles: ["operator"], permissions: [], change_endpoint: "/actions/execute",
+      change_actions: {role:"admin_set_role@v1"}} });
+  });
+  await context.route("**/api/business-workspace/team/account-consolidation?*", async route => {
+    const owner = await ownerReady;
+    expect(route.request().headers()["x-api-key"]).toBe(owner.owner_session.api_key);
+    expect(new URL(route.request().url()).searchParams.get("source_user_id")).toBe("42");
+    expect(new URL(route.request().url()).searchParams.get("target_user_id")).toBe("43");
+    return route.fulfill({ json: plan });
+  });
+  await context.route("**/api/business-workspace/team/account-consolidation/review", async route => {
+    const owner = await ownerReady;
+    const body = route.request().postDataJSON();
+    const key = route.request().headers()["x-api-key"];
+    const ownerKey = owner.owner_session.api_key;
+    const actor = key === "participant-one-key" ? "42" : key === "participant-two-key" ? "43" : "";
+    if (body.action === "request") {
+      expect(key).toBe(ownerKey);
+      expect(body.preview_fingerprint).toBe(fingerprint);
+      expect(body.review_id).toMatch(/^[a-f0-9]{32}$/);
+      reviewId = body.review_id;
+    } else {
+      expect(body.review_id).toBe(reviewId);
+    }
+    const result = {...plan, review_id: reviewId, review_valid: active, expires_at_ms: Date.now()+1000,
+      confirmed_account_ids: active ? [...confirmed] : [], both_accounts_confirmed: active && confirmed.size === 2};
+    if (["request", "status"].includes(body.action)) {
+      expect(key).toBe(ownerKey);
+      return route.fulfill({json: result});
+    }
+    if (!actor) return route.fulfill({status:403, json:{detail:"self_authenticated_user_required"}});
+    if (body.action === "confirm") {
+      expect(body.preview_fingerprint).toBe(fingerprint);
+      expect(Object.keys(body).sort()).toEqual(["action", "preview_fingerprint", "review_id"]);
+      confirmed.add(actor);
+    }
+    return route.fulfill({json:{source_user_id:"42",target_user_id:"43",review_id:reviewId,
+      review_valid:active,preview_fingerprint:fingerprint,can_apply:false,self_confirmed:confirmed.has(actor)}});
+  });
+  await page.getByRole("button", { name: /Создать мой ClientPlatform/ }).click();
+  await ownerReady;
+  await page.getByLabel("Исходный ID").fill("42");
+  await page.getByLabel("Целевой ID").fill("43");
+  await page.getByRole("button", { name: "Проверить последствия" }).click();
+  await page.getByRole("button", {name:"Запросить подтверждения двух аккаунтов"}).click();
+  await expect(page.getByText("Подтверждено: 0 из 2")).toBeVisible();
+  expect(await page.getByRole("link",{name:"личное подтверждение"}).getAttribute("href")).toBe("?account_review=1");
+  const participant = await context.newPage();
+  await participant.goto("/?account_review=1");
+  await participant.getByLabel("Код проверки").fill(reviewId);
+  await participant.getByLabel("Личный ключ доступа").fill("owner-or-alien-key");
+  await participant.getByRole("button",{name:"Проверить запрос"}).click();
+  await expect(participant.getByRole("alert")).toBeVisible();
+  await expect(participant.getByLabel("Личный ключ доступа")).toHaveValue("");
+  for (const key of ["participant-one-key", "participant-two-key"]) {
+    await participant.getByLabel("Личный ключ доступа").fill(key);
+    await participant.getByRole("button",{name:"Проверить запрос"}).click();
+    await participant.getByRole("button",{name:"Подтверждаю доступ к своему аккаунту"}).click();
+    await expect(participant.getByText("Ваше подтверждение сохранено.")).toBeVisible();
+    const state = await participant.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+    expect(state).not.toContain(key);
+    expect(state).not.toContain(reviewId);
+    await page.getByRole("button",{name:"Обновить подтверждения"}).click();
+    await expect(page.getByText(`Подтверждено: ${confirmed.size} из 2`)).toBeVisible();
+  }
+  expect(confirmed.size).toBe(2);
+  await expect(page.getByText(/Объединение не выполняется/)).toBeVisible();
+  await participant.getByRole("button",{name:"Очистить доступ"}).click();
+  await expect(participant.getByLabel("Код проверки")).toHaveValue("");
+  active = false;
+  await page.getByRole("button",{name:"Обновить подтверждения"}).click();
+  await expect(page.getByText("Проверка устарела. Нужна новая.")).toBeVisible();
+  await participant.close();
+});

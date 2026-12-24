@@ -7,10 +7,7 @@ in runtime.application and triggering circular initialization.
 
 from __future__ import annotations
 
-import sys
-from importlib import import_module
-from types import ModuleType
-
+from shared.alias_modules import install_lazy_module_aliases
 from shared.registry import ComponentRegistry, ServiceRegistry
 
 CANON_RUNTIME_NAMESPACE = True
@@ -27,36 +24,7 @@ _COMPAT_ALIAS_MAP = {
 }
 
 def _install_runtime_compat_aliases() -> None:
-    package = sys.modules[__name__]
-
-    def _build_alias_module(qualified_name: str, target_module_name: str) -> ModuleType:
-        module = ModuleType(qualified_name)
-        module.__file__ = f"<compat-alias {qualified_name}>"
-        module.__package__ = __name__
-
-        def _load_target() -> ModuleType:
-            target = import_module(target_module_name)
-            sys.modules[qualified_name] = target
-            setattr(package, qualified_name.rsplit(".", 1)[-1], target)
-            return target
-
-        def __getattr__(name: str):
-            return getattr(_load_target(), name)
-
-        def __dir__():
-            return sorted(set(dir(_load_target())))
-
-        module.__getattr__ = __getattr__  # type: ignore[attr-defined]
-        module.__dir__ = __dir__  # type: ignore[attr-defined]
-        return module
-
-    for alias_name, target_module_name in _COMPAT_ALIAS_MAP.items():
-        qualified_name = f"{__name__}.{alias_name}"
-        existing = sys.modules.get(qualified_name)
-        if existing is None:
-            existing = _build_alias_module(qualified_name, target_module_name)
-            sys.modules[qualified_name] = existing
-        setattr(package, alias_name, existing)
+    install_lazy_module_aliases(__name__, _COMPAT_ALIAS_MAP)
 
 
 _install_runtime_compat_aliases()

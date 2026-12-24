@@ -5,13 +5,28 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from entrypoints.api.business_memory_models import (
-    BusinessMemoryGetRequest,
-    BusinessMemoryPatternsResponse,
-    BusinessMemoryRecentRunsRequest,
-    BusinessMemoryRecentRunsResponse,
-    BusinessMemoryResponse,
-    BusinessMemorySummaryRequest,
-    BusinessMemorySummaryResponse,
+    BusinessMemoryGetRequest as BusinessMemoryGetRequest,
+)
+from entrypoints.api.business_memory_models import (
+    BusinessMemoryPatternsResponse as BusinessMemoryPatternsResponse,
+)
+from entrypoints.api.business_memory_models import (
+    BusinessMemoryRecentRunsRequest as BusinessMemoryRecentRunsRequest,
+)
+from entrypoints.api.business_memory_models import (
+    BusinessMemoryRecentRunsResponse as BusinessMemoryRecentRunsResponse,
+)
+from entrypoints.api.business_memory_models import (
+    BusinessMemoryResponse as BusinessMemoryResponse,
+)
+from entrypoints.api.business_memory_models import (
+    BusinessMemorySummaryRequest as BusinessMemorySummaryRequest,
+)
+from entrypoints.api.business_memory_models import (
+    BusinessMemorySummaryResponse as BusinessMemorySummaryResponse,
+)
+from entrypoints.api.business_memory_route_handlers import (
+    BusinessMemoryRouteHandlers as _CanonicalBusinessMemoryRouteHandlers,
 )
 from entrypoints.api.headless_runtime_provider import (
     HeadlessRuntimeProvider,
@@ -34,57 +49,9 @@ def _default_runtime_provider() -> HeadlessRuntimeProvider:
 
 
 @dataclass(frozen=True)
-class BusinessMemoryRouteHandlers:
+class BusinessMemoryRouteHandlers(_CanonicalBusinessMemoryRouteHandlers):
+    """Legacy constructor hook; all requests use the canonical route methods."""
     runtime_provider: HeadlessRuntimeProvider = field(default_factory=_default_runtime_provider)
-
-    def get_memory(self, request: BusinessMemoryGetRequest) -> BusinessMemoryResponse:
-        payload = self.runtime_provider.business_memory_query().get_memory(
-            tenant_id=request.tenant_id,
-            business_id=request.business_id,
-        )
-        return BusinessMemoryResponse(payload=payload)
-
-    def get_summary(self, request: BusinessMemorySummaryRequest) -> BusinessMemorySummaryResponse:
-        payload = self.runtime_provider.business_memory_query().get_summary(
-            tenant_id=request.tenant_id,
-            business_id=request.business_id,
-        )
-        return BusinessMemorySummaryResponse(
-            tenant_id=str(payload.get("tenant_id") or request.tenant_id),
-            business_id=str(payload.get("business_id") or request.business_id),
-            total_runs=int(payload.get("total_runs") or 0),
-            completed_runs=int(payload.get("completed_runs") or 0),
-            failed_runs=int(payload.get("failed_runs") or 0),
-            average_goal_score=float(payload.get("average_goal_score") or 0.0),
-            active_goals=list(payload.get("active_goals") or []),
-            learned_preferences=dict(payload.get("learned_preferences") or {}),
-            recurring_failures=list(payload.get("recurring_failures") or []),
-            recurring_wins=list(payload.get("recurring_wins") or []),
-            anti_patterns=list(payload.get("anti_patterns") or []),
-            trends=dict(payload.get("trends") or {}),
-        )
-
-    def get_recent_runs(self, request: BusinessMemoryRecentRunsRequest) -> BusinessMemoryRecentRunsResponse:
-        runs = self.runtime_provider.business_memory_query().get_recent_runs(
-            tenant_id=request.tenant_id,
-            business_id=request.business_id,
-            limit=request.limit,
-        )
-        return BusinessMemoryRecentRunsResponse(runs=list(runs))
-
-    def get_failures(self, request: BusinessMemorySummaryRequest) -> BusinessMemoryPatternsResponse:
-        patterns = self.runtime_provider.business_memory_query().get_recurring_failures(
-            tenant_id=request.tenant_id,
-            business_id=request.business_id,
-        )
-        return BusinessMemoryPatternsResponse(patterns=list(patterns))
-
-    def get_wins(self, request: BusinessMemorySummaryRequest) -> BusinessMemoryPatternsResponse:
-        patterns = self.runtime_provider.business_memory_query().get_recurring_wins(
-            tenant_id=request.tenant_id,
-            business_id=request.business_id,
-        )
-        return BusinessMemoryPatternsResponse(patterns=list(patterns))
 
 
 def build_business_memory_route_handlers(*, runtime_provider: HeadlessRuntimeProvider | None = None) -> BusinessMemoryRouteHandlers:

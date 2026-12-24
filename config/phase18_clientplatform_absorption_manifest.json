@@ -327,7 +327,7 @@
       "id": "commerce.program_builder_delivery",
       "status": "mapped",
       "canonical_owner": "application.commerce.phase18_program_publication_registry.ProgramPublicationRegistry + EventFactLifecycleWriter",
-      "source_of_truth": "BusinessFactV1 program.published/draft.* and program.enrollment_created in canonical EventStore; resumable paid and free drafts, customer-bound enrollment, ordered HTTPS lesson links, provider acceptance and owner-attested completion. Private file ingestion and recipient delivery remain unproven",
+      "source_of_truth": "BusinessFactV1 program.published/draft.* and program.enrollment_created in canonical EventStore; resumable paid and free drafts, customer-bound enrollment, ordered HTTPS lesson links, provider acceptance and owner-attested completion. Private file ingestion and live recipient delivery remain unproven; signed native lesson progress/completion for LINE, Viber, Instagram and Messenger verified with simulated transport",
       "evidence": [
         "application/commerce/phase18_program_publication_registry.py",
         "application/commerce/phase18_program_lesson_delivery.py",
@@ -338,14 +338,16 @@
         "tests/integration/api/test_phase18_program_enrollment_journey.py",
         "frontend/src/ProgramPublicationWorkspace.jsx",
         "frontend/e2e/program-publication-journey.spec.js",
-        "frontend/src/App.jsx"
+        "frontend/src/App.jsx",
+        "tests/integration/api/test_phase18_private_program_messenger_journey.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "mapped",
       "pr472_claimed_runtime_dependency_removed": false,
       "integration_missing_evidence": [
         "clientplatform/application/program_builder.py",
-        "clientplatform/application/programs.py"
+        "clientplatform/application/programs.py",
+        "Real provider acceptance and migrated identity/account binding; remaining native channel contracts not covered by this lesson journey"
       ]
     },
     {
@@ -411,13 +413,16 @@
         "core/admin/roles_read_model.py",
         "adapters/api/fastapi/business_workspace_provider_routes.py",
         "frontend/src/OwnerControlWorkspace.jsx",
-        "tests/unit/telegram_p1b/test_p1_27_web_team_roles.py"
+        "frontend/src/AccountReviewConsole.jsx",
+        "frontend/e2e/account-review-journey.spec.js",
+        "tests/unit/telegram_p1b/test_p1_27_web_team_roles.py",
+        "tests/unit/security/test_support_case_route_access_policy_phase18.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "inventory",
       "pr472_claimed_runtime_dependency_removed": false,
       "integration_missing_evidence": [
-        "verified ownership of both platform accounts and canonical account-alias/apply authority remain unavailable; scoped read-only readiness preview implemented"
+        "scoped readiness preview and two independent self-authenticated account-control confirmations implemented; production employee credential issuance, proof of one person's ownership of both accounts, canonical account-alias/apply authority and dependent-record migration remain unavailable"
       ]
     },
     {
@@ -496,7 +501,9 @@
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "mapped",
       "pr472_claimed_runtime_dependency_removed": true,
-      "integration_missing_evidence": ["real production import/cutover; historical diagnostic session archive and live operator parity"]
+      "integration_missing_evidence": [
+        "real production import/cutover; historical diagnostic session archive and live operator parity"
+      ]
     },
     {
       "id": "analytics.business_platform_observability",
@@ -585,12 +592,15 @@
       "evidence": [
         "application/commerce/phase18_commercial_order.py",
         "application/commerce/phase18_commercial_checkout.py",
-        "application/commerce/phase18_program_lesson_delivery.py"
+        "application/commerce/phase18_program_lesson_delivery.py",
+        "tests/integration/api/test_phase18_private_program_messenger_journey.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "inventory",
       "pr472_claimed_runtime_dependency_removed": false,
-      "integration_missing_evidence": []
+      "integration_missing_evidence": [
+        "Real provider acceptance and migrated identity/account binding; remaining native channel contracts not covered by this lesson journey"
+      ]
     },
     {
       "id": "growth.goal_first_autopilot_nba",
@@ -743,12 +753,15 @@
         "runtime/business_autonomy/provider_vendor_transports.py",
         "runtime/messaging/provider_inbound_decoder.py",
         "tests/business_critical/test_vk_max_messaging_parity.py",
-        "tests/lock/test_multimessenger_runtime_contract.py"
+        "tests/lock/test_multimessenger_runtime_contract.py",
+        "tests/integration/api/test_phase18_private_program_messenger_journey.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
       "pr472_claimed_runtime_dependency_removed": true,
-      "integration_missing_evidence": []
+      "integration_missing_evidence": [
+        "Real provider acceptance and migrated identity/account binding; remaining native channel contracts not covered by this lesson journey"
+      ]
     },
     {
       "id": "privacy.personal_data_export",
@@ -911,7 +924,11 @@
       "canonical_owner": "runtime.handler_impl.domains.business_flow_ops",
       "source_of_truth": "event_store:business_admin@v1",
       "evidence": [
-        "business_admin@v1"
+        "business_admin@v1",
+        "application/business_flows/publications.py",
+        "adapters/api/fastapi/business_workspace_publication_routes.py",
+        "tests/integration/api/test_publication_calendar_journey.py",
+        "frontend/e2e/publication-calendar-journey.spec.js"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": null,
@@ -919,7 +936,7 @@
       "integration_missing_evidence": [
         "approval producers (automation engine) not wired",
         "subscription state",
-        "publication calendar",
+        "publication calendar: native owner schedule/reschedule/cancel and authenticated browser readback proven on isolated store; operational owner web mutation dispatch and actual provider publication remain unverified",
         "interaction metrics/alerts"
       ]
     },

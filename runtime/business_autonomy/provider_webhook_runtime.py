@@ -12,7 +12,11 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from application.business_autonomy.provider_admin_contract import ProviderDefinition
-from application.business_autonomy.provider_messaging_binding import describe_provider_messaging_binding
+from application.business_autonomy.provider_messaging_binding import (
+    PRIVATE_PROGRAM_ACCOUNT_FIELDS,
+    describe_provider_messaging_binding,
+    private_program_account,
+)
 from application.business_autonomy.provider_runtime_contract import ProviderWebhookContract
 from runtime.business_autonomy.provider_payload_normalizers import ProviderPayloadNormalizers
 from security.secret_contract import SecretRef
@@ -26,6 +30,13 @@ def _secret_eq(expected: object, observed: object) -> bool:
     return bool(expected) and hmac.compare_digest(
         str(expected).encode("utf-8"), str(observed or "").encode("utf-8")
     )
+
+
+def _native_hmac_signature(channel: str, secret: str, body: bytes) -> str:
+    digest = hmac.new(secret.encode(), body, hashlib.sha256)
+    if channel == "line":
+        return base64.b64encode(digest.digest()).decode("ascii")
+    return ("" if channel == "viber" else "sha256=") + digest.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -57,7 +68,7 @@ class ProviderWebhookRuntime:
         secret = self._read_secret(tenant_id=tenant_id, connector_id=provider.connector_id, business_id=business_id, secret_name=f"{provider.connector_id}.{contract.metadata.get('secret_field') or self._secret_field(provider)}")
         if contract.verification_kind == 'hmac_sha256_hex':
             if secret is not None:
-                signature_valid = bool(secret) and _secret_eq('sha256=' + hmac.new(secret.encode('utf-8'), bytes(body), hashlib.sha256).hexdigest(), normalized_headers.get('x-hub-signature-256', ''))
+                signature_valid = bool(secret) and _secret_eq(_native_hmac_signature(provider.messaging_channel, secret, body), normalized_headers.get('x-hub-signature-256', ''))
             else:
                 secret = self._read_secret(tenant_id=tenant_id, connector_id=provider.connector_id, business_id=business_id, secret_name=f"{provider.connector_id}.{contract.metadata.get('fallback_secret_field')}") if contract.metadata.get('fallback_secret_field') else ''
                 signature_valid = bool(secret) and any(candidate and _secret_eq(secret, candidate) for candidate in (normalized_headers.get('authorization', '').removeprefix('Bearer ').strip(), normalized_headers.get('x-businessaios-webhook-secret', '')))
@@ -81,7 +92,7 @@ class ProviderWebhookRuntime:
                 signature, native_secret = normalized_headers.get(header_name, '').strip(), self._read_secret(tenant_id=tenant_id, connector_id=provider.connector_id, business_id=business_id, secret_name=f"{provider.connector_id}.{contract.metadata['native_secret_field']}")
                 if not signature or not native_secret:
                     return False
-                expected = base64.b64encode(hmac.new(native_secret.encode('utf-8'), bytes(body), hashlib.sha256).digest()).decode('ascii') if provider.provider_key == 'line_messaging' else hmac.new(native_secret.encode('utf-8'), bytes(body), hashlib.sha256).hexdigest()
+                expected = _native_hmac_signature(provider.messaging_channel, native_secret, body)
                 return _secret_eq(expected, signature) and self._recipient_matches(provider=provider, tenant_id=tenant_id, business_id=business_id, body=body)
             signature_valid = bool(secret) and any(candidate and _secret_eq(secret, candidate) for candidate in (normalized_headers.get('authorization', '').removeprefix('Bearer ').strip(), normalized_headers.get('x-businessaios-webhook-secret', '')))
             return signature_valid and self._recipient_matches(provider=provider, tenant_id=tenant_id, business_id=business_id, body=body)
@@ -113,6 +124,23 @@ class ProviderWebhookRuntime:
             signature_valid = any(candidate and _secret_eq(secret, candidate) for candidate in candidates)
             return signature_valid and self._recipient_matches(provider=provider, tenant_id=tenant_id, business_id=business_id, body=body)
         return False
+
+    def native_program_account(self, *, provider, tenant_id, business_id, headers, body):
+        """Recheck the native signature with the credential used to bind the reply account."""
+        channel = provider.messaging_channel
+        if channel not in PRIVATE_PROGRAM_ACCOUNT_FIELDS:
+            return "", ""
+        header, secret = {"line": ("x-line-signature", "channel_secret"),
+                          "viber": ("x-viber-content-signature", "auth_token"),
+                          "instagram": ("x-hub-signature-256", "app_secret"),
+                          "messenger": ("x-hub-signature-256", "app_secret")}[channel]
+        read = lambda field: self._read_secret(tenant_id=tenant_id, connector_id=provider.connector_id, business_id=business_id, secret_name=f"{provider.connector_id}.{field}") or ""  # noqa: E731
+        signing_key = read(secret)
+        observed = {str(k).lower(): str(v) for k, v in headers.items()}.get(header, "").strip()
+        if not signing_key or not _secret_eq(_native_hmac_signature(channel, signing_key, body), observed):
+            return "", ""
+        configured = signing_key if channel == "viber" else read(PRIVATE_PROGRAM_ACCOUNT_FIELDS[channel])
+        return ("native-viber" if channel == "viber" else configured), private_program_account(channel, configured)
 
     def response_body(self, *, provider: ProviderDefinition, tenant_id: str, business_id: str, body: bytes) -> str | None:
         if provider.provider_key != 'vk_messaging':

@@ -1,57 +1,17 @@
 from __future__ import annotations
 
-import importlib
 import json
-from datetime import UTC, datetime
-from typing import Any, Optional
+from typing import Any
 
-from kernel.decision_crypto import assert_envelope_signature_surface, signed_material_for_archive
-from core.utils.canonical import payload_hash as canonical_payload_hash
+from observability.platform.decision_archive.envelope_codec import (
+    _materialize_archive_payload,
+    _rebuild_envelope,
+    _utc_now_iso,
+)
 from storage.postgres_session import PostgresSessionFactory
 from storage.tenant_partitioning import build_partition_key, normalize_storage_tenant_id
 
-
 CANON_POSTGRES_DECISION_ARCHIVE = True
-
-
-def _utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
-
-
-def _materialize_archive_payload(env: Any) -> dict[str, Any]:
-    assert_envelope_signature_surface(env)
-    signed = signed_material_for_archive(env)
-    return {
-        "decision": dict(env.decision.__dict__),
-        "payload_hash": signed["payload_hash"],
-        "signature": signed["signature"],
-        "kid": signed["kid"],
-        "envelope_version": int(getattr(env, "envelope_version", 1)),
-        "policy_version": getattr(env, "policy_version", None),
-        "rollout_group": getattr(env, "rollout_group", None),
-        "canary_flag": bool(getattr(env, "canary_flag", False)),
-        "signature_alg": signed["signature_alg"],
-    }
-
-
-def _rebuild_envelope(data: dict[str, Any]) -> Any:
-    mod = importlib.import_module("core.ai.decision")
-    Decision = getattr(mod, "Decision")
-    DecisionEnvelope = getattr(mod, "DecisionEnvelope")
-    decision = Decision(**data["decision"])
-    payload_hash_value = str(data.get("payload_hash", "") or "")
-    if not payload_hash_value:
-        payload_hash_value = canonical_payload_hash(getattr(decision, "payload", {}) or {})
-    return DecisionEnvelope(
-        decision=decision,
-        payload_hash=payload_hash_value,
-        signature=data["signature"],
-        kid=data["kid"],
-        envelope_version=int(data.get("envelope_version", 1)),
-        policy_version=data.get("policy_version"),
-        rollout_group=data.get("rollout_group"),
-        canary_flag=bool(data.get("canary_flag", False)),
-    )
 
 
 class PostgresDecisionArchive:
@@ -67,7 +27,7 @@ class PostgresDecisionArchive:
         )
         self._session = None
 
-    def __enter__(self) -> "PostgresDecisionArchive":
+    def __enter__(self) -> PostgresDecisionArchive:
         self._session = self._session_factory.open().__enter__()
         self._verify_schema()
         return self
@@ -137,7 +97,7 @@ class PostgresDecisionArchive:
         )
         self._db.commit()
 
-    def get(self, decision_id: str) -> Optional[Any]:
+    def get(self, decision_id: str) -> Any | None:
         row = self._db.fetchone(
             "SELECT envelope_json FROM decision_archive WHERE decision_id=%s LIMIT 1;",
             (str(decision_id),),

@@ -30,6 +30,8 @@ BROWSER_SCENARIOS = (
     ("owner can quote, create and recover a canonical sale without inventing payment", "commercial-sale-journey.spec.js"),
     ("platform directory search is scoped, audited and cleared on revocation", "platform-directory-journey.spec.js"),
     ("owner recovers an existing lesson approval without browser-local IDs or a duplicate send", "program-lesson-recovery.spec.js"),
+    ("owner publication calendar distinguishes unprovisioned accounts and manual status", "publication-calendar-journey.spec.js"),
+    ("owner requests and two account holders independently confirm access without merging", "account-review-journey.spec.js"),
 )
 
 STEP_SHAPE = json.loads(Path("tests/fixtures/playwright/onboarding-step-shape.json").read_text(encoding="utf-8"))

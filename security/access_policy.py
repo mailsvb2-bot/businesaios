@@ -1,15 +1,15 @@
-from __future__ import annotations
-
 """Canonical security access policy.
 
 This module gates access to sensitive resources. It does not choose business
 strategy and must never become a second decision path.
 """
 
+from __future__ import annotations
+
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Mapping
 
 from compliance.data_classification import (
     DataCategory,
@@ -41,10 +41,18 @@ def _is_scoped_support_case_read(*, actor: ActorContext, resource: SecurityResou
     return (
         resource.resource_type == "api_authentication"
         and RoleId.SUPPORT in actor.role_ids
-        and isinstance(scopes, (tuple, list, frozenset))
+        and isinstance(scopes, tuple | list | frozenset)
         and "support_case_manage" in scopes
         and _SUPPORT_CASE_API_ROUTE.fullmatch(resource.resource_id) is not None
     )
+
+def _is_account_review_authentication(*, actor: ActorContext, resource: SecurityResource) -> bool:
+    # Self-attestation is not a general audit read. Route checks exact pair and business.
+    scopes = actor.attributes.get("scopes", ())
+    return (resource.resource_type == "api_authentication"
+            and resource.resource_id == "POST:/business-workspace/team/account-consolidation/review"
+            and not actor.is_service and isinstance(scopes, tuple | list | frozenset)
+            and "account_consolidation_consent" in scopes)
 
 
 
@@ -200,6 +208,8 @@ class DataAccessPolicy:
                 # authenticate to an explicitly support-scoped endpoint.
                 # The actual route still checks role, scope and business.
                 return Permission.VIEW_SUPPORT_CASE
+            if actor is not None and resource is not None and _is_account_review_authentication(actor=actor, resource=resource):
+                return Permission.VIEW_POLICY
             return Permission.VIEW_AUDIT if classification.category in {DataCategory.RESTRICTED, DataCategory.REGULATED} else Permission.VIEW_POLICY
         if action is SecurityAction.WRITE:
             return Permission.EXECUTE_INTERNAL_WRITE

@@ -37,7 +37,7 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
         revenue_journey="journey"),
     **_owner_routes("business_admin@v1", "programs", "setting", "customer_archive", "autopilot", "price", "pay", "refund",
         "approvals", "posts", "audit", "post_add", "post_schedule", "post_unschedule", "post_publish",
-        "post_retire", "approve", "reject", "revoke", "invites", "invite_new", "policy", "policy_draft",
+        "post_retire", "post_cancel", "approve", "reject", "revoke", "invites", "invite_new", "policy", "policy_draft",
         "policy_approve", "policy_revoke", "policy_check", "ad_draft", "ad_consent", "ad_edit", "directions",
         "direction", "direction_add", "direction_edit", "direction_goal", "direction_archive", "direction_restore",
         "offering_direction", "offering_rename", "offerings", "offering_add", "offering_retire", "offering_restore",
@@ -162,7 +162,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if re.fullmatch(r"eap:(create:addraft_[a-f0-9]{16}|show:[a-f0-9-]{36}|list:[0-9]{1,6})", data) and has_permission(ctx, "business_manage"):
         return propose("event_series@v1", {"user_id": user_id, "op": "adproject", "arg": data[4:].replace(":", " "),
                                            **trusted_sales_business_scope(ctx), **ack})
-    if re.fullmatch(r"cpp:(?:(view|publish):pub_[a-f0-9]{16}|unschedule:pub_[a-f0-9]{16}:[0-9]{1,14}|page:[0-9]{1,4})", data) and has_permission(ctx, "business_manage"):
+    if re.fullmatch(r"cpp:(?:view:pub_[a-f0-9]{16}|(?:publish|unschedule|schedule_help|cancel_confirm|cancel):pub_[a-f0-9]{16}:v[0-9]{1,9}|page:[0-9]{1,4})", data) and has_permission(ctx, "business_manage"):
         _, verb, arg = data.split(":", 2)
         return propose("business_admin@v1", {"user_id": user_id, "op": "posts" if verb in {"view", "page"} else "post_" + verb,
                                              "arg": f"page:{arg}" if verb == "page" else arg.replace(":", " "), **trusted_sales_business_scope(ctx), **ack})

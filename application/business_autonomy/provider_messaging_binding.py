@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -44,3 +46,14 @@ def line_text_message(payload: Mapping[str, object]) -> str:
     if isinstance(rows, list) and len(rows) == 1 and isinstance(row := rows[0], Mapping) and set(row) == {"type", "text"} and row["type"] == "text" and isinstance(row["text"], str) and all(payload.get(key) in (None, row["text"]) for key in ("text", "message")):
         return row["text"]
     return ""
+
+# These native transports currently render text, not canonical callback rows.
+PRIVATE_PROGRAM_RECIPIENTS = {"line": "to", "viber": "receiver", "instagram": "recipient_id", "messenger": "recipient_id"}
+PRIVATE_PROGRAM_ACCOUNT_FIELDS = {"line": "bot_user_id", "viber": "auth_token", "instagram": "ig_user_id", "messenger": "page_id"}
+
+
+def private_program_account(channel: str, configured: str) -> str:
+    """Bind replies to the live account; Viber exposes no public account ID in callbacks."""
+    if not configured or len(configured) > 512:
+        return ""
+    return "sha256:" + hmac.new(configured.encode(), b"businessaios:private-program-reply-account", hashlib.sha256).hexdigest() if channel == "viber" else configured

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import sys
+from collections.abc import Mapping
 from importlib import import_module
 from types import ModuleType
-from typing import Mapping
-import sys
 
 
 def _ensure_alias_module(*, package_name: str, module_name: str, doc_suffix: str) -> ModuleType:
@@ -67,3 +67,37 @@ def register_alias_modules(*, package_name: str, source_module: str, aliases: Ma
             }
         )
         setattr(package, module_basename, module)
+
+
+def install_lazy_module_aliases(package_name: str, aliases: Mapping[str, str]) -> None:
+    """Install only previously declared package aliases, resolving their canonical module on first access."""
+    package = sys.modules[package_name]
+
+    def build(qualified_name: str, target_name: str) -> ModuleType:
+        module = ModuleType(qualified_name)
+        module.__file__ = f"<compat-alias {qualified_name}>"
+        module.__package__ = package_name
+
+        def load() -> ModuleType:
+            target = import_module(target_name)
+            sys.modules[qualified_name] = target
+            setattr(package, qualified_name.rsplit(".", 1)[-1], target)
+            return target
+
+        def __getattr__(name: str):
+            return getattr(load(), name)
+
+        def __dir__():
+            return sorted(set(dir(load())))
+
+        module.__getattr__ = __getattr__  # type: ignore[attr-defined]
+        module.__dir__ = __dir__  # type: ignore[attr-defined]
+        return module
+
+    for alias, target in aliases.items():
+        qualified_name = f"{package_name}.{alias}"
+        module = sys.modules.get(qualified_name)
+        if module is None:
+            module = build(qualified_name, target)
+            sys.modules[qualified_name] = module
+        setattr(package, alias, module)

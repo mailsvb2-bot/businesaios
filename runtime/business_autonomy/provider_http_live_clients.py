@@ -54,6 +54,15 @@ class VendorHttpLiveTransport:
         normalized_payload = self.normalizers.normalize_outbound(provider=provider, operation=operation, payload={k: v for k, v in payload.items() if not str(k).startswith('_')})
         account = str(payload.get("provider_account_id") or "").strip()
         secrets = None
+        from application.business_autonomy.provider_messaging_binding import (
+            PRIVATE_PROGRAM_ACCOUNT_FIELDS,
+            private_program_account,
+        )
+        channel = str(provider.messaging_channel or "")
+        if account and operation == "message_send" and channel in PRIVATE_PROGRAM_ACCOUNT_FIELDS:
+            secrets = self._load_secrets(provider=provider, tenant_id=tenant_id, business_id=business_id)
+            if private_program_account(channel, str(secrets.get(PRIVATE_PROGRAM_ACCOUNT_FIELDS[channel]) or "")) != account:
+                return {"_prepared_only": True, "network_capable": False, "reason": "provider_account_mismatch"}
         if account and operation == "message_send" and provider.provider_key in {"telegram_bot", "vk_messaging", "max_messaging"}:
             secrets = self._load_secrets(provider=provider, tenant_id=tenant_id, business_id=business_id)
             if provider.provider_key == "telegram_bot":

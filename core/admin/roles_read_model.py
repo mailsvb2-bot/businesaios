@@ -174,6 +174,41 @@ def account_consolidation_preview(event_store: Any, *, tenant_id: str, business_
                 "source_roles": sorted(local[0]), "target_roles": sorted(local[1]),
                 "proposed_role_expansion": expansion, "blockers": blockers,
                 "can_apply": False, "read_only": True}
-    fingerprint = sha256(json.dumps([tenant_id, business_id, snapshot],
+    # A revoke/re-grant must not resurrect old consent even if roles match again.
+    revisions = [(kind, ev.get("event_id"), ev.get("payload"))
+                 for kind in ("admin_role_set", "admin_perm_set") for ev in _iter(event_store, tenant_id=tenant_id, event_type=kind)
+                 if str((ev.get("payload") or {}).get("target_user_id") or "") in (source, target)]
+    fingerprint = sha256(json.dumps([tenant_id, business_id, snapshot, revisions],
                                    sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return {**snapshot, "preview_fingerprint": fingerprint}
+
+def account_review_records(event_store: Any, *, tenant_id: str, business_id: str, review_id: str, now_ms: int, participant_id: str | None = None):
+    from core.events.event_types import ACCOUNT_CONSOLIDATION_REVIEW
+
+    rows = [ev for ev in _iter(event_store, tenant_id=tenant_id, event_type=ACCOUNT_CONSOLIDATION_REVIEW)
+            if ev.get("source") == "account_consolidation_review" and (ev.get("payload") or {}).get("business_id") == business_id
+            and ev["payload"].get("review_id") == review_id]
+    requests = [ev for ev in rows if ev["payload"].get("step") == "requested"]
+    if not requests:
+        raise KeyError("account_review_not_found")
+    requests.sort(key=lambda ev: ev["timestamp_ms"])
+    request = requests[0]["payload"]
+    keys = ("source_user_id", "target_user_id", "preview_fingerprint")
+    if any(ev["user_id"] != requests[0]["user_id"] or any(ev["payload"].get(key) != request[key] for key in keys) for ev in requests):
+        raise ValueError("account_review_conflict")
+    pair = {request["source_user_id"], request["target_user_id"]}
+    if participant_id is not None and participant_id not in pair:
+        raise KeyError("account_review_not_found")
+    try:
+        plan = account_consolidation_preview(event_store, tenant_id=tenant_id, business_id=business_id,
+            source_user_id=request["source_user_id"], target_user_id=request["target_user_id"])
+    except KeyError as exc:
+        raise ValueError("account_review_stale") from exc
+    valid = request["preview_fingerprint"] == plan["preview_fingerprint"] and requests[0]["timestamp_ms"] <= now_ms < request["expires_at_ms"]
+    confirmed = sorted({ev["user_id"] for ev in rows if valid and ev["payload"].get("step") == "confirmed"
+        and ev["payload"].get("preview_fingerprint") == request["preview_fingerprint"] and ev.get("user_id") in pair
+        and requests[0]["timestamp_ms"] <= ev["timestamp_ms"] < request["expires_at_ms"]})
+    return {**plan, "review_id": review_id, "expires_at_ms": request["expires_at_ms"], "review_valid": valid, "requested_by": requests[0]["user_id"],
+            "confirmed_account_ids": confirmed, "both_accounts_confirmed": len(confirmed) == 2,
+            # Proof of account control is not proof of one human or authority to merge.
+            "can_apply": False}

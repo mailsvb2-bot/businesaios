@@ -111,6 +111,12 @@ class ProviderQueueExecutionRuntime:
                     canonical_payload, completion["program_lesson"], (canonical_payload.get("_approval") or {}).get("decision_id"))
             except RuntimeError as exc:
                 return blocked("program_lesson_blocked", reason=str(exc))
+        if "program_customer_reply" in completion:
+            from application.commerce.phase18_program_lesson_delivery import validate_program_customer_reply
+            try:
+                validate_program_customer_reply(self.customer_event_store, tenant_id, business_id, provider.provider_key, canonical_payload, completion["program_customer_reply"])
+            except RuntimeError as exc:
+                return blocked("program_customer_reply_blocked", reason=str(exc))
         execution_identity = approval_fingerprint if guarded_message_send and approval_fingerprint else uuid4().hex
         if reminder := completion.get('booking_reminder') or completion.get('booking_notice'):
             # Independent approval attempts for one reminder must converge on one durable job.

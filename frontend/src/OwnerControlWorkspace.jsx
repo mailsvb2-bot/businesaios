@@ -27,17 +27,20 @@ function useGatedView(url, headers, getJson) {
   return [view, error, reload];
 }
 
-function AccountReview({ baseApi, headers, getJson }) {
+function AccountReview({ baseApi, headers, getJson, postJson }) {
   const [source, setSource] = useState("");
   const [target, setTarget] = useState("");
   const [plan, setPlan] = useState(null);
   const [error, setError] = useState("");
   const generation = useRef(0);
-  useEffect(() => { generation.current++; setPlan(null); setError(""); }, [headers, source, target]);
+  const requestId = useRef("");
+  const [review, setReview] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { generation.current++; requestId.current = ""; setReview(null); setBusy(false); setPlan(null); setError(""); }, [headers, source, target]);
   const preview = async (e) => {
     e.preventDefault();
     const id = ++generation.current;
-    setPlan(null); setError("");
+    requestId.current = ""; setReview(null); setBusy(false); setPlan(null); setError("");
     try {
       const pair = new URLSearchParams({ source_user_id: source.trim(), target_user_id: target.trim() });
       const response = await getJson(`${baseApi}/business-workspace/team/account-consolidation?${pair}`, headers);
@@ -45,6 +48,24 @@ function AccountReview({ baseApi, headers, getJson }) {
     } catch {
       if (id === generation.current) setError("Проверка недоступна: нужны два действующих сотрудника этого бизнеса.");
     }
+  };
+  const reviewAction = async (action) => {
+    if (busy) return;
+    const id = generation.current;
+    requestId.current ||= newKey("review").split("-")[1];
+    setBusy(true); setError("");
+    try {
+      const result = await postJson(`${baseApi}/business-workspace/team/account-consolidation/review`, {
+        action, review_id: requestId.current,
+        ...(action === "request" ? { source_user_id: plan.source_user_id, target_user_id: plan.target_user_id, preview_fingerprint: plan.preview_fingerprint } : {})
+      }, headers);
+      if (id === generation.current) setReview(result);
+    } catch {
+      if (id === generation.current) {
+        setReview(previous => previous ? {...previous, review_valid: false, confirmed_account_ids: []} : null);
+        setError("Не удалось проверить подтверждения. Обновите предварительную проверку, если роли изменились.");
+      }
+    } finally { if (id === generation.current) setBusy(false); }
   };
   return <form onSubmit={preview}>
     <h3>Проверка объединения аккаунтов сотрудников</h3>
@@ -58,6 +79,14 @@ function AccountReview({ baseApi, headers, getJson }) {
       <p>Дополнительные роли: {plan.proposed_role_expansion.join(", ") || "нет"}</p>
       <p>Объединение запрещено: необходимы подтверждение владельца обоих аккаунтов и полномочия платформы.</p>
       {plan.blockers.includes("nonlocal_access_requires_platform_review") && <p>Необходимо отдельное рассмотрение доступов за пределами бизнеса.</p>}
+      {!review && <button type="button" disabled={busy} onClick={() => reviewAction("request")}>Запросить подтверждения двух аккаунтов</button>}
+      {review && <section aria-label="Подтверждения аккаунтов">
+        <p>Код проверки (15 минут): <code>{review.review_id}</code></p>
+        <p>Каждый участник открывает <a href="?account_review=1" target="_blank" rel="noopener noreferrer">личное подтверждение</a> и использует только свой ключ. Никому не передавайте ключ доступа.</p>
+        <p>{review.review_valid ? `Подтверждено: ${review.confirmed_account_ids.length} из 2` : "Проверка устарела. Нужна новая."}</p>
+        <p>Подтверждения доступа не доказывают, что аккаунты принадлежат одному человеку. Объединение не выполняется.</p>
+        <button type="button" disabled={busy} onClick={() => reviewAction("status")}>Обновить подтверждения</button>
+      </section>}
     </div>}
   </form>;
 }
@@ -107,7 +136,7 @@ function TeamSection({ baseApi, headers, getJson, postJson }) {
           <button type="submit" className="primary">Назначить роль</button>
         </form>
         {result ? <p role="status">{result}</p> : null}
-        <AccountReview baseApi={baseApi} headers={headers} getJson={getJson} />
+        <AccountReview baseApi={baseApi} headers={headers} getJson={getJson} postJson={postJson} />
       </> : null}
     </section>
   );

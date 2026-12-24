@@ -39,10 +39,16 @@ DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2
 RECOVERY_TITLE = "owner recovers an existing lesson approval without browser-local IDs or a duplicate send"
 RECOVERY_SPEC = "program-lesson-recovery.spec.js"
 RECOVERY_SOURCE_SHA = "b0dc235c9b11b119d1855d748f514033b039af862aa17a790d2dd29d3628160f"
+CALENDAR_TITLE = "owner publication calendar distinguishes unprovisioned accounts and manual status"
+CALENDAR_SPEC = "publication-calendar-journey.spec.js"
+CALENDAR_SOURCE_SHA = "26c4888031eb7875cbb7e9732db2fefbb065207cd85bd332f5a54c08424f73ee"
+ACCOUNT_REVIEW_TITLE = "owner requests and two account holders independently confirm access without merging"
+ACCOUNT_REVIEW_SPEC = "account-review-journey.spec.js"
+ACCOUNT_REVIEW_SOURCE_SHA = "18133766724ad171f885b6fe93522dfbbaae0f4fc13041fa7256fa9cb0969cb9"
 BROWSER_SCENARIOS = (
     (TITLE, SPEC), (NO_PROVIDER_TITLE, SPEC), (EVENT_TITLE, EVENT_SPEC), (SUPPORT_TITLE, SUPPORT_SPEC),
     (PROGRAM_TITLE, PROGRAM_SPEC), (COMMERCIAL_TITLE, COMMERCIAL_SPEC), (DIRECTORY_TITLE, DIRECTORY_SPEC),
-    (RECOVERY_TITLE, RECOVERY_SPEC),
+    (RECOVERY_TITLE, RECOVERY_SPEC), (CALENDAR_TITLE, CALENDAR_SPEC), (ACCOUNT_REVIEW_TITLE, ACCOUNT_REVIEW_SPEC),
 )
 STEP_SHAPE = json.loads(Path("tests/fixtures/playwright/onboarding-step-shape.json").read_text(encoding="utf-8"))
 MATRIX = [
@@ -83,6 +89,12 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
         }, {
             "id": "program_lesson_approval_recovery", "title": RECOVERY_TITLE, "file": RECOVERY_SPEC,
             "proof_mode": "source_locked_execution", "source_sha256": RECOVERY_SOURCE_SHA,
+        }, {
+            "id": "owner_publication_calendar", "title": CALENDAR_TITLE, "file": CALENDAR_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": CALENDAR_SOURCE_SHA,
+        }, {
+            "id": "account_consolidation_dual_review", "title": ACCOUNT_REVIEW_TITLE, "file": ACCOUNT_REVIEW_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": ACCOUNT_REVIEW_SOURCE_SHA,
         }],
     }
     assert browser_evidence.browser_project_names() == tuple(item["name"] for item in MATRIX)
@@ -103,6 +115,10 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
     recovery_spec = Path("frontend/e2e") / RECOVERY_SPEC
     assert hashlib.sha256(recovery_spec.read_bytes()).hexdigest() == RECOVERY_SOURCE_SHA
     assert f'test("{RECOVERY_TITLE}"' in recovery_spec.read_text(encoding="utf-8")
+    calendar_spec = Path("frontend/e2e") / CALENDAR_SPEC
+    assert hashlib.sha256(calendar_spec.read_bytes()).hexdigest() == CALENDAR_SOURCE_SHA
+    assert f'test("{CALENDAR_TITLE}"' in calendar_spec.read_text(encoding="utf-8")
+    assert hashlib.sha256((Path("frontend/e2e") / ACCOUNT_REVIEW_SPEC).read_bytes()).hexdigest() == ACCOUNT_REVIEW_SOURCE_SHA
     assert 'test("support console rejects owner credentials' in operator_spec.read_text(encoding="utf-8")
     assert 'await page.getByRole("button", { name: "Взять в работу" }).click()' in operator_spec.read_text(encoding="utf-8")
     assert 'test("event landing owner journey: draft stays private' in Path("frontend/e2e/event-landing-journey.spec.js").read_text(encoding="utf-8")

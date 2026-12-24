@@ -163,6 +163,51 @@ class ProviderAdminRouteHandlers:
 
         return account_consolidation_preview(self.customer_event_store, tenant_id=tenant_id,
             business_id=business_id, source_user_id=source_user_id, target_user_id=target_user_id)
+    def account_consolidation_review(self, *, tenant_id: str, business_id: str, actor_id: str,
+                                     action: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        import time
+
+        from core.admin.roles_read_model import account_review_records
+        from core.events.event_types import ACCOUNT_CONSOLIDATION_REVIEW
+        from core.events.log import EventLog
+
+        store, now = self.customer_event_store, int(time.time() * 1000)
+        if store is None:
+            raise ValueError("account_review_unavailable")
+        scope = {"tenant_id": tenant_id, "business_id": business_id}
+        review_id = str(body.get("review_id") or "")
+        if len(review_id) != 32 or any(ch not in "0123456789abcdef" for ch in review_id):
+            raise KeyError("account_review_not_found")
+        if action == "request":
+            plan = self.preview_account_consolidation(**scope, source_user_id=body.get("source_user_id"),
+                                                      target_user_id=body.get("target_user_id"))
+            if body.get("preview_fingerprint") != plan["preview_fingerprint"]:
+                raise ValueError("account_review_stale")
+            keys = ("source_user_id", "target_user_id", "preview_fingerprint")
+            try:
+                existing = account_review_records(store, **scope, review_id=review_id, now_ms=now)
+            except KeyError:
+                existing = None
+            if existing is not None:
+                if existing["requested_by"] != actor_id or not existing["review_valid"] or any(existing[key] != plan[key] for key in keys):
+                    raise ValueError("account_review_conflict")
+                return existing
+            payload = {key: plan[key] for key in keys}
+            payload.update(step="requested", expires_at_ms=now + 900_000)
+        else:
+            plan = account_review_records(store, **scope, review_id=review_id, now_ms=now,
+                                          participant_id=None if action == "status" else actor_id)
+            if action in ("status", "participant_status"):
+                return plan
+            if action != "confirm" or not plan["review_valid"] or body.get("preview_fingerprint") != plan["preview_fingerprint"]:
+                raise ValueError("account_review_stale")
+            if actor_id in plan["confirmed_account_ids"]:
+                return plan
+            payload = {"step": "confirmed", "preview_fingerprint": plan["preview_fingerprint"]}
+        EventLog(store, tenant=tenant_id).emit(event_type=ACCOUNT_CONSOLIDATION_REVIEW,
+            source="account_consolidation_review", user_id=actor_id,
+            payload={**payload, "business_id": business_id, "review_id": review_id}, timestamp_ms=now)
+        return account_review_records(store, **scope, review_id=review_id, now_ms=now)
     def get_tariff_history(self, *, tenant_id: str, business_id: str) -> dict[str, Any]:
         """P1-29: governed tariff changes of this business (versions, approvals, authors), read-only."""
         from core.admin.read_models.pricing import pricing_change_history
@@ -348,6 +393,14 @@ class ProviderAdminRouteHandlers:
             validate_approved_campaign(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload,
                                        completion['event_campaign'], decision=decision)
         booking_action = getattr(decision, 'action', '') == 'bookings@v1'
+        customer_reply = completion.get('program_customer_reply')
+        if customer_reply is not None:
+            _reject(not booking_action or not isinstance(customer_reply, Mapping)
+                    or archived_payload.get('op') not in {'programs_list', 'program_detail', 'program_complete'}
+                    or archived_payload.get('business_id') != business_id or archived_payload.get('channel') != provider_map()[provider_key].messaging_channel
+                    or archived_payload.get('user_id') != customer_reply.get('recipient') or archived_payload.get('provider_account_id') != customer_reply.get('account'), 'program_customer_reply_decision_mismatch')
+            from application.commerce.phase18_program_lesson_delivery import validate_program_customer_reply
+            validate_program_customer_reply(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload, customer_reply)
         message = str(provider_payload.get('message') or provider_payload.get('text') or '')
         for kind, starts in (('booking_reminder', ('⏰ Напоминание',)), ('booking_notice', ('✅ Вы записаны:', '❎ Запись отменена:'))):
             binding = completion.get(kind)

@@ -55,7 +55,9 @@ def send_tracked(body, effects, env, *, text: str, event_type: str | None, event
     native_booking = bool(body.get("_booking_native"))
     if native_booking or public_event and body.get("channel") == "max":
         tracked = {**(tracked or {}), "_provider_native": ({"provider_account_id": body["provider_account_id"],
-            **({"chat_id": ""} if body["channel"] == "max" else {"peer_id": user_id})} if native_booking else {"chat_id": ""})}
+            **({"chat_id": ""} if body["channel"] == "max" else {"peer_id": user_id} if body["channel"] == "vk" else {})} if native_booking else {"chat_id": ""})}
+    if body.get("_program_customer_reply"):
+        tracked = {**(tracked or {}), "_program_customer_reply": body["_program_customer_reply"]}
     if native_booking and body.get("_booking_notice"):
         tracked["_provider_booking_notice"] = body["_booking_notice"]
     if tracked and tracked.get("step") == "reminder_sent" and body.get("channel") in {"vk", "max"}:
@@ -93,7 +95,13 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     op, arg, now = str(body.get("op") or "list"), str(body.get("arg") or "").strip(), now_ms or _now_ms()
     channel = str(body.get("channel") or "telegram")
     try:
-        customer_id = user_id if op == "channel_verify" and channel == "telegram" else bk.booking_customer_key(user_id, channel, str(body.get("provider_account_id") or ""))
+        if channel in {"line", "viber", "instagram", "messenger"} and op in catalog_ops.CUSTOMER_PROGRAM_OPS:
+            if not (projection.bookings_business_scope_required() and body.get("business_id") and body.get("provider_account_id")):
+                raise ValueError("program_private_identity_unverified")
+            body.update(_booking_native=True, channel_policy=None)
+            customer_id = user_id  # only the CRM's active identity owner can resolve the actual customer
+        else:
+            customer_id = user_id if op == "channel_verify" and channel == "telegram" else bk.booking_customer_key(user_id, channel, str(body.get("provider_account_id") or ""))
         if channel != "telegram":
             if not (projection.bookings_business_scope_required() and body.get("business_id") and op in {"list", "book", "mine", "cancel", "home", "promo_open", "promo_book", "link_channels", "channel_verify", *catalog_ops.CUSTOMER_PROGRAM_OPS}):
                 raise ValueError("booking_native_scope_required")
@@ -696,11 +704,27 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         if op.startswith("post"):
             from application.business_flows import publications as pb
 
+            if scope and not pb.can_manage(event_store, tenant_id=tenant_id, business_id=scope, actor=required_str(body, "user_id")):
+                return {"ok": False, "status": "rejected", "reason": "publication_business_access_denied"}
             if scope and arg and op != "post_add" and not arg.startswith("pub_") and not (op == "posts" and arg.startswith("page:")):
                 return done("Укажите код публикации из /posts, не порядковый номер.")
-            text, change, markup = pb.handle(op, arg, admin_facts, business_id=scope, now_ms=now_ms or _now_ms(),
-                                             tz=business_timezone(event_store, tenant_id=tenant_id, business_id=scope))
-            return done(text, change, markup)
+            try:
+                text, change, markup = pb.handle(op, arg, admin_facts, business_id=scope, now_ms=now_ms or _now_ms(),
+                                                 tz=business_timezone(event_store, tenant_id=tenant_id, business_id=scope))
+                if change:
+                    # Internal calendar mutations are facts, not claims about external delivery.
+                    # Persist before the owner's reply, and verify the authoritative projection.
+                    expected = pb.replay([p for p in [*admin_facts, change] if str(p.get("business_id") or "") == scope])
+                    receipt = effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+                        user_id=required_str(body, "user_id"), event_type="business_admin@v1",
+                        payload={**change, "tenant_id": tenant_id, "user_id": body["user_id"]})
+                    actual = pb.replay([p for p in flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+                                        if str(p.get("business_id") or "") == scope])
+                    if not (receipt or {}).get("ok") or actual.get(change["pub_id"]) != expected[change["pub_id"]]:
+                        raise ValueError("Изменение не подтверждено. Обновите календарь.")
+            except ValueError as exc:
+                return done(f"⚠️ Не получилось: {exc}")
+            return done(text, markup=markup)
         if op == "approvals":
             rows = [ad.format_approval(a.approval_id if scope and a.approval_id in ad_scopes else i, a)
                     for i, a in enumerate(st.approvals.values(), 1)]

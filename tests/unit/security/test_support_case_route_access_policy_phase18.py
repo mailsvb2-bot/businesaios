@@ -98,3 +98,16 @@ def test_support_special_permission_cannot_be_triggered_by_missing_scope_or_wron
         assert not _route_verdict(path, scopes=()).allowed
         assert not _route_verdict(path, role=RoleId.VIEWER).allowed
         assert not _route_verdict(path, kind="business_fact").allowed
+
+
+def test_account_consent_key_authentication_does_not_grant_general_audit_access():
+    good = "POST:/business-workspace/team/account-consolidation/review"
+    scope = ("account_consolidation_consent",)
+    result = _route_verdict(good, role=RoleId.OPERATOR, scopes=scope)
+    assert result.allowed and result.required_permission is Permission.VIEW_POLICY
+    assert Permission.VIEW_AUDIT not in permissions_for_roles(frozenset({RoleId.OPERATOR}))
+    assert not _route_verdict(good, role=RoleId.OPERATOR, scopes=()).allowed
+    assert not _route_verdict(good, role=RoleId.OPERATOR, scopes=scope, kind="business_fact").allowed
+    for route in ("GET:/control-plane/audit", "GET:/business-workspace/team/account-consolidation/review",
+                  "POST:/business-workspace/team/account-consolidation", good + "/apply", "POST:/actions/execute"):
+        assert not _route_verdict(route, role=RoleId.OPERATOR, scopes=scope).allowed

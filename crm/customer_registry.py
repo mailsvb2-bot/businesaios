@@ -323,14 +323,17 @@ class CustomerRegistry:
         return _CUSTOMER_CREATED in kinds and _CUSTOMER_ARCHIVED not in kinds
 
     @classmethod
-    def active_identity_owner(cls, event_store, *, tenant_id, business_id, channel, external_subject) -> str | None:
+    def active_identity_owner(cls, event_store, *, tenant_id, business_id, channel, external_subject, provider_account_id=None) -> str | None:
         """Resolve exactly one canonical identity owner without reading its encrypted PII."""
         channel, subject = normalize_customer_subject(channel, external_subject)
         digest = _identity_digest(tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject)
         facts = cls._read_facts(event_store, tenant_id=tenant_id, business_id=business_id)
-        owners = {r["entity_id"] for r in facts if r["fact_type"] == _IDENTITY_ATTACHED and r["payload"].get("subject_digest") == digest}
+        attached = [r for r in facts if r["fact_type"] == _IDENTITY_ATTACHED and r["payload"].get("subject_digest") == digest]
+        owners = {r["entity_id"] for r in attached}
         if len(owners) > 1:
             raise CustomerIdentityConflict("ambiguous identity ownership")
+        if provider_account_id is not None and (not provider_account_id or not any(r["payload"].get("provider_account_id") == provider_account_id for r in attached)):
+            return None  # Legacy identity or a different provider account isn't proof of this private sender.
         owner = next(iter(owners), None)
         return owner if owner and cls.is_active_customer(event_store, tenant_id=tenant_id, business_id=business_id, customer_id=owner) else None
 
@@ -417,7 +420,7 @@ class CustomerRegistry:
 
     def _attach_claimed_identity(
         self, *, tenant_id, business_id, channel, subject, username, display_name,
-        occurred_at_ms, correlation_id, event_metadata, requested_customer_id=None,
+        occurred_at_ms, correlation_id, event_metadata, requested_customer_id=None, provider_account_id=None,
     ) -> CustomerRecord:
         customer_id, key, owner_id, digest = self._claim_identity(
             tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject,
@@ -443,7 +446,8 @@ class CustomerRegistry:
                 tenant_id=tenant_id, business_id=business_id, customer_id=customer_id,
                 fact_id=f"customer:{customer_id}:{identity_id}:attached", fact_type=_IDENTITY_ATTACHED,
                 payload={"identity_id": identity_id, "channel": channel, "subject_digest": digest,
-                         "first_contact_at_ms": now, "last_contact_at_ms": now},
+                         "first_contact_at_ms": now, "last_contact_at_ms": now,
+                         **({"provider_account_id": provider_account_id} if provider_account_id else {})},
                 occurred_at_ms=now, correlation_id=correlation_id, event_metadata=event_metadata,
             )
             self._claims.mark_completed(
@@ -467,6 +471,7 @@ class CustomerRegistry:
         self, *, tenant_id: str, business_id: str, channel: str, external_subject: str,
         username: str | None = None, display_name: str | None = None, occurred_at_ms: int | None = None,
         correlation_id: str | None = None, event_metadata: dict[str, object] | None = None,
+        provider_account_id: str | None = None,
     ) -> CustomerRecord:
         tenant_id, business_id = str(tenant_id).strip(), str(business_id).strip()
         channel, subject = normalize_customer_subject(channel, external_subject)
@@ -483,7 +488,7 @@ class CustomerRegistry:
         return self._attach_claimed_identity(
             tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject,
             username=username, display_name=display_name, occurred_at_ms=occurred_at_ms,
-            correlation_id=correlation_id, event_metadata=event_metadata,
+            correlation_id=correlation_id, event_metadata=event_metadata, provider_account_id=provider_account_id,
         )
 
     def attach_identity(
