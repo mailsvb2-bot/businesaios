@@ -4,12 +4,13 @@ import json
 from typing import Any
 
 from observability.platform.decision_archive.envelope_codec import (
+    _archive_scope,
     _materialize_archive_payload,
     _rebuild_envelope,
     _utc_now_iso,
 )
 from storage.sqlite_fallback import SqliteSessionFactory
-from storage.tenant_partitioning import build_partition_key, normalize_storage_tenant_id
+from storage.tenant_partitioning import normalize_storage_tenant_id
 
 CANON_SQLITE_DECISION_ARCHIVE = True
 
@@ -20,7 +21,6 @@ class SqliteDecisionArchive:
     def __init__(self, path: str, *, tenant_id: str | None = None):
         self._path = str(path)
         self._tenant_id = normalize_storage_tenant_id(tenant_id)
-        self._partition_key = build_partition_key(self._tenant_id, scope="decision_archive")
         self._session_factory = SqliteSessionFactory(self._path, wal=True, busy_timeout_ms=5000, synchronous="NORMAL")
         self._session = None
 
@@ -64,8 +64,18 @@ class SqliteDecisionArchive:
         payload = _materialize_archive_payload(env)
         env_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
         now_iso = _utc_now_iso()
+        immutable, tenant_id, partition_key = _archive_scope(env, self._tenant_id)
+        conflict_clause = "ON CONFLICT(decision_id) DO NOTHING" if immutable else """
+            ON CONFLICT(decision_id) DO UPDATE SET
+                tenant_id=excluded.tenant_id,
+                partition_key=excluded.partition_key,
+                envelope_json=excluded.envelope_json,
+                payload_sha256=excluded.payload_sha256,
+                signature_kid=excluded.signature_kid,
+                updated_at=excluded.updated_at
+        """
         self._db.execute(
-            """
+            f"""
             INSERT INTO decision_archive(
                 decision_id,
                 tenant_id,
@@ -76,18 +86,12 @@ class SqliteDecisionArchive:
                 created_at,
                 updated_at
             ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(decision_id) DO UPDATE SET
-                tenant_id=excluded.tenant_id,
-                partition_key=excluded.partition_key,
-                envelope_json=excluded.envelope_json,
-                payload_sha256=excluded.payload_sha256,
-                signature_kid=excluded.signature_kid,
-                updated_at=excluded.updated_at
+            {conflict_clause}
             """,
             (
                 str(env.decision.decision_id),
-                self._tenant_id,
-                self._partition_key,
+                tenant_id,
+                partition_key,
                 env_json,
                 str(payload.get("payload_hash") or ""),
                 str(payload.get("kid") or ""),
@@ -96,12 +100,22 @@ class SqliteDecisionArchive:
             ),
         )
         self._db.commit()
+        if immutable:
+            stored = self.get(str(env.decision.decision_id))
+            if stored is None or _materialize_archive_payload(stored) != payload:
+                raise RuntimeError("AUTHENTICATED_DECISION_ARCHIVE_CONFLICT")
+
 
     def get(self, decision_id: str) -> Any | None:
         row = self._db.fetchone("SELECT envelope_json FROM decision_archive WHERE decision_id = ?", (str(decision_id),))
         if not row:
             return None
-        return _rebuild_envelope(json.loads(str(row[0] or "{}")))
+        env = _rebuild_envelope(json.loads(str(row[0] or "{}")))
+
+        if (env.decision.policy_id == "authenticated-api-command@v1"
+                and self._tenant_id not in {"global", env.decision.payload.get("tenant_id")}):
+            return None
+        return env
 
     def ping(self) -> bool:
         try:

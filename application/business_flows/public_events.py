@@ -382,6 +382,10 @@ def automation_actor(members: list[dict[str, Any]], *, business_active: bool,
     return min(live, key=rank)
 
 
+def registration_email_matches(reg: Registration, email: str) -> bool:
+    return _h(str(email or "").strip().lower()) == reg.email_hash
+
+
 def attach_registration_to_customer(registry: Any, b: Board, registration_id: str, *, tenant_id: str, business_id: str,
                                     email: str, actor: dict[str, Any] | None, phone: str | None = None,
                                     ) -> tuple[str | None, list[dict[str, Any]]]:
@@ -395,7 +399,7 @@ def attach_registration_to_customer(registry: Any, b: Board, registration_id: st
     if reg is None or reg.status != "registered" or actor is None:
         return None, []
     mail = str(email or "").strip().lower()
-    if _h(mail) != reg.email_hash:
+    if not registration_email_matches(reg, mail):
         raise PermissionError("registration_email_mismatch")
     rec = registry.ensure_customer_identity(tenant_id=tenant_id, business_id=business_id, channel="email",
                                             external_subject=mail, display_name=reg.name or None)

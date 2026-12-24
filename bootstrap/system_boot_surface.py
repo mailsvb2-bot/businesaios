@@ -1,9 +1,9 @@
-from __future__ import annotations
-
 """Final owner for system boot surface."""
 
-from dataclasses import dataclass
+from __future__ import annotations
+
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from adapters.api.fastapi.dependencies import FastAPIDependencyContainer
 from bootstrap.app_boot_result import AppBootResult
@@ -50,6 +50,9 @@ def build_system_boot_surface(
     runtime_surface: RuntimeBootSurface | None = None,
     security_surface: SecurityBootSurface | None = None,
     shared_observability: Mapping[str, object] | None = None,
+    runtime_executor: object | None = None,
+    command_binding: object | None = None,
+    command_authority: object | None = None,
 ) -> SystemBootSurface:
     resolved_config_surface = config_surface or build_bootstrap_config_surface()
     resolved_security_surface = security_surface or (runtime_surface.security_surface if runtime_surface is not None else build_security_boot_surface(config_surface=resolved_config_surface))
@@ -80,6 +83,22 @@ def build_system_boot_surface(
                 owned_event_store_stack
             )
 
+    if any(value is not None for value in (runtime_executor, command_binding, command_authority)):
+        from runtime.service_names import RuntimeServiceName
+        if (runtime_executor is None or command_binding is None or not callable(command_authority)
+                or runtime_executor._runtime_infra.event_store is not resolved_shared["canonical_business_event_store"]
+                or command_binding.snapshot_store is not runtime_executor._snapshot_store):
+            raise RuntimeError("runtime_command_owner_shared_store_binding_required")
+        app_boot_surface.result.runtime.registry.get(RuntimeServiceName.ACTION_EXECUTOR).bind_runtime(
+            runtime_executor=runtime_executor, command_authority=command_authority)
+        resolved_shared["authenticated_decision_command_binding"] = command_binding
+    elif owned_event_store_stack is not None:
+        from bootstrap.authenticated_runtime_dispatch import AuthenticatedTenantRuntimeDispatch
+        from runtime.service_names import RuntimeServiceName
+
+        dispatch = AuthenticatedTenantRuntimeDispatch(event_store=resolved_shared["canonical_business_event_store"])
+        app_boot_surface.result.runtime.registry.get(RuntimeServiceName.ACTION_EXECUTOR).bind_tenant_dispatch(dispatch)
+        resolved_shared["authenticated_decision_command_binding"] = dispatch
     if resolved_shared.get("marketing_llm") is None:
         import logging
 

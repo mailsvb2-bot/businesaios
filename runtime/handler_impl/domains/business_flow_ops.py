@@ -830,13 +830,25 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
             return effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
                 user_id=user_id, event_type="event_series@v1", payload={**change, "tenant_id": tenant_id, "user_id": user_id,
                 "business_id": str(body.get("business_id") or "")})
-        # A failed or delayed acknowledgement must never defer a participant's withdrawal or a campaign stop.
-        if change and op in {"pub_revoke", "pub_cancel_yes", "pub_leave_yes", "pub_limits"}:
-            if not (record() or {}).get("ok"):
+        recorded = False
+        # Registration, withdrawal and campaign stops are durable before acknowledgement.
+        if change and op in {"pub_register", "pub_revoke", "pub_cancel_yes", "pub_leave_yes", "pub_limits"}:
+            saved = bool((record() or {}).get("ok"))
+            if saved and op == "pub_register":
+                from application.business_flows import public_events as pe
+                reg = pe.replay(facts("event_series@v1")).registrations.get(change["registration_id"])
+                fields = ("registered_by", "event_id", "email_hash") if change["step"] == "pub_registration" else ("customer_id",)
+                saved = bool(reg and reg.status == "registered" and all(getattr(reg, key) == change[key] for key in fields))
+            if not saved:
+                if op == "pub_register":
+                    message = "Привязка клиента не сохранена; повторите регистрацию с тем же email." if change.get("step") == "pub_registration_customer" else "Регистрация не сохранена; повторите запрос."
+                    return send_tracked(body, effects, env, text=message, event_type=None, event_payload=None, ok=False, reason="event_change_not_recorded")
                 return {"ok": False, "reason": "event_change_not_recorded"}
-            change = None
+            recorded, change = True, None
         result = send_tracked(body, effects, env, text=text, event_type="event_series@v1" if change else None,
                               event_payload=change, reply_markup=_markup(rows) if rows else None)
+        if recorded:
+            result["event_recorded"] = True
         if change and op in public_event_ops.PUB_OPS and body.get("channel") in {"vk", "max"}:
             delivery = result.get("delivery") or {}
             meta = delivery.get("meta") or {}

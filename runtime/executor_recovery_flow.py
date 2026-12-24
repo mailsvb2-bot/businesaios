@@ -4,14 +4,16 @@ import logging
 import time
 
 from kernel.decision_crypto import decision_envelope_recovery_snapshot
-
 from runtime.execution.entrypoint_context import run_with_bound_execution_context
 from runtime.execution.executor_commit import (
     _decision_tenant_id,
     enqueue_once,
     has_pending,
+)
+from runtime.execution.executor_commit import (
     status as outbox_status,
 )
+from runtime.execution.executor_core import verify_authenticated_command_world
 from runtime.execution.executor_result import ExecutionResult
 from runtime.execution.executor_stages import _checkpoint, dispatch_effects
 from runtime.execution.outcome_persistence_lock import finalize_recovered_outcome
@@ -116,6 +118,7 @@ def execute_decision_recovery_flow(
         decision_id=decision_id,
         correlation_id=str(env.decision.correlation_id),
     ):
+        verify_authenticated_command_world(getattr(executor, "_snapshot_store", None), env.decision)
         guard.execute_once(env)
         _checkpoint(
             executor=executor,
@@ -148,6 +151,7 @@ def execute_pre_effect_recovery_flow(
         if int(time.time() * 1000) >= int(raw_deadline):
             raise TimeoutError("durable task recovery deadline has expired")
     guard.verify_recovery(env)
+    verify_authenticated_command_world(getattr(executor, "_snapshot_store", None), env.decision)
     if current is None:
         enqueue_once(outbox, decision=env.decision)
     if not has_pending(outbox, decision_id=decision_id, tenant_id=tenant_id):
@@ -180,6 +184,7 @@ def execute_recovery_flow(*, executor, env, outbox, guard, event_log, executor_c
         raise RuntimeError("RECOVERY_REQUIRES_PENDING_OUTBOX")
 
     guard.verify_recovery(env)
+    verify_authenticated_command_world(getattr(executor, "_snapshot_store", None), env.decision)
 
     recovered = executor._mark_delivered_if_already_executed(env)
     if recovered is not None:

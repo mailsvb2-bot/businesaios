@@ -6,13 +6,10 @@ from click_economics.public_api import (
     build_click_billing_handoff_payload_from_client_outcome,
 )
 from entrypoints.api.economic_models import EconomicExportResponse, EconomicTruthResponse
+from entrypoints.api.economic_routes.payloads import audit_read_model, export_read_model
 from runtime.economic_core import (
     build_click_economics_truth_fragment,
     build_click_economics_truth_snapshot_from_client_outcome,
-)
-from runtime.export.client_outcome_export import (
-    export_client_outcome_truth_snapshot,
-    verify_client_outcome_truth_export,
 )
 
 
@@ -41,35 +38,17 @@ def get_click_economics_truth(handlers, *, order_id: str, lead_id: str) -> Econo
 
 
 def export_click_economics_truth(handlers, *, order_id: str, lead_id: str) -> EconomicExportResponse:
-    read_model = handlers.get_click_economics_truth(order_id=order_id, lead_id=lead_id)
-    if not read_model.found:
-        return EconomicExportResponse(found=False)
-    exported = export_client_outcome_truth_snapshot(read_model.truth)
-    return EconomicExportResponse(
-        found=True,
-        scope_type='click_economics',
-        scope_id=order_id,
-        algorithm=str(exported['algorithm']),
-        hash=str(exported['hash']),
-        verified=verify_client_outcome_truth_export(exported),
-        export_ready=bool(read_model.snapshot.get('ready_for_export')),
-        payload=exported,
-    )
+    return export_read_model(handlers.get_click_economics_truth(order_id=order_id, lead_id=lead_id), 'click_economics', order_id)
 
 
 def get_click_economics_audit(handlers, *, order_id: str, lead_id: str) -> EconomicTruthResponse:
     read_model = handlers.get_click_economics_truth(order_id=order_id, lead_id=lead_id)
     if not read_model.found:
         return EconomicTruthResponse(found=False)
-    exported = export_client_outcome_truth_snapshot(read_model.truth)
-    audit_payload = {
-        'algorithm': str(exported['algorithm']),
-        'hash': str(exported['hash']),
-        'verified': verify_client_outcome_truth_export(exported),
+    return audit_read_model(read_model, 'click_economics_audit', order_id, {
         'domains_with_evidence': ('click_economics',),
         'billable_fact_ready': bool(((read_model.truth or {}).get('click_economics') or {}).get('click_billable_fact_ready')),
-    }
-    return EconomicTruthResponse(found=True, scope_type='click_economics_audit', scope_id=order_id, tenant_id=str(read_model.tenant_id), business_id=str(read_model.business_id), truth={'audit_provenance': audit_payload}, snapshot=read_model.snapshot, widgets=read_model.widgets)
+    })
 
 
 def get_click_economics_handoff(handlers, *, order_id: str, lead_id: str) -> EconomicTruthResponse:

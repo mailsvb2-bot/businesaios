@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Mapping
+from typing import Any
 
 from runtime.constructor_tokens import is_valid_runtime_construction_token
 from runtime.sealed_types import SealedType
@@ -76,16 +77,56 @@ class ActionExecutor(SealedType):
                 "Use canonical boot factory path."
             )
 
+    _runtime_executor: Any = field(default=None, init=False, repr=False)
+    _command_authority: Any = field(default=None, init=False, repr=False)
+
+    def bind_runtime(self, *, runtime_executor: Any, command_authority: Any) -> None:
+        from runtime.executor import RuntimeExecutor
+
+        if self._runtime_executor is not None or self._tenant_dispatch is not None or not isinstance(runtime_executor, RuntimeExecutor) or not callable(command_authority):
+            raise RuntimeError("runtime_action_owner_binding_invalid")
+        self._runtime_executor, self._command_authority = runtime_executor, command_authority
+
+    _tenant_dispatch: Any = field(default=None, init=False, repr=False)
+
+    def bind_tenant_dispatch(self, dispatch: Any) -> None:
+        if self._runtime_executor is not None or self._tenant_dispatch is not None or not callable(dispatch.execute):
+            raise RuntimeError("runtime_action_owner_binding_invalid")
+        self._tenant_dispatch = dispatch
+
     def execute(self, action: object) -> dict:
-        decision = getattr(action, "decision", None)
-        return {
-            "status": "accepted",
-            "action_type": str(getattr(decision, "action", "") or type(action).__name__),
-            "details": {
-                "decision_id": str(getattr(decision, "decision_id", "") or ""),
-                "correlation_id": str(getattr(decision, "correlation_id", "") or ""),
-            },
-        }
+        if self._tenant_dispatch is not None:
+            return self._tenant_dispatch.execute(action)
+        return execute_authenticated_runtime_action(action, executor=self._runtime_executor, authority=self._command_authority)
+
+
+def execute_authenticated_runtime_action(action: object, *, executor: Any, authority: Any) -> dict:
+    decision = getattr(action, "decision", None)
+    details = {"decision_id": str(getattr(decision, "decision_id", "") or ""),
+               "correlation_id": str(getattr(decision, "correlation_id", "") or "")}
+    base = {"action_type": str(getattr(decision, "action", "") or type(action).__name__), "details": details}
+    if executor is None:
+        return {**base, "status": "blocked", "reason": "runtime_effect_executor_not_bound"}
+    if str(decision.payload.get("tenant_id") or "") != str(executor._events.tenant_id):
+        return {**base, "status": "blocked", "reason": "runtime_effect_executor_tenant_mismatch"}
+    if not authority(decision):
+        return {**base, "status": "blocked", "reason": "authenticated_action_operation_not_authorized"}
+    result = executor.execute(action)
+    output = result.output if isinstance(result.output, Mapping) else {}
+    if result.decision_id != decision.decision_id or result.correlation_id != decision.correlation_id:
+        return {**base, "status": "unverified", "reason": "runtime_result_identity_mismatch"}
+    if not result.ok:
+        return {**base, "status": "blocked", "reason": result.error or "runtime_execution_blocked"}
+    verification = output.get("verification") or {}
+    delivery = output.get("effect_delivery") or {}
+    reconciliation = delivery.get("reconciliation") or {}
+    if not (verification.get("verified") is True
+            and delivery.get("runtime_outbox_status") == "delivered"
+            and reconciliation.get("is_clean") is True
+            and (reconciliation.get("recovery_plan") or {}).get("recovery_action") == "noop"):
+        return {**base, "status": "unverified", "reason": "runtime_execution_evidence_incomplete"}
+    return {**base, "status": "verified", "details": {**details, "verification": verification,
+            "effect_delivery": delivery, "setting": output.get("setting")}}
 
 
 @dataclass
@@ -170,9 +211,7 @@ class GovernanceChain(SealedType):
             return False
         if not self.action_budget.allow(action):
             return False
-        if self.risk_engine.score(action) > _max_allowed_risk(action):
-            return False
-        return True
+        return not self.risk_engine.score(action) > _max_allowed_risk(action)
 
 
 __all__ = [

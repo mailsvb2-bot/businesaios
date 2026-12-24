@@ -7,82 +7,55 @@ from click_economics.public_api import (
     build_click_billing_settlement_record_from_client_outcome,
 )
 from entrypoints.api.economic_models import EconomicExportResponse, EconomicTruthResponse
+from entrypoints.api.economic_routes.payloads import audit_read_model, export_read_model, project_record
 from runtime.economic_execution import build_click_provider_dispatch_execution_contract
-from runtime.export.client_outcome_export import (
-    export_client_outcome_truth_snapshot,
-    verify_client_outcome_truth_export,
-)
 
 
 def get_click_billing_settlement_truth(handlers, *, order_id: str, lead_id: str) -> EconomicTruthResponse:
-    payloads = handlers._build_client_outcome_payloads(order_id=order_id, lead_id=lead_id)
-    if payloads is None:
-        return EconomicTruthResponse(found=False)
-    truth, _recon, _order, lifecycle, _corrected = payloads
-    record = build_click_billing_settlement_record_from_client_outcome(truth_snapshot=truth, lifecycle=lifecycle)
-    payload = {
-        'tenant_id': record.tenant_id, 'business_id': record.business_id, 'entity_id': record.entity_id,
-        'invoice_id': record.invoice_id, 'provider_name': record.provider_name, 'currency': record.currency,
-        'collected_amount_minor': record.collected_amount_minor, 'settled_amount_minor': record.settled_amount_minor,
-        'status': record.status, 'blockers': record.blockers, 'lifecycle_stages': record.lifecycle_stages,
-        'evidence_refs': record.evidence_refs, 'ready_for_export': record.ready_for_export, 'settlement_result': record.settlement_result,
-    }
-    return EconomicTruthResponse(found=True, scope_type='click_billing_settlement', scope_id=order_id, tenant_id=record.tenant_id, business_id=record.business_id, truth={'click_billing_settlement': payload}, snapshot={'scope_type': 'click_billing_settlement', 'scope_id': order_id, 'domains': ('click_economics','billing'), 'ready_for_export': record.ready_for_export}, widgets=({'widget_id': 'economic_click_billing_settlement_widget', 'kind': 'economic_click_billing_settlement', 'payload': payload},))
+    return project_record(handlers, build_click_billing_settlement_record_from_client_outcome, order_id, lead_id,
+        'click_billing_settlement', ('click_economics', 'billing'), (
+            'tenant_id', 'business_id', 'entity_id', 'invoice_id', 'provider_name',
+            'currency', 'collected_amount_minor', 'settled_amount_minor', 'status', 'blockers',
+            'lifecycle_stages', 'evidence_refs', 'ready_for_export', 'settlement_result',
+        ), include_lifecycle=True,
+    )
 
 def export_click_billing_settlement_truth(handlers, *, order_id: str, lead_id: str) -> EconomicExportResponse:
-    read_model = handlers.get_click_billing_settlement_truth(order_id=order_id, lead_id=lead_id)
-    if not read_model.found:
-        return EconomicExportResponse(found=False)
-    exported = export_client_outcome_truth_snapshot(read_model.truth)
-    return EconomicExportResponse(found=True, scope_type='click_billing_settlement', scope_id=order_id, algorithm=str(exported['algorithm']), hash=str(exported['hash']), verified=verify_client_outcome_truth_export(exported), export_ready=bool(read_model.snapshot.get('ready_for_export')), payload=exported)
+    return export_read_model(handlers.get_click_billing_settlement_truth(order_id=order_id, lead_id=lead_id), 'click_billing_settlement', order_id)
 
 def get_click_billing_settlement_audit(handlers, *, order_id: str, lead_id: str) -> EconomicTruthResponse:
     read_model = handlers.get_click_billing_settlement_truth(order_id=order_id, lead_id=lead_id)
     if not read_model.found:
         return EconomicTruthResponse(found=False)
-    exported = export_client_outcome_truth_snapshot(read_model.truth)
-    payload = ((read_model.truth or {}).get('click_billing_settlement') or {})
-    audit_payload = {
-        'algorithm': str(exported['algorithm']), 'hash': str(exported['hash']), 'verified': verify_client_outcome_truth_export(exported),
+    payload = (read_model.truth or {}).get('click_billing_settlement') or {}
+    return audit_read_model(read_model, 'click_billing_settlement_audit', order_id, {
         'domains_with_evidence': ('click_billing_settlement',) if tuple(payload.get('evidence_refs') or ()) else tuple(),
-        'settlement_ready': bool(payload.get('settlement_result')), 'blocker_count': len(tuple(payload.get('blockers') or ())),
-    }
-    return EconomicTruthResponse(found=True, scope_type='click_billing_settlement_audit', scope_id=order_id, tenant_id=str(read_model.tenant_id), business_id=str(read_model.business_id), truth={'audit_provenance': audit_payload}, snapshot=read_model.snapshot, widgets=read_model.widgets)
+        'settlement_ready': bool(payload.get('settlement_result')),
+        'blocker_count': len(tuple(payload.get('blockers') or ())),
+    })
 
 def get_click_billing_provider_dispatch_truth(handlers, *, order_id: str, lead_id: str) -> EconomicTruthResponse:
-    payloads = handlers._build_client_outcome_payloads(order_id=order_id, lead_id=lead_id)
-    if payloads is None:
-        return EconomicTruthResponse(found=False)
-    truth, _recon, _order, lifecycle, _corrected = payloads
-    record = build_click_billing_provider_dispatch_from_client_outcome(truth_snapshot=truth, lifecycle=lifecycle)
-    payload = {
-        'tenant_id': record.tenant_id, 'business_id': record.business_id, 'entity_id': record.entity_id,
-        'invoice_id': record.invoice_id, 'provider_name': record.provider_name, 'currency': record.currency,
-        'settled_amount_minor': record.settled_amount_minor, 'status': record.status, 'blockers': record.blockers,
-        'lifecycle_stages': record.lifecycle_stages, 'evidence_refs': record.evidence_refs, 'ready_for_export': record.ready_for_export,
-        'provider_dispatch': record.provider_dispatch,
-    }
-    return EconomicTruthResponse(found=True, scope_type='click_billing_provider_dispatch', scope_id=order_id, tenant_id=record.tenant_id, business_id=record.business_id, truth={'click_billing_provider_dispatch': payload}, snapshot={'scope_type': 'click_billing_provider_dispatch', 'scope_id': order_id, 'domains': ('click_economics','billing'), 'ready_for_export': record.ready_for_export}, widgets=({'widget_id': 'economic_click_billing_provider_dispatch_widget', 'kind': 'economic_click_billing_provider_dispatch', 'payload': payload},))
+    return project_record(handlers, build_click_billing_provider_dispatch_from_client_outcome, order_id, lead_id,
+        'click_billing_provider_dispatch', ('click_economics', 'billing'), (
+            'tenant_id', 'business_id', 'entity_id', 'invoice_id', 'provider_name',
+            'currency', 'settled_amount_minor', 'status', 'blockers', 'lifecycle_stages',
+            'evidence_refs', 'ready_for_export', 'provider_dispatch',
+        ), include_lifecycle=True,
+    )
 
 def export_click_billing_provider_dispatch_truth(handlers, *, order_id: str, lead_id: str) -> EconomicExportResponse:
-    read_model = handlers.get_click_billing_provider_dispatch_truth(order_id=order_id, lead_id=lead_id)
-    if not read_model.found:
-        return EconomicExportResponse(found=False)
-    exported = export_client_outcome_truth_snapshot(read_model.truth)
-    return EconomicExportResponse(found=True, scope_type='click_billing_provider_dispatch', scope_id=order_id, algorithm=str(exported['algorithm']), hash=str(exported['hash']), verified=verify_client_outcome_truth_export(exported), export_ready=bool(read_model.snapshot.get('ready_for_export')), payload=exported)
+    return export_read_model(handlers.get_click_billing_provider_dispatch_truth(order_id=order_id, lead_id=lead_id), 'click_billing_provider_dispatch', order_id)
 
 def get_click_billing_provider_dispatch_audit(handlers, *, order_id: str, lead_id: str) -> EconomicTruthResponse:
     read_model = handlers.get_click_billing_provider_dispatch_truth(order_id=order_id, lead_id=lead_id)
     if not read_model.found:
         return EconomicTruthResponse(found=False)
-    exported = export_client_outcome_truth_snapshot(read_model.truth)
-    payload = ((read_model.truth or {}).get('click_billing_provider_dispatch') or {})
-    audit_payload = {
-        'algorithm': str(exported['algorithm']), 'hash': str(exported['hash']), 'verified': verify_client_outcome_truth_export(exported),
+    payload = (read_model.truth or {}).get('click_billing_provider_dispatch') or {}
+    return audit_read_model(read_model, 'click_billing_provider_dispatch_audit', order_id, {
         'domains_with_evidence': ('click_billing_provider_dispatch',) if tuple(payload.get('evidence_refs') or ()) else tuple(),
-        'provider_dispatch_ready': bool(payload.get('provider_dispatch')), 'blocker_count': len(tuple(payload.get('blockers') or ())),
-    }
-    return EconomicTruthResponse(found=True, scope_type='click_billing_provider_dispatch_audit', scope_id=order_id, tenant_id=str(read_model.tenant_id), business_id=str(read_model.business_id), truth={'audit_provenance': audit_payload}, snapshot=read_model.snapshot, widgets=read_model.widgets)
+        'provider_dispatch_ready': bool(payload.get('provider_dispatch')),
+        'blocker_count': len(tuple(payload.get('blockers') or ())),
+    })
 
 def get_click_billing_sealed_execution_truth(handlers, *, order_id: str, lead_id: str) -> EconomicTruthResponse:
     dispatch_read = handlers.get_click_billing_provider_dispatch_truth(order_id=order_id, lead_id=lead_id)
@@ -100,21 +73,15 @@ def get_click_billing_sealed_execution_truth(handlers, *, order_id: str, lead_id
     return EconomicTruthResponse(found=True, scope_type='click_billing_sealed_execution', scope_id=order_id, tenant_id=str(dispatch_read.tenant_id), business_id=str(dispatch_read.business_id), truth={'click_billing_sealed_execution': payload}, snapshot={'scope_type': 'click_billing_sealed_execution', 'scope_id': order_id, 'domains': ('click_economics','billing'), 'ready_for_export': contract['status'] == 'ready'}, widgets=({'widget_id': 'economic_click_billing_sealed_execution_widget', 'kind': 'economic_click_billing_sealed_execution', 'payload': payload},))
 
 def export_click_billing_sealed_execution_truth(handlers, *, order_id: str, lead_id: str) -> EconomicExportResponse:
-    read_model = handlers.get_click_billing_sealed_execution_truth(order_id=order_id, lead_id=lead_id)
-    if not read_model.found:
-        return EconomicExportResponse(found=False)
-    exported = export_client_outcome_truth_snapshot(read_model.truth)
-    return EconomicExportResponse(found=True, scope_type='click_billing_sealed_execution', scope_id=order_id, algorithm=str(exported['algorithm']), hash=str(exported['hash']), verified=verify_client_outcome_truth_export(exported), export_ready=bool(read_model.snapshot.get('ready_for_export')), payload=exported)
+    return export_read_model(handlers.get_click_billing_sealed_execution_truth(order_id=order_id, lead_id=lead_id), 'click_billing_sealed_execution', order_id)
 
 def get_click_billing_sealed_execution_audit(handlers, *, order_id: str, lead_id: str) -> EconomicTruthResponse:
     read_model = handlers.get_click_billing_sealed_execution_truth(order_id=order_id, lead_id=lead_id)
     if not read_model.found:
         return EconomicTruthResponse(found=False)
-    exported = export_client_outcome_truth_snapshot(read_model.truth)
-    payload = ((read_model.truth or {}).get('click_billing_sealed_execution') or {})
-    audit_payload = {
-        'algorithm': str(exported['algorithm']), 'hash': str(exported['hash']), 'verified': verify_client_outcome_truth_export(exported),
+    payload = (read_model.truth or {}).get('click_billing_sealed_execution') or {}
+    return audit_read_model(read_model, 'click_billing_sealed_execution_audit', order_id, {
         'domains_with_evidence': ('click_billing_sealed_execution',) if tuple(payload.get('evidence_refs') or ()) else tuple(),
-        'sealed_execution_ready': bool(payload.get('execution_payload')), 'blocker_count': len(tuple(payload.get('blockers') or ())),
-    }
-    return EconomicTruthResponse(found=True, scope_type='click_billing_sealed_execution_audit', scope_id=order_id, tenant_id=str(read_model.tenant_id), business_id=str(read_model.business_id), truth={'audit_provenance': audit_payload}, snapshot=read_model.snapshot, widgets=read_model.widgets)
+        'sealed_execution_ready': bool(payload.get('execution_payload')),
+        'blocker_count': len(tuple(payload.get('blockers') or ())),
+    })

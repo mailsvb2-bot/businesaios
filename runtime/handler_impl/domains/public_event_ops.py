@@ -109,28 +109,52 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
         event = pe.by_slug(b, slug)
         if business and event.business_id != business:
             return done("Событие недоступно в этом бизнесе.")
-        if any(r.event_id == event.event_id and r.status == "registered" and
-               r.registered_by == subject for r in b.registrations.values()):
-            return done("ℹ️ Вы уже зарегистрированы.")
-        fact, _token = pe.register(b, slug=slug, name=name, email=email, consent=True, now=now)
-        if fact is None:
-            return done("ℹ️ Вы уже зарегистрированы.")
-        fact = {**fact, "registered_by": subject}  # owner of /event_links for this registration
-        result = done("✅ Регистрация сохранена.", fact, [[("Войти", f"pev:room:{slug}"), ("Отменить регистрацию", f"pev:leave:{slug}")]])
-        if not (result.get("ok") or result.get("event_recorded")):
-            return result
-        b = pe.replay([*payloads, fact])
-        actor = {"member_id": event.creator} if authorized(event.creator, event.business_id) else None
-        business_id = event.business_id or tenant_id
+        if event.status != "published":
+            return done("Событие отменено.")
+        prior = [r for r in b.registrations.values() if r.event_id == event.event_id and r.status == "registered" and r.registered_by == subject]
+        if len(prior) > 1:
+            return done("Нужна проверка регистрации организатором.")
+        if prior:
+            reg = prior[0]
+            if not pe.registration_email_matches(reg, email):
+                return done("Вы уже зарегистрированы. Для восстановления введите тот же email.")
+            if reg.customer_id:
+                return done("ℹ️ Вы уже зарегистрированы.", rows=[[('Напоминания', f"pev:links:{slug}"), ('Войти', f"pev:room:{slug}")]])
+            registration_id = reg.registration_id
+        else:
+            fact, _token = pe.register(b, slug=slug, name=name, email=email, consent=True, now=now)
+            if fact is None:
+                return done("Не удалось подтвердить новую регистрацию. Обратитесь к организатору.")
+            fact = {**fact, "registered_by": subject}
+            registration_id = fact["registration_id"]
+            result = done("✅ Регистрация сохранена.", fact, [[("Войти", f"pev:room:{slug}"), ("Отменить регистрацию", f"pev:leave:{slug}")]])
+            if not result.get("event_recorded"):
+                return result
+        # Never construct ownership from the optimistic local fact. Re-read the canonical
+        # stored registration (also covers a lost reply or a concurrent registration attempt).
+        b = pe.replay(facts("event_series@v1"))
+        reg = b.registrations.get(registration_id)
+        current = b.events.get(event.event_id)
+        if not (reg and current and current.status == "published" and reg.status == "registered" and
+                reg.event_id == current.event_id and reg.registered_by == subject and pe.registration_email_matches(reg, email)):
+            return done("Регистрация изменилась. Обратитесь к организатору.")
+        if reg.customer_id:
+            return done("ℹ️ Вы уже зарегистрированы.", rows=[[('Напоминания', f"pev:links:{slug}"), ('Войти', f"pev:room:{slug}")]])
+        actor = {"member_id": current.creator} if authorized(current.creator, current.business_id) else None
+        business_id = current.business_id or tenant_id
         try:
-            cid, cf = pe.attach_registration_to_customer(_ExecutorCrm(effects, env), b, fact["registration_id"],
+            cid, cf = pe.attach_registration_to_customer(_ExecutorCrm(effects, env), b, registration_id,
                                                          tenant_id=tenant_id, business_id=business_id,
                                                          email=email, actor=actor)
         except LookupError as exc:
-            return done(f"ℹ️ Карточка клиента не создана ({exc}); регистрация действует.")
+            return done(f"ℹ️ Карточка клиента не создана ({exc}); регистрация действует. Повторите /event_register с тем же email.")
         if not cid:
             return done("ℹ️ Карточка клиента не создана: нет активного сотрудника; регистрация действует.")
-        return done("👤 Клиент привязан к регистрации. Напоминания в мессенджер: /event_links " + slug, cf[0],
+        latest = pe.replay(facts("event_series@v1"))
+        checked, current_event = latest.registrations.get(registration_id), latest.events.get(current.event_id)
+        if not checked or not current_event or checked.status != "registered" or checked.registered_by != subject or current_event.status != "published" or checked.customer_id not in {None, cid}:
+            return done("Регистрация изменилась. Обратитесь к организатору.")
+        return done("👤 Клиент привязан к регистрации. Напоминания в мессенджер: /event_links " + slug, cf[0] if not checked.customer_id else None,
                     [[("Напоминания", f"pev:links:{slug}"), ("Предложения", f"pev:offers:{slug}")]])
     if op == "pub_verify":
         active = {k: r for k, r in b.registrations.items() if (e := b.events.get(r.event_id)) and e.status == "published"

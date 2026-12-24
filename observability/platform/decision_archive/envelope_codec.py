@@ -5,8 +5,10 @@ import importlib
 from datetime import UTC, datetime
 from typing import Any
 
+from contracts.tenant_identity import require_tenant_id
 from core.utils.canonical import payload_hash as canonical_payload_hash
 from kernel.decision_crypto import assert_envelope_signature_surface, signed_material_for_archive
+from storage.tenant_partitioning import build_partition_key
 
 
 def _utc_now_iso() -> str:
@@ -27,6 +29,19 @@ def _materialize_archive_payload(env: Any) -> dict[str, Any]:
         "canary_flag": bool(getattr(env, "canary_flag", False)),
         "signature_alg": signed["signature_alg"],
     }
+
+
+def _archive_scope(env: Any, default_tenant: str) -> tuple[bool, str, str]:
+    decision = env.decision
+    immutable = decision.policy_id == "authenticated-api-command@v1"
+    if immutable or str(decision.decision_id).startswith("api-command:"):
+        tenant = require_tenant_id(decision.payload.get("tenant_id"))
+        if (not immutable or decision.decision_id != f"api-command:{tenant}:{decision.payload.get('action_id')}"
+                or default_tenant not in {"global", tenant}):
+            raise RuntimeError("AUTHENTICATED_DECISION_ARCHIVE_SCOPE")
+    else:
+        tenant = default_tenant
+    return immutable, tenant, build_partition_key(tenant, scope="decision_archive")
 
 
 def _rebuild_envelope(data: dict[str, Any]) -> Any:

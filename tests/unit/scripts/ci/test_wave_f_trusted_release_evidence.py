@@ -17,7 +17,7 @@ SYSTEMD_INSTALLER = ROOT / "deploy" / "systemd" / "install.sh"
 REQUIRED_CHECKS = (
     "canonical_python", "production_environment_file", "production_environment", "production_ingress",
     "production_runtime_bindings", "production_credentials", "deployed_sha", "sha_match", "service_state",
-    "nginx", "health", "readiness", "runtime", "postgresql", "synthetic_flow", "public_api", "public_status",
+    "nginx", "health", "readiness", "runtime", "postgresql", "synthetic_flow", "isolated_candidate_flow", "public_read_only", "public_api", "public_status",
 )
 
 
@@ -166,3 +166,17 @@ def test_wave_f_production_runner_uses_narrow_root_owned_bridge() -> None:
     assert 'NOPASSWD: %s *' in installer
     assert 'visudo -cf' in installer
     assert 'runuser -u "$runner_user" -- sudo -n -l' in installer
+
+
+def test_wave_f_rejects_old_mutating_synthetic_evidence(tmp_path: Path) -> None:
+    old_proof = _production()
+    old_proof["checks"].pop("isolated_candidate_flow")
+    old_proof["checks"].pop("public_read_only")
+    result = finalize_trusted_release_verdict(
+        base_verdict_path=_write(tmp_path / "base.json", _base()),
+        production_evidence_path=_write(tmp_path / "production.json", old_proof),
+        output_path=tmp_path / "out.json",
+    )
+    assert result["status"] == "FAIL"
+    assert any("isolated_candidate_flow" in item and "public_read_only" in item
+               for item in result["production_synthetic"]["violations"])

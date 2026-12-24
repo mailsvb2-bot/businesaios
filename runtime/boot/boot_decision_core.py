@@ -70,6 +70,7 @@ def build_decision_core(
     event_log: Any,
     decision_archive: Any,
     issuer_id: str,
+    explicit_command_only: bool = False,
 ):
     """Construct and register the only process-wide DecisionCore."""
 
@@ -85,7 +86,8 @@ def build_decision_core(
         issuer_id=issuer_id,
         shadow_observer=ShadowEvaluator(ShadowDecisionLedger(event_log), schemas),
     )
-    _attach_configured_live_canary(core, policy_selector)
+    if not explicit_command_only:
+        _attach_configured_live_canary(core, policy_selector)
     set_decision_core_singleton(core)
     return world_model, core
 

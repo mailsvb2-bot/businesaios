@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -95,6 +97,23 @@ class ExecuteActionWithGuards:
             action_id=action_id,
         )
         trace_id = request_context.normalized_correlation_id() if request_context is not None else None
+        # The existing idempotency key is tenant-scoped; actual self-setting
+        # receipts must additionally bind the actor and exact request.
+        binding = None
+        if request.action_type == "set_user_setting@v1" and request_context is not None:
+            canonical = {
+                "tenant": tenant_id, "actor": request_context.actor_id, "subject": request_context.subject,
+                "roles": sorted(request_context.metadata.get("principal_roles", ())),
+                "action_id": resolved_action_id, "payload": request.payload,
+            }
+            binding = hashlib.sha256(json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+        def dispatch():
+            result = invoke_supported(self.handler.handle, request=request, request_context=request_context,
+                                      idempotency_key=resolved_key, action_id=resolved_action_id)
+            if binding:
+                result = result.model_copy(update={"details": {**result.details, "authenticated_request_binding": binding}})
+            return result
 
         idempotency_state = self.idempotency.status(key=storage_key)
         replayed = idempotency_state == 'completed'
@@ -126,14 +145,7 @@ class ExecuteActionWithGuards:
         try:
             response = self.idempotency.run(
                 key=storage_key,
-                fn=lambda: self.retry_policy.run(
-                    lambda: invoke_supported(self.handler.handle,
-                        request=request,
-                        request_context=request_context,
-                        idempotency_key=resolved_key,
-                        action_id=resolved_action_id,
-                    )
-                ),
+                fn=lambda: self.retry_policy.run(dispatch),
             )
         except IdempotencyInProgressError:
             response = present_blocked_execute_action_response(
@@ -224,6 +236,15 @@ class ExecuteActionWithGuards:
             )
             raise
 
+        if binding and response.details.get("authenticated_request_binding") != binding:
+            response = present_blocked_execute_action_response(
+                action_type=request.action_type, reason="idempotency_authenticated_request_mismatch")
+        # Legacy boot accepted identifier-only envelopes without dispatch.
+        if (response.status == "accepted" and response.reason is None
+                and set(response.details) == {"decision_id", "correlation_id"}
+                and str(response.details["decision_id"]).startswith("api-command:")):
+            response = present_blocked_execute_action_response(
+                action_type=request.action_type, reason="runtime_effect_executor_not_bound", details=response.details)
         self.action_audit_log.record_execution(
             tenant_id=str(tenant_id or 'unknown'),
             action_id=resolved_action_id,

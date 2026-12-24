@@ -30,6 +30,7 @@ def finalize_runtime_system(*, args: FinalizeRuntimeArgs):
             delivery_state=delivery_state,
             model_registry=args.model_registry,
             issuer_id=args.issuer_id,
+            explicit_command_only=args.explicit_command_only,
         )
     )
     run_world_model_self_check(world_model=asm.world_model, repo_root=args.repo_root)
@@ -45,14 +46,14 @@ def finalize_runtime_system(*, args: FinalizeRuntimeArgs):
     from demand_os.demand_os_boot import build_runtime_demand_os
     from runtime.platform.config.env_flags import env_bool
 
-    if env_bool('BAI_DEMAND_OS_ENABLED', False):
+    if not args.explicit_command_only and env_bool('BAI_DEMAND_OS_ENABLED', False):
         asm.executor.demand_os = build_runtime_demand_os(
             core=asm.core, executor=asm.executor, event_store=args.event_store,
             tenant_id=args.event_log.tenant_id,
             state_snapshot_store=asm.world_model.state_snapshot_store,
         )
 
-    learning_job = build_ml_job(
+    learning_job = None if args.explicit_command_only else build_ml_job(
         event_store=args.event_store,
         core=asm.core,
         executor=asm.executor,

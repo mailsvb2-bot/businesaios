@@ -20,11 +20,17 @@ from runtime.events.world_model_events import build_world_model_pinned_event
 logger = logging.getLogger(__name__)
 
 
-def archive_envelope(*, archive: Any, events: Any, env: Any, decision_id: str, user_id: str, correlation_id: str) -> None:
+def archive_envelope(*, archive: Any, events: Any, env: Any, decision_id: str, user_id: str, correlation_id: str, required: bool = False) -> None:
     if archive is None:
+        if required:
+            raise RuntimeError("AUTHENTICATED_DECISION_ARCHIVE_UNAVAILABLE")
         return
     try:
         archive.put(env)
+        if required:
+            stored = archive.get(decision_id)
+            if stored is None or stored.signature != env.signature or stored.payload_hash != env.payload_hash:
+                raise RuntimeError("AUTHENTICATED_DECISION_ARCHIVE_READBACK")
     except Exception as exc:  # noqa: BLE001
         exception_throttled(
             logger,
@@ -47,6 +53,8 @@ def archive_envelope(*, archive: Any, events: Any, env: Any, decision_id: str, u
                 key=f"archive_emit|{decision_id}",
                 msg="decision_core: archive failure emit failed",
             )
+        if required:
+            raise
 
 
 def emit_decision_issued(*, events: Any, user_id: str, built: Any, tagged: Any, correlation_key: str | None) -> None:

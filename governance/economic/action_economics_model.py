@@ -1,42 +1,15 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping
+from typing import Any
 
-from governance.economic.economic_policy_contract import EconomicPolicyConfig
+from governance.economic.economic_policy_contract import EconomicPolicyConfig, _safe_int
+from governance.economic.economic_policy_contract import safe_bool as _safe_bool
+from governance.economic.economic_policy_contract import safe_float as _safe_float
 
 CANON_NON_DECISION_MODULE = True
-
-def _safe_float(value: Any, default: float = 0.0) -> float:
-    try:
-        result = float(value)
-    except (TypeError, ValueError):
-        return float(default)
-    if math.isnan(result) or math.isinf(result):
-        return float(default)
-    return result
-
-def _safe_int(value: Any, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
-
-def _safe_bool(value: Any, default: bool = False) -> bool:
-    if isinstance(value, bool):
-        return value
-    if value is None:
-        return default
-    if isinstance(value, (int, float)):
-        return value != 0
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"1", "true", "yes", "y", "on"}:
-            return True
-        if normalized in {"0", "false", "no", "n", "off", ""}:
-            return False
-    return bool(value)
 
 def _to_mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
@@ -111,7 +84,7 @@ class ActionEconomicsSnapshot:
         decision: Any = None,
         world_state: Any = None,
         config: EconomicPolicyConfig | None = None,
-    ) -> "ActionEconomicsSnapshot":
+    ) -> ActionEconomicsSnapshot:
         policy_config = config or EconomicPolicyConfig()
         raw_decision = _read_field(decision, "decision", decision)
         payload = _read_payload(raw_decision)
@@ -181,7 +154,7 @@ class ActionEconomicsIntent:
         if isinstance(raw, Decision):
             if not isinstance(decision, Mapping) and _read_field(decision, "decision", None) is not raw:
                 return False
-        elif (isinstance(cost, bool) or not isinstance(cost, (int, float))
+        elif (isinstance(cost, bool) or not isinstance(cost, int | float)
               or not math.isfinite(cost) or cost != 0):
             return False
         if not isinstance(payload, Mapping):
@@ -191,22 +164,26 @@ class ActionEconomicsIntent:
                    "domain", "product_version", "actor_id", "idempotency_key", "world_model_meta", "meta"}
         if set(payload) - allowed or not isinstance(payload.get("user_id"), str) or not payload["user_id"]:
             return False
-        if not isinstance(payload.get("text"), str): return False
+        if not isinstance(payload.get("text"), str):
+            return False
         for key in ("tenant_id", "product_id", "domain", "product_version", "actor_id"):
-            if payload.get(key) is not None and (not isinstance(payload[key], str) or not payload[key].strip()): return False
+            if payload.get(key) is not None and (not isinstance(payload[key], str) or not payload[key].strip()):
+                return False
         idem = payload.get("idempotency_key")
-        if idem is not None and (not isinstance(idem, str) or not idem.startswith("decision:") or len(idem) <= 9): return False
+        if idem is not None and (not isinstance(idem, str) or not idem.startswith("decision:") or len(idem) <= 9):
+            return False
         wm = payload.get("world_model_meta")
-        if wm is not None and not isinstance(wm, Mapping): return False
+        if wm is not None and not isinstance(wm, Mapping):
+            return False
         meta = payload.get("meta")
         if meta is not None and (not isinstance(meta, Mapping) or set(meta) - {
             "world_model_meta", "world_model_explainability", "constraint_explainability"
-        }): return False
-        if isinstance(meta, Mapping) and "world_model_meta" in meta and not isinstance(meta["world_model_meta"], Mapping): return False
-        return True
+        }):
+            return False
+        return not (isinstance(meta, Mapping) and "world_model_meta" in meta and not isinstance(meta["world_model_meta"], Mapping))
 
     @classmethod
-    def from_decision(cls, decision: Any, *, config: EconomicPolicyConfig | None = None) -> "ActionEconomicsIntent":
+    def from_decision(cls, decision: Any, *, config: EconomicPolicyConfig | None = None) -> ActionEconomicsIntent:
         policy_config = config or EconomicPolicyConfig()
         raw_decision = _read_field(decision, "decision", decision)
         payload = _read_payload(raw_decision)

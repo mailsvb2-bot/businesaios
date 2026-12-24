@@ -155,7 +155,8 @@ class VendorHttpLiveTransport:
             **({"tls_ca_file": max_tls_ca_file(str(prepared["url"]))} if provider.provider_key == "max_messaging" else {}),
         )
         http_status = int(result.status or 599)
-        payload_text = str(result.text or '')[:2000]
+        raw_payload = str(result.text or '')
+        payload_text = raw_payload[:2000]
         response_headers = {
             str(key): str(value)
             for key, value in dict(result.headers or {}).items()
@@ -164,7 +165,7 @@ class VendorHttpLiveTransport:
         parsed = self.response_parsers.parse(
             provider=provider,
             operation=operation,
-            response={'http_status': http_status, 'response_body': payload_text, 'response_headers': response_headers, 'error_kind': result.error_kind},
+            response={'http_status': http_status, 'response_body': raw_payload[:262144], 'response_headers': response_headers, 'error_kind': result.error_kind},
         )
         response: dict[str, Any] = {
             'provider_key': provider.provider_key,
