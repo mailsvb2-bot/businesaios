@@ -21,6 +21,7 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   expect(ownerResponse.status()).toBe(200);
   const owner = await ownerResponse.json();
   let requests = 0;
+  let firstKey = null;
   if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") {
     await page.route("**/api/business-workspace/discovery/public-market-observations", async route => {
       const request = route.request();
@@ -30,13 +31,20 @@ test("owner reads scoped public market evidence without inventing buyer demand",
       expect(Object.keys(body).sort()).toEqual(["confirmed_public_query", "query"]);
       expect(body.confirmed_public_query).toBe(true);
       requests++;
+      if (body.query === "appointment scheduling") {
+        if (firstKey === null) {
+          firstKey = request.headers()["x-idempotency-key"];
+          return route.abort("connectionreset"); // saved server response lost before owner saw it
+        }
+        expect(request.headers()["x-idempotency-key"]).toBe(firstKey);
+      }
       if (body.query === "unavailable public project") return route.fulfill({ status: 502, json: { detail: "public_market_observation_unavailable" } });
       const empty = body.query === "empty public project";
       return route.fulfill({ status: 200, json: {
         tenant_id: owner.tenant_id, business_id: owner.business_id, query: body.query,
         provider: "github_open_products", status: "verified_observation",
         summary: { evidence_kind: "public_repository_activity", observed_at: "2026-12-23T21:00:00Z",
-          observation_replayed: false, matching_public_repositories: empty ? 0 : 1, sample_limited: false,
+          observation_replayed: body.query === "appointment scheduling", matching_public_repositories: empty ? 0 : 1, sample_limited: false,
           interpretation: "developer activity, not buyers, sales or market size" },
         records: empty ? [] : [{ title: "example/appointments", url: "https://github.com/example/appointments",
           description: "Public project", stars: 12, forks: 3 }],
@@ -57,6 +65,12 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   await expect(button).toBeDisabled();
   await confirm.check();
   await button.click();
+  if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") {
+    await expect(card.getByRole("alert")).toContainText("Повтор проверит тот же запрос");
+    await expect(card.locator(".public-market-result")).toHaveCount(0);
+    await button.click();
+    await expect(card.getByText(/сохранённый результат/)).toBeVisible();
+  }
   await expect(card.getByText("Подтверждённое наблюдение · GitHub")).toBeVisible();
   await expect(card.getByRole("link", { name: "example/appointments" })).toHaveAttribute("href", "https://github.com/example/appointments");
   await expect(card.getByText(/Звёзды: 12 · форки: 3/)).toBeVisible();
@@ -72,5 +86,5 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   await expect(card.getByRole("alert")).toContainText("Источник не подтвердил наблюдение");
   await expect(card.locator(".public-market-result")).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
-  if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") expect(requests).toBe(3);
+  if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") expect(requests).toBe(4);
 });

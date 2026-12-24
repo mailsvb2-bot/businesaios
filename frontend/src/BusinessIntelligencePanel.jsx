@@ -81,36 +81,52 @@ export function PublicMarketObservationPanel({ enabled, tenantId, businessId, se
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
   const generation = useRef(0);
+  const pending = useRef(null);
 
   useLayoutEffect(() => {
     generation.current += 1;
+    pending.current = null;
     setQuery(""); setConfirmed(false); setResult(null); setError(""); setBusy(false);
     return () => { generation.current += 1; };
   }, [tenantId, businessId, sessionKey, enabled]);
 
   const changeQuery = (event) => {
     generation.current += 1;
+    pending.current = null;
     setQuery(event.target.value); setConfirmed(false); setResult(null); setError(""); setBusy(false);
   };
   const submit = async (event) => {
     event.preventDefault();
     if (!enabled || !confirmed || busy || !onObserve || query.trim().length < 3) return;
+    const requestedQuery = query.trim().replace(/\s+/g, " ");
+    if (pending.current?.active) return;
+    if (pending.current?.query !== requestedQuery) pending.current = {query: requestedQuery, key: crypto.randomUUID()};
+    const request = pending.current;
+    request.active = true;
     const token = ++generation.current;
     setBusy(true); setError(""); setResult(null);
     try {
-      const observed = await onObserve({ query: query.trim(), confirmed_public_query: true }, crypto.randomUUID());
+      const observed = await onObserve({ query: requestedQuery, confirmed_public_query: true }, request.key);
       if (token !== generation.current) return;
       if (observed?.status !== "verified_observation" || observed?.provider !== "github_open_products"
-          || observed.tenant_id !== tenantId || observed.business_id !== businessId
+          || observed.tenant_id !== tenantId || observed.business_id !== businessId || observed.query !== requestedQuery
+          || typeof observed.observation_id !== "string" || !observed.observation_id
           || observed.commercial_action_executed !== false || observed.ad_spend !== false
           || observed.summary?.evidence_kind !== "public_repository_activity"
           || !observed.summary?.observed_at || !Array.isArray(observed.records)) {
         throw new Error("unverified_market_observation");
       }
+      pending.current = null;
       setResult(observed);
-    } catch {
-      if (token === generation.current) setError("Источник не подтвердил наблюдение. Новые факты не показаны.");
+    } catch (failure) {
+      if (token !== generation.current) return;
+      // A transport failure can mean the observation was already saved. Retry
+      // the same request; a new occurrence requires a confirmed outcome.
+      const terminal = failure?.httpStatus === 422 || (failure?.httpStatus === 409 && failure?.message === "rejected_terminal_failed");
+      if (terminal) pending.current = null;
+      setError("Источник не подтвердил наблюдение. Новые факты не показаны. " + (terminal ? "Запрос завершён без результата; можно начать новый." : "Повтор проверит тот же запрос."));
     } finally {
+      request.active = false;
       if (token === generation.current) setBusy(false);
     }
   };

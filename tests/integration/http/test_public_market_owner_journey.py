@@ -64,6 +64,9 @@ def test_owner_public_market_observation_through_actual_runtime(tmp_path, monkey
         assert "telemetry_snapshot" not in actual
         replay = client.post(path, headers=headers, json=body)
         assert replay.status_code == 200 and replay.json()["observation_id"] == actual["observation_id"], replay.text
+        assert replay.json()["summary"]["observation_replayed"] is True
+        assert replay.json()["summary"]["observed_at"] == actual["summary"]["observed_at"]
+        assert replay.json()["records"] == actual["records"]
         assert len(calls) == 1
         changed = client.post(path, headers=headers, json={**body, "query": "calendar application"})
         assert changed.status_code == 409 and len(calls) == 1

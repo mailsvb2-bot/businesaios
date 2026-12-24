@@ -5,24 +5,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from contracts.platforms.market_intelligence_contract import SOURCE_FAMILIES, normalize_source_family
+from contracts.platforms.market_intelligence_provider_catalog import (
+    MARKET_INTELLIGENCE_ACTION_TO_FAMILY as _ALLOWED_ACTIONS,
+)
 from execution.market_intelligence_models import MarketIntelligenceIngestionRequest
 
 CANON_MARKET_INTELLIGENCE_POLICY = True
 
-_ALLOWED_ACTIONS: dict[str, str] = {
-    'sync_marketplace_catalog': 'marketplace',
-    'sync_ads_library': 'ads_library',
-    'sync_competitor_analytics': 'competitor_analytics',
-    'sync_search_intelligence': 'search_intelligence',
-    'sync_professional_discussions': 'professional_network',
-    'sync_content_publications': 'content_platform',
-    'sync_app_store_intelligence': 'app_store',
-    'sync_review_intelligence': 'review_platform',
-    'crawl_competitor_landing': 'landing_intelligence',
-    'sync_video_platform': 'video_platform',
-    'sync_ads_spy_intelligence': 'ads_spy',
-    'sync_newsletter_intelligence': 'newsletter_intelligence',
-}
 
 _ALLOWED_PROVIDERS: dict[str, tuple[str, ...]] = {
     'marketplace': ('amazon', 'ebay', 'etsy', 'aliexpress', 'wildberries', 'ozon', 'shopify_store', 'woocommerce_store'),

@@ -711,9 +711,13 @@ def _observe_public_market(*, loop, idempotency_store, tenant_id: str, business_
     reservation = idempotency_store.reserve(key=key, owner_id=owner, lease_ttl_seconds=300)
     if reservation.resolution is IdempotencyResolution.REPLAY_COMPLETED:
         recorded = reservation.record.metadata.get("response_payload")
-        if not isinstance(recorded, Mapping) or recorded.get("business_id") != business:
+        if (not isinstance(recorded, Mapping) or recorded.get("business_id") != business
+                or recorded.get("tenant_id") != tenant or recorded.get("query") != query
+                or recorded.get("status") != "verified_observation"
+                or recorded.get("observation_id") != reservation.replay_result_ref
+                or not isinstance(recorded.get("summary"), Mapping)):
             raise PublicMarketReadConflict("public_market_replay_not_available")
-        return dict(recorded)
+        return {**recorded, "summary": {**recorded["summary"], "observation_replayed": True}}
     if reservation.resolution is not IdempotencyResolution.ACCEPTED:
         raise PublicMarketReadConflict(reservation.resolution.value)
     try:
