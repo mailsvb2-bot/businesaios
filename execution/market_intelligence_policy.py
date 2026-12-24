@@ -53,7 +53,21 @@ class MarketIntelligencePolicy:
         records = list(payload.get('records') or []) if isinstance(payload, Mapping) else []
         prices = [float(item.get('price')) for item in records if isinstance(item, Mapping) and item.get('price') is not None]
         ratings = [float(item.get('rating')) for item in records if isinstance(item, Mapping) and item.get('rating') is not None]
+        observation: dict[str, Any] = {}
+        if payload.get('provider') == 'github_open_products':
+            metadata = payload.get('metadata') if isinstance(payload.get('metadata'), Mapping) else {}
+            pages = metadata.get('page_metadata') or []
+            page = pages[0] if isinstance(pages, list) and pages and isinstance(pages[0], Mapping) else {}
+            observation = {
+                'evidence_kind': 'public_repository_activity',
+                'observation_replayed': metadata.get('observation_replayed') is True,
+                'observed_at': page.get('observed_at'),
+                'sample_limited': page.get('sample_limited'),
+                'matching_public_repositories': page.get('matching_public_repositories'),
+                'interpretation': 'developer activity, not buyers, sales or market size',
+            }
         return {
+            **observation,
             'records_count': len(records),
             'avg_price': (sum(prices) / len(prices)) if prices else None,
             'avg_rating': (sum(ratings) / len(ratings)) if ratings else None,

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import asdict
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -10,6 +11,26 @@ from adapters.api.fastapi.router_support import business_owner_scope, json_body
 from application.commerce.phase18_commercial_access import commercial_payment_projection
 
 CANON_PHASE18_COMMERCIAL_OWNER_API = True
+
+
+def qualification_history(purchases, checkout, paid_access, tenant, business, *, now_ms=None, leads=None, orders=None):
+    """Same canonical, read-only qualification evidence used by preview and draft admission."""
+    from advisory.funnel_intelligence.advisory import buyer_qualification_history
+
+    if leads is None:
+        leads = purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
+    if orders is None:
+        orders = [_order_status(purchases, tenant, business, order.order_id, checkout=checkout, paid_access=paid_access)
+                  for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business)
+                  if order.order_kind == "commercial_program"]
+    return buyer_qualification_history(leads, orders, now_ms=now_ms if now_ms is not None else time.time_ns() // 1_000_000,
+        proof_available=checkout is not None, scope={"tenant_id": tenant, "business_id": business})
+
+
+def qualification_draft_current(purchases, checkout, tenant, business, payload):
+    """Fail closed on any changed cohort, plan parameter, scope, or unavailable proof."""
+    return isinstance(payload, dict) and any(payload == {**proposal["payload"], "draft_only": True}
+        for proposal in qualification_history(purchases, checkout, None, tenant, business)["experiment_proposals"])
 
 
 def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, scene_agent=None, event_store=None, paid_access=None, visual_asset_reader=None):
@@ -302,10 +323,14 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         tenant, business = scope(request)
         leads = purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
         statuses: dict[str, int] = {}
+        due, now_ms = {}, time.time_ns() // 1_000_000
         for lead in leads:
             if lead.customer_id and lead.conversation_id and lead.channel:
                 stage = str(lead.status or "new")
                 statuses[stage] = statuses.get(stage, 0) + 1
+                if (lead.lifecycle_status.value == "active" and stage in {"new", "contacted", "qualified", "offer_presented"}
+                        and lead.next_contact_at_ms is not None and lead.next_contact_at_ms <= now_ms):
+                    due[stage] = due.get(stage, 0) + 1
         orders = [
             _order_status(purchases, tenant, business, order.order_id, checkout=checkout, paid_access=paid_access)
             for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business)
@@ -313,14 +338,20 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         ]
         verified = [order for order in orders if order["provider_verified"]]
         gross: dict[str, int] = {}
+        eligible: dict[str, int] = {}
         for order in verified:
             currency = order["currency"]
             gross[currency] = gross.get(currency, 0) + order["paid_minor"]
+            if order["current_payment_eligible"]:
+                eligible[currency] = eligible.get(currency, 0) + order["paid_minor"]
         return {
             "tenant_id": tenant,
             "business_id": business,
             "lead_count": sum(statuses.values()),
-            "stages": statuses,
+            "stages": statuses, "observed_at_ms": now_ms,
+            "buyer_qualification": qualification_history(purchases, checkout, paid_access, tenant, business, now_ms=now_ms, leads=leads, orders=orders),
+            "overdue_followup_by_stage": due, "priority_review_stages": sorted(k for k, v in due.items() if v == max(due.values())),
+            "current_eligible_minor_by_currency": eligible,
             "order_count": len(orders),
             "externally_verified_order_count": len(verified),
             "verified_gross_captured_minor_by_currency": gross,
@@ -328,6 +359,26 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             "net_revenue_not_computed": True,
             "external_payment_proof_required": True,
         }
+
+    @router.get("/business-workspace/commercial/qualification-experiments", tags=["business-workspace"])
+    async def qualification_experiments(request: Request):
+        from application.decisioning.authenticated_command import durable_experiment_owner
+        from core.experiments.repositories.event_store_repository import (
+            EventStoreExperimentRepository,
+            plan_fingerprint,
+        )
+
+        principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle, required_scope="provider_control_plane")
+        actor = str(principal.actor_id or principal.subject or "")
+        if not durable_experiment_owner(event_store, tenant, business, actor):
+            raise HTTPException(403, "experiment_draft_owner_required")
+        plans = EventStoreExperimentRepository(event_store, tenant_id=tenant, business_id=business).list_all()
+        items = [{"experiment_id": plan.experiment_id, "status": plan.status.value, "name": plan.name,
+                  "audience_key": plan.audience_key, "historical_cohort_fingerprint": plan.metadata["historical_cohort_fingerprint"],
+                  "plan_fingerprint": plan_fingerprint(plan)} for plan in plans
+                 if plan.subject_key == "lead" and plan.metadata.get("historical_cohort_fingerprint")
+                 and plan.metrics and plan.metrics[0].metric_key == "canonical_lead_verified_capture_30d"]
+        return {"tenant_id": tenant, "business_id": business, "experiments": items}
 
     @router.post("/business-workspace/commercial/leads/{lead_id}/engagement-review", tags=["business-workspace"])
     async def review_sales_engagement(lead_id: str, request: Request):
@@ -470,6 +521,16 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         except LookupError as exc:
             raise HTTPException(status_code=404, detail="commercial_order_not_found") from exc
 
+    @router.get("/business-workspace/commercial/orders/{order_id}/attribution", tags=["business-workspace"])
+    async def read_order_attribution(order_id: str, request: Request):
+        tenant, business = scope(request)
+        if paid_access is None:
+            raise HTTPException(status_code=503, detail="commercial_attribution_authority_unconfigured")
+        try:
+            return paid_access.outcome_attribution(tenant_id=tenant, business_id=business, order_id=order_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail="commercial_order_not_found") from exc
+
     @router.post("/business-workspace/commercial/orders/{order_id}/checkout", tags=["business-workspace"])
     async def open_checkout(order_id: str, request: Request):
         tenant, business = scope(request)
@@ -525,16 +586,18 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_
     if (invoice.tenant_id != tenant or invoice.business_id != business
             or invoice.total_minor != link["amount_minor"]
             or invoice.currency != link["currency"]
-            or dict(invoice.metadata).get("order_id") != order_id):
+            or dict(invoice.metadata).get("order_id") != order_id
+            or any(invoice.metadata.get(k) != link[k] for k in ("customer_id", "lead_id", "program_id", "offer_id", "catalog_id", "offer_fingerprint"))):
         raise RuntimeError("commercial_invoice_provenance_invalid")
-    opened, verified, current_eligible, readiness_reason = commercial_payment_projection(
+    opened, verified, current_eligible, readiness_reason, observed_at_ms = commercial_payment_projection(
         invoices=purchases.invoices, checkouts=checkout, paid_access=paid_access, order=order, invoice=invoice)
     from config.env_flags import env_bool
     story = {}
     if env_bool("BAI_ORDER_PAYMENT_STORY_ENABLED", False):
         story = {"story": _order_story(order_status=order.lifecycle_status.value, invoice_status=invoice.status.value,
                                        amount_minor=invoice.total_minor, paid_minor=invoice.paid_minor,
-                                       checkout_opened=opened, provider_verified=verified)}
+                                       checkout_opened=opened, provider_verified=verified,
+                                       current_eligible=current_eligible, readiness_reason=readiness_reason)}
     return {
         **story,
         "order_id": order_id, "status": order.lifecycle_status.value,
@@ -543,13 +606,14 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_
         "currency": invoice.currency, "offer_id": link["offer_id"],
         "lead_id": link["lead_id"], "customer_id": link["customer_id"],
         "program_id": link["program_id"],
-        "provider_verified": verified,
+        "provider_verified": verified, "payment_proof_observed_at_ms": observed_at_ms,
         "current_payment_eligible": current_eligible,
         "payment_readiness_reason": readiness_reason,
     }
 
 def _order_story(*, order_status: str, invoice_status: str, amount_minor: int, paid_minor: int,
-                 checkout_opened: bool, provider_verified: bool) -> dict:
+                 checkout_opened: bool, provider_verified: bool,
+                 current_eligible: bool = False, readiness_reason: str = "") -> dict:
     """Read-only canonical order+invoice+PSP history; unverified paid invoices are not revenue."""
     issued = invoice_status in {"issued", "partially_paid", "paid", "void", "credited", "uncollectible"}
     steps = [
@@ -562,7 +626,8 @@ def _order_story(*, order_status: str, invoice_status: str, amount_minor: int, p
     if invoice_status in {"void", "credited", "uncollectible"} or order_status not in {"active", "fulfilled"}:
         state = "closed_without_revenue" if not provider_verified else "reversed"
     elif verified_full:
-        state = "revenue_confirmed"
+        state = ("revenue_confirmed" if current_eligible else
+                 "reversed" if readiness_reason == "payment_reversed_or_disputed" else "needs_reconciliation")
     elif invoice_status == "paid":
         state = "needs_reconciliation"
     elif paid_minor > 0:

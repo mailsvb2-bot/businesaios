@@ -12,6 +12,7 @@ _PUBLIC_ATTRS = {
     "ExperimentPlanBuilder": ("core.experiments.builders.experiment_plan_builder", "ExperimentPlanBuilder"),
     "MetricDirection": ("core.experiments.enums", "MetricDirection"),
     "VariantRole": ("core.experiments.enums", "VariantRole"),
+    "plan_fingerprint": ("core.experiments.repositories.event_store_repository", "plan_fingerprint"),
     "ExperimentResult": ("core.experiments.contracts", "ExperimentResult"),
     "LiveCanaryCoordinator": (
         "runtime.experiments.live_canary",

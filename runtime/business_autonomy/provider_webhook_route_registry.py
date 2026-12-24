@@ -14,6 +14,7 @@ from runtime.business_autonomy.provider_webhook_messaging_bridge import (
 )
 
 CANON_PROVIDER_WEBHOOK_ROUTE_REGISTRY = True
+META_BATCH_PROVIDERS = frozenset({"whatsapp_cloud", "instagram_messaging", "messenger_messaging"})
 
 
 _PROVIDER_HEADERS: Mapping[str, Mapping[str, tuple[str, ...]]] = {
@@ -86,15 +87,9 @@ class ProviderWebhookRouteRegistry:
 
     def extract_many(self, provider: ProviderDefinition, headers: Mapping[str, str], body: bytes) -> tuple[dict[str, Any], ...]:
         raw_payload = self.normalizers.parse_webhook_json(body)
-        if provider.provider_key in {'instagram_messaging', 'messenger_messaging'} and isinstance(raw_payload.get('entry'), list):
-            payloads = [dict(raw_payload, entry=[dict(entry, messaging=[event])])
-                        for entry in raw_payload['entry'] if isinstance(entry, Mapping) and isinstance(entry.get('messaging'), list)
-                        for event in entry['messaging'] if isinstance(event, Mapping)]
-            if payloads:
-                routes = tuple(self._extract(provider, headers, json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()) for payload in payloads)
-                for route in routes:
-                    if len(routes) > 1 and not route['program_private_account']:
-                        route['event_key'] = f"{provider.provider_key}:{route['payload_digest'][:24]}"
+        if provider.provider_key in META_BATCH_PROVIDERS and raw_payload.get('entry'):
+            routes = self._extract_meta_events(provider, headers, raw_payload)
+            if routes:
                 return routes
         if provider.provider_key == 'line_messaging' and isinstance(raw_payload.get('events'), list):
             event_payloads = [dict(raw_payload, events=[event]) for event in raw_payload['events'] if isinstance(event, Mapping)]
@@ -109,14 +104,61 @@ class ProviderWebhookRouteRegistry:
                 return tuple(routes)
         return (self._extract(provider, headers, body),)
 
-    def _extract(self, provider: ProviderDefinition, headers: Mapping[str, str], body: bytes) -> dict[str, Any]:
+    def _extract_meta_events(self, provider, headers, payload):
+        routes = []
+        whatsapp = provider.provider_key == 'whatsapp_cloud'
+        for entry in payload['entry']:
+            changes = entry.get('changes', ()) if whatsapp else ({'value': {'messaging': entry.get('messaging', ())}},)
+            for change in changes:
+                value = change.get('value') or {}
+                account = str((value.get('metadata') or {}).get('phone_number_id') if whatsapp else entry.get('id'))
+                for kind in (('messages', 'statuses') if whatsapp else ('messaging',)):
+                    for event in value.get(kind, ()):
+                        if not isinstance(event, Mapping):
+                            raise ValueError('PROVIDER_INBOUND_RECIPIENT_MISSING')
+                        # Rebatching, reordered contacts, and request headers must not change the event digest.
+                        canonical = json.dumps([account, kind, event], sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
+                        digest = hashlib.sha256(canonical).hexdigest()
+                        if whatsapp:
+                            isolated_value = {k: v for k, v in value.items() if k not in ('messages', 'statuses', 'contacts')}
+                            isolated_value[kind] = [event]
+                            isolated_entry = {**entry, 'changes': [{**change, 'value': isolated_value}]}
+                        else:
+                            isolated_entry = {**entry, 'messaging': [event]}
+                        isolated = json.dumps({**payload, 'entry': [isolated_entry]}, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
+                        route = self._extract(provider, headers, isolated)
+                        message = event if whatsapp else (event.get('message') or event.get('postback') or {})
+                        if not isinstance(message, Mapping):
+                            raise ValueError('PROVIDER_INBOUND_RECIPIENT_MISSING')
+                        native_id = str(message.get('id' if whatsapp else 'mid') or digest)
+                        sender = str((event.get('sender') or {}).get('id') or '') if not whatsapp else ''
+                        # A real outgoing Meta echo belongs to the configured account. A customer
+                        # message marked as an echo is contradictory, not a deliverable message.
+                        if not whatsapp and message.get('is_echo') and sender != account:
+                            raise ValueError('PROVIDER_INBOUND_RECIPIENT_MISSING')
+                        echo = not whatsapp and sender == account
+                        if not whatsapp and message and not echo and event.get('recipient') and str(event['recipient'].get('id') or '') != account:
+                            raise ValueError('PROVIDER_INBOUND_RECIPIENT_MISSING')
+                        if kind == 'statuses' or echo or not message:
+                            route['messaging_ingress'] = {}  # receipt/echo is never a customer message
+                            native_id = digest
+                        route.update(event_key=f'meta:{account}:{kind}:{native_id}', payload_digest=digest, topic=f'meta_{kind}')
+                        routes.append(route)
+        return tuple(routes)
+
+    def envelope_metadata(self, provider: ProviderDefinition, headers: Mapping[str, str], body: bytes) -> dict[str, Any]:
         route = self.describe(provider)
         normalized_headers = {str(k): str(v) for k, v in dict(headers or {}).items()}
         normalized_payload = self.normalizers.normalize_webhook_payload(provider=provider, headers=normalized_headers, body=body)
-        raw_payload = self.normalizers.parse_webhook_json(body)
         event_hint = str(normalized_payload.get('event_key_hint') or '')
         event_key = (event_hint or self._first(normalized_headers, route['event_key_headers'])) if provider.provider_key in {'line_messaging', 'viber_messaging'} else (self._first(normalized_headers, route['event_key_headers']) or event_hint)
-        event_key = event_key or f"{provider.provider_key}:{hashlib.sha256(bytes(body)).hexdigest()[:24]}"
+        digest = hashlib.sha256(bytes(body)).hexdigest()
+        return {'event_key': event_key or f"{provider.provider_key}:{digest[:24]}", 'topic': self._first(normalized_headers, route['topic_headers']) or str(normalized_payload.get('topic') or ''),
+                'source_ref': self._first(normalized_headers, route.get('source_headers', ())) or str(normalized_payload.get('source_ref') or ''), 'resource_id': str(normalized_payload.get('resource_id') or ''), 'payload_digest': digest}
+
+    def _extract(self, provider: ProviderDefinition, headers: Mapping[str, str], body: bytes) -> dict[str, Any]:
+        coordinate = self.envelope_metadata(provider, headers, body)
+        raw_payload = self.normalizers.parse_webhook_json(body)
         ingress = messaging_ingress_to_metadata(resolve_provider_webhook_messaging_ingress(provider=provider, normalized_payload=raw_payload))
         sales_account = ''
         if provider.provider_key == 'vk_messaging' and raw_payload.get('type') == 'message_new':
@@ -129,14 +171,21 @@ class ProviderWebhookRouteRegistry:
             recipient = msg.get('recipient') if isinstance(msg, Mapping) else None
             if isinstance(recipient, Mapping) and recipient.get('chat_type') == 'dialog':
                 sales_account = str(recipient.get('user_id') or '')
+        # HTTP request IDs can change with each provider retry. For native
+        # Telegram and Kakao requests use the verified event/turn identity.
+        native_event_key = ''
+        if provider.provider_key == 'telegram_bot':
+            update = raw_payload.get('update_id')
+            if isinstance(update, int) and not isinstance(update, bool) and update >= 0:
+                native_event_key = str(update)
+        elif provider.provider_key == 'kakaotalk_messaging' and isinstance(raw_payload.get('userRequest'), Mapping):
+            native_event_key = str(ingress.get('transport_message_id') or '')
         program_account, program_event = _private_program_coordinate(provider.provider_key, raw_payload, ingress)
         return {
-            'event_key': program_event or event_key,
+            **coordinate,
+            'event_key': program_event or coordinate['event_key'],
             'program_private_account': program_account,
-            'topic': self._first(normalized_headers, route['topic_headers']) or str(normalized_payload.get('topic') or ''),
-            'source_ref': self._first(normalized_headers, route.get('source_headers', ())) or str(normalized_payload.get('source_ref') or ''),
-            'resource_id': str(normalized_payload.get('resource_id') or ''),
-            'payload_digest': hashlib.sha256(bytes(body)).hexdigest(),
+            'native_event_key': native_event_key,
             'messaging_ingress': ingress,
             'sales_account': sales_account,
             'external_user_ref': ingress.get('external_user_ref') or None,

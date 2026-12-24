@@ -261,7 +261,8 @@ def test_import_refuses_to_mutate_existing_calendar_or_duplicate_donor_slots(tmp
         tool.run(_args(donor, False))
 
 
-def test_verified_donor_booking_reaches_real_scoped_customer_handler(tmp_path, monkeypatch):
+@pytest.mark.parametrize("archive", [False, True])
+def test_verified_donor_booking_reaches_real_scoped_customer_handler(tmp_path, monkeypatch, archive):
     import pytest
 
     from application.organization import OrganizationRegistry
@@ -327,6 +328,20 @@ def test_verified_donor_booking_reaches_real_scoped_customer_handler(tmp_path, m
                             fx, ENV, event_store=store, now_ms=now)
             return fx.sent
 
+        if archive:
+            crm.archive_customer(tenant_id="t1", business_id="target-a", customer_id=record.customer.customer_id)
+            before = facts()
+            assert "Пока пусто" in run("123456789")[0]["text"]
+            assert "Разбор" not in run("123456789", "link_channels", "1")[0]["text"]
+            run("123456789", "cancel", "1")
+            assert facts() == before and _calendar(store)[booked.slot_id].status == "booked"
+            assert not any(m["user_id"] == "123456789" for m in run("100", "dispatch", now=reminder_time))
+            moved = run("100", "reschedule_slot", "1 2027-02-01 16:00")
+            assert not any(m["user_id"] == "123456789" for m in moved)
+            assert "0 из 1" in moved[-1]["text"]
+            updated = _calendar(store)[booked.slot_id]
+            assert updated.status == "booked" and updated.starts_at_ms != booked.starts_at_ms
+            return
         due = run("100", "dispatch", now=reminder_time)
         assert due[0]["user_id"] == "123456789"
         assert due[0]["track_payload"]["step"] == "reminder_sent"
@@ -670,7 +685,8 @@ def _native_record_contact(store, platform, account, business, *, subject="77"):
 
 
 @pytest.mark.parametrize("platform,account", [("vk", "900"), ("max", "901")])
-def test_native_clientplatform_cutover_requires_same_verified_bot_and_client(tmp_path, monkeypatch, platform, account):
+@pytest.mark.parametrize("archive", [False, True])
+def test_native_clientplatform_cutover_requires_same_verified_bot_and_client(tmp_path, monkeypatch, platform, account, archive):
     from core.events.log import EventLog
     from core.policies.telegram.unified_policy import UnifiedTelegramPolicyV3
     from runtime.handler_impl.domains.business_flow_ops import handle_bookings
@@ -757,6 +773,23 @@ def test_native_clientplatform_cutover_requires_same_verified_bot_and_client(tmp
         assert not any(p.get("step") == "reminder_sent" for p in flow_payloads(store, tenant_id="t1", event_type="bookings@v1", business_id="target-a"))
         for wrong in ({"current_account": "999"}, {"business": "target-b"}, {"user": "78"}):
             assert "Пока пусто" in visit("/my_bookings", **wrong)[1][0]["text"]
+        if archive:
+            customer_id = crm.find_by_identity(tenant_id="t1", business_id="target-a", channel=platform, external_subject="77").customer.customer_id
+            crm.archive_customer(tenant_id="t1", business_id="target-a", customer_id=customer_id)
+            assert "Пока пусто" in visit("/my_bookings")[1][0]["text"]
+            assert "Разбор" not in visit("/link_channels 1")[1][0]["text"]
+            visit("/cancel_booking 1")
+            assert _calendar(store)[imported.slot_id].status == "booked"
+            dispatcher.sent.clear()
+            handle_bookings({"tenant_id": "t1", "business_id": "target-a", "user_id": "100", "op": "dispatch"},
+                            dispatcher, ENV, event_store=store, now_ms=due_at)
+            assert not any(m.get("channel") == platform and m.get("user_id") == "77" for m in dispatcher.sent)
+            with monkeypatch.context() as patch:
+                patch.setattr(bk.time, "time", lambda: due_at / 1000)
+                with pytest.raises(RuntimeError, match="booking_reminder_no_longer_eligible"):
+                    bk.validate_approved_reminder(store, "t1", "target-a", platform+"_messaging",
+                                                 {coordinate: "77", "provider_account_id": account}, {**context, "recipient": "77"})
+            return
         assert visit("/cancel_booking 1")[0]["ok"]
         assert _calendar(store)[imported.slot_id].status == "open"
         assert "Пока пусто" in visit("/my_bookings")[1][0]["text"]

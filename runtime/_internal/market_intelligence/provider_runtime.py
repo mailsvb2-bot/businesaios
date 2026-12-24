@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -127,6 +128,8 @@ class ProviderRuntimeFactory:
         schema = self.registry.schema_contract(canonical, operation)
         auth = self.registry.auth_contract(canonical)
         self._validate_payload(payload=payload, schema=schema, request_contract=request_contract)
+        if canonical == 'github_open_products':
+            return self._github_public_search_plan(operation, payload, manifest, request_contract)
         params = self._build_query_params(payload=payload, request_contract=request_contract, auth=auth)
         headers = self._build_headers(auth=auth, request_contract=request_contract)
         body = self._build_body(payload=payload, request_contract=request_contract)
@@ -153,6 +156,8 @@ class ProviderRuntimeFactory:
         )
 
     def normalize_records(self, *, provider: str, operation: str, source_family: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if provider == 'github_open_products':
+            return [self._normalize_github_repository(item, operation) for item in records]
         normalized: list[dict[str, Any]] = []
         for item in records:
             row = dict(item or {})
@@ -192,6 +197,54 @@ class ProviderRuntimeFactory:
                 }
             )
         return normalized
+
+    def _github_public_search_plan(self, operation: str, payload: Mapping[str, Any], manifest: ProviderCapabilityManifest, contract: ProviderRequestContract) -> ProviderRequestPlanV2:
+        # Fixed, anonymous public endpoint: never reuse a tenant's private
+        # GitHub token or send credentials to an operator-overridden host.
+        provider = 'github_open_products'
+        query = _text(payload.get('query'))
+        if not query or len(query) > 240 or payload.get('region') or payload.get('account_ref') or payload.get('subject_url'):
+            raise ProviderRuntimeError('contract_violation', 'public repository search requires a query, not a geographic or private account target', provider=provider)
+        limit = _bounded_positive_int(payload.get('limit'), default=25, upper=100)
+        return ProviderRequestPlanV2(
+            provider=provider, source_family=manifest.source_family, operation=operation,
+            request=HttpRequest(contract.method, f"{contract.base_url}{contract.path}",
+                                params={'q': f'{query} is:public', 'per_page': limit},
+                                headers={'Accept': 'application/vnd.github+json', str(contract.stable_version_header_name): str(contract.stable_version_header_value)},
+                                timeout_seconds=20.0),
+            item_path='items', next_cursor_path='unused', page_size_param='per_page',
+            cursor_param='page', max_pages=1, version=manifest.version, manifest=manifest.as_dict(),
+        )
+
+    def _normalize_github_repository(self, row: Mapping[str, Any], operation: str) -> dict[str, Any]:
+        provider = 'github_open_products'
+        identity = row.get('id')
+        full_name = row.get('full_name')
+        def valid_count(value: object) -> bool:
+            return type(value) is int and value >= 0
+        if (type(identity) is not int or identity <= 0 or not isinstance(full_name, str)
+                or re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+', full_name) is None
+                or row.get('private') is not False or row.get('visibility', 'public') != 'public'
+                or row.get('html_url') != f'https://github.com/{full_name}'
+                or not all(valid_count(row.get(key)) for key in ('stargazers_count', 'forks_count', 'open_issues_count'))
+                or not isinstance(row.get('_observed_at'), str)):
+            raise ProviderRuntimeError('invalid_response', 'invalid public repository observation', provider=provider)
+        return {
+            'provider': provider, 'source_family': 'content_platform', 'external_id': str(identity),
+            'title': full_name, 'body': _text(row.get('description'))[:1000], 'url': row['html_url'],
+            'price': None, 'rating': None, 'currency': None, 'review_count': None,
+            'observed_at': row['_observed_at'], 'updated_at': _text(row.get('updated_at')) or None,
+            'tags': ('public_repository', 'activity_signal'),
+            'evidence': {'kind': 'public_repository_activity', 'operation': operation,
+                         'observed_at': row['_observed_at'], 'not_customer_count': True,
+                         'stars': row['stargazers_count'], 'forks': row['forks_count'],
+                         'open_issues': row['open_issues_count']},
+            'metadata': {'stars': row['stargazers_count'], 'forks': row['forks_count'],
+                         'open_issues': row['open_issues_count'], 'observed_at': row['_observed_at'],
+                         'repository_updated_at': _text(row.get('updated_at')) or None,
+                         'signal_kind': 'public_repository_activity',
+                         'interpretation': 'developer activity, not buyers, sales or market size'},
+        }
 
     def map_transport_error(self, *, provider: str, exc: Exception) -> ProviderRuntimeError:
         if isinstance(exc, HttpTransportError):
@@ -297,10 +350,14 @@ class ProviderRuntimeFactory:
             self.registry.register_alias(alias, provider)
 
         for _provider_key, entry in PROVIDER_CATALOG.items():
+            operations = tuple((entry.metadata or {}).get('operations') or operations_for_family(entry.source_family))
             manifest = ProviderCapabilityManifest(
                 provider=entry.provider,
                 source_family=entry.source_family,
-                supported_operations=operations_for_family(entry.source_family),
+                supported_operations=operations,
+                supports_incremental_sync=entry.provider != "github_open_products",
+                supports_cursoring=entry.provider != "github_open_products",
+                supports_backfill=entry.provider != "github_open_products",
                 compliance_classification=entry.compliance_classification,
                 robots_sensitive=entry.robots_sensitive,
                 terms_sensitive=entry.terms_sensitive,
@@ -320,13 +377,19 @@ class ProviderRuntimeFactory:
                 basic_password_ref=entry.basic_password_ref,
             )
             self.registry.register_auth_contract(auth)
-            for operation in operations_for_family(entry.source_family):
+            for operation in operations:
                 request_contract = self._build_request_contract(entry=entry, operation=operation)
                 schema_contract = self._build_schema_contract(entry=entry, operation=operation)
                 self.registry.register_request_contract(request_contract)
                 self.registry.register_schema_contract(schema_contract)
 
     def _build_request_contract(self, *, entry, operation: str) -> ProviderRequestContract:
+        if entry.provider == 'github_open_products':
+            return ProviderRequestContract(provider=entry.provider, source_family=entry.source_family,
+                                           operation=operation, method='GET', base_url='https://api.github.com',
+                                           path='/search/repositories', page_size_param='per_page', cursor_param='page',
+                                           allowed_query_keys=('query',), required_query_keys=('query',),
+                                           stable_version_header_name='X-GitHub-Api-Version', stable_version_header_value='2022-11-28')
         query_keys = self._allowed_query_keys(entry.source_family, operation)
         required_keys = self._required_query_keys(entry.source_family, operation)
         return ProviderRequestContract(

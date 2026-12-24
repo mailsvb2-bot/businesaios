@@ -49,7 +49,7 @@ from entrypoints.api.request_context import RequestContext
 
 FRONTEND_RELEASE_MANIFEST = Path(__file__).resolve().parents[3] / 'frontend' / 'dist' / 'release-manifest.json'
 
-def register_public_core_routes(*, router, health_handler, handlers, headless_handlers, governance_handlers, business_memory_handlers, governance_advanced_handlers, enforce_public_security, owner_action_draft_projector=None, auth_bundle=None, owner_event_store=None) -> None:
+def register_public_core_routes(*, router, health_handler, handlers, headless_handlers, governance_handlers, business_memory_handlers, governance_advanced_handlers, enforce_public_security, owner_action_draft_projector=None, auth_bundle=None, owner_event_store=None, qualification_draft_guard=None) -> None:
     @router.get('/release-manifest.json', tags=['system'])
     def release_manifest() -> Response:
         if not FRONTEND_RELEASE_MANIFEST.is_file():
@@ -112,6 +112,9 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
             _, tenant, business = business_owner_scope(request=http_request, auth_bundle=auth_bundle, required_scope="provider_control_plane")
             if request.payload.get("draft_only") is not True or not durable_experiment_owner(owner_event_store, tenant, business, request_context.actor_id):
                 raise HTTPException(403, "experiment_draft_owner_required")
+            from contracts.action_budget import qualification_draft_requested
+            if qualification_draft_requested(request.payload) and (qualification_draft_guard is None or not qualification_draft_guard(tenant, business, request.payload)):
+                raise HTTPException(409, "qualification_proposal_stale_or_invalid")
         idempotency_key = http_request.headers.get('x-idempotency-key') or http_request.headers.get('idempotency-key')
         action_id = http_request.headers.get('x-action-id') or http_request.headers.get('action-id')
         result = handlers.execute_action(

@@ -377,6 +377,18 @@ def booking_message_identity(tenant_id, business_id, provider, account, context)
     return hashlib.sha256(json.dumps([tenant_id, business_id, provider, account or "", context], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def inactive_imported_booking_routes(facts, store, tenant, business, now_ms=0):
+    """Keep the occupied appointment, but recheck its imported CRM recipient before disclosure."""
+    from crm.customer_registry import CustomerRegistry
+
+    slots = replay(facts, changes=(transitions := []))
+    links = {new.slot_id: facts[i] for i, step, _, new in transitions if step in {"booking_customer_linked", "booked"}}
+    return {sid for sid, p in links.items() if p["step"] == "booking_customer_linked" and slots[sid].status != "closed" and slots[sid].starts_at_ms > now_ms
+            and (not business or p.get("business_id") != business or not CustomerRegistry.owns_active_identity(store, tenant_id=tenant, business_id=business,
+                customer_id=p["crm_customer_id"], channel=(route := booking_native_route(p["customer_id"]) or ("telegram", "", p["customer_id"]))[0],
+                external_subject=route[2]))}
+
+
 def validate_approved_reminder(store, tenant_id, business_id, provider, payload, context, *, notice=False):
     """Recheck the current booking and verified recipient immediately before external delivery."""
     from application.business_flows import event_channels
@@ -388,7 +400,7 @@ def validate_approved_reminder(store, tenant_id, business_id, provider, payload,
         recipient, revision, owner = context["recipient"], context["revision"], context["customer_id"]
         route = (channel, str(payload.get("provider_account_id") or ""), recipient)
         now = int(time.time()*1000)
-        if slot.revision != revision or payload.get(coordinate) != recipient or payload.get("chat_id") or not business_id or (route[1] and not projection.bookings_business_scope_required()):
+        if slot.slot_id in inactive_imported_booking_routes(facts, store, tenant_id, business_id, now) or slot.revision != revision or payload.get(coordinate) != recipient or payload.get("chat_id") or not business_id or (route[1] and not projection.bookings_business_scope_required()):
             raise ValueError("stale booking message")
         if notice:
             states = {"booked": ("booked", owner), "booking_cancelled": ("open", ""), "slot_rescheduled": ("booked", owner), "slot_edited": ("booked", owner)}

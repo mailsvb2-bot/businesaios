@@ -1,13 +1,5 @@
-from __future__ import annotations
+from interfaces.market_intelligence.base import market_family_connector_type
 
-from dataclasses import dataclass
+ProfessionalNetworkFamilyConnector = market_family_connector_type("ProfessionalNetworkFamilyConnector", "professional_network", module=__name__)
 
-from interfaces.market_intelligence.base import MarketIntelConnectorBase
-
-
-@dataclass
-class ProfessionalNetworkFamilyConnector(MarketIntelConnectorBase):
-    source_family: str = 'professional_network'
-
-
-__all__ = ['ProfessionalNetworkFamilyConnector']
+__all__ = ["ProfessionalNetworkFamilyConnector"]

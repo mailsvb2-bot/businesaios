@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./BusinessIntelligencePanel.css";
 import { buildIntelligenceNextSteps, nextStepReadiness, openNextStepWorkflow } from "./intelligenceNextSteps.js";
 
@@ -67,7 +67,158 @@ function PatternList({ title, items, empty }) {
   return <div className="intelligence-list"><strong>{title}</strong>{items?.length ? <ul>{items.slice(0, 5).map((item) => <li key={String(item)}>{humanText(item)}</li>)}</ul> : <small>{empty}</small>}</div>;
 }
 
-export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunGoal, onPrepareAction, onOpenSurface, onLoadAdCabinet, onSyncAdCabinet, onOpenWorkflow, readinessFacts }) {
+function publicRepoUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.hostname === "github.com" && !url.username && !url.password ? url.href : null;
+  } catch { return null; }
+}
+
+const RESEARCH_FOCUS = {
+  customer_need: "Проверка потребности клиентов",
+  integration_feasibility: "Проверка возможности интеграции",
+  competitive_features: "Сравнение функций продукта"
+};
+export function PublicMarketObservationPanel({ enabled, tenantId, businessId, sessionKey, onObserve, onQualify, onListCandidates }) {
+  const [query, setQuery] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState("");
+  const generation = useRef(0);
+  const pending = useRef(null);
+  const [candidates, setCandidates] = useState([]);
+  const [researchFocus, setResearchFocus] = useState("");
+  const [candidateBusy, setCandidateBusy] = useState(false);
+  const [candidateError, setCandidateError] = useState("");
+  const candidateGeneration = useRef(0);
+
+  const isCandidate = (row) => row?.opportunity?.tenant_id === tenantId
+    && row.opportunity.business_id === businessId && row.opportunity.source_kind === "public_repository_activity"
+    && row.source?.ingress === "public_market_owner_qualification" && row.source.owner_confirmed === true
+    && row.source.observation_id && RESEARCH_FOCUS[row.source.research_focus] && publicRepoUrl(row.source.url);
+  useEffect(() => {
+    const token = ++candidateGeneration.current;
+    setCandidates([]); setResearchFocus(""); setCandidateError(""); setCandidateBusy(false);
+    if (enabled && onListCandidates) {
+      setCandidateBusy(true);
+      onListCandidates().then(value => {
+        if (token !== candidateGeneration.current) return;
+        if (value?.tenant_id !== tenantId || value.business_id !== businessId || !Array.isArray(value.candidates)
+            || value.candidates.some(row => !isCandidate(row))) throw new Error("unverified_candidate_list");
+        setCandidates(value.candidates);
+      }).catch(() => { if (token === candidateGeneration.current) setCandidateError("Список сохранённых тем не подтверждён."); })
+        .finally(() => { if (token === candidateGeneration.current) setCandidateBusy(false); });
+    }
+    return () => { candidateGeneration.current += 1; };
+  }, [tenantId, businessId, sessionKey, enabled]);
+
+  const qualify = async (row) => {
+    if (!enabled || !result || !onQualify || !researchFocus || candidateBusy) return;
+    const token = ++candidateGeneration.current;
+    setCandidateBusy(true); setCandidateError("");
+    try {
+      const saved = await onQualify({query: result.query, observation_key: result.qualificationKey,
+        observation_id: result.observation_id, source_url: row.url, research_focus: researchFocus, confirmed_research_candidate: true});
+      if (token !== candidateGeneration.current) return;
+      if (!isCandidate(saved) || saved.opportunity.stage_key !== "research_candidate"
+          || saved.opportunity.expected_value_minor !== null || saved.opportunity.currency !== null
+          || saved.source.observation_id !== result.observation_id || saved.source.url !== row.url || saved.source.research_focus !== researchFocus)
+        throw new Error("unverified_candidate_save");
+      setCandidates(items => [...items.filter(item => item.opportunity.opportunity_id !== saved.opportunity.opportunity_id), saved]);
+    } catch {
+      if (token === candidateGeneration.current) setCandidateError("Сохранение не подтверждено. Можно повторить без создания дубля.");
+    } finally { if (token === candidateGeneration.current) setCandidateBusy(false); }
+  };
+
+
+  useLayoutEffect(() => {
+    generation.current += 1;
+    pending.current = null;
+    setQuery(""); setConfirmed(false); setResult(null); setError(""); setBusy(false);
+    return () => { generation.current += 1; };
+  }, [tenantId, businessId, sessionKey, enabled]);
+
+  const changeQuery = (event) => {
+    generation.current += 1;
+    pending.current = null;
+    setQuery(event.target.value); setResearchFocus(""); setConfirmed(false); setResult(null); setError(""); setBusy(false);
+  };
+  const submit = async (event) => {
+    event.preventDefault();
+    if (!enabled || !confirmed || busy || !onObserve || query.trim().length < 3) return;
+    const requestedQuery = query.trim().replace(/\s+/g, " ");
+    if (pending.current?.active) return;
+    if (pending.current?.query !== requestedQuery) pending.current = {query: requestedQuery, key: crypto.randomUUID()};
+    const request = pending.current;
+    request.active = true;
+    const token = ++generation.current;
+    setBusy(true); setError(""); setResult(null);
+    try {
+      const observed = await onObserve({ query: requestedQuery, confirmed_public_query: true }, request.key);
+      if (token !== generation.current) return;
+      if (observed?.status !== "verified_observation" || observed?.provider !== "github_open_products"
+          || observed.tenant_id !== tenantId || observed.business_id !== businessId || observed.query !== requestedQuery
+          || typeof observed.observation_id !== "string" || !observed.observation_id
+          || observed.commercial_action_executed !== false || observed.ad_spend !== false
+          || observed.summary?.evidence_kind !== "public_repository_activity"
+          || !observed.summary?.observed_at || !Array.isArray(observed.records)) {
+        throw new Error("unverified_market_observation");
+      }
+      pending.current = null;
+      setResult({...observed, qualificationKey: request.key});
+    } catch (failure) {
+      if (token !== generation.current) return;
+      // A transport failure can mean the observation was already saved. Retry
+      // the same request; a new occurrence requires a confirmed outcome.
+      const terminal = failure?.httpStatus === 422 || (failure?.httpStatus === 409 && failure?.message === "rejected_terminal_failed");
+      if (terminal) pending.current = null;
+      setError("Источник не подтвердил наблюдение. Новые факты не показаны. " + (terminal ? "Запрос завершён без результата; можно начать новый." : "Повтор проверит тот же запрос."));
+    } finally {
+      request.active = false;
+      if (token === generation.current) setBusy(false);
+    }
+  };
+
+  return <article className="intelligence-card public-market-card" aria-labelledby="public-market-title">
+    <div><p className="eyebrow">Автономный коммерческий рост · источники</p><h3 id="public-market-title">Наблюдение за открытыми продуктами</h3></div>
+    <p className="muted-text">Бесплатное чтение публичного поиска GitHub. Оно показывает активность разработчиков и открытые продукты, а не число покупателей, продажи, прибыль или размер рынка. Реклама и сообщения не запускаются.</p>
+    <form className="public-market-form" onSubmit={submit}>
+      <label>Публичная тема поиска<input value={query} onChange={changeQuery} maxLength={120} placeholder="Например, appointment scheduling" disabled={!enabled || busy || candidateBusy} /></label>
+      <label className="public-market-confirm"><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} disabled={!enabled || busy} /> В теме нет персональных данных или конфиденциальной информации бизнеса.</label>
+      <button className="primary small" type="submit" disabled={!enabled || !confirmed || busy || candidateBusy || query.trim().length < 3}>{busy ? "Читаем источник…" : "Получить рыночные наблюдения"}</button>
+    </form>
+    {error ? <p className="error-box inline-error" role="alert">{error}</p> : null}
+    {result ? <div className="public-market-result" aria-live="polite">
+      <strong>Подтверждённое наблюдение · GitHub</strong>
+      <small>Время источника: {result.summary.observed_at}{result.summary.observation_replayed ? " · сохранённый результат" : ""}</small>
+      <span>Найдено публичных репозиториев: {metric(result.summary.matching_public_repositories)}. Показано: {result.records.length}{result.summary.sample_limited ? " (ограниченная выборка)" : ""}.</span>
+      {onQualify && result.records.length ? <label>Цель проверки
+        <select value={researchFocus} disabled={!enabled || candidateBusy} onChange={event => setResearchFocus(event.target.value)}>
+          <option value="">Выберите цель</option>{Object.entries(RESEARCH_FOCUS).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
+        </select></label> : null}
+      {result.records.length ? <ul>{result.records.map((row, i) => <li key={row.url || i}>
+        {publicRepoUrl(row.url) ? <a href={publicRepoUrl(row.url)} target="_blank" rel="noreferrer">{row.title}</a> : <strong>{row.title}</strong>}
+        {row.description ? <p>{row.description}</p> : null}<small>Звёзды: {metric(row.stars)} · форки: {metric(row.forks)}</small>
+        {onQualify && publicRepoUrl(row.url) ? <div><button type="button" className="secondary small"
+          disabled={!enabled || candidateBusy || !researchFocus || candidates.some(item => item.source.observation_id === result.observation_id && item.source.url === row.url && item.source.research_focus === researchFocus)}
+          onClick={() => qualify(row)}>Сохранить для проверки</button></div> : null}
+      </li>)}</ul> : <p>Источник подтвердил пустую выборку. Это не означает отсутствия спроса.</p>}
+    </div> : null}
+    {candidateError ? <p className="error-box inline-error" role="alert">{candidateError}</p> : null}
+    {candidates.length ? <div className="public-market-result" aria-live="polite">
+      <strong>Сохранённые темы для проверки</strong>
+      <p className="muted-text">Это направления исследования по выбору владельца, не лиды и не прогноз выручки. Следующий шаг — проверить потребность клиентов независимо от GitHub.</p>
+      <ul>{candidates.map(item => <li key={item.opportunity.opportunity_id}>
+        <a href={publicRepoUrl(item.source.url)} target="_blank" rel="noreferrer">{item.source.title}</a>
+        <p>{RESEARCH_FOCUS[item.source.research_focus]} · {item.source.query} · {item.source.observed_at}</p>
+        <small>{item.opportunity.lifecycle_status === "active" && item.opportunity.stage_key === "research_candidate" ? "Тема сохранена" : "Статус изменён"} · не подтверждена коммерчески</small>
+      </li>)}</ul>
+    </div> : null}
+  </article>;
+}
+
+export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunGoal, onPrepareAction, onOpenSurface, onLoadAdCabinet, onSyncAdCabinet, onOpenWorkflow, readinessFacts, marketObservation }) {
   const [snapshot, setSnapshot] = useState({ analytics: null, memory: null, recentRuns: [], errors: [] });
   const [loading, setLoading] = useState(Boolean(enabled));
   const [loadError, setLoadError] = useState("");
@@ -188,6 +339,8 @@ export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunG
       {snapshot.errors.length ? <div className="intelligence-warning" role="status">Часть данных сейчас недоступна: {snapshot.errors.join(", ")}. Доступные факты показаны ниже.</div> : null}
       {loading && !snapshot.analytics && !snapshot.memory ? <div className="loading-box">Собираем факты из канонических данных бизнеса…</div> : null}
 
+      {marketObservation ? <PublicMarketObservationPanel enabled={enabled} {...marketObservation} /> : null}
+
       <article className="money-cockpit" aria-labelledby="business-money-title">
         <div className="money-cockpit-head"><div><p className="eyebrow">Деньги</p><h3 id="business-money-title">Денежные факты</h3></div><span>Последние {revenueWindowDays} дней</span></div>
         <p className="muted-text">Здесь только успешные и неуспешные события покупки из существующей Business Analytics. Денежную сумму показываем лишь при строгом amount_minor + currency. Это не банковский баланс и не бухгалтерский P&amp;L.</p>
@@ -268,6 +421,10 @@ export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunG
 export function OwnerStartDashboard({ enabled, onLoad, inquiries, pendingApprovals, channelErrors, channelsNeedingAction, onOpenStep, onSyncAdSpend }) {
   const [facts, setFacts] = useState({ analytics: null, aiBudget: null });
   const [syncNote, setSyncNote] = useState("");
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [readRevision, setReadRevision] = useState(0);
+  const scopeGeneration = useRef(0);
+  useEffect(() => { scopeGeneration.current++; setSyncBusy(false); setSyncNote(""); return () => { scopeGeneration.current++; }; }, [enabled, onLoad]);
   const [loading, setLoading] = useState(Boolean(enabled));
   useEffect(() => {
     let cancelled = false;
@@ -277,7 +434,7 @@ export function OwnerStartDashboard({ enabled, onLoad, inquiries, pendingApprova
       .catch(() => { if (!cancelled) setFacts({ analytics: null, aiBudget: null }); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [enabled, onLoad]);
+  }, [enabled, onLoad, readRevision]);
   const business = facts.analytics?.business || {};
   const revenue = business.revenue || {};
   const meta = business.metadata || {};
@@ -287,15 +444,23 @@ export function OwnerStartDashboard({ enabled, onLoad, inquiries, pendingApprova
   const today = Array.isArray(facts.aiBudget?.periods) ? facts.aiBudget.periods.find((row) => row.period === "day") : null;
   const nextStep = buildIntelligenceNextSteps(business.diagnosis?.reasons || [])[0] || null;
   // P3-38: ad spend only from cabinet readouts recorded by the executor; owner-entered numbers are never shown here.
-  const adSpend = facts.adSpend?.status === "confirmed" ? facts.adSpend : null;
+  const adSpend = ["confirmed", "incomplete"].includes(facts.adSpend?.status) ? facts.adSpend : null;
   const adSpendText = adSpend ? Object.entries(adSpend.totals_minor || {}).map(([cur, minor]) => moneyFromMinor(Number(minor), cur)).join(" + ") : "";
   const syncAdSpend = async () => {
-    if (!onSyncAdSpend || !facts.adSpend?.sync_action) return;
+    if (!onSyncAdSpend || !facts.adSpend?.sync_action || syncBusy) return;
+    const generation = scopeGeneration.current;
+    setSyncBusy(true);
     try {
       const outcome = await onSyncAdSpend(facts.adSpend.sync_action);
-      setSyncNote(outcome?.ok === true || String(outcome?.status || "").toLowerCase() === "ok" ? "Запрос к кабинету выполнен. Обновите сводку." : "Кабинет не ответил подтверждёнными данными.");
+      if (generation !== scopeGeneration.current) return;
+      const status = String(outcome?.status || "").toLowerCase();
+      setSyncNote(["accepted", "queued", "ok"].includes(status) || outcome?.ok === true
+        ? "Запрос принят. Расход подтверждает только сохранённый ответ кабинета." : "Кабинет не ответил подтверждёнными данными.");
+      setReadRevision(value => value + 1);
     } catch {
-      setSyncNote("Не удалось запросить кабинет.");
+      if (generation === scopeGeneration.current) setSyncNote("Не удалось запросить кабинет.");
+    } finally {
+      if (generation === scopeGeneration.current) setSyncBusy(false);
     }
   };
   const known = (value) => (value === null || value === undefined || !Number.isFinite(Number(value)) ? "—" : metric(value));
@@ -306,9 +471,10 @@ export function OwnerStartDashboard({ enabled, onLoad, inquiries, pendingApprova
         <article><small>Новые обращения</small><strong>{known(inquiries)}</strong><span>{inquiries === null || inquiries === undefined ? "центр сообщений выключен или недоступен" : "входящие из журнала сообщений"}</span></article>
         <article><small>Продажи</small><strong>{known(revenue.purchase_success_count)}</strong><span>{amountReady ? moneyFromMinor(Number(meta.revenue_minor_total), currency) : "сумма только при строгих minor units"}</span></article>
         <article><small>Расходы</small><strong>{today && Number.isFinite(Number(today.spent_tokens)) ? `${metric(today.spent_tokens)} ток.` : "—"}</strong><span>{today ? "ИИ сегодня; рекламный расход без подтверждённого источника не показываем" : "нет подтверждённого источника расходов"}</span></article>
-        {facts.adSpend ? <article><small>Реклама (из кабинета)</small><strong>{adSpend ? adSpendText : "—"}</strong>
-          <span>{adSpend ? `${adSpend.date_from} — ${adSpend.date_to}, кампаний: ${adSpend.campaigns}` : "нет подтверждённых данных кабинета"}</span>
-          {facts.adSpend.sync_action ? <button type="button" className="ghost small" onClick={syncAdSpend}>Обновить из кабинета</button> : null}
+        {facts.adSpend ? <article><small>Реклама (из кабинета)</small><strong>{adSpendText || "—"}</strong>
+          <span>{adSpend?.status === "incomplete" ? "Неполные данные: показан только последний подтверждённый расход; требуется сверка" : adSpend ? `${adSpend.date_from} — ${adSpend.date_to}, кампаний: ${adSpend.campaigns}` : "нет подтверждённых данных кабинета"}</span>
+          {facts.adSpend.sync_action ? <button type="button" className="ghost small" disabled={syncBusy} onClick={syncAdSpend}>Обновить из кабинета</button> : null}
+          <button type="button" className="ghost small" disabled={loading} onClick={() => setReadRevision(value => value + 1)}>Перечитать подтверждённые расходы</button>
           {syncNote ? <span role="status">{syncNote}</span> : null}</article> : null}
         {facts.lessons ? <article><small>Пройдено уроков</small><strong>{known(facts.lessons.lessons_completed)}</strong>
           <span>учеников: {known(facts.lessons.learners)} · по каноническим событиям</span></article> : null}

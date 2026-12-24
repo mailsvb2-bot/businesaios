@@ -478,11 +478,11 @@ def booking_reply(send, body, effects, env, event_store, text, change=None, mark
         if not (effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
                 user_id=user, event_type="bookings@v1", payload={**change, "tenant_id": tenant, "user_id": user, **({"business_id": business} if business else {})}) or {}).get("ok"):
             return {"ok": False, "reason": "booking_change_not_recorded"}
-        latest = bk.replay(projection.bookings_facts(projection.flow_payloads(event_store, tenant_id=tenant, event_type="bookings@v1"), business_id=business, strict_scope=bool(change.get("partner_id"))))
+        latest = bk.replay(latest_facts := projection.bookings_facts(projection.flow_payloads(event_store, tenant_id=tenant, event_type="bookings@v1"), business_id=business, strict_scope=bool(change.get("partner_id"))))
         if step in {"booked", "booking_cancelled"}:
             slot = latest.get(change["slot_id"])
             expected = (change["customer_id"], "booked") if step == "booked" else ("", "open")
-            if not slot or (slot.customer_id, slot.status, slot.revision) != (*expected, change["revision"]):
+            if not slot or (slot.customer_id, slot.status, slot.revision) != (*expected, change["revision"]) or change["slot_id"] in bk.inactive_imported_booking_routes(latest_facts, event_store, tenant, business):
                 from core.ux.unified_messenger_menu import customer_booking_menu
                 return send("📅 Запись изменилась. Откройте актуальное расписание.", markup=customer_booking_menu())
             if body.get("_booking_native"):
@@ -490,9 +490,10 @@ def booking_reply(send, body, effects, env, event_store, text, change=None, mark
         elif step in {"slot_edited", "slot_rescheduled", "series_rescheduled"}:
             if any(latest.get(new.slot_id) != new for _, new in moved) or (step == "slot_edited" and not bk.edit_readback_matches(latest, change)):
                 return send("📅 Расписание изменилось. Откройте актуальный список; уведомления не отправлены.")
+            blocked = bk.inactive_imported_booking_routes(latest_facts, event_store, tenant, business)
             recipients = [(old, new) for old, new in moved if old.status == "booked" and old.customer_id]
             accepted = sum(bool((push(en.schedule_change_text(old, new, tz), old.customer_id,
-                notice=dict(step="slot_rescheduled" if old.starts_at_ms != new.starts_at_ms else "slot_edited", slot_id=new.slot_id, customer_id=old.customer_id, revision=new.revision)) or {}).get("ok")) for old, new in recipients)
+                notice=dict(step="slot_rescheduled" if old.starts_at_ms != new.starts_at_ms else "slot_edited", slot_id=new.slot_id, customer_id=old.customer_id, revision=new.revision)) or {}).get("ok")) for old, new in recipients if old.slot_id not in blocked)
             text += f"\nУведомления подтверждены провайдером: {accepted} из {len(recipients)}." if recipients else ""
         change = None
     return send(text, change, markup)

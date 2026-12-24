@@ -11,6 +11,7 @@ from runtime.experiments import (
     VariantRole,
     build_experiment,
     build_experiments_service,
+    plan_fingerprint,
     validate_prefixed_id,
 )
 
@@ -128,7 +129,6 @@ def handle_create_experiment(payload: dict, effects, env, *, event_store):
         event_store=event_store, tenant_id=tenant_id, business_id=business_id
     )
     active = service.register_experiment(plan, activate=not draft_only)
-    from core.experiments.repositories.event_store_repository import plan_fingerprint
 
     return {
         "ok": True,

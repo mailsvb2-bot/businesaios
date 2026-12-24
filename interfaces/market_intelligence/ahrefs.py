@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
+from interfaces.market_intelligence.base import market_connector_type
 from interfaces.market_intelligence.competitor_analytics_family import CompetitorAnalyticsFamilyConnector
 
+AhrefsConnector = market_connector_type("AhrefsConnector", "ahrefs", CompetitorAnalyticsFamilyConnector, module=__name__)
 
-@dataclass
-class AhrefsConnector(CompetitorAnalyticsFamilyConnector):
-    connector_name: str = 'ahrefs'
-    connector_id: str = 'ahrefs'
-    provider_key: str = 'ahrefs'
-    version: str = 'v1'
-
-
-__all__ = ['AhrefsConnector']
+__all__ = ["AhrefsConnector"]

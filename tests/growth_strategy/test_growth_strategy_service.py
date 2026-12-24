@@ -5,15 +5,15 @@ import time
 from pathlib import Path
 
 from contracts.event_store import canonical_business_event_contract
-from core.llm.budget import BudgetCaps, EventStoreDailyTokenBudget
-from core.llm.contracts import LLMUsage
-from runtime.llm import AccountedSyncGateway, LLMAgent, LLMAgentConfig
-from runtime.platform.event_store.memory_event_store import MemoryEventStore
 from core.growth.strategy import backlog_store as growth_backlog_store
 from core.growth.strategy.contracts import GROWTH_PARTNERSHIP_VISIBILITY_NOTE, GrowthGoalV1
 from core.growth.strategy.service import GrowthStrategyService
 from core.growth.strategy.signals import build_signals
+from core.llm.budget import BudgetCaps, EventStoreDailyTokenBudget
+from core.llm.contracts import LLMUsage
 from runtime.handler_impl.growth_strategy_generate import _render_plan, _visible_hypotheses
+from runtime.llm import AccountedSyncGateway, LLMAgent, LLMAgentConfig
+from runtime.platform.event_store.memory_event_store import MemoryEventStore
 from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
 
 
@@ -507,3 +507,37 @@ def test_growth_accounting_failures_never_fall_back_to_unaccounted_plan(tmp_path
                     n=2,
                 )
             assert service.backlog(tenant_id="t1", business_id="business-a", limit=20) == ()
+
+
+def test_growth_uses_real_sales_pipeline_cohort_not_shadow_telemetry(tmp_path):
+    now = int(time.time() * 1000)
+    day = 86_400_000
+    with SqliteEventStore(str(tmp_path / "commercial.db")) as store:
+        def add(kind, payload, *, ts=now - 1000, business="b1", tenant="t1"):
+            store.append_event({"tenant_id": tenant, "timestamp_ms": ts, "user_id": "operator",
+                                "event_type": kind, "payload": {"business_id": business, **payload}})
+
+        add("sales_pipeline@v1", {"step": "lead_added", "lead_id": "old"}, ts=now - 1000 * day)
+        add("sales_pipeline@v1", {"step": "lead_inbound", "lead_id": "old", "source": "vk"})
+        for lid in ("one", "two", "three", "open"):
+            add("sales_pipeline@v1", {"step": "lead_inbound", "lead_id": lid, "source": "vk"})
+            add("sales_pipeline@v1", {"step": "lead_event", "lead_id": lid, "stage": "qualified"})
+            if lid != "open":
+                add("sales_pipeline@v1", {"step": "lead_event", "lead_id": lid, "stage": "lost"})
+        add("sales_pipeline@v1", {"step": "lead_inbound", "lead_id": "foreign"}, business="b2")
+        add("sales_pipeline@v1", {"step": "lead_inbound", "lead_id": "other-tenant"}, tenant="t2")
+        add("sales_qualified", {"lead_id": "one", "source": "telegram"})
+        add("purchase_completed@v1", {"amount_minor": 8000, "customer_id": "unknown"}, business="b2")
+        signals = build_signals(store, tenant_id="t1", business_id="b1", limit=1)
+        funnel = signals.sales_funnel
+        assert funnel["basis"] == "sales_pipeline"
+        assert funnel["total"]["discovered"] == 4 and funnel["total"]["lost"] == 3
+        assert funnel["total"]["won"] == 0
+        assert funnel["loss_stages"]["qualified"] == 3
+        assert sum(funnel["loss_stages"].values()) == 3
+        assert funnel["by_source"][0]["source"] == "vk"
+        assert signals.revenue_today_minor == 0
+        plan = GrowthStrategyService(event_store=store, llm=None).generate_backlog(
+            tenant_id="t1", business_id="b1", user_id="operator",
+            decision_id="growth-d", correlation_id="growth-c", n=3)
+        assert plan.signals.sales_funnel["loss_stages"]["qualified"] == 3

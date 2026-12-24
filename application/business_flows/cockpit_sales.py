@@ -8,6 +8,7 @@ from typing import Any
 from application.business_flows import sales as sl
 from application.business_flows import sales_followups as sf
 from application.business_flows.customer_timeline import customer_ref
+from core.growth.strategy.signals import SALES_STAGES, loss_stages, pipeline_states
 
 CANON_COCKPIT_SALES = True
 S = sl.Stage
@@ -277,7 +278,7 @@ def choose(sources: list[dict[str, Any]], requested: str = "") -> dict[str, Any]
 
 
 # --- Funnel (P1-19): one normalized stage ladder over every source ------------
-STAGES = ("discovered", "engaged", "need_known", "qualified", "offer_presented", "checkout", "won")
+STAGES = SALES_STAGES
 STALE_AFTER_MS = 14 * 86_400_000
 # Per-provider stage read model: provider stage key -> normalized stage (or "lost").
 STAGE_MAPS: dict[str, dict[str, str]] = {
@@ -309,38 +310,14 @@ def _funnel(reached: dict[str, int], *, won: int, lost: int, stale: int, open_: 
 
 def pipeline_funnel(rows: list[tuple[int, Mapping[str, Any]]], *, now_ms: int) -> dict[str, Any] | None:
     """Channel pipeline funnel from sales_pipeline@v1 facts: the highest stage each lead really reached."""
-    rank = {s: i for i, s in enumerate(STAGES)}
-    best: dict[str, int] = {}
-    final: dict[str, str] = {}
-    last: dict[str, int] = {}
-    for ts, p in rows:
-        lid, step = str(p.get("lead_id") or ""), p.get("step")
-        if not lid:
-            continue
-        if step in ("lead_added", "lead_inbound"):
-            best.setdefault(lid, rank["engaged"] if step == "lead_inbound" else 0)
-            final.setdefault(lid, "open")
-        if lid not in best:
-            continue
-        last[lid] = max(last.get(lid, 0), int(ts))
-        if step == "lead_inbound":
-            best[lid] = max(best[lid], rank["engaged"])
-        elif step == "lead_event":
-            stage = str(p.get("stage") or "")
-            if stage == "lost":
-                final[lid] = "lost"
-            elif stage in rank:
-                best[lid] = max(best[lid], rank[stage])
-                final[lid] = "won" if stage == "won" else "open"
-        elif step == "lead_reopened":
-            final[lid] = "open"
-    if not best:
+    states = pipeline_states(rows)
+    if not states:
         return None
-    reached = {s: sum(1 for b in best.values() if b >= i) for i, s in enumerate(STAGES)}
-    open_ids = [lid for lid, f in final.items() if f == "open"]
-    return _funnel(reached, won=sum(f == "won" for f in final.values()), lost=sum(f == "lost" for f in final.values()),
-                   stale=sum(1 for lid in open_ids if now_ms - last.get(lid, 0) > STALE_AFTER_MS),
-                   open_=len(open_ids), unmapped=0, basis="highest_stage_reached")
+    reached = {s: sum(rank >= i for rank, *_ in states.values()) for i, s in enumerate(STAGES)}
+    finals = [final for _, final, _, _ in states.values()]
+    return {**_funnel(reached, won=finals.count("won"), lost=finals.count("lost"),
+                   stale=sum(final == "open" and now_ms - last > STALE_AFTER_MS for _, final, _, last in states.values()),
+                   open_=finals.count("open"), unmapped=0, basis="highest_stage_reached"), "loss_stages": loss_stages(states.values())}
 
 
 def deal_funnel(deals: list[Any], *, provider_key: str, now_ms: int) -> dict[str, Any] | None:

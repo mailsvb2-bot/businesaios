@@ -17,7 +17,8 @@ def test_owner_workspace_connects_existing_analytics_memory_and_decisioncore() -
     assert '/business-memory/summary' in app
     assert '/business-memory/recent-runs' in app
     assert '/goals/execute' in app
-    assert 'key={data.business_id}' in app
+    assert 'key={`${data.tenant_id}:${data.business_id}:${data.user_id}`}' in app
+    assert '[tenantId, businessId, sessionKey, enabled]' in panel
     assert 'Promise.allSettled' in app
     assert all(token in panel for token in ("Что происходит и что делать дальше", "Что BusinessAIOS помнит", "Дайте системе цель обычными словами"))
 

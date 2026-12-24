@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, make_dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from contracts.platforms.market_intelligence_contract import (
@@ -10,6 +10,7 @@ from contracts.platforms.market_intelligence_contract import (
     MarketIntelligenceTarget,
 )
 from contracts.platforms.market_intelligence_provider_catalog import FAMILY_OPERATIONS as _OPERATION_MAP
+from contracts.platforms.market_intelligence_provider_catalog import PROVIDER_FAMILY_MAP
 from interfaces.common.auth_session import AuthSession
 from interfaces.common.base_connector import BaseConnector
 from interfaces.common.connector_capabilities import ConnectorCapabilities
@@ -417,11 +418,12 @@ class MarketIntelConnectorBase(BaseConnector):
                     rating=item.get('rating'),
                     currency=_safe_text(item.get('currency')),
                     evidence=_safe_dict(item.get('evidence')),
-                    metadata={**_safe_dict(item.get('metadata')), 'source_payload': dict(item)},
+                    metadata={**_safe_dict(item.get('metadata')),
+                              **({'source_payload': dict(item)} if self.provider_key != 'github_open_products' else {})},
                     tags=_normalize_tags(item.get('tags'), defaults=(self.source_family, self.provider_key)),
                 )
             )
-        if not records:
+        if not records and self.provider_key != 'github_open_products':
             records.append(
                 MarketIntelligenceRecord(
                     source_family=self.source_family,
@@ -442,7 +444,9 @@ class MarketIntelConnectorBase(BaseConnector):
             records=tuple(records),
             cursor=_safe_text(normalized_raw.get('cursor')),
             summary={'records_count': len(records), 'provider_status': str(normalized_raw.get('status') or 'ok'), 'requested_limit': target.limit},
-            metadata={'source_payload_keys': sorted(str(key) for key in payload), 'provider_metadata': _safe_dict(normalized_raw.get('metadata'))},
+            metadata={'source_payload_keys': sorted(str(key) for key in payload), 'provider_metadata': _safe_dict(normalized_raw.get('metadata')),
+                      **({'observation_replayed': normalized_raw.get('code') == 'replay_hit',
+                          'page_metadata': _safe_list(normalized_raw.get('page_metadata'))} if self.provider_key == 'github_open_products' else {})},
         )
 
     def _to_result(
@@ -465,3 +469,22 @@ class MarketIntelConnectorBase(BaseConnector):
 
 
 __all__ = ['CANON_MARKET_INTELLIGENCE_BASE', 'MarketIntelConnectorBase', 'ProviderClientProtocol']
+
+def market_family_connector_type(name: str, family: str, *, module: str):
+    """Build the public named dataclass from the single family contract."""
+    if family not in _OPERATION_MAP:
+        raise ValueError(f"unknown market intelligence family: {family}")
+    result = make_dataclass(name, [("source_family", "str", family)], bases=(MarketIntelConnectorBase,))
+    result.__module__ = module
+    return result
+
+
+def market_connector_type(name: str, provider: str, family_type, *, module: str, provider_key: str | None = None):
+    """Keep constructor and import identity while deriving all provider defaults from one key."""
+    if PROVIDER_FAMILY_MAP[provider] != family_type.__dataclass_fields__["source_family"].default:
+        raise ValueError(f"provider/family mismatch: {provider}")
+    fields = [("connector_name", "str", provider), ("connector_id", "str", provider),
+              ("provider_key", "str", provider_key or provider)]
+    result = make_dataclass(name, [*fields, ("version", "str", "v1")], bases=(family_type,))
+    result.__module__ = module
+    return result

@@ -17,7 +17,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from application.decisioning.decision_command import DecisionCommand
-from contracts.action_budget import EXPERIMENT_DRAFT_FIELDS
+from contracts.action_budget import allowed_experiment_draft, qualification_draft_requested
 from core.users.read_model import USER_TIMEZONE_SETTING_KEY
 from entrypoints.api.request_context import RequestContext
 from kernel.decisioning.route_contract import EXPECTED_ISSUER_ID, DecisionRouteViolation
@@ -182,7 +182,7 @@ def authorize_authenticated_command(decision, *, event_store=None):
     proof = meta.get("authenticated_command") or {}
     actor, business = body.get("actor_id"), body.get("business_id")
     return (decision.action == "create_experiment@v1" and decision.policy_id == "authenticated-api-command@v1"
-            and body.get("draft_only") is True and not set(body) - EXPERIMENT_DRAFT_FIELDS
+            and body.get("draft_only") is True and allowed_experiment_draft(body)
             and actor == meta.get("actor_id") == proof.get("subject") and proof.get("source") == "authenticated_api"
             and business == proof.get("business_id") and "owner" in meta.get("role_ids", [])
             and durable_experiment_owner(event_store, body.get("tenant_id"), business, actor))
@@ -192,6 +192,10 @@ def verify_experiment_draft(store, tenant, business, actor, body, details):
     from core.experiments.repositories.event_store_repository import EventStoreExperimentRepository, plan_fingerprint
 
     plan = EventStoreExperimentRepository(store, tenant_id=tenant, business_id=business).get(details.get("experiment_id", ""))
+    if plan is not None and qualification_draft_requested(body) and (plan.experiment_id != body.get("experiment_id") or plan.subject_key != body.get("subject_key")
+                or plan.audience_key != body.get("audience_key") or any(plan.metadata.get(k) != v for k, v in body["metadata"].items())
+                or [{"name": v.name, "role": v.role.value, "traffic_share": v.traffic_share} for v in plan.variants] != body["variants"]):
+        return False
     return (plan is not None and plan.status.value == details.get("experiment_status") == "draft"
             and plan.metadata.get("decision_id") == details.get("decision_id")
             and plan.metadata.get("correlation_id") == details.get("correlation_id")

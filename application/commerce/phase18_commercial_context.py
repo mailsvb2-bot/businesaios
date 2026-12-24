@@ -164,7 +164,7 @@ class CommercialJourneyContextReader:
                     or invoice.total_minor != ref["amount_minor"]
                     or invoice.currency != ref["currency"]):
                 raise RuntimeError("commercial_context_order_invoice_mismatch")
-            opened, verified, eligible, readiness_reason = commercial_payment_projection(
+            opened, verified, eligible, readiness_reason, _ = commercial_payment_projection(
                 invoices=self._invoices, checkouts=self._checkouts, paid_access=self._paid_access, order=order, invoice=invoice)
             delivery_verified = order.lifecycle_status.value == "fulfilled" and bound_fulfilment_receipt(
                 self._programs, ref.get("fulfilment_evidence"), tenant_id=tenant_id, business_id=business_id,

@@ -72,7 +72,7 @@ Output format:
 ]
 
 Rules:
-- Be concrete and testable.
+- Be concrete and testable; use sales_funnel.loss_stages for investigation, not causal claims or verified payments; an unavailable/legacy basis is not a measured zero.
 - Prefer actions executable through supported messaging channels: {_SUPPORTED_MESSAGING_CHANNELS}; Ads are also supported.
 - Use signals.top_channels when available; Telegram is supported but not assumed.
 - Avoid vague advice like "improve marketing".

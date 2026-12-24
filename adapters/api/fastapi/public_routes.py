@@ -164,6 +164,7 @@ def register_public_api_routes(
     # perimeter/owner-session routes also support minimal containers.
     store_accessor = getattr(dependency_container, "canonical_business_event_store", None)
     canonical_store = store_accessor() if callable(store_accessor) else None
+    qualification_guard = None
     register_public_core_routes(
         router=router,
         health_handler=health_handler,
@@ -175,6 +176,7 @@ def register_public_api_routes(
         enforce_public_security=enforce_public_security,
         owner_action_draft_projector=owner_action_draft_projector, auth_bundle=auth_bundle,
         owner_event_store=canonical_store,
+        qualification_draft_guard=lambda tenant, business, payload: bool(qualification_guard and qualification_guard(tenant, business, payload)),
     )
     if dependency_container is not None:
         @router.get('/providers/webhook/{tenant_id}/{business_id}/{provider_key}', tags=['provider-runtime'])
@@ -291,7 +293,11 @@ def register_public_api_routes(
             event_landing_registry.commercial_ingress = CommercialIngressCoordinator(
                 customers=canonical_customers, leads=commercial_purchases.leads,
                 conversations=commercial_context._conversations, messages=commercial_context._messages)
+            from adapters.api.fastapi.business_workspace_commercial_routes import qualification_draft_current
             from application.partner.registry import PartnerRegistry
+
+            def qualification_guard(tenant, business, payload):
+                return qualification_draft_current(commercial_purchases, commercial_checkout, tenant, business, payload)
 
             register_business_workspace_commercial_routes(
                 router=router, auth_bundle=auth_bundle,

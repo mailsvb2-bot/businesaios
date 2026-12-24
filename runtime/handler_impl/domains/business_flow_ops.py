@@ -126,13 +126,15 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     raw = flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1")
     facts = bookings_facts(raw, business_id=str(body.get("business_id") or ""), strict_scope=op in {"journey", "home_owner"} and bool(body.get("business_id")))  # owner journey never mixes selected businesses
     slots = bk.replay(facts)
+    blocked = bk.inactive_imported_booking_routes(facts, event_store, tenant_id, str(body.get("business_id") or ""), now) if any(p.get("step") == "booking_customer_linked" for p in facts) else set()
+    deliverable = {sid: slot for sid, slot in slots.items() if sid not in blocked}
     if op in {"dispatch", "attention"} or channel != "telegram":
-        facts = catalog_ops.reconcile_native_reminders(body, effects, env, slots, facts, now, None if op in {"dispatch", "attention"} else customer_id)
+        facts = catalog_ops.reconcile_native_reminders(body, effects, env, deliverable, facts, now, None if op in {"dispatch", "attention"} else customer_id)
     open_slots = bk.upcoming(slots, now_ms=now, status="open")
-    mine = bk.upcoming(slots, now_ms=now, status="booked", customer_id=customer_id)
+    mine = bk.upcoming(deliverable, now_ms=now, status="booked", customer_id=customer_id)
     tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))  # P5-3
     if op == "dispatch":
-        return catalog_ops.dispatch_booking_reminders(partial(_participant_send, body, effects, env), partial(send_tracked, body, effects, env), body, effects, env, bk, slots, facts, now, tz)
+        return catalog_ops.dispatch_booking_reminders(partial(_participant_send, body, effects, env), partial(send_tracked, body, effects, env), body, effects, env, bk, deliverable, facts, now, tz)
     done = partial(catalog_ops.booking_reply, partial(_flow_send, "bookings@v1", body, effects, env), body, effects, env, event_store)
 
     if op in catalog_ops.PROMO_OPS | catalog_ops.CHANNEL_OPS | catalog_ops.PANEL_OPS | catalog_ops.EVENT_OPS:
@@ -140,7 +142,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
             if op in catalog_ops.PROMO_OPS:
                 return catalog_ops._promotions(done, bk, op, arg, now, slots, facts, user_id=customer_id, tenant_id=tenant_id, event_store=event_store, tz=tz)
             if op in catalog_ops.CHANNEL_OPS:
-                return catalog_ops._event_channels(done, bk, op, arg, now, slots, facts,
+                return catalog_ops._event_channels(done, bk, op, arg, now, deliverable, facts,
                     user_id=customer_id, platform=str(body.get("platform") or channel), tz=tz)
             if op in catalog_ops.PANEL_OPS:
                 return catalog_ops._panels( lambda text, _ch: done(text), bk, op, arg, now, slots, facts, tenant_id=tenant_id, event_store=event_store, business_id=str(body.get("business_id") or ""), tz=tz,
@@ -183,7 +185,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
             text, markup = catalog_ops.booking_page(rows, int(raw_page), mine=op == "mine", tz=tz, ref=ref)
     except ValueError as exc:
         return done(f"📅 Не получилось: {bk.booking_error(exc)}")
-    due = [d for d in bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts)) if d[0].customer_id == customer_id]
+    due = [d for d in bk.due_reminders(deliverable, now_ms=now, sent=bk.sent_reminders(facts)) if d[0].customer_id == customer_id]
     if due and change is None:
         slot, minutes, label = due[0]
         text = f"⏰ Напоминание ({label}): {bk.fmt(slot, tz)}\n\n" + text
@@ -699,7 +701,7 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
                 "business_id": str(body.get("business_id") or "")})
         recorded = False
         # Registration, withdrawal and campaign stops are durable before acknowledgement.
-        if change and op in {"pub_register", "pub_revoke", "pub_cancel_yes", "pub_leave_yes", "pub_limits"}:
+        if change and op in {"pub_register", "pub_revoke", "pub_cancel_yes", "pub_leave_yes", "pub_limits", "spend_sync"}:
             saved = bool((record() or {}).get("ok"))
             if saved and op == "pub_register":
                 from application.business_flows import public_events as pe

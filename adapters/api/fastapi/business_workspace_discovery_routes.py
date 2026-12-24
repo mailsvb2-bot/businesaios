@@ -5,10 +5,11 @@ from collections.abc import Mapping
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, status
+from starlette.concurrency import run_in_threadpool
 
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
 from application.business_discovery.ingress import OwnerBusinessAssertion
-from application.business_discovery.workspace import BusinessDiscoveryWorkspace
+from application.business_discovery.workspace import BusinessDiscoveryWorkspace, PublicMarketReadConflict
 
 CANON_BUSINESS_WORKSPACE_DISCOVERY_ROUTES = True
 _ALLOWED_GOAL_KEYS = frozenset(
@@ -140,6 +141,52 @@ def register_business_workspace_discovery_routes(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=str(exc),
             ) from exc
+
+    @router.post("/business-workspace/discovery/public-market-observations", tags=["business-workspace"])
+    async def read_public_market(request: Request) -> dict[str, Any]:
+        _, tenant_id, business_id = business_owner_scope(
+            request=request, auth_bundle=auth_bundle, required_scope="provider_control_plane",
+        )
+        body = await json_body(request)
+        if set(body) != {"query", "confirmed_public_query"} or body["confirmed_public_query"] is not True or not isinstance(body["query"], str):
+            raise HTTPException(status_code=422, detail="explicit_public_query_required")
+        try:
+            return await run_in_threadpool(workspace.read_public_market, tenant_id=tenant_id, business_id=business_id,
+                query=body["query"], idempotency_key=_idempotency_key(request))
+        except PublicMarketReadConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail="public_market_observation_unavailable") from exc
+
+    @router.get("/business-workspace/discovery/public-market-candidates", tags=["business-workspace"])
+    async def list_market_candidates(request: Request) -> dict[str, Any]:
+        _, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle,
+                                                    required_scope="provider_control_plane")
+        return {"tenant_id": tenant, "business_id": business, "candidates": workspace.list_public_market_candidates(
+            tenant_id=tenant, business_id=business)}
+
+    @router.post("/business-workspace/discovery/public-market-candidates", tags=["business-workspace"])
+    async def qualify_market_candidate(request: Request) -> dict[str, Any]:
+        principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle,
+                                                            required_scope="provider_control_plane")
+        body = await json_body(request)
+        fields = {"query", "observation_key", "observation_id", "source_url", "research_focus"}
+        if set(body) != fields | {"confirmed_research_candidate"} or body["confirmed_research_candidate"] is not True or any(
+                not isinstance(body[name], str) or not 1 <= len(body[name]) <= 2048 for name in fields):
+            raise HTTPException(status_code=422, detail="explicit_market_qualification_required")
+        try:
+            return workspace.qualify_public_market(tenant_id=tenant, business_id=business, actor_id=_actor_id(principal),
+                                                   **{name: body[name] for name in fields})
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except PublicMarketReadConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail="market_candidate_unavailable") from exc
 
     @router.get("/business-workspace/discovery/goals", tags=["business-workspace"])
     async def discovery_goals(request: Request) -> dict[str, Any]:

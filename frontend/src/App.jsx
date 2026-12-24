@@ -1148,8 +1148,9 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       CONFIRMED_AD_SPEND ? getJson(`${baseApi}/business-workspace/commercial/ad-spend/confirmed`, authHeaders) : Promise.resolve(null),
       LESSON_COMPLETION ? getJson(`${baseApi}/business-workspace/programs/lesson-completions/summary`, authHeaders) : Promise.resolve(null)]);
     const value = (row) => (row.status === "fulfilled" ? row.value : null);
-    return { analytics: value(analytics)?.payload || null, aiBudget: value(aiBudget), adSpend: value(adSpend), lessons: value(lessons) };
-  }, [apiKey, analyticsUrl, authHeaders, baseApi]);
+    const spend = value(adSpend);
+    return { analytics: value(analytics)?.payload || null, aiBudget: value(aiBudget), adSpend: spend?.tenant_id === data.tenant_id && spend?.business_id === data.business_id ? spend : null, lessons: value(lessons) };
+  }, [apiKey, analyticsUrl, authHeaders, baseApi, data.tenant_id, data.business_id]);
   const syncAdSpend = useCallback(async (action) => {
     const key = `ad-spend-sync-${Date.now()}`;
     return postJson(actionExecuteUrl, { action_type: action.action_type, payload: { tenant_id: action.tenant_id, user_id: action.actor_id,
@@ -1550,6 +1551,15 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
                   <article><small>Проиграно</small><strong>{selectedSalesSource.funnel.lost}</strong><span>отказ или проигранная сделка</span></article>
                   <article><small>Зависло</small><strong>{selectedSalesSource.funnel.stale}</strong><span>{`открыты и без движения дольше ${selectedSalesSource.funnel.stale_after_days} дн. (из ${selectedSalesSource.funnel.open} открытых)`}</span></article>
                 </div>
+                {selectedSalesSource.funnel.loss_stages && (() => {
+                  const losses = Object.entries(selectedSalesSource.funnel.loss_stages).filter(([, count]) => count > 0).sort((a, b) => b[1] - a[1]);
+                  const key = losses[0] && losses[0][1] >= 3 && losses[0][1] > (losses[1]?.[1] ?? 0) ? losses[0] : null;
+                  return <div className="recovery-box"><h4>Коммерческие потери</h4>
+                    <p>{key ? `Приоритет проверки: ${FUNNEL_STAGE_LABELS[key[0]] || key[0]} — ${key[1]} закрытых отказов.` : "Убедительного ключевого этапа пока нет."}</p>
+                    {losses.map(([stage, count]) => <p key={stage}>{FUNNEL_STAGE_LABELS[stage] || stage}: {count}</p>)}
+                    <small>Последний достигнутый этап перед отказом — наблюдение, не доказанная причина потери. Открытые сделки не считаются отказами.</small>
+                  </div>;
+                })()}
                 <div className="timeline-list">
                   {selectedSalesSource.funnel.stage_conversion.map((row) => <article className="timeline-row" key={`${row.from}-${row.to}`}>
                     <strong>{FUNNEL_STAGE_LABELS[row.from] || row.from} → {FUNNEL_STAGE_LABELS[row.to] || row.to}</strong>
@@ -1791,8 +1801,12 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       {/* Late analytics must not move forms while a customer is interacting with them. */}
       <div className="route-group" data-route="ai" style={routeStyle("ai")}>
       <BusinessIntelligencePanel
-        key={data.business_id}
+        key={`${data.tenant_id}:${data.business_id}:${data.user_id}`}
         enabled={Boolean(apiKey)}
+        marketObservation={{ tenantId: data.tenant_id, businessId: data.business_id, sessionKey: apiKey,
+          onObserve: (body, key) => postJson(`${discoveryUrl}/public-market-observations`, body, { ...authHeaders, "X-Idempotency-Key": key }),
+          onQualify: body => postJson(`${discoveryUrl}/public-market-candidates`, body, authHeaders),
+          onListCandidates: () => getJson(`${discoveryUrl}/public-market-candidates`, authHeaders) }}
         initialGoal={GOALS.find((goal) => goal.value === profile.goal)?.title || "Улучшить результаты бизнеса"}
         onLoad={loadBusinessIntelligence}
         onRunGoal={runAdvisoryGoal}

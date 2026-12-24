@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from typing import Any
 
 from application.ontology import EventFactLifecycleWriter, read_event_fact_rows
@@ -200,6 +200,23 @@ class OpportunityRegistry:
 
     def list_for_business(self, *, tenant_id: str, business_id: str) -> tuple[Opportunity, ...]:
         return self._projector.list_for_business(tenant_id=tenant_id, business_id=business_id)
+
+    def public_market_candidates(self, *, tenant_id: str, business_id: str) -> list[dict[str, Any]]:
+        # Research candidates are deliberately not pipeline leads or monetized forecasts.
+        rows = read_event_fact_rows(self._projector._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=frozenset({OPPORTUNITY_CREATED}), include_provenance=True,
+            source_contract=("opportunity_registry", OpportunityHistoryInvariantViolation, "opportunity source invalid"))
+        result = []
+        for row in rows:
+            provenance = row["provenance"]
+            if provenance.get("ingress") != "public_market_owner_qualification" or provenance.get("owner_confirmed") is not True:
+                continue
+            opportunity = self.get(tenant_id=tenant_id, business_id=business_id, opportunity_id=row["entity_id"])
+            if opportunity.source_kind != "public_repository_activity":
+                raise OpportunityHistoryInvariantViolation("public market opportunity source invalid")
+            result.append({"opportunity": asdict(opportunity), "source": provenance})
+        return result
+
 
 
 

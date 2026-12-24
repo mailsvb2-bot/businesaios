@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
+from interfaces.market_intelligence.base import market_connector_type
 from interfaces.market_intelligence.competitor_analytics_family import CompetitorAnalyticsFamilyConnector
 
+UbersuggestConnector = market_connector_type("UbersuggestConnector", "ubersuggest", CompetitorAnalyticsFamilyConnector, module=__name__)
 
-@dataclass
-class UbersuggestConnector(CompetitorAnalyticsFamilyConnector):
-    connector_name: str = 'ubersuggest'
-    connector_id: str = 'ubersuggest'
-    provider_key: str = 'ubersuggest'
-    version: str = 'v1'
-
-
-__all__ = ['UbersuggestConnector']
+__all__ = ["UbersuggestConnector"]

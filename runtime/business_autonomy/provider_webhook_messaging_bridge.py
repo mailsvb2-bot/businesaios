@@ -41,7 +41,7 @@ def resolve_provider_webhook_messaging_ingress(*, provider: ProviderDefinition, 
         chat_id = str(normalized_payload.get('session_id') or user_id).strip()
     if not chat_id:
         raise ValueError('PROVIDER_INBOUND_RECIPIENT_MISSING')
-    transport_message_id = str(decoded.get('message_id') or '').strip()
+    transport_message_id = str(decoded.get('transport_message_id') or decoded.get('message_id') or '').strip()
     correlation_id = str(normalized_payload.get('correlation_id') or normalized_payload.get('update_id') or normalized_payload.get('event_id') or transport_message_id).strip()
     if not correlation_id:
         raise ValueError('PROVIDER_INBOUND_EVENT_ID_MISSING')

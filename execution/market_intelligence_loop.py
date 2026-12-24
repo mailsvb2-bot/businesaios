@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -70,6 +71,12 @@ class MarketIntelligenceLoop:
     def run(self, request: MarketIntelligenceIngestionRequest, *, tenancy_scope: MarketIntelligenceTenancyScope | None = None) -> dict[str, Any]:
         validated = self.policy.validate_request(request)
         scoped, risk = self.governance.enforce(validated, tenancy_scope=tenancy_scope)
+        if scoped.dry_run:
+            return {
+                'ok': True, 'executed': False, 'code': 'dry_run', 'provider': scoped.provider,
+                'tenant_id': scoped.tenant_id, 'source_family': scoped.source_family,
+                'records': [], 'dataset_rows': [], 'world_state_patch': {}, 'risk': risk,
+            }
         idempotency_key = build_market_intelligence_idempotency_key(scoped)
         cached = self.idempotency_store.get(idempotency_key)
         if cached is not None:
@@ -120,7 +127,7 @@ class MarketIntelligenceLoop:
                 result.setdefault('source_family', scoped.source_family)
                 result.setdefault('action_type', scoped.action_type)
                 result.setdefault('tenant_id', scoped.tenant_id)
-                result.setdefault('business_id', str(scoped.metadata.get('business_id') or '').strip() or 'unknown')
+                result['business_id'] = str(scoped.metadata.get('business_id') or '').strip() or 'unknown'
 
                 pre_dedup = [self.normalizer.normalize_record(item) for item in list(result.get('records') or []) if isinstance(item, Mapping)]
                 normalized_records = self.deduplicator.deduplicate(pre_dedup)
@@ -312,8 +319,10 @@ class MarketIntelligenceLoop:
 
     @staticmethod
     def _scope_key(payload: Mapping[str, Any]) -> str:
+        metadata = payload.get('metadata')
+        business = str(metadata.get('business_id') or '').strip() if isinstance(metadata, Mapping) else ''
         for key in ('subject_url', 'query', 'account_ref'):
             value = str(payload.get(key) or '').strip()
             if value:
-                return value
-        return 'global'
+                return 'business:' + hashlib.sha256(repr((business,key,value)).encode('utf-8')).hexdigest() if business else value
+        return 'business:' + hashlib.sha256(repr((business,'global')).encode('utf-8')).hexdigest() if business else 'global'

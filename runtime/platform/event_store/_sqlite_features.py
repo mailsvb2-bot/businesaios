@@ -1,20 +1,12 @@
-"""Compatibility imports; SQLite retention state has one implementation."""
+"""Compatibility import: SQLite retention operations have one implementation."""
+from runtime.platform.event_store.sqlite_retention import (
+    bandit_ensure_arm,
+    bandit_get_arm,
+    bandit_update_arm,
+    get_user_features_daily,
+    try_lock_job,
+    upsert_user_features_daily,
+)
 
-from runtime.platform.event_store.sqlite_retention import (
-    bandit_ensure_arm as bandit_ensure_arm,
-)
-from runtime.platform.event_store.sqlite_retention import (
-    bandit_get_arm as bandit_get_arm,
-)
-from runtime.platform.event_store.sqlite_retention import (
-    bandit_update_arm as bandit_update_arm,
-)
-from runtime.platform.event_store.sqlite_retention import (
-    get_user_features_daily as get_user_features_daily,
-)
-from runtime.platform.event_store.sqlite_retention import (
-    try_lock_job as try_lock_job,
-)
-from runtime.platform.event_store.sqlite_retention import (
-    upsert_user_features_daily as upsert_user_features_daily,
-)
+__all__ = ["bandit_ensure_arm", "bandit_get_arm", "bandit_update_arm",
+           "get_user_features_daily", "try_lock_job", "upsert_user_features_daily"]

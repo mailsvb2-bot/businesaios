@@ -95,7 +95,8 @@ def business_fact_from_event(event: dict[str, Any]) -> BusinessFactV1:
 
 def read_event_fact_rows(event_store: Any, *, tenant_id: str, business_id: str,
                          fact_types: frozenset[str], entity_id: str | None = None,
-                         source_contract: tuple[str, type[Exception], str] | None = None) -> list[dict[str, Any]]:
+                         source_contract: tuple[str, type[Exception], str] | None = None,
+                         include_provenance: bool = False, include_evidence: bool = False) -> list[dict[str, Any]]:
     """Shared, read-only durable fact chronology; domain projectors own meaning and vocabulary."""
     rows: list[dict[str, Any]] = []
     for append_order, event in enumerate(event_store.iter_events(
@@ -114,6 +115,8 @@ def read_event_fact_rows(event_store: Any, *, tenant_id: str, business_id: str,
             "event_time_ms": int(envelope.get("event_time_ms") or event.get("timestamp_ms") or 0),
             "observed_at_ms": int(envelope.get("observed_at_ms") or event.get("timestamp_ms") or 0),
             "append_order": append_order, "payload": dict(envelope.get("payload") or {}),
+            **({"provenance": dict(envelope.get("provenance") or {})} if include_provenance else {}),
+            **({"source": str(event.get("source") or ""), "evidence_ids": tuple(envelope.get("evidence_ids") or ())} if include_evidence else {}),
         })
     rows.sort(key=lambda row: (row["event_time_ms"], row["observed_at_ms"], row["append_order"], row["fact_id"]))
     return rows

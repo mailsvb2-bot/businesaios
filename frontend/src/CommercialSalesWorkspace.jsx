@@ -19,7 +19,7 @@ const STORY_STEPS = {
 const STORY_STATES = {
   draft: "Черновик", awaiting_checkout: "Ждёт ссылки на оплату", awaiting_payment: "Ждёт оплаты",
   partially_paid: "Оплачено частично", needs_reconciliation: "Оплачено, но не сверено",
-  revenue_confirmed: "Выручка подтверждена", closed_without_revenue: "Закрыт без выручки",
+  revenue_confirmed: "Поступление подтверждено и актуально", closed_without_revenue: "Закрыт без выручки",
   reversed: "Возврат или отмена после оплаты"
 };
 const headersFor = (key) => ({ "X-API-Key": key });
@@ -41,8 +41,126 @@ const isSafeCheckoutUrl = (url) => {
   }
 };
 
-const STAGE_TITLE = { new: "новый", contacted: "связались", qualified: "квалифицирован", offer_presented: "предложение отправлено",
+const STAGE_TITLE = { new: "новый", discovered: "новый", engaged: "контакт подтверждён", need_known: "потребность зафиксирована", checkout: "переход к оплате", contacted: "связались", qualified: "квалифицирован", offer_presented: "предложение отправлено",
   won: "сделка", lost: "отказ", do_not_contact: "не беспокоить" };
+const qualificationCounts = (row) => [row.older_leads, row.older_captures, row.recent_leads, row.recent_captures, row.unverified_money_leads]
+  .every(v => Number.isSafeInteger(v) && v >= 0) && row.older_captures <= row.older_leads && row.recent_captures <= row.recent_leads;
+const qualificationProposalsValid = (q, tenant, business) => Array.isArray(q.experiment_proposals) &&
+  q.experiment_proposals.length === q.channels.filter(row => row.historical_capture_rate !== null).length &&
+  new Set(q.experiment_proposals.map(p => p?.channel)).size === q.experiment_proposals.length &&
+  q.experiment_proposals.every(p => p?.status === "blocked_before_execution" && p.action_type === "create_experiment@v1" &&
+    q.channels.some(row => row.channel === p.channel && row.historical_capture_rate !== null) &&
+    Array.isArray(p.blocking_reasons) && p.blocking_reasons.length === 2 && p.blocking_reasons.includes("owner_decision_authority_required") && p.blocking_reasons.includes("measurement_assignment_unverified") &&
+    p.payload?.tenant_id === tenant && p.payload?.business_id === business && p.payload.audience_key === p.channel &&
+    /^exp_[a-f0-9]{32}$/.test(p.payload.experiment_id) && /^[a-f0-9]{64}$/.test(p.payload.metadata?.historical_cohort_fingerprint) &&
+    p.payload.experiment_id === "exp_" + p.payload.metadata.historical_cohort_fingerprint.slice(0, 32) &&
+    p.payload.primary_metric === q.basis && p.payload.minimum_sample_size === 100 && p.payload.duration_days === 60 &&
+    p.payload.subject_key === "lead" && Array.isArray(p.payload.overlap_keys) && p.payload.overlap_keys.length === 1 && p.payload.overlap_keys[0] === "lead_qualification:" + p.channel &&
+    p.payload.metadata?.sample_basis === "operational_floor_not_power_calculation" &&
+    p.payload.variants?.length === 2 && p.payload.variants[0]?.role === "control" && p.payload.variants[1]?.role === "treatment" &&
+    p.payload.variants.every(v => v?.traffic_share === 0.5 && typeof v.name === "string") &&
+    typeof p.payload.name === "string" && typeof p.payload.hypothesis === "string");
+const qualificationValid = (q) => q?.basis === "canonical_lead_verified_capture_30d" && q.horizon_days === 30 &&
+  typeof q.proof_available === "boolean" && Array.isArray(q.channels) && new Set(q.channels.map(row => row?.channel)).size === q.channels.length &&
+  q.channels.every(row => row && typeof row.channel === "string" && row.channel && qualificationCounts(row) &&
+    (row.historical_capture_rate === null || (q.proof_available && row.older_leads >= 20 && row.recent_leads >= 10 &&
+      row.older_captures > 0 && row.recent_captures > 0 && row.unverified_money_leads === 0 &&
+      Math.abs(row.older_captures / row.older_leads - row.recent_captures / row.recent_leads) <= 0.2000001 &&
+      Number.isFinite(row.historical_capture_rate) && Math.abs(row.historical_capture_rate - row.recent_captures / row.recent_leads) <= 0.000051)));
+
+
+/** Only the canonical readback may establish that a historical proposal is saved. */
+function QualificationDrafts({ apiBase, apiKey, tenantId, businessId, qualification, getJson, postJson }) {
+  const [records, setRecords] = useState(null);
+  const [confirmed, setConfirmed] = useState("");
+  const [notice, setNotice] = useState("");
+  const busy = useRef(false);
+  const generation = useRef(0);
+  const draftUrl = apiBase.replace(/\/$/, "") + commercialPath + "/qualification-experiments";
+  const auth = useMemo(() => headersFor(apiKey), [apiKey]);
+  const read = useCallback(async (epoch) => {
+    const result = await getJson(draftUrl, auth);
+    const rows = result?.experiments;
+    if (result?.tenant_id !== tenantId || result?.business_id !== businessId || !Array.isArray(rows) ||
+        new Set(rows.map(row => row?.experiment_id)).size !== rows.length ||
+        rows.some(row => !/^[a-f0-9]{64}$/.test(row?.historical_cohort_fingerprint || "") ||
+          row.experiment_id !== "exp_" + row.historical_cohort_fingerprint.slice(0, 32) ||
+          !/^[a-f0-9]{64}$/.test(row?.plan_fingerprint || "") || typeof row.name !== "string" ||
+          typeof row.audience_key !== "string" || typeof row.status !== "string")) {
+      throw Error("Сервер не подтвердил реестр экспериментов");
+    }
+    if (epoch === generation.current) setRecords(rows);
+    return rows;
+  }, [getJson, draftUrl, auth, tenantId, businessId]);
+  useEffect(() => {
+    const epoch = ++generation.current;
+    setRecords(null); setConfirmed(""); setNotice("");
+    void read(epoch).catch(() => { if (epoch === generation.current) setNotice("Реестр экспериментов недоступен. Сохранение отключено."); });
+    return () => { ++generation.current; busy.current = false; };
+  }, [read, qualification]);
+  const save = async (proposal) => {
+    if (busy.current || !records || confirmed !== proposal.payload.experiment_id) return;
+    busy.current = true;
+    const epoch = generation.current;
+    const { experiment_id, metadata } = proposal.payload;
+    const actionId = "qualification-draft-" + metadata.historical_cohort_fingerprint;
+    setNotice("Сверяем и сохраняем только черновик…");
+    setConfirmed("");
+    try {
+      // The exact scoped payload is re-derived on the server before signing. No activation.
+      const result = await postJson(apiBase.replace(/\/$/, "") + "/actions/execute",
+        { action_type: proposal.action_type, payload: { ...proposal.payload, draft_only: true } },
+        { ...auth, "X-Action-ID": actionId, "X-Idempotency-Key": actionId });
+      if (epoch !== generation.current) return;
+      const rows = await read(epoch);
+      const row = rows.find(item => item.experiment_id === experiment_id);
+      if (epoch !== generation.current) return;
+      if (result?.status !== "verified" || result?.details?.experiment_id !== experiment_id ||
+          result?.details?.experiment_status !== "draft" || row?.status !== "draft" ||
+          row.plan_fingerprint !== result.details.plan_fingerprint) throw Error("Ответ не совпал с реестром");
+      setNotice("Черновик сохранён и подтверждён сервером. Не запущен.");
+    } catch (reason) {
+      // On an ambiguous response, inspect the durable record rather than blindly executing again.
+      try {
+        const rows = await read(epoch);
+        if (epoch !== generation.current) return;
+        const row = rows.find(item => item.experiment_id === experiment_id);
+        setNotice(row?.status === "draft"
+          ? "Черновик найден в реестре. Повторный запуск не нужен."
+          : "Сохранение не подтверждено. Обновите показатели перед новым подтверждением.");
+        if (!row) setRecords(null);
+      } catch {
+        if (epoch === generation.current) { setRecords(null); setNotice("Результат неизвестен. Сначала обновите показатели."); }
+      }
+    } finally { if (epoch === generation.current) busy.current = false; }
+  };
+  return <section aria-label="Черновики экспериментов квалификации">
+    <h4>Черновики экспериментов</h4>
+    {notice ? <p role="status">{notice}</p> : null}
+    {records?.map(row => <article key={row.experiment_id} className="timeline-row">
+      <strong>{row.name} · {row.audience_key}</strong>
+      <span>{row.status === "draft" ? "Сохранённый черновик (не запущен)" : "Текущий статус: " + row.status}</span>
+    </article>)}
+    {records && !records.length ? <p>Сохранённых экспериментов нет.</p> : null}
+    {qualification.experiment_proposals.map(proposal => {
+      const id = proposal.payload.experiment_id;
+      const already = records?.some(row => row.experiment_id === id);
+      return <details key={id}>
+        <summary>Проект эксперимента: {proposal.channel}</summary>
+        <p>{proposal.payload.name}. {proposal.payload.hypothesis}</p>
+        <p>{proposal.payload.variants.map(v => v.name + " — " + v.traffic_share * 100 + "%").join("; ")}.</p>
+        <p>Показатель: доля обращений с подтверждённой оплатой за 30 дней. Операционный минимум — {proposal.payload.minimum_sample_size} наблюдений, окно эксперимента — {proposal.payload.duration_days} дней; мощность теста не рассчитана.</p>
+        <p>Не запущен: требуется проверка назначения вариантов и измерения результата, затем авторизованное решение владельца. Прирост не доказан, рассылки и расходы не выполнялись.</p>
+        {!already && <button type="button" disabled={!records || busy.current} onClick={() => setConfirmed(id)}>Подготовить сохранение черновика</button>}
+        {confirmed === id && !already && <div>
+          <p>Сохранить этот проект без запуска и расходов?</p>
+          <button type="button" disabled={busy.current} onClick={() => void save(proposal)}>Подтвердить сохранение черновика</button>
+          <button type="button" onClick={() => setConfirmed("")}>Отмена</button>
+        </div>}
+      </details>;
+    })}
+  </section>;
+}
 
 function workKey() {
   const nonce = new Uint8Array(16);
@@ -204,6 +322,8 @@ export function CommercialSalesWorkspace({
   const auth = useMemo(() => headersFor(apiKey), [apiKey]);
   const [orders, setOrders] = useState([]);
   const [reconciliation, setReconciliation] = useState(null);
+  const [growthReview, setGrowthReview] = useState(null);
+  const reviewGeneration = useRef(0);
   const [leads, setLeads] = useState([]);
   const [leadWork, setLeadWork] = useState(null);
   const [programs, setPrograms] = useState([]);
@@ -221,6 +341,7 @@ export function CommercialSalesWorkspace({
   const [focusedLead, setFocusedLead] = useState("");
   const [leadContext, setLeadContext] = useState(null);
   const [leadContextError, setLeadContextError] = useState("");
+  const contextGeneration = useRef(0);
   // Reuse the same key after an ambiguous network failure. No blind second order.
   const pendingRequest = useRef(null);
   // Concurrent initial load and explicit refresh must not overwrite newer verified server data.
@@ -229,6 +350,10 @@ export function CommercialSalesWorkspace({
   const refresh = useCallback(async (signal) => {
     if (!apiKey) return;
     const generation = ++refreshGeneration.current;
+    ++reviewGeneration.current;
+    ++contextGeneration.current;
+    setLeadContext(null);
+    setGrowthReview(null);
     const isCurrent = () => !signal?.aborted && generation === refreshGeneration.current;
     setBusy(true);
     setError("");
@@ -287,6 +412,8 @@ export function CommercialSalesWorkspace({
     return () => {
       controller.abort();
       ++refreshGeneration.current;
+      ++reviewGeneration.current;
+      ++contextGeneration.current;
     };
   }, [apiKey, refresh]);
 
@@ -331,6 +458,35 @@ export function CommercialSalesWorkspace({
     () => orders.find((item) => item.order_id === selectedId) || null,
     [orders, selectedId]
   );
+  const reviewGrowth = async (orderId = null) => {
+    const generation = ++reviewGeneration.current;
+    setGrowthReview({ orderId, pending: true });
+    const exactScope = (row) => row?.tenant_id === tenantId && row?.business_id === businessId;
+    const validAmounts = (row) => row && typeof row === "object" && !Array.isArray(row) &&
+      Object.values(row).every((v) => Number.isSafeInteger(v) && v >= 0);
+    try {
+      const result = await getJson(endpoint + (orderId ? "/orders/" + encodeURIComponent(orderId) + "/attribution" : "/funnel-metrics"), auth);
+      if (generation !== reviewGeneration.current) return;
+      if (orderId) {
+        const row = result?.payload;
+        if (result?.kind !== "attribution_result" || !exactScope(row) || row.chain?.conversion !== orderId ||
+            !Array.isArray(row.missing_chain) || !Array.isArray(row.learning_blockers) || typeof row.verified !== "boolean" ||
+            typeof row.learning_eligible !== "boolean" || typeof row.current_payment_eligible !== "boolean") throw Error("Несовпадение доказательств заказа");
+        setGrowthReview({ orderId, attribution: row });
+      } else {
+        if (!exactScope(result) || !Number.isSafeInteger(result.lead_count) || !Number.isSafeInteger(result.order_count) ||
+            !Number.isSafeInteger(result.externally_verified_order_count) || !Number.isSafeInteger(result.currently_eligible_order_count) ||
+            !validAmounts(result.verified_gross_captured_minor_by_currency) || !validAmounts(result.current_eligible_minor_by_currency) ||
+            !validAmounts(result.overdue_followup_by_stage) || !Array.isArray(result.priority_review_stages) ||
+            result.net_revenue_not_computed !== true || !qualificationValid(result.buyer_qualification) ||
+            !qualificationProposalsValid(result.buyer_qualification, result.tenant_id, result.business_id)) throw Error("Сервер не подтвердил показатели");
+        setGrowthReview({ orderId, metrics: result });
+      }
+    } catch (reason) {
+      if (generation === reviewGeneration.current) setGrowthReview({ orderId, error: "Данные не подтверждены: " + (reason?.message || "ошибка сервера") });
+    }
+  };
+  const displayAmounts = (values) => Object.entries(values).map(([currency, minor]) => money(minor, currency)).join("; ") || "нет подтверждённых сумм";
   const paymentText = (o) => {
     if (o.payment_readiness_reason === "payment_reversed_or_disputed") return "Платёж возвращён или оспорен";
     if (o.invoice_status === "credited") return "Кредитован или возвращён";
@@ -345,6 +501,7 @@ export function CommercialSalesWorkspace({
   };
 
   const showLeadContext = async (leadId) => {
+    const generation = ++contextGeneration.current;
     if (leadId === focusedLead) {
       setFocusedLead("");
       setLeadContext(null);
@@ -355,14 +512,18 @@ export function CommercialSalesWorkspace({
     setLeadContext(null);
     setLeadContextError("");
     try {
-      const data = await getJson(endpoint + "/leads/" + encodeURIComponent(leadId) + "/context", auth);
-      if (data?.lead_id !== leadId || !data?.context_fingerprint ||
-          !Array.isArray(data?.orders) || !Number.isSafeInteger(data?.inbound_message_count)) {
-        throw new Error("Сервер не подтвердил контекст обращения");
+      const url = endpoint + "/leads/" + encodeURIComponent(leadId);
+      const [data, advisory] = await Promise.all([getJson(url + "/context", auth), getJson(url + "/funnel-advisory", auth)]);
+      if (generation !== contextGeneration.current) return;
+      const scoped = row => row?.tenant_id === tenantId && row?.business_id === businessId && row?.lead_id === leadId;
+      if (!scoped(data) || !scoped(advisory) || !data.context_fingerprint || advisory.context_fingerprint !== data.context_fingerprint ||
+          !Array.isArray(data.orders) || !Number.isSafeInteger(data.inbound_message_count) || advisory.advisory_only !== true ||
+          !["discovered", "engaged", "need_known", "qualified", "offer_presented", "checkout", "won", "lost"].includes(advisory.derived_stage)) {
+        throw new Error("Сервер не подтвердил единый актуальный контекст обращения. Повторите проверку");
       }
-      setLeadContext(data);
+      setLeadContext({...data, advisory});
     } catch (reason) {
-      setLeadContextError("Контекст недоступен: " + (reason?.message || "ошибка сервера"));
+      if (generation === contextGeneration.current) setLeadContextError("Контекст недоступен: " + (reason?.message || "ошибка сервера"));
     }
   };
 
@@ -517,6 +678,34 @@ export function CommercialSalesWorkspace({
       {error ? <div className="error-box inline-error" role="alert">{error}</div> : null}
       {notice ? <p role="status">{notice}</p> : null}
       {!loaded && !error ? <p className="muted-text">Подтверждённые данные загружаются.</p> : null}
+      {loaded ? <div className="recovery-box" aria-label="Подтверждённые коммерческие показатели">
+        <h3>Коммерческие показатели по каноническим заказам</h3>
+        <button type="button" className="ghost" disabled={busy || growthReview?.pending} onClick={() => void reviewGrowth()}>Проверить показатели</button>
+        {growthReview?.orderId === null && growthReview.error ? <p role="alert">{growthReview.error}</p> : null}
+        {growthReview?.metrics ? <>
+          <p>Связанных обращений: {growthReview.metrics.lead_count}. Заказов: {growthReview.metrics.order_count}.</p>
+          <p>Исторически подтверждённых оплат: {growthReview.metrics.externally_verified_order_count}; {displayAmounts(growthReview.metrics.verified_gross_captured_minor_by_currency)}.</p>
+          <p>Заказов с актуальной подтверждённой готовностью: {growthReview.metrics.currently_eligible_order_count}; {displayAmounts(growthReview.metrics.current_eligible_minor_by_currency)}.</p>
+          <p>Приоритет проверки просроченных контактов: {growthReview.metrics.priority_review_stages.map(stage =>
+            (STAGE_TITLE[stage] || stage) + " — " + growthReview.metrics.overdue_followup_by_stage[stage]).join("; ") || "нет просроченных назначений"}.</p>
+          <small>Это очередь проверки, не доказанная причина потери. Чистая выручка, маржа и прибыль не рассчитаны.</small>
+          <div aria-label="Историческая проверка квалификации">
+            <h4>Исторический ориентир по обращениям</h4>
+            <small>Два непересекающихся периода от 90 до 60 и от 60 до 30 дней назад. Считаем одну полную оплату с подтверждением платёжной системы, зафиксированным по связанному обращению в первые 30 дней; это не вероятность покупки конкретного клиента, не маржа и не оценка качества канала.</small>
+            {!growthReview.metrics.buyer_qualification.proof_available ? <p>Платёжные доказательства недоступны; ориентир не рассчитывается.</p> : null}
+            {growthReview.metrics.buyer_qualification.channels.map(row => <article className="timeline-row" key={row.channel}>
+              <strong>{row.channel}</strong>
+              <span>Ранний период: {row.older_captures} из {row.older_leads}; контрольный: {row.recent_captures} из {row.recent_leads}.</span>
+              <span>{row.historical_capture_rate === null ? "Данных недостаточно или история неустойчива; оценки нет." : `Контрольный исторический ориентир: ${Math.round(row.historical_capture_rate * 100)}%.`}</span>
+              {row.unverified_money_leads > 0 ? <small>Не подтверждено платёжной системой: {row.unverified_money_leads} обращений. Не считаем отказами.</small> : null}
+            </article>)}
+            <QualificationDrafts apiBase={apiBase} apiKey={apiKey} tenantId={tenantId} businessId={businessId}
+              qualification={growthReview.metrics.buyer_qualification} getJson={getJson} postJson={postJson} />
+            {!growthReview.metrics.buyer_qualification.channels.length ? <p>Исторических связанных обращений пока нет.</p> : null}
+          </div>
+        </> : null}
+      </div> : null}
+
       {loaded ? (
         <form onSubmit={createOrder} aria-label="Подготовить заказ по обращению">
           <h3>Подготовить платное предложение</h3>
@@ -598,6 +787,9 @@ export function CommercialSalesWorkspace({
                 <div className="recovery-box">
                   <p>Сообщений в канонической истории: {leadContext.inbound_message_count}</p>
                   <p>Актуальный этап: {leadContext.sales_stage}</p>
+                  <p>Этап по подтверждённой истории: {STAGE_TITLE[leadContext.advisory.derived_stage]}.</p>
+                  {leadContext.sales_stage === "won" && leadContext.advisory.derived_stage !== "won" ? <p>Отметка стадии не является подтверждением покупки.</p> : null}
+                  <small>Ориентир по каналу выше не меняет этап и не даёт разрешения на контакт. Решение владельца проходит существующие согласования.</small>
                   <p>Связанных заказов: {leadContext.orders.length}</p>
                   <p>{leadContext.lead_active && leadContext.customer_active &&
                       leadContext.conversation_open ?
@@ -632,8 +824,10 @@ export function CommercialSalesWorkspace({
             <li key={order.order_id}>
               <button type="button" className="ghost"
                 aria-expanded={selectedId === order.order_id}
-                onClick={() => setSelectedId((current) =>
-                  current === order.order_id ? "" : order.order_id)}>
+                onClick={() => {
+                  ++reviewGeneration.current; setGrowthReview(null);
+                  setSelectedId((current) => current === order.order_id ? "" : order.order_id);
+                }}>
                 {money(order.amount_minor, order.currency)} · {order.status === "cancelled" ? "Отменён · " : order.status === "fulfilled" ? "Отмечен исполненным · " : ""}{paymentText(order)}
               </button>
               {selected?.order_id === order.order_id ? (
@@ -642,13 +836,24 @@ export function CommercialSalesWorkspace({
                   <p><strong>Счёт:</strong> {order.invoice_id}</p>
                   <p><strong>Предложение:</strong> {order.offer_id}</p>
                   <p><strong>Учтено в Billing:</strong> {money(order.paid_minor, order.currency)}</p>
+                  <div aria-label="Доказательства коммерческого результата">
+                    <button type="button" className="ghost" disabled={busy || growthReview?.pending} onClick={() => void reviewGrowth(order.order_id)}>Проверить атрибуцию</button>
+                    {growthReview?.orderId === order.order_id && growthReview.error ? <p role="alert">{growthReview.error}</p> : null}
+                    {growthReview?.orderId === order.order_id && growthReview.attribution ? <>
+                      <p>{growthReview.attribution.verified && growthReview.attribution.current_payment_eligible ? "Оплата и исполнение подтверждены" : "Полный актуальный результат не подтверждён"}.</p>
+                      <p>Уровень доказательства: {growthReview.attribution.causality_level === "correlated" ? "корреляция, не причинная связь" : growthReview.attribution.causality_level}.</p>
+                      <p>Недостающие звенья: {growthReview.attribution.missing_chain.join(", ") || "нет"}.</p>
+                      <p>{growthReview.attribution.learning_eligible ? "Допустим для обучения по правилам сервера" : "Обучение не разрешено"}; прибыль не подтверждена.</p>
+                    </> : null}
+                  </div>
+
                   {ORDER_PAYMENT_STORY && order.story && Array.isArray(order.story.steps) ? (
                     <div className="order-payment-story">
                       <p><strong>История:</strong> {STORY_STATES[order.story.state] || order.story.state}</p>
                       <ol>{order.story.steps.map((item) => (
                         <li key={item.step}>{item.done ? "✓" : "○"} {STORY_STEPS[item.step] || item.step}</li>
                       ))}</ol>
-                      {order.story.counts_as_revenue ? null : <small>В выручку попадает только оплата, подтверждённая платёжной системой.</small>}
+                      {order.story.counts_as_revenue ? null : <small>Актуальное поступление не подтверждено. Чистая выручка и прибыль здесь не рассчитаны.</small>}
                     </div>
                   ) : null}
                   {order.status === "active" && order.invoice_status === "issued" && order.paid_minor === 0 ? (
