@@ -8,6 +8,12 @@ CANON_MARKET_INTELLIGENCE_CONTRACT = True
 
 SOURCE_FAMILIES: tuple[str, ...] = ('marketplace', 'ads_library', 'competitor_analytics', 'search_intelligence', 'professional_network', 'content_platform', 'app_store', 'review_platform', 'landing_intelligence', 'video_platform', 'ads_spy', 'newsletter_intelligence')
 
+def market_mapping(value: object) -> dict[str, Any]:
+    return dict(value) if isinstance(value, Mapping) else {}
+
+def market_text(value: object, *, default: str = '') -> str:
+    return str(value or '').strip() or default
+
 def _clean_text(value: object, *, field_name: str) -> str:
     text = str(value or '').strip()
     if not text:

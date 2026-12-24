@@ -7,6 +7,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from contracts.platforms.market_intelligence_contract import market_text as _text
 from contracts.platforms.market_intelligence_provider_catalog import (
     PROVIDER_ALIASES,
     PROVIDER_CATALOG,
@@ -26,11 +27,6 @@ from runtime._internal.market_intelligence.provider_contracts import (
 CANON_MARKET_INTELLIGENCE_PROVIDER_RUNTIME = True
 _MAX_PROVIDER_PAGES = 100
 _MAX_TIMEOUT_SECONDS = 120.0
-
-
-def _text(value: object, *, default: str = '') -> str:
-    text = str(value or '').strip()
-    return text or default
 
 
 def _is_missing_required(value: object) -> bool:

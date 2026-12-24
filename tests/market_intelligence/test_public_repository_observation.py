@@ -51,7 +51,7 @@ def request(**changes):
         action_type='sync_content_publications', query='appointment scheduling', limit=3, **changes)
 
 
-def loop_for(client):
+def loop_for(client, evidence_store=None):
     resolver = MarketIntelligenceConnectorResolver(factories={
         'github_open_products': lambda: GithubOpenProductsConnector(provider_client=client)})
     def execute(action, payload):
@@ -59,7 +59,7 @@ def loop_for(client):
         result = effector.execute({'payload': payload})
         return {**result.payload.get('connector_payload', {}), 'ok': result.verified, 'executed': result.executed,
                 'code': result.code, 'message': result.message}
-    return MarketIntelligenceLoop(execute_action=execute)
+    return MarketIntelligenceLoop(execute_action=execute, evidence_store=evidence_store)
 
 
 def test_one_actual_provider_contract_public_only_no_token_and_bounded_page(monkeypatch):
@@ -158,3 +158,56 @@ def test_real_schedule_runs_new_observation_at_next_cadence_and_scopes_tenants(t
     assert second['records'][0]['evidence']['stars'] == 125
     assert first['idempotency_key'] != second['idempotency_key']
     assert len(fixture.calls) == 3
+
+def test_business_owner_reads_two_cadences_and_zero_without_false_demand(tmp_path, monkeypatch):
+    from fastapi import APIRouter, FastAPI
+    from fastapi.testclient import TestClient
+
+    from adapters.api.fastapi.auth_dependencies import AuthDependencyBundle, CompositeAuthPolicy
+    from adapters.api.fastapi.business_workspace_acquisition_routes import (
+        register_business_workspace_acquisition_routes,
+    )
+    from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
+    from entrypoints.api.security_owner_bundle import ApiSecurityOwnerBundle
+    from storage.evidence_store import SqliteEvidenceStore
+    from storage.sqlite_fallback import SqliteSessionFactory
+
+    monkeypatch.setenv('DATA_DIR', str(tmp_path))
+    evidence_store = SqliteEvidenceStore(SqliteSessionFactory(tmp_path / 'evidence.sqlite'))
+    fixture = ProviderFixture(raw(repository()), raw(total_count=0), raw(repository(identity=456)))
+    loop = loop_for(build_client(tmp_path, fixture), evidence_store)
+    first = loop.run(request(metadata={'business_id': 'business-a', 'schedule_occurrence': 'first'}))
+    assert first['derived_evidence']['derived_kind'] == 'public_repository_observation'
+    restarted = loop_for(build_client(tmp_path, fixture), SqliteEvidenceStore(SqliteSessionFactory(tmp_path / 'evidence.sqlite')))
+    replay = restarted.run(request(metadata={'business_id': 'business-a', 'schedule_occurrence': 'first'}))
+    assert replay['derived_evidence'] == first['derived_evidence']
+    empty = restarted.run(request(metadata={'business_id': 'business-a', 'schedule_occurrence': 'second'}))
+    assert empty['derived_evidence']['evidence_id'] != first['derived_evidence']['evidence_id']
+    assert empty['derived_evidence']['payload']['repositories'] == []
+    other = restarted.run(request(metadata={'business_id': 'business-b', 'schedule_occurrence': 'first'}))
+    assert len(fixture.calls) == 3 and other['derived_evidence']['evidence_id'] != first['derived_evidence']['evidence_id']
+    keys = PersistentApiKeyStore(path=tmp_path / 'keys.json', pepper='synthetic-local-market-test')
+    policy = ApiKeyPolicy(store=keys)
+    _, owner = policy.issue_owner_session(tenant_id='market-test-a', business_id='business-a', subject='owner-a')
+    _, other_owner = policy.issue_owner_session(tenant_id='market-test-a', business_id='business-b', subject='owner-b')
+    _, alien = policy.issue_owner_session(tenant_id='market-test-b', business_id='business-a', subject='alien')
+    auth = AuthDependencyBundle(auth_policy=CompositeAuthPolicy(api_key_policy=policy), security_guard=ApiSecurityOwnerBundle.default(
+        audit_path=tmp_path / 'audit.jsonl').api_surface_guard)
+    router = APIRouter()
+    register_business_workspace_acquisition_routes(router=router, auth_bundle=auth, evidence_store=evidence_store)
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app, base_url='https://testserver') as client:
+        endpoint = '/business-workspace/acquisition/market-observations'
+        def view(key):
+            response = client.get(endpoint, headers={'X-API-Key': key})
+            assert response.status_code == 200, response.text
+            return response.json()
+        output = view(owner)
+        assert output['buyer_demand_verified'] is False and output['write_actions_enabled'] is False
+        assert {row['evidence_id'] for row in output['observations']} == {first['derived_evidence']['evidence_id'], empty['derived_evidence']['evidence_id']}
+        assert {row['summary']['matching_public_repositories'] for row in output['observations']} == {0, 20}
+        assert 'must-not-copy' not in str(output)
+        assert view(other_owner)['observations'][0]['evidence_id'] == other['derived_evidence']['evidence_id']
+        assert view(alien)['observations'] == []
+        assert client.get(endpoint).status_code in (401, 403)

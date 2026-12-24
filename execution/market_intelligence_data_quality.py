@@ -9,14 +9,12 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from contracts.platforms.market_intelligence_contract import market_mapping as _safe_dict
+
 CANON_MARKET_INTELLIGENCE_DATA_QUALITY = True
 
 _SPAM_RE = re.compile(r"(.)\1{5,}")
 _WHITESPACE_RE = re.compile(r"\s+")
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _fingerprint(row: Mapping[str, Any]) -> str:
