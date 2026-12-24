@@ -68,7 +68,7 @@ const RESULT_COPY = {
 // P2-44: learners and progress from existing enrollments + provider outcomes only (default OFF).
 const LEARNER_PROGRESS = String(import.meta.env.VITE_BAI_PROGRAM_LEARNER_PROGRESS || "").trim().toLowerCase() === "true";
 
-const PROVIDER_FOR_CHANNEL = { telegram: "telegram_bot", vk: "vk_messaging", max: "max_messaging", email: "email_connector", whatsapp: "whatsapp_cloud" };
+export const PROVIDER_FOR_CHANNEL = Object.freeze({ telegram: "telegram_bot", vk: "vk_messaging", max: "max_messaging", email: "email_connector", whatsapp: "whatsapp_cloud", line: "line_messaging", viber: "viber_messaging", instagram: "instagram_messaging", messenger: "messenger_messaging" });
 
 function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProviders, suggestedApprovalIds, onPrepareLessonSend, onRefreshCustomers, getJson, postJson }) {
   const activeCustomers = (customers || []).filter((customer) =>

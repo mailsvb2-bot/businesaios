@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, UUID, uuid5
 
+from application.business_autonomy.provider_catalog import MESSAGING_CHANNEL_PROVIDER_KEYS
 from application.ontology import EventFactLifecycleWriter
 from contracts.customer import CustomerIdentityStatus, CustomerNotFound, CustomerStatus
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
@@ -32,7 +33,7 @@ _PROVIDER_ACCEPTED = "program.lesson_provider_accepted"
 _ENROLLED = "program.enrollment_created"
 _COMPLETION_SOURCE = "phase18_program_lesson_completion"
 _COMPLETED = "program.lesson_completed"  # P3-44: the one canonical "lesson completed" fact
-_LESSON_MESSAGE_CHANNELS = {"telegram": "telegram_bot", "vk": "vk_messaging", "max": "max_messaging", "email": "email_connector", "whatsapp": "whatsapp_cloud"}
+_LESSON_MESSAGE_CHANNELS = {channel: MESSAGING_CHANNEL_PROVIDER_KEYS[channel] for channel in ("telegram", "vk", "max", "email", "whatsapp", "line", "viber", "instagram", "messenger")}
 _KEY = re.compile(r"^[A-Za-z0-9:_-]{1,128}$")
 _CONTENT_KINDS = frozenset({
     "audio", "video", "text", "document", "image", "link", "task", "mixed",
@@ -566,7 +567,7 @@ class ProgramPublicationRegistry:
         self, *, tenant_id: str, business_id: str, program_id: str,
         enrollment_id: str,
     ) -> list[dict[str, object]]:
-        self.get_enrollment(
+        enrollment = self.get_enrollment(
             tenant_id=tenant_id, business_id=business_id,
             program_id=program_id, enrollment_id=enrollment_id,
         )
@@ -587,10 +588,7 @@ class ProgramPublicationRegistry:
                 or payload.get("business_id") != business_id
                 or payload.get("program_id") != program_id
                 or payload.get("enrollment_id") != enrollment_id
-                or payload.get("customer_id") != self.get_enrollment(
-                    tenant_id=tenant_id, business_id=business_id,
-                    program_id=program_id, enrollment_id=enrollment_id,
-                )["customer_id"]
+                or payload.get("customer_id") != enrollment["customer_id"]
                 or payload.get("status") != "provider_accepted"
             ):
                 raise RuntimeError("program_delivery_durable_payload_invalid")
@@ -852,7 +850,7 @@ class ProgramPublicationRegistry:
             + "".join(f'{item["title"]}: {item["content_ref"]}\n' for item in materials)
             + f'Код материала: {lesson_marker}'
         )
-        if len(message) > 3072:
+        if len(message) > 3072 or channel in {"instagram", "messenger"} and len(message.encode("utf-16-le")) // 2 > 1000:
             raise ValueError("program_lesson_message_too_long")
         return {
             "program_id": program["id"], "enrollment_id": enrollment["id"],

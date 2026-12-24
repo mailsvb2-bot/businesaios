@@ -73,12 +73,12 @@ function TeamSection({ baseApi, headers, getJson, postJson }) {
   const change = async (userId, roleName, enabled) => {
     if (sending.current || !/^\d+$/.test(String(userId))) { setResult("Укажите числовой ID сотрудника."); return; }
     sending.current = true;
-    const signature = `${userId}:${roleName}:${enabled}`;
+    const signature = `${view.tenant_id}:${view.business_id}:${userId}:${roleName}:${enabled}`;
     if (!pending.current || pending.current.signature !== signature) pending.current = { signature, key: newKey("role") };
     try {
       const outcome = await postJson(`${baseApi}${view.change_endpoint}`, {
         action_type: view.change_actions.role,
-        payload: { admin_id: view.actor_id, target_user_id: String(userId), role: roleName, enabled },
+        payload: { tenant_id: view.tenant_id, business_id: view.business_id, admin_id: view.actor_id, target_user_id: String(userId), role: roleName, enabled },
       }, { ...headers, "X-Idempotency-Key": pending.current.key, "X-Action-ID": pending.current.key });
       const status = String(outcome?.status || "").toLowerCase();
       setResult(status === "ok" ? "Готово: роль изменена." : `Отправлено на подтверждение или отклонено: ${outcome?.reason || status}`);
@@ -97,7 +97,7 @@ function TeamSection({ baseApi, headers, getJson, postJson }) {
         <p className="muted-text">Изменения проходят через единый контур действий и требуют подтверждения.</p>
         {view.staff.length ? <ul className="staff-cards">{view.staff.map((row) => (
           <li key={row.user_id}><strong>{row.user_id}</strong> — {row.effective_role}
-            <div className="muted-text">Права: {row.permissions.join(", ")}</div>
+            <div className="muted-text">Права ролей этого бизнеса: {row.permissions.join(", ")}</div>
             {row.roles.map((r) => <button type="button" key={r} className="ghost" onClick={() => change(row.user_id, r, false)}>Отозвать «{r}»</button>)}
           </li>))}</ul> : <p className="muted-text">Сотрудников с ролями пока нет.</p>}
         <form onSubmit={(e) => { e.preventDefault(); change(target.trim(), role, true); }}>

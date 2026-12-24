@@ -150,7 +150,8 @@ def test_scoped_consent_and_actual_inbound_to_owner_draft_button(flow, monkeypat
     handler = partial(handle_sales_pipeline, lead_idempotency_path=str(tmp_path/"lead-idempotency.jsonl"))
     assert "не отправлен клиенту" in flow.run(handler,**payload)[1]
     assert len(calls)==1 and "записаться" in calls[0]["user"] and "a@example.org" not in calls[0]["user"]
-    assert flow.effects.sent[-1]["track_payload"]["business_id"]=="a"
+    assert flow_payloads(flow.store,tenant_id="t1",event_type="sales_pipeline@v1",business_id="a")[-1]["ai_draft_reply"]
+    assert flow.effects.sent[-1]["track_payload"] is None
     assert "уже сохранённый черновик" in flow.run(handler,**payload)[1]
     assert len(calls)==1
     assert flow.effects.sent[-1].get("track_payload") is None
@@ -222,6 +223,8 @@ def test_unknown_ai_outcome_is_not_replayed_from_same_inbound(flow,monkeypatch,t
     calls=[]
     flow.effects.marketing_llm_complete=lambda **kw:(calls.append(kw) or {"ok":False})
     assert "недоступен" in flow.run(handler,op="ai",arg="1")[1]
+    # A fresh worker's idempotency journal must not authorize duplicate egress.
+    handler=partial(handle_sales_pipeline,lead_idempotency_path=str(tmp_path/"replacement.jsonl"))
     assert "Повтор автоматически не отправляется" in flow.run(handler,op="ai",arg="1")[1]
     assert len(calls)==1
     flow.env.decision.correlation_id="message2"
@@ -481,8 +484,16 @@ def test_owner_triage_persists_pending_and_uncertain_source_without_new_call(flo
         return {"ok":True,"text":json.dumps(GOOD)}
     flow.effects.marketing_llm_complete = success
     assert "ждёт Вашего решения" in cockpit("a", lead)
-    assert "не отправлен клиенту" in flow.run(handler, op="ai", arg=lead, business_id="a")[1]
+    delivery = flow.effects.send_message
+    def unavailable(**kw):
+        assert kw.get("track_payload") is None
+        return {"ok": False, "reason": "transport_unavailable"}
+    flow.effects.send_message = unavailable
+    handler({"tenant_id":"t1","business_id":"a","user_id":"u1","op":"ai","arg":lead},
+            flow.effects, flow.env, event_store=flow.store)
+    flow.effects.send_message = delivery
     assert "черновик сохранён" in cockpit("a", lead)
+    assert "уже сохранённый" in flow.run(handler, op="ai", arg=lead, business_id="a")[1]
     assert len(calls) == 2
 
 

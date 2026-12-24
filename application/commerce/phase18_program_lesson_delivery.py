@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from application.business_autonomy.provider_messaging_binding import line_text_message
 from billing.commercial_cycle_contract import InvoiceLifecycleStatus
 from billing.invoice_lifecycle import CommercialInvoiceEnvelope
 from execution.approval_gate_support import build_approval_request_fingerprint
@@ -19,24 +20,21 @@ from execution.approval_gate_support import build_approval_request_fingerprint
 CANON_PHASE18_LESSON_DELIVERY_VERIFIER = True
 
 _RECIPIENT_FIELD = {
-    "telegram_bot": ("chat_id",),
-    "vk_messaging": ("peer_id",),
-    "max_messaging": ("user_id",),
-    "email_connector": ("recipient",),
-    "whatsapp_cloud": ("to",),
+    "telegram_bot": "chat_id", "vk_messaging": "peer_id", "max_messaging": "user_id",
+    "email_connector": "recipient", "whatsapp_cloud": "to",
+    "line_messaging": "to", "viber_messaging": "receiver",
+    "instagram_messaging": "recipient_id", "messenger_messaging": "recipient_id",
 }
 
 
 def _recipient_and_text(*, provider_key: str, payload: Mapping[str, Any]) -> tuple[str, str]:
     if provider_key == "max_messaging" and payload.get("chat_id"):
         raise ValueError("program_delivery_max_requires_user_id")
-    fields = _RECIPIENT_FIELD.get(provider_key, ())
-    recipients = {str(payload[key]).strip() for key in fields if type(payload.get(key)) in (str, int) and str(payload[key]).strip()}
-    if len(recipients) > 1:
-        raise ValueError("program_delivery_recipient_ambiguous")
-    recipient = next(iter(recipients), "")
-    raw = payload.get("text")
-    if isinstance(raw, Mapping):
+    coordinate = payload.get(_RECIPIENT_FIELD.get(provider_key, ""))
+    recipient = str(coordinate).strip() if type(coordinate) in (str, int) else ""
+    if provider_key == "line_messaging":
+        message = line_text_message(payload)
+    elif isinstance(raw := payload.get("text"), Mapping):
         message = str(raw.get("body") or "")
     else:
         message = str(raw or payload.get("message") or payload.get("body") or "")

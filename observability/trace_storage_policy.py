@@ -1,15 +1,17 @@
 from __future__ import annotations
 
-CANON_COMPAT_SHIM = True
-
-from dataclasses import dataclass
+import hashlib
 import json
 import os
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from boot.bootstrap_config_surface import BootstrapConfigSurface
+from observability.storage_coordination import advisory_file_lock
 
+CANON_COMPAT_SHIM = True
 CANON_TRACE_STORAGE_POLICY = True
 
 
@@ -97,6 +99,44 @@ def read_jsonl_segments(*, path: Path, backup_count: int) -> list[dict[str, Any]
             if isinstance(payload, dict):
                 rows.append(payload)
     return rows
+
+
+def trace_record_hash(row: Mapping[str, Any]) -> str:
+    return hashlib.sha256(serialize_trace_row(row=row).encode("utf-8")).hexdigest()
+
+
+def read_trace_segment_strict(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def append_trace_chain_row(path: Path, policy: TraceStoragePolicy, payload: dict[str, Any]) -> None:
+    with advisory_file_lock(path, exclusive=True):
+        rows = read_trace_segment_strict(path)
+        if policy.backup_count > 0 and policy.should_rotate(
+            path=path, current_record_count=len(rows), serialized_payload=serialize_trace_row(row=payload)
+        ):
+            rotate_trace_file(path=path, backup_count=policy.backup_count)
+            rows = []
+        payload["previous_hash"] = str(rows[-1].get("record_hash") or "GENESIS") if rows else "GENESIS"
+        payload["record_hash"] = trace_record_hash(payload)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(serialize_trace_row(row=payload) + "\n")
+
+
+def validate_trace_chain(path: Path, policy: TraceStoragePolicy, label: str) -> None:
+    # Rotation and verification must observe the same set of segments.
+    with advisory_file_lock(path, exclusive=False):
+        for segment in trace_segment_paths(path=path, backup_count=policy.backup_count):
+            previous_hash = "GENESIS"
+            for row in read_trace_segment_strict(segment):
+                if str(row.get("previous_hash") or "") != previous_hash:
+                    raise ValueError(f"{label} trace chain previous_hash mismatch")
+                expected = trace_record_hash({k: v for k, v in row.items() if k != "record_hash"})
+                if str(row.get("record_hash") or "") != expected:
+                    raise ValueError(f"{label} trace chain record_hash mismatch")
+                previous_hash = expected
 
 
 __all__ = [

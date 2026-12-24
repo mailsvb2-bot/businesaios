@@ -100,7 +100,10 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
         # Stand finding: a business-bound owner key could submit another business's business_id within the tenant.
         principal_business = str(request_context.metadata.get('authenticated_business_id') or '').strip()
         claimed_business = str((request.payload or {}).get('business_id') or '').strip()
-        if principal_business and claimed_business and claimed_business != principal_business:
+        if principal_business and (claimed_business not in ('', principal_business)
+                or request.action_type == 'admin_set_perm@v1'
+                or request.action_type == 'admin_set_role@v1' and (claimed_business != principal_business
+                    or request.payload.get('admin_id') != request_context.actor_id)):
             raise HTTPException(status_code=403, detail='api_business_scope_violation')
         idempotency_key = http_request.headers.get('x-idempotency-key') or http_request.headers.get('idempotency-key')
         action_id = http_request.headers.get('x-action-id') or http_request.headers.get('action-id')

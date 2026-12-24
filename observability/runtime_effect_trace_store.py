@@ -1,12 +1,5 @@
 from __future__ import annotations
 
-CANON_COMPAT_SHIM = True
-
-from runtime.service_names import RuntimeServiceName
-
-import hashlib
-import json
-import os
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -16,28 +9,26 @@ from boot.bootstrap_config_surface import BootstrapConfigSurface
 from core.tenancy.normalization import require_tenant_id
 from governance.persistence_codec import ensure_parent_dir, to_jsonable
 from observability.execution_trace_contract import EffectDisposition, RuntimeEffectTraceEvent
-from observability.storage_coordination import advisory_file_lock
 from observability.observability_store_paths import runtime_effect_trace_path
+from observability.storage_coordination import advisory_file_lock
 from observability.trace_storage_policy import (
     TraceStoragePolicy,
+    append_trace_chain_row,
     build_default_trace_storage_policy,
     read_jsonl_segments,
-    rotate_trace_file,
-    serialize_trace_row,
+    read_trace_segment_strict,
+    trace_record_hash,
     trace_segment_paths,
+    validate_trace_chain,
 )
 
-
+CANON_COMPAT_SHIM = True
 CANON_RUNTIME_EFFECT_TRACE_STORE = True
 
 
 
 def runtime_effect_trace_store_path(*, config_surface=None) -> Path:
     return runtime_effect_trace_path(config_surface=config_surface)
-
-
-def _sha256_hex(value: str) -> str:
-    return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
 class NullRuntimeEffectTraceStore:
@@ -100,9 +91,7 @@ class InMemoryRuntimeEffectTraceStore:
     def _canonical_payload(event: RuntimeEffectTraceEvent) -> dict[str, Any]:
         return {str(k): to_jsonable(v) for k, v in asdict(event).items()}
 
-    @staticmethod
-    def _record_hash(payload: dict[str, Any]) -> str:
-        return _sha256_hex(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+    _record_hash = staticmethod(trace_record_hash)
 
     @staticmethod
     def _deserialize(payload: dict[str, Any]) -> RuntimeEffectTraceEvent:
@@ -144,23 +133,7 @@ class PersistentRuntimeEffectTraceStore:
     def append(self, event: RuntimeEffectTraceEvent) -> None:
         event.validate()
         payload = self._canonical_payload(event)
-        with advisory_file_lock(self._path, exclusive=True):
-            current_segment_rows = self._read_current_segment()
-            serialized_payload = serialize_trace_row(row=payload)
-            if self._storage_policy.should_rotate(
-                path=self._path,
-                current_record_count=len(current_segment_rows),
-                serialized_payload=serialized_payload,
-            ):
-                rotate_trace_file(path=self._path, backup_count=self._storage_policy.backup_count)
-                current_segment_rows = []
-                if not self._path.exists():
-                    self._path.touch()
-            payload['previous_hash'] = str(current_segment_rows[-1].get('record_hash') or 'GENESIS') if current_segment_rows else 'GENESIS'
-            payload['record_hash'] = self._record_hash({k: v for k, v in payload.items()})
-            with self._path.open('a', encoding='utf-8') as fh:
-                fh.write(json.dumps(payload, ensure_ascii=False, sort_keys=True))
-                fh.write('\n')
+        append_trace_chain_row(self._path, self._storage_policy, payload)
 
     def list_by_trace(self, *, tenant_id: str, trace_id: str) -> tuple[RuntimeEffectTraceEvent, ...]:
         tid = require_tenant_id(tenant_id)
@@ -176,27 +149,17 @@ class PersistentRuntimeEffectTraceStore:
 
     def list_by_effect_type(self, *, tenant_id: str, effect_type: str, limit: int = 200) -> tuple[RuntimeEffectTraceEvent, ...]:
         tid = require_tenant_id(tenant_id)
+        with advisory_file_lock(self._path, exclusive=False):
+            rows = self._read_all_segments()
         items = [
             self._deserialize(row)
-            for row in reversed(self._read_all_segments())
+            for row in reversed(rows)
             if row.get('tenant_id') == tid and row.get('effect_type') == effect_type
         ]
         return tuple(items[: max(0, int(limit))])
 
     def validate_chain(self) -> None:
-        with advisory_file_lock(self._path, exclusive=False):
-            segments = trace_segment_paths(path=self._path, backup_count=self._storage_policy.backup_count)
-        for segment in segments:
-            previous_hash = 'GENESIS'
-            for row in self._read_segment(segment):
-                stored_previous = str(row.get('previous_hash') or '')
-                stored_hash = str(row.get('record_hash') or '')
-                if stored_previous != previous_hash:
-                    raise ValueError('runtime effect trace chain previous_hash mismatch')
-                expected_hash = self._record_hash({k: v for k, v in row.items() if k != 'record_hash'})
-                if stored_hash != expected_hash:
-                    raise ValueError('runtime effect trace chain record_hash mismatch')
-                previous_hash = stored_hash
+        validate_trace_chain(self._path, self._storage_policy, 'runtime effect')
 
     def _read_current_segment(self) -> list[dict[str, Any]]:
         return self._read_segment(self._path)
@@ -213,44 +176,15 @@ class PersistentRuntimeEffectTraceStore:
             "segments": tuple(str(item) for item in segments),
         }
 
-    @staticmethod
-    def _read_segment(path: Path) -> list[dict[str, Any]]:
-        if not path.exists():
-            return []
-        rows: list[dict[str, Any]] = []
-        for line in path.read_text(encoding='utf-8').splitlines():
-            line = line.strip()
-            if line:
-                rows.append(json.loads(line))
-        return rows
+    _read_segment = staticmethod(read_trace_segment_strict)
 
     @staticmethod
     def _canonical_payload(event: RuntimeEffectTraceEvent) -> dict[str, Any]:
         return {str(k): to_jsonable(v) for k, v in asdict(event).items()}
 
-    @staticmethod
-    def _record_hash(payload: dict[str, Any]) -> str:
-        return _sha256_hex(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+    _record_hash = staticmethod(trace_record_hash)
 
-    @staticmethod
-    def _deserialize(payload: dict[str, Any]) -> RuntimeEffectTraceEvent:
-        return RuntimeEffectTraceEvent(
-            tenant_id=str(payload['tenant_id']),
-            trace_id=str(payload['trace_id']),
-            effect_id=str(payload['effect_id']),
-            effect_type=str(payload['effect_type']),
-            disposition=EffectDisposition(str(payload['disposition'])),
-            emitted_at=datetime.fromisoformat(str(payload['emitted_at'])),
-            correlation_id=payload.get('correlation_id'),
-            decision_id=payload.get('decision_id'),
-            action_id=payload.get('action_id'),
-            connector_name=payload.get('connector_name'),
-            external_reference=payload.get('external_reference'),
-            idempotency_key=payload.get('idempotency_key'),
-            verification_reference=payload.get('verification_reference'),
-            component=payload.get('component'),
-            payload=dict(payload.get('payload', {})),
-        )
+    _deserialize = staticmethod(InMemoryRuntimeEffectTraceStore._deserialize)
 
 
 __all__ = [

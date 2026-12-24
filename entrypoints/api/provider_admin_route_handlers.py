@@ -150,15 +150,13 @@ class ProviderAdminRouteHandlers:
             return {'available': False, 'leads': []}
         leads = cockpit_sales.customer_sales_view(st, list(customer.get('identities') or []), now_ms=int(time.time() * 1000))
         return {'available': True, 'leads': leads, 'source': 'sales_pipeline@v1'}
-    def get_team(self, *, tenant_id: str, actor_id: str) -> dict[str, Any]:
+    def get_team(self, *, tenant_id: str, actor_id: str, business_id: str = "") -> dict[str, Any]:
         """P1-27: staff cards from the event-sourced RBAC (admin_role_set / admin_perm_set), read-only."""
         from core.admin.roles_read_model import team_cards
 
-        view = team_cards(self.customer_event_store, tenant_id=tenant_id)
-        return {'tenant_id': tenant_id, 'actor_id': actor_id, **view,
-                # Changes are never written here: they go through the canonical
-                # action pipeline (DecisionCore + approvals + executor).
-                'change_actions': {'role': 'admin_set_role@v1', 'permission': 'admin_set_perm@v1'},
+        view = team_cards(self.customer_event_store, tenant_id=tenant_id, business_id=business_id)
+        return {'tenant_id': tenant_id, 'actor_id': actor_id, 'business_id': business_id, **view,
+                'change_actions': {'role': 'admin_set_role@v1', **({} if business_id else {'permission': 'admin_set_perm@v1'})},
                 'change_endpoint': '/actions/execute', 'approval_required': True}
     def preview_account_consolidation(self, *, tenant_id: str, business_id: str, source_user_id: str, target_user_id: str) -> dict[str, Any]:
         from core.admin.roles_read_model import account_consolidation_preview

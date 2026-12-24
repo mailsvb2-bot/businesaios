@@ -7,7 +7,7 @@ import { EventLandingWorkspace } from "./EventLandingWorkspace.jsx";
 import { BusinessSettingsWorkspace } from "./BusinessSettingsWorkspace.jsx";
 import { OwnerControlWorkspace } from "./OwnerControlWorkspace.jsx";
 import { SupportCasesWorkspace } from "./SupportCasesWorkspace.jsx";
-import { ProgramPublicationWorkspace } from "./ProgramPublicationWorkspace.jsx";
+import { ProgramPublicationWorkspace, PROVIDER_FOR_CHANNEL } from "./ProgramPublicationWorkspace.jsx";
 import { CommercialSalesWorkspace } from "./CommercialSalesWorkspace.jsx";
 import { DiscoverBuildMeasurePanel } from "./DiscoverBuildMeasurePanel.jsx";
 import { openNextStepWorkflow } from "./intelligenceNextSteps.js";
@@ -328,16 +328,9 @@ function providerHistoryDisposition(providerKey, row) {
   const parsed = row?.parsed_response || {};
   const errorCategory = String(row?.error?.category || "").trim();
   const acceptedWithReceipt = row?.accepted === true && status === "live_executed" && Boolean(String(parsed.resource_id || "").trim());
-  let delivered = acceptedWithReceipt;
-  let acceptedWithoutDeliveryProof = false;
-  if (String(providerKey || "") === "whatsapp_cloud" && acceptedWithReceipt) {
-    delivered = false;
-    acceptedWithoutDeliveryProof = true;
-  }
-  if (String(providerKey || "") === "email_connector" && acceptedWithReceipt) {
-    delivered = row?.transport_response?.smtp?.delivered === true;
-    acceptedWithoutDeliveryProof = !delivered;
-  }
+  const delivered = acceptedWithReceipt && (parsed.delivery_state === "delivered"
+    || (String(providerKey || "") === "email_connector" && row?.transport_response?.smtp?.delivered === true));
+  const acceptedWithoutDeliveryProof = acceptedWithReceipt && !delivered;
   const ambiguous = acceptedWithoutDeliveryProof || ["", "ambiguous_delivery", "in_progress"].includes(status) || status.startsWith("provider_queue_")
     || (status === "live_execution_failed" && !String(parsed.error_code || "").trim()) || errorCategory === "ambiguous_delivery";
   const terminalNonDelivery = !delivered && !ambiguous && (["rejected_misconfigured", "rejected_provider_write_guard", "rejected_provider_write_requires_queue", "live_transport_unbound", "unsupported_operation"].includes(status)
@@ -1229,12 +1222,8 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     if (operationQueueStale || Boolean(operationBusy) || pendingProgramLesson) {
       throw new Error("Сначала завершите, отмените или восстановите текущий защищённый черновик и очередь действий.");
     }
-    const providerKeys = {
-      telegram: "telegram_bot", vk: "vk_messaging", max: "max_messaging",
-      email: "email_connector", whatsapp: "whatsapp_cloud",
-    };
     const provider = readyOperationProviders.find((row) =>
-      row.provider_key === providerKeys[channel]);
+      row.provider_key === PROVIDER_FOR_CHANNEL[channel]);
     if (!provider) throw new Error("Канал не готов к подтверждаемой отправке.");
     const plan = await getJson(
       `${baseApi}/business-workspace/programs/${encodeURIComponent(programId)}/enrollments/${encodeURIComponent(enrollmentId)}/lessons/${encodeURIComponent(lessonPosition)}/send-plan?channel=${encodeURIComponent(channel)}`,

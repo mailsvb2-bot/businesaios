@@ -86,10 +86,10 @@ def register_business_workspace_provider_routes(*, router: APIRouter, auth_bundl
     @router.get('/business-workspace/team', tags=['business-workspace'])
     async def team(request: Request) -> dict[str, Any]:
         from config.env_flags import env_bool
-        principal, tenant_id, _ = _workspace_scope(request=request, auth_bundle=auth_bundle)
-        if not env_bool('BAI_WEB_TEAM_ROLES_ENABLED', False):  # default OFF
+        principal, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
+        if not (env_bool('BAI_WEB_TEAM_ROLES_ENABLED', False) and env_bool('BAI_BUSINESS_ROLE_BINDINGS_ENABLED', False)):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='team_roles_disabled')
-        return handlers.get_team(tenant_id=tenant_id, actor_id=str(getattr(principal, 'actor_id', None) or getattr(principal, 'subject', '') or ''))
+        return handlers.get_team(tenant_id=tenant_id, business_id=business_id, actor_id=str(getattr(principal, 'actor_id', None) or getattr(principal, 'subject', '') or ''))
     @router.get('/business-workspace/team/account-consolidation', tags=['business-workspace'])
     async def account_consolidation(request: Request, source_user_id: str, target_user_id: str) -> dict[str, Any]:
         from config.env_flags import env_bool
