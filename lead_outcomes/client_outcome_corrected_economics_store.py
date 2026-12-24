@@ -1,53 +1,19 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Mapping
+from typing import Any
 
-from registry.base_registry import BaseRegistry, RegistryBackend
-
+from lead_outcomes.client_outcome_commercial_state_store import _OrderLeadStateStore
+from registry.base_registry import RegistryBackend
 
 CANON_CLIENT_OUTCOME_CORRECTED_ECONOMICS_STORE = True
 
 
-class ClientOutcomeCorrectedEconomicsStore(BaseRegistry):
+class ClientOutcomeCorrectedEconomicsStore(_OrderLeadStateStore):
     def __init__(self, *, backend: RegistryBackend | None = None) -> None:
         super().__init__(kind='client_outcome_corrected_economics', backend=backend)
-
-    @staticmethod
-    def make_key(*, order_id: str, lead_id: str) -> str:
-        return f'{str(order_id).strip()}::{str(lead_id).strip()}'
-
-    def get_state(self, *, order_id: str, lead_id: str) -> dict[str, Any] | None:
-        key = self.make_key(order_id=order_id, lead_id=lead_id)
-        try:
-            row = super().get(key)
-        except KeyError:
-            return None
-        return dict(row) if isinstance(row, Mapping) else None
-
-    def upsert_state(
-        self,
-        *,
-        order_id: str,
-        lead_id: str,
-        now: datetime,
-        patch: Mapping[str, object],
-    ) -> dict[str, Any]:
-        if now.tzinfo is None:
-            raise ValueError('now must be timezone-aware')
-        key = self.make_key(order_id=order_id, lead_id=lead_id)
-        current = self.get_state(order_id=order_id, lead_id=lead_id) or {
-            'order_id': order_id,
-            'lead_id': lead_id,
-            'created_at': now.isoformat(),
-            'updated_at': now.isoformat(),
-        }
-        for name, value in dict(patch).items():
-            current[str(name)] = value
-        current['updated_at'] = now.isoformat()
-        self.register(key, current)
-        return current
 
 
 @dataclass(frozen=True, slots=True)

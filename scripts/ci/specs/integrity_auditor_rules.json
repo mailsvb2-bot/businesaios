@@ -73,6 +73,7 @@
     "infrastructure/",
     "integrations/",
     "connectors/",
+    "gateways/",
     "scripts/"
   ],
   "admin_required_terms": [

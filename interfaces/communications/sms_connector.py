@@ -12,11 +12,4 @@ class SmsConnector(BaseConnector):
         return ConnectorMaturity.PLACEHOLDER
 
     def connector_capabilities(self) -> ConnectorCapabilities:
-        return ConnectorCapabilities(
-            read=False,
-            write=False,
-            verify=False,
-            dry_run=True,
-            idempotent=False,
-            metadata={"maturity": self.connector_maturity().value},
-        )
+        return ConnectorCapabilities.placeholder(maturity=self.connector_maturity().value)

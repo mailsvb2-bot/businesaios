@@ -13,6 +13,7 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from application.business_flows import retention as rt
 from application.business_flows import sales as sl
 
 CANON_GROWTH_COCKPIT = True
@@ -79,6 +80,8 @@ def action_queue(s: Any, *, limit: int = 5) -> tuple[Action, ...]:
         actions.append(Action("Решить по предложениям", f"Ждут Вашего решения: {len(pending)}.", "cpm:automation"))
     if not any(x.status == "open" for x in s.slots):
         actions.append(Action("Открыть свободное время", "Впереди нет свободных слотов для записи.", "cpm:bk-open"))
+    elif away := len(rt.candidates({x.slot_id: x for x in s.all_slots}, now_ms=s.now_ms)):  # free of charge comes before paid ads
+        actions.append(Action("Вернуть прежних клиентов", f"Давно не записывались: {away}, а свободное время есть. Без расходов на рекламу: /retention", ""))
     return tuple(actions[:limit])
 
 

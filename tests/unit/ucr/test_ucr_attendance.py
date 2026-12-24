@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import base64
 
 import pytest
@@ -25,22 +24,8 @@ def _att(**kw):
     return {"attendance": {**base, **kw}}
 
 
-class _Gateway:
-    def __init__(self, result):
-        self.result, self.calls = result, []
-
-    async def invoke_universal_conference(self, *, method, request):
-        self.calls.append((method, dict(request)))
-        return {"result": self.result}
-
-
 def _read(result, head=None):
-    gw = _Gateway(result)
-    out = asyncio.run(
-        ua.read_ucr_attendance_observation(gateway=gw, canonical_request=REQ, observation_key="k", current_head=head)
-    )
-    assert gw.calls[0][0] is ua.UcrUniversalConferenceMethod.GET_PARTICIPANT_ATTENDANCE
-    return out
+    return ua.parse_attendance_observation(canonical_request=REQ, result=result["attendance"] and result, observation_key="k", current_head=head)
 
 
 def test_verified_attendance_becomes_observation_and_attendance_fact() -> None:

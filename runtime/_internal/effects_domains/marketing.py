@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from core.growth.ads.creative.prompting import render_pack_idempotency_key, scene_from_text, scene_key_elements
+from core.growth.ads.creative.semantics import semantic_flags
 from runtime._internal.effects_clients.visual_gateway_client import visual_gateway_json
 from runtime._internal.effects_domains.visual_creative_gateway import (
     VISUAL_NEGATIVE_PROMPT,
@@ -14,7 +16,7 @@ from runtime._internal.effects_domains.visual_creative_gateway import (
 )
 from runtime._internal.effects_tenant import assert_event_log_tenant
 from runtime.observability.error_handling import swallow
-from runtime.platform.config.env_flags import env_bool, env_int
+from runtime.platform.config.env_flags import env_bool, env_int, env_str
 from runtime.security.runtime_asserts import assert_called_from_executor
 
 
@@ -30,13 +32,15 @@ def _visual_identity(*, decision_id: str, correlation_id: str, user_id: str) -> 
     return values  # type: ignore[return-value]
 
 
+PARTNER_DISCOVERY_ENV = "BAI_PARTNER_DISCOVERY_ENABLED"  # search of public VK communities: off by default
+EMAIL_ENV = "BAI_EMAIL_EFFECTS_ENABLED"  # business mailbox: off by default
 VIDEO_ENV = "BAI_VIDEO_GENERATION_ENABLED"  # video generation: off by default (dry run, no provider call)
 VIDEO_PROVIDER_ALLOW = frozenset({"", "yandexart_motion"})  # Russian providers only; foreign ones are refused
 AD_PROVIDER_ENV = "BAI_AD_SPEND_PROVIDER_ENABLED"  # provider reads (budget snapshot): off by default
 AD_MUTATIONS_ENV = "BAI_AD_SPEND_MUTATIONS_ENABLED"  # launch / suspend / budget changes: off by default
 AD_CEILING_ENV = "BAI_AD_SPEND_CEILING_MINOR"  # absolute per-authorization ceiling; unset = no spend (fail closed)
-AD_READ_ACTIONS = frozenset({"read_budget", "minimum_weekly", "list_campaigns", "list_ad_groups", "ad_status"})  # P4-1/2: read-only
-AD_MUTATING_ACTIONS = frozenset({"configure_budget", "moderate_ad", "suspend_ad", "upload_image", "publish_ad"})  # P4-1: image upload, governed publish
+AD_READ_ACTIONS = frozenset({"read_budget", "list_campaigns", "list_ad_groups", "ad_status", "performance_report"})  # P4-1/2: read-only
+AD_MUTATING_ACTIONS = frozenset({"configure_budget", "moderate_ad", "suspend_ad", "upload_image", "publish_ad", "create_campaign", "upload_video", "attach_video"})  # create_campaign: disabled draft only
 
 
 class MarketingEffectsMixin:
@@ -78,6 +82,53 @@ class MarketingEffectsMixin:
         self._visual_tenant(tenant_id, "discover_visual_brand")
         _visual_identity(decision_id=decision_id, correlation_id=correlation_id, user_id=user_id)
         return brand_page(url, business_id=business_id, current=current)
+
+    def discover_partners(self, *, tenant_id, business_id, user_id, decision_id, correlation_id, terms, limit):
+        """Read-only search of public VK communities with the business's own key. Nobody is contacted."""
+        from runtime._internal.http_transport import form_body, sync_request
+        from security.secret_contract import SecretRef
+        from security.secret_vault import build_default_secret_vault
+
+        assert_called_from_executor()
+        tenant = self._visual_tenant(tenant_id, "discover_partners")
+        decision, correlation, user = _visual_identity(decision_id=decision_id, correlation_id=correlation_id, user_id=user_id)
+        words, limit = [str(t).strip()[:80] for t in terms if str(t).strip()][:8], int(limit)
+        if not words or not str(business_id) or not 1 <= limit <= 500:
+            raise ValueError("partner_discovery_query_invalid")
+
+        def finish(ok, reason="", items=()):
+            self.event_log.emit(event_type="partner_discovery", source="runtime_effects", user_id=user, decision_id=decision, correlation_id=correlation,
+                                payload={"tenant_id": tenant, "business_id": str(business_id), "ok": ok, "reason": reason, "found": len(items)})
+            return {"ok": ok, "reason": reason, "items": list(items)}
+
+        if not env_bool(PARTNER_DISCOVERY_ENV, False):
+            return finish(False, "disabled")
+        token = env_str("BAI_VK_SEARCH_ACCESS_TOKEN", "").strip()
+        if not token:
+            try:
+                token = build_default_secret_vault().get(SecretRef(tenant_id=tenant, connector_id="vk_messaging", scope=str(business_id),
+                    secret_name="vk_messaging.access_token")).decode("utf-8").strip()
+            except (KeyError, ValueError, OSError):
+                token = ""
+        if not token:
+            return finish(False, "credential_missing")
+        found: dict[str, dict[str, Any]] = {}
+        for term in words:
+            out = sync_request(method="POST", url="https://api.vk.com/method/groups.search", timeout_s=10.0,
+                               headers={"Content-Type": "application/x-www-form-urlencoded"},
+                               body=form_body({"q": term, "count": min(100, limit // len(words) + 1), "access_token": token, "v": "5.199"}))
+            try:
+                answer = json.loads(out.text) if out.status == 200 else {}
+                if error := answer.get("error"):
+                    return finish(False, f"vk_{int(error['error_code'])}")
+                rows = answer["response"]["items"]
+            except (AttributeError, KeyError, TypeError, ValueError):
+                return finish(False, "provider_unavailable")
+            for row in rows:
+                name, slug = " ".join(str(row.get("name") or "").split()), str(row.get("screen_name") or "") or f"club{row.get('id')}"
+                if name and slug != "clubNone":
+                    found.setdefault(slug, {"name": name[:120], "url": f"https://vk.com/{slug}", "terms": []})["terms"].append(term)
+        return finish(True, items=list(found.values())[:limit])
 
     def generate_visual_creative(self, *, decision_id: str, correlation_id: str, tenant_id: str, user_id: str, kind: str, prompt: str, country_code: str = "", preferred_provider: str = "", aspect_ratio: str = "1:1", duration_seconds: int = 5, negative_prompt: str = "", reference_url: str = "", brand_context: str = "", wait_seconds: int = 0, visual_direction: dict[str, Any] | None = None, seed: int | None = None, variants: int = 1, overlay: dict[str, Any] | None = None, frozen_prompt: bool = False) -> dict[str, Any]:
         assert_called_from_executor()
@@ -134,6 +185,46 @@ class MarketingEffectsMixin:
         self.event_log.emit(event_type="video_dry_run", source="runtime_effects", user_id=user, decision_id=decision, correlation_id=correlation, payload={"tenant_id": tenant, "flag": VIDEO_ENV})
         return {"ok": True, "status": "dry_run", "kind": "video", "meta": {"mode": "dry_run", "flag": VIDEO_ENV}}
 
+    def email_smtp_probe(self, *, decision_id: str, correlation_id: str, tenant_id: str, user_id: str, connection_id: str, host: str, port: int,
+                         security: str, username_ref: str, password_ref: str, sender_email: str) -> dict[str, Any]:
+        """Log in to the business's own mailbox without sending anything."""
+        return self._business_smtp("probe", decision_id, correlation_id, tenant_id, user_id, connection_id, username_ref, password_ref,
+                                   host=host, port=int(port), security=security)
+
+    def email_smtp_send(self, *, decision_id: str, correlation_id: str, tenant_id: str, user_id: str, connection_id: str, host: str, port: int,
+                        security: str, username_ref: str, password_ref: str, sender_email: str, recipient: str, subject: str, text: str) -> dict[str, Any]:
+        """One letter from the business's verified mailbox; an uncertain outcome is reported, never retried."""
+        return self._business_smtp("send", decision_id, correlation_id, tenant_id, user_id, connection_id, username_ref, password_ref,
+                                   host=host, port=int(port), security=security, sender=sender_email, recipient=recipient, subject=subject,
+                                   body=text, idempotency_key=f"{tenant_id}:{decision_id}:{connection_id}")
+
+    def _business_smtp(self, kind: str, decision_id: str, correlation_id: str, tenant_id: str, user_id: str, connection_id: str,
+                       username_ref: str, password_ref: str, **terms: Any) -> dict[str, Any]:
+        from runtime._internal.effects_clients import provider_outbound_sender as smtp
+        from runtime.integration.external_product_secrets import resolve_secret_ref
+
+        assert_called_from_executor()
+        base = {"tenant_id": str(tenant_id), "connection_id": str(connection_id)}
+        if not env_bool(EMAIL_ENV, False):
+            return {"ok": False, "status": "disabled", "error": EMAIL_ENV}
+        vault = None
+        if any(str(ref).startswith("vault:") for ref in (username_ref, password_ref)):
+            from security.secret_vault import build_default_secret_vault
+
+            vault = build_default_secret_vault()
+        username, password = (resolve_secret_ref(ref, tenant_id=str(tenant_id), connector_id=str(connection_id), vault=vault,
+                                                 namespace="email_smtp") for ref in (username_ref, password_ref))
+        try:
+            if not username or not password:
+                raise smtp.SmtpExplicitError("smtp_credentials_missing", delivery_state="not_attempted")
+            call = smtp.smtp_probe_explicit if kind == "probe" else smtp.smtp_send_explicit
+            out = {"status": "accepted", **call(**terms, username=username, password=password, timeout_s=15.0)}
+        except smtp.SmtpExplicitError as exc:
+            out = {"ok": False, "status": exc.delivery_state, "error": exc.code}
+        self.event_log.emit(event_type=f"email_smtp_{kind}", source="runtime_effects", user_id=str(user_id), decision_id=str(decision_id),
+                            correlation_id=str(correlation_id), payload={**base, "ok": out["ok"], "status": out["status"], "error": out.get("error", "")})
+        return out
+
     def ad_provider_action(self, *, decision_id: str, correlation_id: str, tenant_id: str, user_id: str, action: str, params: dict[str, Any], idempotency_key: str = "") -> dict[str, Any]:
         """Executor-only ad provider access. Reads need BAI_AD_SPEND_PROVIDER_ENABLED, mutations also
         BAI_AD_SPEND_MUTATIONS_ENABLED; otherwise a dry run (event, no network). Real calls go through the
@@ -175,7 +266,7 @@ class MarketingEffectsMixin:
         elements, missing = scene_key_elements(direction), []
         if job["status"] == "succeeded" and job["kind"] == "image":
             request = ("; ".join(f"видно: {item}" for item in elements) + ". " + payload["prompt"])[:1500]
-            contract = {"version": 1, "kind": "image", "country_code": payload["country_code"], "owner_request": request, "semantic_flags": []}
+            contract = {"version": 1, "kind": "image", "country_code": payload["country_code"], "owner_request": request, "semantic_flags": list(semantic_flags(request))}
             try:
                 qa = visual_gateway_json("POST", f"/v1/creative/generations/{job['id']}/semantic-qa", {"scope_id": tenant, "contract": contract}, timeout_s=60, transport=self.http_transport)
             except Exception:
@@ -203,6 +294,56 @@ class MarketingEffectsMixin:
         job = visual_creative_job_payload(visual_gateway_json("GET", f"/v1/creative/generations/{token}", {"scope_id": tenant}, timeout_s=30, transport=self.http_transport))
         assert_visual_creative_binding(tenant_id=tenant, job=job, expected_job_id=token)
         return self._visual_result(tenant=tenant, user=user, decision=decision, correlation=correlation, job=job, event_type="visual_creative_polled")
+
+    def read_platform_resources(self, *, tenant_id, user_id, decision_id, correlation_id) -> dict[str, Any]:
+        """Read-only look at the generation server: limits, services, balance. A part that cannot be read says why."""
+        assert_called_from_executor()
+        self._visual_tenant(tenant_id, "read_platform_resources")
+        _visual_identity(decision_id=decision_id, correlation_id=correlation_id, user_id=user_id)
+        out: dict[str, Any] = {}
+        for part in ("usage", "providers", "billing"):
+            try:
+                out[part] = visual_gateway_json("GET", f"/v1/{part}", None, timeout_s=15, transport=self.http_transport)
+            except (OSError, RuntimeError, ValueError) as exc:
+                code = str(exc)
+                out[part] = {"error": code if code.startswith("visual_gateway_") else f"visual_gateway_{type(exc).__name__}"}
+        return out
+
+    def receive_media(self, *, tenant_id, business_id, user_id, decision_id, correlation_id, attachment=None, visual_job_id="",
+                      render_preview=None, visual_kind="image", target="library") -> dict[str, Any]:
+        """Fetch one owner file (from Telegram or a finished render) and keep it: for lessons and events, or staged for the ad cabinet."""
+        from application.business_flows import media_library as lib
+
+        assert_called_from_executor()
+        tenant = self._visual_tenant(tenant_id, "receive_media")
+        decision, correlation, user = _visual_identity(decision_id=decision_id, correlation_id=correlation_id, user_id=user_id)
+        business = str(business_id or "").strip()
+        if not business or bool(attachment) == bool(visual_job_id) or target not in {"library", "ads"}:
+            raise ValueError("media_request_invalid")
+        source = dict(attachment or {})
+        if attachment:
+            from runtime._internal.effects_clients.telegram_client import TelegramClient
+
+            if int(source.get("size") or 0) > lib.MAX_BYTES:
+                raise ValueError("media_too_large")
+            data = TelegramClient(transport=self.http_transport).download_file(str(source.get("file_id") or ""), limit=lib.MAX_BYTES)
+        else:
+            from runtime._internal.effects_clients.visual_gateway_client import visual_image_bytes
+
+            data = visual_image_bytes(visual_job_id, tenant, self.http_transport, render_preview, kind="video" if visual_kind == "video" else "image")
+        ext = lib.extension(data, name=str(source.get("name") or ""), mime=str(source.get("mime") or ""), sent_as=str(source.get("sent_as") or "video"))
+        if target == "ads":
+            from runtime.ads.connector_wiring import registered_ad_provider_transport
+
+            transport = registered_ad_provider_transport(tenant)
+            if transport is None:
+                raise RuntimeError("ad_cabinet_not_connected")
+            stored = transport.stage_creative(tenant_id=tenant, business_id=business, data=data, content_type=lib.TYPES[ext][0])
+        else:
+            stored = lib.store(data, ext, tenant_id=tenant, business_id=business)
+        self.event_log.emit(event_type="media_received", source="runtime_effects", user_id=user, decision_id=decision, correlation_id=correlation,
+                            payload={"tenant_id": tenant, "business_id": business, "target": target, "content_type": lib.TYPES[ext][0], "size": len(data)})
+        return {"ok": True, **stored}
 
     def _record_variant(self, event_type: str, *, decision_id: str, correlation_id: str, user_id: str, step_key: str, variant: str) -> dict[str, bool]:
         assert_called_from_executor()

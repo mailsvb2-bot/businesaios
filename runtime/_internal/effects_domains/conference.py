@@ -118,6 +118,21 @@ class ConferenceEffectsMixin:
             return None
         return UcrGatewayClient(config=cfg, transport=SyncRequestUcrGatewayTransport())
 
+    def read_conference_attendance(self, *, decision_id: str, correlation_id: str, tenant_id: str, user_id: str, conference_ref: str,
+                                   external_user_id: str, integration_id: str) -> dict[str, Any]:
+        """Read one participant's verified attendance; returns the exact request with the raw answer."""
+        assert_called_from_executor()
+        from interfaces.ucr.gateway import UcrUniversalConferenceMethod
+        request = {"scope": {"tenantId": _oid(tenant_id)}, "integrationId": _oid(integration_id), "conferenceId": _oid(conference_ref),
+                   "externalUserId": _b64(external_user_id)}
+        client = self._ucr_client()
+        if client is None:
+            return {"ok": False, "reason": "ucr_disabled"}
+        response = asyncio.run(client.invoke_universal_conference(method=UcrUniversalConferenceMethod.GET_PARTICIPANT_ATTENDANCE, request=request))
+        self.event_log.emit(event_type="conference_attendance_read", source="ucr", user_id=str(user_id), decision_id=str(decision_id),
+                            correlation_id=str(correlation_id), payload={"tenant_id": tenant_id, "conference_ref": conference_ref})
+        return {"ok": True, "request": request, "result": _result(response, "")}
+
     def run_conference_join_plan(self, *, decision_id: str, correlation_id: str, tenant_id: str, user_id: str,
                                  plan: list[dict[str, Any]], integration_id: str) -> dict[str, Any]:
         assert_called_from_executor()

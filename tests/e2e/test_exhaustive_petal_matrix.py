@@ -104,7 +104,7 @@ def test_every_runtime_handler_and_compatibility_import_door_resolves() -> None:
         for export_name in exports:
             assert hasattr(module, export_name), (module_name, export_name)
             cases += 1
-    assert len(SPECS) == 71  # +business_admin, event_series, sales_pipeline, conference_join_run
+    assert len(SPECS) == 72  # +business_admin, event_series, sales_pipeline, conference_join_run, discard_experiment_draft
     assert cases == 1016
 
 
@@ -137,7 +137,7 @@ def test_every_action_across_every_declared_capability_posture() -> None:
             if state_name == "stale":
                 assert record.runtime.staleness_state == "stale"
             cases += 1
-    assert cases == 276
+    assert cases == 282
 
 
 def test_every_action_across_all_governance_gate_combinations() -> None:
@@ -161,7 +161,7 @@ def test_every_action_across_all_governance_gate_combinations() -> None:
             )
             assert chain.evaluate(envelope) is (kill_ok and reward_ok and simulation_ok and budget_ok and risk_ok)
             cases += 1
-    assert cases == 1472
+    assert cases == 1504
 
 
 def test_every_runtime_service_is_present_in_sovereign_boot(tmp_path: Path) -> None:
@@ -205,7 +205,7 @@ def test_every_action_through_headless_success_failure_and_capability_fallbacks(
         report = harness.run(make_request(goal=f"Exercise unhealthy {action_type}", approval_policy={"allow_action_types": [action_type]}, meta={"runtime_capabilities": unhealthy}))
         assert report.steps
         cases += 1
-    assert cases == 230
+    assert cases == 235
 
 
 def test_every_finite_user_flow_state_and_transition() -> None:

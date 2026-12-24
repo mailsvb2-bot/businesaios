@@ -1,7 +1,7 @@
 """Explicit UCR attendance pilot: one verified attendance snapshot -> external-product evidence fact.
 
-Port of donor ``application/ucr_attendance_pilot``. Manual/trusted-pull boundary only: no
-background polling, no Sales/Outcome facts, no CRM stage changes, no messages. The customer
+Port of donor ``application/ucr_attendance_pilot``, reached by ``/xp_attendance`` after the executor's
+``read_conference_attendance`` effect. Manual pull only: no background polling, no Sales/Outcome facts, no CRM stage changes, no messages. The customer
 reference must already be bound on an *active* connector. Returns the ``xp_event`` fact for the
 caller to append through the executor (``business_admin`` facts stream); nothing is written here.
 """
@@ -18,8 +18,7 @@ from application.business_flows import external_products as xp
 from interfaces.ucr.attendance import (
     AttendanceObservation,
     ObservationHead,
-    UcrAttendanceGateway,
-    read_ucr_attendance_observation,
+    parse_attendance_observation,
 )
 
 
@@ -91,11 +90,11 @@ def _bound_active(st: xp.State, connector_id: str, *, customer_id: str, customer
     return c
 
 
-async def sync_ucr_attendance_pilot(
+def attendance_evidence(
     st: xp.State, *, connector_id: str, customer_id: str, customer_ref: str, canonical_request: Mapping[str, Any],
-    observation_key: str, gateway: UcrAttendanceGateway, received: datetime | None = None,
+    observation_key: str, result: Mapping[str, Any], received: datetime | None = None,
 ) -> dict[str, Any]:  # fmt: skip
-    """Returns ``{attendance, fact, receipt_id, persisted}``; ``fact`` is None when nothing new."""
+    """The executor's attendance answer -> ``{attendance, fact, receipt_id, persisted}``; ``fact`` is None when nothing is new."""
     customer_id, key = str(customer_id or "").strip(), str(observation_key or "").strip()
     if not customer_id or not key:
         raise ValueError("customer_id and observation_key are required")
@@ -105,9 +104,7 @@ async def sync_ucr_attendance_pilot(
     head_obj = None if head is None else ObservationHead(
         key, int(head["observation"].get("revision") or 0) or None, str(head["external_event_id"])
     )  # fmt: skip
-    read = await read_ucr_attendance_observation(
-        gateway=gateway, canonical_request=canonical_request, observation_key=key, current_head=head_obj
-    )
+    read = parse_attendance_observation(canonical_request=canonical_request, result=result, observation_key=key, current_head=head_obj)
     out: dict[str, Any] = {"attendance": read.attendance, "fact": None, "receipt_id": None, "persisted": False}
     o = read.observation
     if o is None:
@@ -126,4 +123,4 @@ async def sync_ucr_attendance_pilot(
     return {**out, "fact": fact, "receipt_id": rid, "persisted": fact is not None}
 
 
-__all__ = ["current_head", "event_id", "payload_fingerprint", "received_at", "sync_ucr_attendance_pilot"]
+__all__ = ["current_head", "event_id", "payload_fingerprint", "received_at", "attendance_evidence"]

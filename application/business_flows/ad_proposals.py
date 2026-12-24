@@ -23,6 +23,7 @@ class AdDraft:
     currency: str = "RUB"
     target: dict[str, str] | None = None  # P4-1: verified account/campaign/ad group of this business
     creative: dict[str, Any] | None = None  # P4-1: image uploaded to the cabinet and read back
+    video: dict[str, Any] | None = None  # clip uploaded to the cabinet: video_id, creative_id once attached
     publication: dict[str, Any] | None = None  # P4-1: actual cabinet status after the executor publish
 
 
@@ -49,11 +50,30 @@ def replay(payloads: list[dict[str, Any]], *, business_id: str = "") -> dict[str
             out[did].target = {k: str(p[k]) for k in ("account_id", "campaign_id", "ad_group_id")}
         elif step == "ad_creative_verified" and did in out:
             out[did].creative = {k: p[k] for k in ("asset_id", "sha256", "size_bytes", "content_type", "image_hash", "account_id")}
+        elif step == "ad_video_checked" and did in out:
+            out[did].video = {k: str(p.get(k) or "") for k in ("sha256", "video_id", "creative_id", "account_id")} | {"attached": p.get("attached") is True}
         elif step == "ad_publication_checked" and did in out:
             out[did].publication = p["publication"]
         elif step == "ad_copy_edited" and did in out:
             out[did].title, out[did].text = p["title"], p["text"]
     return out
+
+
+def published_ad_ids(payloads: list[dict[str, Any]], *, business_id: str, campaign_id: str) -> list[str]:
+    """Exact ads this business created in the campaign; moderation and suspension never touch any other ad."""
+    ids = {str((d.publication or {}).get("provider_object_id") or "") for d in replay(payloads, business_id=business_id).values()
+           if (d.target or {}).get("campaign_id") == str(campaign_id)}
+    return sorted(ids - {""})
+
+
+def campaign_request(arg: str, *, business_id: str, start_date: str) -> dict[str, Any]:
+    """``login | name | region ids`` -> a disabled draft campaign named so that a repeat finds the same one."""
+    parts = [x.strip() for x in str(arg or "").split("|")]
+    regions = parts[2].split(",") if len(parts) == 3 else []
+    if len(parts) != 3 or not all(parts) or len(parts[1]) > 120 or not all(x.strip().isdecimal() for x in regions):
+        raise ValueError("формат: /ad_campaign логин | Название | ID регионов через запятую (Москва — 213)")
+    return {"account_id": parts[0], "name": f"{parts[1]} · BAI {stable_id('adcamp', business_id, parts[0], parts[1])[-10:]}",
+            "region_ids": sorted({int(x) for x in regions}), "start_date": start_date}
 
 
 def draft(arg: str, *, business_id: str = "") -> dict[str, Any]:

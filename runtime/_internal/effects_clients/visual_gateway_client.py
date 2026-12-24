@@ -41,7 +41,7 @@ def visual_gateway_json(method: str, path: str, payload: dict[str, Any] | None, 
     return dict(body)
 
 
-def visual_image_bytes(job_id: str, tenant: str, transport: HttpTransport | None, render_preview=None) -> bytes:
+def visual_image_bytes(job_id: str, tenant: str, transport: HttpTransport | None, render_preview=None, *, kind: str = "image") -> bytes:
     import hashlib
     import re
 
@@ -68,8 +68,8 @@ def visual_image_bytes(job_id: str, tenant: str, transport: HttpTransport | None
             raise ValueError("ad_preview_invalid_asset")
         path, digest = f"render-packs/{pid}/content/{fmt}", a["sha256"]
     url = url_with_params(url=f"{base}/v1/creative/{path}", params={"scope_id": tenant})
-    headers["Accept"] = "image/*"
-    data = (transport or build_http_transport()).get_bytes(url=url, headers=headers, limit=10_000_000)
+    headers["Accept"] = f"{kind}/*"
+    data = (transport or build_http_transport()).get_bytes(url=url, headers=headers, limit=20_000_000 if kind == "video" else 10_000_000)
     if digest:
         from io import BytesIO
 

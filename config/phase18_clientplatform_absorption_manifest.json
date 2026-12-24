@@ -251,13 +251,19 @@
       "canonical_owner": null,
       "source_of_truth": null,
       "evidence": [
-        "runtime/business_autonomy/provider_inbound_webhook_service.py"
+        "runtime/business_autonomy/provider_inbound_webhook_service.py",
+        "application/business_flows/sales_ai.py",
+        "application/business_flows/sales_ai_execution.py",
+        "runtime/handler_impl/domains/business_catalog_ops.py",
+        "tests/unit/business_flows/test_sales_ai.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "inventory",
       "pr472_claimed_runtime_dependency_removed": false,
       "integration_missing_evidence": [
-        "clientplatform/application/sales_ai_orchestration.py"
+        "clientplatform/application/sales_ai_orchestration.py",
+        "owner cockpit triage shows consent-bound pending, completed and uncertain source; opaque attempt fact verified before inference",
+        "donor durable automatic scheduling requires delegated service actor, canonical production queue consumer and consent barrier; full messenger parity remains"
       ]
     },
     {
@@ -321,7 +327,7 @@
       "id": "commerce.program_builder_delivery",
       "status": "mapped",
       "canonical_owner": "application.commerce.phase18_program_publication_registry.ProgramPublicationRegistry + EventFactLifecycleWriter",
-      "source_of_truth": "BusinessFactV1 program.published/draft.* and program.enrollment_created in canonical EventStore; resumable paid and free drafts, customer-bound enrollment, ordered HTTPS lesson links, provider acceptance and owner-attested completion. Private file ingestion and recipient delivery remain unproven",
+      "source_of_truth": "BusinessFactV1 program.published/draft.* and program.enrollment_created in canonical EventStore; resumable paid and free drafts, customer-bound enrollment, ordered HTTPS lesson links, provider acceptance and owner-attested completion. Private file ingestion and live recipient delivery remain unproven; signed native lesson progress/completion for LINE, Viber, Instagram, Messenger and Slack private DM verified with guarded simulated transport; Slack pulls existing enrollment progress, including lessons accepted through a separately linked supported delivery channel; Slack lesson pushes are not enabled",
       "evidence": [
         "application/commerce/phase18_program_publication_registry.py",
         "application/commerce/phase18_program_lesson_delivery.py",
@@ -332,14 +338,16 @@
         "tests/integration/api/test_phase18_program_enrollment_journey.py",
         "frontend/src/ProgramPublicationWorkspace.jsx",
         "frontend/e2e/program-publication-journey.spec.js",
-        "frontend/src/App.jsx"
+        "frontend/src/App.jsx",
+        "tests/integration/api/test_phase18_private_program_messenger_journey.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "mapped",
       "pr472_claimed_runtime_dependency_removed": false,
       "integration_missing_evidence": [
         "clientplatform/application/program_builder.py",
-        "clientplatform/application/programs.py"
+        "clientplatform/application/programs.py",
+        "Real provider acceptance and migrated identity/account binding; remaining native channel contracts not covered by this lesson journey"
       ]
     },
     {
@@ -401,11 +409,23 @@
       "status": "inventory",
       "canonical_owner": null,
       "source_of_truth": null,
-      "evidence": [],
+      "evidence": [
+        "core/admin/roles_read_model.py",
+        "application/organization/account_review.py",
+        "tests/integration/api/test_native_account_review_journey.py",
+        "adapters/api/fastapi/business_workspace_provider_routes.py",
+        "frontend/src/OwnerControlWorkspace.jsx",
+        "frontend/src/AccountReviewConsole.jsx",
+        "frontend/e2e/account-review-journey.spec.js",
+        "tests/unit/telegram_p1b/test_p1_27_web_team_roles.py",
+        "tests/unit/security/test_support_case_route_access_policy_phase18.py"
+      ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "inventory",
       "pr472_claimed_runtime_dependency_removed": false,
-      "integration_missing_evidence": []
+      "integration_missing_evidence": [
+        "scoped readiness preview and two independent self-authenticated account-control confirmations implemented; production employee credential issuance, proof of one person's ownership of both accounts, canonical account-alias/apply authority and dependent-record migration remain unavailable"
+      ]
     },
     {
       "id": "messaging.broadcast_publication_cohorts",
@@ -456,7 +476,8 @@
       "integration_missing_evidence": [
         "real deployed PostgreSQL multi-process delegated-consent E2E",
         "live support/operator credential issuance and revocation on production",
-        "ClientPlatform support-data migration parity and donor cutover"
+        "synthetic SQLite queue and historical audit imported with read-only donor, verified target and native readback; diagnostic sessions/grants intentionally excluded",
+        "historical diagnostic-session archive, production migration and donor cutover remain"
       ]
     },
     {
@@ -474,12 +495,17 @@
         "frontend/src/SupportOperatorConsole.jsx",
         "scripts/support/issue_case_operator_access.py",
         "tests/integration/api/test_phase18_support_full_http_journey.py",
-        "tests/unit/security/test_support_case_route_access_policy_phase18.py"
+        "tests/unit/security/test_support_case_route_access_policy_phase18.py",
+        "scripts/migration/donor_import.py",
+        "runtime/platform/donor_db_reader.py",
+        "tests/unit/business_flows/test_donor_import.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "mapped",
       "pr472_claimed_runtime_dependency_removed": true,
-      "integration_missing_evidence": []
+      "integration_missing_evidence": [
+        "real production import/cutover; historical diagnostic session archive and live operator parity"
+      ]
     },
     {
       "id": "analytics.business_platform_observability",
@@ -491,13 +517,15 @@
         "entrypoints/api/analytics_route_handlers.py",
         "adapters/api/fastapi/analytics_routes.py",
         "tests/unit/api/test_analytics_route_security_specs.py",
-        "tests/arch/test_analytics_api_and_runtime_wiring_no_second_brain.py"
+        "tests/arch/test_analytics_api_and_runtime_wiring_no_second_brain.py",
+        "tests/integration/api/test_scoped_owner_commercial_ledger.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
       "pr472_claimed_runtime_dependency_removed": true,
       "integration_missing_evidence": [
-        "tests/unit/adapters/api/fastapi/test_analytics_routes_phase18.py"
+        "tests/unit/adapters/api/fastapi/test_analytics_routes_phase18.py",
+        "Native scoped owner analytics and manual payment-record readback verified on isolated SQLite; authenticated Web action execution and live migration still require separate proof."
       ]
     },
     {
@@ -568,12 +596,15 @@
       "evidence": [
         "application/commerce/phase18_commercial_order.py",
         "application/commerce/phase18_commercial_checkout.py",
-        "application/commerce/phase18_program_lesson_delivery.py"
+        "application/commerce/phase18_program_lesson_delivery.py",
+        "tests/integration/api/test_phase18_private_program_messenger_journey.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "inventory",
       "pr472_claimed_runtime_dependency_removed": false,
-      "integration_missing_evidence": []
+      "integration_missing_evidence": [
+        "Real provider acceptance and migrated identity/account binding; remaining native channel contracts not covered by this lesson journey"
+      ]
     },
     {
       "id": "growth.goal_first_autopilot_nba",
@@ -702,12 +733,18 @@
       "source_of_truth": "canonical retention owner",
       "evidence": [
         "core/retention",
-        "application/partner/registry.py"
+        "application/partner/registry.py",
+        "application/business_flows/retention.py",
+        "runtime/handler_impl/domains/business_catalog_ops.py",
+        "tests/unit/business_flows/test_retention.py",
+        "tests/integration/api/test_partner_referral_native_journey.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "mapped",
       "pr472_claimed_runtime_dependency_removed": false,
-      "integration_missing_evidence": []
+      "integration_missing_evidence": [
+        "paid-customer cohort and deduplicated lead journey implemented; isolated Telegram referral opening, CRM lead and accepted booking verified; other native channels and live migrated cohort parity still required"
+      ]
     },
     {
       "id": "messenger.canonical_navigation_parity",
@@ -721,12 +758,15 @@
         "runtime/business_autonomy/provider_vendor_transports.py",
         "runtime/messaging/provider_inbound_decoder.py",
         "tests/business_critical/test_vk_max_messaging_parity.py",
-        "tests/lock/test_multimessenger_runtime_contract.py"
+        "tests/lock/test_multimessenger_runtime_contract.py",
+        "tests/integration/api/test_phase18_private_program_messenger_journey.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
       "pr472_claimed_runtime_dependency_removed": true,
-      "integration_missing_evidence": []
+      "integration_missing_evidence": [
+        "Private event self-service through signed Slack DM (workspace/app/conversation plus distinct actor), LINE/Viber/Instagram/Messenger proven with controlled native transport; real provider acceptance, migrated identity/account binding, proactive dispatch and remaining channel parity still unproven"
+      ]
     },
     {
       "id": "privacy.personal_data_export",
@@ -790,13 +830,14 @@
       "evidence": [
         "bookings@v1",
         "tests/unit/business_flows/test_bookings_flow.py",
-        "tests/unit/business_flows/test_customer_bot_policy_context.py"
+        "tests/unit/business_flows/test_customer_bot_policy_context.py",
+        "tests/integration/api/test_phase18_linked_booking_schedule_notice.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": null,
       "pr472_claimed_runtime_dependency_removed": null,
       "integration_missing_evidence": [
-        "push reminder dispatch via provider queue worker (pull reminders on next participant reply today)",
+        "Live provider receipt and deployed worker acceptance remain unverified; isolated authenticated VK/MAX booking link, owner time/terms update, approval, durable queue, stale/revoked route rejection and synthetic provider response proved",
         "paid slots linked to orders"
       ]
     },
@@ -804,17 +845,20 @@
       "id": "participant.home_cabinet",
       "status": "implemented",
       "canonical_owner": "runtime.handler_impl.domains.business_flow_ops",
-      "source_of_truth": "event_store:bookings@v1",
+      "source_of_truth": "event_store:bookings@v1 + canonical CRM, Program, Order and Billing owners",
       "evidence": [
         "bookings@v1",
         "tests/unit/business_flows/test_bookings_flow.py",
-        "tests/unit/business_flows/test_customer_bot_policy_context.py"
+        "tests/unit/business_flows/test_customer_bot_policy_context.py",
+        "tests/integration/api/test_phase18_private_program_messenger_journey.py",
+        "tests/integration/api/test_phase18_paid_program_commercial_journey.py",
+        "tests/integration/api/test_phase18_native_customer_orders.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": null,
       "pr472_claimed_runtime_dependency_removed": null,
       "integration_missing_evidence": [
-        "orders/courses in cabinet",
+        "Own commercial order summary and course progress through canonical private customer routes tested with synthetic provider transport; historical identity-account linkage and live acceptance remain unverified",
         "live native Telegram/VK/MAX customer button delivery, MAX native feature flag and provider acknowledgements"
       ]
     },
@@ -824,7 +868,8 @@
       "canonical_owner": "runtime.handler_impl.domains.business_flow_ops",
       "source_of_truth": "event_store:partners@v1",
       "evidence": [
-        "partners@v1"
+        "partners@v1",
+        "tests/integration/api/test_partner_referral_native_journey.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": null,
@@ -889,7 +934,11 @@
       "canonical_owner": "runtime.handler_impl.domains.business_flow_ops",
       "source_of_truth": "event_store:business_admin@v1",
       "evidence": [
-        "business_admin@v1"
+        "business_admin@v1",
+        "application/business_flows/publications.py",
+        "adapters/api/fastapi/business_workspace_publication_routes.py",
+        "tests/integration/api/test_publication_calendar_journey.py",
+        "frontend/e2e/publication-calendar-journey.spec.js"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": null,
@@ -897,7 +946,7 @@
       "integration_missing_evidence": [
         "approval producers (automation engine) not wired",
         "subscription state",
-        "publication calendar",
+        "publication calendar: native owner schedule/reschedule/cancel and authenticated browser readback proven on isolated store; operational owner web mutation dispatch and actual provider publication remain unverified",
         "interaction metrics/alerts"
       ]
     },
@@ -907,15 +956,20 @@
       "canonical_owner": "runtime.handler_impl.domains.business_flow_ops",
       "source_of_truth": "event_store:event_series@v1",
       "evidence": [
-        "event_series@v1"
+        "event_series@v1",
+        "tests/integration/api/test_phase18_private_program_messenger_journey.py",
+        "tests/integration/api/test_phase18_public_event_schedule_concurrency.py",
+        "tests/integration/api/test_phase18_webinar_participant_journey.py",
+        "tests/integration/api/test_phase18_native_customer_orders.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": null,
       "pr472_claimed_runtime_dependency_removed": null,
       "integration_missing_evidence": [
         "paid-customer exclusion (manual payments are not linked to participants)",
-        "multi-channel routing (Telegram only)",
-        "media in series messages"
+        "Private native registration/room/offer/withdrawal/cancellation proven with controlled LINE, Viber, Instagram, Messenger and Slack transport; owner-initiated multi-channel series, live delivery and migrated identities remain unproven",
+        "media in series messages",
+        "Owner public webinar session revision, date/room edits, registration preservation, stale native approval and browser position rejection proved; automatic organizational notification dispatch after a schedule edit remains unimplemented"
       ]
     },
     {
@@ -924,7 +978,8 @@
       "canonical_owner": "runtime.handler_impl.domains.business_flow_ops",
       "source_of_truth": "event_store:sales_pipeline@v1",
       "evidence": [
-        "sales_pipeline@v1"
+        "sales_pipeline@v1",
+        "tests/integration/api/test_phase18_booking_stops_sales_followup.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": null,

@@ -12,7 +12,6 @@ from execution.market_intelligence_scheduler_coordination import MarketIntellige
 from reliability.distributed_lock import DistributedLock
 from reliability.leader_election import LeaderElection
 
-
 CANON_MARKET_INTELLIGENCE_SCHEDULER_SERVICE = True
 
 
@@ -53,7 +52,7 @@ class MarketIntelligenceSchedulerService:
                 'tenant_id': tenant_id,
                 'owner_id': self.owner_id,
             },)
-        for run in self.orchestration.due_runs(active_campaign_tags=active_campaign_tags):
+        for run in self.orchestration.due_runs(active_campaign_tags=active_campaign_tags, tenant_id=tenant_id):
             lease_key = f"{tenant_id}:{run['name']}"
             distributed_lease = self.coordination.acquire_schedule_lease(tenant_id=tenant_id, schedule_name=str(run['name'])) if self.coordination is not None else None
             acquired = distributed_lease is not None
@@ -80,7 +79,7 @@ class MarketIntelligenceSchedulerService:
                     region=run.get('region'),
                     locale=run.get('locale'),
                     limit=int(run.get('limit') or 25),
-                    metadata=dict(run.get('metadata') or {}),
+                    metadata={**dict(run.get('metadata') or {}), 'schedule_occurrence': str(run['occurrence'])},
                 )
                 result = self.loop.run(request)
                 result = dict(result)
@@ -90,7 +89,7 @@ class MarketIntelligenceSchedulerService:
                     'fencing_token': (leadership.fencing_token if leadership is not None else None),
                 }
                 results.append(result)
-                self.orchestration.mark_run(str(run['name']))
+                self.orchestration.mark_run(str(run['name']), tenant_id=tenant_id)
             finally:
                 if self.coordination is not None:
                     self.coordination.release_schedule_lease(lease=distributed_lease)

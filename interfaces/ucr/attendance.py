@@ -346,33 +346,14 @@ def ucr_attendance_to_observation(
     )
 
 
-async def read_ucr_attendance_observation(
-    *,
-    gateway: UcrAttendanceGateway,
-    canonical_request: Mapping[str, Any],
-    observation_key: str,
-    current_head: ObservationHead | None,
+def parse_attendance_observation(
+    *, canonical_request: Mapping[str, Any], result: object, observation_key: str, current_head: ObservationHead | None,
 ) -> UcrAttendanceObservationRead:
-    response = await gateway.invoke_universal_conference(
-        method=UcrUniversalConferenceMethod.GET_PARTICIPANT_ATTENDANCE,
-        request=canonical_request,
-    )
-    result = response.get("result")
     if not isinstance(result, Mapping):
         raise ValueError("UCR attendance gateway result is missing")
-    attendance = parse_ucr_participant_attendance(
-        result,
-        expected_external_user_id=_requested_external_user_id(canonical_request),
-    )
-    return UcrAttendanceObservationRead(
-        attendance=attendance,
-        observation=ucr_attendance_to_observation(
-            attendance=attendance,
-            observation_key=observation_key,
-            canonical_request=canonical_request,
-            current_head=current_head,
-        ),
-    )
+    attendance = parse_ucr_participant_attendance(result, expected_external_user_id=_requested_external_user_id(canonical_request))
+    return UcrAttendanceObservationRead(attendance=attendance, observation=ucr_attendance_to_observation(
+        attendance=attendance, observation_key=observation_key, canonical_request=canonical_request, current_head=current_head))
 
 
 def attendance_fact(read: UcrAttendanceObservationRead, slot: Any, *, now_ms: int) -> dict[str, Any] | None:
@@ -395,6 +376,6 @@ __all__ = [
     "ObservationHead",
     "attendance_fact",
     "parse_ucr_participant_attendance",
-    "read_ucr_attendance_observation",
+    "parse_attendance_observation",
     "ucr_attendance_to_observation",
 ]

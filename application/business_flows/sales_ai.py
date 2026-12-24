@@ -31,7 +31,7 @@ SYSTEM = (
     "Вы помощник владельца малого бизнеса в переписке с клиентом. Ответьте строго JSON без пояснений: "
     '{"intent": один из ' + "|".join(INTENTS) + ', "need_is_specific": bool, "purchase_intent_explicit": bool, '
     '"purchase_readiness": 0..1, "confidence": 0..1, "explicit_human_request": bool, "sensitive_context": bool, '
-    '"negative_sentiment": bool, "recommended_offer_kind": "none|diagnostic|audit|implementation|recurring", "reply": "черновик ответа на русском, вежливо на Вы, без цен и ссылок"}'
+    '"negative_sentiment": bool, "pricing_exception": bool, "recommended_offer_kind": "none|diagnostic|audit|implementation|recurring", "reply": "черновик ответа на русском, вежливо на Вы, без цен и ссылок"}'
 )
 
 
@@ -44,6 +44,17 @@ def scoped_settings(facts: list[dict[str, Any]], business_id: str | None) -> dic
             and p.get("key") in SALES_AI_SETTINGS and str(p.get("business_id") or "") == (business_id or "")}
 
 
+def capture_context(facts: list[dict[str, Any]], scope: str | None, provider: str) -> str:
+    """The consent receipt at inbound; no historical text may be authorized retroactively."""
+    try:
+        egress_permit(scoped_settings(facts, scope), provider)
+    except PermissionError:
+        return ""
+    history = [(p["key"], p["value"]) for p in facts if p.get("step") == "setting_set"
+               and p.get("key") in SALES_AI_SETTINGS and str(p.get("business_id") or "") == (scope or "")]
+    return hashlib.sha256(json.dumps([scope or "", provider, history], separators=(",", ":")).encode()).hexdigest()
+
+
 def normalize_setting(key: str, value: str) -> str:
     value = value.strip().casefold()
     if key == "sales_ai" and value in {"on", "1", "true", "off", "0", "false"}:
@@ -53,10 +64,12 @@ def normalize_setting(key: str, value: str) -> str:
     raise ValueError("sales_ai: on | off; sales_ai_mode: redacted | standard | no_cloud")
 
 
-def latest_customer_evidence(facts: list[dict[str, Any]], lead_id: str) -> tuple[str, str]:
+def latest_customer_evidence(facts: list[dict[str, Any]], lead_id: str, *, capture: str | None = None) -> tuple[str, str]:
     """The latest inbound only, with an opaque receipt bound to this lead."""
     for fact in reversed(facts):
         if fact.get("step") == "lead_inbound" and fact.get("lead_id") == lead_id:
+            if capture is not None and (not capture or fact.get("ai_capture_context") != capture):
+                return "", ""
             note = str(fact.get("note") or "")
             key = str(fact.get("dedupe_key") or "")
             digest = hashlib.sha256(f"{lead_id}:{key}".encode()).hexdigest() if key else ""
@@ -78,7 +91,7 @@ def review_context(lead: sl.Lead, facts: list[dict[str, Any]], consent_facts: li
     """
     consent = [(p["key"], p["value"]) for p in consent_facts if p.get("step") == "setting_set"
                and p.get("key") in SALES_AI_SETTINGS and str(p.get("business_id") or "") == (scope or "")]
-    text, receipt = latest_customer_evidence(facts, lead.lead_id)
+    text, receipt = latest_customer_evidence(facts, lead.lead_id, capture=capture_context(consent_facts, scope, provider))
     transitions = [(p.get("step"), p.get("event"), p.get("dedupe_key")) for p in facts
                    if p.get("lead_id") == lead.lead_id and p.get("step") in
                    ("lead_added", "lead_event", "lead_reopened", "lead_inbound")]
@@ -88,12 +101,24 @@ def review_context(lead: sl.Lead, facts: list[dict[str, Any]], consent_facts: li
     return hashlib.sha256(json.dumps(material, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
-def prior_source_draft(facts: list[dict[str, Any]], lead_id: str, receipt: str, context: str) -> str:
-    if not receipt:
+def prior_source_draft(facts: list[dict[str, Any]], lead_id: str, receipt: str, context: str) -> dict[str, Any]:
+    latest = next((f for f in reversed(facts) if f.get("step") == "lead_note"
+                   and f.get("lead_id") == lead_id and f.get("ai_review_token")), {})
+    return latest if receipt and latest.get("ai_source_digest") == receipt and latest.get("ai_review_context") == context else {}
+
+
+def triage_status(lead: sl.Lead, facts: list[dict[str, Any]], consent: list[dict[str, Any]], scope: str, provider: str) -> str:
+    """Live owner queue projection; no model, no queue dispatcher, no historical consent fallback."""
+    scoped = [p for p in facts if str(p.get("business_id") or "") == scope]
+    _, receipt = latest_customer_evidence(scoped, lead.lead_id, capture=capture_context(consent, scope, provider))
+    if not receipt or lead.stage in (sl.Stage.WON, sl.Stage.LOST):
         return ""
-    return next((str(f.get("ai_draft_reply") or "") for f in reversed(facts)
-                 if f.get("step") == "lead_note" and f.get("lead_id") == lead_id
-                 and f.get("ai_source_digest") == receipt and f.get("ai_review_context") == context), "")
+    if prior_source_draft(scoped, lead.lead_id, receipt, review_context(lead, scoped, consent, scope, provider)):
+        return "черновик сохранён — открыть и проверить"
+    previous = [p for p in scoped if p.get("lead_id") == lead.lead_id and p.get("ai_source_digest") == receipt]
+    if any(p.get("ai_review_token") for p in previous):
+        return "черновик уже получен — повтор не запускается"
+    return "требуется сверка — повтора нет" if any(p.get("step") == "ai_triage_attempt" for p in previous) else "новое сообщение — ждёт Вашего решения"
 
 
 def review_args(args: tuple[str, ...], facts: list[dict[str, Any]], consent_facts: list[dict[str, Any]],
@@ -175,10 +200,11 @@ def parse_analysis(raw: str) -> dict[str, Any]:
         raise ValueError("ответ ИИ не JSON") from exc
     if not isinstance(d, dict) or d.get("intent") not in INTENTS:
         raise ValueError("ответ ИИ: неизвестный intent")
+    optional = {"recommended_offer_kind", "pricing_exception"}
     required = {"intent", "reply", "need_is_specific", "purchase_intent_explicit",
                 "explicit_human_request", "sensitive_context", "negative_sentiment",
                 "purchase_readiness", "confidence"}
-    if not required <= d.keys() or d.keys() - required - {"recommended_offer_kind"}:
+    if not required <= d.keys() or d.keys() - required - optional:
         raise ValueError("ответ ИИ: недопустимые поля")
     if not isinstance(d["reply"], str):
         raise ValueError("ответ ИИ: черновик не текст")
@@ -193,6 +219,7 @@ def parse_analysis(raw: str) -> dict[str, Any]:
             "explicit_human_request",
             "sensitive_context",
             "negative_sentiment",
+            "pricing_exception",
         )
     }
     out |= {k: _unit(d, k) for k in ("purchase_readiness", "confidence")}

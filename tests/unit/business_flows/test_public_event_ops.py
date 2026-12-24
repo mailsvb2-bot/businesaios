@@ -119,33 +119,33 @@ def _facts(flow, step):
 
 
 def test_asset_set_show_replace_queues_cleanup(flow) -> None:
-    assert "Визуал сохранён (ревизия 1)" in _run(flow, "asset_set", "e1 | warmup | k1 | image | /m/a.png")
+    assert "Визуал сохранён (ревизия 1)" in _run(flow, "asset_set", "e1 | warmup | k1 | image | https://cdn.example.org/a.png")
     assert "ревизия 1" in _run(flow, "asset_show", "e1 | warmup | k1")
-    assert "ревизия 2" in _run(flow, "asset_set", "e1 | warmup | k1 | image | /m/b.png")
-    assert _facts(flow, "batch")[0]["facts"][1] == {"step": "media_cleanup_queued", "reference": "/m/a.png",
+    assert "ревизия 2" in _run(flow, "asset_set", "e1 | warmup | k1 | image | https://cdn.example.org/b.png")
+    assert _facts(flow, "batch")[0]["facts"][1] == {"step": "media_cleanup_queued", "reference": "https://cdn.example.org/a.png",
                                                     "reason": "superseded_event_content_asset"}
     assert "ревизия 2" in _run(flow, "asset_show", "e1 | warmup | k1")  # batch facts replay
-    assert "Не получилось" in _run(flow, "asset_set", "e1 | nope | k1 | image | /m/a.png")
-    assert "Не получилось" in _run(flow, "asset_set", "e1 | warmup | k1 | gif | /m/a.png")
+    assert "Не получилось" in _run(flow, "asset_set", "e1 | nope | k1 | image | https://cdn.example.org/a.png")
+    assert "Не получилось" in _run(flow, "asset_set", "e1 | warmup | k1 | gif | https://cdn.example.org/a.png")
 
 
 def test_asset_send_is_dry_run_without_flag_and_executor_call_with_flag(flow, monkeypatch) -> None:
     calls = []
     flow.effects.send_photo = lambda **kw: calls.append(kw) or {"ok": True, "status": "dry_run"}
-    _run(flow, "asset_set", "e1 | warmup | k1 | image | /m/a.png")
+    _run(flow, "asset_set", "e1 | warmup | k1 | image | https://cdn.example.org/a.png")
     assert "ничего не ушло" in _run(flow, "asset_send", "e1 | warmup | k1")
-    assert calls[0]["path"] == "/m/a.png" and calls[0]["user_id"] == "u1" and calls[0]["decision_id"] == "d"
+    assert calls[0]["path"] == "https://cdn.example.org/a.png" and calls[0]["user_id"] == "u1" and calls[0]["decision_id"] == "d"
     flow.effects.send_photo = lambda **kw: {"ok": True, "status": "sent"}
     assert "отправлено" in _run(flow, "asset_send", "e1 | warmup | k1")
     flow.effects.send_photo = lambda **kw: {"ok": False, "reason": "TELEGRAM_BOT_TOKEN_MISSING"}
     assert "не отправлено" in _run(flow, "asset_send", "e1 | warmup | k1")
     assert "Не получилось" in _run(flow, "asset_send", "e1 | warmup | nokey")
-    _run(flow, "asset_set", "e1 | warmup | kv | video | /m/v.mp4")
-    assert "Видео хранится как ссылка" in _run(flow, "asset_send", "e1 | warmup | kv")
+    _run(flow, "asset_set", "e1 | warmup | kv | video | file_id_of_a_clip")
+    assert "Пришлите ролик" in _run(flow, "asset_send", "e1 | warmup | kv")
 
 
 def test_asset_send_without_photo_effect_is_closed(flow) -> None:
-    _run(flow, "asset_set", "e1 | warmup | k1 | image | /m/a.png")
+    _run(flow, "asset_set", "e1 | warmup | k1 | image | https://cdn.example.org/a.png")
     assert "недоступна" in _run(flow, "asset_send", "e1 | warmup | k1")
 
 
@@ -184,16 +184,16 @@ def test_email_connection_flag_gates_probe_and_send(flow, monkeypatch) -> None:
     monkeypatch.setenv("BAI_EMAIL_EFFECTS_ENABLED", "1")
     assert "активно" in _run(flow, "email_verify", cid) and probes[0]["connection_id"] == cid
     assert _facts(flow, "email_conn_active")
-    # sending: flag off -> only a dry-run fact; flag on -> executor send_message(channel="email")
+    # sending: flag off -> only a dry-run fact; flag on -> one letter through the business's own mailbox
     monkeypatch.delenv("BAI_EMAIL_EFFECTS_ENABLED")
-    before = len(flow.effects.sent)
+    mail = []
+    flow.effects.email_smtp_send = lambda **kw: mail.append(kw) or {"ok": True}
     assert "записано, но не отправлено" in _run(flow, "email_test", f"{cid} | a@x.ru | Тема | Текст")
-    assert all(s.get("channel") != "email" for s in flow.effects.sent[before:])
+    assert mail == []
     assert _facts(flow, "email_dry_run")[0]["to"] == "a@x.ru"
     monkeypatch.setenv("BAI_EMAIL_EFFECTS_ENABLED", "1")
     assert "передано исполнителю" in _run(flow, "email_test", f"{cid} | a@x.ru | Тема | Текст")
-    mail = [s for s in flow.effects.sent if s.get("channel") == "email"]
-    assert mail[0]["subject"] == "Тема" and mail[0]["user_id"] == "a@x.ru"
+    assert (mail[0]["subject"], mail[0]["recipient"], mail[0]["sender_email"], mail[0]["host"]) == ("Тема", "a@x.ru", "owner@example.ru", "smtp.example.ru")
     assert _facts(flow, "email_sent")
 
 
@@ -657,3 +657,134 @@ def test_event_video_owner_preview_replacement_and_scope(flow):
     for value in ("/internal/video", "https://user:pass@example.org/v", "http://example.org", "https://example.org/ bad"):
         _route(flow, "/event_asset e1 | warmup | k1 | video | " + value)
         assert value not in _route(flow, preview)
+
+
+@pytest.mark.parametrize('channel', ['telegram', 'vk', 'max'])
+def test_registration_recovers_crm_after_transient_failure_without_claiming_another_email(flow, channel):
+    calls = []
+    def crm(**kw):
+        calls.append(kw)
+        return {'ok': False, 'reason': 'crm_unavailable'} if len(calls) == 1 else {'ok': True, 'customer_id': 'cus_recovered'}
+    flow.effects.ensure_customer_identity = crm
+    _run(flow, 'pub_create', 'Вебинар | 2027-02-01 19:00 | Europe/Moscow')
+    slug = _slug(flow)
+    def command(uid, email):
+        return flow.run(partial(handle_event_series, now_ms=NOW), user_id=uid, channel=channel,
+                        op='pub_register', arg=f'{slug} | Анна | {email}')[1]
+    assert 'crm_unavailable' in command('guest', 'anna@example.com')
+    assert len(calls) == 1
+    command('guest', 'other@example.com')
+    command('stranger', 'anna@example.com')
+    assert len(calls) == 1
+    assert 'Клиент привязан' in command('guest', 'ANNA@example.com')
+    assert len(_facts(flow, 'pub_registration')) == len(_facts(flow, 'pub_registration_customer')) == 1
+    assert calls[-1]['external_subject'] == 'anna@example.com'
+    assert 'уже зарегистрированы' in command('guest', 'anna@example.com')
+    assert len(calls) == 2
+    text = flow.run(partial(handle_event_series, now_ms=NOW), user_id='guest', channel=channel,
+                    op='pub_links', arg=slug)[1]
+    assert '/event_verify ecv_' in text
+
+
+def test_registration_persists_before_ack_and_recovers_unrecorded_customer_projection(flow):
+    calls = []
+    flow.effects.ensure_customer_identity = lambda **kw: calls.append(kw) or {'ok': True, 'customer_id': 'same_cus'}
+    _run(flow, 'pub_create', 'Вебинар | 2027-02-01 19:00 | Europe/Moscow')
+    slug = _slug(flow)
+    orig_send, orig_record = flow.effects.send_message, flow.effects.track_event
+    def no_ack(**kw):
+        flow.effects.sent.append(kw)
+        return {'ok': False, 'reason': 'transport_unknown'}
+    def fail_projection(**kw):
+        return {'ok': False} if kw['payload']['step'] == 'pub_registration_customer' else orig_record(**kw)
+    flow.effects.send_message, flow.effects.track_event = no_ack, fail_projection
+    result, _ = flow.run(partial(handle_event_series, now_ms=NOW), user_id='guest', op='pub_register',
+                         arg=f'{slug} | Анна | anna@example.org')
+    assert len(_facts(flow, 'pub_registration')) == 1 and not _facts(flow, 'pub_registration_customer')
+    assert not result['ok'] and len(calls) == 1
+    flow.effects.send_message, flow.effects.track_event = orig_send, orig_record
+    assert 'Клиент привязан' in flow.run(partial(handle_event_series, now_ms=NOW), user_id='guest', op='pub_register',
+                                         arg=f'{slug} | Анна | anna@example.org')[1]
+    assert len(_facts(flow, 'pub_registration')) == len(_facts(flow, 'pub_registration_customer')) == 1
+    assert len(calls) == 2 and calls[0]['external_subject'] == calls[1]['external_subject']
+
+
+def test_registration_does_not_confirm_when_store_returns_ok_without_readback(flow):
+    calls = []
+    flow.effects.ensure_customer_identity = lambda **kw: calls.append(kw) or {'ok': True, 'customer_id': 'cus'}
+    _run(flow, 'pub_create', 'Вебинар | 2027-02-01 19:00 | Europe/Moscow')
+    slug = _slug(flow)
+    flow.effects.track_event = lambda **kw: {'ok': True}
+    result, text = flow.run(partial(handle_event_series, now_ms=NOW), user_id='guest', op='pub_register',
+                            arg=f'{slug} | Анна | anna@example.org')
+    assert not result['ok'] and 'не сохранена' in text and not calls
+    assert not _facts(flow, 'pub_registration')
+
+
+def test_recorded_payment_counts_for_the_event_once_and_sources_are_shown(flow) -> None:
+    from runtime.handler_impl.domains.business_flow_ops import handle_business_admin
+
+    flow.effects.ensure_customer_identity = lambda **kw: {"ok": True, "customer_id": "cus_1"}
+    _run(flow, "pub_create", "Вебинар | 2027-02-01 19:00 | Europe/Moscow")
+    slug = _slug(flow)
+    _run(flow, "pub_register", f"{slug} | Анна | anna@example.com")
+    assert "Сначала запишите оплату" in _run(flow, "pub_paid", f"{slug} | P-1")
+    flow.run(handle_business_admin, op="pay", arg="Курс | 1500 RUB | P-1 | cus_1")
+    flow.run(handle_business_admin, op="pay", arg="Курс | 900 RUB | P-2 | cus_other")
+    assert "нет активной регистрации" in _run(flow, "pub_paid", f"{slug} | P-2")
+    assert "Оплата учтена" in _run(flow, "pub_paid", f"{slug} | P-1")
+    assert "уже учтена" in _run(flow, "pub_paid", f"{slug} | P-1")
+    screen = _run(flow, "pub_live", slug)
+    assert "Оплат — 1." in screen and "Откуда пришли" in screen and "регистраций 1, оплат 1" in screen
+
+
+class _Llm:
+    def __init__(self, answer):
+        self.answer, self.calls = answer, []
+
+    def __call__(self, **kw):
+        self.calls.append(kw)
+        return {"ok": True, "text": self.answer}
+
+
+def _studio(flow, monkeypatch):
+    monkeypatch.setattr("runtime.handler_impl.domains.admin_ops.member_businesses", lambda *a, **kw: {"b1": "Студия"})
+    monkeypatch.setattr("application.business_flows.event_consent.organizer_allowed", lambda *a: True)
+
+    def run(op, arg):
+        text = flow.run(partial(handle_event_series, now_ms=NOW), op=op, arg=arg, business_id="b1")[1]
+        return text, [b["callback_data"] for row in flow.effects.sent[-1]["reply_markup"]["inline_keyboard"] for b in row]
+    return run
+
+
+def test_studio_ideas_ask_the_model_once_and_stay_with_the_draft(flow, monkeypatch) -> None:
+    import json
+
+    from application.business_flows import visual_creatives as vc
+    from application.business_flows.event_series import expand
+    from application.business_flows.visual_scene import COMPOSITION_ORDER
+
+    run = _studio(flow, monkeypatch)
+    llm = flow.effects.marketing_llm_complete = _Llm(json.dumps({"variants": [
+        {"title": f"Идея {i}", "description": f"Описание {i}", "direction": f"Warm window light number {i}", "composition": c}
+        for i, c in enumerate(COMPOSITION_ORDER, 1)]}))
+
+    def press(key, buttons):
+        action, _, rid = next(b for b in buttons if b.startswith(f"cps:{key}:"))[4:].partition(":")
+        return run("studio", f"@{action} {rid}")
+
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    _, buttons = run("studio", "Бариста наливает кофе у окна")
+    text, buttons = press("ideas", buttons)
+    assert "ИИ сейчас недоступен" in text and llm.calls == []  # owner texts go to Russian providers only
+    monkeypatch.setenv("LLM_PROVIDER", "yandexgpt")
+    _, buttons = press("edit", buttons)
+    text, buttons = press("ideas", buttons)
+    assert "Идеи предложил ИИ" in text and len(llm.calls) == 1
+    text, buttons = press("v3", buttons)
+    assert "Идея 3" in text
+    _, buttons = press("ideas", buttons)
+    assert len(llm.calls) == 1  # kept with the draft
+    ledger = vc.gen_replay(expand([e["payload"] for e in flow.store.events if e["event_type"] == "event_series@v1"]))
+    prompt = json.loads(vc.gen_active(ledger, "u1").provider_payload_json)["brief"]["prompt"]
+    assert "Warm window light number 3" in prompt and prompt.startswith("Бариста наливает кофе у окна")

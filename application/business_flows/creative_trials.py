@@ -60,22 +60,34 @@ def resolve_reference(trials: dict[str, dict[str, Any]], *, role: str, reference
     return hits[0]
 
 
-def record(arg: str, *, now_ms: int) -> dict[str, Any]:
-    """Owner-entered trial (no provider metrics feed): ``с|по|вариант:job:bps:лиды:записи:продажи;...``."""
+def record(arg: str, *, now_ms: int, campaigns: dict[str, Any] | None = None) -> dict[str, Any]:
+    """``с|по|вариант:job:bps:код_промо;...`` is counted from our own facts; with ``лиды:записи:продажи`` instead of
+    the promo code the owner's own numbers are kept."""
     import hashlib
 
     parts = [p.strip() for p in str(arg or "").split("|")]
     if len(parts) != 3 or not all(parts):
-        raise ValueError("формат: ГГГГ-ММ-ДД|ГГГГ-ММ-ДД|вариант:job:bps:лиды:записи:продажи;...")
+        raise ValueError("формат: ГГГГ-ММ-ДД|ГГГГ-ММ-ДД|вариант:job:bps:код_промо;... (или свои числа: лиды:записи:продажи)")
     keys = ("variant_id", "publication_job_id", "allocation_bps", "leads", "bookings", "won")
     arms = []
     for a in (x.strip() for x in parts[2].split(";") if x.strip()):
         v = [x.strip() for x in a.split(":")]
+        if len(v) == 4 and v[2].isdigit():
+            hits = [c for c in (campaigns or {}).values() if v[3] and v[3] in (c.campaign_id, c.token)]
+            if len(hits) != 1:
+                raise ValueError(f"продвижение {v[3] or '—'} не найдено: /promotions")
+            arms.append({"variant_id": v[0], "publication_job_id": v[1], "allocation_bps": int(v[2]), "leads": 0, "bookings": 0, "won": 0,
+                         "promotion_campaign_id": hits[0].campaign_id, "promotion_source_token": hits[0].token})
+            continue
         if len(v) != 6 or not all(x.isdigit() for x in v[2:]):
-            raise ValueError("формат варианта: вариант:job:bps:лиды:записи:продажи")
+            raise ValueError("формат варианта: вариант:job:bps:код_промо или вариант:job:bps:лиды:записи:продажи")
         arms.append({k: (x if i < 2 else int(x)) for i, (k, x) in enumerate(zip(keys, v, strict=True))})
     if not 2 <= len(arms) <= 10:
         raise ValueError("нужно от 2 до 10 вариантов")
+    tokens = [x["promotion_source_token"] for x in arms if x.get("promotion_source_token")]
+    for x in arms:  # one promo link shared by several variants cannot tell them apart
+        if x.get("promotion_source_token") and tokens.count(x["promotion_source_token"]) > 1:
+            x["promotion_source_token"] = ""
     raw = "|".join(parts).encode()
     tid = hashlib.sha256(raw).hexdigest()[:8] + "-" + hashlib.sha256(raw[::-1]).hexdigest()[:4]
     trial = {"revision": 1, "running": True, "date_from": parts[0], "date_to": parts[1], "arms": arms}

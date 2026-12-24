@@ -17,6 +17,7 @@ from application.business_flows import native_channels as nc
 from application.business_flows import partners as pt
 from application.business_flows import projection
 from application.business_flows.projection import bookings_facts, flow_payloads, flow_rows, scoped_flow_events
+from application.business_flows.public_business_entry import public_web_base
 from application.organization.registry import business_timezone
 
 # isort: split
@@ -26,13 +27,16 @@ from application.business_flows import followup_execution
 from application.business_flows import sales as sl
 from application.business_flows import sales_ai as sa
 from application.organization.registry import active_businesses
+from contracts.action_budget import AUTOMATION_POLICY_ID
 from core.admin import roles_read_model as rr
 from runtime.execution.context import current_execution_business_id
 from runtime.handler_impl.core.payloads import require_mapping, required_str
-from runtime.handler_impl.domains import admin_ops, public_event_ops
+from runtime.handler_impl.domains import admin_ops, partner_ops, public_event_ops, user_ops
 from runtime.handler_impl.domains import business_catalog_ops as catalog_ops
-from runtime.handler_impl.domains.admin_ops import _ads, member_businesses, render_admin_analytics
+from runtime.handler_impl.domains.ad_spend_ops import _ads
+from runtime.handler_impl.domains.admin_ops import member_businesses, render_admin_analytics
 from runtime.handlers.delivery_contract import delivery_kwargs
+from runtime.platform.config.env_flags import env_str
 
 # Backward-compatible import; the only implementation is native_channels.messenger_connections.
 _messenger_connections = nc.messenger_connections
@@ -44,6 +48,9 @@ def send_tracked(body, effects, env, *, text: str, event_type: str | None, event
     tenant_id = required_str(body, "tenant_id")
     user_id = to_user_id or required_str(body, "user_id")
     tracked = dict(event_payload or {}) if event_type else None
+    scheduled = getattr(env.decision, "policy_id", "") == AUTOMATION_POLICY_ID
+    if scheduled and to_user_id is None and not (body.get("op") == "spend_guard" and tracked):
+        return admin_ops.quiet_outcome(body, effects, env, event_type, tracked, ok=ok, reason=reason)
     # Answer the button callback once, on the first message of this handler run.
     cbq = body.pop("callback_query_id", None) if isinstance(body, dict) else None
     if tracked is not None:
@@ -53,9 +60,23 @@ def send_tracked(body, effects, env, *, text: str, event_type: str | None, event
             tracked["business_id"] = str(body["business_id"]).strip()
     public_event = str(body.get("op") or "") in public_event_ops.PUB_OPS
     native_booking = bool(body.get("_booking_native"))
-    if native_booking or public_event and body.get("channel") == "max":
-        tracked = {**(tracked or {}), "_provider_native": ({"provider_account_id": body["provider_account_id"],
-            **({"chat_id": ""} if body["channel"] == "max" else {"peer_id": user_id})} if native_booking else {"chat_id": ""})}
+    channel = body.get("channel")
+    if native_booking or public_event and body.get("provider_account_id") and channel not in {"telegram", "vk", "max"}:
+        from contracts.messaging_channels import private_event_recipient
+        native = {"provider_account_id": body["provider_account_id"]}
+        if channel == "slack":
+            native["channel_id"] = private_event_recipient("slack", user_id, body["provider_account_id"])
+        elif channel == "telegram":
+            native["chat_id"] = user_id
+        elif channel in {"max", "vk"}:
+            native.update({"chat_id": ""} if channel == "max" else {"peer_id": user_id})
+        tracked = {**(tracked or {}), "_provider_native": native}
+        body["channel_policy"] = None  # never fall back to another channel for a private response
+    elif public_event and channel == "max":
+        tracked = {**(tracked or {}), "_provider_native": {"chat_id": ""}}
+    for kind in ("_program_customer_reply", "_event_participant_room"):
+        if body.get(kind):
+            tracked = {**(tracked or {}), kind: body[kind]}
     if native_booking and body.get("_booking_notice"):
         tracked["_provider_booking_notice"] = body["_booking_notice"]
     if tracked and tracked.get("step") == "reminder_sent" and body.get("channel") in {"vk", "max"}:
@@ -68,7 +89,10 @@ def send_tracked(body, effects, env, *, text: str, event_type: str | None, event
         **({"callback_query_id": str(cbq)} if cbq else {}),
         **delivery_kwargs(body),
     )
-    return admin_ops._card_outcome(delivery=delivery, ok=ok, reason=reason)
+    outcome = admin_ops._card_outcome(delivery=delivery, ok=ok, reason=reason)
+    if scheduled:
+        body.setdefault("_scheduled_deliveries", []).append(outcome)
+    return outcome
 
 
 def _flow_send(kind, body, effects, env, text, change=None, markup=None):
@@ -92,8 +116,19 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     tenant_id, user_id = required_str(body, "tenant_id"), required_str(body, "user_id")
     op, arg, now = str(body.get("op") or "list"), str(body.get("arg") or "").strip(), now_ms or _now_ms()
     channel = str(body.get("channel") or "telegram")
+    if op in {"referral_open", "referral_book"}:
+        return partner_ops.partner_referral_landing(body, effects, env, event_store, op, arg, now,
+            booking_reply=catalog_ops.booking_reply,
+            send=partial(_flow_send, "bookings@v1", body, effects, env))
     try:
-        customer_id = user_id if op == "channel_verify" and channel == "telegram" else bk.booking_customer_key(user_id, channel, str(body.get("provider_account_id") or ""))
+        from application.business_autonomy.provider_messaging_binding import PRIVATE_CUSTOMER_REPLY_RECIPIENTS
+        if channel in PRIVATE_CUSTOMER_REPLY_RECIPIENTS and op in catalog_ops.CUSTOMER_PROGRAM_OPS:
+            if not (projection.bookings_business_scope_required() and body.get("business_id") and body.get("provider_account_id")):
+                raise ValueError("program_private_identity_unverified")
+            body.update(_booking_native=True, channel_policy=None)
+            customer_id = user_id  # only the CRM's active identity owner can resolve the actual customer
+        else:
+            customer_id = user_id if op == "channel_verify" and channel == "telegram" else bk.booking_customer_key(user_id, channel, str(body.get("provider_account_id") or ""))
         if channel != "telegram":
             if not (projection.bookings_business_scope_required() and body.get("business_id") and op in {"list", "book", "mine", "cancel", "home", "promo_open", "promo_book", "link_channels", "channel_verify", *catalog_ops.CUSTOMER_PROGRAM_OPS}):
                 raise ValueError("booking_native_scope_required")
@@ -108,13 +143,15 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     raw = flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1")
     facts = bookings_facts(raw, business_id=str(body.get("business_id") or ""), strict_scope=op in {"journey", "home_owner"} and bool(body.get("business_id")))  # owner journey never mixes selected businesses
     slots = bk.replay(facts)
+    blocked = bk.inactive_imported_booking_routes(facts, event_store, tenant_id, str(body.get("business_id") or ""), now) if any(p.get("step") == "booking_customer_linked" for p in facts) else set()
+    deliverable = {sid: slot for sid, slot in slots.items() if sid not in blocked}
     if op in {"dispatch", "attention"} or channel != "telegram":
-        facts = catalog_ops.reconcile_native_reminders(body, effects, env, slots, facts, now, None if op in {"dispatch", "attention"} else customer_id)
+        facts = catalog_ops.reconcile_native_reminders(body, effects, env, deliverable, facts, now, None if op in {"dispatch", "attention"} else customer_id)
     open_slots = bk.upcoming(slots, now_ms=now, status="open")
-    mine = bk.upcoming(slots, now_ms=now, status="booked", customer_id=customer_id)
+    mine = bk.upcoming(deliverable, now_ms=now, status="booked", customer_id=customer_id)
     tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))  # P5-3
     if op == "dispatch":
-        return catalog_ops.dispatch_booking_reminders(partial(_participant_send, body, effects, env), partial(send_tracked, body, effects, env), body, effects, env, bk, slots, facts, now, tz)
+        return catalog_ops.dispatch_booking_reminders(partial(_participant_send, body, effects, env), partial(send_tracked, body, effects, env), body, effects, env, bk, deliverable, facts, now, tz)
     done = partial(catalog_ops.booking_reply, partial(_flow_send, "bookings@v1", body, effects, env), body, effects, env, event_store)
 
     if op in catalog_ops.PROMO_OPS | catalog_ops.CHANNEL_OPS | catalog_ops.PANEL_OPS | catalog_ops.EVENT_OPS:
@@ -122,11 +159,11 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
             if op in catalog_ops.PROMO_OPS:
                 return catalog_ops._promotions(done, bk, op, arg, now, slots, facts, user_id=customer_id, tenant_id=tenant_id, event_store=event_store, tz=tz)
             if op in catalog_ops.CHANNEL_OPS:
-                return catalog_ops._event_channels(done, bk, op, arg, now, slots, facts,
+                return catalog_ops._event_channels(done, bk, op, arg, now, deliverable, facts,
                     user_id=customer_id, platform=str(body.get("platform") or channel), tz=tz)
             if op in catalog_ops.PANEL_OPS:
                 return catalog_ops._panels( lambda text, _ch: done(text), bk, op, arg, now, slots, facts, tenant_id=tenant_id, event_store=event_store, business_id=str(body.get("business_id") or ""), tz=tz,
-                )
+                    chat=partial(user_ops.owner_chat, body, effects, env))
             return catalog_ops._events(done, partial(_participant_send, body, effects, env),
                 bk, op, arg, now, slots, tz=tz)
         except ValueError as exc:
@@ -165,7 +202,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
             text, markup = catalog_ops.booking_page(rows, int(raw_page), mine=op == "mine", tz=tz, ref=ref)
     except ValueError as exc:
         return done(f"📅 Не получилось: {bk.booking_error(exc)}")
-    due = [d for d in bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts)) if d[0].customer_id == customer_id]
+    due = [d for d in bk.due_reminders(deliverable, now_ms=now, sent=bk.sent_reminders(facts)) if d[0].customer_id == customer_id]
     if due and change is None:
         slot, minutes, label = due[0]
         text = f"⏰ Напоминание ({label}): {bk.fmt(slot, tz)}\n\n" + text
@@ -180,139 +217,15 @@ def _participant_send(body, effects, env, text, customer_id, *, event_type=None,
     if not route and customer_id.startswith(("vk:", "max:", "cp:")):
         return {"ok": False, "reason": "booking_recipient_unverified"}
     body = {**body, "callback_query_id": None, "channel_policy": None, "_booking_notice": notice,
+        "_scheduled_deliveries": body.setdefault("_scheduled_deliveries", []),
         **({"channel": route[0], "provider_account_id": route[1], "_booking_native": True} if route else {})}
     return send_tracked(body, effects, env, text=text, event_type=event_type, event_payload=event_payload, to_user_id=route[2] if route else customer_id)
 
 
 def handle_partners(payload, effects, env, *, event_store):
-    """Owner partner search: add candidates, rank against goal terms (advisory, never contacts anyone)."""
-    from html import escape
-
-
-    body = require_mapping(payload or {})
-    tenant_id = required_str(body, "tenant_id")
-    op, arg = str(body.get("op") or "rank"), str(body.get("arg") or "").strip()
-    facts = flow_payloads(event_store, tenant_id=tenant_id, event_type="partners@v1")
-    known = pt.replay(facts)
-    try:
-        if op == "add":
-            change = pt.parse_partner(arg)
-            text = f"🤝 Партнёр добавлен: {change['name']} (всего {len(known | {change['partner_id']: None})})"
-            return send_tracked(body, effects, env, text=text, event_type="partners@v1", event_payload=change)
-    except ValueError as exc:
-        return send_tracked(body, effects, env, text=f"🤝 Не получилось: {exc}", event_type=None, event_payload=None)
-    if op in {"invite", "join", "message_in", "stop", "send", "inbox"}:
-        import secrets
-        import time
-
-        from application.business_flows import partners as dialogue
-
-        user_id = required_str(body, "user_id")
-        channel = str(body.get("channel") or "telegram").strip()
-        reply = partial(_flow_send, "partners@v1", body, effects, env)
-        try:
-            if channel != "telegram":
-                raise ValueError("partner_dialogue_telegram_only")
-            chat_id = str(body.get("source_chat_id") or "")
-            if op in {"join", "message_in", "stop"} and chat_id != user_id:
-                raise ValueError("partner_private_chat_required")
-            if op == "invite":
-                if arg not in known:
-                    raise ValueError("partner_not_found")
-                token = secrets.token_urlsafe(32)
-                fact = dialogue.invitation(arg, token, int(time.time()) + 604800)
-                return reply("🔐 Приглашение для партнёра " + escape(known[arg].name) +
-                             "\nПередайте адресату лично: /partner_join " + token +
-                             "\nТокен одноразовый, действует 7 дней.", fact)
-            if op == "join":
-                fact = dialogue.claim_invitation(facts, arg, user_id, now=int(time.time()))
-                return reply("✅ Контакт подтверждён. Напишите: /partner_message Ваш текст. Отключить: /partner_stop" if fact
-                             else "✅ Контакт уже подтверждён.", fact)
-            if op == "stop":
-                fact = dialogue.unsubscribe(facts, user_id)
-                return reply("🚫 Переписка отключена. Новые сообщения вам не отправляются." if fact
-                             else "ℹ️ Активная переписка не найдена.", fact)
-            if op == "message_in":
-                source_key = str(body.get("source_message_key") or
-                                 env.decision.correlation_id or env.decision.decision_id)
-                fact = dialogue.inbound_message(facts, user_id, arg, "telegram:" + user_id + ":" + source_key)
-                return reply("✅ Сообщение принято. Владелец увидит его в разделе партнёров." if fact
-                             else "✅ Сообщение уже учтено.", fact)
-            if op == "inbox":
-                if arg and arg not in known:
-                    raise ValueError("partner_not_found")
-                contacts = dialogue.bound_contacts(facts)
-                messages = [f for f in facts if f.get("step") in {"partner_message_in", "partner_message_out"}
-                            and (not arg or f.get("partner_id") == arg)]
-                lines = [f"{'📩' if m['step'].endswith('in') else '📤'} "
-                         f"{escape(known[m['partner_id']].name if m['partner_id'] in known else m['partner_id'])}: "
-                         f"{escape(m['text'][:350])}" for m in messages[-10:]]
-                return reply("🤝 Переписка (последние 10):\n" +
-                             ("\n".join(lines) or "Пока пусто.")[:3300] +
-                             f"\nПодключено контактов: {len(contacts)}\nОтвет: /partner_send ID | текст")
-            ref, separator, content = arg.partition("|")
-            partner_id = ref.strip()
-            if not separator:
-                raise ValueError("format: /partner_send ID | текст")
-            key = str(env.decision.correlation_id or env.decision.decision_id)
-            fact = dialogue.outbound_message(facts, partner_id, content, key)
-            if any(f.get("step") == "partner_message_out" and f.get("message_key") == key for f in facts):
-                return reply("ℹ️ Ответ уже отправлялся, повторная отправка заблокирована.")
-            recipient = dialogue.bound_contacts(facts)[partner_id]
-            # Only the existing canonical messaging effect may perform transport I/O.
-            # Recording the fact is coupled to the verified delivery receipt.
-            return send_tracked({**body, "channel": "telegram"}, effects, env,
-                                text=escape(fact["text"]), event_type="partners@v1",
-                                event_payload=fact, to_user_id=recipient)
-        except (ValueError, LookupError, PermissionError) as exc:
-            return reply(f"🤝 Не получилось: {exc}")
-    partner_markup = {"inline_keyboard": [
-        [{"text": "🤝 Список партнёров", "callback_data": "cp:partner:rank"}],
-        [{"text": "🧾 Коммерческие предложения", "callback_data": "cp:partner:quotes"}],
-        [{"text": "📩 Переписка", "callback_data": "cp:partner:inbox"}],
-        [{"text": "⬅️ Главное меню", "callback_data": "menu_main"}],
-    ]}
-    if op == "ai_draft":
-        scope = _sales_ai_scope(body, event_store, tenant_id)
-        settings = sa.scoped_settings(flow_payloads(event_store, tenant_id=tenant_id,
-            event_type="business_admin@v1"), scope) if scope is not None else {}
-        return catalog_ops.partner_ai_draft(arg, known, settings, body, effects, env,
-            send=lambda text: send_tracked(body, effects, env, text=text,
-                event_type=None, event_payload=None, reply_markup=partner_markup))
-    if op in {"quote", "quotes", "approve_quote", "reject_quote"}:
-        return catalog_ops.partner_quote_flow(
-            op, arg, facts, known, partner_markup, tenant_id=tenant_id,
-            event_store=event_store, user_id=required_str(body, "user_id"),
-            done=lambda text, change, markup: send_tracked(
-                body, effects, env, text=text, event_type="partners@v1" if change else None,
-                event_payload=change, reply_markup=markup,
-            ),
-        )
-    if op in {"campaign", "ref_result"}:
-        text, ch = catalog_ops._partner_growth(pt, op, arg, tenant_id, known, flow_payloads(event_store, tenant_id=tenant_id, event_type="partners@v1"))
-        return send_tracked(body, effects, env, text=text, event_type="partners@v1" if ch else None, event_payload=ch)
-    if op in {"status", "pitch", "ref"}:
-        text, change = pt.partner_card(known, op, arg, tenant_id, facts)
-        return send_tracked(body, effects, env, text=text,
-                            event_type="partners@v1" if change else None, event_payload=change)
-    terms = [t for t in arg.replace(",", " ").split() if t]
-    fits = pt.rank(known, terms)
-    lines = [
-        f"{i}. {f.partner.name} [{f.partner.partner_id}] — {f.total:.0f}/100" + (f" ({'; '.join(f.reasons)})" if f.reasons else "")
-        for i, f in enumerate(fits, 1)
-    ]
-    head = f"🤝 Партнёры под цель «{' '.join(terms) or 'любая'}» (рекомендации, ничего не отправляется):"
-    return send_tracked(
-        body,
-        effects,
-        env,
-        text=head + "\n\n" + ("\n".join(lines) or "Список пуст: /partner_add") +
-        "\n\n📩 Переписка: /partner_inbox · Пригласить: /partner_invite ID · Ответ: /partner_send ID | текст" +
-        "\n🧾 Цены: /partner_quotes · черновик: /partner_quote ID | копейки | RUB | условия",
-        event_type=None,
-        event_payload=None,
-        reply_markup=partner_markup,
-    )
+    return partner_ops.handle_partners(payload, effects, env, event_store=event_store,
+        send_tracked=send_tracked, flow_send=_flow_send, owner_view_scope=_owner_view_scope,
+        sales_ai_scope=_sales_ai_scope)
 
 
 def handle_offer_ladder(payload, effects, env, *, event_store):
@@ -321,7 +234,12 @@ def handle_offer_ladder(payload, effects, env, *, event_store):
     body = require_mapping(payload or {})
     tenant_id = required_str(body, "tenant_id")
     op, arg = str(body.get("op") or "show"), str(body.get("arg") or "").strip()
-    steps, _ = ld.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="offer_ladder@v1"))
+    scope = _owner_view_scope(body, event_store, tenant_id, "business_manage") if active_businesses(event_store, tenant_id=tenant_id) else None
+    if not scope and active_businesses(event_store, tenant_id=tenant_id):
+        return send_tracked(body, effects, env, text="Раздел недоступен для этого бизнеса.", event_type=None, event_payload=None, ok=False)
+    if scope:
+        body["business_id"] = scope
+    steps, _ = ld.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="offer_ladder@v1", business_id=scope))
     try:
         if op == "add":
             change = ld.parse_step(arg, position=len(steps) + 1)
@@ -341,6 +259,13 @@ def handle_offer_ladder(payload, effects, env, *, event_store):
 def _viewer_id(body) -> int:
     raw = str(body.get("user_id") or "")
     return int(raw) if raw.isdigit() and len(raw) <= 19 else 0
+
+
+def _record_owner_fact(body, effects, env, event_type, change, readback):
+    fact = {**change, "tenant_id": required_str(body, "tenant_id"), "business_id": str(body.get("business_id") or "")}
+    result = effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+                                 user_id=required_str(body, "user_id"), event_type=event_type, payload=fact)
+    return bool((result or {}).get("ok") and any(all(p.get(k) == v for k, v in fact.items()) for p in readback()))
 
 
 def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=None, *, tz):
@@ -366,11 +291,13 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
         sales=sl.replay(facts("sales_pipeline@v1")),
         sales_rows=timed("sales_pipeline@v1") if timed else [], booking_rows=timed("bookings@v1") if timed else [],
         external_product_facts=facts("business_admin@v1"),
-        business_id=current_execution_business_id(),
+        business_id=str(body.get("business_id") or ""),
         team=team or {},
         catalog=ct.replay(facts("business_admin@v1")),
         timezone_name=tz,
         viewer_id=_viewer_id(body),
+        native_ready=nc.public_origin_ready(env_str("PUBLIC_BASE_URL", "")),
+        page_url=public_event_ops.business_page_url(body),
         connections=nc.messenger_connections(facts("business_admin@v1")),
     )
     parsed = cp.parse(str(body.get("arg") or "cpm:menu"))
@@ -403,10 +330,14 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
     except ValueError as exc:
         return send_tracked( body, effects, env, text=f"⚠️ Не получилось: {exc}", event_type=None, event_payload=None )
     text, rows = cp.render(screen, after, is_owner=True)
+    keyboard = cp.with_mini_app(cp.markup(rows), public_web_base()) if screen.action == "menu" and not body.get("channel") else cp.markup(rows)
     if parsed.action in cb.MUTATIONS:
         text = cb.result_text(change, tz) + "\n\nДобавить ещё: кнопка ниже."
-    return send_tracked( body, effects, env, text=prefix + text, event_type=event_type, event_payload=change, reply_markup=cp.markup(rows),
-    )
+    if event_type == "business_admin@v1" and change:
+        if not _record_owner_fact(body, effects, env, event_type, change, lambda: facts(event_type)):
+            return send_tracked(body, effects, env, text="Запись не подтверждена. Проверьте историю и повторите.", event_type=None, event_payload=None, ok=False, reason="business_change_not_recorded")
+        event_type, change = None, None
+    return send_tracked(body, effects, env, text=prefix + text, event_type=event_type, event_payload=change, reply_markup=keyboard)
 
 def _actor_permits(body: dict, *, event_store, tenant_id: str, permission: str) -> bool:
     """Re-check a signed request against durable roles; ignore client UX roles."""
@@ -420,6 +351,26 @@ def _actor_permits(body: dict, *, event_store, tenant_id: str, permission: str) 
         return permission in permissions_for(is_platform_admin=rr.platform_admin(actor), roles=roles)
     except (AttributeError, TypeError, ValueError, RuntimeError, OSError):
         return False
+
+
+def _owner_view_scope(body, event_store, tenant_id, permission):
+    """Use exact durable scope even with legacy role aggregation enabled."""
+    from core.users.roles import permissions_for
+
+    actor = required_str(body, "user_id")
+    bound, requested = current_execution_business_id(), str(body.get("business_id") or "").strip()
+    grants, active = rr.role_bindings(event_store, tenant_id=tenant_id, user_id=actor), active_businesses(event_store, tenant_id=tenant_id)
+    def allowed(business):
+        return permission in permissions_for(is_platform_admin=rr.platform_admin(actor), roles=grants.get("", set()) | grants.get(business, set()))
+    if bound and requested and bound != requested:
+        return None
+    scope = bound or requested
+    if not scope and active:
+        candidates = [b for b in active if allowed(b)]
+        scope = candidates[0] if len(candidates) == 1 else ""
+        if not scope:
+            return None
+    return scope if (not active or scope in active) and allowed(scope) else None
 
 
 def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: int | None = None):
@@ -446,37 +397,36 @@ def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: i
 
     if str(body.get("arg") or "").startswith("cpm:sales-ev:ai_") and _sales_ai_scope(body, event_store, tenant_id) is None:
         return send_tracked(body, effects, env, text="Черновик ИИ устарел или недоступен.", event_type=None, event_payload=None)
-    selected = str(body.get("business_id") or "").strip()
-    scopes = {"sales_pipeline@v1": selected or None, "bookings@v1": selected if projection.bookings_business_scope_required() else None}
+    from core.users.roles import cockpit_permission
+    op = str(body.get("op") or "")
+    permission = cockpit_permission(str(body.get("arg") or "cpm:menu")) if op == "cockpit" else {"outcomes": "payments", "trace": "customers", "economics": "analytics", "journey": "analytics"}.get(op, "business_read")
+    selected = _owner_view_scope(body, event_store, tenant_id, permission)
+    if selected is None:
+        return send_tracked(body, effects, env, text="Выберите доступный бизнес. Доступ к данным запрещён.", event_type=None, event_payload=None, ok=False, reason="forbidden",
+                            reply_markup=admin_ops.business_choices(event_store, tenant_id, str(body["user_id"])))
+    body["business_id"] = selected
+    def timed(event_type):
+        return [(at, p) for at, p in flow_rows(event_store, tenant_id=tenant_id, event_type=event_type, business_id=selected or None)
+                if str(p.get("business_id") or "") == selected]
     def facts(event_type: str) -> list[dict]:
-        return flow_payloads(event_store, tenant_id=tenant_id, event_type=event_type, business_id=scopes.get(event_type))
+        return [p for _, p in timed(event_type)]
 
     slots = bk.replay(facts("bookings@v1"))
     future = bk.upcoming(slots, now_ms=now)
     booked = [s for s in future if s.status == "booked"]
     tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))  # P5-3
     steps, _ = ld.replay(facts("offer_ladder@v1"))
-    if str(body.get("op") or "") == "cockpit":
-        from core.users.roles import cockpit_permission
-
-        permission = cockpit_permission(str(body.get("arg") or "cpm:menu"))
-        if not _actor_permits(body, event_store=event_store, tenant_id=tenant_id,
-                              permission=permission):
-            return send_tracked(
-                body, effects, env, text="Доступ к этому разделу запрещён.",
-                event_type=None, event_payload=None, ok=False, reason="forbidden",
-            )
-
-        team = { "roles": rr.team_roles_snapshot(event_store, tenant_id=tenant_id),
-            "perms": rr.team_perms_snapshot(event_store, tenant_id=tenant_id),
-        }
-        return _cockpit( body, effects, env, future, steps, facts, now, team,
-            timed=lambda et: flow_rows(event_store, tenant_id=tenant_id, event_type=et,
-                                      business_id=scopes.get(et)),
-            tz=tz,
-        )
-    if str(body.get("op") or "") in ("outcomes", "trace", "economics", "journey"):
-        text = catalog_ops._revenue_text(str(body.get("op")), str(body.get("arg") or "").strip(), now, event_store, tenant_id)
+    if op == "cockpit":
+        if selected:
+            staff = rr.team_cards(event_store, tenant_id=tenant_id, business_id=selected)["staff"]
+            team = {"roles": {x["user_id"]: x["roles"] for x in staff}, "perms": {x["user_id"]: x["extra_permissions"] for x in staff}}
+        else:
+            team = {"roles": rr.team_roles_snapshot(event_store, tenant_id=tenant_id), "perms": rr.team_perms_snapshot(event_store, tenant_id=tenant_id)}
+        return _cockpit(body, effects, env, future, steps, facts, now, team, timed=timed, tz=tz)
+    if op in ("outcomes", "trace", "economics", "journey"):
+        text = catalog_ops._revenue_text(op, str(body.get("arg") or "").strip(), now, timed)
+        if selected:
+            text += "\nТолько записи выбранного бизнеса; старые записи без привязки не учитываются."
         return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None)
     deletions = len(facts("privacy_deleted@v1"))
     bots = {p.get("username") for p in facts("bot_provisioning@v1") if p.get("username")}
@@ -519,10 +469,28 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
     body = require_mapping(payload or {})
     tenant_id = required_str(body, "tenant_id")
     op, arg = str(body.get("op") or "summary"), str(body.get("arg") or "").strip()
+    if op == "account_review":
+        text, ok = user_ops.native_account_review(event_store, tenant_id=tenant_id, actor_id=required_str(body, "user_id"), arg=arg,
+                                               bound_business_id=current_execution_business_id(), merge=partial(user_ops.merge_accounts, effects=effects, env=env,
+                                               event_store=event_store, tenant_id=tenant_id, operator_id=str(body["user_id"])))
+        return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, ok=ok, reason="" if ok else "account_review_unavailable")
+    done = partial(_flow_send, "business_admin@v1", body, effects, env)
+    if op in {"platform_resources", "platform_watch"}:
+        return user_ops.platform_resources(body, effects, env, event_store=event_store, done=done)
     admin_facts = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
     st = ad.replay(admin_facts)
-
-    done = partial(_flow_send, "business_admin@v1", body, effects, env)
+    if op in {"pay", "refund", "price", "customer_archive", "audit", "autopilot"} | catalog_ops.CATALOG_OPS or op.startswith("policy"):
+        scope = _owner_view_scope(body, event_store, tenant_id, "payments" if op in {"pay", "refund", "price"} else "customers" if op == "customer_archive" else "business_manage")
+        if scope is None:
+            return send_tracked(body, effects, env, text="Доступ запрещён.", event_type=None, event_payload=None, ok=False, reason="forbidden")
+        body["business_id"] = scope
+        admin_facts = [p for p in admin_facts if str(p.get("business_id") or "") == scope]
+        st = ad.replay(admin_facts)
+        def done(text, change=None, markup=None):
+            if change and not _record_owner_fact(body, effects, env, "business_admin@v1", change,
+                    lambda: [p for p in flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1") if str(p.get("business_id") or "") == scope]):
+                return send_tracked(body, effects, env, text="Запись не подтверждена. Проверьте историю и повторите.", event_type=None, event_payload=None, ok=False, reason="business_change_not_recorded")
+            return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, reply_markup=markup)
 
     if op.startswith(("ad_", "post")) or op in {*ad.APPROVAL_NEXT, "approvals"}:
         if not _bind_publication_business(body, event_store, tenant_id):
@@ -545,15 +513,12 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         except (RuntimeError, ValueError):
             text, markup = "🔔 Настройки не сохранены. Попробуйте ещё раз.", None
     elif op == "programs":
-        actor, scope = required_str(body, "user_id"), str(body.get("business_id") or "")
-        allowed = member_businesses(event_store, tenant_id=tenant_id, actor=actor)
-        if not scope and len(allowed) == 1:
-            scope = body["business_id"] = next(iter(allowed))
-        if (scope not in allowed or current_execution_business_id() not in ("", None, scope)
-                or not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage")):
-            return done("Выберите доступный бизнес через /sales_business.")
-        text, markup = catalog_ops.program_screen(body, arg, event_store=event_store, actor=actor, scope=scope,
-            decision_id=env.decision.decision_id)
+        scope = _owner_view_scope(body, event_store, tenant_id, "business_manage")
+        if not scope or scope not in active_businesses(event_store, tenant_id=tenant_id):
+            return send_tracked(body, effects, env, text="Выберите доступный бизнес через /sales_business.", event_type=None, event_payload=None, ok=False, reason="forbidden")
+        body["business_id"] = scope
+        text, markup = catalog_ops.program_screen(body, arg, event_store=event_store, actor=required_str(body, "user_id"), scope=scope,
+            env=env, effects=effects)
     else:
         text = None
     if text is not None:
@@ -575,12 +540,18 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
             return send_tracked(body, effects, env, text=text, event_type="business_admin@v1" if change else None, event_payload=change, reply_markup=markup)
 
         try:
-            return admin_ops._external_products(xp_done, op, arg, admin_facts, tenant_id=tenant_id, body=body, now_ms=now_ms or _now_ms(), vault=vault)
+            return admin_ops._external_products(xp_done, op, arg, admin_facts, tenant_id=tenant_id, body=body, now_ms=now_ms or _now_ms(), vault=vault, effects=effects, env=env)
         except ValueError as exc:
             return done(f"🔌 Не получилось: {exc}")
     try:
         if op == "setting":
             key = arg.partition("=")[0].strip().casefold()
+            if key.startswith(pt.PARTNER_BUDGET_KEY_PREFIX) and active_businesses(event_store, tenant_id=tenant_id):
+                scope = _owner_view_scope(body, event_store, tenant_id, "business_manage")
+                if not scope:
+                    return done("Выберите доступный бизнес через /sales_business.")
+                ch = ad.set_setting(st, arg)
+                return done(f"⚙️ {ch['key']} = {ch['value']}", {**ch, "business_id": scope})
             if key in sa.SALES_AI_SETTINGS or "=" not in arg:
                 scope = _sales_ai_scope(body, event_store, tenant_id)
                 settings = sa.scoped_settings(admin_facts, scope) if scope is not None else {}
@@ -597,13 +568,18 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
                 st = ad.replay([p for p in admin_facts if p.get("key") != "offer_url" or p.get("business_id") == scope])
             if "=" not in arg:
                 visible = {**{k: v for k, v in st.settings.items() if k not in sa.SALES_AI_SETTINGS}, **settings}
+                if active_businesses(event_store, tenant_id=tenant_id):
+                    budget_scope = _owner_view_scope(body, event_store, tenant_id, "business_manage")
+                    visible = {k: v for k, v in visible.items() if not k.startswith(pt.PARTNER_BUDGET_KEY_PREFIX)}
+                    if budget_scope:
+                        visible.update({k: v for k, v in ad.replay([p for p in admin_facts if p.get("business_id") == budget_scope]).settings.items() if k.startswith(pt.PARTNER_BUDGET_KEY_PREFIX)})
                 return done("\n".join(f"{k} = {v}" for k, v in sorted(visible.items())) or "⚙️ Настроек пока нет.")
             ch = ad.set_setting(st, arg)
             if ch["key"] == "offer_url" and body.get("business_id"):
                 ch["business_id"] = body["business_id"]
             return done(f"⚙️ {ch['key']} = {ch['value']}", ch)
         if op == "customer_archive":
-            slots = bk.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1"))
+            slots = bk.replay([p for p in flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1", business_id=scope or None) if str(p.get("business_id") or "") == scope])
             known = {x.customer_id for x in slots.values() if x.customer_id}
             ch = ad.archive_customer(st, arg, known)
             cid = arg.split()[0]
@@ -690,17 +666,35 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         if op.startswith("ad_"):
             return _ads(body, lambda text, change=None: done(text, {**change, "business_id": scope} if change and scope else change),
                         st, op, arg, admin_facts, lambda: sl.replay(flow_payloads(event_store, tenant_id=tenant_id,
-                            business_id=scope or None, event_type="sales_pipeline@v1")), effects=effects, env=env)
+                            business_id=scope or None, event_type="sales_pipeline@v1")), effects=effects, env=env,
+                        flows=lambda: catalog_ops.trial_flows(event_store, tenant_id, scope or None),
+                        visuals=lambda: flow_payloads(event_store, tenant_id=tenant_id, business_id=scope or None, event_type="event_series@v1"))
         if op == "audit":
             return done( "🧾 Журнал действий владельца\n" + "\n".join(ad.audit_lines(admin_facts, limit=int(arg) if arg.isdigit() else 20)) )
         if op.startswith("post"):
             from application.business_flows import publications as pb
 
+            if scope and not pb.can_manage(event_store, tenant_id=tenant_id, business_id=scope, actor=required_str(body, "user_id")):
+                return {"ok": False, "status": "rejected", "reason": "publication_business_access_denied"}
             if scope and arg and op != "post_add" and not arg.startswith("pub_") and not (op == "posts" and arg.startswith("page:")):
                 return done("Укажите код публикации из /posts, не порядковый номер.")
-            text, change, markup = pb.handle(op, arg, admin_facts, business_id=scope, now_ms=now_ms or _now_ms(),
-                                             tz=business_timezone(event_store, tenant_id=tenant_id, business_id=scope))
-            return done(text, change, markup)
+            try:
+                text, change, markup = pb.handle(op, arg, admin_facts, business_id=scope, now_ms=now_ms or _now_ms(),
+                                                 tz=business_timezone(event_store, tenant_id=tenant_id, business_id=scope))
+                if change:
+                    # Internal calendar mutations are facts, not claims about external delivery.
+                    # Persist before the owner's reply, and verify the authoritative projection.
+                    expected = pb.replay([p for p in [*admin_facts, change] if str(p.get("business_id") or "") == scope])
+                    receipt = effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+                        user_id=required_str(body, "user_id"), event_type="business_admin@v1",
+                        payload={**change, "tenant_id": tenant_id, "user_id": body["user_id"]})
+                    actual = pb.replay([p for p in flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+                                        if str(p.get("business_id") or "") == scope])
+                    if not (receipt or {}).get("ok") or actual.get(change["pub_id"]) != expected[change["pub_id"]]:
+                        raise ValueError("Изменение не подтверждено. Обновите календарь.")
+            except ValueError as exc:
+                return done(f"⚠️ Не получилось: {exc}")
+            return done(text, markup=markup)
         if op == "approvals":
             rows = [ad.format_approval(a.approval_id if scope and a.approval_id in ad_scopes else i, a)
                     for i, a in enumerate(st.approvals.values(), 1)]
@@ -731,13 +725,42 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
             return effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
                 user_id=user_id, event_type="event_series@v1", payload={**change, "tenant_id": tenant_id, "user_id": user_id,
                 "business_id": str(body.get("business_id") or "")})
-        # A failed or delayed acknowledgement must never defer a participant's withdrawal or a campaign stop.
-        if change and op in {"pub_revoke", "pub_cancel_yes", "pub_leave_yes", "pub_limits"}:
-            if not (record() or {}).get("ok"):
+        recorded = False
+        # Registration, withdrawal and campaign stops are durable before acknowledgement.
+        if change and op in {"pub_register", "pub_revoke", "pub_cancel_yes", "pub_leave_yes", "pub_limits", "pub_session_set", "pub_session_remove", "pub_target", "spend_sync"}:
+            saved = bool((record() or {}).get("ok"))
+            if saved and op == "pub_register":
+                from application.business_flows import public_events as pe
+                reg = pe.replay(facts("event_series@v1")).registrations.get(change["registration_id"])
+                fields = ("registered_by", "event_id", "email_hash") if change["step"] == "pub_registration" else ("customer_id",)
+                saved = bool(reg and reg.status == "registered" and all(getattr(reg, key) == change[key] for key in fields))
+            if saved and op in {"pub_session_set", "pub_session_remove", "pub_target"}:
+                from application.business_flows import public_events as pe
+                board = pe.replay(facts("event_series@v1"))
+                current = board.events.get(change["event_id"])
+                saved = bool(current and current.status == "published" and current.schedule_revision == change["base_revision"] + 1
+                    and (board.sessions.get(current.event_id) == change["sessions"] if "sessions" in change else current.join_url == change["join_url"]))
+                if not saved:
+                    return send_tracked(body, effects, env, text="Расписание изменилось. Откройте его заново.", event_type=None, event_payload=None)
+            if not saved:
+                if op == "pub_register":
+                    message = "Привязка клиента не сохранена; повторите регистрацию с тем же email." if change.get("step") == "pub_registration_customer" else "Регистрация не сохранена; повторите запрос."
+                    return send_tracked(body, effects, env, text=message, event_type=None, event_payload=None, ok=False, reason="event_change_not_recorded")
+                if op in {"pub_session_set", "pub_session_remove", "pub_target"}:
+                    return send_tracked(body, effects, env, text="Расписание не сохранено. Повторите запрос.", event_type=None, event_payload=None, ok=False, reason="event_change_not_recorded")
                 return {"ok": False, "reason": "event_change_not_recorded"}
-            change = None
+            recorded, change = True, None
+        if rows and body.get("provider_account_id") and body.get("channel") in {"line", "viber", "instagram", "messenger", "slack"}:
+            rows = [[(label, command) for label, command in row if not command.startswith("pev:links:")] for row in rows]
+            if op == "pub_register" and not any(rows):
+                slug = arg.split("|")[0].strip()
+                rows = [[("Войти", f"pev:room:{slug}"), ("Отменить регистрацию", f"pev:leave:{slug}")]]
+            text += "\n\nОтправьте код нужного действия отдельным сообщением:\n" + "\n".join(f"{label}: {command}" for row in rows for label, command in row)
+            rows = None
         result = send_tracked(body, effects, env, text=text, event_type="event_series@v1" if change else None,
                               event_payload=change, reply_markup=_markup(rows) if rows else None)
+        if recorded:
+            result["event_recorded"] = True
         if change and op in public_event_ops.PUB_OPS and body.get("channel") in {"vk", "max"}:
             delivery = result.get("delivery") or {}
             meta = delivery.get("meta") or {}
@@ -759,10 +782,10 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
             return gate
         scope = body["business_id"] if projection.bookings_business_scope_required() else None
         series = facts("event_series@v1")
-        st, slots = es.replay(series), bk.replay(facts("bookings@v1"))
+        st, slots = es.replay(es.expand(series)), bk.replay(facts("bookings@v1"))
         tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))
         if op == "landing":
-            return public_event_ops._landing(body, effects, env, facts, slots, arg, done, tz=tz)
+            return catalog_ops._landing(body, effects, env, facts, slots, arg, done, tz=tz)
         if op == "visual_publish":
             return catalog_ops._visual_publish(body, facts, arg, done)
         if op == "visual":
@@ -789,6 +812,8 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
                 return done( "🧾 Прошедшие встречи (/attendance N attended|no_show)\n" + ("\n".join(rows) or "Пока нет.") )
             n, _, status = arg.partition(" ")
             slot = past[int(n) - 1] if n.isdigit() and 0 < int(n) <= len(past) else None
+            if status.startswith("ucr "):  # N ucr conference_id participant_id: presence confirmed by the conference server
+                return done(*public_event_ops.ucr_attendance(effects, body, env, slot, status, now_ms=now))
             return done("🧾 Отмечено: " + status.strip(), es.mark_attendance(slot, status.strip(), now_ms=now))
         if op == "wizard_start":
             ch = wz.draft(user_id, arg)
@@ -826,6 +851,7 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
             sent = 0
             for m in due:
                 receipt = {"step": "series_sent", "key": m["key"], "kind": m["kind"]}
+                public_event_ops.participant_visual(body, effects, env, m)
                 out = _participant_send(body, effects, env, m["text"], m["to"], event_type="event_series@v1", event_payload=receipt)
                 sent += bool((out or {}).get("ok"))
             note = "" if offer else "\n(Продажные письма выключены: задайте /setting offer_url = https://…)"
@@ -849,41 +875,10 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
     business_id = str(body.get("business_id") or "").strip() or None
     from config.env_flags import env_bool
 
+    if op == "web_lead":
+        return public_event_ops.web_lead(body, effects, env, event_store=event_store, now_ms=now)
     if op == "legacy_attribute":
-        from application.business_flows.projection import (
-            LEGACY_ATTRIBUTED,
-            legacy_attribution,
-            legacy_quarantine,
-            legacy_quarantine_enabled,
-        )
-        from application.business_flows.projection import flow_payloads as sales_payloads
-        from core.admin.roles_read_model import tenant_owner
-
-        if not legacy_quarantine_enabled() or not business_id:
-            return send_tracked(body, effects, env, text="Миграция лидов отключена или бизнес не выбран.",
-                                event_type=None, event_payload=None)
-        if not tenant_owner(event_store, tenant_id=tenant_id, user_id=str(body.get("user_id") or "")):  # P5-6
-            return send_tracked(body, effects, env, text="Миграцию лидов выполняет только владелец аккаунта.", event_type=None, event_payload=None)
-        if business_id not in active_businesses(event_store, tenant_id=tenant_id):
-            return send_tracked(body, effects, env, text="Недоступный бизнес.",
-                                event_type=None, event_payload=None)
-        lead = arg.removeprefix("claim:") if arg.startswith("claim:") else ""
-        raw = sales_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1")
-        attributions = legacy_attribution(raw)
-        if lead in attributions:
-            return send_tracked(body, effects, env,
-                                text="Лид уже привязан к бизнесу; повторная миграция не выполняется.",
-                                event_type=None, event_payload=None)
-        candidates = {row["lead_id"] for row in legacy_quarantine(raw)}
-        if not lead or lead not in candidates:
-            return send_tracked(body, effects, env, text="Нет такого непривязанного лида.",
-                                event_type=None, event_payload=None)
-        # Existing signed decision/executor event is the migration authority.
-        # Never rewrite or duplicate old events.
-        fact = {"step": LEGACY_ATTRIBUTED, "lead_id": lead, "business_id": business_id,
-                "actor_id": str(body.get("user_id") or "")}
-        return send_tracked(body, effects, env, text="✅ Лид привязан к выбранному бизнесу.",
-                            event_type="sales_pipeline@v1", event_payload=fact)
+        return admin_ops.attribute_legacy_lead(body, event_store, tenant_id, business_id, arg, partial(send_tracked, body, effects, env))
 
     if env_bool("BAI_SALES_BUSINESS_SCOPE_REQUIRED", False):
         choices = active_businesses(event_store, tenant_id=tenant_id) if op == "inbound" else member_businesses(event_store, tenant_id=tenant_id, actor=str(body.get("user_id") or ""))  # P5-5
@@ -903,8 +898,8 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
                 decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
                 tenant_id=tenant_id, user_id=required_str(body, "user_id"),
                 key="sales:business", value={"business_id": arg})
-            return send_tracked(body, effects, env, text=f"✅ Выбран бизнес «{choices[arg]}».",
-                                event_type=None, event_payload=None)
+            return send_tracked(body, effects, env, text=f"✅ Выбран бизнес «{choices[arg]}».", event_type=None, event_payload=None,
+                                reply_markup={"inline_keyboard": [[{"text": "🏠 Кабинет", "callback_data": "cpm:menu"}]]})
         if not business_id and op != "inbound" and len(choices) == 1:
             business_id = next(iter(choices))
             body["business_id"] = business_id
@@ -955,7 +950,8 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
             return done("⏰ Следующий шаг записан", ch)
         if op == "assign":
 
-            members = set(rr.team_roles_snapshot(event_store, tenant_id=tenant_id)) | {str(body.get("user_id") or "")}
+            members = {uid for uid, held in rr.role_grants(event_store, tenant_id=tenant_id).items()
+                       if any(on and scope in ("", business_id or scope) for (_, scope), on in held.items())} | {str(body.get("user_id") or "")}
             ch = sl.assign(st, arg, members=members - {""})
             if ch is None:
                 return done("ℹ️ Без изменений")

@@ -18,7 +18,7 @@ from reliability.idempotency_store import InMemoryIdempotencyStore
 from runtime.platform.event_store.memory_event_store import MemoryEventStore
 
 
-def _workspace(tmp_path, idempotency=None, *, with_customer=False):
+def _workspace(tmp_path, idempotency=None, *, with_customer=False, events=None):
     keys = PersistentApiKeyStore(path=tmp_path / "keys.json", pepper="draft-pepper")
     auth_policy = ApiKeyPolicy(store=keys)
     _, owner_key = auth_policy.issue_owner_session(
@@ -32,7 +32,8 @@ def _workspace(tmp_path, idempotency=None, *, with_customer=False):
         scopes=("support_case_manage",), ttl_seconds=3600,
         metadata={"business_id": "business-a", "principal_kind": "user"},
     )
-    events, idempotency = MemoryEventStore(), idempotency or InMemoryIdempotencyStore()
+    events = MemoryEventStore() if events is None else events
+    idempotency = idempotency or InMemoryIdempotencyStore()
     from crm.customer_registry import CustomerRegistry
     from security.secret_vault import InMemorySecretVault
 
@@ -305,3 +306,75 @@ def test_paid_draft_mode_survives_reopen_and_publication_without_grant(tmp_path)
         denied = client.post(enroll, json={"customer_id": customer})
         assert denied.status_code == 503 and denied.json()["detail"] == "program_paid_access_authority_unavailable"
         assert client.get(enroll).json() == {"enrollments": []}
+
+
+def test_existing_materials_survive_disabled_editor_and_native_scope(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from application.organization.registry import OrganizationRegistry
+    from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
+    from runtime.handler_impl.domains.business_flow_ops import handle_business_admin
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    monkeypatch.setenv("BAI_PROGRAM_LESSON_MATERIALS_ENABLED", "1")
+    monkeypatch.setenv("ADMIN_USER_IDS", "")
+    monkeypatch.setenv("ADMIN_IDS", "")
+    claims = SQLiteIdempotencyStore(tmp_path / "claims.db")
+    monkeypatch.setenv("APP_API_IDEMPOTENCY_PATH", str(tmp_path / "claims.db"))
+    db = tmp_path / "programs.db"
+    with SqliteEventStore(str(db)) as events:
+        app, _, owner, other, _, _ = _workspace(tmp_path, claims, events=events)
+        orgs = OrganizationRegistry(event_store=events, idempotency_store=claims)
+        for bid in ("business-a", "business-b"):
+            orgs.create(tenant_id="tenant-a", business_id=bid, organization_id=bid, name=bid, idempotency_key=bid)
+        def grant(actor, role, business, enabled=True):
+            events.append_event({"tenant_id": "tenant-a", "event_type": "admin_role_set", "user_id": "operator",
+                "payload": {"target_user_id": actor, "role": role, "business_id": business, "enabled": enabled}})
+        grant("author", "owner", "business-a")
+        grant("author", "marketer", "business-b")
+        fx = Mock()
+        fx.send_message.return_value = {"ok": True}
+        def native(arg, business, actor="author"):
+            env = SimpleNamespace(decision=SimpleNamespace(decision_id=str(fx.send_message.call_count), correlation_id="trace"))
+            handle_business_admin({"tenant_id":"tenant-a","business_id":business,"user_id":actor,
+                "op":"programs","arg":arg}, fx, env, event_store=events)
+            return fx.send_message.call_args.kwargs["text"]
+        drafts = "/business-workspace/program-drafts"
+        headers = {"X-API-Key": owner}
+        lesson = {"title":"Practice","content_kind":"text","content_ref":"слово   слово",
+                  "materials":[{"title":"Видеоурок","content_kind":"video","content_ref":"https://example.org/media"}]}
+        with TestClient(app, base_url="https://testserver") as client:
+            response = client.post(drafts, headers=headers, json={"title":"Private author draft","lessons":[lesson],"idempotency_key":"lesson"})
+            assert response.status_code == 200, response.text
+            row = response.json()
+            assert row["lessons"][0]["content_ref"] == lesson["content_ref"]
+            path = drafts + "/" + row["id"]
+            foreign = client.post(drafts, headers={"X-API-Key":other}, json={"title":"SECRET-B","lessons":[lesson],"idempotency_key":"foreign"}).json()
+            for flag in ("0", "1"):
+                monkeypatch.setenv("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", flag)
+                assert "Private author draft" in native("open "+row["id"]+" 1", "business-a")
+                assert "SECRET-B" not in native("open "+foreign["id"]+" 1", "business-b")
+                assert "Выберите" in native("new forged", "business-b")
+            monkeypatch.setenv("BAI_PROGRAM_LESSON_MATERIALS_ENABLED","0")
+            before = events.latest_append_seq(tenant_id="tenant-a")
+            stripped = {k:v for k,v in lesson.items() if k != "materials"}
+            save = {"action":"save","expected_revision":1,"idempotency_key":"rollback-save",
+                    "title":"New version","lessons":[stripped]}
+            blocked = client.post(path, headers=headers,json=save)
+            assert blocked.status_code == 409 and blocked.json()["detail"] == "program_materials_editor_disabled"
+            assert events.latest_append_seq(tenant_id="tenant-a") == before
+            assert client.get(drafts, headers=headers).json()["drafts"] == [row]
+            assert "Проверьте" in native("delete "+row["id"]+" 1 | 1", "business-a")
+            # Feature enabled again: actual owner can edit and publish unchanged material.
+            monkeypatch.setenv("BAI_PROGRAM_LESSON_MATERIALS_ENABLED","1")
+            save.update(lessons=[lesson],idempotency_key="enabled-save")
+            saved = client.post(path,headers=headers,json=save)
+            assert saved.status_code == 200 and saved.json()["revision"] == 2, saved.text
+            published = client.post(path,headers=headers,json={"action":"publish","expected_revision":2,"idempotency_key":"published"}).json()
+            assert published["status"] == "active" and published["lessons"][0]["materials"] == row["lessons"][0]["materials"]
+            grant("author","owner","business-a",False)
+            assert "New version" not in native("open "+row["id"]+" 3","business-a")
+    with SqliteEventStore(str(db)) as events:
+        registry = ProgramPublicationRegistry(event_store=events,idempotency_store=claims)
+        assert registry.get(tenant_id="tenant-a",business_id="business-a",program_id=row["id"]) == published

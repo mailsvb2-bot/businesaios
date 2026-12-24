@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass
 from html import escape
 from typing import Any
@@ -122,6 +123,31 @@ def set_status(partner: Partner | None, current: str, status: str) -> dict[str, 
     return {"step": "partner_status", "partner_id": partner.partner_id, "status": status}
 
 
+def outreach_email(partner: Partner | None, status: str, arg: str, payloads: list[dict[str, Any]]) -> tuple[str, str, str]:
+    """(address, subject, text) of the first letter. The owner's command naming this partner is the explicit approval;
+    a private contact, a competitor, a refusal or a second letter is never allowed."""
+    parts = [x.strip() for x in str(arg or "").split("|")]
+    if len(parts) != 3 or not all(parts) or len(parts[1]) > 200 or len(parts[2]) > 4000:
+        raise ValueError("формат: /partner_email ID | Тема | Текст")
+    if partner is None:
+        raise ValueError("partner_not_found")
+    if partner.competitor or status in {"declined", "do_not_contact", "invalid"}:
+        raise PermissionError("этому партнёру писать нельзя")
+    if partner.basis != "public" or "@" not in partner.contact.strip("@"):
+        raise PermissionError("письмо можно отправить только на открытый рабочий e-mail партнёра")
+    if any(p.get("step") == "partner_outreach_sent" and p.get("partner_id") == partner.partner_id for p in payloads):
+        raise PermissionError("первое письмо уже отправлено, второе без ответа партнёра не отправляется")
+    return partner.contact, parts[1], parts[2]
+
+
+def outreach_stats(payloads: list[dict[str, Any]]) -> str:
+    counts = Counter(statuses(payloads).values())
+    steps = Counter(p.get("step") for p in payloads)
+    head = (f"🤝 Кандидатов: {len(replay(payloads))} · писем отправлено: {steps['partner_outreach_sent']} · "
+            f"ответов в чате: {steps['partner_message_in']} · подключено контактов: {steps['partner_joined']}")
+    return head + "".join(f"\n• {k}: {n}" for k, n in sorted(counts.items()))
+
+
 def _compact(value: object, maximum: int) -> str:
     return " ".join(str(value or "").split())[:maximum].rstrip()
 
@@ -167,13 +193,13 @@ def pitch(partner: Partner, *, business: str, offer: str, url: str = "", topic: 
     return pack
 
 
-def referral_token(tenant_id: str, partner_id: str) -> str:
-    return stable_id("ref", tenant_id, partner_id)[4:16]
+def referral_token(tenant_id: str, partner_id: str, business_id: str = "") -> str:
+    return stable_id("ref", tenant_id, business_id, partner_id)[4:16] if business_id else stable_id("ref", tenant_id, partner_id)[4:16]
 
 
-def resolve_referral(partners: dict[str, Partner], tenant_id: str, token: str) -> Partner | None:
+def resolve_referral(partners: dict[str, Partner], tenant_id: str, token: str, business_id: str = "") -> Partner | None:
     """Referral landing (ported from partner_attribution.resolve_partner_referral)."""
-    return next((p for p in partners.values() if referral_token(tenant_id, p.partner_id) == token), None)
+    return next((p for p in partners.values() if referral_token(tenant_id, p.partner_id, business_id) == token), None)
 
 
 REFERRAL_EVENTS = ("visit", "lead", "result")
@@ -345,7 +371,7 @@ _SCOPE_LIMIT = 500
 _REFERENCE = re.compile(r"^[a-zA-Z0-9:_-]{3,128}$")
 
 
-def create_quote(partner_id: str, amount_minor: str, currency: str, scope: str) -> dict[str, Any]:
+def create_quote(partner_id: str, amount_minor: str, currency: str, scope: str, *, business_id: str = "") -> dict[str, Any]:
     if not _REFERENCE.fullmatch(str(partner_id)):
         raise ValueError("partner_id_invalid")
     # Strict decimal integer; floats/negative amounts cannot authorize spending.
@@ -360,7 +386,7 @@ def create_quote(partner_id: str, amount_minor: str, currency: str, scope: str) 
     scope = " ".join(scope.split())
     if not scope or len(scope) > _SCOPE_LIMIT or any(ord(ch) < 32 for ch in scope):
         raise ValueError("partner_scope_invalid")
-    canonical = json.dumps([partner_id, amount, currency, scope], ensure_ascii=False, separators=(",", ":"))
+    canonical = json.dumps(([business_id] if business_id else []) + [partner_id, amount, currency, scope], ensure_ascii=False, separators=(",", ":"))
     quote_id = "pq_" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
     return {
         "step": "partner_quote_drafted", "partner_id": partner_id, "quote_id": quote_id,
@@ -538,8 +564,7 @@ def budget_check(payloads: list[dict[str, Any]], settings: dict[str, str],
     }
 
 
-def partner_card(known, op, arg, tenant_id, facts):
-    from application.business_flows import partners as pt
+def partner_card(known, op, arg, tenant_id, facts, business_id="", bookings=()):
 
     ordered = sorted(known.values(), key=lambda p: p.name)
     head, _, rest = arg.partition(" ")
@@ -549,14 +574,36 @@ def partner_card(known, op, arg, tenant_id, facts):
         if partner is None:
             raise ValueError("partner_not_found: номер партнёра по алфавиту")
         if op == "status":
-            change = pt.set_status(partner, pt.statuses(facts).get(partner.partner_id, "new"), rest.strip())
-            text = f"🤝 {partner.name}: {pt.STATUSES[change['status']]}"
+            change = set_status(partner, statuses(facts).get(partner.partner_id, "new"), rest.strip())
+            text = f"🤝 {partner.name}: {STATUSES[change['status']]}"
         elif op == "pitch":
             business, _, offer = rest.partition("|")
-            pack = pt.pitch(partner, business=business.strip() or "наш проект", offer=offer.strip())
+            prepared = next((f["pack"] for f in reversed(facts) if f.get("step") == "partner_pack_prepared" and f["partner_id"] == partner.partner_id), None)
+            pack = prepared if prepared and not rest.strip() else pitch(partner, business=business.strip() or "наш проект", offer=offer.strip())
             text = f"✉️ {pack['subject']}\n\n{pack['outreach']}\n\n{pack['cta']}\n\nНапоминание: {pack['followup']}\n(Отправляете вы сами.)"
         else:
-            text = f"🔗 Реферальный код партнёра {partner.name}: ref_{pt.referral_token(tenant_id, partner.partner_id)}"
+            token = referral_token(tenant_id, partner.partner_id, business_id)
+            if business_id:
+                counts = verified_referral_counts(list(bookings), partner.partner_id)
+                text = f"🔗 {partner.name}: /start cpg_{token}\nПереходы: {counts[0]} · Клиенты: {counts[1]} · Подтверждённые записи: {counts[2]}"
+            else:
+                text = f"🔗 Реферальный код партнёра {partner.name}: ref_{token}"
     except ValueError as exc:
         return f"🤝 Не получилось: {exc}", None
     return text, change
+
+def verified_referral_counts(facts, partner_id):
+    """Only accepted booking transitions and real storefront visitor evidence; manual counters are separate."""
+    from application.business_flows import bookings as bk
+    changes = []
+    bk.replay(facts, changes=changes)
+    accepted = {i: after for i, step, _, after in changes if step == "booked"}
+    visits, booked = {}, set()
+    for i, p in enumerate(facts):
+        if p.get("partner_id") != partner_id:
+            continue
+        if p.get("step") == "partner_referral_opened" and p.get("crm_customer_id") and p.get("customer_id"):
+            visits[p["customer_id"]] = p["crm_customer_id"]
+        elif (after := accepted.get(i)) and after.customer_id in visits:
+            booked.add((after.slot_id, after.revision))
+    return len(visits), len(set(visits.values())), len(booked)

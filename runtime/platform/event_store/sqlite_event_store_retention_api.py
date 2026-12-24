@@ -21,9 +21,9 @@ class SqliteEventStoreRetentionApi:
         assert self._db is not None
         return _us.get_user_state(self._db, tenant_id=tenant_id, user_id=user_id)
 
-    def delete_user_events(self, *, tenant_id: str, user_id: str) -> int:
+    def delete_user_events(self, *, tenant_id: str, user_id: str, keep_event_ids=()) -> int:
         assert self._db is not None
-        return _us.delete_user_events(self._db, tenant_id=tenant_id, user_id=user_id)
+        return _us.delete_user_events(self._db, tenant_id=tenant_id, user_id=user_id, keep_event_ids=keep_event_ids)
 
     def upsert_user_features_daily(
         self,

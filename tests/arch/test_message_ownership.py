@@ -87,7 +87,9 @@ def test_inbound_and_outbound_project_same_identity_type() -> None:
 def test_message_owner_reuses_canonical_event_fact_mutation() -> None:
     source = (ROOT / LIFECYCLE_OWNER).read_text(encoding="utf-8")
     assert "EventFactLifecycleWriter" in source
-    assert "BUSINESS_FACT_EVENT_TYPE" in source
+    reader = (ROOT / "application/ontology/event_fact_lifecycle.py").read_text(encoding="utf-8")
+    assert "read_event_fact_rows(" in source and "iter_events(" not in source  # one shared reader of canonical facts
+    assert "event_type=BUSINESS_FACT_EVENT_TYPE" in reader
     assert 'source="message_registry"' in source
     assert "MESSAGE_SCHEMA_VERSION" in source
     assert '"text"' not in source

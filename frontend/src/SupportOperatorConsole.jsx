@@ -18,8 +18,9 @@ function SupportCaseHistory({ history }) {
           <li key={entry.revision}>
             {entry.action === "created" ? "Создано" :
               entry.action === "claimed" ? "Взято в работу" :
-                entry.action === "released" ? "Возвращено в очередь" : "Решено"}
-            {" · "}{entry.occurred_at}
+                entry.action === "released" ? "Возвращено в очередь" :
+                entry.action === "migration_requeued" ? "Возвращено в очередь при переносе" : "Решено"}
+            {" · "}{entry.occurred_at}{entry.source === "clientplatform" ? " · Из истории ClientPlatform" : ""}
           </li>
         ))}
       </ol>
@@ -163,7 +164,7 @@ export function SupportOperatorConsole({ apiBase }) {
           !Number.isInteger(result.revision) || result.revision < item.revision ||
           !Number.isInteger(result.total) || result.total < result.entries.length ||
           result.entries.some((entry) => !Number.isInteger(entry.revision) ||
-            !["created", "claimed", "released", "resolved"].includes(entry.action) ||
+            !["created", "claimed", "released", "resolved", "migration_requeued"].includes(entry.action) ||
             typeof entry.occurred_at !== "string")) {
         throw new Error("Сервер вернул некорректную историю обращения.");
       }
@@ -214,7 +215,7 @@ export function SupportOperatorConsole({ apiBase }) {
           !Number.isInteger(trail.revision) || trail.revision !== detail.revision ||
           !Number.isInteger(trail.total) || trail.total < trail.entries.length ||
           trail.entries.some((entry) => !Number.isInteger(entry.revision) ||
-            !["created", "claimed", "released", "resolved"].includes(entry.action) ||
+            !["created", "claimed", "released", "resolved", "migration_requeued"].includes(entry.action) ||
             typeof entry.occurred_at !== "string")) {
         throw new Error("Состояние обращения изменилось или история некорректна. Повторите поиск.");
       }
@@ -304,9 +305,24 @@ export function SupportOperatorConsole({ apiBase }) {
         if (!state?.active || !state.grant_id) {
           throw new Error("Владелец ещё не разрешил диагностику.");
         }
-        const signature = [item.id, item.revision, state.grant_id].join(":");
+        const signature = [item.id, item.revision, state.grant_id, action].join(":");
         if (diagnosticPending.current?.signature !== signature) {
           diagnosticPending.current = { signature, key: "support-diagnostic-" + crypto.randomUUID() };
+        }
+        if (action === "revoke") {
+          const ended = await request(session.key,
+            "/cases/" + encodeURIComponent(item.id) + "/revoke-access",
+            { grant_id: state.grant_id, idempotency_key: diagnosticPending.current.key });
+          if (generation !== epoch.current) return;
+          if (ended?.case_id !== item.id || ended?.grant_id !== state.grant_id ||
+              ended.active !== false || ended.reason !== "revoked") {
+            throw new Error("Прекращение доступа не подтверждено.");
+          }
+          diagnosticPending.current = null;
+          setDiagnosticState((old) => ({ ...old, [item.id]: ended }));
+          setDiagnosticReceipt((old) => ({ ...old, [item.id]: null }));
+          setNotice("Диагностический доступ прекращён. Обращение осталось в работе.");
+          return;
         }
         const receipt = await request(session.key,
           "/cases/" + encodeURIComponent(item.id) + "/diagnostics",
@@ -422,10 +438,16 @@ export function SupportOperatorConsole({ apiBase }) {
                         <p>Согласие: {diagnosticState[item.id].active ? "действует" : "отсутствует"}.</p>
                       ) : null}
                       {diagnosticState[item.id]?.active ? (
+                        <>
                         <button type="button" className="ghost" disabled={Boolean(busy)}
                           onClick={() => void diagnostics(item, "view")}>
                           Просмотреть ограниченную диагностику
                         </button>
+                        <button type="button" className="ghost" disabled={Boolean(busy)}
+                          onClick={() => void diagnostics(item, "revoke")}>
+                          Прекратить диагностический доступ
+                        </button>
+                        </>
                       ) : null}
                       {diagnosticReceipt[item.id] ? (
                         <p>За последние 24 часа: сообщения — {diagnosticReceipt[item.id].counts.messages},

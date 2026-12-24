@@ -77,6 +77,7 @@ EXCLUDED_PREFIXES = (
     "infrastructure/",
     "runtime/sandbox/",
     "formal/",
+    "gateways/",  # separate containers; isolation both ways is enforced by tests/arch/test_gateway_isolation.py
 )
 
 

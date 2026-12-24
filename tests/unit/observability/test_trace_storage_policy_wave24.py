@@ -135,3 +135,27 @@ def test_shared_trace_storage_reopens_legacy_hashes_and_preserves_tenant_and_rot
         memory._rows[-1]["record_hash"] = "tampered"
         with pytest.raises(ValueError, match=f"{kind} trace chain record_hash mismatch"):
             memory.validate_chain()
+
+
+def test_disabled_rotation_preserves_hash_chain_and_visibility(tmp_path):
+    store = PersistentDecisionTraceStore(path=tmp_path / "trace.jsonl",
+        storage_policy=TraceStoragePolicy(max_records_per_segment=1, backup_count=0))
+    for idx in range(3):
+        store.append(DecisionTraceEvent(tenant_id="t", trace_id="trace", decision_id=str(idx)))
+    store.validate_chain()
+    assert len(store.list_by_trace(tenant_id="t", trace_id="trace")) == 3
+
+
+def test_chain_validation_holds_shared_lock_during_segment_reads(tmp_path, monkeypatch):
+    import pytest
+    fcntl = pytest.importorskip("fcntl")
+    store = PersistentDecisionTraceStore(path=tmp_path / "trace.jsonl")
+    store.append(DecisionTraceEvent(tenant_id="t", trace_id="trace", decision_id="id"))
+    original = store._read_segment
+    def inspect(path):
+        with store.path.with_suffix(".jsonl.lock").open("a+b") as handle:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return original(path)
+    monkeypatch.setattr(store, "_read_segment", inspect)
+    store.validate_chain()

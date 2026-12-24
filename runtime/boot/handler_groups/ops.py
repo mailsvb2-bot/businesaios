@@ -47,7 +47,7 @@ from runtime.handlers_ops import (
 CANON_BOOT_WIRING_ONLY = True
 
 
-def register_ops_handlers(*, handlers: ActionHandlerRegistry, event_store, settings_gateway=None, organization_idempotency_path=None) -> None:
+def register_ops_handlers(*, handlers: ActionHandlerRegistry, event_store, settings_gateway=None, organization_idempotency_path=None, decision_copies=dict) -> None:
     handlers.register("answer_callback@v1", handle_answer_callback)
     handlers.register("send_audio@v1", handle_send_audio)
     handlers.register("send_weather@v1", handle_send_weather)
@@ -106,7 +106,7 @@ def register_ops_handlers(*, handlers: ActionHandlerRegistry, event_store, setti
     )
     handlers.register(
         "privacy_delete@v1",
-        lambda payload, effects, env: handle_privacy_delete(payload, effects, env, event_store=event_store),
+        lambda payload, effects, env: handle_privacy_delete(payload, effects, env, event_store=event_store, decision_copies=decision_copies()),
     )
     handlers.register(
         "business_ops_summary@v1",

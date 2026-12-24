@@ -5,12 +5,14 @@ import math
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
 from typing import Any, Generic, Protocol, TypeVar, cast
 
 from config.config_audit import ConfigAuditEvent, PersistentConfigAuditLog
 from config.config_versioning import ConfigVersion, ConfigVersioning, utc_now
+from core.tenancy.normalization import normalize_tenant_id
 from governance.persistence_codec import atomic_write_json, read_json_or_default, to_jsonable
 
 CANON_VERSIONED_CONFIG_STORE = True
@@ -34,6 +36,26 @@ class VersionedConfigSnapshot(Protocol):
 
 
 SnapshotT = TypeVar("SnapshotT", bound=VersionedConfigSnapshot)
+
+
+def normalize_optional_snapshot_tenant(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("tenant_id must be a string or None")
+    normalized = normalize_tenant_id(value)
+    return normalized or None
+
+
+def parse_snapshot_updated_at(value: object) -> datetime:
+    if value is None or value == "":
+        return utc_now()
+    if not isinstance(value, str):
+        raise ValueError("updated_at must be an ISO-8601 string")
+    parsed = datetime.fromisoformat(value.strip())
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed
 
 
 def canonical_config_snapshot(value: object) -> Any:
@@ -93,7 +115,7 @@ def require_timezone_aware(name: str, value: object) -> None:
 
 
 def _reject_unstable_collections(value: object) -> None:
-    if isinstance(value, (set, frozenset, bytes, bytearray, memoryview)):
+    if isinstance(value, set | frozenset | bytes | bytearray | memoryview):
         raise ValueError("config values must be deterministic JSON-compatible data")
     if isinstance(value, float) and not math.isfinite(value):
         raise ValueError("config numeric values must be finite")
@@ -107,7 +129,7 @@ def _reject_unstable_collections(value: object) -> None:
             seen.add(key)
             _reject_unstable_collections(item)
         return
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list | tuple):
         for item in value:
             _reject_unstable_collections(item)
 

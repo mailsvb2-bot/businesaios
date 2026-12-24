@@ -31,28 +31,28 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
         partner_inbox="inbox", partners="rank", partner_quote="quote", partner_ai="ai_draft",
         partner_quotes="quotes", partner_approve="approve_quote", partner_reject="reject_quote",
         partner_status="status", partner_pitch="pitch", partner_ref="ref", partner_result="ref_result",
-        partner_campaign="campaign"),
+        partner_campaign="campaign", partner_email="email", partner_stats="stats"),
     **_owner_routes("offer_ladder@v1", ladder_add="add", ladder="show"),
     **_owner_routes("business_ops_summary@v1", "cockpit", "outcomes", "economics", ops="show", attribution="trace",
         revenue_journey="journey"),
     **_owner_routes("business_admin@v1", "programs", "setting", "customer_archive", "autopilot", "price", "pay", "refund",
         "approvals", "posts", "audit", "post_add", "post_schedule", "post_unschedule", "post_publish",
-        "post_retire", "approve", "reject", "revoke", "invites", "invite_new", "policy", "policy_draft",
+        "post_retire", "post_cancel", "approve", "reject", "revoke", "invites", "invite_new", "policy", "policy_draft",
         "policy_approve", "policy_revoke", "policy_check", "ad_draft", "ad_consent", "ad_edit", "directions",
         "direction", "direction_add", "direction_edit", "direction_goal", "direction_archive", "direction_restore",
         "offering_direction", "offering_rename", "offerings", "offering_add", "offering_retire", "offering_restore",
         "offering_process", "offering_process_purge", "commerce", "commerce_check", "commerce_expand", "formats",
         "format_on", "format_off", "profile", "profile_set", "profile_details", "profile_confirm", "ad_stats",
         "ad_report", "ad_creatives", "ad_trial", "ad_trials", "ad_trial_view", "ad_trial_apply", "xp_add",
-        "xp_activate", "xp_bind", "xp_disable", "xp_feedback", "xp_value", "xp_uiii_config", "xp_uiii_status",
-        "xp_uiii_key_add", "xp_uiii_key_revoke", "xp_uiii_allow", "xp_uiii_deny", payments="summary", ads="ad_list",
+        "xp_activate", "xp_bind", "xp_disable", "xp_attendance", "xp_feedback", "xp_value", "xp_uiii_config", "xp_uiii_status",
+        "xp_uiii_key_add", "xp_uiii_key_revoke", "xp_uiii_allow", "xp_uiii_deny", payments="summary", resources="platform_resources", ads="ad_list",
         xp="xp_list"),
     **_owner_routes("event_series@v1", "warmup_days", "attendance", "followups", "landing", "visual",
         "visual_publish", "brand", "studio", "studio_note", "gen", "email_connect", "email_verify", "email_test", "adproject", "event_ads",
         series="preview", series_text="text", series_reset="reset", send_series="dispatch",
         new_event="wizard_start", event_place="place", event_create="pub_create", event_live="pub_live", events="pub_list",
-        event_message="pub_message", event_send="pub_send", event_limits="pub_limits", event_offer_set="pub_set_offer",
-        event_room_set="pub_target", event_cancel="pub_cancel",
+        event_message="pub_message", event_send="pub_send", event_limits="pub_limits", event_notices="pub_notices", event_offer_set="pub_set_offer", event_paid="pub_paid",
+        event_room_set="pub_target", event_schedule_view="pub_schedule", event_session_set="pub_session_set", event_session_remove="pub_session_remove", event_cancel="pub_cancel",
         event_asset="asset_set", event_asset_show="asset_show", event_asset_send="asset_send",
         event_visual_prep="stage_visual", event_content="content_mode", ad_spend_prepare="spend_prepare",
         ad_spend_consent="spend_consent", ad_spend_launch="spend_launch", ad_spend_stop="spend_stop",
@@ -69,6 +69,7 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
     "/slots": ("bookings@v1", "list", False),
     "/book": ("bookings@v1", "book", False),
     "/my_bookings": ("bookings@v1", "mine", False),
+    "/my_orders": ("bookings@v1", "orders_list", False),
     "/my_programs": ("bookings@v1", "programs_list", False),
     "/cancel_booking": ("bookings@v1", "cancel", False),
     "/me": ("bookings@v1", "home", False),
@@ -93,22 +94,32 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
     "/ad_publish": ("business_admin@v1", "ad_publish", True),
     "/ad_targets": ("business_admin@v1", "ad_targets", True),
     "/ad_target": ("business_admin@v1", "ad_target", True),
+    "/ad_campaign": ("business_admin@v1", "ad_campaign", True),
     "/ad_creative": ("business_admin@v1", "ad_creative", True),
+    "/ad_video": ("business_admin@v1", "ad_video", True),
     "/ad_status": ("business_admin@v1", "ad_status", True),
 }
 
 
+def _referral_source(ctx):
+    session = getattr(ctx.state, "session", None) or {}
+    return {"source_chat_id": str(session.get("messaging_chat_id") or session.get("telegram_chat_id") or session.get("chat_id") or "")[:120], "channel": str(session.get("channel") or "telegram")}
+
 def booking_deeplink(ctx, user_id, args, route):
+    if args.startswith("cpg_"):
+        return propose("bookings@v1", {"user_id": user_id, "op": "referral_open", "arg": args[:64], **trusted_sales_business_scope(ctx, owner=False), **_referral_source(ctx), **route})
     promo = args.startswith("cpa_")
     return propose("bookings@v1", {"user_id": user_id, "op": "promo_open" if promo else "channel_verify",
                                   "arg": args[:64 if promo else 200], **trusted_sales_business_scope(ctx, owner=False), **route})
 
 
 def booking_callback(ctx, user_id, data, route, ack):
+    if match := re.fullmatch(r"bk:ref:([a-f0-9]{12}):([a-f0-9]{20})", data):
+        return propose("bookings@v1", {"user_id": user_id, "op": "referral_book", "arg": f"cpg_{match[1]}:{match[2]}", **trusted_sales_business_scope(ctx, owner=False), **_referral_source(ctx), **route, **ack})
     # Same scoped customer ingress and execution action as the booking menu.
     # The enrollment is only a selection, never an identity credential.
-    if match := re.fullmatch(r"bk:programs:([0-9]{1,6})", data):
-        return propose("bookings@v1", {"user_id": user_id, "op": "programs_list", "arg": match[1],
+    if match := re.fullmatch(r"bk:(programs|orders):([0-9]{1,6})", data):
+        return propose("bookings@v1", {"user_id": user_id, "op": match[1] + "_list", "arg": match[2],
                                        **trusted_sales_business_scope(ctx, owner=False), **route, **ack})
     if match := re.fullmatch(r"bk:program:([a-f0-9-]{36}):([0-9]{1,6})", data):
         return propose("bookings@v1", {"user_id": user_id, "op": "program_detail", "arg": f"{match[1]}:{match[2]}",
@@ -135,6 +146,11 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
                                              "raw_body": str(session.get("raw_body") or "")[:65536],
                                              "headers": dict(session.get("headers") or {}),
                                              **({"business_id": session["xp_business_id"]} if session.get("xp_business_id") else {})})  # fmt: skip
+    if session.get("source") == "public_business_form":  # validated website form of one business
+        return propose("sales_pipeline@v1", {"user_id": user_id, "op": "web_lead", "arg": "", "business_id": str(session["web_business_id"]),
+                                             "form": dict(session["web_form"])})
+    if session.get("source") == "privacy_export_page":  # one-time link opened by the person it was issued to
+        return propose("privacy_export@v1", {"user_id": user_id, "op": "download", "arg": str(session["export_key"])[:64]})
     if session.get("source") == "managed_bot_update":  # Bot API managed_bot update, not user text
         mb = session.get("managed_bot") or {}
         arg = f"{str(mb.get('bot_id') or '')[:20]} {str(mb.get('username') or '')[:64]}"
@@ -144,25 +160,33 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     ack = {"callback_query_id": cbq} if cbq else {}  # stop the Telegram button spinner
     native = {"channel": session["channel"]} if session.get("channel") in {"vk", "max"} else {}
     ack.update(native)
+    # Participant actions carry the inbound channel even when it cannot yet support this journey.
+    event_route = {"channel": str(session["channel"])} if session.get("channel") not in (None, "", "telegram") else {}
+    from contracts.messaging_channels import private_event_recipient
+    account, inbound_channel = session.get("verified_provider_account_id"), session.get("channel")
+    if account and (inbound_channel == "max" or session.get("chat_id") == private_event_recipient(inbound_channel, user_id, account)):
+        event_route = {"channel": inbound_channel, "provider_account_id": str(account)}
     booking_route = {"channel": str(session["channel"]), "provider_account_id": str(session.get("verified_provider_account_id") or "")} if session.get("channel") not in (None, "", "telegram") else {}
     if data.startswith("bk:"):
         return booking_callback(ctx, user_id, data, booking_route, ack)
-    if re.fullmatch(r"pev:(?:(live|room|links|offers|revoke|leave|cancel|leave_yes|cancel_yes):[a-zA-Z0-9_-]{32}|"
+    if re.fullmatch(r"pev:(?:(live|schedule|room|links|offers|revoke|leave|cancel|leave_yes|cancel_yes):[a-zA-Z0-9_-]{32}|"
                     r"limits:[a-zA-Z0-9_-]{32}(?::(?:all|[1-4]|telegram|vk|max):[0-9]{1,9})?|"
                     r"send:[a-zA-Z0-9_-]{32}:[a-f0-9]{20}|(?:allow|offer):[a-zA-Z0-9_-]{32}:[a-f0-9]{16})", data):
         _, verb, slug = data.split(":", 2)
         slug = slug.replace(":", "|")
-        owner = verb in {"live", "limits", "send", "cancel", "cancel_yes"}
+        owner = verb in {"live", "schedule", "limits", "send", "cancel", "cancel_yes"}
         if owner and not has_permission(ctx, "business_manage"):
             return None
-        return propose("event_series@v1", {"user_id": user_id, "op": "pub_" + verb, "arg": slug, **trusted_sales_business_scope(ctx, owner=owner), **ack})
+        return propose("event_series@v1", {"user_id": user_id, "op": "pub_" + verb, "arg": slug, **trusted_sales_business_scope(ctx, owner=owner), **ack, **(event_route if not owner else {})})
     if re.fullmatch(r"eap:p:[a-f0-9-]{36}:[0-9]{1,9}:(square|feed|story|landscape)", data) and has_permission(ctx, "business_manage"):
         return propose("event_series@v1", {"user_id": user_id, "op": "adproject", "arg": "preview " + data[6:].replace(":", " | "),
                                            **trusted_sales_business_scope(ctx), **ack})
+    if re.fullmatch(r"eap:ad:[a-f0-9-]{36}", data) and has_permission(ctx, "business_manage"):
+        return propose("business_admin@v1", {"user_id": user_id, "op": "ad_creative", "arg": "layout:" + data[7:], **trusted_sales_business_scope(ctx), **ack})
     if re.fullmatch(r"eap:(create:addraft_[a-f0-9]{16}|show:[a-f0-9-]{36}|list:[0-9]{1,6})", data) and has_permission(ctx, "business_manage"):
         return propose("event_series@v1", {"user_id": user_id, "op": "adproject", "arg": data[4:].replace(":", " "),
                                            **trusted_sales_business_scope(ctx), **ack})
-    if re.fullmatch(r"cpp:(?:(view|publish):pub_[a-f0-9]{16}|unschedule:pub_[a-f0-9]{16}:[0-9]{1,14}|page:[0-9]{1,4})", data) and has_permission(ctx, "business_manage"):
+    if re.fullmatch(r"cpp:(?:view:pub_[a-f0-9]{16}|(?:publish|unschedule|schedule_help|cancel_confirm|cancel):pub_[a-f0-9]{16}:v[0-9]{1,9}|page:[0-9]{1,4})", data) and has_permission(ctx, "business_manage"):
         _, verb, arg = data.split(":", 2)
         return propose("business_admin@v1", {"user_id": user_id, "op": "posts" if verb in {"view", "page"} else "post_" + verb,
                                              "arg": f"page:{arg}" if verb == "page" else arg.replace(":", " "), **trusted_sales_business_scope(ctx), **ack})
@@ -202,22 +226,29 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
             return propose("business_admin@v1", {"user_id": user_id, "op": op, "arg": cid, **scope, **ack})
         return None
     if data.startswith("cpm:") and has_permission(ctx, cockpit_permission(data)):
-        return propose("business_ops_summary@v1", {"user_id": user_id, "op": "cockpit", "arg": data[:120], **ack})
+        return propose("business_ops_summary@v1", {"user_id": user_id, "op": "cockpit", "arg": data[:120], **trusted_sales_business_scope(ctx), **ack})
     if data.startswith("cpe:") and has_permission(ctx, "operations"):
         return propose("event_series@v1", {"user_id": user_id, "op": "wizard", "arg": data[:64], **ack, **trusted_sales_business_scope(ctx)})
     args = str(ctx.args or "").strip()
+    if ctx.cmd == "/accountreview":
+        if session.get("channel") != "telegram" or str(session.get("telegram_chat_id") or session.get("chat_id") or "") != user_id:
+            return propose("send_message@v1", {"user_id": user_id, "text": "Подтверждение доступно только в личном чате с основным ботом."})
+        return propose("business_admin@v1", {"user_id": user_id, "op": "account_review", "arg": args[:640]})
     if ctx.cmd == "/customers" and has_permission(ctx, "customers"):  # donor search_customers: id-fragment search screen
         q = re.sub(r"[^0-9A-Za-z_-]", "", args)[:40]
         return propose(
             "business_ops_summary@v1",
-            {"user_id": user_id, "op": "cockpit", "arg": f"cpm:customers:{q}" if q else "cpm:customers"},
+            {"user_id": user_id, "op": "cockpit", "arg": f"cpm:customers:{q}" if q else "cpm:customers",
+             **trusted_sales_business_scope(ctx)},
         )
-    if ctx.cmd == "/start" and args.startswith(("cpa_", "ecv_")):
+    if ctx.cmd == "/start" and args.startswith(("cpa_", "ecv_", "cpg_")):
         return booking_deeplink(ctx, user_id, args, booking_route)
     if ctx.cmd == "/delete_my_data" and session.get("channel") not in (None, "", "telegram"):
         return None  # External identities require verified account linkage before erasure.
     route = BUSINESS_FLOW_COMMANDS.get(str(ctx.cmd or ""))
     if route is None:
+        if session.get("attachment") and not ctx.cmd and not str(session.get("text") or "").strip() and has_permission(ctx, "business_manage"):
+            return propose("send_message@v1", {"user_id": user_id, "text": str(session.get("attachment_help") or "")[:1000]})
         return None
     action, op, owner_only = route
     if op == "home" and has_permission(ctx, "business_read"):
@@ -225,31 +256,34 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if owner_only and not has_permission(ctx, "business_manage"):
         return None
     cap = 2400 if op in {"message_in", "send"} else (1200 if op in {"event_schedule", "quote", "ai_draft"} else 200)
-    if op in {"adproject", "asset_set", "pub_message", "pub_set_offer", "pub_target", "pub_create", "post_add", "profile_details", "profile_set", "ad_draft", "ad_edit", "ad_trial", "direction_add",
+    if op in {"adproject", "asset_set", "pub_message", "pub_set_offer", "pub_target", "pub_create", "pub_session_set", "post_add", "profile_details", "profile_set", "ad_draft", "ad_edit", "ad_trial", "direction_add",
               "direction_edit", "offering_add", "offering_rename", "policy_draft", "text", "ad_stats"}:
         cap = 4096
     if op.startswith("xp_uiii_") and len(args) > cap:
         return None  # Reject rather than silently truncate public keys or rights.
     scoped = op.startswith(("ad_", "xp_", "post")) or op in {"adproject", "approvals", "approve", "reject", "revoke"}
-    scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or scoped else {}
+    scope = trusted_sales_business_scope(ctx) if action in {"sales_pipeline@v1", "business_ops_summary@v1"} or scoped else {}
+    if action in {"partners@v1", "offer_ladder@v1"}:
+        scope = trusted_sales_business_scope(ctx, owner=owner_only)
     if action == "bookings@v1":  # P5-7: owner ops may use the stored selection; customer ops verified ingress only
         scope = trusted_sales_business_scope(ctx, owner=owner_only or op == "home_owner")
         scope.update(booking_route)
     if op == "programs" or action == "event_series@v1" and op in {"brand", "studio", "studio_note", "stage_visual", "gen", "content_mode"}:
         scope = trusted_sales_business_scope(ctx)
         cap = 2400 if op == "programs" else 800
-    if action == "event_series@v1" or op in {"setting", "ai_draft"}:
+    if action == "event_series@v1" or op in {"setting", "ai_draft"} or action == "business_admin@v1" and owner_only:
         scope = trusted_sales_business_scope(ctx, owner=owner_only)
     if action in {"event_series@v1", "business_admin@v1"}:
-        scope.update(native)
+        scope.update(event_route if action == "event_series@v1" and op.startswith("pub_") and not owner_only else native)
     if len(args) > cap and (owner_only or op.startswith("pub_")):
         return propose("send_message@v1", {"user_id": user_id, "text": f"Сократите сообщение до {cap} символов."})
     partner_source = ({"channel": str(session.get("channel") or "telegram"),
                        "source_message_key": str(session.get("transport_message_id") or session.get("telegram_update_id") or "")[:120],
                        "source_chat_id": str(session.get("messaging_chat_id") or session.get("telegram_chat_id") or session.get("chat_id") or "")[:120]}
                       if action == "partners@v1" and op in {"join", "message_in", "stop", "send", "invite", "inbox"} else {})
+    attached = {"attachment": dict(session["attachment"])} if session.get("attachment") and op in {"programs", "ad_creative", "ad_video", "asset_set"} else {}
     return propose(action, {"user_id": user_id, "op": op, "arg": str(ctx.args or "").strip()[:cap],
-                            **scope, **partner_source})
+                            **scope, **partner_source, **attached})
 
 
 # --- «Продажи» as buttons (P1-16/20) ---

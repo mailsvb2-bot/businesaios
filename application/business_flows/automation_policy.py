@@ -12,6 +12,9 @@ from typing import Any
 
 from application.business_flows import admin as ad
 from application.business_flows.projection import stable_id
+from core.admin.roles_read_model import (
+    automation_actor as schedule_actor,  # noqa: F401 - whose current rights a scheduled job uses
+)
 
 DAY_MS = 86_400_000
 MONEY_ACTIONS = frozenset({"ads", "discount", "refund", "payment"})

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -14,8 +13,7 @@ from application.business_autonomy.contracts import (
     assert_delegation_within_parent,
 )
 from application.business_autonomy.protocol import ExternalBusinessAdapter
-from application.ontology import EventFactLifecycleWriter
-from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
+from application.ontology import EventFactLifecycleWriter, read_event_fact_rows, require_event_fact_time_ms
 from reliability.idempotency_contract import IdempotencyStore
 
 
@@ -91,41 +89,13 @@ class AgentIdentityProjector:
         business_id: str,
         agent_id: str | None = None,
     ) -> list[dict[str, object]]:
-        rows: list[dict[str, object]] = []
-        for append_order, event in enumerate(
-            self._events.iter_events(
-                tenant_id=str(tenant_id),
-                start_ms=0,
-                event_type=BUSINESS_FACT_EVENT_TYPE,
-            )
-        ):
-            envelope = dict(event.get("payload") or {})
-            if str(envelope.get("business_id") or "") != str(business_id):
-                continue
-            fact_type = str(envelope.get("fact_type") or "")
-            entity_id = str(envelope.get("entity_id") or "")
-            if fact_type not in AGENT_FACT_TYPES:
-                continue
-            if str(event.get("source") or "") != "agent_identity_registry":
-                raise AgentIdentityHistoryInvariantViolation(
-                    "agent identity facts must come from canonical registry"
-                )
-            if agent_id is not None and entity_id != str(agent_id):
-                continue
-            rows.append(
-                {
-                    "fact_id": str(event.get("event_id") or ""),
-                    "fact_type": fact_type,
-                    "entity_id": entity_id,
-                    "event_time_ms": int(
-                        envelope.get("event_time_ms") or event.get("timestamp_ms") or 0
-                    ),
-                    "append_order": append_order,
-                    "payload": dict(envelope.get("payload") or {}),
-                }
-            )
-        rows.sort(key=lambda row: (int(row["append_order"]), str(row["fact_id"])))
-        return rows
+        return read_event_fact_rows(
+            self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=AGENT_FACT_TYPES, entity_id=agent_id,
+            source_contract=("agent_identity_registry", AgentIdentityHistoryInvariantViolation, "agent identity facts must come from canonical registry"),
+            validate_source_across_entities=True,
+            order_by_append=True,
+        )
 
     @staticmethod
     def _identity_from_create(
@@ -244,10 +214,7 @@ class AgentIdentityRegistry:
 
     @staticmethod
     def _time(value: int | None) -> int:
-        when = int(time.time() * 1000) if value is None else int(value)
-        if when < 0:
-            raise ValueError("agent identity timestamp cannot be negative")
-        return when
+        return require_event_fact_time_ms(value, error_message="agent identity timestamp cannot be negative")
 
     @staticmethod
     def _payload(identity: AgentIdentity) -> dict[str, object]:

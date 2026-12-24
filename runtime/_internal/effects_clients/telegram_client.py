@@ -92,6 +92,25 @@ class TelegramClient:
         base = f"{telegram_api_base()}/bot{t}"
         return http_json("GET", f"{base}/getWebhookInfo", None, timeout_s=int(timeout_s or 20), transport=self.transport)
 
+    def download_file(self, file_id: str, *, limit: int) -> bytes:
+        """getFile + download. The address holds the bot token, so errors carry a code and never the address."""
+        import re
+
+        token = _token()
+        if not token:
+            raise RuntimeError("TELEGRAM_BOT_TOKEN_MISSING")
+        try:
+            answer = http_json("GET", f"{telegram_api_base()}/bot{token}/getFile", {"file_id": str(file_id)}, timeout_s=20, transport=self.transport)
+            info = answer.get("result") if isinstance(answer, dict) and answer.get("ok") else None
+            path = str((info or {}).get("file_path") or "")
+            if not re.fullmatch(r"[A-Za-z0-9_./-]{1,300}", path) or ".." in path:
+                raise RuntimeError("telegram_file_unavailable")
+            if int((info or {}).get("file_size") or 0) > limit:
+                raise ValueError("media_too_large")
+            return (self.transport or build_http_transport()).get_bytes(url=f"{telegram_api_base()}/file/bot{token}/{path}", headers={}, limit=limit)
+        except OSError:
+            raise RuntimeError("telegram_file_unavailable") from None
+
     def _stars_call(self, method: str, payload: Mapping[str, Any]) -> Any:
         """All financial Bot API I/O stays inside the existing sealed client."""
         from .telegram_endpoint import telegram_method_url
@@ -712,32 +731,34 @@ class TelegramClient:
             }
 
     def send_photo(self, *, chat_id: str, photo_url: str, caption: str | None = None, timeout_s: int = 60) -> tuple[bool, dict[str, Any]]:
-        """Direct sendPhoto (URL, file_id or local file). Dedup by receipt; never raises."""
+        """Direct sendPhoto (URL, file_id or local file); a local clip goes as sendVideo. Dedup by receipt; never raises."""
         token = _token()
-        payload: dict[str, Any] = {"chat_id": str(chat_id), "photo": str(photo_url)}
+        clip = Path(str(photo_url)).suffix.lower() in {".mp4", ".mov"} and "://" not in str(photo_url)
+        method, field = ("sendVideo", "video") if clip else ("sendPhoto", "photo")
+        payload: dict[str, Any] = {"chat_id": str(chat_id), field: str(photo_url)}
         if isinstance(caption, str) and caption.strip():
             payload.update(caption=caption.strip(), parse_mode="HTML")
         digest = _payload_digest(payload)
-        key = _delivery_key(method="sendPhoto", chat_id=str(chat_id), payload=payload)
+        key = _delivery_key(method=method, chat_id=str(chat_id), payload=payload)
         existing = existing_receipt(self.delivery_state, delivery_key=key)
         if existing is not None:
             phase = receipt_phase(existing)
             return True, {"mode": "dedup", "delivery_key": key, "payload_digest": digest, "external_id": existing.get("external_id"), "receipt": existing, "delivery_phase": phase, "delivery_finalized": phase == FINALIZED_PHASE}
         if not token:
             return False, {"error": "TELEGRAM_BOT_TOKEN_MISSING", "delivery_key": key, "payload_digest": digest, "delivery_finalized": False}
-        url = f"{telegram_api_base()}/bot{token}/sendPhoto"
+        url = f"{telegram_api_base()}/bot{token}/{method}"
         try:
             source = Path(str(photo_url))
             if source.is_file():
                 fields = {k: str(v) for k, v in payload.items() if k in {"chat_id", "caption", "parse_mode"}}
-                out = http_multipart_file(url, path=str(source), field_name="photo", fields=fields, timeout_s=int(timeout_s or 60), transport=self.transport)
+                out = http_multipart_file(url, path=str(source), field_name=field, fields=fields, timeout_s=int(timeout_s or 60), transport=self.transport)
             else:
                 out = self._http_post(url=url, payload=payload, timeout_s=int(timeout_s or 60))
             result = dict(out or {}) if isinstance(out, dict) else {}
             ok = bool(result.get("ok")) if isinstance(out, dict) else True
             external_id = result.get("result", {}).get("message_id") if isinstance(result.get("result"), Mapping) else None
             if ok:
-                mark_transport_delivered(self.delivery_state, delivery_key=key, external_id=external_id, payload_digest=digest, metadata={"method": "sendPhoto", "chat_id": str(chat_id), "mode": "direct"})
+                mark_transport_delivered(self.delivery_state, delivery_key=key, external_id=external_id, payload_digest=digest, metadata={"method": method, "chat_id": str(chat_id), "mode": "direct"})
             return ok, {"mode": "direct", "delivery_key": key, "payload_digest": digest, "result": result, "external_id": None if external_id is None else str(external_id), "delivery_finalized": ok}
         except Exception as exc:
             return False, {"mode": "direct", "error": str(exc)[:200], "delivery_key": key, "payload_digest": digest, "delivery_finalized": False}

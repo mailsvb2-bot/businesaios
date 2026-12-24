@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
+from interfaces.market_intelligence.base import market_connector_type
 from interfaces.market_intelligence.marketplace_family import MarketplaceFamilyConnector
 
+WoocommerceStoreConnector = market_connector_type("WoocommerceStoreConnector", "woocommerce_store", MarketplaceFamilyConnector, module=__name__, provider_key="woocommerce")
 
-@dataclass
-class WoocommerceStoreConnector(MarketplaceFamilyConnector):
-    connector_name: str = 'woocommerce_store'
-    connector_id: str = 'woocommerce_store'
-    provider_key: str = 'woocommerce'
-    version: str = 'v1'
-
-
-__all__ = ['WoocommerceStoreConnector']
+__all__ = ["WoocommerceStoreConnector"]

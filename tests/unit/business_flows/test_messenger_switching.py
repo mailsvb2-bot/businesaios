@@ -25,3 +25,12 @@ def test_staff_switch_roundtrip_and_rejection():
     with pytest.raises(ms.MessengerSwitchRejected):
         ms.switch_destination("cpm:switch:max:42", bots=[], connections=[VK])
     assert ms.available_switches(bots=[BOT], connections=[VK]) == ("telegram", "vk")
+
+
+def test_channel_state_tells_what_works_now_not_only_what_is_stored():
+    from application.business_flows.messenger_switching import availability as f
+
+    assert f(["active"], enabled=False, ready=True) == "connected_unavailable" and f(["active"], enabled=True, ready=False) == "attention"
+    assert f(["disabled", "active"], enabled=True, ready=True) == "active" and f(["attention"], enabled=True, ready=True) == "attention"
+    assert f(["pending"], enabled=True, ready=True) == "configuring" and f(["pending"], enabled=False, ready=False) == "connected_unavailable"
+    assert f([], enabled=True, ready=True) == "connectable" and f([], enabled=False, ready=False) == "unavailable"

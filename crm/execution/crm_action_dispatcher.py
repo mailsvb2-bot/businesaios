@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from crm.actions.crm_append_note_action import CrmAppendNoteAction
-from crm.actions.crm_create_pipeline_action import CrmCreatePipelineAction
-from crm.actions.crm_upsert_contact_action import CrmUpsertContactAction
-from crm.actions.crm_upsert_deal_action import CrmUpsertDealAction
-from crm.actions.crm_upsert_lead_action import CrmUpsertLeadAction
+from crm.actions import (
+    CrmAppendNoteAction,
+    CrmCreatePipelineAction,
+    CrmUpsertContactAction,
+    CrmUpsertDealAction,
+    CrmUpsertLeadAction,
+)
 
 
 class CrmActionDispatcher:

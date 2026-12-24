@@ -258,7 +258,117 @@ def _verified_payment_offering(row: Mapping[str, Any], proofs: list[tuple[Mappin
     return True, offering
 
 
-def build_facts(rows: Rows, *, owner_user_id: str, target_business_id: str = "", source_business_id: str = "", customer_links: Mapping[str, tuple[str, str]] | None = None, lead_links: Mapping[str, tuple[str, int]] | None = None, deferred_leads: Mapping[str, str] | None = None) -> tuple[list[Fact], dict[str, int]]:
+def event_id(donor_id: object) -> str:
+    return stable_id("pev", "clientplatform", donor_id)
+
+
+def _suppressions(rows: Rows, record: Any, skipped: Counter[str]) -> None:
+    """A refusal is bound to the messenger address, so it also stops a lead that appears after the import."""
+    subjects: dict[tuple[str, str], set[str]] = {}
+    for i in rows.get("customer_identities", []):  # revoked identities included: the person may write again
+        subjects.setdefault((str(i["customer_id"]), str(i["platform"])), set()).add(str(i.get("external_subject") or ""))
+    for r in rows.get("clientplatform_sales_contact_suppressions", []):
+        key = (str(r["customer_id"]), str(r["platform"]))
+        found = sorted(subjects.get(key, set()) - {""})
+        if not found:
+            skipped["clientplatform_sales_contact_suppressions:no_known_address"] += 1
+        for n, subject in enumerate(found):
+            record("sales_pipeline@v1", "optout", ":".join(key))(iso_ms(r.get("created_at")), "contact_suppressed", f":{n}",
+                source=key[1], customer_id=subject, reason=str(r.get("reason") or "opt_out"))
+
+
+def _events(rows: Rows, record: Any, skipped: Counter[str], owners: Mapping[str, str]) -> None:
+    from application.business_flows import event_consent
+    from application.business_flows import public_events as pe
+    from application.business_flows.event_owner_flow import SessionSpec, _session, _sessions_fact
+
+    def session(r: Mapping[str, Any]) -> dict[str, Any]:
+        start, end = (datetime.fromtimestamp(ms / 1000, tz=UTC) if (ms := iso_ms(r.get(k))) else None for k in ("starts_at", "ends_at"))
+        try:
+            return _session(SessionSpec(start, end, r.get("join_url"), r.get("provider_key")))
+        except ValueError:
+            skipped["clientplatform_events:join_url_not_https"] += 1
+            return _session(SessionSpec(start, end, None, "pending"))
+
+    emits, plans = {}, {}
+    for r in rows.get("clientplatform_event_sessions", []):
+        plans.setdefault(r["event_id"], []).append(r)
+    for r in rows.get("clientplatform_events", []):
+        ts, main = iso_ms(r.get("created_at")), session(r)
+        emit = emits[r["id"]] = record("event_series@v1", "event", r["id"], event_id=event_id(r["id"]))
+        try:
+            offer = pe.normalize_session_join_url(r.get("offer_url"))
+        except ValueError:
+            offer = None
+            skipped["clientplatform_events:offer_url_not_https"] += 1
+        emit(ts, "pub_event_created", title=str(r["title"])[:200], kind=str(r["kind"]), starts_at=main["starts_at"], timezone=str(r["timezone_name"]),
+             slug=str(r["public_slug"]), join_url=main["join_url"], provider_key=main["provider_key"], offer_url=offer, consent_version=str(r["consent_version"]))
+        if plan := plans.get(r["id"]):
+            sessions = _sessions_fact("", [session(x) for x in plan])["sessions"]
+            emit(ts + 1, "pub_event_sessions", ":sessions", sessions=sessions)
+        if r["status"] != "draft":
+            emit(ts + 2, "pub_event_status", ":published", status="published")
+        if r["status"] == "cancelled":
+            emit(max(ts + 3, iso_ms(r.get("updated_at"))), "pub_event_status", ":cancelled", status="cancelled")
+
+    registrations = {}
+    for r in rows.get("clientplatform_event_registrations", []):
+        if r["event_id"] not in emits:
+            raise ValueError("donor event registration has no event")
+        rid = stable_id("preg", event_id(r["event_id"]), r["identity_hash"])
+        ts = iso_ms(r.get("registered_at"))
+        emit = record("event_series@v1", "reg", r["id"], registration_id=rid, event_id=event_id(r["event_id"]))
+        registrations[r["id"]] = (emit, ts)
+        emit(ts, "pub_registration", email_hash=str(r["identity_hash"]), token_hash=pe._h(str(r["token"])), name=str(r["name"])[:120],
+             consent_version=str(r["consent_version"]), **{k: str(r[k])[:n] for k, n in (("source", 160), ("campaign_ref", 200)) if r.get(k)})
+        if owner := owners.get(str(r["id"])):
+            emit(ts + 1, "pub_registration_customer", ":customer", customer_id=owner, phone_linked=False)
+        else:
+            skipped["clientplatform_event_registrations:customer_card_not_imported"] += 1
+    for r in rows.get("clientplatform_event_registration_channels", []):
+        if not (owner := owners.get(str(r["registration_id"]))):
+            skipped["clientplatform_event_registration_channels:customer_card_not_imported"] += 1
+            continue
+        emit, ts = registrations[r["registration_id"]]
+        emit(max(ts + 2, iso_ms(r.get("verified_at"))), "channel_verified", f":channel:{r['platform']}", customer_id=owner, platform=str(r["platform"]),
+             external_subject=str(r["external_subject"]), digest="", marketing_consent=False)
+
+    granted: dict[str, set[str]] = {}
+    history = sorted(rows.get("clientplatform_event_commercial_consent_events", []), key=lambda x: (iso_ms(x["occurred_at"]), x["action"] == "revoke", x["id"]))
+    for r in history:  # full history: a later refusal withdraws every channel, never fewer than the donor did
+        emit, ts = registrations[r["registration_id"]]
+        at, channels = max(ts + 3, iso_ms(r["occurred_at"])), event_consent.normalize_channels(str(r["channels_csv"]).split(","))
+        if r["action"] == "revoke":
+            granted[r["registration_id"]] = set()
+            emit(at + 1, "event_commercial_consent_revoked", f":consent:{r['id']}", channels=list(channels))
+        else:
+            granted.setdefault(r["registration_id"], set()).update(channels)
+            emit(at, "event_commercial_consent_granted", f":consent:{r['id']}", channels=list(channels), advertiser_label=str(r["advertiser_label"]),
+                 consent_text_version=str(r["consent_text_version"]), consent_text_sha256=str(r["consent_text_sha256"]), occurred_at=str(r["occurred_at"]))
+    active = {(r["registration_id"], r["platform"]) for r in rows.get("clientplatform_event_commercial_channel_state", []) if r["status"] == "active"}
+    cancelled = {r["id"] for r in rows.get("clientplatform_event_registrations", []) if r["status"] == "cancelled"}
+    if any((rid, channel) not in active for rid, channels in granted.items() if rid not in cancelled for channel in channels):
+        raise ValueError("donor consent history grants a channel that its current state does not allow; nothing was imported")
+    for r in rows.get("clientplatform_event_registrations", []):
+        if r["id"] in cancelled:  # last: a cancelled registration keeps neither messages nor permission
+            emit, ts = registrations[r["id"]]
+            last = max([ts + 5, *(iso_ms(x["occurred_at"]) + 5 for x in history if x["registration_id"] == r["id"])])
+            emit(last, "pub_registration_cancelled", ":cancelled")
+            emit(last + 1, "event_commercial_consent_revoked", ":cancelled-consent")
+
+    for r in rows.get("clientplatform_event_content_preferences", []):
+        record("event_series@v1", "mode", f"{r['event_id']}:{r['stage']}", event_id=event_id(r["event_id"]))(
+            iso_ms(r.get("created_at")), "event_content_mode", stage=str(r["stage"]), mode=str(r["mode"]))
+    for r in rows.get("clientplatform_event_followup_settings", []):  # only switched-off settings: an import never starts mailings
+        emit, ts = record("event_series@v1", "followups", r["business_id"]), iso_ms(r.get("created_at"))
+        if not r["enabled"]:
+            emit(ts, "followups_toggle", ":off", on=False)
+        for segment, off in (("no_show", not r["segment_no_show"]), ("attended_unpaid", not (r["segment_attended"] and r["segment_join_signal"] and r["segment_offer_clicked"]))):
+            if off:
+                emit(ts + 1, "followup_segment", f":{segment}", segment=segment, on=False)
+
+
+def build_facts(rows: Rows, *, owner_user_id: str, target_business_id: str = "", source_business_id: str = "", customer_links: Mapping[str, tuple[str, str]] | None = None, lead_links: Mapping[str, tuple[str, int]] | None = None, deferred_leads: Mapping[str, str] | None = None, registration_owners: Mapping[str, str] | None = None) -> tuple[list[Fact], dict[str, int]]:
     """Return facts oldest-first plus a count of skipped donor rows per table (with reason keys)."""
     out: list[Fact] = []
     skipped: Counter[str] = Counter()
@@ -267,13 +377,16 @@ def build_facts(rows: Rows, *, owner_user_id: str, target_business_id: str = "",
         def emit(ts: int, step: str | None, suffix: str = "", user: str = owner_user_id, **fields):
             payload = {**identity, **({"step": step} if step else {}), **fields, "import_ref": f"{prefix}:{donor_id}{suffix}"}
             if target_business_id:
-                if event_type not in scoped_flow_events() and not (event_type == "business_admin@v1" and str(step).startswith("pub_")):
+                if event_type not in (*scoped_flow_events(), "event_series@v1") and not (event_type == "business_admin@v1" and str(step).startswith("pub_")):
                     skipped[f"{event_type}:{step or 'role'}:scoped_owner_or_identity_required"] += 1
                     return
                 payload.update(business_id=target_business_id, import_source_business_id=source_business_id)
             out.append(Fact(event_type, str(user), ts, payload))
         return emit
 
+    refused = {(str(r["customer_id"]), str(r["platform"])) for r in rows.get("clientplatform_sales_contact_suppressions", [])}
+    _suppressions(rows, record, skipped)
+    _events(rows, record, skipped, registration_owners or {})
     offerings = {str(r["id"]): str(r["title"])[:120] for r in rows.get("business_offerings", [])}
     customers = {str(r["id"]): str(r.get("display_name") or "") for r in rows.get("customers", [])}
 
@@ -303,6 +416,12 @@ def build_facts(rows: Rows, *, owner_user_id: str, target_business_id: str = "",
             emit(booked_at, "booked", ":booked", cust, customer_id=cust)
             if target_business_id and (link := (customer_links or {}).get(str(r["booked_customer_id"]))):
                 emit(booked_at + 1, "booking_customer_linked", ":identity", expected_customer_id=cust, customer_id=link[1], crm_customer_id=link[0])
+        for c in rows.get("promotion_campaigns", []):  # old advertising links keep working
+            if c.get("booking_slot_id") == r["id"] and c.get("status") == "active":
+                channel, creative = str(c["channel"]), {k: str(c[k]) for k in ("creative_id", "headline", "primary_text", "description", "cta")}
+                record("bookings@v1", "promo", c["id"], slot_id=sid)(iso_ms(c.get("created_at"), ts), "promotion_saved",
+                    promotion_id="pr_" + hashlib.sha256(f"{sid}:{channel}".encode()).hexdigest()[:12], channel=channel,
+                    source_token=str(c["source_token"]), creative={**creative, "style": str(c["creative_style"])})
         if status in ("closed", "cancelled", "completed"):
             closed_at = iso_ms(r.get("cancelled_at") or r.get("updated_at"), ts)
             emit(max(closed_at, booked_at + 2) if status == "completed" else closed_at, "slot_closed", ":closed")
@@ -365,12 +484,23 @@ def build_facts(rows: Rows, *, owner_user_id: str, target_business_id: str = "",
         ts = iso_ms(r.get("created_at"))
         emit = record("sales_pipeline@v1", "lead", r["id"], lead_id=lid)
         emit(ts, "lead_added", name=name, source=source)
+        if (str(r["customer_id"]), source) in refused:
+            emit(ts + 60, "followup_optout", ":optout")
         cur = "discovered"
         for i, ev in enumerate(LEAD_STAGE[stage]):
             cur = sales.reduce(sales.Stage(cur), ev).value
             emit(ts + i + 1, "lead_event", f":ev{i}", event=ev, stage=cur)
         if r.get("next_action") and r.get("due_at"):
             emit(ts + 50, "lead_next", ":next", text=str(r["next_action"])[:200], due_ms=iso_ms(r["due_at"]))
+
+    ladders = {r["id"]: i for i, r in enumerate(sorted(rows.get("commercial_ladders", []), key=lambda x: (str(x["created_at"]), x["id"]))) if r["status"] == "active"}
+    for r in rows.get("commercial_ladder_steps", []):
+        if r["ladder_id"] not in ladders:
+            skipped["commercial_ladder_steps:archived_ladder"] += 1
+            continue
+        record("offer_ladder@v1", "ladder", r["id"])(iso_ms(r.get("created_at")), "ladder_step_added", step_id=stable_id("ladder", r["id"]),
+            position=ladders[r["ladder_id"]] * 1000 + int(r["position"]) + 1, kind=str(r["kind"]), title=str(r["title"])[:200],
+            min_score=float(r["min_evidence_score"]), requires_approval=bool(r["requires_human_approval"]))
 
     for r in rows.get("partner_candidates", []):
         try:

@@ -8,8 +8,8 @@ after that booking, inside the reporting window. Source maps keep the exact publ
 
 from __future__ import annotations
 
-from collections import defaultdict
-from collections.abc import Iterable
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
@@ -98,4 +98,34 @@ def attribute(booking_rows: Iterable[Row], sales_rows: Iterable[Row], *, campaig
     return PromotionAttribution(*(_freeze(sets[k]) for k in ("l", "b", "w", "sl", "sb", "sw")))
 
 
-__all__ = ["CANON_PROMOTION_ATTRIBUTION", "PromotionAttribution", "attribute", "event_window"]
+VARIANT, SHARED, UNAVAILABLE = "variant", "shared_campaign", "unavailable"
+
+
+def outcomes(trial: Mapping[str, Any], att: PromotionAttribution) -> dict[str, Any]:
+    """Results per variant; a campaign shared by several variants is reported once and never split or duplicated."""
+    arms = list(trial.get("arms") or ())
+    uses = Counter(a.get("promotion_campaign_id") for a in arms if a.get("promotion_campaign_id"))
+    kinds = ("leads", "bookings", "won")
+    variants = []
+    for arm in arms:
+        cid, token = arm.get("promotion_campaign_id"), arm.get("promotion_source_token")
+        scope = UNAVAILABLE if not cid else VARIANT if token or uses[cid] == 1 else SHARED
+        numbers = {k: len(getattr(att, f"source_{k}" if token else k).get(token or cid, ())) if scope == VARIANT else 0 for k in kinds}
+        variants.append({**arm, "scope": scope, **numbers})
+    shared = [{"promotion_campaign_id": c, "variant_ids": tuple(a.get("variant_id") for a in arms if a.get("promotion_campaign_id") == c),
+               **{k: len(getattr(att, k).get(c, ())) for k in kinds}} for c in sorted(c for c, n in uses.items() if n > 1)]
+    return {"variants": tuple(variants), "shared_campaigns": tuple(shared),
+            "variant_level_ready": bool(variants) and all(v["scope"] == VARIANT for v in variants)}
+
+
+def measured_trial(trial: dict[str, Any], booking_rows: Iterable[Row], sales_rows: Iterable[Row], *, zone: ZoneInfo) -> dict[str, Any]:
+    """The trial with numbers counted from our own facts; a hand-entered trial is returned unchanged."""
+    campaigns = {str(a["promotion_campaign_id"]) for a in trial.get("arms") or () if a.get("promotion_campaign_id")}
+    if not campaigns:
+        return trial
+    start, until = event_window(str(trial["date_from"]), str(trial["date_to"]), zone=zone)
+    found = outcomes(trial, attribute(booking_rows, sales_rows, campaign_ids=campaigns, start=start, until=until))
+    return {**trial, "arms": [dict(v) for v in found["variants"]], "shared_campaigns": found["shared_campaigns"]}
+
+
+__all__ = ["CANON_PROMOTION_ATTRIBUTION", "PromotionAttribution", "attribute", "event_window", "measured_trial", "outcomes"]

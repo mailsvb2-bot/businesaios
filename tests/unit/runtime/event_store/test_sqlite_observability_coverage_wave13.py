@@ -268,3 +268,72 @@ def test_label_percentile_report_paths_and_read_only_open(tmp_path: Path, monkey
     assert default_paths_from_env() == ("/env/data/events.db", "/env/data/snapshots.db")
     monkeypatch.delenv("DATA_DIR")
     assert default_paths_from_env()[0].endswith("runtime/entrypoints/data/events.db")
+
+
+def test_shared_sqlite_connection_concurrent_owner_reads_keep_complete_scoped_rows(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    with SqliteEventStore(str(tmp_path / "concurrent.sqlite")) as store:
+        expected = {}
+        for tenant in ("tenant-a", "tenant-b"):
+            for i in range(50):
+                kind = "sale" if i % 2 else "view"
+                eid = f"{tenant}-{kind}-{i}"
+                event = {"tenant_id": tenant, "event_id": eid, "user_id": None, "source": "test",
+                         "event_type": kind, "timestamp_ms": i + 1, "payload": {"value": i}}
+                store.append_event(event)
+                expected.setdefault((tenant, kind), []).append((eid, i + 1, {"value": i}))
+        workers = 12
+        barrier = Barrier(workers)
+
+        def read(worker):
+            barrier.wait(timeout=10)
+            for i in range(120):
+                tenant = ("tenant-a", "tenant-b")[int((worker + i) % 3 == 0)]
+                kind = ("sale", "view")[(worker + i) % 2]
+                rows = list(store.iter_events(tenant_id=tenant, event_type=kind))
+                assert all(row["tenant_id"] == tenant and row["event_type"] == kind for row in rows)
+                assert [(row["event_id"], row["timestamp_ms"], row["payload"]) for row in rows] == expected[(tenant, kind)]
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(read, range(workers)))
+
+
+def test_concurrent_reader_connection_preserves_atomic_writer_commit_and_rollback(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    path = str(tmp_path / "atomic.sqlite")
+    with SqliteEventStore(path) as reader, SqliteEventStore(path) as writer:
+        def append(name, ts):
+            writer.append_event({"tenant_id": "tenant-a", "event_id": name, "source": "test",
+                                 "event_type": "sale", "timestamp_ms": ts, "payload": {"value": ts}})
+
+        def assert_visible(expected):
+            def check(_):
+                for _ in range(20):
+                    result = list(reader.iter_events(tenant_id="tenant-a", event_type="sale", after_append_seq=0))
+                    assert [row["event_id"] for row in result] == expected
+                    assert [row["append_seq"] for row in result] == list(range(1, len(expected) + 1))
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(check, range(4)))
+
+        append("initial", 1)
+        with writer.atomic_write():
+            append("committed-1", 2)
+            append("committed-2", 3)
+            assert_visible(["initial"])
+        assert_visible(["initial", "committed-1", "committed-2"])
+
+        with pytest.raises(ValueError, match="intentional rollback"):
+            with writer.atomic_write():
+                append("aborted", 4)
+                assert_visible(["initial", "committed-1", "committed-2"])
+                raise ValueError("intentional rollback")
+        append("after-rollback", 5)
+        assert_visible(["initial", "committed-1", "committed-2", "after-rollback"])

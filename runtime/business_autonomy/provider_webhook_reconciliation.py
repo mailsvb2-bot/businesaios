@@ -24,7 +24,7 @@ def _sync_request(**kwargs: Any) -> Any:
 
 
 def _form_body(data: Mapping[str, Any]) -> bytes:
-    return import_internal_attr('runtime._internal.http_transport', 'form_urlencode')(dict(data))
+    return import_internal_attr('runtime._internal.http_transport', 'form_body')(dict(data))
 
 
 def _quote_segment(value: object) -> str:

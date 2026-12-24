@@ -273,6 +273,13 @@ __all__ = ["EmailConn", "email_connection_id", "email_replay", "normalize_email"
            "public_base_url", "replay", "route_id", "webhook_secret", "webhook_url"]  # fmt: skip
 
 
+def public_origin_ready(value: str) -> bool:
+    try:
+        return bool(public_base_url(value))
+    except ValueError:
+        return False
+
+
 def messenger_connections(admin_facts: list[dict]) -> list[dict]:
     """Native VK/MAX routes as messenger_switching connection rows (ids/usernames only, no token refs)."""
 

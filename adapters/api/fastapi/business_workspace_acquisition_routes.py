@@ -117,14 +117,15 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
 
     @router.post('/business-workspace/ads/yandex-direct/creative', tags=['business-workspace'])
     async def direct_creative(request: Request) -> dict[str, Any]:
-        """Stage the owner's image (content-addressed, no provider call); /ad_creative uploads and reads it back."""
+        """Stage the owner's image or clip (content-addressed, no provider call); /ad_creative or /ad_video uploads it."""
         import base64
         import binascii
 
         _, tenant_id, business_id = business_owner_scope(request=request, auth_bundle=auth_bundle)
         direct = _direct(tenant_id)
         body = await json_body(request)
-        if not isinstance(body, dict) or set(body) != {'content_type', 'image_b64'} or len(str(body['image_b64'])) > 14_000_000:
+        if not isinstance(body, dict) or set(body) != {'content_type', 'image_b64'} or len(str(body['image_b64'])) > (
+                134_000_000 if str(body['content_type']).startswith('video/') else 14_000_000):
             raise HTTPException(status_code=422, detail='direct_creative_fields_invalid')
         try:
             data = base64.b64decode(str(body['image_b64']), validate=True)

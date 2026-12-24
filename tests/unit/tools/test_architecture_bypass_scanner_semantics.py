@@ -126,3 +126,20 @@ def test_same_decide_reference_outside_governance_remains_blocked(
     assert [finding.code for finding in findings] == [
         "decision_authority_reference_outside_owner"
     ]
+
+
+def test_gateway_file_may_run_only_its_own_literal_tool(tmp_path: Path) -> None:
+    render = "gateways/visual_render/server.py"
+    cases = {
+        "subprocess.run(['ffmpeg', '-y'], check=True)": (render, True),
+        "subprocess.run(['openssl', '-y'], check=True)": (render, False),
+        "subprocess.run(['sh', '-c', 'ffmpeg'])": (render, False),
+        "subprocess.run(command)": (render, False),
+        "subprocess.run(['ffmpeg'], shell=True)": (render, False),
+        "subprocess.run(['ffmpeg'], executable='/bin/sh')": (render, False),
+        "subprocess.check_output(['ffmpeg'])": (render, False),
+        "subprocess.run(['ffmpeg'])": ("gateways/visual_render/other.py", False),
+    }
+    for number, (call, (relative, allowed)) in enumerate(cases.items()):
+        found = _findings(tmp_path / str(number), f"import subprocess\n{call}\n", relative=relative)
+        assert (found == ()) is allowed, call

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import "./EventLandingWorkspace.css";
 
 // P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
@@ -9,19 +9,27 @@ function SafeList({ items }) {
     : <p>Информация появится после уточнения организатором.</p>;
 }
 
-export function EventLandingPreview({ content, registered = false }) {
+export function EventLandingPreview({ content, registered = false, schedule }) {
   if (!content) return null;
+  const dates = schedule?.sessions || [];
+  const generatedDate = /^(?:День \d+: )?\d{2}\.\d{2}\.\d{4} · \d{2}:\d{2}$/;
   return (
     <article className={"event-public-card theme-" + (content.theme || "calm")}>
       <header className="event-public-hero">
-        <p className="eyebrow">{content.eyebrow}</p>
+        <p className="eyebrow">{dates.length ? "Онлайн-мероприятие · " + dates[0].start : content.eyebrow}</p>
         <h1>{content.hero_title}</h1>
-        {content.hero_subtitle ? <p>{content.hero_subtitle}</p> : null}
+        {content.hero_subtitle && !(dates.length && generatedDate.test(content.hero_subtitle)) ? <p>{content.hero_subtitle}</p> : null}
       </header>
       <div className="event-public-grid">
         <section><h2>{content.audience_title}</h2><SafeList items={content.audience_points} /></section>
         <section><h2>{content.outcomes_title}</h2><SafeList items={content.outcome_points} /></section>
-        <section><h2>{content.agenda_title}</h2><SafeList items={content.agenda_points} /></section>
+        <section>{dates.length ? <>
+          <h2>Актуальное расписание · {schedule.timezone}</h2>
+          <SafeList items={dates.map(s => s.start + (s.end ? " — " + s.end : ""))} />
+        </> : null}
+        {!(dates.length && content.agenda_points?.every(p => generatedDate.test(p))) ? <>
+          <h2>{content.agenda_title}</h2><SafeList items={content.agenda_points} />
+        </> : null}</section>
         <section><h2>{content.speaker_title}</h2><p>{content.speaker_text || "Будет указано организатором."}</p></section>
       </div>
       {Array.isArray(content.faq) && content.faq.length ? (
@@ -42,11 +50,11 @@ export function parsePublicEventQuery(search) {
   return eventId && tenantId && businessId ? { eventId, tenantId, businessId } : null;
 }
 
-async function participantRequest(endpoint, ticket, action, position) {
+async function participantRequest(endpoint, ticket, action, position, schedule_revision) {
   const response = await fetch(endpoint, {
     method: "POST", cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ticket, action, position })
+    body: JSON.stringify({ ticket, action, position, schedule_revision })
   });
   if (!response.ok) throw new Error("Ссылка устарела или регистрация недоступна.");
   return response.json();
@@ -95,7 +103,7 @@ function Purchases({ endpoint, ticket }) {
   </section>;
 }
 
-function ParticipantPage({ endpoint, ticket, receipt, title }) {
+function ParticipantPage({ endpoint, ticket, receipt, title, onSchedule }) {
   const [details, setDetails] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -105,10 +113,10 @@ function ParticipantPage({ endpoint, ticket, receipt, title }) {
   useEffect(() => {
     let active = true;
     participantRequest(endpoint, ticket, title ? "view" : "settings")
-      .then(data => { if (active) setDetails(data); })
+      .then(data => { if (active) { setDetails(data); onSchedule(data); } })
       .catch(() => { if (active) setError("Регистрация недоступна. Проверьте личную ссылку."); });
     return () => { active = false; };
-  }, [ticket, endpoint, title]);
+  }, [ticket, endpoint, title, onSchedule]);
 
   const request = async (action, position) => {
     if (busy) return;
@@ -116,7 +124,7 @@ function ParticipantPage({ endpoint, ticket, receipt, title }) {
     setError("");
     setLink(null);
     try {
-      const data = await participantRequest(endpoint, ticket, action, position);
+      const data = await participantRequest(endpoint, ticket, action, position, action === "join" ? details?.schedule_revision : undefined);
       if (action === "cancel" && data.status === "cancelled") {
         setDetails(data);
         window.history.replaceState(null, "", window.location.pathname + window.location.search);
@@ -127,7 +135,10 @@ function ParticipantPage({ endpoint, ticket, receipt, title }) {
         setLink({ url: data.url, title: action === "join" ? "Войти в комнату" : "Перейти к предложению" });
       } else throw new Error();
     } catch {
-      setError("Действие не подтверждено. Обновите страницу и проверьте доступ.");
+      if (action === "join") {
+        try { const latest = await participantRequest(endpoint, ticket, "view"); setDetails(latest); onSchedule(latest); } catch { /* no stale access */ }
+      }
+      setError("Действие не подтверждено. Проверьте актуальное расписание и попробуйте снова.");
     } finally { setBusy(false); }
   };
   if (details?.status === "cancelled") return <section className="event-ticket" role="status">
@@ -149,7 +160,7 @@ function ParticipantPage({ endpoint, ticket, receipt, title }) {
       {!title ? null : details.sessions.length ? <>
         <h3>Расписание · {details.timezone}</h3>
         {details.sessions.map(session => <div className="event-session" key={session.position}>
-          <strong>{session.start}</strong>
+          <strong>{session.start}{session.end ? " — " + session.end : ""}</strong>
           {session.available ? <button className="primary" type="button" disabled={busy} onClick={() => request("join", session.position)}>Получить ссылку для входа</button>
             : <span>Организатор пока не открыл вход</span>}
         </div>)}
@@ -175,6 +186,11 @@ function participantTicket() {
 
 export function PublicEventLanding({ apiBase, identity }) {
   const [state, setState] = useState({ loading: true, content: null, error: "" });
+  const syncSchedule = useCallback(data => {
+    if (Array.isArray(data.sessions)) setState(previous => ({ ...previous, schedule: {
+      sessions: data.sessions, timezone: data.timezone, schedule_revision: data.schedule_revision
+    }}));
+  }, []);
   const [ticket, setTicket] = useState(participantTicket);
 
   const [email, setEmail] = useState("");
@@ -263,7 +279,7 @@ export function PublicEventLanding({ apiBase, identity }) {
         const payload = await response.json();
         if (!payload.ok || !payload.content) throw new Error("Публикация не подтверждена сервером.");
         if (active) setReminderOffer(payload.reminder_consent && payload.reminder_consent.version ? payload.reminder_consent : null);
-        return { content: payload.content, open: payload.registration_open !== false };
+        return { content: payload.content, open: payload.registration_open !== false, schedule: payload.schedule };
       })
       .then((result) => { if (active) setState({ loading: false, ...result, error: "" }); })
       .catch((error) => { if (active) setState({ loading: false, content: null, error: error.message }); });
@@ -276,10 +292,10 @@ export function PublicEventLanding({ apiBase, identity }) {
       {state.loading ? <p role="status">Загружаем опубликованную страницу…</p> : null}
       {state.error && !ticket ? <p role="alert" className="error-box">{state.error}</p> : null}
       {ticket && !state.loading ? <ParticipantPage key={ticket} endpoint={registrationEndpoint.replace(/\/registrations$/, "/participant")}
-        ticket={ticket} receipt={receipt} title={state.content?.hero_title} /> : null}
+        ticket={ticket} receipt={receipt} title={state.content?.hero_title} onSchedule={syncSchedule} /> : null}
 
       {state.content ? <>
-        <EventLandingPreview content={state.content} registered={Boolean(ticket)} />
+        <EventLandingPreview content={state.content} registered={Boolean(ticket)} schedule={state.schedule} />
         {ticket ? null : !state.open ? <p className="event-ticket" role="status">Регистрация завершена.</p> : <form className="event-public-registration" onSubmit={registerInterest}>
           <h2>Оставить заявку на участие</h2>
           <label>Email для заявки

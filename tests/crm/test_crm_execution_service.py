@@ -1,4 +1,4 @@
-from crm.actions.crm_upsert_contact_action import CrmUpsertContactAction
+from crm.actions import CrmUpsertContactAction
 from crm.execution.crm_execution_service import CrmExecutionService
 
 

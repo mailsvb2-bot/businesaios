@@ -245,6 +245,21 @@ def photo_delivery_enabled() -> bool:
     return bool(env_bool(PHOTO_DELIVERY_ENV, False))
 
 
+def _native_photo(stored: Any, tenant: str, business_id: str) -> str:
+    """VK and MAX take a JPEG copy that stays the same until the approved message leaves."""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    from application.business_flows.visual_creatives import normalize_image
+    from runtime.business_autonomy.provider_media import stage_provider_photo
+
+    with TemporaryDirectory() as folder:
+        photo = Path(folder) / "photo.jpg"
+        photo.write_bytes(stored.read_bytes())
+        normalize_image(photo, repair_blank_bands=False)
+        return stage_provider_photo(photo, tenant, business_id)
+
+
 def send_photo_effect(
     effects: Any, *, decision_id: str, correlation_id: str, tenant_id: str,
     business_id: str = "", user_id: str, path: str,
@@ -286,6 +301,19 @@ def send_photo_effect(
             else:
                 from runtime.business_autonomy.provider_media import stage_provider_photo
                 path = stage_provider_photo(photo, tenant, resolved)
+    elif str(path).startswith("media:"):
+        from application.business_flows.media_library import path_of
+
+        try:
+            stored = path_of(str(path), tenant_id=tenant, business_id=resolved or tenant)
+        except (OSError, ValueError):
+            return _result(ok=False, meta={**base, "error": "MEDIA_FILE_MISSING", "delivery_finalized": False}, action_type="messaging.send_photo")
+        if selected == "telegram":
+            ok, meta = telegram_send_photo_transport(effects, chat_id=str(user_id), photo_url=str(stored), caption=caption)
+        elif stored.suffix in {".jpg", ".png", ".webp"}:
+            path = _native_photo(stored, tenant, resolved)
+        else:
+            return _result(ok=False, meta={**base, "error": "NATIVE_VISUAL_REQUIRED", "delivery_finalized": False}, action_type="messaging.send_photo")
     elif selected == "telegram":
         ok, meta = telegram_send_photo_transport(effects, chat_id=str(user_id), photo_url=str(path), caption=caption, priority="normal")
     else:

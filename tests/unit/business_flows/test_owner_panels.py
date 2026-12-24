@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from functools import partial
 
 from application.business_flows import admin as ad
@@ -82,3 +83,20 @@ def test_draft_announcement_ai_and_fallbacks():
     assert op.draft_announcement(title="Т", description="", schedule=sch, client=_C(ok)) == ("Вебинар «Т» 01.11.2026 19:00 — ждём вас", "ai")
     for bad in ('{"text": "без даты"}', '{"text": "01.11.2026 19:00 www.x.ru"}', "not json", RuntimeError("x")):
         assert op.draft_announcement(title="Т", description="", schedule=sch, client=_C(bad))[1] == "template"
+
+
+def test_owner_can_ask_the_model_for_the_announcement(flow, monkeypatch):
+    calls = []
+    monkeypatch.setenv("LLM_PROVIDER", "gigachat")
+    _run(flow, op="add_slot", arg="2027-01-20 15:00 60 Разбор")
+    plain = _run(flow, op="announce", arg="1 Описание")[1]
+
+    def llm(**kw):
+        calls.append(kw)
+        day = json.loads(kw["user"])["schedule"][0]
+        return {"ok": True, "text": json.dumps({"text": f"Приходите на «Разбор» {day}"}, ensure_ascii=False)}
+
+    flow.effects.marketing_llm_complete = llm
+    assert _run(flow, op="announce", arg="1 Описание")[1] == plain and calls == []
+    text = _run(flow, op="announce", arg="1 ии Описание")[1]
+    assert "Приходите на" in text and "Текст предложил ИИ" in text and len(calls) == 1

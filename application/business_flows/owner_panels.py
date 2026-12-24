@@ -82,15 +82,16 @@ def _promo_link(slot: Any, camps: dict[str, Any], channel: str | None = None) ->
     return ""
 
 
-def announcement(slot: Any, slots: dict[str, Any], camps: dict[str, Any], *, description: str = "", tz: str = "Europe/Moscow") -> str:
-    """Donor ``_event_announcement_message`` (safe template only; the AI variant is not ported)."""
-    text = safe_template(
-        title=slot.title, description=description, schedule=schedule_lines(slot, series_of(slot, slots), tz)
-    )
+def announcement(slot: Any, slots: dict[str, Any], camps: dict[str, Any], *, description: str = "", tz: str = "Europe/Moscow",
+                 client: Any = None) -> str:
+    """Donor ``_event_announcement_message``: the safe template, or a text-model draft when the owner asks for it."""
+    text, source = draft_announcement(title=slot.title, description=description,
+                                      schedule=schedule_lines(slot, series_of(slot, slots), tz), client=client)
     ads = _promo_link(slot, camps) or "ещё не создана — /promote N <канал>"
     return (
         f"✨ Анонс готов\n\n{text}\n\n"
-        "Подготовлен безопасный текст. Перед публикацией его можно отредактировать в выбранном мессенджере.\n\n"
+        + ("Текст предложил ИИ: проверьте факты. Перед" if source == "ai" else "Подготовлен безопасный текст. Перед") +
+        " публикацией его можно отредактировать в выбранном мессенджере.\n\n"
         "Регистрация: /slots → /book N\n\n"
         f"🔗 Ссылка для рекламы:\n{ads}\n\n"
         "Ссылку для рекламы можно вставить в рекламный кабинет, сайт или пост; записи по ней учитываются как из рекламы."

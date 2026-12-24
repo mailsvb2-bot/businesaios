@@ -187,7 +187,7 @@ def test_lesson_binding_rechecks_canonical_entitlement_recipient_and_exact_decis
 
 
 @pytest.mark.parametrize("stage", ["before_queue", "queued", "after_probe", "valid"])
-@pytest.mark.parametrize("channel,provider_key,target", [("telegram","telegram_bot","chat_id"),("vk","vk_messaging","peer_id"),("max","max_messaging","user_id")])
+@pytest.mark.parametrize("channel,provider_key,target", [("telegram","telegram_bot","chat_id"),("vk","vk_messaging","peer_id"),("max","max_messaging","user_id"),("line","line_messaging","to"),("viber","viber_messaging","receiver"),("instagram","instagram_messaging","recipient_id"),("messenger","messenger_messaging","recipient_id")])
 def test_paid_lesson_revocation_blocks_real_queue_and_final_provider_write(tmp_path, monkeypatch, stage, channel, provider_key, target):
     from application.business_autonomy.provider_catalog import provider_map
     from execution.approval_execution_gate import ApprovalExecutionGate
@@ -217,7 +217,7 @@ def test_paid_lesson_revocation_blocks_real_queue_and_final_provider_write(tmp_p
         approval_policy_engine=ApprovalPolicyEngine(change_control_policy=ChangeControlPolicy()),
         approval_workflow=workflow), approval_store=approvals)
     provider, vault = provider_map()[provider_key], InMemorySecretVault()
-    for name in ("bot_token", "access_token", "bot_id", "group_id", "webhook_secret"):
+    for name in ("bot_token", "access_token", "bot_id", "group_id", "webhook_secret", "channel_access_token", "auth_token", "channel_secret", "app_secret", "verify_token", "ig_user_id", "page_id", "sender_name"):
         vault.seed_plaintext(ref=SecretRef(tenant_id=scope["tenant_id"], connector_id=provider.connector_id,
             scope=scope["business_id"], secret_name=f"{provider.connector_id}.{name}"), plaintext="123:synthetic")
     calls = []

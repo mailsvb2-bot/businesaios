@@ -3,11 +3,12 @@ import hashlib
 import json
 import time
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
 from application.business_flows import sales as sl
-from application.business_flows.projection import flow_payloads
+from application.business_flows.projection import flow_payloads, flow_rows
 from application.organization.registry import business_timezone
 
 
@@ -171,6 +172,72 @@ def crm_followup_target(event_store, *, scope, lead_id, leads):
     return matches[0], hashlib.sha256(json.dumps(inbound).encode()).hexdigest()
 
 
+def booking_conversion_projection(event_store, scope, state):
+    """ClientPlatform booking conversions stop subsequent acquisition follow-ups, even after cancellation."""
+    from application.business_flows import bookings as bk
+    from crm.customer_registry import CustomerRegistry
+
+    business = scope.get("business_id")
+    if not business or not state.leads:
+        return state
+    try:
+        rows = flow_rows(event_store, **scope, event_type="bookings@v1", strict=True)
+        changes = []
+        bk.replay([fact for _, fact in rows], changes=changes)
+        latest, by_customer, created = {}, {}, {}
+        def crm(channel, subject):
+            return CustomerRegistry.active_identity_owner(event_store, **scope, channel=channel, external_subject=subject)
+        for index, step, before, after in changes:
+            if step != "booked" or before.status != "open" or after.status != "booked" or not after.customer_id:
+                continue
+            route = bk.booking_native_route(after.customer_id)
+            if not route and not (after.customer_id.isascii() and after.customer_id.isdecimal()):
+                continue  # Unclaimed imports and malformed coordinates cannot prove a conversion.
+            channel, account, subject = route or ("telegram", "", after.customer_id)
+            at = rows[index][0]
+            key = (channel, account, subject)
+            latest[key] = max(at, latest.get(key, -1))
+            if customer := crm(channel, subject):
+                key = (customer, channel)
+                by_customer[key] = max(at, by_customer.get(key, -1))
+        if not latest:
+            return state
+        for at, fact in flow_rows(event_store, **scope, event_type="sales_pipeline@v1", strict=True):
+            if fact.get("step") in {"lead_added", "lead_inbound"} and fact.get("lead_id"):
+                created.setdefault(fact["lead_id"], at)
+        for lid, lead in state.leads.items():
+            if not sl.native_followup_route(business, lead.source, lead.customer_id, lead.provider_account_id, lead.conversation_ref):
+                continue
+            key = (lead.source, "" if lead.source == "telegram" else lead.provider_account_id, lead.customer_id)
+            customer = crm(lead.source, lead.customer_id)
+            latest_at = max(latest.get(key, -1), *(by_customer.get((customer, channel), -1) for channel in {"telegram", "vk", "max"} - {lead.source}))
+            if lid not in created:
+                state.leads[lid] = replace(lead, followup_route_block="booking_evidence_unavailable")
+            elif latest_at >= created[lid]:
+                state.leads[lid] = replace(lead, followup_route_block="booking_conversion")
+    except Exception:  # noqa: BLE001 - booking evidence must fail closed, never falsely cancel
+        for lid, lead in state.leads.items():
+            state.leads[lid] = replace(lead, followup_route_block="booking_evidence_unavailable")
+    return state
+
+
+def stop_converted_followups(event_store, scope, effects, env):
+    """Only existing active plans are cancelled; uncertain delivery reservations remain intact."""
+    if not scope.get("business_id"):
+        return
+    state = booking_conversion_projection(event_store, scope, sl.replay(flow_payloads(event_store, **scope, event_type="sales_pipeline@v1")))
+    for lead in state.leads.values():
+        if lead.followup_id and lead.followup_route_block == "booking_conversion":
+            try:
+                effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+                    user_id=lead.customer_id, event_type="sales_pipeline@v1", payload={
+                        **scope, "step": "followup_cancelled", "lead_id": lead.lead_id, "followup_id": lead.followup_id, "reason": "booking"})
+            except Exception:
+                from core.observability.silent import swallow
+                swallow(__name__, "booking_followup_cancel")  # Booking is durable; subsequent delivery rechecks its evidence.
+
+
+
 class FollowupOutsideSendWindow(RuntimeError):
     def __init__(self, delay_seconds: int):
         super().__init__('sales_followup_outside_send_window')
@@ -182,7 +249,7 @@ def validate_approved_followup(event_store, tenant_id, business_id, provider_key
         raise RuntimeError('sales_followup_no_longer_eligible')
     from application.business_flows import sales_followups
     facts = flow_payloads(event_store, tenant_id=tenant_id, business_id=business_id, event_type='sales_pipeline@v1')
-    lead = sl.replay(facts).leads.get(followup.get('lead_id'))
+    lead = booking_conversion_projection(event_store, {'tenant_id': tenant_id, 'business_id': business_id}, sl.replay(facts)).leads.get(followup.get('lead_id'))
     if (not lead or not lead.followup_id or lead.followup_id != followup.get('followup_id')
             or lead.followup_pending_id != lead.followup_id or lead.followup_pending_key != followup.get('delivery_key')
             or lead.followup_pending_recipient != followup.get('recipient') or not sales_followups.allowed(lead)):
@@ -224,7 +291,7 @@ def _recorded_lead(event_store, scope, record, change, actor):
     saved = record(change["lead_id"], change["followup_id"], actor, change)
     if not isinstance(saved, dict) or saved.get("ok") is not True:
         return None
-    return sl.replay(flow_payloads(event_store, **scope, event_type="sales_pipeline@v1")).leads.get(change["lead_id"])
+    return booking_conversion_projection(event_store, scope, sl.replay(flow_payloads(event_store, **scope, event_type="sales_pipeline@v1"))).leads.get(change["lead_id"])
 
 
 def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id="", dispatch, record, actor):
@@ -259,6 +326,8 @@ def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id=""
     if ap.in_quiet_hours(now, tz):
         return done("🌙 Сейчас тихие часы (22:00–08:00), отправка отложена.")
     due, sent, pending = sf.due(st, now_ms=now), 0, 0
+    if arg.startswith("channels="):  # a scheduled run is limited to the channels of the owner's automation policy
+        due = [x for x in due if x.source in arg.removeprefix("channels=").split(",")]
     for x in due:
         result = dispatch(x)
         sent += result == "settled"
@@ -307,9 +376,12 @@ def dispatch_sales_followups(done, st, op, arg, now, *, body, effects, env, tena
         if settled:
             st = sl.replay(flow_payloads(event_store, **coords, event_type="sales_pipeline@v1"))
 
+    st = booking_conversion_projection(event_store, coords, st)
     approval = {}
 
     def dispatch(lead):
+        if booking_conversion_projection(event_store, coords, sl.State(leads={lead.lead_id: lead})).leads[lead.lead_id].followup_route_block:
+            return "blocked"
         route = native_context(lead.source, scope, lead.customer_id, lead.conversation_ref, lead.provider_account_id)
         if not route:
             return "blocked"

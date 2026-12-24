@@ -75,3 +75,25 @@ def test_crm_followup_uses_owner_and_exact_business_before_action_execution(monk
     assert calls == []
     assert execute(payload, owner="yes").status_code == 200
     assert calls == [payload] and seen == ["provider_control_plane"] * 4
+
+
+def test_business_bound_team_writes_cannot_become_global():
+    client, calls = _client("biz-a")
+    for action, scope, actor, status in (("admin_set_role@v1", "", "owner", 403), ("admin_set_role@v1", "biz-b", "owner", 403),
+                                         ("admin_set_perm@v1", "biz-a", "owner", 403), ("admin_set_role@v1", "biz-a", "other", 403),
+                                         ("admin_set_role@v1", "biz-a", "owner", 200)):
+        response = client.post("/actions/execute", json={"action_type": action, "payload": {"tenant_id": "t1", "business_id": scope, "admin_id": actor}})
+        assert response.status_code == status
+    assert calls == [{"tenant_id": "t1", "business_id": "biz-a", "admin_id": "owner"}]
+
+
+def test_experiment_route_without_durable_owner_store_refuses_before_execution(monkeypatch):
+    from adapters.api.fastapi import router_support
+
+    monkeypatch.setattr(router_support, "business_owner_scope", lambda **_: (None, "t1", "biz-a"))
+    client, calls = _client("biz-a")
+    response = client.post("/actions/execute", json={"action_type":"create_experiment@v1",
+        "payload":{"tenant_id":"t1","business_id":"biz-a","draft_only":True}})
+    assert response.status_code == 403
+    assert response.json()["detail"] == "experiment_draft_owner_required"
+    assert calls == []

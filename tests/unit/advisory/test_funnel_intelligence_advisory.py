@@ -104,3 +104,37 @@ def test_followup_constraints_compute_latest_defer_and_quiet_hours() -> None:
 def test_invalid_partial_price_is_rejected() -> None:
     with pytest.raises(ValueError, match="price requires amount and currency together"):
         VerifiedOfferEvidence("o-1", "Plan", True, amount_minor=100)
+
+
+def test_qualification_requires_two_mature_cohorts_and_exact_verified_payment_proof():
+    from advisory.funnel_intelligence.advisory import buyer_qualification_history
+    from contracts.lead import Lead
+
+    day, now = 86_400_000, 1_800_000_000_000
+    def lead(index, age, channel="vk"):
+        return Lead(lead_id=str(index), tenant_id="t", business_id="b", channel=channel,
+                    customer_id=f"customer-{index}", conversation_id=f"chat-{index}",
+                    status="won", created_at_ms=now-age*day, updated_at_ms=now)
+    def capture(item, age, **override):
+        return {"lead_id": item.lead_id, "customer_id": item.customer_id, "provider_verified": True,
+                "paid_minor": 100, "payment_proof_observed_at_ms": now-age*day, **override}
+    older = [lead(i, 75) for i in range(20)]
+    recent = [lead(i, 45) for i in range(20, 30)]
+    fresh, other, old = lead(31, 5), lead(32, 45, "telegram"), lead(33, 100)
+    leads = older + recent + [fresh, other, old]
+    orders = [capture(older[0], 65), capture(older[0], 60), capture(recent[0], 25),
+              capture(older[1], 40),  # proof after the 30-day observation horizon
+              capture(recent[1], 25, customer_id="foreign"), capture(fresh, 3), capture(old, 80)]
+    def row(extra=(), proof=True):
+        return next(x for x in buyer_qualification_history(leads, orders + list(extra), now_ms=now, proof_available=proof)["channels"] if x["channel"] == "vk")
+    assert row() == {"channel": "vk", "older_leads": 20, "older_captures": 1,
+                     "recent_leads": 10, "recent_captures": 1, "unverified_money_leads": 0,
+                     "historical_capture_rate": 0.1}
+    assert row(proof=False)["historical_capture_rate"] is None
+    manual = capture(recent[2], 25, provider_verified=False)
+    assert row([manual])["unverified_money_leads"] == 1
+    assert row([manual])["historical_capture_rate"] is None
+    assert row([capture(recent[2], -1)])["historical_capture_rate"] is None  # future evidence
+    assert row([capture(recent[2], 60)])["historical_capture_rate"] is None  # before lead creation
+    assert row([capture(item, 25) for item in recent[2:]])["historical_capture_rate"] is None  # unstable later cohort
+    assert next(x for x in buyer_qualification_history(leads, orders, now_ms=now, proof_available=True)["channels"] if x["channel"] == "telegram")["historical_capture_rate"] is None

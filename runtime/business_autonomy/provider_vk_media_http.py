@@ -24,7 +24,7 @@ def _sync_multipart_file(**kwargs: Any):
 
 
 def _form(data: Mapping[str, Any]) -> bytes:
-    return import_internal_attr("runtime._internal.http_transport", "form_urlencode")(dict(data))
+    return import_internal_attr("runtime._internal.http_transport", "form_body")(dict(data))
 
 
 

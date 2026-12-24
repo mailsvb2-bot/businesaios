@@ -89,17 +89,21 @@ class CommercialIngressCoordinator:
             tenant_id=tenant_id, business_id=business_id,
             customer_id=customer_id, conversation_id=conversation_id,
         )
+        lead_scope = dict(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
         try:
-            lead = self._leads.get(
-                tenant_id=tenant_id, business_id=business_id, lead_id=lead_id,
-            )
+            lead = self._leads.get(**lead_scope)
         except LeadNotFound:
-            lead = self._leads.create(
-                tenant_id=tenant_id, business_id=business_id, lead_id=lead_id,
-                source=channel, status="new", customer_id=customer_id,
-                conversation_id=conversation_id, channel=channel,
-                idempotency_key="commercial-ingress:" + lead_id,
-            )
+            try:
+                lead = self._leads.create(**lead_scope, source=channel, status="new", customer_id=customer_id,
+                    conversation_id=conversation_id, channel=channel, origin_message_id=message_id,
+                    idempotency_key="commercial-ingress:" + lead_id)
+            except (ValueError, RuntimeError) as original:
+                # Concurrent verified messages may both see the lead absent. A
+                # committed winner keeps its original source; never replace it.
+                try:
+                    lead = self._leads.get(**lead_scope)
+                except LeadNotFound:
+                    raise original
         if (lead.tenant_id != tenant_id or lead.business_id != business_id
                 or lead.customer_id != customer_id
                 or lead.conversation_id != conversation_id or lead.channel != channel

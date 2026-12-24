@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
+from interfaces.market_intelligence.base import market_connector_type
 from interfaces.market_intelligence.search_intelligence_family import SearchIntelligenceFamilyConnector
 
+GoogleSearchConnector = market_connector_type("GoogleSearchConnector", "google_search", SearchIntelligenceFamilyConnector, module=__name__, provider_key="google")
 
-@dataclass
-class GoogleSearchConnector(SearchIntelligenceFamilyConnector):
-    connector_name: str = 'google_search'
-    connector_id: str = 'google_search'
-    provider_key: str = 'google'
-    version: str = 'v1'
-
-
-__all__ = ['GoogleSearchConnector']
+__all__ = ["GoogleSearchConnector"]

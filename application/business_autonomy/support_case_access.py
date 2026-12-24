@@ -155,22 +155,34 @@ class SupportCaseDiagnosticAccess:
         return self.state(tenant_id=tenant_id, business_id=business_id, case_id=case["id"], now_ms=now)
 
     def revoke(self, *, tenant_id: str, business_id: str, case_id: str,
-               owner_id: str, grant_id: str, idempotency_key: str,
+               grant_id: str, idempotency_key: str,
+               owner_id: str | None = None, operator_id: str | None = None,
                now_ms: int | None = None) -> dict[str, object]:
-        owner_id, key = _required(owner_id, "support_access_owner"), _key(idempotency_key)
+        if (owner_id is None) == (operator_id is None):
+            raise ValueError("support_access_revocation_actor_invalid")
+        actor_role = "owner" if owner_id is not None else "operator"
+        actor_id, key = _required(owner_id if owner_id is not None else operator_id,
+                                  "support_access_actor"), _key(idempotency_key)
         now = int(time.time() * 1000) if now_ms is None else now_ms
         case = self._cases.get(tenant_id=tenant_id, business_id=business_id, case_id=case_id)
+        if operator_id is not None and (case["status"] != "claimed"
+                                        or case["claimed_by_operator_user_id"] != actor_id):
+            raise RuntimeError("support_access_not_assigned_to_operator")
         effective = _scoped_key(tenant_id=tenant_id, business_id=business_id,
-                                case_id=case["id"], actor_id=owner_id, raw_key=key)
+                                case_id=case["id"], actor_id=actor_id, raw_key=key)
         prior = self._writer.find_existing_for_key(
             tenant_id=tenant_id, business_id=business_id, entity_id=case["id"],
             operation="revoke_access", idempotency_key=effective,
-            fact_type=_REVOKED, event_metadata={"actor_id": owner_id},
+            fact_type=_REVOKED, event_metadata={"actor_id": actor_id},
         )
         if prior is not None:
-            if prior["payload"]["payload"].get("grant_id") != grant_id:
+            row = prior["payload"]["payload"]
+            if row.get("grant_id") != grant_id or row.get("actor_role", "owner") != actor_role:
                 raise RuntimeError("support_access_idempotency_conflict")
-            return self.state(tenant_id=tenant_id, business_id=business_id, case_id=case["id"], now_ms=now)
+            state = self.state(tenant_id=tenant_id, business_id=business_id, case_id=case["id"], now_ms=now)
+            if state["grant_id"] != grant_id or state["reason"] != "revoked":
+                raise RuntimeError("support_access_replay_stale")
+            return state
         state = self.state(tenant_id=tenant_id, business_id=business_id, case_id=case["id"], now_ms=now)
         if not state["active"] or state["grant_id"] != grant_id:
             raise RuntimeError("support_access_grant_not_active")
@@ -179,9 +191,10 @@ class SupportCaseDiagnosticAccess:
                 tenant_id=tenant_id, business_id=business_id, entity_id=case["id"],
                 expected_state_token="access:" + str(state["fact_revision"]),
                 operation="revoke_access", idempotency_key=effective,
-                fact_type=_REVOKED, payload={"grant_id": grant_id, "owner_id": owner_id,
-                                             "revoked_at_ms": now},
-                occurred_at_ms=now, event_metadata={"actor_id": owner_id},
+                fact_type=_REVOKED, payload={"grant_id": grant_id,
+                                             actor_role + "_id": actor_id,
+                                             "actor_role": actor_role, "revoked_at_ms": now},
+                occurred_at_ms=now, event_metadata={"actor_id": actor_id},
             )
         except RuntimeError as exc:
             if str(exc).startswith("ontology transition rejected:"):
@@ -261,7 +274,8 @@ class SupportCaseDiagnosticAccess:
                 entries.append({"action": "granted", "at_ms": row["issued_at_ms"],
                                 "expires_at_ms": row["expires_at_ms"]})
             elif kind == _REVOKED:
-                entries.append({"action": "revoked", "at_ms": row["revoked_at_ms"]})
+                entries.append({"action": "revoked", "at_ms": row["revoked_at_ms"],
+                                "actor_role": row.get("actor_role", "owner")})
             else:
                 entries.append({"action": "diagnostics_viewed", "at_ms": row["observed_at_ms"]})
         return {**state, "entries": entries[-100:], "total": len(entries),

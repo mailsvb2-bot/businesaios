@@ -179,11 +179,18 @@ def test_owner_scoped_order_payment_visibility_and_psp_guard(tmp_path):
         assert before_metrics.status_code == 200
         assert before_metrics.json()["lead_count"] == 1
         assert before_metrics.json()["order_count"] == 0
+        assert before_metrics.json()["current_eligible_minor_by_currency"] == {}
+        assert before_metrics.json()["priority_review_stages"] == []
+        leads.record_work(**scope, lead_id="lead-a", actor_id="owner-a", idempotency_key="past-contact", next_contact_at_ms=1)
+        overdue = client.get(base + "/funnel-metrics", headers=owner_headers).json()
+        assert overdue["overdue_followup_by_stage"] == {"new": 1}
+        assert overdue["priority_review_stages"] == ["new"]
         assert before_metrics.json()["verified_gross_captured_minor_by_currency"] == {}
         foreign_metrics = client.get(base + "/funnel-metrics", headers={"X-API-Key": alien})
         assert foreign_metrics.status_code == 200
         assert foreign_metrics.json()["lead_count"] == 0
         assert foreign_metrics.json()["order_count"] == 0
+        assert foreign_metrics.json()["priority_review_stages"] == []
         assert client.get(base + "/funnel-metrics").status_code == 401
         leads_response = client.get(base + "/leads", headers=owner_headers)
         assert leads_response.status_code == 200
@@ -200,6 +207,7 @@ def test_owner_scoped_order_payment_visibility_and_psp_guard(tmp_path):
         assert detail.status_code == 200
         assert detail.json()["invoice_status"] == "issued"
         assert detail.json()["provider_verified"] is False
+        assert client.get(base + "/orders/" + order["order_id"] + "/attribution", headers=owner_headers).status_code == 503
         assert client.get(base + "/orders/" + order["order_id"],
                           headers={"X-API-Key": alien}).status_code == 404
         assert client.get(base + "/orders", headers={"X-API-Key": alien}).json() == {"orders": []}
@@ -209,6 +217,8 @@ def test_owner_scoped_order_payment_visibility_and_psp_guard(tmp_path):
         assert metrics["externally_verified_order_count"] == 0
         assert metrics["verified_gross_captured_minor_by_currency"] == {}
         assert metrics["external_payment_proof_required"] is True
+        assert metrics["order_review_by_blocker"] == {"payment_pending": {
+            "order_ids": [order["order_id"]], "verified_minor_by_currency": {}}}
 
         denied = client.post(base + "/orders/" + order["order_id"] + "/checkout",
                              headers=owner_headers)
@@ -216,3 +226,62 @@ def test_owner_scoped_order_payment_visibility_and_psp_guard(tmp_path):
         assert denied.json()["detail"] == "commercial_psp_unconfigured"
         assert client.post(base + "/orders", headers=owner_headers,
                            json={**body, "amount_minor": 1}).status_code == 422
+
+
+def test_ad_spend_refresh_persists_failed_read_and_success_before_ack_then_reads_scoped_owner_http(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from application.business_flows import ad_spend_guard as sg
+    from runtime.execution.context import current_execution_business_id, execution_business_scope
+    from runtime.handler_impl.domains.business_flow_ops import handle_event_series
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+    from tests.unit.business_flows.test_ad_spend_guard import NOW
+    from tests.unit.business_flows.test_ad_spend_guard import auth as make_auth
+
+    monkeypatch.setenv(sg.REPORT_TZ_ENV, "Europe/Moscow")
+    monkeypatch.setenv("BAI_CONFIRMED_AD_SPEND_ENABLED", "1")
+    policy = ApiKeyPolicy(store=PersistentApiKeyStore(path=tmp_path / "keys.json", pepper="spend-owner"))
+    _, owner = policy.issue_owner_session(tenant_id="t", business_id="b", subject="owner")
+    _, alien = policy.issue_owner_session(tenant_id="t", business_id="foreign", subject="other")
+    auth = AuthDependencyBundle(auth_policy=CompositeAuthPolicy(api_key_policy=policy),
+        security_guard=ApiSecurityOwnerBundle.default(audit_path=tmp_path / "audit.jsonl").api_surface_guard)
+    path = str(tmp_path / "spend.sqlite")
+    a = make_auth()
+    prepared = {"step": "ad_spend_prepared", "business_id": "b", "authorization_id": "a1",
+        "snapshot": sg._snap_dict(a.consent), "currency": a.currency,
+        "hard_cap_minor": a.hard_cap_minor, "daily_cap_minor": a.daily_cap_minor, "expires_at": a.expires_at.isoformat()}
+    with SqliteEventStore(path) as events:
+        for fact in [prepared, {"step": "ad_spend_launched", "business_id": "b", "authorization_id": "a1"}]:
+            events.append_event({"tenant_id": "t", "user_id": "owner", "event_type": "event_series@v1", "payload": fact})
+        def track_event(**kw):
+            events.append_event({"tenant_id": "t", **kw})
+            return {"ok": True}
+        def refresh(amount, at):
+            decision = SimpleNamespace(decision_id=uuid4().hex, correlation_id=uuid4().hex)
+            def provider(**kw):
+                assert kw["action"] == "read_budget" and kw["tenant_id"] == "t" and current_execution_business_id() == "b"
+                result = {"external_account_id": "acc", "external_campaign_id": "cmp", "currency": "RUB",
+                          "strategy": "manual", "report_date": "2026-10-23", "available_budget_minor": 500}
+                if amount is not None:
+                    result["spent_today_minor"] = amount
+                return {"ok": True, "status": "done", "result": result}
+            fx = SimpleNamespace(ad_provider_action=provider, track_event=track_event,
+                send_message=lambda **kw: {"ok": False, "reason": "owner_ack_lost"})
+            with execution_business_scope("b"):
+                handle_event_series({"tenant_id": "t", "user_id": "owner", "business_id": "b", "channel": "web",
+                    "op": "spend_sync"}, fx, SimpleNamespace(decision=decision), event_store=events, now_ms=int(at.timestamp()*1000))
+        refresh(123, NOW)
+        refresh(None, NOW+timedelta(minutes=1))
+    with SqliteEventStore(path) as events:
+        router, app = APIRouter(), FastAPI()
+        register_business_workspace_commercial_routes(router=router, auth_bundle=auth, purchases=None, event_store=events)
+        app.include_router(router)
+        url = "/business-workspace/commercial/ad-spend/confirmed"
+        with TestClient(app, base_url="https://testserver") as client:
+            assert client.get(url).status_code == 401
+            result = client.get(url, headers={"X-API-Key": owner})
+            assert result.status_code == 200
+            assert result.json()["status"] == "incomplete" and result.json()["totals_minor"] == {"RUB": 123}
+            assert result.json()["unavailable_campaign_days"] == 1
+            assert client.get(url, headers={"X-API-Key": alien}).json()["status"] == "no_confirmed_source"

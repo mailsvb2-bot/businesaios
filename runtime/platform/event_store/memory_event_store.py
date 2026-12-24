@@ -126,7 +126,7 @@ class MemoryEventStore(list):
             except Exception:
                 continue
         return int(total)
-    def delete_user_events(self, *, tenant_id: str, user_id: str) -> int:
+    def delete_user_events(self, *, tenant_id: str, user_id: str, keep_event_ids=()) -> int:
         """Delete all events for a user without renumbering retained rows."""
         tid = str(tenant_id or "").strip()
         uid = str(user_id or "").strip()
@@ -134,13 +134,14 @@ class MemoryEventStore(list):
             raise ValueError("tenant_id is required (strict)")
         if not uid:
             raise ValueError("user_id is required (strict)")
+        keep = {str(x) for x in keep_event_ids}
         before = len(self)
         kept = []
         for e in list(self):
             if str(e.get("tenant_id") or "") != tid:
                 kept.append(e)
                 continue
-            if str(e.get("user_id") or "") == uid:
+            if str(e.get("user_id") or "") == uid and str(e.get("event_id") or "") not in keep:
                 continue
             kept.append(e)
         super().clear()

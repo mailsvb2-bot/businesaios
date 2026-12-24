@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
-from contracts.action_budget import ADMIN_ANALYTICS_ROUTES
+from contracts.action_budget import ADMIN_ANALYTICS_ROUTES, SCHEDULED_INTERNAL_ONLY
 from core.admin import read_model
 from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
+from reliability.idempotency_store import JsonlIdempotencyStore
 from runtime.handler_impl.core.payloads import optional_dict, optional_str, require_mapping, required_str
 from runtime.handlers.delivery_contract import delivery_kwargs
 from runtime.tenancy import normalize_tenant_id
@@ -192,9 +194,21 @@ def render_admin_analytics(*, event_store, tenant_id: str, route: str, now_ms: i
         from core.admin.read_models.traffic import business_kpi_summary
 
         k = business_kpi_summary(event_store, tenant_id=tenant_id, business_id=str(business_id or ""), now_ms=now_ms)
+        import time
+
+        from application.organization.registry import business_timezone
+        from config.env_flags import env_csv
+        from core.admin.roles_read_model import team_roles_snapshot
+        from crm.customer_registry import CustomerRegistry
+
+        people = CustomerRegistry.activity(event_store, tenant_id=tenant_id, business_id=str(business_id), now_ms=now_ms or int(time.time() * 1000),
+                                           timezone=business_timezone(event_store, tenant_id=tenant_id, business_id=str(business_id)) or "Europe/Moscow",
+                                           staff_telegram_ids=[*team_roles_snapshot(event_store, tenant_id=tenant_id), *env_csv("ADMIN_USER_IDS")]) if business_id else None
+        crm = ("" if people is None else f"\n\n👥 Клиентов: {people['total']}, новых сегодня {people['new_today']}, за 7 дней {people['new_7d']}, "
+               f"писали сегодня {people['active_today']}" + "".join(f"\n  • {c}: {n}" for c, n in people["by_channel"].items()))
         return ("📊 Показатели бизнеса (30 дней)\n\n" f"🧲 Лиды: {k['leads']}\n" f"💬 Обращения клиентов: {k['inquiries']}\n"
                 f"🧾 Сделки и заказы: {k['orders']}\n" f"💳 Оплаты: {k['payments']}\n"
-                f"💸 Расходы (записи): {k['expenses']}\n" f"🤖 Действия ИИ: {k['ai_actions']}")
+                f"💸 Расходы (записи): {k['expenses']}\n" f"🤖 Действия ИИ: {k['ai_actions']}" + crm)
 
     if route == "admin:segments":
         s = read_model.segments_summary(event_store, tenant_id=tenant_id, days=30, now_ms=now_ms)
@@ -236,18 +250,26 @@ def member_businesses(event_store, *, tenant_id: str, actor: str) -> dict[str, s
                               active=dict(active_businesses(event_store, tenant_id=tenant_id)))
 
 
+def business_choices(event_store, tenant_id: str, actor: str) -> dict | None:
+    """Buttons for a person working in several businesses; the choice itself is saved by sales_pipeline@v1."""
+    from config.env_flags import env_bool
+
+    choices = member_businesses(event_store, tenant_id=tenant_id, actor=actor) if env_bool("BAI_SALES_BUSINESS_SCOPE_REQUIRED", False) else {}
+    if len(choices) < 2:
+        return None
+    return {"inline_keyboard": [[{"text": f"🏢 {name}"[:60], "callback_data": f"sales:biz:{bid}"}] for bid, name in list(choices.items())[:20]]}
+
+
 def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op, arg, send):
     """D1: canonical LeadRegistry work (take/assign/note/stage/next contact) after DecisionCore.
 
     Default-OFF (BAI_LEAD_WORK_ENABLED); this executor op is the registry's only caller.
     Web callers (channel=web) get a structured result, Telegram callers a short reply.
     """
-    from pathlib import Path
 
     from application.lead.registry import LeadRegistry, parse_lead_work
     from config.env_flags import env_bool
     from core.admin import roles_read_model as rr
-    from reliability.idempotency_store import JsonlIdempotencyStore
 
     tenant_id, actor = required_str(body, "tenant_id"), required_str(body, "user_id")
     business_id = str(body.get("business_id") or "").strip()
@@ -277,74 +299,6 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
                               "next_contact_at_ms": lead.next_contact_at_ms, "updated_at_ms": lead.updated_at_ms})
 
 
-def _direct_ad_op(body, effects, env, drafts, approvals, op, arg):
-    """Route cabinet reads and writes through the existing guarded ads runtime."""
-    from application.business_flows import ad_proposals as ap
-    from application.business_flows.projection import stable_id
-
-    business = str(body.get("business_id") or "").strip()
-    if not business:
-        return "Выберите бизнес: кабинет Директа привязан к конкретному бизнесу.", None
-
-    def act(action, params, key=""):
-        return dict(effects.ad_provider_action(
-            decision_id=str(env.decision.decision_id), correlation_id=str(env.decision.correlation_id),
-            tenant_id=str(body["tenant_id"]), user_id=str(body["user_id"]), action=action,
-            params={"business_id": business, **params}, idempotency_key=key) or {})
-
-    def read(action, params, key=""):
-        out = act(action, params, key)
-        if out.get("status") == "dry_run":
-            raise LookupError("провайдер рекламы в режиме без сети (BAI_AD_SPEND_PROVIDER_ENABLED выключен)")
-        if not out.get("ok") or not (out.get("result") or {}).get("ok"):
-            raise LookupError(f"нет доступа к кабинету: {(out.get('result') or {}).get('error') or out.get('error') or out.get('status')}")
-        return dict(out["result"])
-
-    try:
-        if op == "ad_targets":  # "" -> campaigns ; "account | campaign_id" -> its ad groups
-            parts = [x.strip() for x in arg.split("|")] if arg.strip() else []
-            if not parts:
-                rows = read("list_campaigns", {})["campaigns"]
-                return ("🗂 Кампании кабинета:\n" + "\n".join(f"• {r['account_id']} | {r['campaign_id']} — {r['name']} ({r['state']}/{r['status']})"
-                                                         for r in rows) + "\nГруппы: /ad_targets логин | ID кампании",
-                        {"step": "ad_cabinet_campaigns", "business_id": business, "campaigns": rows})
-            if len(parts) != 2 or not parts[1].isdecimal():
-                raise ValueError("формат: /ad_targets логин | ID кампании")
-            groups = read("list_ad_groups", {"account_id": parts[0], "campaign_id": parts[1]})["ad_groups"]
-            return ("🗂 Группы кампании:\n" + "\n".join(f"• {g['ad_group_id']} — {g['name']} ({g['status']})" for g in groups)
-                    + "\nВыбрать: /ad_target N | логин | ID кампании | ID группы",
-                    {"step": "ad_cabinet_groups", "business_id": business, "account_id": parts[0], "campaign_id": parts[1], "ad_groups": groups})
-        if op == "ad_target":
-            parts = [x.strip() for x in arg.split("|")]
-            groups = read("list_ad_groups", {"account_id": parts[1], "campaign_id": parts[2]})["ad_groups"] if len(parts) == 4 and parts[2].isdecimal() else []
-            return "🎯 Кампания и группа выбраны и подтверждены кабинетом.", ap.target_fact(drafts, arg, groups)
-        if op == "ad_creative":  # N | sha256 | content_type (staged by the owner's upload)
-            ref, sha, ctype = ([x.strip() for x in arg.split("|")] + ["", ""])[:3]
-            d = ap.by_ref(drafts, ref)
-            if d.target is None:
-                raise ValueError("сначала выберите кампанию и группу: /ad_target")
-            res = read("upload_image", {"account_id": d.target["account_id"], "sha256": sha}, key=f"adimg:{sha}")
-            return "🖼 Изображение загружено в кабинет и подтверждено чтением.", ap.creative_fact(d, res, ctype)
-        d = ap.by_ref(drafts, arg)
-        key = stable_id("adpub", d.draft_id, d.approval_id)
-        if op == "ad_publish":
-            text, ch = ap.publish_decision(d, approvals, production_ready=True)  # per-connection readiness: gateway
-            if not ch or ch.get("step") != "ad_publish_authorized":
-                return text, ch
-            text, pub = ap.publication_outcome(act("publish_ad", ap.publication_params(d, approvals, business_id=business), key))
-            if pub["status"] in {"verified", "pending"}:  # the ad exists under this reservation
-                return text, {**ch, "publication": pub}
-            return text, {"step": "ad_publication_checked", "draft_id": d.draft_id, "publication": pub}
-        oid = str((d.publication or {}).get("provider_object_id") or "")
-        if not oid:
-            return "Объявление ещё не создано в кабинете.", None
-        res = dict(act("ad_status", {**ap.publication_params(d, approvals, business_id=business), "object_id": oid}, key).get("result") or {})
-        pub = {"status": "verified" if res.get("verified") else str(res.get("status") or res.get("error") or "pending")[:40], "provider_object_id": oid}
-        return f"📡 Статус в кабинете: {pub['status']}.", {"step": "ad_publication_checked", "draft_id": d.draft_id, "publication": pub}
-    except (ValueError, LookupError, KeyError) as exc:
-        return f"⚠️ {exc}", None
-
-
 def _tz_scope(body, event_store, idempotency_path, env):
     """P5-3: business_timezone() and, when canonical, the ONE timezone writer (Organization)."""
     from application.organization import registry as orgr
@@ -357,9 +311,7 @@ def _tz_scope(body, event_store, idempotency_path, env):
     def write(value):
         if not business_id or not idempotency_path:
             raise ValueError("выберите бизнес: часовой пояс хранится в карточке организации")
-        from pathlib import Path
 
-        from reliability.idempotency_store import JsonlIdempotencyStore
 
         reg = orgr.OrganizationRegistry(event_store=event_store, idempotency_store=JsonlIdempotencyStore(Path(idempotency_path)))
         orgr.migrate_business_timezone(reg, event_store, tenant_id=tenant_id, business_id=business_id)  # one-time
@@ -369,61 +321,67 @@ def _tz_scope(body, event_store, idempotency_path, env):
     return {"tz": tz, "tz_write": write}
 
 
-def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None):
-    """Governed ad proposals (moved from business_catalog_ops next to _direct_ad_op, line cap): drafts, exact-cap consent via approvals, publish gated by connector truth."""
-    from application.business_flows import ad_proposals as ap
-    from interfaces.ads.registry import CONNECTORS
-    from runtime.handler_impl.domains.business_catalog_ops import _creatives_text, _trials
-    from runtime.platform.config.env_flags import env_str
-    business = str(body.get("business_id") or "")
-    drafts = ap.replay(facts_, business_id=business)
-    if business and op in {"ad_consent", "ad_edit", "ad_stats", "ad_target", "ad_creative", "ad_status", "ad_publish"} and arg.partition("|")[0].strip() not in drafts:
-        raise ValueError("укажите код черновика из /ads")
-    if op == "ad_draft":
-        ch = ap.draft(arg, business_id=business)
-        return done(
-            f"📝 Черновик рекламы: {ch['draft_id']}. Дальше: /ad_consent {ch['draft_id']} | 5000 RUB", None if ch["draft_id"] in drafts else ch
-        )
-    if op == "ad_consent":
-        floor = int(env_str("BUSINESAIOS_AD_MIN_WEEKLY_MINOR", "30000") or 30000)
-        ch = ap.consent(drafts, arg, min_weekly_minor=floor)
-        return done("🧾 Запрошено согласие владельца на кап. Решение: /approvals → /approve N", ch)
-    if op == "ad_edit":
-        ch = ap.edit_copy(drafts, arg)
-        return done("✏️ Текст рекламы обновлён." if ch else "Без изменений.", ch)
-    if op in {"ad_stats", "ad_report"}:
-        from application.business_flows import ad_analytics as aa
-        if op == "ad_stats":
-            return done("📈 Статистика записана. /ad_report", aa.record(drafts, arg))
-        leads = list(sl_replay().leads.values())
-        return done(aa.report(drafts, aa.replay(ap.business_facts(facts_, business)), leads, scoped=bool(business)))
-    if op == "ad_creatives":  # advisory only: never changes provider budget/allocation
-        return done(_creatives_text(arg))
-    if op.startswith("ad_trial"):
-        return done(*_trials(op, arg, ap.business_facts(facts_, business)))
-    from runtime.ads.connector_wiring import per_connection_readiness_enabled
-
-    if (op in {"ad_targets", "ad_target", "ad_creative", "ad_status", "ad_publish"} and per_connection_readiness_enabled()
-            and effects is not None):  # P4-1: Direct per-connection path in this same executor op
-        return done(*_direct_ad_op(body, effects, env, drafts, st.approvals, op, arg))
-    if op == "ad_publish":
-        truth = CONNECTORS["yandex_direct"]
-        ready = bool(truth["production_ready"]) and bool(truth["requires_human_approval"])
-        text, ch = ap.publish_decision(ap.by_ref(drafts, arg), st.approvals, production_ready=ready)
-        return done(text, ch)
-    return done(ap.list_text(drafts, st.approvals, scoped=bool(business)))
-
-
-# --- P5-7: bookings@v1 in one trusted business (same stored selection key as main's sales gate). ---
-SALES_BUSINESS_KEY = "sales:business"  # executor-written selection (main's handle_sales_pipeline uses the same key)
-BOOKING_CUSTOMER_OPS = frozenset({"offers_on", "offers_off", "list", "book", "mine", "cancel", "home", "link_channels", "channel_verify", "promo_open", "promo_book", "programs_list", "program_detail", "program_complete"})
-
-
 def _pick_business(send, allowed: dict[str, str], text: str, reason: str):
     """Ambiguous scope -> buttons with the allowed businesses (main's sales:biz:<id> selection callback)."""
     rows = [[{"text": f"🏢 {name}"[:60], "callback_data": f"sales:biz:{bid}"[:64]}] for bid, name in list(allowed.items())[:20]]
     return send(text=text if rows else "Нет подключённых бизнесов: создайте бизнес в веб-кабинете.", ok=False,
                 reason=reason if rows else "no_active_business", reply_markup={"inline_keyboard": rows} if rows else None)
+
+
+def quiet_outcome(body, effects, env, event_type, fact, *, ok, reason):
+    """A scheduled run reports through facts; the owner is not messaged every minute (a spend stop is).
+
+    The customer deliveries of the run are its external evidence; without any, the outcome claims nothing external."""
+    if event_type:
+        saved = effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+            user_id=body["user_id"], event_type=event_type, payload={**fact, "tenant_id": body["tenant_id"], "user_id": body["user_id"],
+                                                                     "business_id": str(body.get("business_id") or "")})
+        ok = ok and bool((saved or {}).get("ok"))
+    if attempts := body.get("_scheduled_deliveries"):
+        proven = [x for x in attempts if x.get("ok")]
+        return proven[0] if proven and ok else {"ok": False, "status": "failed", "reason": reason or "scheduled_delivery_unconfirmed"}
+    return {"ok": ok, "status": SCHEDULED_INTERNAL_ONLY if ok else "failed", "reason": reason}
+
+
+def attribute_legacy_lead(body, event_store, tenant_id, business_id, arg, send):
+    """Explicit tenant-owner migration of one unscoped legacy lead into the selected business."""
+    from application.business_flows.projection import (
+        LEGACY_ATTRIBUTED,
+        legacy_attribution,
+        legacy_quarantine,
+        legacy_quarantine_enabled,
+    )
+    from application.business_flows.projection import flow_payloads as sales_payloads
+    from application.organization.registry import active_businesses
+    from core.admin.roles_read_model import tenant_owner
+
+    def say(text):
+        return send(text=text, event_type=None, event_payload=None)
+
+    if not legacy_quarantine_enabled() or not business_id:
+        return say("Миграция лидов отключена или бизнес не выбран.")
+    if not tenant_owner(event_store, tenant_id=tenant_id, user_id=str(body.get("user_id") or "")):  # P5-6
+        return say("Миграцию лидов выполняет только владелец аккаунта.")
+    if business_id not in active_businesses(event_store, tenant_id=tenant_id):
+        return say("Недоступный бизнес.")
+    lead = arg.removeprefix("claim:") if arg.startswith("claim:") else ""
+    raw = sales_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1")
+    attributions = legacy_attribution(raw)
+    if lead in attributions:
+        return say("Лид уже привязан к бизнесу; повторная миграция не выполняется.")
+    candidates = {row["lead_id"] for row in legacy_quarantine(raw)}
+    if not lead or lead not in candidates:
+        return say("Нет такого непривязанного лида.")
+    # Existing signed decision/executor event is the migration authority.
+    # Never rewrite or duplicate old events.
+    fact = {"step": LEGACY_ATTRIBUTED, "lead_id": lead, "business_id": business_id,
+            "actor_id": str(body.get("user_id") or "")}
+    return send(text="✅ Лид привязан к выбранному бизнесу.", event_type="sales_pipeline@v1", event_payload=fact)
+
+
+# --- P5-7: bookings@v1 in one trusted business (same stored selection key as main's sales gate). ---
+SALES_BUSINESS_KEY = "sales:business"  # executor-written selection (main's handle_sales_pipeline uses the same key)
+BOOKING_CUSTOMER_OPS = frozenset({"offers_on", "offers_off", "list", "book", "mine", "cancel", "home", "link_channels", "channel_verify", "promo_open", "promo_book", "programs_list", "program_detail", "program_complete", "orders_list"})
 
 
 def _bookings_business_gate(body, effects, env, *, event_store, op, send):
@@ -468,7 +426,7 @@ def _bookings_quarantine_note(raw, unscoped: bool, *, tenant_id, actor, event_st
     return f"\n🗄 Старых слотов без бизнеса в карантине: {len(legacy)}" if legacy and tenant_owner(event_store, tenant_id=tenant_id, user_id=actor) else ""
 
 
-def _external_products(done, op, arg, facts_, *, tenant_id, body, now_ms, vault=None):
+def _external_products(done, op, arg, facts_, *, tenant_id, body, now_ms, vault=None, effects=None, env=None):
     """External product connectors (external_products.py); facts carry secret refs only."""
 
     from datetime import UTC, datetime
@@ -536,6 +494,21 @@ def _external_products(done, op, arg, facts_, *, tenant_id, body, now_ms, vault=
     if op == "xp_bind":
         p = need(3, "/xp_bind ID customer_ref customer_id")
         return done("🔗 Привязано", xp.bind(st, p[0], customer_ref=p[1], customer_id=p[2]))
+    if op == "xp_attendance":  # verified UCR presence of a bound customer -> external evidence, nothing else changes
+        from application.business_flows.ucr_attendance_pilot import attendance_evidence
+        from runtime.handler_impl.domains.public_event_ops import read_ucr_attendance
+
+        cid, ref, conference = need(3, "/xp_attendance ID customer_ref conference_id")[:3]
+        customer = (st.connectors[cid].bindings.get(ref) if cid in st.connectors else None) or ""
+        if not customer:
+            raise ValueError("клиент не привязан: /xp_bind")
+        read = read_ucr_attendance(effects, body, env, conference=conference, participant=ref)
+        if not read.get("ok"):
+            return done("🔒 Сервер конференций выключен или не настроен: посещаемость не проверена.")
+        got = attendance_evidence(st, connector_id=cid, customer_id=customer, customer_ref=ref, canonical_request=read["request"],
+                                  observation_key=f"ucr:{conference}", result=read["result"], received=datetime.fromtimestamp(now_ms / 1000, UTC))
+        minutes = got["attendance"].total_connected_seconds // 60
+        return done(f"🎥 Присутствие подтверждено: {minutes} мин." if got["fact"] else "🎥 Новых подтверждённых данных о присутствии нет.", got["fact"])
     if op == "xp_disable":
         return done("⛔ Коннектор отключён", xp.disable(st, need(1, "/xp_disable ID")[0]))
     if op == "xp_feedback":
@@ -601,8 +574,39 @@ def customer_program_reply(body, op, arg, env, *, event_store, idempotency_path,
         return send(text="Программы пока недоступны. Попробуйте позже.",
                     reply_markup=markup([[("📚 Мои программы", "bk:programs:0"), ("🏠 Кабинет", "bk:home")]]))
     programs = _program_completion_registry(event_store=event_store, idempotency_path=idempotency_path)
-    text, rows = catalog.customer_program_view(programs, op, arg, tenant_id=tenant_id, business_id=scope,
-        channel=str(body.get("channel") or "telegram"), external_subject=str(body["user_id"]),
+    channel = str(body.get("channel") or "telegram")
+    from application.business_autonomy.provider_messaging_binding import PRIVATE_CUSTOMER_REPLY_RECIPIENTS
+    plain = channel in PRIVATE_CUSTOMER_REPLY_RECIPIENTS
+    if plain or op == "orders_list":
+        from crm.customer_registry import CustomerRegistry
+        account = body.get("provider_account_id") if channel != "telegram" else None
+        customer_id = CustomerRegistry.active_identity_owner(event_store, tenant_id=tenant_id, business_id=scope,
+                                                              channel=channel, external_subject=str(body["user_id"]),
+                                                              provider_account_id=account)
+        if not customer_id:
+            return send(text="Не удалось подтвердить Ваш аккаунт в этом бизнесе. Обратитесь к владельцу.")
+        if account:
+            body["_program_customer_reply"] = {"customer_id": customer_id, "account": account}
+    if op == "orders_list":
+
+        from runtime.executor_api_support import build_canonical_program_commerce
+        from security.secret_vault import build_default_secret_vault
+
+        def commerce():
+            claims = JsonlIdempotencyStore(Path(idempotency_path).with_name("program-completion-idempotency.jsonl"))
+            customers = CustomerRegistry(event_store=event_store, idempotency_store=claims, pii_vault=build_default_secret_vault())
+            _, purchases, checkout, _, access = build_canonical_program_commerce(
+                event_store=event_store, idempotency_store=claims, canonical_customers=customers)
+            return purchases, checkout, access
+        text, rows = catalog.customer_order_view(commerce, arg, tenant_id=tenant_id, business_id=scope,
+            customer_id=customer_id, size=2 if plain else 4)
+    else:
+        text, rows = catalog.customer_program_view(programs, op, arg, tenant_id=tenant_id, business_id=scope,
+        channel=channel, external_subject=str(body["user_id"]),
         completion_enabled=env_bool("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", False),
-        decision_id=str(env.decision.decision_id), recorded_at_ms=int(time.time()*1000))
+        decision_id=str(env.decision.decision_id), recorded_at_ms=int(time.time()*1000),
+        **({"page_size": 2, "title_limit": 45, "provider_account_id": body["provider_account_id"]} if plain else {}))
+    if plain:
+        commands = [f"{label[:30]}:\n{command}" for row in rows for label, command in row if command.startswith(("bk:program", "bk:done:", "bk:orders:"))]
+        return send(text=text + "\n\nОтправьте код нужного действия отдельным сообщением:\n" + "\n".join(commands))
     return send(text=text, reply_markup=markup(rows))

@@ -28,6 +28,7 @@ def _env():
         decision=SimpleNamespace(
             decision_id="decision-1",
             correlation_id="correlation-1",
+            policy_id="test-runtime-policy",
             action="send_message@v1",
             payload={"tenant_id": "tenant-1"},
         )

@@ -32,6 +32,7 @@ _PURPOSE_POLICY = {
     "payments_reconcile": "payments_reconcile" + _V1,
     "payments_webhook_reconcile": "payments_webhook_reconcile" + _V1,
     "offer_outcome_emit": "offer_outcome_emit" + _V1,
+    "business_automation": "business_automation" + _V1,
 }
 _POLICY_DEPLOYMENT_ID = "policy_deployment" + _V1
 

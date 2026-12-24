@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, Header, HTTPException, Request
@@ -84,6 +87,7 @@ def _build_webhook_runtime(*, core: Any, executor: Any, event_store: Any,
 def _register_external_product_ingress(router, *, core: Any, executor: Any, event_store: Any) -> None:
     """Signed external-product webhooks to the canonical owner."""
     import os
+
     from adapters.api.fastapi.external_product_webhook_routes import register_external_product_webhook_routes
     from runtime.integration import external_product_ingress as xpi
 
@@ -97,10 +101,17 @@ def _register_external_product_ingress(router, *, core: Any, executor: Any, even
 
     register_external_product_webhook_routes(router=router, ingest=ingest)
 
+    from adapters.api.fastapi.public_pages_routes import register_public_pages_routes
+    from runtime.integration.public_web_ingress import PublicWebIngress
+
+    register_public_pages_routes(router=router, ingress=PublicWebIngress(
+        core=core, executor=executor, event_store=event_store, tenant_id=tenant_id, owner_user_id=owner))
+
 
 def _register_provider_webhook_ingress(router, *, core: Any, executor: Any) -> None:
     """Opt-in provider ingress shares the existing DecisionCore and Executor."""
     from dataclasses import replace
+
     from runtime.platform.config.feature_flags import FeatureFlags
     if not FeatureFlags.is_enabled("PROVIDER_WEBHOOK_INBOUND_EXECUTION"):
         return
@@ -127,10 +138,23 @@ def _register_provider_webhook_ingress(router, *, core: Any, executor: Any) -> N
     )
 
 
+@dataclass(frozen=True)
+class TelegramProcessIngress:
+    """What the running bot process lends to the web entrance: its update path, its health and its own loop."""
+
+    process_update: Callable[[dict[str, Any]], Any]
+    background: Callable[[], Awaitable[None]]
+    health: Callable[[], dict[str, Any]]
+    secret_token: str = ""  # empty (long polling): the webhook route refuses everything
+    webhook_path: str = "/telegram-webhook/"
+
+
 def build_telegram_webhook_app(*, core: Any, executor: Any, event_store: Any,
-                               event_log: Any, payment_outbox: Any,
-                               learning_job: Any) -> FastAPI:
-    runtime = _build_webhook_runtime(
+                               event_log: Any, payment_outbox: Any = None,
+                               learning_job: Any = None, ingress: TelegramProcessIngress | None = None) -> FastAPI:
+    """Web entrance of the bot. The running bot process passes its own ``ingress``; without it the
+    app carries the self-contained webhook runtime."""
+    runtime = ingress or _build_webhook_runtime(
         core=core, executor=executor, event_store=event_store,
         event_log=event_log, payment_outbox=payment_outbox, learning_job=learning_job,
     )
@@ -138,7 +162,7 @@ def build_telegram_webhook_app(*, core: Any, executor: Any, event_store: Any,
 
     @router.get("/health")
     async def health():
-        return {"status": "ok", "transport": "telegram_webhook"}
+        return {"status": "ok", "transport": "telegram_webhook"} if ingress is None else {"ok": True, **ingress.health()}
 
     @router.post(runtime.webhook_path)
     async def telegram_webhook(
@@ -154,10 +178,23 @@ def build_telegram_webhook_app(*, core: Any, executor: Any, event_store: Any,
 
     _register_external_product_ingress(router, core=core, executor=executor, event_store=event_store)
     _register_provider_webhook_ingress(router, core=core, executor=executor)
+    if env_bool("BAI_TELEGRAM_MINI_APP_ENABLED", False):
+        from adapters.api.fastapi.public_pages_routes import register_mini_app_routes
+        from runtime.integration.telegram_mini_app import TelegramMiniApp
+
+        register_mini_app_routes(router=router, mini_app=TelegramMiniApp(
+            process_update=runtime.process_update, bot_token=resolve_telegram_bot_token()))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         del app
+        if ingress is not None:
+            background = asyncio.create_task(ingress.background())
+            try:
+                yield
+            finally:
+                background.cancel()
+            return
         runtime.start()
         try:
             yield
@@ -174,6 +211,7 @@ create_telegram_webhook_app = build_telegram_webhook_app
 
 
 __all__ = [
+    "TelegramProcessIngress",
     "build_telegram_webhook_app",
     "create_telegram_webhook_app",
 ]

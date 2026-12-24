@@ -12,8 +12,12 @@ from typing import Any
 
 from interfaces.ads.base import AdsPlatform
 from interfaces.ads.yandex_direct_publication_proof import (
-    DirectAdIdentity, parse_ads_add_receipt, prepare_ads_add, prepare_ads_get,
-    verify_ads_get, validate_publication_context,
+    DirectAdIdentity,
+    parse_ads_add_receipt,
+    prepare_ads_add,
+    prepare_ads_get,
+    validate_publication_context,
+    verify_ads_get,
 )
 
 ProviderTransport = Callable[..., Awaitable[Mapping[str, Any]]]
@@ -114,8 +118,8 @@ class GovernedYandexDirectConnector:
 
 
 # --- P4-1: sealed Direct API v5 transport + read connector (registered only behind the per-connection flag) ---
-DIRECT_API_BASE = "https://api.direct.yandex.com/json/v5/"
-DIRECT_SERVICES = frozenset({"ads", "campaigns", "adgroups", "clients", "adimages"})
+DIRECT_API_BASE = "https://api.direct.yandex.com/json/v501/"  # v501 is v5 plus unified campaigns
+DIRECT_SERVICES = frozenset({"ads", "campaigns", "adgroups", "clients", "adimages", "advideos", "creatives", "dictionaries", "reports"})
 
 
 class DirectSealedTransport:
@@ -128,14 +132,15 @@ class DirectSealedTransport:
         self._http, self._tokens, self.tenant_id, self.business_id = http, tokens, tenant_id, business_id
         self._key = connection_key
 
-    async def call(self, *, account_id: str, service: str, request: Mapping[str, Any]) -> Mapping[str, Any]:
+    async def call(self, *, account_id: str, service: str, request: Mapping[str, Any],
+                   headers: Mapping[str, str] | None = None) -> Mapping[str, Any]:
         if service not in DIRECT_SERVICES:
             raise PermissionError("direct_service_not_allowed")
         token = await self._tokens.get(tenant_id=self.tenant_id, platform=AdsPlatform.YANDEX_DIRECT,
                                        account_id=self._key(business_id=self.business_id, account_id=account_id))
         if not token or not token.get("access_token"):
             raise PermissionError("direct_connection_missing")
-        headers = {"Authorization": f"Bearer {token['access_token']}", "Client-Login": account_id, "Accept-Language": "ru"}
+        headers = {**(headers or {}), "Authorization": f"Bearer {token['access_token']}", "Client-Login": account_id, "Accept-Language": "ru"}
         return await self._http.post(DIRECT_API_BASE + service, headers=headers, data=dict(request))
 
     async def send(self, *, account_id: str, request: Mapping[str, Any]) -> Mapping[str, Any]:

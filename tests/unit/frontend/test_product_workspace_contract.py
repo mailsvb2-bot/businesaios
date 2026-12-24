@@ -210,7 +210,11 @@ def test_owner_workspace_surfaces_canonical_capabilities_and_does_not_permanentl
     assert 'selectedKeys.has(row.provider_key) && row.connected' not in app
     assert all(selector in styles for selector in (".capabilities-panel", ".capability-summary", ".capability-grid", ".capability-card", ".capability-roadmap"))
     assert '.capabilities-panel .panel-title-row { flex-direction: column; }' in styles
-    assert '.capabilities-panel .privacy-badge { max-width: 100%; white-space: normal; }' in styles
+    # The common panel rule now protects every owner panel, not just capabilities.
+    assert '.panel-title-row { display: flex; flex-wrap: wrap;' in styles
+    assert '.panel-title-row > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }' in styles
+    badge = styles.split('.privacy-badge {', 1)[1].split('}', 1)[0]
+    assert all(rule in badge for rule in ('min-width: 0;', 'max-width: 100%;', 'white-space: normal;', 'overflow-wrap: anywhere;'))
 
 
 def test_owner_operational_cockpit_never_writes_directly_from_browser() -> None:

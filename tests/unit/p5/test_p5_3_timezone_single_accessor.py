@@ -93,12 +93,15 @@ def test_every_business_time_call_passes_the_timezone_explicitly():
 # Files allowed to touch the legacy timezone writers or other (non-business) timezones, with the reason.
 SOURCE_ALLOW = {
     OWNER: "the owner + accessor + one-time migration",
+    "core/users/read_model.py": "canonical personal setting owner, not a business timezone source",
     "contracts/organization.py": "the Organization field itself",
     "application/organization/projector.py": "projects the owner's facts",
     "application/business_flows/catalog.py": "legacy business_admin profile writer (migration input, frozen when canonical)",
     "application/public_site/cta_intake.py": "legacy onboarding settings writer (history + migration input)",
     "adapters/api/fastapi/public_site_routes.py": "settings request field, redirected to the owner when canonical",
     "application/business_flows/public_events.py": "an event's OWN timezone (event data, not the business timezone)",
+    "application/business_flows/donor_import.py": "an imported event's OWN timezone (event data)",
+    "application/business_flows/event_notifications.py": "an event's OWN timezone (event data)",
     "application/business_flows/event_owner_flow.py": "an event's OWN timezone (event data)",
     "application/public_site/landing_content.py": "an event's OWN timezone (event data)",
     "runtime/messaging_ingress.py": "the inbound message's own timezone field (sender, not business)",

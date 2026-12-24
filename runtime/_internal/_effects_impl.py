@@ -16,6 +16,8 @@ import hmac as _hmac
 import ipaddress
 import json
 import socket
+import subprocess
+import sys
 
 from dataclasses import dataclass
 from typing import Any
@@ -44,7 +46,7 @@ from .http_transport import (
     HttpTransport,
     build_http_transport,
 )
-from .http_transport import form_urlencode as _form_body_encoder
+from .http_transport import form_body as _form_body_encoder
 from .http_transport import runtime_network_mode as _runtime_network_mode
 from .http_transport import sync_get as _sync_get
 from .http_transport import sync_post_json as _sync_post_json
@@ -357,7 +359,17 @@ def customer_bot_token_scope(token: str) -> Any:
     return scope(token)
 
 
+def run_isolated_module(*, module: str, env: dict[str, str], cwd: Any, stdin: str, timeout_s: int) -> str | None:
+    """Run one of our own modules in a separate interpreter. None = no trustworthy answer; the caller must not repeat it."""
+    try:
+        return subprocess.run([sys.executable, "-m", module], env=env, cwd=cwd, input=stdin, text=True, capture_output=True,
+                              timeout=timeout_s, check=True).stdout
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return None
+
+
 __all__ = [
+    "run_isolated_module",
     "customer_bot_token_scope",
     "poll_customer_bot_updates",
     "CANON_RUNTIME_OBSERVABILITY_OWNER",

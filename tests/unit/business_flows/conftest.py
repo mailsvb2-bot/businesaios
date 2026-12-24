@@ -10,6 +10,16 @@ class FlowStore:
 
     def __init__(self):
         self.events: list[dict] = []
+        self.settings: dict = {}
+
+    def get_setting(self, *, tenant_id, key):
+        return self.settings.get((tenant_id, key))
+
+    def compare_and_set_setting(self, *, tenant_id, key, expected, value):
+        if self.settings.get((tenant_id, key)) != expected:
+            return False
+        self.settings[(tenant_id, key)] = dict(value)
+        return True
 
     def iter_events(self, *, tenant_id, start_ms=0, end_ms=None, user_id=None, event_type=None, **_):
         return [

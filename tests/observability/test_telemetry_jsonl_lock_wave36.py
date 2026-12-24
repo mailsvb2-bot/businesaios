@@ -45,4 +45,8 @@ def test_jsonl_telemetry_store_uses_configured_path_and_locking(tmp_path: Path) 
     assert len(rows) == 1
     assert rows[0]['event_type'] == 'event.created'
     lock_files = list(store.path.parent.glob(f'{store.path.name}.lock*'))
-    assert lock_files == []
+    # One empty lock file stays: deleting it would let two waiting writers hold locks on different files.
+    assert [f.stat().st_size for f in lock_files] == [0]
+    inode = lock_files[0].stat().st_ino
+    store.append(tenant_id='tenant-a', user_id='user-1', event_type='event.created', payload={'x': 2})
+    assert lock_files[0].stat().st_ino == inode

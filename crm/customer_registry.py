@@ -4,10 +4,12 @@ import hashlib
 import json
 import time
 from dataclasses import replace
+from datetime import datetime
 from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
-from application.ontology import assert_canonical_event_metadata, canonical_event_metadata
+from application.ontology import assert_canonical_event_metadata, canonical_event_metadata, read_event_fact_rows
 from contracts.customer import (
     Customer,
     CustomerIdentity,
@@ -117,28 +119,11 @@ class CustomerRegistry:
 
     @staticmethod
     def _read_facts(event_store, *, tenant_id: str, business_id: str) -> list[dict[str, Any]]:
-        rows: list[dict[str, Any]] = []
-        for append_order, event in enumerate(
-            event_store.iter_events(tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
-        ):
-            envelope = dict(event.get("payload") or {})
-            if str(envelope.get("business_id") or "") != str(business_id):
-                continue
-            fact_type = str(envelope.get("fact_type") or "")
-            if not fact_type.startswith("customer."):
-                continue
-            rows.append({
-                "fact_id": str(event.get("event_id") or ""),
-                "fact_type": fact_type,
-                "entity_id": str(envelope.get("entity_id") or ""),
-                "event_time_ms": int(envelope.get("event_time_ms") or event.get("timestamp_ms") or 0),
-                "observed_at_ms": int(envelope.get("observed_at_ms") or event.get("timestamp_ms") or 0),
-                "append_order": append_order,
-                "payload": dict(envelope.get("payload") or {}),
-                "correlation_id": event.get("correlation_id"),
-            })
-        rows.sort(key=lambda row: (row["event_time_ms"], row["observed_at_ms"], row["append_order"], row["fact_id"]))
-        return rows
+        return read_event_fact_rows(
+            event_store, tenant_id=tenant_id, business_id=business_id,
+            fact_types=None, fact_type_prefix="customer.",
+            include_correlation_id=True, normalize_tenant_scope=False,
+        )
 
     @staticmethod
     def _metadata_with_correlation(
@@ -314,6 +299,28 @@ class CustomerRegistry:
         )
 
     @classmethod
+    def activity(cls, event_store, *, tenant_id: str, business_id: str, staff_telegram_ids=(), now_ms: int,
+                 timezone: str = "Europe/Moscow") -> dict[str, Any]:
+        """Customer counters from contact facts alone (no PII is opened); staff never count as customers."""
+        staff = {_identity_digest(tenant_id=tenant_id, business_id=business_id, channel="telegram", subject=str(x)) for x in staff_telegram_ids}
+        seen: dict[str, dict[str, Any]] = {}
+        hidden: set[str] = set()
+        for row in cls._read_facts(event_store, tenant_id=tenant_id, business_id=business_id):
+            customer, kind, data, at = row["entity_id"], row["fact_type"], row["payload"], int(row["event_time_ms"])
+            if kind == _CUSTOMER_ARCHIVED or data.get("subject_digest") in staff:
+                hidden.add(customer)
+            elif kind in {_CUSTOMER_CREATED, _IDENTITY_ATTACHED, _CONTACT_OBSERVED}:
+                one = seen.setdefault(customer, {"first": at, "last": at, "channels": set()})
+                one["first"], one["last"] = min(one["first"], int(data.get("first_contact_at_ms") or at)), max(one["last"], at)
+                one["channels"] |= {str(data["channel"])} if data.get("channel") else set()
+        rows = [x for customer, x in seen.items() if customer not in hidden]
+        midnight = datetime.fromtimestamp(now_ms / 1000, ZoneInfo(timezone)).replace(hour=0, minute=0, second=0, microsecond=0)
+        day, week = int(midnight.timestamp() * 1000), now_ms - 7 * 86_400_000
+        channels = sorted({c for x in rows for c in x["channels"]})
+        return {"total": len(rows), "new_today": sum(x["first"] >= day for x in rows), "new_7d": sum(x["first"] >= week for x in rows),
+                "active_today": sum(x["last"] >= day for x in rows), "by_channel": {c: sum(c in x["channels"] for x in rows) for c in channels}}
+
+    @classmethod
     def is_active_customer(cls, event_store, *, tenant_id: str, business_id: str, customer_id: str) -> bool:
         """Authorize a scoped reference without retrieving or decrypting identity PII."""
         if not all((tenant_id, business_id, customer_id)):
@@ -323,14 +330,17 @@ class CustomerRegistry:
         return _CUSTOMER_CREATED in kinds and _CUSTOMER_ARCHIVED not in kinds
 
     @classmethod
-    def active_identity_owner(cls, event_store, *, tenant_id, business_id, channel, external_subject) -> str | None:
+    def active_identity_owner(cls, event_store, *, tenant_id, business_id, channel, external_subject, provider_account_id=None) -> str | None:
         """Resolve exactly one canonical identity owner without reading its encrypted PII."""
         channel, subject = normalize_customer_subject(channel, external_subject)
         digest = _identity_digest(tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject)
         facts = cls._read_facts(event_store, tenant_id=tenant_id, business_id=business_id)
-        owners = {r["entity_id"] for r in facts if r["fact_type"] == _IDENTITY_ATTACHED and r["payload"].get("subject_digest") == digest}
+        attached = [r for r in facts if r["fact_type"] == _IDENTITY_ATTACHED and r["payload"].get("subject_digest") == digest]
+        owners = {r["entity_id"] for r in attached}
         if len(owners) > 1:
             raise CustomerIdentityConflict("ambiguous identity ownership")
+        if provider_account_id is not None and (not provider_account_id or not any(r["payload"].get("provider_account_id") == provider_account_id for r in attached)):
+            return None  # Legacy identity or a different provider account isn't proof of this private sender.
         owner = next(iter(owners), None)
         return owner if owner and cls.is_active_customer(event_store, tenant_id=tenant_id, business_id=business_id, customer_id=owner) else None
 
@@ -417,7 +427,7 @@ class CustomerRegistry:
 
     def _attach_claimed_identity(
         self, *, tenant_id, business_id, channel, subject, username, display_name,
-        occurred_at_ms, correlation_id, event_metadata, requested_customer_id=None,
+        occurred_at_ms, correlation_id, event_metadata, requested_customer_id=None, provider_account_id=None,
     ) -> CustomerRecord:
         customer_id, key, owner_id, digest = self._claim_identity(
             tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject,
@@ -443,7 +453,8 @@ class CustomerRegistry:
                 tenant_id=tenant_id, business_id=business_id, customer_id=customer_id,
                 fact_id=f"customer:{customer_id}:{identity_id}:attached", fact_type=_IDENTITY_ATTACHED,
                 payload={"identity_id": identity_id, "channel": channel, "subject_digest": digest,
-                         "first_contact_at_ms": now, "last_contact_at_ms": now},
+                         "first_contact_at_ms": now, "last_contact_at_ms": now,
+                         **({"provider_account_id": provider_account_id} if provider_account_id else {})},
                 occurred_at_ms=now, correlation_id=correlation_id, event_metadata=event_metadata,
             )
             self._claims.mark_completed(
@@ -467,6 +478,7 @@ class CustomerRegistry:
         self, *, tenant_id: str, business_id: str, channel: str, external_subject: str,
         username: str | None = None, display_name: str | None = None, occurred_at_ms: int | None = None,
         correlation_id: str | None = None, event_metadata: dict[str, object] | None = None,
+        provider_account_id: str | None = None,
     ) -> CustomerRecord:
         tenant_id, business_id = str(tenant_id).strip(), str(business_id).strip()
         channel, subject = normalize_customer_subject(channel, external_subject)
@@ -483,7 +495,7 @@ class CustomerRegistry:
         return self._attach_claimed_identity(
             tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject,
             username=username, display_name=display_name, occurred_at_ms=occurred_at_ms,
-            correlation_id=correlation_id, event_metadata=event_metadata,
+            correlation_id=correlation_id, event_metadata=event_metadata, provider_account_id=provider_account_id,
         )
 
     def attach_identity(

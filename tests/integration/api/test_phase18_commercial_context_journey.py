@@ -29,8 +29,8 @@ class Offers:
         )])
 
 
-def _build():
-    events, claims = MemoryEventStore(), InMemoryIdempotencyStore()
+def _build(events=None, *, verified_ingress=False):
+    events, claims = (MemoryEventStore() if events is None else events), InMemoryIdempotencyStore()
     scope = dict(tenant_id="tenant-a", business_id="business-a")
     customers = CustomerRegistry(event_store=events, idempotency_store=claims,
                                  pii_vault=InMemorySecretVault())
@@ -50,11 +50,16 @@ def _build():
         customer_id=customer.customer_id, conversation_id=conversation.conversation_id,
     )
     leads = LeadRegistry(event_store=events, idempotency_store=claims)
-    lead = leads.create(
-        **scope, lead_id="canonical-lead", idempotency_key="create-lead",
-        customer_id=customer.customer_id, conversation_id=conversation.conversation_id,
-        channel="telegram", source="telegram", status="new",
-    )
+    if verified_ingress:
+        from application.commerce.phase18_commercial_ingress import CommercialIngressCoordinator
+        receipt = CommercialIngressCoordinator(customers=customers, conversations=conversations,
+            messages=messages, leads=leads).ensure_verified_ingress(**scope, customer_id=customer.customer_id,
+                conversation_id=conversation.conversation_id, message_id=first.message_id, channel="telegram")
+        lead = leads.get(**scope, lead_id=receipt.lead_id)
+    else:
+        lead = leads.create(**scope, lead_id="canonical-lead", idempotency_key="create-lead",
+            customer_id=customer.customer_id, conversation_id=conversation.conversation_id,
+            channel="telegram", source="telegram", status="new")
     programs = ProgramPublicationRegistry(event_store=events, idempotency_store=claims,
                                           customer_registry=customers)
     published = programs.publish(
@@ -298,12 +303,12 @@ def test_canonical_inbound_count_does_not_include_outbound_messages():
     assert after.context_fingerprint != before.context_fingerprint
 
 
-def test_context_reads_durable_checkout_and_verified_capture_without_inventing_delivery(monkeypatch):
+def test_context_reads_durable_checkout_and_verified_capture_without_inventing_delivery(monkeypatch, tmp_path):
     from application.commerce.phase18_commercial_checkout import CommercialCheckoutCoordinator
     from billing.payment_provider_contract import PaymentCheckoutSession
     from billing.phase18_commercial_settlement import CommercialSettlementReconciler, ProviderSettlementEvidence
 
-    ctx = _build()
+    ctx = _build(verified_ingress=True)
     scope = ctx["scope"]
     lead_id = ctx["lead"].lead_id
     order = ctx["purchase"].prepare_purchase(
@@ -388,7 +393,7 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
     assert ctx["orders"].get_order_specialization(
         **scope, order_id=order.order_id,
     )["fulfilment_evidence"]["receipt_id"] == enrollment["id"]
-    envelope = access.outcome_attribution(**scope, order_id=order.order_id)
+    envelope = access.outcome_attribution(**scope, order_id=order.order_id, origin_reader=governed.inquiry_origin)
     assert envelope["kind"] == "attribution_result"
     attribution = envelope["payload"]
     assert attribution["chain"]["payment"] == "capture-proof"
@@ -396,7 +401,49 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
     assert attribution["verified"] is True
     assert attribution["causality_level"] == "correlated"
     assert attribution["learning_eligible"] is False
-    assert set(attribution["learning_blockers"]) == {"goal", "decision", "action", "interaction", "canonical_reward_binding_unavailable"}
+    assert set(attribution["learning_blockers"]) == {"goal", "decision", "action", "canonical_reward_binding_unavailable"}
+    assert attribution["chain"]["interaction"] == ctx["first"].message_id
+    assert attribution["first_party_origin"] == {"lead_id": lead_id, "status": "verified_first_party", "channel": "telegram",
+        "interaction_id": ctx["first"].message_id, "observed_at_ms": ctx["first"].created_at_ms}
+    assert attribution["financial_evidence"] == {"currency": order.currency, "verified_capture_minor": order.amount_minor,
+        "current_eligible_minor": order.amount_minor, "readiness_reason": "ready_for_governed_execution",
+        "verified_acquisition_cost_minor": None, "profit_minor": None}
+    assert attribution["conversion_export"]["sent"] is False
+    assert attribution["conversion_export"]["status"] == "blocked"
+    assert set(attribution["conversion_export"]["missing"]) == {
+        "verified_provider_click_identity", "conversion_export_consent", "configured_conversion_export_destination"}
+    from fastapi import APIRouter, FastAPI
+    from fastapi.testclient import TestClient
+
+    from adapters.api.fastapi.auth_dependencies import AuthDependencyBundle, CompositeAuthPolicy
+    from adapters.api.fastapi.business_workspace_commercial_routes import register_business_workspace_commercial_routes
+    from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
+    from entrypoints.api.security_owner_bundle import ApiSecurityOwnerBundle
+
+    policy = ApiKeyPolicy(store=PersistentApiKeyStore(path=tmp_path / "keys.json", pepper="test-attribution"))
+    _, owner = policy.issue_owner_session(**scope, subject="owner")
+    _, alien = policy.issue_owner_session(tenant_id=scope["tenant_id"], business_id="foreign", subject="foreign")
+    auth = AuthDependencyBundle(auth_policy=CompositeAuthPolicy(api_key_policy=policy),
+        security_guard=ApiSecurityOwnerBundle.default(audit_path=tmp_path / "audit.jsonl").api_surface_guard)
+    router = APIRouter()
+    register_business_workspace_commercial_routes(router=router, auth_bundle=auth, purchases=ctx["purchase"],
+                                                 checkout=checkout, paid_access=access, settlement=settlement, context_reader=governed)
+    app = FastAPI()
+    app.include_router(router)
+    http = TestClient(app, base_url="https://testserver")
+    base = "/business-workspace/commercial"
+    url = base + "/orders/" + order.order_id + "/attribution"
+    headers = {"X-API-Key": owner}
+    assert http.get(url).status_code == 401
+    assert http.get(url, headers={"X-API-Key": alien}).status_code == 404
+    assert http.get(url, headers=headers).json() == envelope
+    metrics = http.get(base + "/funnel-metrics", headers=headers).json()
+    assert metrics["current_eligible_minor_by_currency"] == {order.currency: order.amount_minor}
+    assert metrics["verified_gross_captured_minor_by_currency"] == {order.currency: order.amount_minor}
+    assert metrics["order_review_by_blocker"] == {}
+    monkeypatch.setenv("BAI_ORDER_PAYMENT_STORY_ENABLED", "1")
+    assert http.get(base + "/orders/" + order.order_id, headers=headers).json()["story"]["counts_as_revenue"]
+
     def absent_enrollment(**_):
         raise KeyError("program_enrollment_not_found")
 
@@ -418,6 +465,22 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
         assert not access.outcome_attribution(**scope, order_id=order.order_id)["payload"]["chain"]["outcome"]
     reversal["reversed"] = True
     assert access.outcome_attribution(**scope, order_id=order.order_id)["payload"]["verified"] is False
+    refunded = http.get(url, headers=headers).json()["payload"]
+    assert refunded["verified"] is False
+    assert refunded["first_party_origin"] == attribution["first_party_origin"]
+    assert refunded["financial_evidence"]["verified_capture_minor"] == order.amount_minor
+    assert refunded["financial_evidence"]["current_eligible_minor"] is None
+    assert refunded["financial_evidence"]["profit_minor"] is None
+    assert refunded["conversion_export"]["sent"] is False
+    metrics = http.get(base + "/funnel-metrics", headers=headers).json()
+    assert metrics["verified_gross_captured_minor_by_currency"] == {order.currency: order.amount_minor}
+    assert metrics["current_eligible_minor_by_currency"] == {}
+    assert metrics["order_review_by_blocker"] == {"payment_reversed_or_disputed": {
+        "order_ids": [order.order_id], "verified_minor_by_currency": {order.currency: order.amount_minor}}}
+    assert http.get(base + "/funnel-metrics", headers={"X-API-Key": alien}).json()["order_review_by_blocker"] == {}
+    story = http.get(base + "/orders/" + order.order_id, headers=headers).json()["story"]
+    assert story["state"] == "reversed" and story["counts_as_revenue"] is False
+
     # Even if the generic customer/program entitlement reports another paid
     # purchase, the existing enrollment must use its original order.
     access.require_access = lambda **_: True
@@ -677,3 +740,166 @@ def test_web_crm_submits_real_provider_approval(tmp_path, monkeypatch, channel, 
         else:
             assert not lead.followup_id
         assert len(sent) == (0 if cancel else 1)
+
+
+def test_qualification_http_uses_timed_durable_psp_proof_and_scope(tmp_path, monkeypatch):
+    import time
+
+    from fastapi import APIRouter, FastAPI
+    from fastapi.testclient import TestClient
+
+    from adapters.api.fastapi.auth_dependencies import AuthDependencyBundle, CompositeAuthPolicy
+    from adapters.api.fastapi.business_workspace_commercial_routes import register_business_workspace_commercial_routes
+    from application.commerce.phase18_commercial_checkout import CommercialCheckoutCoordinator
+    from billing.payment_provider_contract import PaymentCheckoutSession
+    from billing.phase18_commercial_settlement import CommercialSettlementReconciler, ProviderSettlementEvidence
+    from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
+    from entrypoints.api.security_owner_bundle import ApiSecurityOwnerBundle
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    now, day = int(time.time() * 1000), 86_400_000
+    events = SqliteEventStore(str(tmp_path / "qualification.sqlite"))
+    proofs, provider_calls = {}, []
+    def create(request):
+        ref = request.metadata["order_id"]
+        provider_calls.append(("checkout", ref))
+        return PaymentCheckoutSession(tenant_id=request.tenant_id, provider_name="sandbox", external_reference=ref,
+            checkout_url="https://sandbox.example/checkout", status="pending", amount_minor=request.amount_minor,
+            currency=request.currency)
+    def lookup(**kwargs):
+        ref = kwargs["external_reference"]
+        provider_calls.append(("lookup", ref))
+        return proofs[ref]
+
+    with events, monkeypatch.context() as clock:
+        clock.setattr(time, "time", lambda: (now-75*day)/1000)
+        ctx = _build(events)
+        scope = ctx["scope"]
+        checkout = CommercialCheckoutCoordinator(purchase_service=ctx["purchase"],
+            payment_adapter=SimpleNamespace(create_checkout=create), event_store=events, idempotency_store=ctx["claims"])
+        settlement = CommercialSettlementReconciler(purchases=ctx["purchase"], checkouts=checkout,
+            payment_verifier=SimpleNamespace(fetch_settlement_evidence=lookup), configured_merchant_id="merchant")
+        def make_lead(index):
+            customer = ctx["customers"].ensure_customer_identity(**scope, channel="telegram", external_subject=f"contact-{index}").customer
+            conversation = ctx["conversations"].ensure_ingress(**scope, customer_id=customer.customer_id,
+                channel="telegram", route_ref=f"chat:{index}", contact_id=f"message:{index}")
+            return ctx["leads"].create(**scope, lead_id=f"lead-{index}", idempotency_key=f"create-{index}",
+                customer_id=customer.customer_id, conversation_id=conversation.conversation_id, channel="telegram", status="new")
+        older = [ctx["lead"]] + [make_lead(i) for i in range(1, 20)]
+        clock.setattr(time, "time", lambda: (now-45*day)/1000)
+        recent = [make_lead(i) for i in range(20, 30)]
+        # CRM's manual won label is not PSP proof.
+        ctx["leads"].update(**scope, lead_id=recent[2].lead_id, status="won", idempotency_key="manual-won")
+        def purchase(lead, key, age, verified=True):
+            clock.setattr(time, "time", lambda: (now-age*day)/1000)
+            order = ctx["purchase"].prepare_purchase(**scope, lead_id=lead.lead_id, customer_id=lead.customer_id,
+                program_id=ctx["published"]["id"], offer_id="verified", idempotency_key=key)
+            if verified:
+                saved = checkout.open_checkout(**scope, order_id=order.order_id)
+                proofs[saved.external_reference] = ProviderSettlementEvidence(provider_name="sandbox", merchant_id="merchant",
+                    external_reference=saved.external_reference, order_id=order.order_id, invoice_id=order.invoice_id,
+                    **scope, currency=order.currency, amount_minor=order.amount_minor, status="succeeded", evidence_id="proof-"+key)
+                assert settlement.reconcile(**scope, order_id=order.order_id).provider_verified
+                assert ctx["invoices"].verified_commercial_payment_proof(**scope, invoice_id=order.invoice_id,
+                    provider_name="sandbox", external_reference=saved.external_reference) == ("proof-"+key, now-age*day)
+            else:
+                ctx["invoices"].record_payment(**scope, invoice_id=order.invoice_id, amount_minor=order.amount_minor, idempotency_key="manual-"+key)
+            return order
+        purchase(older[0], "older-first", 65)
+        purchase(older[0], "older-repeat", 60)
+        purchase(older[1], "older-late", 40)
+        purchase(recent[0], "recent-first", 25)
+        # A fresh lead doesn't belong to the historical evaluation.
+        clock.setattr(time, "time", lambda: (now-2*day)/1000)
+        make_lead(30)
+
+    policy = ApiKeyPolicy(store=PersistentApiKeyStore(path=tmp_path / "keys.json", pepper="qualification-owner"))
+    _, owner = policy.issue_owner_session(**scope, subject="owner")
+    _, alien = policy.issue_owner_session(tenant_id=scope["tenant_id"], business_id="foreign", subject="foreign")
+    auth = AuthDependencyBundle(auth_policy=CompositeAuthPolicy(api_key_policy=policy),
+        security_guard=ApiSecurityOwnerBundle.default(audit_path=tmp_path / "audit.jsonl").api_surface_guard)
+    router, app = APIRouter(), FastAPI()
+    reader = CommercialJourneyContextReader(leads=ctx["leads"], customers=ctx["customers"], conversations=ctx["conversations"],
+        messages=ctx["messages"], programs=ctx["programs"], orders=ctx["orders"], invoices=ctx["invoices"], checkouts=checkout)
+    register_business_workspace_commercial_routes(router=router, auth_bundle=auth, purchases=ctx["purchase"],
+        checkout=checkout, context_reader=reader)
+    app.include_router(router)
+    http = TestClient(app, base_url="https://testserver")
+    base, headers = "/business-workspace/commercial", {"X-API-Key": owner}
+    with events:  # reopen the exact SQLite store: proof must survive process-local caches
+        before = list(provider_calls), events.latest_append_seq(tenant_id=scope["tenant_id"])
+        res = http.get(base + "/funnel-metrics", headers=headers)
+        assert res.status_code == 200, res.text
+        data = res.json()
+        assert data["externally_verified_order_count"] == 4
+        assert data["buyer_qualification"]["channels"] == [{"channel": "telegram", "older_leads": 20,
+            "older_captures": 1, "recent_leads": 10, "recent_captures": 1, "unverified_money_leads": 0,
+            "historical_capture_rate": 0.1}]
+        from core.actions.catalog import build_schema_registry
+        from runtime.handlers.experiments_build import handle_create_experiment
+        from runtime.platform.event_store.memory_event_store import MemoryEventStore
+        [proposal] = data["buyer_qualification"]["experiment_proposals"]
+        assert proposal["status"] == "blocked_before_execution"
+        assert proposal["action_type"] == "create_experiment@v1"
+        assert proposal["blocking_reasons"] == ["measurement_assignment_unverified", "owner_decision_authority_required"]
+        payload = proposal["payload"]
+        assert all(payload[k] == scope[k] for k in ("tenant_id", "business_id"))
+        assert payload["audience_key"] == "telegram"
+        assert payload["primary_metric"] == data["buyer_qualification"]["basis"]
+        assert payload["minimum_sample_size"] == 100 and payload["duration_days"] == 60
+        assert build_schema_registry().validate(proposal["action_type"], payload, version=1) == 1
+        assert http.get(base + "/funnel-metrics", headers=headers).json()["buyer_qualification"]["experiment_proposals"] == [proposal]
+        # Contract proof in a separate in-memory store only: the signed owner read has no execution authority.
+        isolated = MemoryEventStore()
+        verified = handle_create_experiment(payload, None, SimpleNamespace(decision=SimpleNamespace(
+            action=proposal["action_type"], decision_id="test-only", correlation_id="test-only",
+            issuer_id="test-only", contract_v2={"business_id": scope["business_id"]})), event_store=isolated)
+        assert verified["status"] == "verified" and verified["experiment_id"] == payload["experiment_id"]
+        foreign = http.get(base + "/funnel-metrics", headers={"X-API-Key": alien}).json()["buyer_qualification"]
+        assert foreign["channels"] == foreign["experiment_proposals"] == []
+        assert http.get(base + "/funnel-metrics").status_code == 401
+        path = base + f"/leads/{recent[2].lead_id}"
+        context = http.get(path + "/context", headers=headers).json()
+        advisory = http.get(path + "/funnel-advisory", headers=headers).json()
+        assert context["sales_stage"] == "won" and advisory["derived_stage"] != "won"
+        assert context["context_fingerprint"] == advisory["context_fingerprint"]
+        assert http.get(path + "/funnel-advisory", headers={"X-API-Key": alien}).status_code == 404
+        assert before == (provider_calls, events.latest_append_seq(tenant_id=scope["tenant_id"]))
+        with monkeypatch.context() as clock:
+            clock.setattr(time, "time", lambda: (now-20*day)/1000)
+            manual = ctx["purchase"].prepare_purchase(**scope, lead_id=recent[1].lead_id, customer_id=recent[1].customer_id,
+                program_id=ctx["published"]["id"], offer_id="verified", idempotency_key="manual-order")
+            ctx["invoices"].record_payment(**scope, invoice_id=manual.invoice_id, amount_minor=manual.amount_minor, idempotency_key="manual-paid")
+        uncertain_result = http.get(base + "/funnel-metrics", headers=headers).json()["buyer_qualification"]
+        assert uncertain_result["experiment_proposals"] == []
+        uncertain = uncertain_result["channels"][0]
+        assert uncertain["recent_captures"] == 1 and uncertain["unverified_money_leads"] == 1
+        assert uncertain["historical_capture_rate"] is None
+
+
+def test_origin_does_not_infer_old_or_later_interaction_and_rechecks_canonical_binding(monkeypatch):
+    import time
+    from dataclasses import replace
+
+    legacy = _build()
+    def proof(ctx):
+        return ctx["context"].inquiry_origin(**ctx["scope"], lead_id=ctx["lead"].lead_id,
+            customer_id=ctx["customer"].customer_id, order_created_at_ms=time.time_ns() // 1_000_000 + 100)
+    assert proof(legacy)["status"] == "legacy_origin_unbound"
+    assert proof(legacy)["interaction_id"] is None
+    ctx = _build(verified_ingress=True)
+    scope, lead = ctx["scope"], ctx["lead"]
+    later = ctx["messages"].record(identity=MessageIdentity(message_id="later", **scope, channel=lead.channel,
+        direction=MessageDirection.INBOUND), customer_id=lead.customer_id, conversation_id=lead.conversation_id)
+    exact = proof(ctx)
+    assert exact["interaction_id"] == ctx["first"].message_id != later.message_id
+    with monkeypatch.context() as forged:
+        forged.setattr(ctx["messages"], "get", lambda **_: replace(ctx["first"], direction=MessageDirection.OUTBOUND))
+        assert proof(ctx)["status"] == "identity_conflict"
+        assert proof(ctx)["interaction_id"] is None
+    with monkeypatch.context() as forged:
+        forged.setattr(ctx["messages"], "get", lambda **_: replace(ctx["first"], business_id="unrelated"))
+        assert proof(ctx)["status"] == "identity_conflict"
+    ctx["messages"].archive(**scope, message_id=ctx["first"].message_id, idempotency_key="origin-archived")
+    assert proof(ctx)["status"] == "message_unavailable"
+    assert proof(ctx)["interaction_id"] is None

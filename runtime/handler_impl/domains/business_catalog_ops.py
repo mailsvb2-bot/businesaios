@@ -2,21 +2,24 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
 
 from application.business_flows import ad_media as _ad_media
 from application.business_flows import admin as ad
 from application.business_flows import bookings as bk
 from application.business_flows import catalog as cg
+from application.business_flows import creative_winner as cw
 from application.business_flows import event_channels as ec
+from application.business_flows import event_landing as el
 from application.business_flows import event_notifications as en
 from application.business_flows import event_schedule_edit as ese
+from application.business_flows import event_series as es
 from application.business_flows import native_channels as nc
 from application.business_flows import owner_panels as op_
 from application.business_flows import projection
 from application.business_flows import promotions as pm
 from application.business_flows import sales as sl
 from application.business_flows import sales_ai as sa
+from application.business_flows import visual_creatives as vc
 from application.organization.registry import OrganizationRegistry, active_businesses, business_organization
 from runtime.messaging_policy_alert_subscriptions.settings_key import SETTING_KEY
 from runtime.messaging_policy_alert_subscriptions.settings_value_builder import canonical_alert_subscriptions_value
@@ -98,7 +101,8 @@ def _catalog(done, op, arg, facts_, now=None, *, tz, tz_write=None):
     return done(cg.offerings_text(c))
 
 
-def program_screen(body, arg, *, event_store, actor, scope, decision_id):
+def program_screen(body, arg, *, event_store, actor, scope, env, effects=None):
+    from application.business_flows import media_library
     from application.business_flows.cockpit import markup
     from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
     from bootstrap.bootstrap_config_surface import build_bootstrap_config_surface
@@ -107,16 +111,25 @@ def program_screen(body, arg, *, event_store, actor, scope, decision_id):
     # Telegram and HTTP must contend on the same revision claim.
     claims = SQLiteIdempotencyStore(build_bootstrap_config_surface().api_idempotency_path)
     programs = ProgramPublicationRegistry(event_store=event_store, idempotency_store=claims)
+    if attachment := body.get("attachment"):
+        from runtime.handler_impl.domains.user_ops import store_owner_media, sweep_media
+        try:
+            media_library.program_argument(arg, {"kind": "document", "reference": "-"}, name=str(attachment.get("name") or ""))  # refuse a wrong caption first
+            arg = media_library.program_argument(arg, store_owner_media(body, effects, env, business_id=scope, attachment=attachment),
+                                                 name=str(attachment.get("name") or ""))
+        except ValueError as exc:
+            return f"📎 {exc}", None
+        sweep_media(event_store, tenant_id=body["tenant_id"], business_id=scope)
     try:
         text, rows = cg.program_editor(programs, arg, tenant_id=body["tenant_id"], business_id=scope,
-                                       actor=actor, decision_id=decision_id)
+                                       actor=actor, decision_id=env.decision.decision_id)
     except (ValueError, KeyError, RuntimeError):
         return "Проверьте поля и версию программы. Обновите список через /programs.", None
     return text, markup(rows)
 
 
 
-CUSTOMER_PROGRAM_OPS = frozenset({"programs_list", "program_detail", "program_complete"})
+CUSTOMER_PROGRAM_OPS = frozenset({"programs_list", "program_detail", "program_complete", "orders_list"})
 
 
 def _program_completion_registry(*, event_store, idempotency_path):
@@ -157,9 +170,8 @@ def _program_lesson_complete(body, env, *, event_store, idempotency_path, arg):
 
 def _creatives_text(arg):
     """/ad_creatives [bookings|won] ; variant:job:bps:leads:bookings:won ; ... -> one bounded advisory step."""
-    from application.business_flows import yandex_growth as yg
     parts = [p.strip() for p in arg.split(";") if p.strip()]
-    metric = parts.pop(0) if parts and parts[0] in yg.CREATIVE_METRICS else "bookings"
+    metric = parts.pop(0) if parts and parts[0] in cw.CREATIVE_METRICS else "bookings"
     keys = ("variant_id", "publication_job_id", "allocation_bps", "leads", "bookings", "won")
     arms = []
     for p in parts:
@@ -167,7 +179,7 @@ def _creatives_text(arg):
         if len(v) != 6:
             raise ValueError("формат: вариант:job:bps:лиды:записи:продажи")
         arms.append({k: (x if i < 2 else int(x)) for i, (k, x) in enumerate(zip(keys, v, strict=True))})
-    r = yg.creative_allocation(arms, running=True, metric=metric)
+    r = cw.creative_allocation(arms, running=True, metric=metric)
     rows = [f"🎯 Креативы ({metric}): {r['status']}"]
     if r.get("winner_variant_id"):
         rows.append(f"Лидер: {r['winner_variant_id']}")
@@ -183,12 +195,15 @@ def _retention(done, st, op, arg, now, *, tenant_id, event_store, business_id=No
     scope = str(business_id or "").strip()
     if not scope:
         return done("Выберите бизнес для просмотра клиентов.")
-    settings = ad.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=scope)).settings
+    def rows(kind):
+        return projection.flow_rows(event_store, tenant_id=tenant_id, event_type=kind, business_id=scope)
+    admin_rows = rows("business_admin@v1")
+    settings = ad.replay([p for _, p in admin_rows]).settings
     days = int(settings.get("retention_days", "45")) if settings.get("retention_days", "45").isdigit() else 45
     slots = bk.replay(projection.flow_payloads(
         event_store, tenant_id=tenant_id, event_type="bookings@v1", business_id=scope,
     ))
-    cands = rt.candidates(slots, now_ms=now, inactive_days=days)
+    cands = rt.commercial_candidates(slots, admin_rows, rows("sales_pipeline@v1"), now_ms=now, inactive_days=days)
     if op == "retention":
         return done(rt.text(cands, st, inactive_days=days, tenant_id=tenant_id, business_id=scope))
     ch, cand = rt.prepare(st, cands, arg, tenant_id=tenant_id, business_id=scope)
@@ -216,11 +231,12 @@ def _sales_inbound(done, body, env, *, tenant_id, event_store, effects):
     from application.business_flows import sales_inbound as si
     reply = str(body.get("reply") or "Спасибо, сообщение получено.")[:1000]
     scope = str(body.get("business_id") or "").strip() or None
-    settings = sa.scoped_settings(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"), scope) if scope or not active_businesses(event_store, tenant_id=tenant_id) else {}
+    consent = projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1") if scope or not active_businesses(event_store, tenant_id=tenant_id) else []
     account = str(body.get("provider_account_id") or "").strip() if scope else ""
     channel = str(body.get("channel") or "telegram").strip().lower()
     chat = str(body.get("chat_id") or "").strip()
-    ai = settings.get("sales_ai", "off").strip().casefold() in ("on", "1", "true")
+    provider = env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
+    capture = sa.capture_context(consent, scope, provider)
     try:
         fact = si.record_message(
             projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1",
@@ -233,10 +249,12 @@ def _sales_inbound(done, body, env, *, tenant_id, event_store, effects):
             provider_account_id=account or None,
             event_id=str(getattr(env.decision, "correlation_id", "") or getattr(env.decision, "decision_id", "")),
             text=body.get("arg"),
-            ai_allowed=ai,
+            ai_allowed=bool(capture),
         )
     except ValueError:
         fact = None
+    if capture and fact:
+        fact["ai_capture_context"] = capture
     if channel in {"vk", "max"} and scope:
         if not fact or not account:
             return {"ok": True}
@@ -251,10 +269,11 @@ PROMO_OPS = frozenset({"promote", "promotions", "promo_open", "promo_book"})
 def _destination(camp, *, tenant_id, event_store):
     """Acquisition destination for a campaign over the replayed bot + native channel connections."""
     from application.business_flows import bot_provisioning as botprov
+    from application.business_flows.public_business_entry import public_web_base
 
     bots = list(botprov.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="bot_provisioning@v1")).values())
     conns = nc.messenger_connections(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
-    return pm.acquisition_destination(camp, base_url=env_str("PUBLIC_BASE_URL", ""), bots=bots, connections=conns)
+    return pm.acquisition_destination(camp, base_url=public_web_base(), bots=bots, connections=conns)
 
 
 def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, event_store, tz):
@@ -367,7 +386,6 @@ PANEL_OPS = frozenset({"announce", "event_promo", "attention", "ad_channels", "a
 
 
 def _owner_journey(bk, slots, *, tenant_id, event_store, business_id="", now):
-    from application.business_flows import event_series as es
     from application.business_flows.retention import confirmed_return_customers
 
     def rows(t):
@@ -391,7 +409,7 @@ def _panels(done, *a, **kw):
         return done(f"📊 Не получилось: {exc}", None)
 
 
-def _panel(done, bk, op, arg, now, slots, facts, *, tenant_id, event_store, business_id="", tz):
+def _panel(done, bk, op, arg, now, slots, facts, *, tenant_id, event_store, business_id="", tz, chat=None):
     from runtime.ads.connector_wiring import ad_connections_enabled, yandex_direct_configured
 
     ready = ad_connections_enabled() and yandex_direct_configured()
@@ -412,12 +430,14 @@ def _panel(done, bk, op, arg, now, slots, facts, *, tenant_id, event_store, busi
         raise ValueError("укажите номер из /schedule")
     slot, camps = live[int(n) - 1], pm.replay(facts)
     if op == "announce":
-        return done(op_.announcement(slot, slots, camps, description=rest, tz=tz), None)
+        ai, _, about = rest.partition(" ")
+        wanted = ai.casefold() in {"ии", "ai"}
+        return done(op_.announcement(slot, slots, camps, description=about if wanted else rest, tz=tz, client=chat() if wanted and chat else None), None)
     return done(op_.promotion_text(op_.promotion_snapshot(slot, slots, camps)), None)
 
 
 XP_OPS = frozenset(
-    {"xp_list", "xp_add", "xp_activate", "xp_bind", "xp_disable", "xp_feedback", "xp_value", "xp_ingest",
+    {"xp_list", "xp_add", "xp_activate", "xp_bind", "xp_disable", "xp_feedback", "xp_value", "xp_ingest", "xp_attendance",
      "xp_uiii_config", "xp_uiii_status", "xp_uiii_key_add", "xp_uiii_key_revoke", "xp_uiii_allow", "xp_uiii_deny"}
 )
 
@@ -473,22 +493,34 @@ def booking_reply(send, body, effects, env, event_store, text, change=None, mark
         if not (effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
                 user_id=user, event_type="bookings@v1", payload={**change, "tenant_id": tenant, "user_id": user, **({"business_id": business} if business else {})}) or {}).get("ok"):
             return {"ok": False, "reason": "booking_change_not_recorded"}
-        latest = bk.replay(projection.bookings_facts(projection.flow_payloads(event_store, tenant_id=tenant, event_type="bookings@v1"), business_id=business))
+        latest = bk.replay(latest_facts := projection.bookings_facts(projection.flow_payloads(event_store, tenant_id=tenant, event_type="bookings@v1"), business_id=business, strict_scope=bool(change.get("partner_id"))))
         if step in {"booked", "booking_cancelled"}:
             slot = latest.get(change["slot_id"])
             expected = (change["customer_id"], "booked") if step == "booked" else ("", "open")
-            if not slot or (slot.customer_id, slot.status, slot.revision) != (*expected, change["revision"]):
+            if not slot or (slot.customer_id, slot.status, slot.revision) != (*expected, change["revision"]) or change["slot_id"] in bk.inactive_imported_booking_routes(latest_facts, event_store, tenant, business):
                 from core.ux.unified_messenger_menu import customer_booking_menu
                 return send("📅 Запись изменилась. Откройте актуальное расписание.", markup=customer_booking_menu())
+            if step == "booked" and business:
+                from application.business_flows.followup_execution import stop_converted_followups
+                stop_converted_followups(event_store, {"tenant_id": tenant, "business_id": business}, effects, env)
             if body.get("_booking_native"):
                 body["_booking_notice"] = {key: change[key] for key in ("step", "slot_id", "customer_id", "revision")}
         elif step in {"slot_edited", "slot_rescheduled", "series_rescheduled"}:
             if any(latest.get(new.slot_id) != new for _, new in moved) or (step == "slot_edited" and not bk.edit_readback_matches(latest, change)):
                 return send("📅 Расписание изменилось. Откройте актуальный список; уведомления не отправлены.")
+            blocked = bk.inactive_imported_booking_routes(latest_facts, event_store, tenant, business)
             recipients = [(old, new) for old, new in moved if old.status == "booked" and old.customer_id]
-            accepted = sum(bool((push(en.schedule_change_text(old, new, tz), old.customer_id,
-                notice=dict(step="slot_rescheduled" if old.starts_at_ms != new.starts_at_ms else "slot_edited", slot_id=new.slot_id, customer_id=old.customer_id, revision=new.revision)) or {}).get("ok")) for old, new in recipients)
-            text += f"\nУведомления подтверждены провайдером: {accepted} из {len(recipients)}." if recipients else ""
+            accepted, attempted = 0, len(recipients)
+            for old, new in recipients:
+                if old.slot_id in blocked:
+                    continue
+                text_notice = en.schedule_change_text(old, new, tz)
+                notice = dict(step="slot_rescheduled" if old.starts_at_ms != new.starts_at_ms else "slot_edited", slot_id=new.slot_id, customer_id=old.customer_id, revision=new.revision)
+                accepted += bool((push(text_notice, old.customer_id, notice=notice) or {}).get("ok"))
+                copies = channel_booking_copies(effects, env, body, latest_facts, new, text_notice, notice, kind="notice")
+                accepted += sum(copies)
+                attempted += len(copies)
+            text += f"\nУведомления подтверждены провайдером: {accepted} из {attempted}." if recipients else ""
         change = None
     return send(text, change, markup)
 
@@ -534,69 +566,63 @@ def dispatch_booking_reminders(participant_send, send, body, effects, env, bk, s
     due = bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts))
     delivered = 0
     for slot, minutes, label in due:
-        rtext = channel_reminder_copies(effects, env, body, facts, bk, slot, minutes, label, tz)
-        out = participant_send(rtext, slot.customer_id, event_type="bookings@v1", event_payload={
-            "step": "reminder_sent", "slot_id": slot.slot_id, "customer_id": slot.customer_id, "minutes": minutes, "revision": slot.revision, "push": True})
+        rtext = f"⏰ Напоминание ({label}): {bk.fmt(slot, tz)}\n" + en.reminder_text(slot, minutes, tz=tz)
+        context = {"slot_id": slot.slot_id, "customer_id": slot.customer_id, "minutes": minutes, "revision": slot.revision}
+        channel_booking_copies(effects, env, body, facts, slot, rtext, context, kind="reminder")
+        out = participant_send(rtext, slot.customer_id, event_type="bookings@v1", event_payload={"step": "reminder_sent", **context, "push": True})
         delivered += bool((out or {}).get("ok", False))
     text = f"⏰ Напоминаний отправлено: {delivered} из {len(due)}."
     return send(text=text, event_type=None, event_payload=None)
 
 
-def channel_reminder_copies(effects, env, body, facts, bk, slot, minutes, label, tz) -> str:
-    """Mirror a due reminder to the participant's verified VK/MAX identities via the existing
-    native provider queue; returns the reminder text (channel vk/max -> _NativeProviderQueueAdapter; MAX paced by ProviderPacingCoordinator)."""
+def channel_booking_copies(effects, env, body, facts, slot, text, context, *, kind):
+    """Shared delivery path for verified VK/MAX booking reminders and schedule changes."""
     import hashlib
 
-    text = f"⏰ Напоминание ({label}): {bk.fmt(slot, tz)}\n" + en.reminder_text(slot, minutes, tz=tz)
     tenant_id = str(body.get("tenant_id") or "")
     business_id = str(body.get("business_id") or tenant_id)
-    for (sid, cid, plat), subject in sorted(ec.channels(facts).items()):
-        if sid != slot.slot_id or cid != slot.customer_id or plat not in ("vk", "max") or subject == slot.customer_id or (bk.booking_native_route(cid) and not projection.bookings_business_scope_required()):
+    scoped = bool(body.get("business_id") and projection.bookings_business_scope_required())
+    results = []
+    for plat, account, subject in bk.linked_delivery_routes(facts, slot, scoped=scoped):
+        if kind == "notice" and not account:  # no new notice to a legacy account without provider binding
             continue
-        route = bk.booking_native_route(subject)
-        if (route and (route[0] != plat or not (body.get("business_id") and projection.bookings_business_scope_required()))) or (not route and subject.count(":") >= 2):
-            continue
-        subject = route[2] if route else (subject.split(":", 1)[1] if subject.startswith(plat + ":") else subject)
         native = {"provider_key": f"{plat}_messaging", "business_id": business_id,
-                  **({"provider_account_id": route[1]} if route else {}), **({"chat_id": ""} if plat == "max" else {})}
+                  **({"provider_account_id": account} if account else {}), **({"chat_id": ""} if plat == "max" else {})}
         if plat == "vk":
-            seed = f"{tenant_id}:{business_id}:{slot.slot_id}:{slot.revision}:{minutes}:{native.get('provider_account_id','')}:{subject}".encode()
+            seed = f"{tenant_id}:{business_id}:{slot.slot_id}:{slot.revision}:{context.get('minutes', context.get('step'))}:{account}:{subject}".encode()
             native.update(peer_id=subject, random_id=(int(hashlib.sha256(seed).hexdigest()[:8], 16) & 0x7fffffff) or 1)
-        effects.send_message(
+        result = effects.send_message(
             decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id, tenant_id=tenant_id,
-            business_id=business_id, user_id=subject, text=text, channel=plat,
-            track_payload={"_provider_native": native, "_provider_booking_reminder": {"slot_id": slot.slot_id, "customer_id": slot.customer_id, "minutes": minutes, "revision": slot.revision}},
-        )  # fmt: skip
-    return text
+            business_id=business_id, user_id=subject, text=text, channel=plat, channel_policy=None,
+            track_payload={"_provider_native": native, "_provider_booking_" + kind: context},
+        )
+        results.append(bool((result or {}).get("ok")))
+    return results
+
+def trial_flows(event_store, tenant_id, business_id):
+    """Timestamped promo and sales facts of one business plus its reporting timezone."""
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    from application.organization.registry import business_timezone
+
+    def rows(kind):
+        return [(datetime.fromtimestamp(ts / 1000, UTC).isoformat(), p) for ts, p in
+                projection.flow_rows(event_store, tenant_id=tenant_id, event_type=kind, business_id=business_id)]
+    return rows("bookings@v1"), rows("sales_pipeline@v1"), ZoneInfo(business_timezone(event_store, tenant_id=tenant_id, business_id=business_id or "") or "Europe/Moscow")
 
 
-def _partner_growth(pt, op, arg, tenant_id, known, facts):
-    """Partner campaigns (discovery provider not connected: preparation only) and confirmed referral results."""
-
-    try:
-        if op == "campaign":  # Название | N
-            name, _, n = arg.partition("|")
-            ch = pt.start_campaign(name, int(n.strip() or 50), today=datetime.now(UTC).date().isoformat())
-            return (f"🤝 Кампания «{ch['name']}» (цель {ch['target_count']}) сохранена. Поиск партнёров "
-                    "не подключён: добавляйте кандидатов /partner_add — никому ничего не отправляется."), ch
-        tok, _, key = arg.partition(" ")  # ref_TOKEN ключ_результата
-        ch = pt.record_referral_result(known, facts, tenant_id, tok, key)
-        return ("✅ Результат партнёра учтён." if ch else "ℹ️ Этот результат уже учтён."), ch
-    except (ValueError, LookupError) as exc:
-        return f"🤝 Не получилось: {exc}", None
-
-
-def _trials(op, arg, facts):
-    """Creative A/B trials (donor /experiments): owner-entered metrics, CAS winner apply; never touches ads."""
+def _trials(op, arg, facts, flows=None):
+    """Creative A/B trials (donor /experiments): counted from promo facts or owner-entered, CAS winner apply; never touches ads."""
     import time
 
     from application.business_flows import creative_trials as ct
-    from application.business_flows import creative_winner as cw
+    from application.business_flows import promotion_attribution as pa
 
     trials, now = ct.replay(facts), int(time.time() * 1000)
     try:
         if op == "ad_trial":
-            ch = ct.record(arg, now_ms=now)
+            ch = ct.record(arg, now_ms=now, campaigns=pm.replay([p for _, p in flows()[0]]) if flows else None)
             return (f"🧪 Тест креативов {ch['trial_id'][:8]} сохранён. /ad_trial_view {ch['trial_id'][:8]}",
                     None if ch["trial_id"] in trials else ch)
         if op == "ad_trials":
@@ -605,22 +631,27 @@ def _trials(op, arg, facts):
             return "🧪 Тесты креативов\n" + ("\n".join(lines) or "Пока нет: /ad_trial") + ("\n…ещё" if more else ""), None
         ref, _, fp = arg.partition(" ")
         trial = trials[ct.resolve_reference(trials, role="owner", reference=ref)]
+        if flows and any(a.get("promotion_campaign_id") for a in trial["arms"]):
+            bookings, sales, zone = flows()
+            trial = pa.measured_trial(trial, bookings, sales, zone=zone)
         if op == "ad_trial_view":
             pv = cw.preview(trial)
             rec = pv["recommendation"]
             tail = f"\nПрименить: /ad_trial_apply {ref} {pv['fingerprint']}" if rec["status"] == "ready" else ""
-            return f"🧪 {ref}: {rec['status']} {rec.get('winner_variant_id') or ''}".rstrip() + tail, None
+            counts = "".join(f"\n• {a['variant_id']}: лиды {a['leads']}, записи {a['bookings']}, продажи {a['won']}"
+                             + (" (общая ссылка, по вариантам не делится)" if a.get("scope") == pa.SHARED else "") for a in trial["arms"])
+            counts += "".join(f"\n• вместе {', '.join(x['variant_ids'])}: лиды {x['leads']}, записи {x['bookings']}, продажи {x['won']}" for x in trial.get("shared_campaigns", ()))
+            return f"🧪 {ref}: {rec['status']} {rec.get('winner_variant_id') or ''}".rstrip() + counts + tail, None
         plan = cw.apply(trial, expected_revision=int(trial["revision"]), expected_fingerprint=fp.strip(), confirmed=True)
         return f"✅ Победитель {plan['winner_variant_id']} применён (ревизия {plan['revision']}).", ct.applied(plan, trial, now_ms=now)
     except (ValueError, PermissionError, cw.CreativeWinnerApplyError) as exc:
         return f"🧪 Не получилось: {exc}", None
 
 
-def _revenue_text(op, arg, now, event_store, tenant_id):
-    """Owner read-only attribution/outcome screens (promotions attribution spine; no spend input)."""
+def _revenue_text(op, arg, now, timed):
+    """Owner read-only attribution/outcome screens, using the authenticated business scope."""
 
-    adm = projection.flow_rows(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
-    bkg = projection.flow_rows(event_store, tenant_id=tenant_id, event_type="bookings@v1")
+    adm, bkg = timed("business_admin@v1"), timed("bookings@v1")
     win = {"occurred_from": now - 30 * 86_400_000, "occurred_to": now + 1}
     if op == "outcomes":
         rows = pm.outcomes(adm, bkg, outcome_type=arg if arg in ("payment", "refund", "booking") else "", limit=15)
@@ -646,8 +677,6 @@ def _revenue_text(op, arg, now, event_store, tenant_id):
 
 def _visual(body, effects, env, facts, arg, done, *, now_ms: int = 0, event_store=None):
     """/visual Название [| стиль [| формат]] or /visual Название | style x: YandexART via executor."""
-    from application.business_flows import event_landing as el
-    from application.business_flows import visual_creatives as vc
 
     title, cmd, val = vc.parse_command(arg)
     st = vc.replay(facts("event_series@v1"))
@@ -710,8 +739,6 @@ _ad_media.register_media_provider("yandexart", _yandexart_media_adapter)
 
 def _visual_publish(body, facts, arg, done):
     """Separate explicit owner confirmation, never a side effect of generation."""
-    from application.business_flows import event_series as es
-    from application.business_flows import visual_creatives as vc
 
     if not _ad_media.media_gen_enabled(_ad_media.media_gen_operator_env(env_str)):
         return done("🔒 Публикация сгенерированных изображений выключена оператором.")
@@ -737,32 +764,6 @@ def _visual_publish(body, facts, arg, done):
         {"step": "batch", "facts": events} if events else None
     )
     return done(f"✅ Изображение привязано к событию, ревизия {asset['revision']}.", change)
-
-
-def partner_ai_draft(arg, known, settings, body, effects, env, *, send):
-    """Owner-initiated partner draft using the same scoped sales AI consent."""
-    ref, sep, incoming = (x.strip() for x in arg.partition("|"))
-    if ref not in known or not sep or not incoming:
-        return send("Формат: /partner_ai ID | сообщение партнёра")
-    provider = env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
-    try:
-        mode = sa.egress_permit(settings, provider)
-        clean, redacted = sa.prepare_text(incoming, mode=mode)
-    except PermissionError as exc:
-        return send(f"🔒 {exc}")
-    system = ("Ты помощник владельца бизнеса по партнёрствам. Подготовь один краткий "
-              "вежливый черновик ответа на русском языке. Никогда не обещай деньги, "
-              "процент, скидку, публикацию или заключение сделки. Не утверждай, "
-              "что цена одобрена. Если спрашивают о цене, запроси точные условия "
-              "и скажи, что решение принимает владелец. Не выдумывай факты.")
-    result = effects.marketing_llm_complete(decision_id=str(env.decision.decision_id),
-        correlation_id=str(env.decision.correlation_id), admin_id=str(body.get("user_id") or "owner"),
-        system=system, user=f"Кандидат: {known[ref].name[:120]}\nВходящее сообщение: {clean[:1000]}")
-    if not isinstance(result, dict) or not result.get("ok"):
-        return send("⚠️ ИИ-провайдер недоступен. Письмо не отправлено.")
-    draft_text = str(result.get("text") or "").strip()[:2500]
-    return send(("🤖 Черновик ответа партнёру (НЕ отправлен):\\n\\n" + draft_text
-                 + ("\\n\\nКонтакты скрыты перед ИИ." if redacted else "")) if draft_text else "⚠️ ИИ не вернул текст.")
 
 
 def _sales_ai(send, body, effects, st, arg, *, decision, tenant_id, event_store, lead_idempotency_path=None, authorized):
@@ -915,78 +916,48 @@ def notification_preferences(*, settings_gateway, tenant_id: str, user_id: str, 
     ]}
 
 
-def partner_quote_flow(op, arg, facts, known, partner_markup, *, tenant_id, event_store, user_id, done):
-    if op in {"quote", "quotes", "approve_quote", "reject_quote"}:
-        from application.business_flows import partners as ct
-        try:
-            if op == "quote":
-                # /partner_quote partner_id | amount_in_kopecks | RUB | deliverables
-                items = [item.strip() for item in arg.split("|", 3)]
-                if len(items) != 4:
-                    raise ValueError("format: /partner_quote ID | копейки | RUB | условия")
-                if items[0] not in known:
-                    raise LookupError("partner_not_found")
-                change = ct.create_quote(*items)
-                if change["quote_id"] in ct.quote_states(facts):
-                    change = None
-                    text = "ℹ️ Это предложение уже зарегистрировано. /partner_quotes"
-                else:
-                    text = ("🧾 Черновик цены сохранён. Это не договор и не разрешение платежа. "
-                            "Для внутреннего одобрения: /partner_approve " + change["quote_id"])
-            elif op == "quotes":
-                quotes = ct.quote_states(facts)
-                change = None
-                if arg and (not arg.isascii() or not arg.isdecimal() or len(arg) > 8):
-                    raise ValueError("partner_quotes_page_invalid")
-                offset = max(0, int(arg or "1") - 1)
-                rendered = [ct.format_quote(q) for q in reversed(tuple(quotes.values()))]
-                lines = []
-                for item in rendered[offset:]:
-                    if len("\n".join(lines + [item])) > 3400:
-                        break
-                    lines.append(item)
-                next_page = offset + len(lines) + 1
-                visible_quotes = list(reversed(tuple(quotes.values())))[offset: offset + len(lines)]
-                pending_ids = [q["quote_id"] for q in visible_quotes
-                               if q["status"] == "pending_owner_approval"][:3]
-                if pending_ids:
-                    partner_markup = {"inline_keyboard": [
-                        [{"text": "✅ Утвердить " + qid[3:11],
-                          "callback_data": "cp:partner:approve:" + qid},
-                         {"text": "❌ Отклонить " + qid[3:11],
-                          "callback_data": "cp:partner:reject:" + qid}]
-                        for qid in pending_ids
-                    ] + partner_markup["inline_keyboard"]}
-                text = ("🧾 Коммерческие предложения:\n"
-                        + ("\n".join(lines) or "Пока нет. /partner_quote ID | копейки | RUB | условия")
-                        + "\nЛимит одобрений: /setting partner_budget_limit_minor.rub = СУММА_В_КОПЕЙКАХ")
-                if next_page <= len(rendered):
-                    text += f"\nСледующая страница: /partner_quotes {next_page}"
-            else:
-                # Approval is for the exact immutable quote revision (quote_id).
-                # Only the canonical owner action records the decision; callback
-                # presentation never authorizes it. Enforce the internal budget
-                # before accepting a new approval.
-                budget_evidence = {}
-                if op == "approve_quote":
-                    current = ct.quote_states(facts).get(arg)
-                    if current is None:
-                        raise LookupError("partner_quote_not_found")
-                    if current["status"] == "pending_owner_approval":
-                        from application.business_flows import admin as admin_flows
+def _landing(body, effects, env, facts, slots, arg, done, *, tz):
+    """/landing Название [| раздел | текст | theme x | publish | reset | ai] over event_series@v1 facts."""
 
-                        settings = admin_flows.replay(projection.flow_payloads(
-                            event_store, tenant_id=tenant_id, event_type="business_admin@v1"
-                        )).settings
-                        budget_evidence = ct.budget_check(facts, settings, arg)
-                change = ct.decision(facts, arg, approve=op == "approve_quote")
-                if change and budget_evidence:
-                    change = {**change, **budget_evidence,
-                              "approved_by": user_id,
-                              "quote_revision": arg}
-                text = ("✅ Внутреннее согласование записано. Контрагенту не отправлено; "
-                        "оплата и договор не оформлены." if op == "approve_quote"
-                        else "🚫 Предложение отклонено.") if change else "ℹ️ Решение уже учтено."
-            return done(text, change, partner_markup)
-        except (ValueError, LookupError, PermissionError) as exc:
-            return done(f"🤝 Не получилось: {exc}", None, partner_markup)
+    parts = [x.strip() for x in arg.split("|")]
+    title, cmd = parts[0], (parts[1].casefold() if len(parts) > 1 else "")
+    ld = el.replay(facts("event_series@v1")).get(el.key_for(title))
+    prices = ad.replay(facts("business_admin@v1")).prices
+    price = ad.money(*prices[title]) if title in prices else ""
+    ordered = sorted(slots.values(), key=lambda x: x.starts_at_ms)
+    kw = {"price": price, "fmt_slot": lambda s: bk.fmt(s, tz)}
+    if not cmd:
+        return done(el.preview(title, ld, ordered, **kw) + "\n\nПравить: /landing Название | about | текст")
+    if cmd == "publish":
+        ch = el.publish(title, ld)
+        return done("🌐 Лендинг опубликован." if ch else "Эта версия уже опубликована.", ch)
+    if cmd == "reset":
+        return done("↩️ Лендинг снова по шаблону (публикация не изменена).", el.reset(title))
+    if cmd == "theme":
+        return done("🎨 Тема сохранена.", el.set_theme(title, parts[2] if len(parts) > 2 else ""))
+    if cmd == "ai":
+        provider = env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
+        if provider not in sa.RUSSIAN_PROVIDERS:
+            return done("🔒 ИИ-тексты доступны только с YandexGPT или GigaChat (LLM_PROVIDER).")
+        system, user = el.ai_prompt(title, el.effective(title, ld, ordered, **kw))
+        dec = env.decision
+        out = effects.marketing_llm_complete(
+            decision_id=str(dec.decision_id),
+            correlation_id=str(dec.correlation_id),
+            admin_id=str(body.get("user_id") or "owner"),
+            system=system,
+            user=user,
+        )
+        if not (isinstance(out, dict) and out.get("ok")):
+            return done("⚠️ ИИ сейчас недоступен, попробуйте позже.")
+        drafted = el.parse_ai(str(out.get("text") or ""))
+        sent = None
+        for sec, text in drafted.items():
+            sent = done(
+                f"🤖 Черновик раздела «{el.SECTION_LABELS[sec]}» сохранён (не опубликован).",
+                el.update_section(title, sec, text),
+            )
+        return sent
+    return done(
+        "✏️ Раздел сохранён (не опубликован).", el.update_section(title, cmd, parts[2] if len(parts) > 2 else "")
+    )

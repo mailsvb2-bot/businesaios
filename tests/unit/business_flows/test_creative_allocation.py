@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from application.business_flows import yandex_growth as yg
+from application.business_flows import creative_winner as yg
 
 
 def _arm(v, leads, bookings, bps):

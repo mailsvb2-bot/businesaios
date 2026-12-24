@@ -106,6 +106,10 @@ class PostgresSnapshotStore:
         value = row.get("canonical_bytes")
         return None if value is None else bytes(value)
 
+    def delete(self, snapshot_id: str) -> None:
+        self._db.execute("DELETE FROM snapshots WHERE snapshot_id=%s", (str(snapshot_id),))
+        self._db.commit()
+
     def ping(self) -> bool:
         try:
             return self._db.fetchone("SELECT 1 AS ok;") is not None

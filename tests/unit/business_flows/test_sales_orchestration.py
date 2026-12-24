@@ -5,61 +5,35 @@ from application.business_flows import sales as sl
 from application.business_flows import sales_orchestration as so
 
 STEPS = [ld.Step("s1", 1, "diagnostic", "Диагностика", 0.3), ld.Step("s2", 2, "audit", "Аудит", 0.8)]
+CALM = {"confidence": 0.9, "purchase_readiness": 0.5, "explicit_human_request": False, "sensitive_context": False, "negative_sentiment": False}
 
 
-def state(**kw):
-    return sl.State(leads={"L": sl.Lead("L", "Ann", customer_id="c1", **kw)})
+def lead(**kw):
+    return sl.Lead("L", "Ann", **{"customer_id": "c1", **kw})
 
 
-def test_signal_plan_candidate_and_replay():
-    st = state()
-    out = so.orchestrate(
-        st, lead_id="L", event="contact", dedupe_key="k1", seen=set(), model_confidence=0.9, steps=STEPS
-    )
-    assert out.applied and out.stage == sl.Stage.ENGAGED and out.plan.action_kind == "ask_qualification"
-    assert out.candidate.step_id == "s1" and out.plan.requires_approval
-    payloads = list(out.facts)
-    again = so.orchestrate(
-        st, lead_id="L", event="contact", dedupe_key="k1", seen=so.seen_signals(payloads), model_confidence=0.9
-    )
-    assert not again.applied and again.facts == ()
+def test_calm_question_gets_one_step_and_an_owner_ladder_offer():
+    out = so.advise(lead(stage=sl.Stage.ENGAGED), CALM, STEPS)
+    assert (out["action"], out["handoff"], out["offer"]["step_id"]) == ("ask_qualification", "", "s1")
+    assert so.advise(lead(), CALM, [])["offer"] is None
 
 
-def test_handoff_paths():
-    st = state()
-    low = so.orchestrate(
-        st, lead_id="L", event="contact", dedupe_key="a", seen=set(), model_confidence=0.5, steps=STEPS
-    )
-    assert low.plan.action_kind == "human_handoff" and low.handoff.reason == "low_confidence" and low.candidate is None
-    price = so.orchestrate(
-        st, lead_id="L", event="contact", dedupe_key="b", seen=set(), model_confidence=0.9, pricing_exception=True
-    )
-    assert price.plan.rationale == "handoff:pricing_exception"
-    assert (
-        so.evaluate_handoff(model_confidence=0.9, sensitive_context=True, explicit_human_request=True).severity
-        == "urgent"
-    )
-    assert so.evaluate_handoff(model_confidence=0.9, failed_attempts=2).reason == "repeated_failure"
+@pytest.mark.parametrize(("change", "reason"), [
+    ({"confidence": 0.5}, "low_confidence"), ({"negative_sentiment": True}, "negative_sentiment"), ({"pricing_exception": True}, "pricing_exception"),
+    ({"explicit_human_request": True}, "explicit_request"), ({"explicit_human_request": True, "sensitive_context": True}, "sensitive_context")])
+def test_every_donor_signal_hands_off_without_an_offer(change, reason):
+    out = so.advise(lead(), {**CALM, **change}, STEPS)
+    assert (out["action"], out["handoff"], out["offer"]) == ("human_handoff", reason, None)
+
+
+def test_repeated_failed_deliveries_hand_off_and_bad_numbers_are_refused():
+    assert so.advise(lead(followup_attempts=2), CALM, STEPS)["handoff"] == "repeated_failure"
+    assert so.evaluate_handoff(model_confidence=0.9, sensitive_context=True).severity == "urgent"
     with pytest.raises(ValueError):
         so.evaluate_handoff(model_confidence=float("nan"))
-    with pytest.raises(ValueError):
-        so.bounded_score(float("inf"))
 
 
-def test_approval_gate():
-    st = state()
-    out = so.orchestrate(st, lead_id="L", event="contact", dedupe_key="k", seen=set(), model_confidence=0.9)
-    facts = list(out.facts)
-    with pytest.raises(PermissionError):
-        so.authorize_outbound(facts, st, out.plan.plan_id)
-    facts.append(so.approve_plan(facts, out.plan.plan_id))
-    auth = so.authorize_outbound(facts, st, out.plan.plan_id)
-    assert auth["customer_id"] == "c1" and auth["action_kind"] == "ask_qualification"
-    with pytest.raises(PermissionError):
-        so.authorize_outbound(facts, state(followup_suppressed=True), out.plan.plan_id)
-
-
-def test_closed_lead_noop():
-    assert so.plan_action(sl.Lead("L", "a", stage=sl.Stage.WON), model_confidence=1.0) == ("noop", "lead_is_closed")
+def test_closed_lead_and_opt_out_get_no_action():
+    assert so.advise(lead(stage=sl.Stage.WON), {**CALM, "confidence": 0.1}, STEPS)["action"] == "noop"
+    assert so.advise(lead(followup_suppressed=True), CALM, STEPS)["rationale"] == "no_contact_basis"
     assert so.plan_action(sl.Lead("L", "a"), model_confidence=1.0)[0] == "ask_qualification"
-    assert so.plan_action(sl.Lead("L", "a", customer_id="c"), model_confidence=1.0)[0] == "respond"

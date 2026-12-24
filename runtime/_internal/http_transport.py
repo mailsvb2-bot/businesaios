@@ -247,7 +247,7 @@ def url_with_params(*, url: str, params: dict[str, Any] | None = None) -> str:
         return normalized
     return normalized + ("&" if "?" in normalized else "?") + _urllib_parse().urlencode(items, doseq=True)
 
-def form_urlencode(data: dict[str, Any]) -> bytes:
+def form_body(data: dict[str, Any]) -> bytes:
     """Encode x-www-form-urlencoded payloads inside the sealed HTTP layer.
 
     This keeps urllib usage centralized under runtime/_internal/http_transport.py
@@ -423,7 +423,7 @@ __all__ = [
     "DisabledNetworkTransport",
     "UrllibHttpTransport",
     "build_http_transport",
-    "form_urlencode",
+    "form_body",
     "quote_path_segment",
     "runtime_network_mode",
     "same_origin_url",

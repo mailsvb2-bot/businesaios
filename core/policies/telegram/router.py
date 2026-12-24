@@ -73,7 +73,7 @@ def handle(ctx: TelegramCtx, *, default_price_rub: int, bot_username: str = "", 
     if callback_outcome is not None:
         return callback_outcome
 
-    if ctx.cmd == "/start" and str(ctx.args or "").strip().startswith(("cpa_", "ecv_")):
+    if ctx.cmd == "/start" and str(ctx.args or "").strip().startswith(("cpa_", "ecv_", "cpg_")):
         from core.policies.telegram.routes.business_flow_routes import handle_business_flow_routes
         return handle_business_flow_routes(ctx, user_id=str(user_id))
 

@@ -9,7 +9,6 @@ from execution.market_intelligence_provider_matrix import MarketIntelligenceProv
 from execution.market_intelligence_risk_policy import MarketIntelligenceRiskPolicy
 from execution.market_intelligence_tenancy_scope import MarketIntelligenceTenancyScope
 
-
 CANON_MARKET_INTELLIGENCE_GOVERNANCE = True
 
 
@@ -22,7 +21,7 @@ class MarketIntelligenceGovernance:
     max_metadata_value_length: int = 1024
     restricted_providers: tuple[str, ...] = field(default_factory=tuple)
     allowed_metadata_keys: tuple[str, ...] = field(default_factory=lambda: (
-        'category', 'country', 'currency', 'domain', 'keyword', 'language', 'page', 'segment', 'sort', 'tag', 'topic'
+        'category', 'country', 'currency', 'domain', 'keyword', 'language', 'page', 'segment', 'sort', 'tag', 'topic', 'schedule_occurrence'
     ))
     forbidden_metadata_keys: tuple[str, ...] = field(default_factory=lambda: (
         'authorization', 'cookie', 'password', 'secret', 'token', 'x-api-key'
@@ -66,7 +65,12 @@ class MarketIntelligenceGovernance:
             raise ValueError('query exceeds governance max length')
         if scoped_request.subject_url and len(scoped_request.subject_url) > int(self.max_subject_url_length):
             raise ValueError('subject_url exceeds governance max length')
-        self._validate_metadata(scoped_request.metadata)
+        metadata = dict(scoped_request.metadata or {})
+        if 'business_id' in metadata:
+            if tenancy_scope is None or not tenancy_scope.business_id or metadata['business_id'] != tenancy_scope.business_id:
+                raise ValueError('verified business scope required')
+            metadata.pop('business_id')
+        self._validate_metadata(metadata)
         risk = self.risk_policy.assess(scoped_request)
         self.approval_gate.ensure_allowed(tenant_id=scoped_request.tenant_id, risk=risk)
         return scoped_request, risk

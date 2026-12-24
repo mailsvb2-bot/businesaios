@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import base64
 from datetime import UTC, datetime
 
@@ -21,15 +20,6 @@ def _att(**kw):
     return {"attendance": {**base, **kw}}
 
 
-class _Gw:
-    def __init__(self, result):
-        self.result, self.calls = result, 0
-
-    async def invoke_universal_conference(self, *, method, request):
-        self.calls += 1
-        return {"result": self.result}
-
-
 def _state(status="xp_activated", bound="cust-1"):
     facts = [{"step": "xp_provisioned", "connector_id": "c1", "product_key": "ucr", "display_name": "UCR",
               "secret_ref": "vault:xp.c1"}, {"step": status, "connector_id": "c1"},
@@ -38,9 +28,9 @@ def _state(status="xp_activated", bound="cust-1"):
 
 
 def _sync(st, result, **kw):
-    return asyncio.run(pilot.sync_ucr_attendance_pilot(
+    return pilot.attendance_evidence(
         st, connector_id="c1", customer_id=kw.get("customer", "cust-1"), customer_ref="ref-1", canonical_request=REQ,
-        observation_key="k", gateway=_Gw(result), received=NOW))  # fmt: skip
+        observation_key="k", result=result, received=NOW)  # fmt: skip
 
 
 def test_helpers_match_donor():

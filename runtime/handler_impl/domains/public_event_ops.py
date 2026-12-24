@@ -7,20 +7,22 @@ effect ``ensure_customer_identity``; reminder links are issued only for CRM-proj
 
 from __future__ import annotations
 
-import os
-from datetime import UTC, datetime, timedelta
+import logging
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 from application.business_flows import ad_media as am
-from application.business_flows import ad_spend_guard as sg
+from application.business_flows import admin as ad
 from application.business_flows import event_series as es
 from application.business_flows import visual_creatives as vc
 
-OWNER_EVENTS = frozenset({"pub_set_offer", "pub_limits", "pub_message", "pub_send", "pub_create", "pub_list", "pub_live", "pub_target", "pub_cancel", "pub_cancel_yes"})
+LOGGER = logging.getLogger(__name__)
+
+OWNER_EVENTS = frozenset({"pub_set_offer", "pub_paid", "pub_limits", "pub_message", "pub_send", "pub_notices", "pub_create", "pub_list", "pub_live", "pub_target", "pub_schedule", "pub_session_set", "pub_session_remove", "pub_cancel", "pub_cancel_yes"})
 PUB_OPS = OWNER_EVENTS | {"pub_offer", "pub_offers", "pub_allow", "pub_revoke", "pub_register", "pub_links", "pub_verify", "pub_room", "pub_leave", "pub_leave_yes"}
 # Real ad spend, business retirement and video: every op is owner-only (route flag) and OFF by default (dry run + event).
-SPEND_OPS = frozenset({"spend_sync", "spend_prepare", "spend_consent", "spend_launch", "spend_stop", "spend_status", "spend_process",
+SPEND_OPS = frozenset({"spend_sync", "spend_prepare", "spend_consent", "spend_launch", "spend_stop", "spend_status", "spend_process", "spend_guard",
                        "goal_preview", "retire", "retire_confirm", "retire_cancel", "restore", "video", "event_ads"})
 VISUAL_OPS = frozenset({"asset_set", "asset_show", "asset_send", "brand", "studio", "studio_note", "stage_visual", "gen", "content_mode"})
 MEDIA_OPS = frozenset({"email_connect", "email_verify",
@@ -71,12 +73,29 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     payloads = facts("event_series@v1")
     b = pe.replay(payloads)
     business, subject = str(body.get("business_id") or ""), f"{platform}:{user_id}"
+    verified_customer_id = None
+    if platform not in ec.PLATFORMS:
+        from application.business_autonomy.provider_messaging_binding import PRIVATE_EVENT_RECIPIENTS
+        from contracts.messaging_channels import private_event_recipient
+        from crm.customer_registry import CustomerRegistry
+        account = str(body.get("provider_account_id") or "")
+        if op in OWNER_EVENTS or platform not in PRIVATE_EVENT_RECIPIENTS or not business or not private_event_recipient(platform, user_id, account) or not account:
+            return {"ok": False, "status": "blocked", "reason": "event_private_channel_unverified_or_unsupported"}
+        verified_customer_id = CustomerRegistry.active_identity_owner(event_store, tenant_id=tenant_id, business_id=business,
+            channel=platform, external_subject=user_id, provider_account_id=account)
+        if not verified_customer_id:
+            return done("Не удалось подтвердить Ваш аккаунт в этом бизнесе. Обратитесь к владельцу.")
+        subject = pe.verified_registration_subject(platform, business, account, user_id)
+        if op == "pub_verify":
+            return done("Подключение автоматических напоминаний в этом канале пока недоступно.")
 
     def authorized(actor, scope):
         return consent.organizer_allowed(event_store, tenant_id, actor, scope)
 
     if op in OWNER_EVENTS and not authorized(user_id, business):
         return done("Недостаточно прав для управления событием. Выберите бизнес через /sales_business.")
+    if op == "pub_notices":
+        return _event_notices(body, effects, env, payloads, business, now, done)
     if op == "pub_list":
         rows = [[(e.title[:45], f"pev:live:{e.slug}")] for e in b.events.values()
                 if e.creator == user_id and e.business_id == business and e.status == "published"]
@@ -109,28 +128,58 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
         event = pe.by_slug(b, slug)
         if business and event.business_id != business:
             return done("Событие недоступно в этом бизнесе.")
-        if any(r.event_id == event.event_id and r.status == "registered" and
-               r.registered_by == subject for r in b.registrations.values()):
-            return done("ℹ️ Вы уже зарегистрированы.")
-        fact, _token = pe.register(b, slug=slug, name=name, email=email, consent=True, now=now)
-        if fact is None:
-            return done("ℹ️ Вы уже зарегистрированы.")
-        fact = {**fact, "registered_by": subject}  # owner of /event_links for this registration
-        result = done("✅ Регистрация сохранена.", fact, [[("Войти", f"pev:room:{slug}"), ("Отменить регистрацию", f"pev:leave:{slug}")]])
-        if not (result.get("ok") or result.get("event_recorded")):
-            return result
-        b = pe.replay([*payloads, fact])
-        actor = {"member_id": event.creator} if authorized(event.creator, event.business_id) else None
-        business_id = event.business_id or tenant_id
+        if event.status != "published":
+            return done("Событие отменено.")
+        prior = [r for r in b.registrations.values() if r.event_id == event.event_id and r.status == "registered" and r.registered_by == subject]
+        if len(prior) > 1:
+            return done("Нужна проверка регистрации организатором.")
+        if prior:
+            reg = prior[0]
+            if not pe.registration_email_matches(reg, email):
+                return done("Вы уже зарегистрированы. Для восстановления введите тот же email.")
+            if verified_customer_id and reg.customer_id not in {None, verified_customer_id}:
+                return done("Регистрация изменилась. Обратитесь к организатору.")
+            if reg.customer_id:
+                return done("ℹ️ Вы уже зарегистрированы.", rows=[[('Напоминания', f"pev:links:{slug}"), ('Войти', f"pev:room:{slug}")]])
+            registration_id = reg.registration_id
+        else:
+            fact, _token = pe.register(b, slug=slug, name=name, email=email, consent=True, now=now)
+            if fact is None:
+                return done("Не удалось подтвердить новую регистрацию. Обратитесь к организатору.")
+            fact = {**fact, "registered_by": subject}
+            registration_id = fact["registration_id"]
+            result = done("✅ Регистрация сохранена.", fact, [[("Войти", f"pev:room:{slug}"), ("Отменить регистрацию", f"pev:leave:{slug}")]])
+            if not result.get("event_recorded"):
+                return result
+        # Never construct ownership from the optimistic local fact. Re-read the canonical
+        # stored registration (also covers a lost reply or a concurrent registration attempt).
+        b = pe.replay(facts("event_series@v1"))
+        reg = b.registrations.get(registration_id)
+        current = b.events.get(event.event_id)
+        if not (reg and current and current.status == "published" and reg.status == "registered" and
+                reg.event_id == current.event_id and current.business_id == event.business_id and reg.registered_by == subject and pe.registration_email_matches(reg, email)
+                and (not verified_customer_id or reg.customer_id in {None, verified_customer_id})):
+            return done("Регистрация изменилась. Обратитесь к организатору.")
+        if reg.customer_id:
+            return done("ℹ️ Вы уже зарегистрированы.", rows=[[('Напоминания', f"pev:links:{slug}"), ('Войти', f"pev:room:{slug}")]])
+        actor = {"member_id": current.creator} if authorized(current.creator, current.business_id) else None
+        business_id = current.business_id or tenant_id
         try:
-            cid, cf = pe.attach_registration_to_customer(_ExecutorCrm(effects, env), b, fact["registration_id"],
+            cid, cf = pe.attach_registration_to_customer(_ExecutorCrm(effects, env), b, registration_id,
                                                          tenant_id=tenant_id, business_id=business_id,
-                                                         email=email, actor=actor)
+                                                         email=email, actor=actor, verified_customer_id=verified_customer_id)
         except LookupError as exc:
-            return done(f"ℹ️ Карточка клиента не создана ({exc}); регистрация действует.")
+            return done(f"ℹ️ Карточка клиента не создана ({exc}); регистрация действует. Повторите /event_register с тем же email.")
         if not cid:
             return done("ℹ️ Карточка клиента не создана: нет активного сотрудника; регистрация действует.")
-        return done("👤 Клиент привязан к регистрации. Напоминания в мессенджер: /event_links " + slug, cf[0],
+        latest = pe.replay(facts("event_series@v1"))
+        checked, current_event = latest.registrations.get(registration_id), latest.events.get(current.event_id)
+        if verified_customer_id and CustomerRegistry.active_identity_owner(event_store, tenant_id=tenant_id, business_id=business, channel=platform, external_subject=user_id, provider_account_id=account) != verified_customer_id:
+            return done("Регистрация изменилась. Обратитесь к организатору.")
+        if not checked or not current_event or checked.status != "registered" or checked.registered_by != subject or current_event.status != "published" or checked.customer_id not in {None, cid}:
+            return done("Регистрация изменилась. Обратитесь к организатору.")
+        detail = f"Вход: /event_room {slug}. Автоматические напоминания пока недоступны." if verified_customer_id else "Напоминания в мессенджер: /event_links " + slug
+        return done("👤 Клиент привязан к регистрации. " + detail, cf[0] if not checked.customer_id else None,
                     [[("Напоминания", f"pev:links:{slug}"), ("Предложения", f"pev:offers:{slug}")]])
     if op == "pub_verify":
         active = {k: r for k, r in b.registrations.items() if (e := b.events.get(r.event_id)) and e.status == "published"
@@ -147,11 +196,16 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     if op in OWNER_EVENTS:
         if ev.creator != user_id or ev.business_id != business:
             return done("Управление доступно только создателю события.")
+        if op in {"pub_schedule", "pub_session_set", "pub_session_remove"}:
+            return done(*eo.schedule_editor(payloads, ev, op, target.strip(), now=now))
         if op == "pub_limits":
             return done(*consent.campaign_controls(payloads, ev, target.strip()))
         if op == "pub_set_offer":
             change = pe.set_offer(ev, target)
             return done("Ссылка на предложение обновлена." if change["offer_url"] else "Предложение убрано.", change)
+        if op == "pub_paid":  # slug | payment reference from /pay
+            text, fs = consent.event_payment(payloads, ev, ad.replay(facts("business_admin@v1")).payments, target, now=now)
+            return done(text, {"step": "batch", "facts": fs} if fs else None)
         if op in {"pub_message", "pub_send"}:
             return _campaign(ev, op, target.strip(), payloads, now_ms, effects, env, tenant_id, facts, done, authorized)
         if op == "pub_target":
@@ -161,6 +215,7 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
         if op == "pub_live":
             from application.public_site.event_landing_registry import web_funnel
             text, rows = eo.owner_screen(payloads, ev, consent.funnel(payloads, ev.event_id))
+            text += consent.sources_text(payloads, ev.event_id, business_id=business)
             web = web_funnel(event_store, tenant_id, business, ev.event_id, webinar_only=True)
             if web["active"] or web["cancelled"]:
                 text += (f"\nЗаявки с сайта — {web['active']}, отменено — {web['cancelled']}. "
@@ -171,13 +226,32 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
         return done(f"Отменить событие «{ev.title}» для всех?", rows=[[("Да, отменить", f"pev:cancel_yes:{ev.slug}"), ("Назад", f"pev:live:{ev.slug}")]])
     regs = [r for r in b.registrations.values() if r.event_id == ev.event_id and r.status == "registered"
             and r.registered_by == subject]
-    if len(regs) != 1:
+    if len(regs) != 1 or verified_customer_id and regs[0].customer_id != verified_customer_id:
         return done(f"На событие нет вашей привязанной регистрации. /event_register {ev.slug} | имя | email")
     reg, = regs
+    if verified_customer_id and op in {"pub_links", "pub_allow"}:
+        return done(f"Автоматические напоминания и предложения в этом канале пока недоступны. Вход: /event_room {ev.slug}")
+    room_customer = verified_customer_id
+    if op in {"pub_room", "pub_offer"} and platform in {"telegram", "vk", "max"} and body.get("provider_account_id"):
+        from crm.customer_registry import CustomerRegistry
+        account = str(body["provider_account_id"])
+        room_customer = CustomerRegistry.active_identity_owner(event_store, tenant_id=tenant_id, business_id=business,
+            channel=platform, external_subject=user_id, provider_account_id=account)
+        if not room_customer or not reg.customer_id:
+            return done("Не удалось подтвердить Ваш аккаунт в этом бизнесе.")
+        body["_booking_native"] = True
     if op == "pub_offer":
         if not ev.offer_url or target.strip() != ev.offer_stamp:
             return done("Предложение недоступно или изменилось.")
-        return done(f"Предложение · {ev.title}\n{ev.offer_url}", consent.mark(reg.registration_id, "offer_clicked"))
+        if room_customer:
+            body["_event_participant_room"] = {"account": account, "customer_id": room_customer,
+                "registration_id": reg.registration_id, "offer_stamp": ev.offer_stamp}
+        return done(eo.participant_offer_text(ev), consent.mark(reg.registration_id, "offer_clicked"))
+    if verified_customer_id and op == "pub_offers":
+        rows = [[("Отозвать по всем каналам", f"pev:revoke:{ev.slug}")]]
+        if ev.offer_url and ev.status == "published":
+            rows.insert(0, [("Открыть предложение", f"pev:offer:{ev.slug}:{ev.offer_stamp}")])
+        return done("Предложения по запросу. Автоматические рассылки в этом канале недоступны.", rows=rows)
     if op in {"pub_offers", "pub_allow", "pub_revoke"}:
         return done(*consent.preference(b, payloads, reg, platform, op, target.strip(), now))
     if op == "pub_leave":
@@ -187,6 +261,9 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     if op == "pub_room":
         if not eo.join_ready(payloads, ev.event_id) or pe.is_managed(ev):
             return done("Ссылка для входа пока недоступна.")
+        if room_customer:
+            body["_event_participant_room"] = {"account": account, "customer_id": room_customer, "registration_id": reg.registration_id,
+                                               "schedule_revision": ev.schedule_revision}
         return done(eo.live_text(eo.live_snapshot(payloads, ev.slug)), consent.mark(reg.registration_id, "join_clicked"))
     if op == "pub_links":
         if not reg.customer_id:
@@ -197,6 +274,33 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
         rows = "\n".join(f"{p}: /event_verify {ec.PREFIX}{t}" for p, t in tokens.items())
         return done(f"🔗 Ссылки для напоминаний (1 час, одноразовые):\n{rows}", ch)
     raise ValueError("unknown op")
+
+
+def _event_notices(body, effects, env, history, business, now, done):
+    """Reminders and schedule changes for registered participants; every attempt is recorded and never repeated blindly."""
+    from application.business_flows.event_notifications import due_event_notices
+    from runtime.handler_impl.domains.admin_ops import _card_outcome
+
+    due, sent, pending = due_event_notices(history, business_id=business, now=now), 0, 0
+    for n in due:
+        channel, peer = n["channel"], n["recipient"]
+        route = {"_event_notice": {"key": n["key"]}, "_provider_native": {"chat_id": ""} if channel == "max" else {"peer_id": peer}}
+        try:
+            out = effects.send_message(**_ids(body, env), business_id=business, channel=channel, user_id=peer, text=n["text"],
+                                       channel_policy=None, track_payload=route if channel != "telegram" else None)
+            outcome = _card_outcome(delivery=out, ok=True)
+            mode = (out.get("meta") or {}).get("mode") if isinstance(out, dict) else ""
+            state = "sent" if outcome["ok"] else "pending" if mode in {"approval_required", "in_progress", "queued", "accepted"} else ""
+        except OSError:  # the message may have left: never send it twice
+            outcome, state = {"ok": False}, "unknown"
+        body.setdefault("_scheduled_deliveries", []).append(outcome)
+        if not state:
+            continue  # refused before sending: the next run tries again
+        sent, pending = sent + (state == "sent"), pending + (state != "sent")
+        effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id, user_id=str(body["user_id"]),
+                            event_type="event_series@v1", payload={"step": "event_notice", "state": state, "tenant_id": str(body["tenant_id"]),
+                            "business_id": business, **{k: n[k] for k in ("key", "event_id", "registration_id", "kind", "channel")}})
+    return done(f"⏰ Извещения о мероприятиях: отправлено {sent} из {len(due)}. Ожидают согласования или доставки — {pending}.")
 
 
 def _campaign(ev, op, target, history, now, effects, env, tenant, facts, done, authorized):
@@ -261,19 +365,47 @@ def _ids(body: dict[str, Any], env: Any) -> dict[str, str]:
             "tenant_id": str(body["tenant_id"])}
 
 
+def _owner_reference(value: str) -> bool:
+    """A stored file, an https address or a Telegram file id. Never a path on the server: it would be read and sent out."""
+    from urllib.parse import urlsplit
+
+    from application.business_flows.media_library import is_reference
+
+    ref = str(value or "")
+    if is_reference(ref):
+        return True
+    if any(c.isspace() or ord(c) < 32 for c in ref) or not 0 < len(ref) <= 2048 or "\\" in ref:
+        return False
+    if "/" not in ref and "." not in ref and ":" not in ref:
+        return True
+    url = urlsplit(ref)
+    return url.scheme == "https" and bool(url.hostname) and url.port != 0 and "@" not in url.netloc
+
+
+def participant_visual(body: dict[str, Any], effects: Any, env: Any, message: dict[str, Any]) -> None:
+    """The picture goes right before its text. The text is the message itself, so a failed picture never holds it back."""
+    send, ref, peer = getattr(effects, "send_photo", None), str(message.get("visual") or ""), str(message["to"])
+    if not ref or not callable(send) or not peer.isdecimal() or not _owner_reference(ref):
+        return
+    try:
+        out = send(**_ids(body, env), business_id=str(body.get("business_id") or body["tenant_id"]), user_id=peer, path=ref, caption=None, channel="telegram")
+    except (OSError, RuntimeError, ValueError):
+        LOGGER.warning("event visual was not sent", exc_info=True, extra={"key": message["key"]})
+        return
+    if not isinstance(out, dict) or not out.get("ok"):
+        LOGGER.warning("event visual was not sent", extra={"key": message["key"], "error": str((out or {}).get("meta") or "")[:200]})
+
+
 def _asset_send(body, effects, env, done, asset, caption, ids):
     """Owner preview of a stored visual. The photo effect is executor-owned and a dry run until the flag is on."""
     if asset is None:
         raise ValueError("визуал не найден: /event_asset ev | stage | slot | image | ref")
-    if asset["kind"] != "image":
-        from urllib.parse import urlsplit
-        ref = asset["media_reference"]
-        url = urlsplit(ref)
-        if (url.scheme == "https" and url.hostname and url.port != 0 and "@" not in url.netloc and "\\" not in ref
-                and not any(c.isspace() or ord(c) < 32 for c in ref) and len(ref) <= 2048):
-            return done(f"🎬 Предпросмотр видео · ревизия {asset['revision']}\n{ref}")
-        return done("ℹ️ Видео хранится как ссылка; отправка видеофайла в чат не подключена (нет исполнителя send_video). "
-                    "Создать ролик: /event_video событие | описание.")
+    ref = str(asset["media_reference"])
+    if asset["source"] != "generated" and not _owner_reference(ref):
+        return done("ℹ️ Этот визуал сохранён в старом виде. Пришлите файл с подписью /event_asset код | этап | место.")
+    if asset["kind"] != "image" and not ref.startswith("media:"):
+        return done(f"🎬 Предпросмотр видео · ревизия {asset['revision']}\n{ref}" if ref.startswith("https://") else
+                    "ℹ️ Пришлите ролик с подписью /event_asset код | этап | место. Создать ролик: /event_video событие | описание.")
     send = getattr(effects, "send_photo", None)
     if send is None:
         return done("🔒 Отправка фото недоступна в этом исполнителе.")
@@ -285,7 +417,7 @@ def _asset_send(body, effects, env, done, asset, caption, ids):
         return done("⚠️ Фото не отправлено: " + str((out or {}).get("reason") or "ошибка доставки"))
     if out.get("status") == "dry_run":
         return done("🔒 Отправка фото выключена (BAI_PHOTO_DELIVERY_ENABLED): показал бы это изображение, но ничего не ушло.")
-    return done("🖼 Изображение отправлено.")
+    return done("🖼 Изображение отправлено." if asset["kind"] == "image" else "🎬 Ролик отправлен.")
 
 
 def _gen_submit(gens, member, rid, now_ms, put, send):
@@ -417,17 +549,109 @@ def _email_op(op, arg, *, body, effects, env, facts, done, now_ms, put):
         _, fs = nc.verify_and_activate_email_smtp(conns, arg.strip(), lambda c: _probe(probe, c, body, env))
         return put("✅ SMTP принят, подключение активно.", fs)
     cid, to, subject, text = (x.strip() for x in (arg.split("|") + ["", "", "", ""])[:4])  # email_test
-    target = None if not (to and subject and text) else es_target(conns, cid, to)
+    target = conns.get(cid) if to and subject and text and es_target(conns, cid, to) else None
     if target is None:
         raise ValueError("формат: /email_test conn_id | кому | тема | текст (подключение должно быть активным)")
     if not env_bool(EMAIL_ENV, False):
         return put(f"🔒 Отправка писем выключена ({EMAIL_ENV}): письмо «{subject}» для {to} записано, но не отправлено.",
                    [{"step": "email_dry_run", "connection_id": cid, "to": to, "subject": subject}])
-    out = effects.send_message(**_ids(body, env), user_id=to, text=text, subject=subject, channel="email",
-                               business_id=str(body.get("business_id") or body["tenant_id"]))
-    sent = not (isinstance(out, dict) and out.get("ok") is False)
+    sent = _smtp_send(effects, target, body, env, to=to, subject=subject, text=text)
     return put("📨 Письмо передано исполнителю." if sent else "⚠️ Письмо не отправлено.",
                [{"step": "email_sent", "connection_id": cid, "to": to, "subject": subject}] if sent else [])
+
+
+def _smtp_send(effects, conn, body, env, *, to, subject, text) -> bool:
+    """One letter from the business's own verified mailbox, through the executor."""
+    out = effects.email_smtp_send(**_ids(body, env), host=conn.host, port=conn.port, security=conn.security, connection_id=conn.id,
+                                  username_ref=conn.username_ref, password_ref=conn.password_ref, sender_email=conn.sender_email,
+                                  recipient=to, subject=subject, text=text)
+    return isinstance(out, dict) and out.get("ok") is True
+
+
+def send_business_email(body, effects, env, event_store, *, to, subject, text) -> tuple[bool, str]:
+    from application.business_flows import native_channels as nc
+    from application.business_flows.projection import flow_payloads
+    from runtime.platform.config.env_flags import env_bool
+
+    conns = [c for c in nc.email_replay(flow_payloads(event_store, tenant_id=body["tenant_id"], event_type="event_series@v1",
+                                                      business_id=str(body.get("business_id") or "") or None)).values() if c.status == "active"]
+    if len(conns) != 1:
+        return False, "📧 Нужна одна активная почта бизнеса: /email_connect, затем /email_verify"
+    if not env_bool(EMAIL_ENV, False):
+        return False, f"🔒 Отправка писем выключена ({EMAIL_ENV}): письмо не отправлено."
+    ok = _smtp_send(effects, conns[0], body, env, to=nc.normalize_email(to), subject=subject, text=text)
+    return ok, "📨 Письмо отправлено партнёру." if ok else "⚠️ Письмо не отправлено."
+
+
+def business_page_url(body) -> str:
+    from application.business_flows.native_channels import public_origin_ready
+    from application.business_flows.public_business_entry import entry_url, public_web_base
+
+    base, business = public_web_base(), str(body.get("business_id") or "")
+    return entry_url(public_base_url=base, business_id=business) if business and public_origin_ready(base) else ""
+
+
+def web_lead(body, effects, env, *, event_store, now_ms: int):
+    """Website form -> canonical customer + one inbound lead. Nobody is messaged: the owner sees it in /leads."""
+    from application.business_flows import public_business_entry as entry
+    from application.business_flows.projection import flow_rows
+    from application.organization.registry import active_businesses
+    from contracts.action_budget import SCHEDULED_INTERNAL_ONLY
+    from contracts.customer import CustomerIdentityConflict
+    from crm.customer_registry import CustomerRegistry
+
+    tenant_id, business_id = str(body["tenant_id"]), str(body.get("business_id") or "")
+    if business_id not in active_businesses(event_store, tenant_id=tenant_id):
+        return {"ok": False, "status": "rejected", "reason": "public_business_unavailable"}
+    rows = flow_rows(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1", business_id=business_id)
+    if sum(p.get("surface") == "public_business_entry" and now_ms - ts < 86_400_000 for ts, p in rows) >= entry.DAILY_LEAD_LIMIT:
+        return {"ok": False, "status": "rejected", "reason": "public_business_daily_limit"}
+    crm, scope = _ExecutorCrm(effects, env), {"tenant_id": tenant_id, "business_id": business_id}
+
+    def ensure(*, customer_id, **identity):
+        if customer_id is None:
+            return crm.ensure_customer_identity(**scope, **identity).customer.customer_id
+        crm.attach_identity(customer_id=customer_id, **scope, **identity)
+        return customer_id
+
+    try:
+        fact = entry.capture_lead([p for _, p in rows], business_id=business_id, form=entry.clean_form({**dict(body.get("form") or {}), "consent": "yes"}),
+                                  find_customer=lambda ch, s: CustomerRegistry.active_identity_owner(event_store, channel=ch, external_subject=s, **scope),
+                                  ensure_customer=ensure)
+    except (ValueError, PermissionError, LookupError, CustomerIdentityConflict) as exc:
+        return {"ok": False, "status": "rejected", "reason": f"public_lead_{type(exc).__name__}"}
+    if fact is None:
+        return {"ok": True, "status": SCHEDULED_INTERNAL_ONLY}
+    saved = effects.track_event(decision_id=str(env.decision.decision_id), correlation_id=str(env.decision.correlation_id), user_id=str(body["user_id"]),
+                               event_type="sales_pipeline@v1", payload={**fact, **scope, "user_id": str(body["user_id"])})
+    return {"ok": bool((saved or {}).get("ok")), "status": SCHEDULED_INTERNAL_ONLY}
+
+
+def read_ucr_attendance(effects, body, env, *, conference: str, participant: str) -> dict[str, Any]:
+    from application.business_flows.public_events import ucr_conference_integration_id
+    from interfaces.ucr.gateway import UcrGatewayConfigurationError
+
+    try:
+        integration = ucr_conference_integration_id()
+    except UcrGatewayConfigurationError:
+        return {"ok": False, "reason": "ucr_not_configured"}
+    return dict(effects.read_conference_attendance(**_ids(body, env), conference_ref=conference, external_user_id=participant,
+                                                   integration_id=integration) or {})
+
+
+def ucr_attendance(effects, body, env, slot, arg, *, now_ms):
+    from interfaces.ucr.attendance import attendance_fact, parse_attendance_observation
+
+    parts = arg.split()
+    if slot is None or len(parts) != 3:
+        raise ValueError("формат: /attendance N ucr conference_id participant_id")
+    read = read_ucr_attendance(effects, body, env, conference=parts[1], participant=parts[2])
+    if not read.get("ok"):
+        return "🔒 Сервер конференций выключен или не настроен: посещаемость не проверена.", None
+    fact = attendance_fact(parse_attendance_observation(canonical_request=read["request"], result=read["result"],
+                                                        observation_key=f"ucr:{parts[1]}", current_head=None), slot, now_ms=now_ms)
+    return ("⏳ Клиент ещё на встрече: отметка появится после выхода." if fact is None else
+            "🧾 Сервер конференций подтвердил: " + ("был на встрече" if fact["status"] == "attended" else "не пришёл")), fact
 
 
 def _probe(probe: Any, conn: Any, body: dict[str, Any], env: Any) -> None:
@@ -488,7 +712,7 @@ def _adproject_op(arg, *, body, effects, env, facts, done, now_ms, put):
     if verb == "show":
         rows = [[(label, f"eap:p:{v.id}:{v.revision}:{fmt}") for label, fmt in group] for group in (
             (("Квадрат", "square"), ("Лента", "feed")), (("История", "story"), ("Горизонтальный", "landscape"))
-        )] if v.kind == "image" and v.source_job_id else []
+        )] + [[("🖼 В объявление", f"eap:ad:{v.id}")]] if v.kind == "image" and v.source_job_id else []
         hint = "Предпросмотр без публикации" if rows else f"Источник из студии — /adproject bind {v.id} | код задачи"
         return put(f"🎨 Проект {v.id}: {v.status}, r{v.revision}, источник: {v.source_job_id or '—'}\n{v.headline}\n{v.body}\n"
                    f"{v.cta} · {v.layout} · {v.font_preset} · {' '.join(v.brand().values())}\n"
@@ -602,19 +826,35 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
                 if not arg.partition(" ")[2].strip():
                     raise ValueError("Добавьте уточнение после номера заявки")
                 arg = "@note " + arg
-            return put(*vc.studio_screen(payloads, member, business, arg, now_ms))
+            from runtime.handler_impl.domains.user_ops import owner_chat
+
+            return put(*vc.studio_screen(payloads, member, business, arg, now_ms, owner_chat(body, effects, env)))
         if op == "brand":
             def discover_site(**kwargs):
                 return effects.discover_visual_brand(**_ids(body, env), user_id=member, business_id=business, **kwargs)
             return done(*brand_discovery.brand_screen(history, business, member, arg, discover_site=discover_site))
         if op in SPEND_OPS:
-            return spend_op(op, arg, body=body, effects=effects, env=env, payloads=payloads, put=put, now_ms=now_ms)
+            from runtime.handler_impl.domains.ad_spend_ops import spend_op
+
+            return spend_op(op, arg, body=body, effects=effects, env=env, payloads=payloads, put=put, now_ms=now_ms, facts=facts,
+                            event_store=event_store, reread=lambda: es.expand(facts("event_series@v1")))
         if op in {"asset_set", "asset_show", "asset_send"}:  # ev | stage | slot [| kind | media_reference]
             p = _parts(arg, 3)
             ev, stage, slot = p[:3]
             if op == "asset_set":
+                if attachment := body.get("attachment"):
+                    from runtime.handler_impl.domains.user_ops import store_owner_media, sweep_media
+
+                    es.get_asset(st, ev, stage, slot)
+                    if stage not in es.CONTENT_STAGES or len(p) != 3:
+                        raise ValueError("подпись к файлу: /event_asset код | этап | место")
+                    kept = store_owner_media(body, effects, env, business_id=business or tenant, attachment=attachment)
+                    p += [kept["kind"], kept["reference"]]
+                    sweep_media(event_store, tenant_id=tenant, business_id=business or tenant)
                 if len(p) < 5:
-                    raise ValueError("формат: /event_asset ev | stage | slot | image|video | ссылка_на_файл")
+                    raise ValueError("пришлите файл с подписью /event_asset код | этап | место или укажите ссылку: … | image|video | https://…")
+                if not _owner_reference(p[4]):
+                    raise ValueError("нужен файл с подписью или ссылка https://")
                 a, fs = es.set_asset_reference(st, event_id=ev, stage=stage, slot_key=slot, kind=p[3],
                                                media_reference=p[4], source="owner")
                 return put(f"🖼 Визуал сохранён (ревизия {a['revision']}).", fs)
@@ -624,7 +864,8 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
             return _asset_send(body, effects, env, done, a, None, _ids(body, env))
         if op == "content_mode":  # ev | stage | text|text_with_image|text_in_image
             ev, stage, mode = _parts(arg, 3)[:3]
-            if mode == "text_with_video" and vc.video_generation_mode() != "motion":
+            own_clip = any(k[:2] == (ev, stage) and a["kind"] == "video" for k, a in st.assets.items())
+            if mode == "text_with_video" and not own_clip and vc.video_generation_mode() != "motion":
                 raise ValueError(f"видео выключено: включите {vc.VIDEO_ENV} (только российский провайдер yandexart_motion)")
             ch = es.set_content_mode(ev, stage, mode)
             hint = f"\n/event_visual_prep {ev} | {stage} | m1 | Заголовок | Текст" if mode in {"text_with_image", "text_in_image"} else ""
@@ -675,308 +916,4 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
         return done(f"⚠️ Не получилось: {exc}")
 
 
-class _ExecutorAdProvider:
-    """AdProviderPort-shaped adapter over the executor effect. Credentials live in the executor transport (env:/vault:
-    refs resolved there); nothing here ever sees a token. A dry run maps to ProviderReadError/{"dry_run": True}."""
-
-    def __init__(self, effects: Any, body: dict[str, Any], env: Any) -> None:
-        self._fx, self._body, self._env = effects, body, env
-
-    def _act(self, action: str, params: dict[str, Any], key: str = "") -> dict[str, Any]:
-        return self._fx.ad_provider_action(**_ids(self._body, self._env), user_id=str(self._body["user_id"]), action=action,
-                                           params=params, idempotency_key=key)
-
-    def _checked(self, out: dict[str, Any]) -> dict[str, Any]:
-
-        if not isinstance(out, dict):
-            out = {}
-        if out.get("status") == "dry_run":
-            raise sg.ProviderReadError("provider_dry_run")
-        if not out.get("ok"):
-            if out.get("status") in {"unconfigured", "refused"}:  # never retried: nothing was sent
-                raise sg.SpendInvariantViolation(str(out.get("error") or out.get("status")))
-            raise sg.ProviderReadError(str(out.get("error") or "provider_error")[:60])
-        return dict(out.get("result") or {})
-
-    def refresh(self, bundle: Any) -> dict[str, str]:
-        return dict(bundle)
-
-    def read_budget(self, access_token: str, *, campaign_id: str, report_date: str, now: Any) -> Any:
-
-        r = self._checked(self._act("read_budget", {"campaign_id": campaign_id, "report_date": report_date}))
-        names = ("external_account_id", "external_campaign_id", "currency", "strategy", "report_date")
-        try:
-            return sg.BudgetReadout(**{k: str(r[k]) for k in names},
-                                    **{k: int(r.get(k) or 0) for k in ("available_budget_minor", "spent_today_minor",
-                                                                      "minimum_weekly_micros")},
-                                    launch_eligible=bool(r.get("launch_eligible", True)))
-        except (KeyError, TypeError, ValueError) as exc:
-            raise sg.ProviderReadError("provider_readout_invalid") from exc
-
-    def list_campaigns(self) -> list[dict[str, str]]:
-
-        result = self._checked(self._act(
-            "list_campaigns", {"business_id": str(self._body.get("business_id") or "")},
-        ))
-        return sg.cabinet_rows(result)
-
-    def _mutate(self, action: str, params: dict[str, Any], key: str) -> dict[str, Any]:
-        out = self._act(action, params, key)
-        return {"dry_run": True, "action": action} if out.get("status") == "dry_run" else self._checked(out)
-
-    def configure_budget(self, access_token: str, *, campaign_id: str, hard_cap_minor: int, daily_cap_minor: int,
-                         idempotency_key: str) -> dict[str, Any]:
-        return self._mutate("configure_budget", {"campaign_id": campaign_id, "hard_cap_minor": hard_cap_minor,
-                                                 "daily_cap_minor": daily_cap_minor}, idempotency_key)
-
-    def moderate_ad(self, access_token: str, *, campaign_id: str, idempotency_key: str) -> dict[str, Any]:
-        return self._mutate("moderate_ad", {"campaign_id": campaign_id}, idempotency_key)
-
-    def suspend_ad(self, access_token: str, *, campaign_id: str, idempotency_key: str) -> dict[str, Any]:
-        return self._mutate("suspend_ad", {"campaign_id": campaign_id}, idempotency_key)
-
-
-def _spend_process(payloads, provider, tz, now, put, text, pre=()):
-    """Run due queue operations (at most 4 per call); every provider mutation is gated by executor flags."""
-
-    recorded: list[dict[str, Any]] = list(pre)
-    for _ in range(4):
-        fs = sg.process_one_operation([*payloads, *recorded], provider, {"access_token": "executor"}, tz=tz, now=now)
-        if not fs:
-            break
-        recorded += fs
-    done_ops = [f for f in recorded if f["step"] == "ad_spend_op_completed"]
-    failed = [f for f in recorded if f["step"] == "ad_spend_op_failed"]
-    note = ("⏳ Очередь пуста." if not (recorded[len(pre):]) else
-            ("🔒 Провайдер в пробном режиме (флаги выключены): ничего не отправлено и не потрачено."
-             if any((f.get("evidence") or {}).get("dry_run") for f in done_ops) else
-             f"✅ Выполнено операций: {len(done_ops)}." if done_ops and not failed else
-             "⚠️ Операция не выполнена: " + ", ".join(sorted({str(f.get("code")) for f in failed})) + ". Ничего не потрачено сверх проверенных лимитов."))
-    return put((text + "\n" if text else "") + note, recorded)
-
-
-def spend_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any, payloads: list[dict[str, Any]], put: Any,
-             now_ms: int) -> Any:
-    """Owner-only spend / retire / video ops. All OFF by default; DecisionCore decides, only the executor acts."""
-    import uuid
-
-    from application.business_flows import admin as ad
-    from application.business_flows import event_consent as ecn
-    from application.business_flows import public_events as pe
-
-    now = datetime.fromtimestamp(now_ms / 1000, tz=UTC)
-    business_id = str(body.get("business_id") or body["tenant_id"])
-    provider = _ExecutorAdProvider(effects, body, env)
-    archived = ad.is_archived(payloads)
-    auths = sg.authorizations_replay(payloads)
-
-    def auth_of(token: str) -> Any:
-        base = auths.get(token.strip())
-        if base is None:
-            raise ValueError("разрешение не найдено: /ad_spend_status")
-        return sg.with_status(payloads, base)
-
-    def refuse_if_archived() -> None:
-        if archived:
-            raise ValueError("бизнес в архиве: расходы на рекламу запрещены (вернуть: /business_restore)")
-
-    def stops(reason: str) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        for a in auths.values():
-            out += sg.revoke_consent(payloads, a, actor_member_id=str(body["user_id"]), now=now) if \
-                sg.consent_status(payloads, a) in {"launching", "active", "stopping"} else []
-        return [{**f, "reason": reason} if f["step"] == "ad_spend_stop_queued" else f for f in out]
-
-    if op == "spend_sync":
-        # One read-only executor op: main's P4-2 cabinet refresh (campaigns + statuses + sync time or access
-        # error) and P3-38 confirmed spend readouts per active authorization. Both default OFF.
-        from config.env_flags import env_bool
-
-        confirmed = env_bool("BAI_CONFIRMED_AD_SPEND_ENABLED", False)
-        if not sg.cabinet_refresh_enabled() and not confirmed:
-            return put("Чтение рекламного кабинета выключено.", [])
-        if not str(body.get("business_id") or "").strip():
-            return put("Выберите бизнес для чтения рекламного кабинета.", [])
-        out, lines = [], []
-        if sg.cabinet_refresh_enabled():
-            try:
-                rows = provider.list_campaigns()
-                out.append(sg.cabinet_fact(business_id=business_id, at=now, rows=rows))
-                lines.append(f"🔄 Кабинет обновлён: кампаний {len(rows)}.")
-            except (sg.ProviderReadError, sg.SpendInvariantViolation) as exc:
-                code = str(getattr(exc, "code", "") or exc)[:60]
-                out.append(sg.cabinet_fact(business_id=business_id, at=now, reason=code))
-                lines.append("⛔ Не удалось обновить рекламный кабинет.")
-        if confirmed:  # P3-38: confirmed ad spend = cabinet readout via the executor provider
-            tz, seen, failed = sg.report_timezone(), [], set()
-            day = sg.provider_report_date(now, tz)
-            for base in auths.values():
-                auth = sg.with_status(payloads, base)
-                if auth.status not in sg.OBSERVABLE:
-                    continue
-                try:
-                    readout = provider.read_budget("executor", campaign_id=auth.external_campaign_id, report_date=day, now=now)
-                    seen.append(sg.observe_spend(auth, readout, decision_id=str(env.decision.decision_id), now=now))
-                except (sg.ProviderReadError, sg.SpendInvariantViolation) as exc:
-                    failed.add(str(getattr(exc, "code", "") or exc)[:60])
-            lines.append((f"📊 Расход из кабинета записан по кампаниям: {len(seen)}." if seen else "ℹ️ Подтверждённых данных из кабинета нет.")
-                         + (" Не прочитано: " + ", ".join(sorted(failed)) if failed else ""))
-            out += seen
-        return put("\n".join(lines), out)
-    if op == "spend_status":
-        rows = sg.consent_view(payloads, auths.values())
-        return put("💳 Разрешения на рекламу:\n" + ("\n".join(
-            f"• {r['authorization_id']}: {r['status']}, лимит {r['hard_cap_minor']}/день {r['daily_cap_minor']} {r['currency']}"
-            for r in rows) or "Пока нет. Подготовить: /ad_spend_prepare") + ("\n📦 Бизнес в архиве." if archived else ""), [])
-    if op == "goal_preview":  # connection | campaign
-        conn, camp = _parts(arg, 2)[:2]
-        pv = sg.preview_goal_spend(provider, {"access_token": "executor"}, connection_id=conn, campaign_id=camp, now=now,
-                                   tz=sg.report_timezone())
-        return put(f"🎯 Предпросмотр (ничего не запущено): жёсткий лимит {pv.recommended_hard_cap_minor}, в день "
-                   f"{pv.recommended_daily_cap_minor} {pv.currency} (доступно {pv.available_budget_minor}).", [])
-    if op == "spend_prepare":  # connection | account | campaign | hard | daily | minutes
-        refuse_if_archived()
-        conn, acct, camp, hard, daily, mins = _parts(arg, 6)[:6]
-        tz = sg.report_timezone()
-        auth, fact = sg.prepare_authorization(
-            provider, {"access_token": "executor"}, business_id=business_id, connection_id=conn, external_account_id=acct,
-            external_campaign_id=camp, hard_cap_minor=int(hard), daily_cap_minor=int(daily),
-            expires_at=now + timedelta(minutes=max(1, min(int(mins), 5))), report_date=sg.provider_report_date(now, tz),
-            tz=tz, now=now)
-        ask = sg.request_consent(payloads, auth, now=now)
-        return put(f"💳 Разрешение {auth.authorization_id} подготовлено: до {auth.hard_cap_minor} (в день {auth.daily_cap_minor}) "
-                   f"{auth.currency}, действует до {auth.expires_at:%H:%M} UTC. Деньги НЕ потрачены.\n"
-                   f"Подтвердить именно эти условия: /ad_spend_consent {auth.authorization_id} | {ask['terms_hash'][:16]}", [fact, ask])
-    if op == "spend_consent":  # authorization | terms_hash_prefix
-        refuse_if_archived()
-        token, prefix = _parts(arg, 2)[:2]
-        auth, shown = auth_of(token), next((f for f in payloads if f.get("step") == "ad_spend_consent_requested"
-                                            and f.get("authorization_id") == token.strip()), None)
-        if shown is None or len(prefix) < 12 or not str(shown["terms_hash"]).startswith(prefix):
-            raise ValueError("хэш условий не совпал: подтверждайте ровно показанные условия")
-        fact = sg.grant_consent(payloads, auth, expected_terms_hash=shown["terms_hash"],
-                                expected_snapshot_hash=shown["snapshot_hash"], receipt_id=str(env.decision.decision_id), now=now)
-        return put(f"✅ Согласие записано. Запуск — отдельным шагом: /ad_spend_launch {auth.authorization_id}", [fact])
-    if op == "spend_launch":
-        refuse_if_archived()
-        auth = auth_of(arg)
-        fact = sg.launch_or_dry_run(payloads, auth, now=now)
-        if fact["step"] == "ad_spend_launch_dry_run":
-            return put(sg.launch_message("dry_run"), [fact])
-        return _spend_process([*payloads, fact], provider, sg.report_timezone(), now, put,
-                              sg.launch_message("queued", sg.op_id(auth.authorization_id, "launch")))
-    if op == "spend_stop":  # always allowed, also when archived
-        auth = auth_of(arg)
-        fs = [] if auth.status in {"stopped", "failed"} else sg.revoke_consent(
-            payloads, auth, actor_member_id=str(body["user_id"]), now=now)
-        if not fs:
-            return put("ℹ️ Разрешение уже отозвано.", [])
-        return _spend_process([*payloads, *fs], provider, sg.report_timezone(), now, put, "🛑 Разрешение отозвано.") \
-            if any(f["step"] == "ad_spend_stop_queued" for f in fs) else put("🛑 Разрешение отозвано.", fs)
-    if op == "spend_process":
-        return _spend_process(payloads, provider, sg.report_timezone(), now, put, "")
-    if op in {"retire", "retire_confirm", "retire_cancel", "restore"}:
-        if op == "retire":
-            name = arg.strip() or ad.replay(payloads).settings.get("business_name", "") or business_id
-            fact, code = ad.retire_request(payloads, name=name, nonce=uuid.uuid4().hex[:8], now=now)
-            return put(ad.retire_confirm_text(name, code), [fact])
-        if op == "retire_confirm":
-            fact = ad.retire_confirm(payloads, code=arg.strip(), now=now)
-            if fact is None:
-                return put("ℹ️ Бизнес уже в архиве.", [])
-            if fact["step"] == "business_retire_dry_run":
-                return put(ad.retire_result_text(ad.retire_status(payloads, now)["name"], dry_run=True), [fact])
-            text = ad.retire_result_text(ad.retire_status(payloads, now)["name"], dry_run=False)
-            stp = stops("business_archived")
-            if not stp:
-                return put(text, [fact])
-            return _spend_process(payloads, provider, sg.report_timezone(), now, put,
-                                  text + "\n🛑 Рекламные разрешения отозваны.", pre=[fact, *stp])
-        fact = (ad.retire_cancel if op == "retire_cancel" else ad.business_restore)(payloads, now)
-        if fact is None:
-            return put("ℹ️ Нечего менять.", [])
-        return put("↩️ Закрытие отменено." if op == "retire_cancel" else "📦➡️ Бизнес возвращён из архива, данные целы.", [fact])
-    if op == "event_ads":  # slug
-        b = pe.replay(payloads)
-        ev = pe.by_slug(b, arg.strip())
-        url = ecn.registration_url(public_base_url=os.environ.get("PUBLIC_BASE_URL", ""), public_slug=ev.slug, source="ads",
-                                   campaign_ref=ev.slug[:40])
-        return put(sg.event_promotion_message(ev.title, url), [])
-    if op == "video":  # event | description
-        refuse_if_archived()
-        ev, prompt = _parts(arg, 2)[:2]
-        frozen = vc.freeze_video_payload(request=prompt, brand_context=f"событие {ev}", preferred_provider="yandexart_motion")
-        key = vc.video_idempotency_key(business_id, frozen)
-        if (prior := vc.video_already_requested(payloads, key)) is not None:
-            return put(f"ℹ️ Ролик уже заказан (задание {prior['job_id'] or '—'}): повторно не отправляю.", [])
-
-        class _Video(vc.VideoProviderPort):
-            def submit(self, *, prompt, aspect_ratio, duration_seconds, preferred_provider, idempotency_key):  # noqa: ANN001
-                out = effects.generate_visual_creative(**_ids(body, env), user_id=str(body["user_id"]), kind="video",
-                                                       prompt=prompt, aspect_ratio=aspect_ratio, duration_seconds=duration_seconds,
-                                                       preferred_provider=preferred_provider, wait_seconds=0)
-                job = out.get("job") or {}
-                return {"ok": bool(out.get("ok")), "status": str(out.get("status") or job.get("status") or ""),
-                        "job_id": str(job.get("id") or ""), "reason": str(out.get("reason") or "")}
-
-        out = vc.create_video_from_frozen_payload(provider_payload_json=frozen, scope_id=business_id, idempotency_key=key,
-                                                  provider=_Video())
-        fact = vc.video_requested_fact(business_id, frozen, out, now_ms=now_ms)
-        return put(f"🔒 Видео выключено ({vc.VIDEO_ENV}): записано как пробный запуск, провайдер не вызывался." if fact["dry_run"]
-                   else f"🎬 Ролик заказан (российский провайдер), задание {out.get('job_id') or '—'}.", [fact])
-    raise ValueError("unknown op")
-
-
-def _landing(body, effects, env, facts, slots, arg, done, *, tz):
-    """/landing Название [| раздел | текст | theme x | publish | reset | ai] over event_series@v1 facts."""
-    from application.business_flows import admin as ad
-    from application.business_flows import bookings as bk
-    from application.business_flows import event_landing as el
-    from application.business_flows import sales_ai as sa
-    from runtime.platform.config.env_flags import env_str
-
-    parts = [x.strip() for x in arg.split("|")]
-    title, cmd = parts[0], (parts[1].casefold() if len(parts) > 1 else "")
-    ld = el.replay(facts("event_series@v1")).get(el.key_for(title))
-    prices = ad.replay(facts("business_admin@v1")).prices
-    price = ad.money(*prices[title]) if title in prices else ""
-    ordered = sorted(slots.values(), key=lambda x: x.starts_at_ms)
-    kw = {"price": price, "fmt_slot": lambda s: bk.fmt(s, tz)}
-    if not cmd:
-        return done(el.preview(title, ld, ordered, **kw) + "\n\nПравить: /landing Название | about | текст")
-    if cmd == "publish":
-        ch = el.publish(title, ld)
-        return done("🌐 Лендинг опубликован." if ch else "Эта версия уже опубликована.", ch)
-    if cmd == "reset":
-        return done("↩️ Лендинг снова по шаблону (публикация не изменена).", el.reset(title))
-    if cmd == "theme":
-        return done("🎨 Тема сохранена.", el.set_theme(title, parts[2] if len(parts) > 2 else ""))
-    if cmd == "ai":
-        provider = env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
-        if provider not in sa.RUSSIAN_PROVIDERS:
-            return done("🔒 ИИ-тексты доступны только с YandexGPT или GigaChat (LLM_PROVIDER).")
-        system, user = el.ai_prompt(title, el.effective(title, ld, ordered, **kw))
-        dec = env.decision
-        out = effects.marketing_llm_complete(
-            decision_id=str(dec.decision_id),
-            correlation_id=str(dec.correlation_id),
-            admin_id=str(body.get("user_id") or "owner"),
-            system=system,
-            user=user,
-        )
-        if not (isinstance(out, dict) and out.get("ok")):
-            return done("⚠️ ИИ сейчас недоступен, попробуйте позже.")
-        drafted = el.parse_ai(str(out.get("text") or ""))
-        sent = None
-        for sec, text in drafted.items():
-            sent = done(
-                f"🤖 Черновик раздела «{el.SECTION_LABELS[sec]}» сохранён (не опубликован).",
-                el.update_section(title, sec, text),
-            )
-        return sent
-    return done(
-        "✏️ Раздел сохранён (не опубликован).", el.update_section(title, cmd, parts[2] if len(parts) > 2 else "")
-    )
-
-
-__all__ = ["MEDIA_OPS", "PUB_OPS", "SPEND_OPS", "media_op", "public_event_op", "spend_op"]
+__all__ = ["MEDIA_OPS", "PUB_OPS", "SPEND_OPS", "media_op", "public_event_op"]

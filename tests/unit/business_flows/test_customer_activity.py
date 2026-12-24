@@ -1,59 +1,33 @@
+"""Customer counters on the owner's KPI screen come from the one customer registry; staff are not customers."""
+from __future__ import annotations
+
 from datetime import UTC, datetime
 
-import pytest
+from crm.customer_registry import CustomerRegistry
+from reliability.idempotency_store import InMemoryIdempotencyStore
+from runtime.handler_impl.domains.admin_ops import render_admin_analytics
+from security.secret_vault import InMemorySecretVault
 
-from application.business_flows import customer_activity as ca
-
-NOW = datetime(2026, 10, 23, 12, tzinfo=UTC)
-CUST = [
-    {
-        "id": "c1",
-        "business_id": "b",
-        "first_contact_at": "2026-10-23T09:00:00Z",
-        "last_contact_at": "2026-10-23T10:00:00Z",
-    },
-    {
-        "id": "c2",
-        "business_id": "b",
-        "first_contact_at": "2026-10-01T09:00:00",
-        "last_contact_at": "2026-10-20T09:00:00",
-    },
-    {"id": "staff", "business_id": "b", "first_contact_at": "2026-10-23T09:00:00Z", "last_contact_at": ""},
-    {"id": "o", "business_id": "other", "first_contact_at": "2026-10-23T09:00:00Z", "last_contact_at": ""},
-]
-IDS = [
-    {"business_id": "b", "customer_id": "c1", "platform": "Telegram", "external_subject": "1", "username": "ann"},
-    {"business_id": "b", "customer_id": "c1", "platform": "vk", "external_subject": "v1"},
-    {
-        "business_id": "b",
-        "customer_id": "c2",
-        "platform": "max",
-        "external_subject": "m",
-        "last_contact_at": "2026-10-23T11:00:00Z",
-    },
-    {"business_id": "b", "customer_id": "staff", "platform": "telegram", "external_subject": "99"},
-]
+DAY = 86_400_000
+NOW = int(datetime(2026, 10, 23, 22, 30, tzinfo=UTC).timestamp() * 1000)  # already 24 October in Moscow
 
 
-def test_tenant_summary_excludes_staff_and_other_tenant():
-    s = ca.tenant_activity("b", CUST, IDS, staff={"b": {"99"}}, now=NOW)
-    assert s.total == 2 and s.new_today == 1 and s.new_7d == 1 and s.active_today == 2
-    assert s.by_platform == {"max": 1, "telegram": 1, "vk": 1}
-    assert s.recent[0].customer_id == "c2" and s.recent[0].last_contact_at == "2026-10-23T11:00:00Z"
-    assert s.recent[1].username == "ann" and s.recent[1].platforms == ("telegram", "vk")
+def test_kpi_counts_customers_by_owner_day_without_staff_archived_or_other_businesses(flow, monkeypatch):
+    monkeypatch.setenv("ADMIN_USER_IDS", "99")
+    monkeypatch.setattr(flow.store, "append_event", flow.store.events.append, raising=False)
+    registry = CustomerRegistry(event_store=flow.store, idempotency_store=InMemoryIdempotencyStore(), pii_vault=InMemorySecretVault())
 
+    def person(subject, at, *, channel="telegram", business="b1"):
+        return registry.ensure_customer_identity(tenant_id="t1", business_id=business, channel=channel, external_subject=subject, occurred_at_ms=at).customer.customer_id
 
-def test_platform_requires_admin_and_excludes_admin_subjects():
-    with pytest.raises(PermissionError):
-        ca.platform_activity(is_platform_admin=False, customers=CUST, identities=IDS, staff={})
-    s = ca.platform_activity(
-        is_platform_admin=True, customers=CUST, identities=IDS, staff={}, admin_subjects={"1"}, now=NOW
-    )
-    assert {r.customer_id for r in s.recent} == {"c2", "staff", "o"}
-
-
-def test_record_contact_only_linked_identity():
-    f = ca.record_customer_contact(IDS, business_id="b", platform="VK", external_subject="v1", at=NOW)
-    assert f["customer_id"] == "c1" and f["at"] == "2026-10-23T12:00:00+00:00"
-    assert ca.record_customer_contact(IDS, business_id="b", platform="vk", external_subject="nope") is None
-    assert ca.parse_dt("bad") is None
+    old = person("1", NOW - 20 * DAY)
+    registry.record_contact(tenant_id="t1", business_id="b1", customer_id=old, channel="telegram", external_subject="1", contact_id="m1", occurred_at_ms=NOW - 60_000)
+    person("v2", NOW - 2 * 3_600_000, channel="vk")  # 23 October in Moscow: not "today"
+    person("99", NOW - 1000)  # the owner
+    person("5", NOW - 1000, business="b2")
+    gone = person("6", NOW - 1000)
+    registry.archive_customer(tenant_id="t1", business_id="b1", customer_id=gone, occurred_at_ms=NOW - 500)
+    got = CustomerRegistry.activity(flow.store, tenant_id="t1", business_id="b1", staff_telegram_ids=["99"], now_ms=NOW)
+    assert got == {"total": 2, "new_today": 0, "new_7d": 1, "active_today": 1, "by_channel": {"telegram": 1, "vk": 1}}
+    text = render_admin_analytics(event_store=flow.store, tenant_id="t1", route="admin:kpi", business_id="b1", now_ms=NOW)
+    assert "Клиентов: 2, новых сегодня 0, за 7 дней 1, писали сегодня 1" in text and "vk: 1" in text

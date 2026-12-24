@@ -131,6 +131,12 @@ class PostgresOutbox:
         )
         self._port.commit()
 
+    def delete_finished(self, decision_id: str) -> None:
+        """Erase one finished message; work still waiting for delivery is never dropped."""
+        assert self._port is not None
+        self._port.execute("DELETE FROM outbox WHERE decision_id=%s AND status NOT IN ('pending','delivering');", (str(decision_id),))
+        self._port.commit()
+
     def schedule_retry(self, decision_id: str, next_attempt_at_ms: int) -> None:
         assert self._port is not None
         row = self._port.fetchone("SELECT retry_count FROM outbox WHERE decision_id=%s LIMIT 1;", (str(decision_id),))
@@ -151,6 +157,25 @@ class PostgresOutbox:
             (str(decision_id),),
         )
         self._port.commit()
+
+    def get(self, decision_id: str) -> dict[str, Any] | None:
+        assert self._port is not None
+        row = self._port.fetchone(
+            "SELECT decision_id, correlation_id, action, payload_json, created_at_ms, status, "
+            "retry_count, next_attempt_at_ms, claimed_at_ms, delivered_at_ms FROM outbox "
+            "WHERE decision_id=%s LIMIT 1;",
+            (str(decision_id),),
+        )
+        if row is None:
+            return None
+        return {
+            "decision_id": row[0], "correlation_id": row[1], "action": row[2],
+            "payload_json": row[3], "created_at_ms": int(row[4]), "status": row[5],
+            "retry_count": int(row[6] or 0),
+            "next_attempt_at_ms": None if row[7] is None else int(row[7]),
+            "claimed_at_ms": None if row[8] is None else int(row[8]),
+            "delivered_at_ms": None if row[9] is None else int(row[9]),
+        }
 
     def status(self, decision_id: str) -> str | None:
         assert self._port is not None

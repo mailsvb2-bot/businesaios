@@ -465,6 +465,8 @@ def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id)
     """Owner catalogue UI. Revisions and all mutations belong to ProgramPublicationRegistry."""
     from hashlib import sha256
 
+    from application.business_flows.media_library import is_reference, links_ready
+
     scope = dict(tenant_id=tenant_id, business_id=business_id)
     key = sha256(f"{decision_id}|{arg}".encode()).hexdigest()
     write = dict(**scope, actor_id=actor, idempotency_key=key)
@@ -506,7 +508,7 @@ def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id)
                     back = [("К программе", f"prg:open:{ref}")]
                     if verb == "remove":
                         return f"Удалить урок «{item['title']}»?", [[("Удалить", f"prg:delete:{ref}:{index+1}"), ("Отмена", f"prg:view:{ref}:{index+1}")]]
-                    text = f"{index+1}. {item['title']}\n{item['content_kind']}\n{item['content_ref']}"
+                    text = f"{index+1}. {item['title']}\n{item['content_kind']}\n{'📎 загруженный файл' if is_reference(item['content_ref']) else item['content_ref']}"
                     for material in item.get("materials", []):
                         text += f"\n+ {material['position']}. {material['title'][:45]} ({material['content_kind']})"
                     moves = [("Назад", "view", index), ("Далее", "view", index+2)]
@@ -564,28 +566,62 @@ def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id)
         text += "\n🔒 Платная программа. Для зачисления требуется подтверждённый доступ."
     blocked = [str(x["position"]) for x in lessons if not programs.supports_lesson_message(x)]
     if blocked:
-        text += "\n⚠️ Для отправки нужен текст или HTTPS-ссылка на каждый материал. Не поддерживается доставка уроков " + ", ".join(blocked)
+        text += "\n⚠️ Для отправки нужен текст, HTTPS-ссылка или файл на каждый материал. Не поддерживается доставка уроков " + ", ".join(blocked)
+        if not links_ready():
+            text += "\nВыдача загруженных файлов не настроена оператором (PUBLIC_BASE_URL и BAI_MEDIA_LINK_SECRET)."
     if lessons and row["status"] != "archived":
         nav.insert(0, [("Открыть уроки", f"prg:view:{row['id']}:{row.get('revision', 1)}:1")])
     if row["status"] != "draft":
         return text + ("\nВ архиве" if row["status"] == "archived" else "\nОпубликовано в каталоге. Рассылка не запускалась."), nav
     ref = f"{row['id']} {row['revision']}"
     text += (f"\nЧерновик · /programs add {ref} | Урок | text | Содержание"
-             f"\n/programs rename {ref} | Название\nВиды материалов — text, link, video, image, document, task, mixed, audio.")
+             f"\n/programs rename {ref} | Название\nВиды материалов — text, link, video, image, document, task, mixed, audio."
+             f"\n📎 Файл до 20 МБ — пришлите его с подписью /programs add {ref} | Название")
     if lessons:
         text += f"\n/programs edit {ref} | 1 | Урок | link | https://example.org\n/programs remove {ref} | 1"
     actions = ([("Опубликовать", "publish")] if lessons else []) + [("В архив", "archive")]
     return text, [[(label, f"prg:{op}:{row['id']}:{row['revision']}") for label, op in actions], *nav]
 
+def customer_order_view(commerce, arg, *, tenant_id, business_id, customer_id, size):
+    from datetime import UTC, datetime
+
+    from application.commerce.phase18_commercial_access import customer_order_page
+    home = [("🧾 Мои заказы", "bk:orders:0"), ("📚 Мои программы", "bk:programs:0"), ("🏠 Кабинет", "bk:home")]
+    scope = dict(tenant_id=tenant_id, business_id=business_id)
+    try:
+        page = arg or "0"
+        if not page.isascii() or not page.isdecimal() or len(page) > 6:
+            raise ValueError("customer_order_page_invalid")
+        page = int(page)
+        purchases, checkout, paid_access = commerce()
+        items, pages = customer_order_page(purchases, checkout, paid_access, **scope, customer_id=customer_id, page=page, size=size)
+    except (ValueError, KeyError, RuntimeError):
+        return "Не удалось проверить заказы. Откройте актуальный список или попробуйте позже.", [home]
+    labels = {"draft": "черновик", "issued": "ожидает оплаты", "partially_paid": "частичная оплата требует сверки",
+              "paid": "оплата требует проверки", "void": "счёт аннулирован", "credited": "сумма скорректирована; возврат требует сверки", "uncollectible": "оплата недоступна"}
+    lines = ["🧾 Мои заказы", "Проверено: " + datetime.now(UTC).strftime("%d.%m.%Y %H:%M UTC")]
+    for row in items:
+        status = "оплата подтверждена" if row["eligible"] and row["verified"] else labels.get(row["invoice_status"], "статус требует проверки")
+        if row["order_status"] == "cancelled":
+            status = "заказ отменён; " + status
+        amount = row["amount_minor"]
+        price = f"{amount} Stars" if row["currency"] == "XTR" else f"{amount//100},{amount%100:02d} ₽"
+        lines.append(f"• {row['title'][:45]} — {price}; {status}")
+    lines.append(f"Страница {page+1}/{pages}" if items else "Заказов пока нет.")
+    nav = [(label, f"bk:orders:{p}") for label, p in (("⬅️ Назад", page-1), ("Вперёд ➡️", page+1)) if 0 <= p < pages]
+    return "\n".join(lines), ([nav] if nav else []) + [home]
+
+
 def customer_program_view(programs, op, arg, *, tenant_id, business_id, channel, external_subject,
-                          completion_enabled, decision_id, recorded_at_ms):
+                          completion_enabled, decision_id, recorded_at_ms, page_size=4, title_limit=200, provider_account_id=None):
     """Render the scoped customer program view using the canonical registry."""
     from uuid import UUID
 
     from contracts.customer import CustomerIdentityConflict
 
     home = [("📚 Мои программы", "bk:programs:0"), ("🏠 Кабинет", "bk:home")]
-    scope = dict(tenant_id=tenant_id, business_id=business_id, channel=channel, external_subject=external_subject)
+    scope = dict(tenant_id=tenant_id, business_id=business_id, channel=channel, external_subject=external_subject,
+                 **({"provider_account_id": provider_account_id} if provider_account_id is not None else {}))
     confirmed = False
     try:
         if op == "programs_list":
@@ -608,14 +644,14 @@ def customer_program_view(programs, op, arg, *, tenant_id, business_id, channel,
                 raise ValueError("program_customer_page_invalid")
             page = int(page_raw)
             if op == "program_complete":
-                current = programs.customer_program_progress(**scope, page=page, enrollment_id=enrollment_id, page_size=4)
+                current = programs.customer_program_progress(**scope, page=page, enrollment_id=enrollment_id, page_size=page_size)
                 candidates = [lesson for lesson in current["lessons"] if lesson["position"] == int(position_raw)]
                 if len(candidates) != 1 or not (candidates[0]["can_complete"] or candidates[0]["status"] == "completed"):
                     raise ValueError("program_customer_selection_stale")
                 programs.complete_customer_lesson(**scope, enrollment_id=enrollment_id, lesson_position=int(position_raw),
                                                   decision_id=decision_id, recorded_at_ms=recorded_at_ms)
                 confirmed = True
-        view = programs.customer_program_progress(**scope, page=page, enrollment_id=enrollment_id, page_size=4)
+        view = programs.customer_program_progress(**scope, page=page, enrollment_id=enrollment_id, page_size=page_size)
     except (ValueError, KeyError, RuntimeError, CustomerIdentityConflict):
         return "Программа или кнопка недоступна. Откройте актуальный список своих программ.", [home]
     rows = []
@@ -626,12 +662,12 @@ def customer_program_view(programs, op, arg, *, tenant_id, business_id, channel,
             return message, [home]
         lines = ["📚 Мои программы"]
         for item in items:
-            lines.append(f"• {item['title']} — {item['completed']}/{item['total']}")
+            lines.append(f"• {item['title'][:title_limit]} — {item['completed']}/{item['total']}")
             rows.append([(item["title"][:45], f"bk:program:{item['id']}:0")])
         prefix = "bk:programs:"
     else:
         item = view["item"]
-        lines = (["✅ Подтверждение учтено."] if confirmed else []) + [f"📖 {item['title']}", f"Пройдено: {item['completed']}/{item['total']}"]
+        lines = (["✅ Подтверждение учтено."] if confirmed else []) + [f"📖 {item['title'][:title_limit]}", f"Пройдено: {item['completed']}/{item['total']}"]
         if not item["free"]:
             lines.append("Платная программа: подтверждение прохождения и доступ проверяет владелец. Здесь показан только прогресс.")
         elif confirmed:
@@ -644,7 +680,7 @@ def customer_program_view(programs, op, arg, *, tenant_id, business_id, channel,
                 lines.append(f"Урок {continuation['lesson_position']} принят площадкой; прохождение ещё не подтверждено.")
         labels = {"pending": "⏳ ожидает отправки", "delivered": "📬 площадка приняла отправку", "completed": "✅ подтверждён"}
         for lesson in view["lessons"]:
-            lines.append(f"{lesson['position']}. {lesson['title']} — {labels[lesson['status']]}")
+            lines.append(f"{lesson['position']}. {lesson['title'][:title_limit]} — {labels[lesson['status']]}")
             if completion_enabled and lesson["can_complete"]:
                 rows.append([(f"✅ Готово · урок {lesson['position']}", f"bk:done:{enrollment_id}:{lesson['position']}:{page}")])
         prefix = f"bk:program:{enrollment_id}:"

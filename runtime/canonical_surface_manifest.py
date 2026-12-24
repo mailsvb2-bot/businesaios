@@ -89,6 +89,12 @@ ALLOWED_NETWORK_PRIMITIVE_IMPORTERS: tuple[str, ...] = (
     "runtime/security/ast_bypass_guard.py",
     "runtime/business_autonomy/provider_http_live_clients.py",
     "runtime/business_autonomy/provider_vendor_transports.py",
+    # Standalone servers: separate containers the application never imports (tests/arch/test_gateway_isolation.py).
+    "gateways/ucr_sidecar/server.py",
+    "gateways/visual_provider/providers.py",
+    "gateways/visual_provider/yandex_iam_token.py",
+    "gateways/visual_provider/yandex_model_catalog.py",
+    "gateways/visual_render/server.py",
 )
 
 ALLOWED_OPERATOR_NETWORK_PROBES: tuple[str, ...] = (

@@ -13,10 +13,13 @@ import json
 import math
 import os
 import re
-from collections.abc import Callable, Iterable, Mapping
+import time
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from shared.env_access import env_bool
@@ -344,7 +347,7 @@ CEILING_ENV = "BAI_AD_SPEND_CEILING_MINOR"
 GOAL_MAX_ENV, GOAL_DAILY_ENV = "BAI_GOAL_MAX_SPEND_MINOR", "BAI_GOAL_DAILY_SPEND_MINOR"
 CONNECTIONS_ENV = "BUSINESAIOS_AD_CONNECTIONS"
 DEFAULT_MAX_SPEND_MINOR, MICROS_PER_MINOR = 10_000, 10_000
-MAX_ATTEMPTS, LEASE_SECONDS = 8, 60
+MAX_ATTEMPTS, LEASE_SECONDS, PROVIDER_LEASE_SECONDS = 8, 60, 300
 _REF = re.compile(r"^(env|vault):[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 @dataclass(frozen=True)
@@ -679,33 +682,56 @@ SPEND_OBSERVED = "ad_spend_observed"  # P3-38: provider-read spend; the only con
 OBSERVABLE = frozenset({"launching", "active", "stopping", "stopped"})
 
 
-def observe_spend(auth: Authorization, readout: BudgetReadout, *, decision_id: str, now: datetime | str | None = None) -> dict[str, Any]:
-    """Executor-side: today's spend read from the ad cabinet for an owner-consented campaign."""
-    if (readout.external_campaign_id != auth.external_campaign_id or readout.currency != auth.currency
-            or readout.external_account_id != auth.consent.external_account_id):
+def observe_spend(auth: Authorization, readout: BudgetReadout | None, *, decision_id: str,
+                  report_date: str | None = None, now: datetime | str | None = None) -> dict[str, Any]:
+    """Record a scoped readout or an explicitly unavailable campaign/day."""
+    day = report_date or (readout.report_date if readout else "")
+    if readout is not None and (readout.external_campaign_id, readout.currency, readout.external_account_id, readout.report_date) != (
+            auth.external_campaign_id, auth.currency, auth.consent.external_account_id, day):
         raise SpendInvariantViolation("provider_readout_scope_mismatch")
-    if type(readout.spent_today_minor) is not int or readout.spent_today_minor < 0 or not readout.report_date:
+    if not day or (readout is not None and (type(readout.spent_today_minor) is not int or readout.spent_today_minor < 0)):
         raise ProviderReadError("provider_readout_invalid")
     return {"step": SPEND_OBSERVED, "source": "provider_read_budget", "authorization_id": auth.authorization_id,
             "business_id": auth.business_id, "external_campaign_id": auth.external_campaign_id,
-            "report_date": readout.report_date, "spent_minor": readout.spent_today_minor, "currency": auth.currency,
+            "external_account_id": auth.consent.external_account_id, "report_date": day,
+            "spent_minor": readout.spent_today_minor if readout is not None else None, "currency": auth.currency,
             "decision_id": str(decision_id), "at": ts(now).isoformat()}
 
 
 def confirmed_spend(payloads: Iterable[dict[str, Any]], *, business_id: str) -> dict[str, Any]:
-    """Latest provider reading per campaign and report day. Owner-entered /ad_stats is never counted."""
-    last: dict[tuple[str, str], dict[str, Any]] = {}
-    for p in payloads:
-        if p.get("step") == SPEND_OBSERVED and p.get("business_id") == business_id:
-            last[(str(p["external_campaign_id"]), str(p["report_date"]))] = p
-    if not last:
+    """Latest scoped provider snapshot; failed refreshes do not silently become zero."""
+    rows = [p for p in payloads if p.get("business_id") == business_id]
+    auths = authorizations_replay(rows)
+    last, known, unbound = {}, {}, False
+    for p in rows:
+        if p.get("step") != SPEND_OBSERVED or p.get("source") != "provider_read_budget":
+            continue
+        auth = auths.get(p.get("authorization_id"))
+        account = p.get("external_account_id") or (auth.consent.external_account_id if auth else None)
+        if not auth or not account or (account, p["external_campaign_id"], p["currency"]) != (
+                auth.consent.external_account_id, auth.external_campaign_id, auth.currency):
+            unbound = True
+            continue
+        key = (account, p["external_campaign_id"], p["report_date"])
+        if key in last and last[key]["currency"] != p["currency"]:
+            unbound = True
+            continue
+        valid = type(p.get("spent_minor")) is int and p["spent_minor"] >= 0
+        if key not in last or ts(p["at"]) > ts(last[key]["at"]) or (ts(p["at"]) == ts(last[key]["at"]) and valid):
+            last[key] = p
+        if valid and (key not in known or ts(p["at"]) >= ts(known[key]["at"])):
+            known[key] = p
+    if not last and not unbound:
         return {"status": "no_confirmed_source"}
     totals: dict[str, int] = {}
-    for p in last.values():
-        totals[p["currency"]] = totals.get(p["currency"], 0) + int(p["spent_minor"])
-    days = sorted(day for _, day in last)
-    return {"status": "confirmed", "source": "provider_read_budget", "totals_minor": totals, "date_from": days[0],
-            "date_to": days[-1], "campaigns": len({c for c, _ in last}), "observed_at": max(str(p["at"]) for p in last.values())}
+    for p in known.values():
+        totals[p["currency"]] = totals.get(p["currency"], 0) + p["spent_minor"]
+    days = sorted(key[2] for key in last)
+    incomplete = unbound or any(last.get(key) != known.get(key) for key in last)
+    return {"status": "incomplete" if incomplete else "confirmed", "source": "provider_read_budget",
+            "totals_minor": totals, "date_from": days[0] if days else None, "date_to": days[-1] if days else None,
+            "campaigns": len({key[:2] for key in last}), "observed_at": max((str(p["at"]) for p in known.values()), default=None),
+            "unavailable_campaign_days": sum(last[key] != known.get(key) for key in last), "unbound_history": unbound}
 
 
 def authorizations_replay(payloads: Iterable[dict[str, Any]]) -> dict[str, Authorization]:
@@ -876,6 +902,33 @@ def process_one_operation(payloads: list[dict[str, Any]], provider: AdProviderPo
                               extra={"outcome_unknown": op.kind == "launch"})
     except (SpendInvariantViolation, ValueError, KeyError) as exc:
         return facts + _fail(op, type(exc).__name__.lower() + ":" + str(exc)[:120], retryable=False, now=t)
+
+
+@contextmanager
+def provider_lease(store: Any, *, tenant_id: str, business_id: str, holder: str, wait_seconds: int = 0) -> Iterator[bool]:
+    """One process at a time changes the spend of a business. A dead holder is replaced when its lease expires."""
+    if not callable(getattr(store, "compare_and_set_setting", None)):
+        raise SpendInvariantViolation("нет атомарного хранилища, провайдер не вызывался")
+    key, mine = f"ad_spend:lease:v1:{business_id}", {}
+
+    def acquire() -> bool:
+        current, now_s = store.get_setting(tenant_id=tenant_id, key=key), int(time.time())
+        if current and int(current["until"]) > now_s:
+            return False
+        mine.update(holder=f"{holder}:{uuid4().hex}", until=now_s + PROVIDER_LEASE_SECONDS)
+        return bool(store.compare_and_set_setting(tenant_id=tenant_id, key=key, expected=current, value=mine))
+
+    held = acquire()
+    for _ in range(wait_seconds):
+        if held:
+            break
+        time.sleep(1)
+        held = acquire()
+    try:
+        yield held
+    finally:
+        if held:
+            store.compare_and_set_setting(tenant_id=tenant_id, key=key, expected=mine, value={"holder": "", "until": 0})
 
 
 # -- owner messages (donor _ad_spend_launch_message / _event_promotion_yandex_message)

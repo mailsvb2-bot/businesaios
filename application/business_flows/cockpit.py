@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from application.business_flows import cockpit_booking as _cb
 from application.business_flows import cockpit_events as _ce
@@ -63,6 +64,8 @@ class Snapshot:
     external_product_facts: list[dict[str, Any]] = field(default_factory=list)
     business_id: str = ""
     viewer_id: int = 0  # Telegram user id of the staff member viewing the cockpit
+    native_ready: bool = False  # VK/MAX webhooks need a public HTTPS address
+    page_url: str = ""  # public page of this business with a lead form
     connections: list[Any] = field(default_factory=list)  # messenger_switching connection rows
     team: dict = field(
         default_factory=dict
@@ -197,7 +200,27 @@ def _screen(parsed: Parsed, s: Snapshot) -> tuple[str, list[list[tuple[str, str]
         body = "\n".join(f"{i}. {x.title}" for i, x in enumerate(s.steps, 1)) or "Ступеней нет. Добавьте: /ladder_add"
         return "🪜 Лестница предложений\n\n" + body, []
     if a in _cs.PARENTS:
-        return _cs.screen(a, parsed.args, s.sales, now_ms=s.now_ms)
+        text, rows = _cs.screen(a, parsed.args, s.sales, now_ms=s.now_ms)
+        if a in ("sales", "sales-lead") and s.sales:
+            from application.business_flows.sales import ordered
+            from application.business_flows.sales_ai import triage_status
+            from shared.env_access import env_str
+            provider = env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
+            leads = [s.sales.leads[parsed.args[0]]] if a == "sales-lead" else ordered(s.sales)
+            facts = [fact for _, fact in s.sales_rows]
+            waiting = []
+            for lead in leads:
+                if status := triage_status(lead, facts, s.external_product_facts, s.business_id or "", provider):
+                    waiting.append((lead, status))
+                    if len(waiting) == PAGE_SIZE:
+                        break
+            if waiting:
+                text += "\n\n🤖 Входящие сообщения для ИИ:\n" + "\n".join(f"• {lead.name}: {status}" for lead, status in waiting)
+                if a == "sales":
+                    shown = {callback for row in rows for _, callback in row}
+                    rows += [[(lead.name[:32], f"cpm:sales-lead:{lead.lead_id}")] for lead, _ in waiting
+                             if f"cpm:sales-lead:{lead.lead_id}" not in shown]
+        return text, rows
     if a in _cb.PARENTS:
         return _cb.screen(a, parsed.args, s.admin, now_ms=s.now_ms, tz=s.timezone_name)
     if a == "growth-now":
@@ -233,6 +256,11 @@ def messengers_screen(s: Snapshot) -> tuple[str, list[list[tuple[str, str]]]]:
 
     body = "\n".join(f"• @{b.username} — {b.status}" for b in s.bots) or "Бот не подключён. Подключить: /connect_bot"
     body += "".join(f"\n• {_PLATFORM_LABEL.get(c['platform'], c['platform'])} — {c['status']}" for c in s.connections)
+    states = {"telegram": [b.status for b in s.bots], **{p: [c["status"] for c in s.connections if c["platform"] == p] for p in ("vk", "max")}}
+    body += "\n\nСостояние каналов\n" + "\n".join(
+        f"• {_PLATFORM_LABEL[p]}: " + ms.AVAILABILITY[ms.availability(x, enabled=p == "telegram" or s.native_ready, ready=p == "telegram" or s.native_ready)]
+        for p, x in states.items())
+    body += f"\n\nСтраница бизнеса с формой заявки: {s.page_url}" if s.page_url else ""
     platforms = ms.available_switches(bots=s.bots, connections=s.connections) if s.viewer_id > 0 else ()
     rows = [[(f"↪️ Перейти в {_PLATFORM_LABEL[p]}", ms.switch_command(s.viewer_id, p))] for p in platforms]
     return "💬 Мессенджеры\n\n" + body, rows
@@ -349,11 +377,13 @@ def _extra_screen(a: str, parsed: Parsed, s: Snapshot) -> tuple[str, list[list[t
             ("💳 Все платежи", "cpm:payments:0"), ("💳 Тарифы ClientPlatform", "sub:menu")
         )
     if a == "services":
+        from application.business_flows.admin import money
+        from application.business_flows.catalog import active_offerings
+
         prices = getattr(adm, "prices", {}) or {}
-        body = (
-            "\n".join(f"• {k} — {v}" for k, v in sorted(prices.items()))
-            or "Цен нет. Добавить: /price Услуга | 1500 RUB"
-        )
+        titles = dict.fromkeys([*(o.title for o in (active_offerings(s.catalog) if s.catalog else ())), *sorted(prices)])
+        body = "\n".join(f"• {x} — {money(*prices[x]) if x in prices else 'цена не задана'}" for x in titles) or (
+            "Услуг нет. Добавить: /offering_add группа | Название | описание\nЦена: /price Услуга | 1500 RUB")
         return "🧾 Услуги и цены\n\n" + body, _rows(("🧾 Цены", "cpm:prices"))
     if a == "settings":
         settings = getattr(adm, "settings", {}) or {}
@@ -466,3 +496,20 @@ def markup(rows: list[list[tuple[str, str]]]) -> dict[str, Any] | None:
     if not rows:
         return None
     return {"inline_keyboard": [[{"text": t, "callback_data": c} for t, c in row] for row in rows]}
+
+
+def mini_app_url(public_base_url: str) -> str:
+    """HTTPS address of the cockpit inside Telegram, or "" while it is switched off."""
+    from config.env_flags import env_bool
+
+    base = urlsplit(str(public_base_url or "").strip().rstrip("/"))
+    if not env_bool("BAI_TELEGRAM_MINI_APP_ENABLED", False) or base.scheme != "https" or not base.hostname or base.username or base.query or base.fragment:
+        return ""
+    return f"{base.geturl()}/clientplatform/cockpit"
+
+
+def with_mini_app(keyboard: dict[str, Any] | None, public_base_url: str) -> dict[str, Any] | None:
+    url = mini_app_url(public_base_url)
+    if not url or not keyboard:
+        return keyboard
+    return {"inline_keyboard": [*keyboard["inline_keyboard"], [{"text": "📱 Открыть кабинет", "web_app": {"url": url}}]]}

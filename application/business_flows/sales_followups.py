@@ -37,6 +37,8 @@ def status(lead: sl.Lead) -> str:
         return "Обращение закрыто."
     if lead.followup_suppressed:
         return "Клиент попросил больше не писать по этому каналу."
+    if lead.followup_route_block in {"booking_conversion", "booking_evidence_unavailable"}:
+        return ("Клиент уже записался. Повторное предложение остановлено." if lead.followup_route_block == "booking_conversion" else "Не удалось сверить записи клиента; отправка заблокирована.") + (" Предыдущая отправка ожидает сверки." if lead.followup_pending_id else "")
     if lead.followup_pending_id:
         return "Предыдущая отправка ожидает сверки; повтор запрещён."
     if lead.followup_route_block:

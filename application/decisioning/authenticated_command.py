@@ -14,10 +14,14 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from application.decisioning.decision_command import DecisionCommand
+from contracts.action_budget import allowed_experiment_command, qualification_draft_requested
+from core.users.read_model import USER_TIMEZONE_SETTING_KEY
 from entrypoints.api.request_context import RequestContext
 from kernel.decisioning.route_contract import EXPECTED_ISSUER_ID, DecisionRouteViolation
+from kernel.world_state import WorldStateV1
 
 CANON_AUTHENTICATED_DECISION_COMMAND_BINDING = True
 CANON_AUTHENTICATED_COMMAND_NO_SELECTION = True
@@ -46,6 +50,30 @@ class AuthenticatedDecisionCommandBinding:
     keyring: Any
     clock_ms: Callable[[], int] = _system_clock_ms
     ttl_ms: int = 5 * 60 * 1000
+    world_state_provider: Callable[[RequestContext, Mapping[str, Any]], WorldStateV1] | None = None
+    snapshot_store: Any | None = None
+
+    def _bind_snapshot(self, *, context: RequestContext, payload: Mapping[str, Any]) -> tuple[str, str] | None:
+        if self.world_state_provider is None and self.snapshot_store is None:
+            return None  # Legacy command binding is not execution evidence.
+        if self.world_state_provider is None or self.snapshot_store is None:
+            raise DecisionRouteViolation("authenticated world owner incomplete")
+        world = self.world_state_provider(context, payload)
+        if not isinstance(world, WorldStateV1):
+            raise DecisionRouteViolation("canonical authenticated world state required")
+        business = str(payload.get("business_id") or "")
+        if (world.tenant_id != payload["tenant_id"] or world.user_id != payload["actor_id"]
+                or str(world.meta.get("business_id") or "") != business):
+            raise DecisionRouteViolation("authenticated world scope mismatch")
+        if not 0 <= int(self.clock_ms()) - world.timestamp_ms <= self.ttl_ms:
+            raise DecisionRouteViolation("authenticated world state stale")
+        raw = world.canonical_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        snapshot_id = f"api-world-{digest}"
+        self.snapshot_store.put(snapshot_id, raw)
+        if self.snapshot_store.get(snapshot_id) != raw:
+            raise DecisionRouteViolation("authenticated world snapshot readback failed")
+        return snapshot_id, digest
 
     def signed_envelope(
         self,
@@ -72,34 +100,118 @@ class AuthenticatedDecisionCommandBinding:
         correlation_id = request_context.normalized_correlation_id()
         request_id = request_context.normalized_request_id()
         command_payload = dict(payload)
-        command_payload.update(
-            {
-                "tenant_id": tenant_id,
-                "actor_id": actor_id,
+        # API proof is carried inside the already-reserved schema metadata
+        # rather than adding arbitrary top-level keys to every action schema.
+        # Neither the caller's claimed actor nor its governance roles are authority.
+        for key in ("subject", "request_id", "correlation_id", "command_source", "role_ids", "run_id"):
+            command_payload.pop(key, None)
+        supplied_meta = command_payload.get("meta")
+        meta = {"source": supplied_meta["source"]} if isinstance(supplied_meta, Mapping) and isinstance(supplied_meta.get("source"), str) else {}
+        meta.update({
+            "actor_id": actor_id,
+            "role_ids": sorted(set(str(role) for role in request_context.metadata.get("principal_roles", ()))),
+            "authenticated_command": {
+                "source": "authenticated_api",
                 "subject": str(request_context.subject or ""),
                 "request_id": request_id,
                 "correlation_id": correlation_id,
-                "action_id": normalized_action_id,
-                "command_source": "authenticated_api",
-            }
-        )
+            },
+        })
+        business = str(request_context.metadata.get("authenticated_business_id") or "").strip()
+        if business:
+            if command_payload.get("business_id") not in (None, "", business):
+                raise DecisionRouteViolation("authenticated business scope mismatch")
+            command_payload["business_id"] = business
+            meta["authenticated_command"]["business_id"] = business
+        command_payload.update({"tenant_id": tenant_id, "actor_id": actor_id,
+                                "action_id": normalized_action_id, "meta": meta})
+        snapshot = self._bind_snapshot(context=request_context, payload=command_payload)
+        issued_at_ms = int(self.clock_ms())
+        snapshot_id, state_hash = snapshot or (request_id, _stable_state_hash(
+            action=normalized_action, payload=command_payload, context=request_context))
         command = DecisionCommand(
             decision_id=f"api-command:{tenant_id}:{normalized_action_id}",
             correlation_id=correlation_id,
             issuer_id=EXPECTED_ISSUER_ID,
             action=normalized_action,
             payload=command_payload,
-            snapshot_id=request_id,
-            state_hash=_stable_state_hash(
-                action=normalized_action,
-                payload=command_payload,
-                context=request_context,
-            ),
+            snapshot_id=snapshot_id,
+            state_hash=state_hash,
             policy_id="authenticated-api-command@v1",
             issued_at_ms=issued_at_ms,
             expires_at_ms=issued_at_ms + max(1, int(self.ttl_ms)),
         )
         return command.to_signed_envelope(self.keyring)
+
+
+def authorize_authenticated_self_setting(decision: Any) -> bool:
+    """Initial API authority for the existing user's own timezone preference.
+    No generic admin or provider actions are admitted by this capability."""
+    body = decision.payload
+    if (decision.policy_id != "authenticated-api-command@v1" or decision.action != "set_user_setting@v1"
+            or body.get("key") != USER_TIMEZONE_SETTING_KEY or body.get("user_id") != body.get("actor_id")
+            or set(body) - {"tenant_id", "business_id", "actor_id", "user_id", "key", "value", "action_id", "idempotency_key", "meta"}):
+        return False
+    meta = body.get("meta") or {}
+    command = meta.get("authenticated_command") or {}
+    if (meta.get("actor_id") != body.get("actor_id") or command.get("source") != "authenticated_api"
+            or body.get("business_id") not in (None, "", command.get("business_id"))):
+        return False
+    try:
+        ZoneInfo(body["value"])
+    except (ZoneInfoNotFoundError, TypeError, ValueError, KeyError):
+        return False
+    return True
+
+
+def durable_experiment_owner(store, tenant, business, actor):
+    from application.organization.registry import active_businesses
+    from core.admin.roles_read_model import role_bindings
+
+    if not (store and tenant and business and actor and business in active_businesses(store, tenant_id=tenant)):
+        return False
+    grants = role_bindings(store, tenant_id=tenant, user_id=actor)
+    return "owner" in grants.get(business, set()) | grants.get("", set())
+
+
+def authorize_authenticated_command(decision, *, event_store=None):
+    if authorize_authenticated_self_setting(decision):
+        return True
+    body = decision.payload
+    meta = body.get("meta") or {}
+    proof = meta.get("authenticated_command") or {}
+    actor, business = body.get("actor_id"), body.get("business_id")
+    return (decision.policy_id == "authenticated-api-command@v1"
+            and allowed_experiment_command(decision.action, body)
+            and actor == meta.get("actor_id") == proof.get("subject") and proof.get("source") == "authenticated_api"
+            and business == proof.get("business_id") and "owner" in meta.get("role_ids", [])
+            and durable_experiment_owner(event_store, body.get("tenant_id"), business, actor))
+
+
+def verify_experiment_draft(store, tenant, business, actor, body, details, *, action="create_experiment@v1"):
+    from core.experiments.repositories.event_store_repository import EventStoreExperimentRepository, plan_fingerprint
+
+    repository = EventStoreExperimentRepository(store, tenant_id=tenant, business_id=business)
+    plan = repository.get(details.get("experiment_id", ""))
+    if action == "discard_experiment_draft@v1":
+        return (plan is not None and plan.experiment_id == body.get("experiment_id") and plan.owner == actor
+                and plan.status.value == details.get("experiment_status") == "discarded"
+                and plan_fingerprint(plan) == details.get("plan_fingerprint")
+                and repository.discard_receipt(plan.experiment_id) == {"actor_id": actor, "expected_plan_fingerprint": body["expected_plan_fingerprint"],
+                    "decision_id": details.get("decision_id"), "correlation_id": details.get("correlation_id")})
+    if plan is not None and qualification_draft_requested(body) and (plan.experiment_id != body.get("experiment_id") or plan.subject_key != body.get("subject_key")
+                or plan.audience_key != body.get("audience_key") or any(plan.metadata.get(k) != v for k, v in body["metadata"].items())
+                or [{"name": v.name, "role": v.role.value, "traffic_share": v.traffic_share} for v in plan.variants] != body["variants"]):
+        return False
+    return (plan is not None and plan.status.value == details.get("experiment_status") == "draft"
+            and plan.metadata.get("decision_id") == details.get("decision_id")
+            and plan.metadata.get("correlation_id") == details.get("correlation_id")
+            and plan.name == body["name"].strip() and plan.hypothesis == body["hypothesis"].strip()
+            and plan.owner == actor and plan_fingerprint(plan) == details.get("plan_fingerprint")
+            and plan.metrics[0].metric_key == body["primary_metric"].strip()
+            and plan.minimum_sample_size == body.get("minimum_sample_size", 100)
+            and plan.duration_days == body.get("duration_days", 14)
+            and plan.overlap_keys == [str(key).strip() for key in body.get("overlap_keys", [])])
 
 
 __all__ = [

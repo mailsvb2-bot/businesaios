@@ -65,7 +65,7 @@ def test_projection_is_idempotent_never_merges_phone_and_feeds_reminder_links():
         ec.consume([fact], {}, token=tokens["telegram"], platform="telegram", external_subject="u", now_ms=1)
 
 
-def test_uuid_callback_tokens_roundtrip():
+def test_donor_business_page_tokens_roundtrip():
     u = str(uuid4())
-    t = cm.uuid_token(u)
-    assert len(t) == 22 and cm.token_uuid(t) == u
+    t = cm.business_token(u)
+    assert len(t) == 22 and cm.resolve_entry(t, ["other", u]) == u

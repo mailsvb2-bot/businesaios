@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
+from core.growth.ads.creative.semantics import semantic_flags
 from shared.env_access import env_bool
 
 CANON_VISUAL_CREATIVES = True
@@ -196,7 +197,7 @@ def freeze_payload(
         raise ValueError("visual_request_required")
     if kind not in {"image", "video"}:
         raise ValueError("visual_kind: image, video")
-    contract = fallback_scene_contract(request=owner, semantic_flags=())
+    contract = fallback_scene_contract(request=owner, semantic_flags=semantic_flags(owner))
     prompt = " ".join(p for p in (owner, _clean(brand_context, 400)) if p)[:1500]
     value: dict[str, object] = {
         "version": 4,
@@ -815,7 +816,7 @@ def direct_aesthetics(
     return cleaned
 
 
-def studio_screen(facts, member, business, arg, now_ms):
+def studio_screen(facts, member, business, arg, now_ms, chat=None):
     """Edit the existing generation receipt. Only /gen submit may leave the workspace."""
     from application.business_flows import brand_discovery as bd
     from application.business_flows import visual_scene as vs
@@ -834,7 +835,7 @@ def studio_screen(facts, member, business, arg, now_ms):
         return "Сначала завершите текущую заявку — /gen show", [], nav
     cmd, _, tail = arg.partition(" ")
     saved = next((f["values"] for f in reversed(facts) if f.get("step") == "studio_style" and f["member_id"] == member), {})
-    changes, note, chosen = [], "", None
+    changes, note, chosen, ideas = [], "", None, ()
     if cmd.startswith("@"):
         rid, _, note = tail.partition(" ")
         previous = gen_get(ledger, member, rid)
@@ -843,6 +844,7 @@ def studio_screen(facts, member, business, arg, now_ms):
             raise ValueError("Откройте актуальную заявку через /studio")
         request, values = previous.request_text, dict(raw["intent"]["style"])
         contract, _, chosen = frozen_scene(previous.provider_payload_json)
+        ideas = tuple(vs.VisualSceneVariant.from_mapping(v) for v in raw["intent"].get("scene_variants") or ())
         action = cmd[1:]
         if action in catalog["quick"]:
             if action in values:
@@ -858,16 +860,18 @@ def studio_screen(facts, member, business, arg, now_ms):
             values = {}
         elif action == "cancel" and previous.status == "prepared":
             return "Черновик отменён.", [{"step": "gen_deleted", "id": rid}], nav
-        elif action not in {"edit", "again", "auto", "note", "styles", "details", "scenes", "v1", "v2", "v3", "v4", "v5"}:
+        elif action not in {"edit", "again", "auto", "note", "styles", "details", "scenes", "ideas", "v1", "v2", "v3", "v4", "v5"}:
             raise ValueError("Неизвестная настройка студии")
         if action != "note":
             note = chosen.user_supplement if chosen else ""
     else:
         request, action = _one_line(arg), "auto"
         values = vs.infer_style(request, saved)
-        flags = ("transformation",) if re.search(r"превраща|становится|до и после|transforms? into", request, re.I) else ()
-        contract = vs.fallback_scene_contract(request=request, semantic_flags=flags)
-    variants = vs.fallback_variants(contract=contract, style=vs.StudioStyle(values))
+        contract = vs.fallback_scene_contract(request=request, semantic_flags=semantic_flags(request))
+    if action == "ideas" and not ideas and chat is not None:  # one request per draft: the answer is kept with it
+        offered = vs.build_visual_scene_variants(request=request, scene_contract=contract, style_intent=vs.StudioStyle(values), client=chat)
+        ideas = offered if offered[0].source == "ai" else ()
+    variants = ideas or vs.fallback_variants(contract=contract, style=vs.StudioStyle(values))
     if action == "auto" or not chosen:
         chosen = vs.recommended_scene_variant(variants)
     elif action == "again":
@@ -880,8 +884,11 @@ def studio_screen(facts, member, business, arg, now_ms):
     summary = vs.style_summary(values)
     brand = bd.prompt_context(bd.load_brand(facts, business))
     payload = _payload(freeze_payload(request=request, kind="image", brand_context=brand))
-    payload["intent"].update(style=values, scene_variant=chosen.to_mapping())
-    prompt = f"{request}. {vs.safe_direction_for_composition(contract, chosen.composition)} {note} Стиль — {summary}."
+    payload["intent"].update(style=values, scene_variant=chosen.to_mapping(), **({"scene_variants": [v.to_mapping() for v in ideas]} if ideas else {}))
+    direction = vs.safe_direction_for_composition(contract, chosen.composition)
+    if chosen.source == "ai" and len(f"{request}{chosen.direction}{note}{summary}") <= 1450:
+        direction = chosen.direction  # the idea together with the same guard
+    prompt = f"{request}. {direction} {note} Стиль — {summary}."
     if len(prompt) > 1500:
         raise ValueError("Сократите описание или уточнение сцены")
     payload["brief"].update(prompt=prompt, scene_contract=contract.to_mapping())
@@ -901,14 +908,16 @@ def studio_screen(facts, member, business, arg, now_ms):
     elif action == "details":
         text += "\nНажимайте на параметр для смены значения."
         rows = [[button(f"{label} · {catalog['options'][k][values.get(k, 'auto')]}", k)] for k, label in catalog["fields"].items()]
-    elif action == "scenes":
+    elif action in {"scenes", "ideas"}:
+        if action == "ideas":
+            text += "\n✨ Идеи предложил ИИ." if ideas else "\nИИ сейчас недоступен (нужен YandexGPT или GigaChat). Готовые сцены:"
         rows = [[button(v.title, v.id)] for v in variants] + [[button("Выбрать автоматически", "auto")]]
     else:
-        rows = [[button("Стиль", "styles"), button("Параметры", "details"), button("5 сцен", "scenes")],
+        rows = [[button("Стиль", "styles"), button("Параметры", "details"), button("5 сцен", "scenes"), button("✨ Идеи ИИ", "ideas")],
                 [button("Запомнить", "save"), button("Сбросить", "reset"), button("Забыть", "forget")],
                 [button("Другой вариант", "again"), button("Отменить", "cancel")],
                 [("Подтвердить генерацию · возможна оплата", f"cpg:submit:{rid}")]]
         text += f"\nУточнить сцену — /studio_note {rid} ваше уточнение\nГенерация ещё не запускалась."
-    if action in {"styles", "details", "scenes"}:
+    if action in {"styles", "details", "scenes", "ideas"}:
         rows.append([button("К предпросмотру", "edit")])
     return text, changes + fs, rows + nav

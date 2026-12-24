@@ -40,6 +40,8 @@ LEGACY_UNITS=(
   businesaios-evolution.service
 )
 OPTIONAL_UNITS=()
+ENABLE_BACKUPS="${ENABLE_BACKUPS:-0}"
+BACKUP_UNITS=(businesaios-backup businesaios-backup-freshness)
 
 if [[ "$ENABLE_TELEGRAM_CONNECTOR" == "1" ]]; then
   OPTIONAL_UNITS+=("$TELEGRAM_CONNECTOR_UNIT")
@@ -438,6 +440,16 @@ done
 # drop-ins are never removed here and are rejected by the production lifecycle.
 install_telegram_egress_profile
 
+if [[ "$ENABLE_BACKUPS" == "1" ]]; then
+  for tool in age curl pg_dump flock; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "[install] ENABLE_BACKUPS=1 requires ${tool}" >&2; exit 1; }
+  done
+  for unit in "${BACKUP_UNITS[@]}"; do
+    run_root install -m 0644 "${APP_DIR}/deploy/systemd/${unit}.service" "${SYSTEMD_DIR}/${unit}.service"
+    run_root install -m 0644 "${APP_DIR}/deploy/systemd/${unit}.timer" "${SYSTEMD_DIR}/${unit}.timer"
+  done
+fi
+
 echo "[install] reloading systemd"
 run_root systemctl daemon-reload
 
@@ -448,6 +460,11 @@ if ((${#OPTIONAL_UNITS[@]})); then
   run_root systemctl enable "${OPTIONAL_UNITS[@]}"
 else
   echo "[install] no polling/streaming connector units requested"
+fi
+
+if [[ "$ENABLE_BACKUPS" == "1" ]]; then
+  echo "[install] enabling encrypted backup timers"
+  run_root systemctl enable --now "${BACKUP_UNITS[@]/%/.timer}"
 fi
 
 if [[ "$START_SERVICES" == "1" ]]; then

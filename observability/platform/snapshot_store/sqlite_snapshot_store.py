@@ -105,6 +105,10 @@ class SqliteSnapshotStore:
         row = self._db.fetchone("SELECT canonical_bytes FROM snapshots WHERE snapshot_id = ?", (str(snapshot_id),))
         return None if row is None or row[0] is None else bytes(row[0])
 
+    def delete(self, snapshot_id: str) -> None:
+        self._db.execute("DELETE FROM snapshots WHERE snapshot_id=?", (str(snapshot_id),))
+        self._db.commit()
+
     def ping(self) -> bool:
         try:
             return self._db.fetchone("SELECT 1") is not None

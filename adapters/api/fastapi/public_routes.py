@@ -160,6 +160,11 @@ def register_public_api_routes(
         else None
     )
 
+    # Optional capability: owner drafts require the canonical store, but
+    # perimeter/owner-session routes also support minimal containers.
+    store_accessor = getattr(dependency_container, "canonical_business_event_store", None)
+    canonical_store = store_accessor() if callable(store_accessor) else None
+    qualification_guard = None
     register_public_core_routes(
         router=router,
         health_handler=health_handler,
@@ -170,6 +175,8 @@ def register_public_api_routes(
         governance_advanced_handlers=governance_advanced_handlers,
         enforce_public_security=enforce_public_security,
         owner_action_draft_projector=owner_action_draft_projector, auth_bundle=auth_bundle,
+        owner_event_store=canonical_store,
+        qualification_draft_guard=lambda tenant, business, payload: bool(qualification_guard and qualification_guard(tenant, business, payload)),
     )
     if dependency_container is not None:
         @router.get('/providers/webhook/{tenant_id}/{business_id}/{provider_key}', tags=['provider-runtime'])
@@ -191,7 +198,7 @@ def register_public_api_routes(
     event_store = None
     event_landing_registry = None
     if dependency_container is not None and getattr(dependency_container, 'api_idempotency_store', None) is not None:
-        event_store = dependency_container.canonical_business_event_store()
+        event_store = canonical_store
         if event_store is not None:
             from application.lead.registry import LeadRegistry as _EventLeadRegistry  # P2-45 canonical inquiry owner
             event_landing_registry = EventLandingRegistry(
@@ -240,7 +247,7 @@ def register_public_api_routes(
         if dependency_container is not None and getattr(dependency_container, "api_idempotency_store", None) is not None:
             # Canonical event/idempotency owners only: never invent an isolated
             # support ledger if the application has no durable Event Spine.
-            support_event_store = dependency_container.canonical_business_event_store()
+            support_event_store = canonical_store
             if support_event_store is not None:
                 register_business_workspace_support_case_routes(
                     router=router, auth_bundle=auth_bundle,
@@ -286,7 +293,11 @@ def register_public_api_routes(
             event_landing_registry.commercial_ingress = CommercialIngressCoordinator(
                 customers=canonical_customers, leads=commercial_purchases.leads,
                 conversations=commercial_context._conversations, messages=commercial_context._messages)
+            from adapters.api.fastapi.business_workspace_commercial_routes import qualification_draft_current
             from application.partner.registry import PartnerRegistry
+
+            def qualification_guard(tenant, business, payload):
+                return qualification_draft_current(commercial_purchases, commercial_checkout, tenant, business, payload)
 
             register_business_workspace_commercial_routes(
                 router=router, auth_bundle=auth_bundle,
@@ -307,6 +318,10 @@ def register_public_api_routes(
                 event_landing_registry=event_landing_registry,
             )
         register_business_workspace_acquisition_routes(router=router, auth_bundle=auth_bundle, event_store=event_store)
+        if event_store is not None:
+            from adapters.api.fastapi.business_workspace_publication_routes import register_publication_calendar
+
+            register_publication_calendar(router=router, auth_bundle=auth_bundle, event_store=event_store)
         if owner_action_draft_projector is not None:
             register_business_workspace_decision_routes(
                 router=router,

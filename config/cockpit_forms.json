@@ -1,0 +1,542 @@
+{
+ "slot": {
+  "title": "Добавить время",
+  "screens": [
+   "bookings",
+   "calendar"
+  ],
+  "command": "/add_slot {when} {minutes} {title}",
+  "fields": [
+   {
+    "name": "when",
+    "label": "Дата и время",
+    "kind": "datetime"
+   },
+   {
+    "name": "minutes",
+    "label": "Минут",
+    "kind": "number"
+   },
+   {
+    "name": "title",
+    "label": "Название",
+    "kind": "text",
+    "max": 120
+   }
+  ]
+ },
+ "slot_move": {
+  "title": "Перенести время",
+  "screens": [
+   "bookings",
+   "calendar"
+  ],
+  "command": "/reschedule_slot {number} {when}",
+  "fields": [
+   {
+    "name": "number",
+    "label": "Номер в списке /slots",
+    "kind": "number"
+   },
+   {
+    "name": "when",
+    "label": "Дата и время",
+    "kind": "datetime"
+   }
+  ]
+ },
+ "slot_edit": {
+  "title": "Изменить время",
+  "screens": [
+   "bookings",
+   "calendar"
+  ],
+  "command": "/edit_slot {number} {minutes} {title}",
+  "fields": [
+   {
+    "name": "number",
+    "label": "Номер в списке /slots",
+    "kind": "number"
+   },
+   {
+    "name": "minutes",
+    "label": "Минут",
+    "kind": "number",
+    "optional": true
+   },
+   {
+    "name": "title",
+    "label": "Новое название",
+    "kind": "text",
+    "optional": true,
+    "max": 120
+   }
+  ]
+ },
+ "lead": {
+  "title": "Новый лид",
+  "screens": [
+   "sales"
+  ],
+  "command": "/lead_add {name} | {source}",
+  "fields": [
+   {
+    "name": "name",
+    "label": "Имя",
+    "kind": "text",
+    "max": 100
+   },
+   {
+    "name": "source",
+    "label": "Откуда пришёл",
+    "kind": "text",
+    "max": 80
+   }
+  ]
+ },
+ "lead_note": {
+  "title": "Заметка",
+  "screens": [
+   "sales-lead",
+   "sales-actions"
+  ],
+  "command": "/lead_note {lead} | {text}",
+  "fields": [
+   {
+    "name": "lead",
+    "label": "Лид",
+    "kind": "screen_arg"
+   },
+   {
+    "name": "text",
+    "label": "Текст",
+    "kind": "textarea",
+    "max": 500
+   }
+  ]
+ },
+ "lead_next": {
+  "title": "Следующий шаг",
+  "screens": [
+   "sales-lead",
+   "sales-actions"
+  ],
+  "command": "/lead_next {lead} | {when} | {text}",
+  "fields": [
+   {
+    "name": "lead",
+    "label": "Лид",
+    "kind": "screen_arg"
+   },
+   {
+    "name": "when",
+    "label": "Дата и время",
+    "kind": "datetime"
+   },
+   {
+    "name": "text",
+    "label": "Что сделать",
+    "kind": "text",
+    "max": 200
+   }
+  ]
+ },
+ "lead_assign": {
+  "title": "Ответственный",
+  "screens": [
+   "sales-lead",
+   "sales-actions"
+  ],
+  "command": "/lead_assign {lead} {member}",
+  "fields": [
+   {
+    "name": "lead",
+    "label": "Лид",
+    "kind": "screen_arg"
+   },
+   {
+    "name": "member",
+    "label": "ID участника (пусто — снять)",
+    "kind": "text",
+    "optional": true,
+    "empty": "-",
+    "max": 40
+   }
+  ]
+ },
+ "price": {
+  "title": "Задать цену",
+  "screens": [
+   "prices",
+   "money"
+  ],
+  "command": "/price {offer} | {amount} {currency}",
+  "fields": [
+   {
+    "name": "offer",
+    "label": "Услуга",
+    "kind": "text",
+    "max": 120
+   },
+   {
+    "name": "amount",
+    "label": "Сумма",
+    "kind": "money"
+   },
+   {
+    "name": "currency",
+    "label": "Валюта",
+    "kind": "select",
+    "options": [
+     [
+      "RUB",
+      "₽"
+     ],
+     [
+      "USD",
+      "$"
+     ],
+     [
+      "EUR",
+      "€"
+     ]
+    ]
+   }
+  ]
+ },
+ "pay": {
+  "title": "Записать оплату",
+  "screens": [
+   "payments",
+   "money"
+  ],
+  "command": "/pay {offer} | {amount} {currency} | {ref}",
+  "fields": [
+   {
+    "name": "offer",
+    "label": "Услуга",
+    "kind": "text",
+    "max": 120
+   },
+   {
+    "name": "amount",
+    "label": "Сумма",
+    "kind": "money"
+   },
+   {
+    "name": "currency",
+    "label": "Валюта",
+    "kind": "select",
+    "options": [
+     [
+      "RUB",
+      "₽"
+     ],
+     [
+      "USD",
+      "$"
+     ],
+     [
+      "EUR",
+      "€"
+     ]
+    ]
+   },
+   {
+    "name": "ref",
+    "label": "Номер платежа",
+    "kind": "text",
+    "max": 80
+   }
+  ]
+ },
+ "refund": {
+  "title": "Записать возврат",
+  "screens": [
+   "payments"
+  ],
+  "command": "/refund {ref} | {amount} | {refund_ref}",
+  "fields": [
+   {
+    "name": "ref",
+    "label": "Номер платежа",
+    "kind": "text",
+    "max": 80
+   },
+   {
+    "name": "amount",
+    "label": "Сумма",
+    "kind": "money"
+   },
+   {
+    "name": "refund_ref",
+    "label": "Номер возврата",
+    "kind": "text",
+    "max": 80
+   }
+  ]
+ },
+ "ladder": {
+  "title": "Добавить ступень",
+  "screens": [
+   "ladder"
+  ],
+  "command": "/ladder_add {kind} | {title} | {price}",
+  "fields": [
+   {
+    "name": "kind",
+    "label": "Вид",
+    "kind": "select",
+    "options": [
+     [
+      "diagnostic",
+      "Диагностика"
+     ],
+     [
+      "audit",
+      "Аудит"
+     ],
+     [
+      "implementation",
+      "Внедрение"
+     ],
+     [
+      "recurring",
+      "Сопровождение"
+     ]
+    ]
+   },
+   {
+    "name": "title",
+    "label": "Название",
+    "kind": "text",
+    "max": 120
+   },
+   {
+    "name": "price",
+    "label": "Готовность клиента от 0 до 1, например 0.3",
+    "kind": "money"
+   }
+  ]
+ },
+ "partner": {
+  "title": "Добавить партнёра",
+  "screens": [
+   "partners"
+  ],
+  "command": "/partner_add {name} | {tags} | {followers} | {basis} | {contact}",
+  "fields": [
+   {
+    "name": "name",
+    "label": "Имя",
+    "kind": "text",
+    "max": 100
+   },
+   {
+    "name": "tags",
+    "label": "Темы через запятую",
+    "kind": "text",
+    "max": 120
+   },
+   {
+    "name": "followers",
+    "label": "Подписчиков",
+    "kind": "number"
+   },
+   {
+    "name": "basis",
+    "label": "Почему можно написать",
+    "kind": "select",
+    "options": [
+     [
+      "existing",
+      "Уже знакомы"
+     ],
+     [
+      "opted_in",
+      "Согласился на сообщения"
+     ],
+     [
+      "public",
+      "Открытый контакт для предложений"
+     ],
+     [
+      "unknown",
+      "Неизвестно"
+     ]
+    ]
+   },
+   {
+    "name": "contact",
+    "label": "Контакт",
+    "kind": "text",
+    "max": 120
+   }
+  ]
+ },
+ "event": {
+  "title": "Новое мероприятие",
+  "screens": [
+   "events"
+  ],
+  "command": "/event_create {title} | {when} | {timezone}",
+  "fields": [
+   {
+    "name": "title",
+    "label": "Название",
+    "kind": "text",
+    "max": 120
+   },
+   {
+    "name": "when",
+    "label": "Дата и время",
+    "kind": "datetime"
+   },
+   {
+    "name": "timezone",
+    "label": "Часовой пояс",
+    "kind": "text",
+    "default": "Europe/Moscow",
+    "max": 60
+   }
+  ]
+ },
+ "post": {
+  "title": "Черновик публикации",
+  "screens": [
+   "content"
+  ],
+  "command": "/post_add {channel} {title} | {text}",
+  "fields": [
+   {
+    "name": "channel",
+    "label": "Где",
+    "kind": "select",
+    "options": [
+     [
+      "telegram",
+      "Telegram"
+     ],
+     [
+      "vk",
+      "ВКонтакте"
+     ],
+     [
+      "max",
+      "MAX"
+     ],
+     [
+      "other",
+      "Другое"
+     ]
+    ]
+   },
+   {
+    "name": "title",
+    "label": "Заголовок",
+    "kind": "text",
+    "max": 120
+   },
+   {
+    "name": "text",
+    "label": "Текст",
+    "kind": "textarea",
+    "max": 3000
+   }
+  ]
+ },
+ "autopilot": {
+  "title": "Автопилот",
+  "screens": [
+   "automation"
+  ],
+  "command": "/autopilot {state}",
+  "fields": [
+   {
+    "name": "state",
+    "label": "Состояние",
+    "kind": "select",
+    "options": [
+     [
+      "on",
+      "Включить"
+     ],
+     [
+      "off",
+      "Выключить"
+     ]
+    ]
+   }
+  ]
+ },
+ "profile": {
+  "title": "О бизнесе",
+  "screens": [
+   "settings"
+  ],
+  "command": "/profile_set {about} | {timezone}",
+  "fields": [
+   {
+    "name": "about",
+    "label": "Описание",
+    "kind": "textarea",
+    "max": 600
+   },
+   {
+    "name": "timezone",
+    "label": "Часовой пояс",
+    "kind": "text",
+    "default": "Europe/Moscow",
+    "max": 60
+   }
+  ]
+ },
+ "offering": {
+  "title": "Добавить услугу",
+  "screens": [
+   "services"
+  ],
+  "command": "/offering_add {format} | {title} | {about}",
+  "fields": [
+   {
+    "name": "format",
+    "label": "Формат",
+    "kind": "select",
+    "options": [
+     [
+      "individual",
+      "Индивидуально"
+     ],
+     [
+      "group",
+      "Группа"
+     ],
+     [
+      "event",
+      "Мероприятие"
+     ],
+     [
+      "online",
+      "Онлайн"
+     ],
+     [
+      "course",
+      "Курс"
+     ]
+    ]
+   },
+   {
+    "name": "title",
+    "label": "Название",
+    "kind": "text",
+    "max": 120
+   },
+   {
+    "name": "about",
+    "label": "Описание",
+    "kind": "textarea",
+    "max": 400
+   }
+  ]
+ }
+}

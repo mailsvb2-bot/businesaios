@@ -10,7 +10,54 @@ class ActionBudget:
     daily_cap: float = 0.0
 
 
+# The scheduled-work policy and the outcome of a run that recorded facts without messaging anyone.
+AUTOMATION_POLICY_ID = "business_automation" + "@v1"
+SCHEDULED_INTERNAL_ONLY = "internal_only"  # outcome of a scheduled run that recorded facts or found nothing to do
+
 # Closed read-only routes exempted from action-budget consumption.
 ADMIN_ANALYTICS_ROUTES = frozenset({
     "admin:segments", "admin:ab", "admin:giftshare", "admin:funnel2", "admin:kpi",
 })
+
+EXPERIMENT_DRAFT_ACTIONS = frozenset({"create_experiment@v1", "discard_experiment_draft@v1"})
+_DRAFT_SCOPE_FIELDS = frozenset({"tenant_id", "business_id", "actor_id", "action_id", "meta", "idempotency_key"})
+EXPERIMENT_DRAFT_FIELDS = _DRAFT_SCOPE_FIELDS | {"draft_only", "name", "hypothesis", "primary_metric", "minimum_sample_size", "duration_days", "overlap_keys"}
+
+# These fields are allowed only as the complete, server-validated qualification proposal.
+QUALIFICATION_DRAFT_FIELDS = frozenset({"experiment_id", "subject_key", "audience_key", "variants", "metadata"})
+
+
+def qualification_draft_requested(payload):
+    return bool(QUALIFICATION_DRAFT_FIELDS & set(payload))
+
+
+def qualification_draft_shape(payload):
+    metadata = payload.get("metadata")
+    fingerprint = metadata.get("historical_cohort_fingerprint", "") if isinstance(metadata, dict) else ""
+    audience = payload.get("audience_key")
+    return (set(payload) >= QUALIFICATION_DRAFT_FIELDS and isinstance(fingerprint, str)
+            and len(fingerprint) == 64 and all(char in "0123456789abcdef" for char in fingerprint)
+            and set(metadata) == {"historical_cohort_fingerprint", "sample_basis"}
+            and metadata["sample_basis"] == "operational_floor_not_power_calculation"
+            and payload.get("experiment_id") == "exp_" + fingerprint[:32]
+            and payload.get("subject_key") == "lead" and isinstance(audience, str) and bool(audience)
+            and payload.get("overlap_keys") == ["lead_qualification:" + audience]
+            and payload.get("primary_metric") == "canonical_lead_verified_capture_30d"
+            and payload.get("duration_days") == 60 and payload.get("minimum_sample_size") == 100
+            and payload.get("variants") == [{"name": "Текущий сценарий", "role": "control", "traffic_share": 0.5},
+                {"name": "Уточнение потребности", "role": "treatment", "traffic_share": 0.5}])
+
+
+def allowed_experiment_draft(payload):
+    if not qualification_draft_requested(payload):
+        return not set(payload) - EXPERIMENT_DRAFT_FIELDS
+    return not set(payload) - EXPERIMENT_DRAFT_FIELDS - QUALIFICATION_DRAFT_FIELDS and qualification_draft_shape(payload)
+
+def allowed_experiment_command(action, payload):
+    if action == "create_experiment@v1":
+        return payload.get("draft_only") is True and allowed_experiment_draft(payload)
+    fingerprint, experiment_id = payload.get("expected_plan_fingerprint"), payload.get("experiment_id")
+    return (action == "discard_experiment_draft@v1" and not set(payload) - _DRAFT_SCOPE_FIELDS - {"experiment_id", "expected_plan_fingerprint", "confirmed_discard"}
+            and payload.get("confirmed_discard") is True and isinstance(experiment_id, str) and experiment_id.startswith("exp_")
+            and len(experiment_id) == 36 and isinstance(fingerprint, str) and len(fingerprint) == 64
+            and all(c in "0123456789abcdef" for c in experiment_id[4:] + fingerprint))

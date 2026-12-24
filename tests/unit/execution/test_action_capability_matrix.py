@@ -21,3 +21,14 @@ def test_internal_execution_token_is_not_reported_as_directly_executable() -> No
     assert capability.routable is False
     assert capability.executable is False
     assert capability.prod_ready is True
+
+
+def test_capability_matrix_reuses_immutable_catalog_descriptor() -> None:
+    from application.capability.action_capability_matrix import ActionCapability
+    from execution.action_catalog import get_action_spec
+    from execution.action_contracts import ActionSpec
+
+    assert ActionCapability is ActionSpec
+    spec = get_action_spec('create_experiment@v1')
+    assert get_action_capability('create_experiment@v1') is spec
+    assert get_action_capability('create_experiment@v1').as_dict() == spec.as_dict()

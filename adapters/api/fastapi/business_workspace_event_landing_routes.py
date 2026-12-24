@@ -67,6 +67,12 @@ def register_business_workspace_event_landing_routes(*, router: APIRouter, auth_
         rows = registrations(request, event_id, 'registration_links')
         return {'event_id': event_id, 'registrations': rows, 'total': len(rows)}
 
+    @router.get('/business-workspace/event-landings/{event_id}/commercial-results', tags=['business-workspace'])
+    async def get_event_commercial_results(event_id: str, request: Request):
+        if not EventLandingRegistry._links_enabled():
+            raise HTTPException(status_code=404, detail='event_registration_links_disabled')
+        return registrations(request, event_id, 'commercial_results')
+
     @router.post('/business-workspace/event-landings/{event_id}/registrations/{registration_id}/attendance', tags=['business-workspace'])
     async def record_event_attendance(event_id: str, registration_id: str, request: Request):
         if not EventLandingRegistry._links_enabled():

@@ -32,9 +32,9 @@ _build_pricing_approval_gate = _build_default_approval_execution_gate
 
 
 
-def build_runtime_services(*, ctx, stack, base, storage, repo_root, model_registry_ctx):
+def build_runtime_services(*, ctx, stack, base, storage, repo_root, model_registry_ctx, event_store=None, explicit_command_only=False):
     ctx.enter(BootPhase.P30_STORES)
-    event_store, ledger, snapshot_store, decision_archive, outbox, payment_outbox = boot_phase_30_durable_stores(stack, base=base, storage=storage)
+    event_store, ledger, snapshot_store, decision_archive, outbox, payment_outbox = boot_phase_30_durable_stores(stack, base=base, storage=storage, event_store=event_store)
     durable_services = {
         'event_store': event_store,
         'ledger': ledger,
@@ -88,7 +88,7 @@ def build_runtime_services(*, ctx, stack, base, storage, repo_root, model_regist
         ctx.set_value(key, value, min_phase=BootPhase.P40_SETTINGS_FLAGS)
 
     ctx.enter(BootPhase.P50_OUTBOUND)
-    telegram_outbound_queue = boot_phase_50_telegram_outbound_queue(settings=settings, event_log=event_log, logging_mod=logging_mod)
+    telegram_outbound_queue = None if explicit_command_only else boot_phase_50_telegram_outbound_queue(settings=settings, event_log=event_log, logging_mod=logging_mod)
     pricing, tenant_id = resolve_tenant_and_pricing(settings)
     outbound_services = {'telegram_outbound_queue': telegram_outbound_queue, 'pricing': pricing, 'tenant_id': tenant_id}
     for key, value in outbound_services.items():

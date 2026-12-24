@@ -150,7 +150,8 @@ def test_scoped_consent_and_actual_inbound_to_owner_draft_button(flow, monkeypat
     handler = partial(handle_sales_pipeline, lead_idempotency_path=str(tmp_path/"lead-idempotency.jsonl"))
     assert "не отправлен клиенту" in flow.run(handler,**payload)[1]
     assert len(calls)==1 and "записаться" in calls[0]["user"] and "a@example.org" not in calls[0]["user"]
-    assert flow.effects.sent[-1]["track_payload"]["business_id"]=="a"
+    assert flow_payloads(flow.store,tenant_id="t1",event_type="sales_pipeline@v1",business_id="a")[-1]["ai_draft_reply"]
+    assert flow.effects.sent[-1]["track_payload"] is None
     assert "уже сохранённый черновик" in flow.run(handler,**payload)[1]
     assert len(calls)==1
     assert flow.effects.sent[-1].get("track_payload") is None
@@ -222,6 +223,8 @@ def test_unknown_ai_outcome_is_not_replayed_from_same_inbound(flow,monkeypatch,t
     calls=[]
     flow.effects.marketing_llm_complete=lambda **kw:(calls.append(kw) or {"ok":False})
     assert "недоступен" in flow.run(handler,op="ai",arg="1")[1]
+    # A fresh worker's idempotency journal must not authorize duplicate egress.
+    handler=partial(handle_sales_pipeline,lead_idempotency_path=str(tmp_path/"replacement.jsonl"))
     assert "Повтор автоматически не отправляется" in flow.run(handler,op="ai",arg="1")[1]
     assert len(calls)==1
     flow.env.decision.correlation_id="message2"
@@ -378,3 +381,146 @@ def test_ai_review_reference_cannot_cross_business_even_for_dual_owner(flow, mon
                   for b in row if b["callback_data"].endswith(":need"))
     assert "устарел" in flow.run(handle_business_ops_summary, op="cockpit", arg=button, business_id="b")[1]
     assert "потребность ясна" in flow.run(handle_business_ops_summary, op="cockpit", arg=button, business_id="a")[1]
+
+
+@pytest.mark.parametrize("channel", ["telegram", "vk", "max"])
+def test_ingress_consent_receipt_and_reopened_owner_review(flow, monkeypatch, tmp_path, channel):
+    from application.business_flows.projection import flow_payloads
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+    _open_business(flow, "a")
+    monkeypatch.setenv("LLM_PROVIDER", "gigachat")
+    monkeypatch.setenv("BAI_SALES_BUSINESS_SCOPE_REQUIRED", "1")
+    calls = []
+    flow.effects.marketing_llm_complete = lambda **kw: (calls.append(kw) or {"ok": True, "text": json.dumps(GOOD)})
+    handler = partial(handle_sales_pipeline, lead_idempotency_path=str(tmp_path / "ai.jsonl"))
+    def settings(change):
+        flow.run(handle_business_admin, op="setting", arg=change, business_id="a")
+    def message(event, text):
+        flow.env.decision.correlation_id = event
+        handler({"tenant_id":"t1", "business_id":"a", "user_id":"customer", "channel":channel,
+                 "provider_account_id":"managed", "chat_id":"customer", "op":"inbound", "arg":text},
+                flow.effects, flow.env, event_store=flow.store)
+        return flow_payloads(flow.store, tenant_id="t1", event_type="sales_pipeline@v1", business_id="a")[-1]
+    def draft(lead):
+        return flow.run(handler, op="ai", arg=lead, business_id="a")[1]
+
+    settings("sales_ai = on")
+    old = message("1", "Старый приватный текст")
+    settings("sales_ai = off")
+    settings("sales_ai = on")
+    assert "разрешением" in draft(old["lead_id"])
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compat")
+    no_provider = message("2", "Не хранится для внешнего провайдера")
+    assert "note" not in no_provider and "ai_capture_context" not in no_provider
+    monkeypatch.setenv("LLM_PROVIDER", "gigachat")
+    settings("sales_ai_mode = no_cloud")
+    no_cloud = message("3", "Не хранится в режиме no_cloud")
+    assert "note" not in no_cloud
+    settings("sales_ai_mode = redacted")
+    assert "разрешением" in draft(old["lead_id"])
+    fresh = message("4", "Нужна запись, contact@example.org")
+    monkeypatch.setenv("LLM_PROVIDER", "yandexgpt")
+    assert "разрешением" in draft(fresh["lead_id"])
+    assert calls == []
+    monkeypatch.setenv("LLM_PROVIDER", "gigachat")
+    assert "не отправлен клиенту" in draft(fresh["lead_id"])
+    def review():
+        return next(b["callback_data"] for row in flow.effects.sent[-1]["reply_markup"]["inline_keyboard"]
+                    for b in row if b["callback_data"].endswith(":need"))
+    token = review()
+    assert "уже сохранённый" in draft(fresh["lead_id"]) and review() == token
+    assert len(calls) == 1 and "contact@example.org" not in calls[0]["user"]
+    assert flow.effects.sent[-1].get("track_payload") is None
+
+
+def test_owner_triage_persists_pending_and_uncertain_source_without_new_call(flow, monkeypatch, tmp_path):
+    from application.business_flows.projection import flow_payloads
+    from runtime.handler_impl.domains import business_flow_ops as ops
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+
+    _open_business(flow, "a")
+    _open_business(flow, "b")
+    monkeypatch.setenv("LLM_PROVIDER", "gigachat")
+    monkeypatch.setenv("BAI_SALES_BUSINESS_SCOPE_REQUIRED", "1")
+    handler = partial(handle_sales_pipeline, lead_idempotency_path=str(tmp_path / "ai.jsonl"))
+    for scope in ("a", "b"):
+        flow.run(handle_business_admin, op="setting", arg="sales_ai = on", business_id=scope)
+        flow.env.decision.correlation_id = "same-message"
+        flow.run(handler, op="inbound", arg="Нужно записаться", user_id="same-user", name=scope,
+                 business_id=scope)
+    def facts(scope):
+        return flow_payloads(flow.store, tenant_id="t1", event_type="sales_pipeline@v1", business_id=scope)
+    def cockpit(scope, lead=""):
+        monkeypatch.setattr(ops, "current_execution_business_id", lambda: scope)
+        return flow.run(ops.handle_business_ops_summary, op="cockpit",
+                        arg=f"cpm:sales-lead:{lead}" if lead else "cpm:sales", business_id=scope)[1]
+    lead = facts("a")[0]["lead_id"]
+    assert "ждёт Вашего решения" in cockpit("a", lead)
+    assert "ждёт Вашего решения" in cockpit("a")
+    assert len(facts("a")) == 1
+    calls = []
+    def llm(**kwargs):
+        assert facts("a")[-1]["step"] == "ai_triage_attempt"
+        assert facts("a")[-1]["ai_source_digest"]
+        assert "note" not in facts("a")[-1]
+        assert len(facts("b")) == 1
+        calls.append(kwargs)
+        return {"ok":False}
+    flow.effects.marketing_llm_complete = llm
+    assert "автоматического повтора не будет" in flow.run(handler, op="ai", arg=lead, business_id="a")[1]
+    assert "требуется сверка" in cockpit("a", lead)
+    assert "ждёт Вашего решения" in cockpit("b")
+    monkeypatch.setattr(ops, "current_execution_business_id", lambda: "a")
+    assert "Повтор автоматически не отправляется" in flow.run(handler, op="ai", arg=lead, business_id="a")[1]
+    assert len(calls) == 1
+    flow.run(handle_business_admin, op="setting", arg="sales_ai = off", business_id="a")
+    assert "Входящие сообщения для ИИ" not in cockpit("a")
+    flow.run(handle_business_admin, op="setting", arg="sales_ai = on", business_id="a")
+    assert "Входящие сообщения для ИИ" not in cockpit("a")
+    flow.env.decision.correlation_id = "new-message"
+    flow.run(handler, op="inbound", arg="Нужна новая запись", user_id="same-user", business_id="a")
+    def success(**kwargs):
+        calls.append(kwargs)
+        return {"ok":True,"text":json.dumps(GOOD)}
+    flow.effects.marketing_llm_complete = success
+    assert "ждёт Вашего решения" in cockpit("a", lead)
+    delivery = flow.effects.send_message
+    def unavailable(**kw):
+        assert kw.get("track_payload") is None
+        return {"ok": False, "reason": "transport_unavailable"}
+    flow.effects.send_message = unavailable
+    handler({"tenant_id":"t1","business_id":"a","user_id":"u1","op":"ai","arg":lead},
+            flow.effects, flow.env, event_store=flow.store)
+    flow.effects.send_message = delivery
+    assert "черновик сохранён" in cockpit("a", lead)
+    assert "уже сохранённый" in flow.run(handler, op="ai", arg=lead, business_id="a")[1]
+    assert len(calls) == 2
+
+
+def test_ai_inference_never_starts_when_pending_attempt_is_not_durable(flow, monkeypatch, tmp_path):
+    monkeypatch.setenv("LLM_PROVIDER", "gigachat")
+    flow.run(handle_business_admin, op="setting", arg="sales_ai = on")
+    handler = partial(handle_sales_pipeline, lead_idempotency_path=str(tmp_path / "ai.jsonl"))
+    flow.env.decision.correlation_id = "message1"
+    flow.run(handler, op="inbound", arg="Хочу записаться", user_id="customer")
+    calls = []
+    flow.effects.marketing_llm_complete = lambda **kw: calls.append(kw)
+    flow.effects.track_event = lambda **kw: {"ok":True}  # synthetic acceptance without durable readback
+    assert "не запущен" in flow.run(handler, op="ai", arg="1")[1]
+    assert "Повтор автоматически не отправляется" in flow.run(handler, op="ai", arg="1")[1]
+    assert calls == []
+
+
+def test_draft_names_the_next_step_and_hands_an_unhappy_customer_to_a_person(flow, monkeypatch):
+    answers = [json.dumps({**GOOD, "purchase_readiness": 0.5}, ensure_ascii=False), json.dumps({**GOOD, "negative_sentiment": True}, ensure_ascii=False)]
+    _setup(flow, monkeypatch, "")
+    flow.effects.marketing_llm_complete = lambda **kw: {"ok": True, "text": answers.pop(0)}
+    flow.run(handle_business_admin, op="setting", arg="sales_ai = on")
+    _, calm = flow.run(partial(handle_sales_pipeline, now_ms=NOW), op="ai", arg="1 | Расскажите подробнее")
+    assert "Следующий шаг: уточнить потребность" in calm and "/lead_followup" in calm
+    _, angry = flow.run(partial(handle_sales_pipeline, now_ms=NOW), op="ai", arg="1 | Мне всё не нравится")
+    msg = flow.effects.sent[-1]
+    assert "передать человеку (клиент недоволен)" in angry and "/lead_followup" not in angry
+    assert msg["track_payload"]["sales_plan"]["handoff"] == "negative_sentiment"
+    assert msg["reply_markup"]["inline_keyboard"][0][0]["callback_data"].endswith(":handoff")
+    assert not any(e["payload"].get("step") == "lead_event" for e in flow.store.events)  # advice alone changes nothing

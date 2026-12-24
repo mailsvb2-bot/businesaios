@@ -15,6 +15,9 @@ def _iter_py_files():
         # This rule is about production code; tests may mention urlencode in assertions.
         if "tests" in p.parts:
             continue
+        # Separate containers with their own network; isolation is locked by tests/arch/test_gateway_isolation.py.
+        if p.relative_to(REPO_ROOT).parts[0] == "gateways":
+            continue
         yield p
 
 

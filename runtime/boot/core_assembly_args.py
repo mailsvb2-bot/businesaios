@@ -21,3 +21,4 @@ class CoreAssemblyArgs:
     delivery_state: Any
     model_registry: Any | None = None
     issuer_id: str = "businesaios-core"
+    explicit_command_only: bool = False
