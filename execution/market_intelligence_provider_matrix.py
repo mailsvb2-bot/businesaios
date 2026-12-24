@@ -3,7 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from contracts.platforms.market_intelligence_contract import SOURCE_FAMILIES, normalize_source_family
-
+from contracts.platforms.market_intelligence_provider_catalog import (
+    MARKET_INTELLIGENCE_ACTION_TO_FAMILY as ACTION_TO_FAMILY,
+)
 
 CANON_MARKET_INTELLIGENCE_PROVIDER_MATRIX = True
 
@@ -21,21 +23,6 @@ PROVIDERS_BY_FAMILY: dict[str, tuple[str, ...]] = {
     'video_platform': ('vimeo', 'rumble', 'dailymotion', 'twitch'),
     'ads_spy': ('adspy', 'bigspy', 'poweradspy'),
     'newsletter_intelligence': ('substack', 'substack_newsletters', 'beehiiv', 'convertkit', 'convertkit_public', 'mailchimp', 'mailchimp_public'),
-}
-
-ACTION_TO_FAMILY: dict[str, str] = {
-    'sync_marketplace_catalog': 'marketplace',
-    'sync_ads_library': 'ads_library',
-    'sync_competitor_analytics': 'competitor_analytics',
-    'sync_search_intelligence': 'search_intelligence',
-    'sync_professional_discussions': 'professional_network',
-    'sync_content_publications': 'content_platform',
-    'sync_app_store_intelligence': 'app_store',
-    'sync_review_intelligence': 'review_platform',
-    'crawl_competitor_landing': 'landing_intelligence',
-    'sync_video_platform': 'video_platform',
-    'sync_ads_spy_intelligence': 'ads_spy',
-    'sync_newsletter_intelligence': 'newsletter_intelligence',
 }
 
 
