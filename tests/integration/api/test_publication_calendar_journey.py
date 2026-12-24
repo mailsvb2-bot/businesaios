@@ -2,15 +2,17 @@
 from __future__ import annotations
 
 import secrets
+from datetime import datetime
 from types import SimpleNamespace
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 from adapters.api.fastapi.auth_dependencies import AuthDependencyBundle, CompositeAuthPolicy
 from adapters.api.fastapi.business_workspace_publication_routes import register_publication_calendar
-from application.organization.registry import OrganizationRegistry
+from application.organization.registry import OrganizationRegistry, set_business_timezone
 from core.policies.telegram.router import handle
 from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
 from entrypoints.api.security_owner_bundle import ApiSecurityOwnerBundle
@@ -33,6 +35,7 @@ def test_native_calendar_reopens_on_signed_web_scope(tmp_path, monkeypatch):
     monkeypatch.setenv("ADMIN_USER_IDS", "")
     monkeypatch.setenv("ADMIN_IDS", "")
     monkeypatch.setenv("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", "1")
+    monkeypatch.setenv("BAI_BUSINESS_TIMEZONE_CANONICAL_ENABLED", "1")
     monkeypatch.setenv("API_CONTROL_PLANE_API_KEY_PEPPER", secrets.token_hex(24))
     path = str(tmp_path / "events.db")
     claims = SQLiteIdempotencyStore(tmp_path / "claims.db")
@@ -70,6 +73,8 @@ def test_native_calendar_reopens_on_signed_web_scope(tmp_path, monkeypatch):
             OrganizationRegistry(event_store=store, idempotency_store=claims).create(
                 tenant_id=TENANT, business_id=business, organization_id=business, name=business, idempotency_key=business)
             grant(store, business=business, actor=actor)
+        set_business_timezone(OrganizationRegistry(event_store=store, idempotency_store=claims), tenant_id=TENANT,
+            business_id=BUSINESS, timezone_name="Europe/Berlin", idempotency_key="calendar-zone", event_metadata={"actor_id": ACTOR})
         assert not route(store, "/post_add vk Анонс | Проверяемый текст", transport=False)["ok"]
     with SqliteEventStore(path) as store:
         app, router = FastAPI(), APIRouter()
@@ -80,6 +85,7 @@ def test_native_calendar_reopens_on_signed_web_scope(tmp_path, monkeypatch):
             def read():
                 response = client.get(base, headers=owner)
                 assert response.is_success, response.text
+                assert response.json()["business_timezone"] == "Europe/Berlin"
                 return response.json()["publications"][0]
             key = read()["pub_id"]
             assert read()["revision"] == 1
@@ -96,6 +102,7 @@ def test_native_calendar_reopens_on_signed_web_scope(tmp_path, monkeypatch):
             first = f"/post_schedule {key} v1 16.01.2090 10:00"
             route(store, first)
             assert read()["revision"] == 2
+            assert read()["scheduled_ms"] == int(datetime(2090, 1, 16, 10, tzinfo=ZoneInfo("Europe/Berlin")).timestamp() * 1000)
             route(store, f"/posts {key}")
             stale = button("cpp:unschedule:")
             route(store, button("cpp:cancel_confirm:"))

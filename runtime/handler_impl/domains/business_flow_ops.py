@@ -351,6 +351,13 @@ def _viewer_id(body) -> int:
     return int(raw) if raw.isdigit() and len(raw) <= 19 else 0
 
 
+def _record_owner_fact(body, effects, env, event_type, change, readback):
+    fact = {**change, "tenant_id": required_str(body, "tenant_id"), "business_id": str(body.get("business_id") or "")}
+    result = effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+                                 user_id=required_str(body, "user_id"), event_type=event_type, payload=fact)
+    return bool((result or {}).get("ok") and any(all(p.get(k) == v for k, v in fact.items()) for p in readback()))
+
+
 def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=None, *, tz):
     """Owner cockpit screens (cpm:*) over the same projections; buttons re-enter this action."""
     # Keep this single import statement: each module is used only by the cockpit
@@ -374,7 +381,7 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
         sales=sl.replay(facts("sales_pipeline@v1")),
         sales_rows=timed("sales_pipeline@v1") if timed else [], booking_rows=timed("bookings@v1") if timed else [],
         external_product_facts=facts("business_admin@v1"),
-        business_id=current_execution_business_id(),
+        business_id=str(body.get("business_id") or ""),
         team=team or {},
         catalog=ct.replay(facts("business_admin@v1")),
         timezone_name=tz,
@@ -413,8 +420,11 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
     text, rows = cp.render(screen, after, is_owner=True)
     if parsed.action in cb.MUTATIONS:
         text = cb.result_text(change, tz) + "\n\nДобавить ещё: кнопка ниже."
-    return send_tracked( body, effects, env, text=prefix + text, event_type=event_type, event_payload=change, reply_markup=cp.markup(rows),
-    )
+    if event_type == "business_admin@v1" and change:
+        if not _record_owner_fact(body, effects, env, event_type, change, lambda: facts(event_type)):
+            return send_tracked(body, effects, env, text="Запись не подтверждена. Проверьте историю и повторите.", event_type=None, event_payload=None, ok=False, reason="business_change_not_recorded")
+        event_type, change = None, None
+    return send_tracked(body, effects, env, text=prefix + text, event_type=event_type, event_payload=change, reply_markup=cp.markup(rows))
 
 def _actor_permits(body: dict, *, event_store, tenant_id: str, permission: str) -> bool:
     """Re-check a signed request against durable roles; ignore client UX roles."""
@@ -428,6 +438,26 @@ def _actor_permits(body: dict, *, event_store, tenant_id: str, permission: str) 
         return permission in permissions_for(is_platform_admin=rr.platform_admin(actor), roles=roles)
     except (AttributeError, TypeError, ValueError, RuntimeError, OSError):
         return False
+
+
+def _owner_view_scope(body, event_store, tenant_id, permission):
+    """Use exact durable scope even with legacy role aggregation enabled."""
+    from core.users.roles import permissions_for
+
+    actor = required_str(body, "user_id")
+    bound, requested = current_execution_business_id(), str(body.get("business_id") or "").strip()
+    grants, active = rr.role_bindings(event_store, tenant_id=tenant_id, user_id=actor), active_businesses(event_store, tenant_id=tenant_id)
+    def allowed(business):
+        return permission in permissions_for(is_platform_admin=rr.platform_admin(actor), roles=grants.get("", set()) | grants.get(business, set()))
+    if bound and requested and bound != requested:
+        return None
+    scope = bound or requested
+    if not scope and active:
+        candidates = [b for b in active if allowed(b)]
+        scope = candidates[0] if len(candidates) == 1 else ""
+        if not scope:
+            return None
+    return scope if (not active or scope in active) and allowed(scope) else None
 
 
 def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: int | None = None):
@@ -454,37 +484,35 @@ def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: i
 
     if str(body.get("arg") or "").startswith("cpm:sales-ev:ai_") and _sales_ai_scope(body, event_store, tenant_id) is None:
         return send_tracked(body, effects, env, text="Черновик ИИ устарел или недоступен.", event_type=None, event_payload=None)
-    selected = str(body.get("business_id") or "").strip()
-    scopes = {"sales_pipeline@v1": selected or None, "bookings@v1": selected if projection.bookings_business_scope_required() else None}
+    from core.users.roles import cockpit_permission
+    op = str(body.get("op") or "")
+    permission = cockpit_permission(str(body.get("arg") or "cpm:menu")) if op == "cockpit" else {"outcomes": "payments", "trace": "customers", "economics": "analytics", "journey": "analytics"}.get(op, "business_read")
+    selected = _owner_view_scope(body, event_store, tenant_id, permission)
+    if selected is None:
+        return send_tracked(body, effects, env, text="Выберите доступный бизнес. Доступ к данным запрещён.", event_type=None, event_payload=None, ok=False, reason="forbidden")
+    body["business_id"] = selected
+    def timed(event_type):
+        return [(at, p) for at, p in flow_rows(event_store, tenant_id=tenant_id, event_type=event_type, business_id=selected or None)
+                if str(p.get("business_id") or "") == selected]
     def facts(event_type: str) -> list[dict]:
-        return flow_payloads(event_store, tenant_id=tenant_id, event_type=event_type, business_id=scopes.get(event_type))
+        return [p for _, p in timed(event_type)]
 
     slots = bk.replay(facts("bookings@v1"))
     future = bk.upcoming(slots, now_ms=now)
     booked = [s for s in future if s.status == "booked"]
     tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))  # P5-3
     steps, _ = ld.replay(facts("offer_ladder@v1"))
-    if str(body.get("op") or "") == "cockpit":
-        from core.users.roles import cockpit_permission
-
-        permission = cockpit_permission(str(body.get("arg") or "cpm:menu"))
-        if not _actor_permits(body, event_store=event_store, tenant_id=tenant_id,
-                              permission=permission):
-            return send_tracked(
-                body, effects, env, text="Доступ к этому разделу запрещён.",
-                event_type=None, event_payload=None, ok=False, reason="forbidden",
-            )
-
-        team = { "roles": rr.team_roles_snapshot(event_store, tenant_id=tenant_id),
-            "perms": rr.team_perms_snapshot(event_store, tenant_id=tenant_id),
-        }
-        return _cockpit( body, effects, env, future, steps, facts, now, team,
-            timed=lambda et: flow_rows(event_store, tenant_id=tenant_id, event_type=et,
-                                      business_id=scopes.get(et)),
-            tz=tz,
-        )
-    if str(body.get("op") or "") in ("outcomes", "trace", "economics", "journey"):
-        text = catalog_ops._revenue_text(str(body.get("op")), str(body.get("arg") or "").strip(), now, event_store, tenant_id)
+    if op == "cockpit":
+        if selected:
+            staff = rr.team_cards(event_store, tenant_id=tenant_id, business_id=selected)["staff"]
+            team = {"roles": {x["user_id"]: x["roles"] for x in staff}, "perms": {x["user_id"]: x["extra_permissions"] for x in staff}}
+        else:
+            team = {"roles": rr.team_roles_snapshot(event_store, tenant_id=tenant_id), "perms": rr.team_perms_snapshot(event_store, tenant_id=tenant_id)}
+        return _cockpit(body, effects, env, future, steps, facts, now, team, timed=timed, tz=tz)
+    if op in ("outcomes", "trace", "economics", "journey"):
+        text = catalog_ops._revenue_text(op, str(body.get("arg") or "").strip(), now, timed)
+        if selected:
+            text += "\nТолько записи выбранного бизнеса; старые записи без привязки не учитываются."
         return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None)
     deletions = len(facts("privacy_deleted@v1"))
     bots = {p.get("username") for p in facts("bot_provisioning@v1") if p.get("username")}
@@ -531,6 +559,18 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
     st = ad.replay(admin_facts)
 
     done = partial(_flow_send, "business_admin@v1", body, effects, env)
+    if op in {"pay", "refund", "price", "customer_archive", "audit"}:
+        scope = _owner_view_scope(body, event_store, tenant_id, {"customer_archive": "customers", "audit": "business_manage"}.get(op, "payments"))
+        if scope is None:
+            return send_tracked(body, effects, env, text="Доступ запрещён.", event_type=None, event_payload=None, ok=False, reason="forbidden")
+        body["business_id"] = scope
+        admin_facts = [p for p in admin_facts if str(p.get("business_id") or "") == scope]
+        st = ad.replay(admin_facts)
+        def done(text, change=None, markup=None):
+            if change and not _record_owner_fact(body, effects, env, "business_admin@v1", change,
+                    lambda: [p for p in flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1") if str(p.get("business_id") or "") == scope]):
+                return send_tracked(body, effects, env, text="Запись не подтверждена. Проверьте историю и повторите.", event_type=None, event_payload=None, ok=False, reason="business_change_not_recorded")
+            return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, reply_markup=markup)
 
     if op.startswith(("ad_", "post")) or op in {*ad.APPROVAL_NEXT, "approvals"}:
         if not _bind_publication_business(body, event_store, tenant_id):
@@ -611,7 +651,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
                 ch["business_id"] = body["business_id"]
             return done(f"⚙️ {ch['key']} = {ch['value']}", ch)
         if op == "customer_archive":
-            slots = bk.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1"))
+            slots = bk.replay([p for p in flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1", business_id=scope or None) if str(p.get("business_id") or "") == scope])
             known = {x.customer_id for x in slots.values() if x.customer_id}
             ch = ad.archive_customer(st, arg, known)
             cid = arg.split()[0]

@@ -515,13 +515,15 @@
         "entrypoints/api/analytics_route_handlers.py",
         "adapters/api/fastapi/analytics_routes.py",
         "tests/unit/api/test_analytics_route_security_specs.py",
-        "tests/arch/test_analytics_api_and_runtime_wiring_no_second_brain.py"
+        "tests/arch/test_analytics_api_and_runtime_wiring_no_second_brain.py",
+        "tests/integration/api/test_scoped_owner_commercial_ledger.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
       "pr472_claimed_runtime_dependency_removed": true,
       "integration_missing_evidence": [
-        "tests/unit/adapters/api/fastapi/test_analytics_routes_phase18.py"
+        "tests/unit/adapters/api/fastapi/test_analytics_routes_phase18.py",
+        "Native scoped owner analytics and manual payment-record readback verified on isolated SQLite; authenticated Web action execution and live migration still require separate proof."
       ]
     },
     {

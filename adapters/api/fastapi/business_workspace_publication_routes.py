@@ -21,6 +21,6 @@ def register_publication_calendar(*, router: APIRouter, auth_bundle, event_store
         if business not in active_businesses(event_store, tenant_id=tenant) or not pb.can_manage(event_store, tenant_id=tenant, business_id=business, actor=actor):
             raise HTTPException(403, "publication_business_access_denied")
         rows = pb.replay(flow_payloads(event_store, tenant_id=tenant, business_id=business, event_type="business_admin@v1"))
-        return {"tenant_id": tenant, "business_id": business, "actor_id": actor, "timezone": business_timezone(event_store, tenant_id=tenant, business_id=business),
+        return {"tenant_id": tenant, "business_id": business, "actor_id": actor, "business_timezone": business_timezone(event_store, tenant_id=tenant, business_id=business),
                 "publications": [asdict(row) for row in pb.ordered(rows)[page * 20:(page + 1) * 20]], "has_next": len(rows) > (page + 1) * 20,
                 "due": len(pb.due(rows, now_ms=int(time() * 1000))), "read_only": True, "manage_command": "/posts"}

@@ -183,7 +183,8 @@ def _retention(done, st, op, arg, now, *, tenant_id, event_store, business_id=No
     scope = str(business_id or "").strip()
     if not scope:
         return done("Выберите бизнес для просмотра клиентов.")
-    rows = lambda kind: projection.flow_rows(event_store, tenant_id=tenant_id, event_type=kind, business_id=scope)
+    def rows(kind):
+        return projection.flow_rows(event_store, tenant_id=tenant_id, event_type=kind, business_id=scope)
     admin_rows = rows("business_admin@v1")
     settings = ad.replay([p for _, p in admin_rows]).settings
     days = int(settings.get("retention_days", "45")) if settings.get("retention_days", "45").isdigit() else 45
@@ -621,11 +622,10 @@ def _trials(op, arg, facts):
         return f"🧪 Не получилось: {exc}", None
 
 
-def _revenue_text(op, arg, now, event_store, tenant_id):
-    """Owner read-only attribution/outcome screens (promotions attribution spine; no spend input)."""
+def _revenue_text(op, arg, now, timed):
+    """Owner read-only attribution/outcome screens, using the authenticated business scope."""
 
-    adm = projection.flow_rows(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
-    bkg = projection.flow_rows(event_store, tenant_id=tenant_id, event_type="bookings@v1")
+    adm, bkg = timed("business_admin@v1"), timed("bookings@v1")
     win = {"occurred_from": now - 30 * 86_400_000, "occurred_to": now + 1}
     if op == "outcomes":
         rows = pm.outcomes(adm, bkg, outcome_type=arg if arg in ("payment", "refund", "booking") else "", limit=15)

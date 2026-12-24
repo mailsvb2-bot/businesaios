@@ -193,7 +193,7 @@ def handle(op, arg, facts, *, business_id, now_ms, tz):
                 rows.insert(0, [("Изменить время" if pub.status == "scheduled" else "Запланировать",
                                  f"cpp:schedule_help:{pub.pub_id}:v{pub.revision}")])
             if pub.status == "scheduled":
-                rows.insert(0, [("Снять расписание", f"cpp:unschedule:{pub.pub_id}:v{pub.revision}"),
+                rows.insert(0, [("Отменить расписание", f"cpp:unschedule:{pub.pub_id}:v{pub.revision}"),
                                 ("Отменить публикацию", f"cpp:cancel_confirm:{pub.pub_id}:v{pub.revision}")])
             if pub.status in TRANSITIONS["publish"][0]:
                 rows.insert(0, [("Отметить опубликованной", f"cpp:publish:{pub.pub_id}:v{pub.revision}")])

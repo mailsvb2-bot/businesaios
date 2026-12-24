@@ -28,7 +28,7 @@ export function PublicationCalendarWorkspace({ baseApi, apiKey, tenantId, busine
     if (apiKey) reload(page, version);
     return () => { epoch.current++; };
   }, [apiKey, baseApi, tenantId, businessId, page]);
-  const stamp = ms => ms ? new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "short", timeZone: view?.timezone || "UTC" }).format(ms) : "—";
+  const stamp = ms => ms ? new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "short", timeZone: view?.business_timezone || "UTC" }).format(ms) : "—";
   if (!apiKey) return null;
   return <section className="panel" aria-labelledby="publication-calendar">
     <h2 id="publication-calendar">Календарь публикаций</h2>
@@ -36,7 +36,7 @@ export function PublicationCalendarWorkspace({ baseApi, apiKey, tenantId, busine
     {message && <p role="status">{message}</p>}
     <button className="ghost" onClick={() => reload(page, ++epoch.current)}>Обновить календарь</button>
     {view && <>
-      <p>Часовой пояс: {view.timezone}. Пора опубликовать: {view.due}</p>
+      <p>Часовой пояс: {view.business_timezone}. Пора опубликовать: {view.due}</p>
       <p>Для изменения расписания откройте меню публикаций в боте командой <code>/posts</code>.</p>
       <ul>{view.publications.map(row => <li key={row.pub_id}>
         <button className="ghost" onClick={() => setSelected(row.pub_id)}>{row.title} — {channels[row.channel]} · {names[row.status]} · {stamp(row.scheduled_ms || row.published_ms || row.created_ms)}</button>

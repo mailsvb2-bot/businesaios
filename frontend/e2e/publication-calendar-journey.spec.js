@@ -31,11 +31,12 @@ test("owner publication calendar distinguishes unprovisioned accounts and manual
     const row = { pub_id: "pub-test-" + pageNo, title: pageNo ? "Старая публикация" : "Публикация А", body: "Текст для владельца",
       created_ms: 1000, channel: "vk", status: pageNo ? "cancelled" : "published", revision: 3, scheduled_ms: 2000, published_ms: pageNo ? null : 3000 };
     return route.fulfill({ json: { tenant_id: account.tenant_id, business_id: account.business_id,
-      actor_id: account.user_id, timezone: "Europe/Moscow", publications: [row], has_next: !pageNo, due: 0, read_only: true, manage_command: "/posts" } });
+      actor_id: account.user_id, business_timezone: "Europe/Moscow", publications: [row], has_next: !pageNo, due: 0, read_only: true, manage_command: "/posts" } });
   });
   await panel.getByRole("button", { name: "Обновить календарь" }).click();
   await panel.getByRole("button", { name: /Публикация А.*Отмечена владельцем/ }).click();
   await expect(panel.getByText("Текст для владельца")).toBeVisible();
+  await expect(panel.getByText(/Часовой пояс: Europe\/Moscow/)).toBeVisible();
   await expect(panel.getByText(/Внешняя отправка не подтверждается/)).toBeVisible();
   await panel.getByRole("button", { name: "Далее" }).click();
   await expect(panel.getByRole("button", { name: /Старая публикация.*Отменена/ })).toBeVisible();
