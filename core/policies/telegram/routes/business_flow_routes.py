@@ -31,7 +31,7 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
         partner_inbox="inbox", partners="rank", partner_quote="quote", partner_ai="ai_draft",
         partner_quotes="quotes", partner_approve="approve_quote", partner_reject="reject_quote",
         partner_status="status", partner_pitch="pitch", partner_ref="ref", partner_result="ref_result",
-        partner_campaign="campaign"),
+        partner_campaign="campaign", partner_email="email", partner_stats="stats"),
     **_owner_routes("offer_ladder@v1", ladder_add="add", ladder="show"),
     **_owner_routes("business_ops_summary@v1", "cockpit", "outcomes", "economics", ops="show", attribution="trace",
         revenue_journey="journey"),
@@ -44,7 +44,7 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
         "offering_process", "offering_process_purge", "commerce", "commerce_check", "commerce_expand", "formats",
         "format_on", "format_off", "profile", "profile_set", "profile_details", "profile_confirm", "ad_stats",
         "ad_report", "ad_creatives", "ad_trial", "ad_trials", "ad_trial_view", "ad_trial_apply", "xp_add",
-        "xp_activate", "xp_bind", "xp_disable", "xp_feedback", "xp_value", "xp_uiii_config", "xp_uiii_status",
+        "xp_activate", "xp_bind", "xp_disable", "xp_attendance", "xp_feedback", "xp_value", "xp_uiii_config", "xp_uiii_status",
         "xp_uiii_key_add", "xp_uiii_key_revoke", "xp_uiii_allow", "xp_uiii_deny", payments="summary", ads="ad_list",
         xp="xp_list"),
     **_owner_routes("event_series@v1", "warmup_days", "attendance", "followups", "landing", "visual",
@@ -96,6 +96,7 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
     "/ad_target": ("business_admin@v1", "ad_target", True),
     "/ad_campaign": ("business_admin@v1", "ad_campaign", True),
     "/ad_creative": ("business_admin@v1", "ad_creative", True),
+    "/ad_video": ("business_admin@v1", "ad_video", True),
     "/ad_status": ("business_admin@v1", "ad_status", True),
 }
 

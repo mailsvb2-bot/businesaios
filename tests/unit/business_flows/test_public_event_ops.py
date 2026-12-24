@@ -184,16 +184,16 @@ def test_email_connection_flag_gates_probe_and_send(flow, monkeypatch) -> None:
     monkeypatch.setenv("BAI_EMAIL_EFFECTS_ENABLED", "1")
     assert "активно" in _run(flow, "email_verify", cid) and probes[0]["connection_id"] == cid
     assert _facts(flow, "email_conn_active")
-    # sending: flag off -> only a dry-run fact; flag on -> executor send_message(channel="email")
+    # sending: flag off -> only a dry-run fact; flag on -> one letter through the business's own mailbox
     monkeypatch.delenv("BAI_EMAIL_EFFECTS_ENABLED")
-    before = len(flow.effects.sent)
+    mail = []
+    flow.effects.email_smtp_send = lambda **kw: mail.append(kw) or {"ok": True}
     assert "записано, но не отправлено" in _run(flow, "email_test", f"{cid} | a@x.ru | Тема | Текст")
-    assert all(s.get("channel") != "email" for s in flow.effects.sent[before:])
+    assert mail == []
     assert _facts(flow, "email_dry_run")[0]["to"] == "a@x.ru"
     monkeypatch.setenv("BAI_EMAIL_EFFECTS_ENABLED", "1")
     assert "передано исполнителю" in _run(flow, "email_test", f"{cid} | a@x.ru | Тема | Текст")
-    mail = [s for s in flow.effects.sent if s.get("channel") == "email"]
-    assert mail[0]["subject"] == "Тема" and mail[0]["user_id"] == "a@x.ru"
+    assert (mail[0]["subject"], mail[0]["recipient"], mail[0]["sender_email"], mail[0]["host"]) == ("Тема", "a@x.ru", "owner@example.ru", "smtp.example.ru")
     assert _facts(flow, "email_sent")
 
 

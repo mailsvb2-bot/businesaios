@@ -30,13 +30,14 @@ def _visual_identity(*, decision_id: str, correlation_id: str, user_id: str) -> 
     return values  # type: ignore[return-value]
 
 
+EMAIL_ENV = "BAI_EMAIL_EFFECTS_ENABLED"  # business mailbox: off by default
 VIDEO_ENV = "BAI_VIDEO_GENERATION_ENABLED"  # video generation: off by default (dry run, no provider call)
 VIDEO_PROVIDER_ALLOW = frozenset({"", "yandexart_motion"})  # Russian providers only; foreign ones are refused
 AD_PROVIDER_ENV = "BAI_AD_SPEND_PROVIDER_ENABLED"  # provider reads (budget snapshot): off by default
 AD_MUTATIONS_ENV = "BAI_AD_SPEND_MUTATIONS_ENABLED"  # launch / suspend / budget changes: off by default
 AD_CEILING_ENV = "BAI_AD_SPEND_CEILING_MINOR"  # absolute per-authorization ceiling; unset = no spend (fail closed)
-AD_READ_ACTIONS = frozenset({"read_budget", "list_campaigns", "list_ad_groups", "ad_status"})  # P4-1/2: read-only
-AD_MUTATING_ACTIONS = frozenset({"configure_budget", "moderate_ad", "suspend_ad", "upload_image", "publish_ad", "create_campaign"})  # create_campaign: disabled draft only
+AD_READ_ACTIONS = frozenset({"read_budget", "list_campaigns", "list_ad_groups", "ad_status", "performance_report"})  # P4-1/2: read-only
+AD_MUTATING_ACTIONS = frozenset({"configure_budget", "moderate_ad", "suspend_ad", "upload_image", "publish_ad", "create_campaign", "upload_video", "attach_video"})  # create_campaign: disabled draft only
 
 
 class MarketingEffectsMixin:
@@ -133,6 +134,46 @@ class MarketingEffectsMixin:
             return None
         self.event_log.emit(event_type="video_dry_run", source="runtime_effects", user_id=user, decision_id=decision, correlation_id=correlation, payload={"tenant_id": tenant, "flag": VIDEO_ENV})
         return {"ok": True, "status": "dry_run", "kind": "video", "meta": {"mode": "dry_run", "flag": VIDEO_ENV}}
+
+    def email_smtp_probe(self, *, decision_id: str, correlation_id: str, tenant_id: str, user_id: str, connection_id: str, host: str, port: int,
+                         security: str, username_ref: str, password_ref: str, sender_email: str) -> dict[str, Any]:
+        """Log in to the business's own mailbox without sending anything."""
+        return self._business_smtp("probe", decision_id, correlation_id, tenant_id, user_id, connection_id, username_ref, password_ref,
+                                   host=host, port=int(port), security=security)
+
+    def email_smtp_send(self, *, decision_id: str, correlation_id: str, tenant_id: str, user_id: str, connection_id: str, host: str, port: int,
+                        security: str, username_ref: str, password_ref: str, sender_email: str, recipient: str, subject: str, text: str) -> dict[str, Any]:
+        """One letter from the business's verified mailbox; an uncertain outcome is reported, never retried."""
+        return self._business_smtp("send", decision_id, correlation_id, tenant_id, user_id, connection_id, username_ref, password_ref,
+                                   host=host, port=int(port), security=security, sender=sender_email, recipient=recipient, subject=subject,
+                                   body=text, idempotency_key=f"{tenant_id}:{decision_id}:{connection_id}")
+
+    def _business_smtp(self, kind: str, decision_id: str, correlation_id: str, tenant_id: str, user_id: str, connection_id: str,
+                       username_ref: str, password_ref: str, **terms: Any) -> dict[str, Any]:
+        from runtime._internal.effects_clients import provider_outbound_sender as smtp
+        from runtime.integration.external_product_secrets import resolve_secret_ref
+
+        assert_called_from_executor()
+        base = {"tenant_id": str(tenant_id), "connection_id": str(connection_id)}
+        if not env_bool(EMAIL_ENV, False):
+            return {"ok": False, "status": "disabled", "error": EMAIL_ENV}
+        vault = None
+        if any(str(ref).startswith("vault:") for ref in (username_ref, password_ref)):
+            from security.secret_vault import build_default_secret_vault
+
+            vault = build_default_secret_vault()
+        username, password = (resolve_secret_ref(ref, tenant_id=str(tenant_id), connector_id=str(connection_id), vault=vault,
+                                                 namespace="email_smtp") for ref in (username_ref, password_ref))
+        try:
+            if not username or not password:
+                raise smtp.SmtpExplicitError("smtp_credentials_missing", delivery_state="not_attempted")
+            call = smtp.smtp_probe_explicit if kind == "probe" else smtp.smtp_send_explicit
+            out = {"status": "accepted", **call(**terms, username=username, password=password, timeout_s=15.0)}
+        except smtp.SmtpExplicitError as exc:
+            out = {"ok": False, "status": exc.delivery_state, "error": exc.code}
+        self.event_log.emit(event_type=f"email_smtp_{kind}", source="runtime_effects", user_id=str(user_id), decision_id=str(decision_id),
+                            correlation_id=str(correlation_id), payload={**base, "ok": out["ok"], "status": out["status"], "error": out.get("error", "")})
+        return out
 
     def ad_provider_action(self, *, decision_id: str, correlation_id: str, tenant_id: str, user_id: str, action: str, params: dict[str, Any], idempotency_key: str = "") -> dict[str, Any]:
         """Executor-only ad provider access. Reads need BAI_AD_SPEND_PROVIDER_ENABLED, mutations also

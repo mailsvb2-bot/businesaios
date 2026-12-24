@@ -4,8 +4,10 @@ import hashlib
 import json
 import time
 from dataclasses import replace
+from datetime import datetime
 from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from application.ontology import assert_canonical_event_metadata, canonical_event_metadata, read_event_fact_rows
 from contracts.customer import (
@@ -295,6 +297,28 @@ class CustomerRegistry:
             customer=customer,
             identities=tuple(sorted(identities.values(), key=lambda item: (item.created_at_ms, item.identity_id))),
         )
+
+    @classmethod
+    def activity(cls, event_store, *, tenant_id: str, business_id: str, staff_telegram_ids=(), now_ms: int,
+                 timezone: str = "Europe/Moscow") -> dict[str, Any]:
+        """Customer counters from contact facts alone (no PII is opened); staff never count as customers."""
+        staff = {_identity_digest(tenant_id=tenant_id, business_id=business_id, channel="telegram", subject=str(x)) for x in staff_telegram_ids}
+        seen: dict[str, dict[str, Any]] = {}
+        hidden: set[str] = set()
+        for row in cls._read_facts(event_store, tenant_id=tenant_id, business_id=business_id):
+            customer, kind, data, at = row["entity_id"], row["fact_type"], row["payload"], int(row["event_time_ms"])
+            if kind == _CUSTOMER_ARCHIVED or data.get("subject_digest") in staff:
+                hidden.add(customer)
+            elif kind in {_CUSTOMER_CREATED, _IDENTITY_ATTACHED, _CONTACT_OBSERVED}:
+                one = seen.setdefault(customer, {"first": at, "last": at, "channels": set()})
+                one["first"], one["last"] = min(one["first"], int(data.get("first_contact_at_ms") or at)), max(one["last"], at)
+                one["channels"] |= {str(data["channel"])} if data.get("channel") else set()
+        rows = [x for customer, x in seen.items() if customer not in hidden]
+        midnight = datetime.fromtimestamp(now_ms / 1000, ZoneInfo(timezone)).replace(hour=0, minute=0, second=0, microsecond=0)
+        day, week = int(midnight.timestamp() * 1000), now_ms - 7 * 86_400_000
+        channels = sorted({c for x in rows for c in x["channels"]})
+        return {"total": len(rows), "new_today": sum(x["first"] >= day for x in rows), "new_7d": sum(x["first"] >= week for x in rows),
+                "active_today": sum(x["last"] >= day for x in rows), "by_channel": {c: sum(c in x["channels"] for x in rows) for c in channels}}
 
     @classmethod
     def is_active_customer(cls, event_store, *, tenant_id: str, business_id: str, customer_id: str) -> bool:

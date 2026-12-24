@@ -31,7 +31,7 @@ SYSTEM = (
     "Вы помощник владельца малого бизнеса в переписке с клиентом. Ответьте строго JSON без пояснений: "
     '{"intent": один из ' + "|".join(INTENTS) + ', "need_is_specific": bool, "purchase_intent_explicit": bool, '
     '"purchase_readiness": 0..1, "confidence": 0..1, "explicit_human_request": bool, "sensitive_context": bool, '
-    '"negative_sentiment": bool, "recommended_offer_kind": "none|diagnostic|audit|implementation|recurring", "reply": "черновик ответа на русском, вежливо на Вы, без цен и ссылок"}'
+    '"negative_sentiment": bool, "pricing_exception": bool, "recommended_offer_kind": "none|diagnostic|audit|implementation|recurring", "reply": "черновик ответа на русском, вежливо на Вы, без цен и ссылок"}'
 )
 
 
@@ -200,10 +200,11 @@ def parse_analysis(raw: str) -> dict[str, Any]:
         raise ValueError("ответ ИИ не JSON") from exc
     if not isinstance(d, dict) or d.get("intent") not in INTENTS:
         raise ValueError("ответ ИИ: неизвестный intent")
+    optional = {"recommended_offer_kind", "pricing_exception"}
     required = {"intent", "reply", "need_is_specific", "purchase_intent_explicit",
                 "explicit_human_request", "sensitive_context", "negative_sentiment",
                 "purchase_readiness", "confidence"}
-    if not required <= d.keys() or d.keys() - required - {"recommended_offer_kind"}:
+    if not required <= d.keys() or d.keys() - required - optional:
         raise ValueError("ответ ИИ: недопустимые поля")
     if not isinstance(d["reply"], str):
         raise ValueError("ответ ИИ: черновик не текст")
@@ -218,6 +219,7 @@ def parse_analysis(raw: str) -> dict[str, Any]:
             "explicit_human_request",
             "sensitive_context",
             "negative_sentiment",
+            "pricing_exception",
         )
     }
     out |= {k: _unit(d, k) for k in ("purchase_readiness", "confidence")}

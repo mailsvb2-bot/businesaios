@@ -1,4 +1,4 @@
-"""Yandex Direct budget, moderation, suspension and managed campaigns over the sealed Direct transport.
+"""Yandex Direct budget, reports, video, moderation, suspension and managed campaigns over the sealed Direct transport.
 
 Port of ClientPlatform ``yandex_direct_{budget,actions}`` and the managed-campaign half of ``yandex_direct``.
 Not a decision owner: reached only from the executor's ad provider effect, after DecisionCore, owner consent, flags
@@ -7,6 +7,8 @@ and the spend ceiling. Every write acts on exact ids, is reconciled by a read an
 
 from __future__ import annotations
 
+import base64
+import hashlib
 from collections.abc import Iterable, Mapping
 from datetime import date
 from typing import Any
@@ -62,6 +64,26 @@ def parse_daily_spend(text: str, *, campaign_id: int, day: str) -> int:
     return total
 
 
+def parse_performance(text: str, *, by: str, ids: Iterable[int]) -> list[dict[str, Any]]:
+    """Header-less TSV -> one row per requested id; a finished report omits idle ids, so these are real zeros."""
+    rows: dict[int, dict[str, Any]] = {}
+    wanted = set(ids)
+    for line in filter(str.strip, text.splitlines()):
+        columns = [x.strip() for x in line.split("\t")]
+        if len(columns) != 6:
+            raise DirectSpendError("performance_report_invalid")
+        ad_id, campaign_id = (_amount(x, "report_id") for x in columns[:2])
+        key = ad_id if by == "ad" else campaign_id
+        if key not in wanted or key in rows:
+            raise DirectSpendError("performance_report_identity_mismatch")
+        shows, clicks, cost = (_amount(x, "report_metric") for x in columns[3:])
+        if clicks > shows:
+            raise DirectSpendError("performance_report_invalid")
+        rows[key] = {"id": str(key), "campaign_id": str(campaign_id), "name": columns[2][:255], "impressions": shows, "clicks": clicks, "cost_micros": cost}
+    return [rows.get(x) or {"id": str(x), "campaign_id": str(x) if by == "campaign" else "", "name": "", "impressions": 0, "clicks": 0,
+                            "cost_micros": 0} for x in sorted(wanted)]
+
+
 class DirectSpendControl:
     def __init__(self, *, transport: Any, account_id: str) -> None:
         self._transport, self.account_id = transport, account_id
@@ -81,7 +103,8 @@ class DirectSpendControl:
             raise DirectSpendError("provider_identity_ambiguous")
         return rows[0]
 
-    async def _write(self, service: str, method: str, result_key: str, params: dict[str, Any], expected: int | None = None) -> int:
+    async def _write(self, service: str, method: str, result_key: str, params: dict[str, Any], expected: int | None = None,
+                     *, text_id: bool = False) -> Any:
         rows = (await self._call(service, method, params)).get(result_key)
         row = rows[0] if isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], Mapping) else {}
         if row.get("Errors") or not row.get("Id"):
@@ -89,6 +112,8 @@ class DirectSpendControl:
             raise DirectSpendError(f"{service}_{method}_failed_{errors[0].get('Code', '')}".rstrip("_"))
         if expected is not None and row["Id"] != expected:
             raise DirectSpendError("provider_action_identity_mismatch")
+        if text_id:  # video ids are opaque strings
+            return str(row["Id"])[:120]
         return _positive(row["Id"], "provider_id")
 
     async def campaign(self, campaign_id: object) -> dict[str, Any]:
@@ -123,18 +148,77 @@ class DirectSpendControl:
         return _positive(found[0], "minimum_weekly_spend_limit")
 
     async def daily_spend_micros(self, campaign_id: int, day: str) -> int:
-        response = await self._transport.call(account_id=self.account_id, service="reports", headers=REPORT_HEADERS, request={
-            "params": {"SelectionCriteria": {"DateFrom": day, "DateTo": day, "Filter": [
+        text = await self._report("daily_spend_report", {
+            "SelectionCriteria": {"DateFrom": day, "DateTo": day, "Filter": [
                 {"Field": "CampaignId", "Operator": "IN", "Values": [str(campaign_id)]}]},
-                "FieldNames": ["Date", "CampaignId", "Cost"], "ReportName": f"bai-{campaign_id}-{day}-net-spend",
-                "ReportType": "CAMPAIGN_PERFORMANCE_REPORT", "DateRangeType": "CUSTOM_DATE", "Format": "TSV",
-                "IncludeVAT": "NO", "IncludeDiscount": "NO"}})
+            "FieldNames": ["Date", "CampaignId", "Cost"], "ReportName": f"bai-{campaign_id}-{day}-net-spend",
+            "ReportType": "CAMPAIGN_PERFORMANCE_REPORT"})
+        return parse_daily_spend(text, campaign_id=campaign_id, day=day)
+
+    async def _report(self, code: str, params: dict[str, Any]) -> str:
+        response = await self._transport.call(account_id=self.account_id, service="reports", headers=REPORT_HEADERS, request={
+            "params": {**params, "DateRangeType": "CUSTOM_DATE", "Format": "TSV", "IncludeVAT": "NO", "IncludeDiscount": "NO"}})
         status = response.get("status")
         if status in {201, 202}:
-            raise DirectSpendError("daily_spend_report_pending")
+            raise DirectSpendError(f"{code}_pending")
         if status != 200 or not isinstance(response.get("text"), str):
-            raise DirectSpendError("daily_spend_report_failed")
-        return parse_daily_spend(response["text"], campaign_id=campaign_id, day=day)
+            raise DirectSpendError(f"{code}_failed")
+        return response["text"]
+
+    async def performance(self, *, by: str, ids: Iterable[object], date_from: str, date_to: str) -> list[dict[str, Any]]:
+        """Impressions, clicks and net cost of exactly the given ads or campaigns."""
+        field, kind = {"ad": ("AdId", "AD"), "campaign": ("CampaignId", "CAMPAIGN")}[by]
+        start, end = date.fromisoformat(date_from), date.fromisoformat(date_to)
+        wanted = sorted({_positive(x, f"{by}_id") for x in ids})
+        if start > end or not wanted or len(wanted) > 500:
+            raise ValueError("performance_report_terms_invalid")
+        mark = hashlib.sha256(f"{by}|{start}|{end}|{wanted}".encode()).hexdigest()[:16]
+        text = await self._report("performance_report", {
+            "SelectionCriteria": {"DateFrom": start.isoformat(), "DateTo": end.isoformat(), "Filter": [
+                {"Field": field, "Operator": "IN", "Values": [str(x) for x in wanted]}]},
+            "FieldNames": [*(["AdId"] if by == "ad" else []), "CampaignId", "CampaignName", "Impressions", "Clicks", "Cost"],
+            "ReportName": f"bai-{by}-{mark}", "ReportType": f"{kind}_PERFORMANCE_REPORT"})
+        if by == "campaign":  # the campaign report has no ad column
+            text = "\n".join(f"0\t{line}" for line in text.splitlines() if line.strip())
+        return parse_performance(text, by=by, ids=wanted)
+
+    async def upload_video(self, *, data: bytes, name: str) -> dict[str, Any]:
+        """Send the owner's clip; Yandex converts it later, so the ad is not touched here."""
+        video_id = await self._write("advideos", "add", "AddResults", {"AdVideos": [
+            {"VideoData": base64.b64encode(data).decode("ascii"), "Name": name[:255]}]}, text_id=True)
+        return {"video_id": video_id, "video_status": await self.video_status(video_id)}
+
+    async def video_status(self, video_id: str) -> str:
+        rows = (await self._call("advideos", "get", {"SelectionCriteria": {"Ids": [video_id]}, "FieldNames": ["Id", "Status"]})).get("AdVideos")
+        if not isinstance(rows, list) or len(rows) != 1 or str(_map(rows[0], "ad_video_status_missing").get("Id")) != video_id:
+            raise DirectSpendError("ad_video_status_missing")
+        status = _token(rows[0].get("Status"))
+        if status not in {"READY", "ERROR", "CONVERTING", "NEW"}:
+            raise DirectSpendError("ad_video_status_invalid")
+        return status
+
+    async def _video_creative(self, ad_id: int) -> str:
+        row = await self._one("ads", "Ads", ad_id, {"FieldNames": ["Id"], "TextAdFieldNames": ["VideoExtension"]})
+        return str(((row.get("TextAd") or {}).get("VideoExtension") or {}).get("CreativeId") or "")
+
+    async def attach_video(self, *, campaign_id: object, ad_id: object, video_id: str, creative_id: str = "") -> dict[str, Any]:
+        """Attach a converted clip to one of our ads, confirmed by a second read; the image stays."""
+        campaign, ad = _positive(campaign_id, "campaign_id"), _positive(ad_id, "ad_id")
+        await self._ad(ad, campaign)
+        status = await self.video_status(video_id)
+        if status == "ERROR":
+            raise DirectSpendError("ad_video_processing_failed")
+        out = {"video_id": video_id, "video_status": status, "creative_id": creative_id}
+        if status != "READY":
+            return {**out, "attached": False}
+        creative = creative_id or await self._write("creatives", "add", "AddResults",
+                                                    {"Creatives": [{"VideoExtensionCreative": {"VideoId": video_id}}]}, text_id=True)
+        if await self._video_creative(ad) != creative:
+            await self._write("ads", "update", "UpdateResults", {"Ads": [
+                {"Id": ad, "TextAd": {"VideoExtension": {"CreativeId": _positive(creative, "creative_id")}}}]}, ad)
+            if await self._video_creative(ad) != creative:
+                raise DirectSpendError("ad_video_not_reconciled")
+        return {**out, "creative_id": creative, "attached": True}
 
     async def read_budget(self, *, campaign_id: object, report_date: str) -> dict[str, Any]:
         """Balance, today's net spend, strategy and the provider minimum; a shared account has no usable balance."""
@@ -225,4 +309,4 @@ class DirectSpendControl:
                 "created": not found}
 
 
-__all__ = ["DirectSpendControl", "DirectSpendError", "parse_daily_spend"]
+__all__ = ["DirectSpendControl", "DirectSpendError", "parse_daily_spend", "parse_performance"]

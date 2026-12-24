@@ -1,32 +1,20 @@
-"""Sales signal orchestration (port of donor sales_orchestration + domain sales_handoff
-evaluate_handoff + sales.plan_sales_action) over ``sales_pipeline@v1`` facts.
+"""Next sales step from one AI analysis (port of donor sales_orchestration, sales_handoff and plan_sales_action).
 
-signal -> stage transition (sales.reduce) -> next-action plan -> optional handoff ->
-optional commercial-ladder candidate. Pure: returns facts, never sends anything.
-Outbound needs a separate explicit owner approval (``approve_plan``) and
-``authorize_outbound`` only returns an authorization; the executor sends.
+Pure advice inside ``sales_ai_execution.draft_reply``: a handoff signal, one next action and the matching owner ladder
+step. It never changes a stage and never sends: the owner presses the stage button or approves a reply with
+``/lead_followup``, which is the only path to the customer.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 from application.business_flows import ladder as ld
 from application.business_flows import sales as sl
 
 CONFIDENCE_THRESHOLD = 0.72
-STAGE_EVIDENCE_SCORE = {
-    sl.Stage.DISCOVERED: 0.10,
-    sl.Stage.ENGAGED: 0.35,
-    sl.Stage.NEED_KNOWN: 0.50,
-    sl.Stage.QUALIFIED: 0.75,
-    sl.Stage.OFFER_PRESENTED: 0.82,
-    sl.Stage.CHECKOUT: 0.92,
-    sl.Stage.WON: 1.00,
-    sl.Stage.LOST: 0.00,
-}
 # donor stage -> action; bai-port stages are finer (NEED_KNOWN / OFFER_PRESENTED), mapped to nearest donor stage.
 _STAGE_ACTION = {
     sl.Stage.ENGAGED: "ask_qualification",
@@ -42,32 +30,6 @@ class HandoffSignal:
     reason: str
     severity: str
     summary: str
-
-
-@dataclass(frozen=True)
-class Plan:
-    plan_id: str
-    lead_id: str
-    action_kind: str
-    rationale: str
-    requires_approval: bool
-
-
-@dataclass(frozen=True)
-class Outcome:
-    stage: sl.Stage
-    applied: bool
-    plan: Plan | None = None
-    handoff: HandoffSignal | None = None
-    candidate: ld.Step | None = None
-    facts: tuple[dict[str, Any], ...] = ()
-
-
-def bounded_score(value: float) -> float:
-    score = float(value)
-    if not math.isfinite(score):
-        raise ValueError("evidence_score must be finite")
-    return max(0.0, min(score, 1.0))
 
 
 def _confidence(value: float) -> float:
@@ -146,141 +108,24 @@ def plan_action(
     return kind, f"stage:{lead.stage.value};basis:{basis}"
 
 
-def select_candidate(steps: list[ld.Step], completed: set[str], evidence_score: float) -> ld.Step | None:
-    found = ld.candidates(steps, evidence_score=evidence_score, completed=completed)
-    return found[0] if found else None
+ACTION_LABELS = {"respond": "ответить клиенту", "ask_qualification": "уточнить потребность", "present_offer": "предложить подходящий вариант",
+                 "checkout_followup": "помочь завершить запись или оплату", "human_handoff": "передать человеку", "noop": "ничего не делать"}
+HANDOFF_LABELS = {"sensitive_context": "чувствительная тема", "explicit_request": "клиент просит человека", "pricing_exception": "вопрос вне обычных цен",
+                  "repeated_failure": "сообщения клиенту не доходят", "negative_sentiment": "клиент недоволен", "low_confidence": "ИИ не уверен"}
 
 
-def seen_signals(payloads: list[dict[str, Any]]) -> set[str]:
-    return {str(p["dedupe_key"]) for p in payloads if p.get("step") == "lead_event" and p.get("dedupe_key")}
-
-
-def orchestrate(
-    st: sl.State,
-    *,
-    lead_id: str,
-    event: str,
-    dedupe_key: str,
-    seen: set[str],
-    model_confidence: float,
-    steps: list[ld.Step] = (),
-    completed: set[str] = frozenset(),
-    unanswered_inbound: bool = False,
-    explicit_human_request: bool = False,
-    sensitive_context: bool = False,
-    pricing_exception: bool = False,
-    negative_sentiment: bool = False,
-    failed_attempts: int = 0,
-    evidence_score: float | None = None,
-) -> Outcome:
-    """Replay-safe: a repeated dedupe_key returns applied=False and no facts."""
-    lead = st.leads.get(lead_id)
-    if lead is None:
-        raise ValueError("lead_not_found")
-    if dedupe_key in seen:
-        return Outcome(lead.stage, False)
-    stage = sl.reduce(lead.stage, event)
-    facts: list[dict[str, Any]] = [
-        {"step": "lead_event", "lead_id": lead.lead_id, "event": event, "stage": stage.value, "dedupe_key": dedupe_key}
-    ]
-    moved = replace(lead, stage=stage)
-    signal = evaluate_handoff(
-        model_confidence=model_confidence,
-        explicit_human_request=explicit_human_request,
-        sensitive_context=sensitive_context,
-        pricing_exception=pricing_exception,
-        negative_sentiment=negative_sentiment,
-        failed_attempts=failed_attempts,
-    )
-    pid = f"plan:{dedupe_key}"
-    if (
-        signal is not None
-        and not explicit_human_request
-        and not sensitive_context
-        and float(model_confidence) >= CONFIDENCE_THRESHOLD
-    ):
-        kind, why = "human_handoff", f"handoff:{signal.reason}"
-    else:
-        kind, why = plan_action(
-            moved,
-            model_confidence=model_confidence,
-            unanswered_inbound=unanswered_inbound,
-            explicit_human_request=explicit_human_request,
-            sensitive_context=sensitive_context,
-        )
-    plan = Plan(pid, lead.lead_id, kind, why, kind not in ("noop", "human_handoff"))
-    facts.append(
-        {
-            "step": "sales_plan_saved",
-            "plan_id": pid,
-            "lead_id": lead.lead_id,
-            "action_kind": kind,
-            "rationale": why,
-            "requires_approval": plan.requires_approval,
-        }
-    )
+def advise(lead: sl.Lead, analysis: dict[str, Any], steps: list[ld.Step] = ()) -> dict[str, Any]:
+    """{action, rationale, handoff, severity, offer}; the offer is an owner ladder step, never an invention of the model."""
+    signal = None if lead.stage in (sl.Stage.WON, sl.Stage.LOST) else evaluate_handoff(
+        model_confidence=analysis["confidence"], explicit_human_request=analysis["explicit_human_request"],
+        sensitive_context=analysis["sensitive_context"], negative_sentiment=analysis["negative_sentiment"],
+        pricing_exception=analysis.get("pricing_exception", False), failed_attempts=lead.followup_attempts)
+    action, why = plan_action(lead, model_confidence=analysis["confidence"])
     if signal is not None:
-        facts.append(
-            {
-                "step": "lead_event",
-                "lead_id": lead.lead_id,
-                "event": "handoff",
-                "stage": stage.value,
-                "reason": signal.reason,
-                "severity": signal.severity,
-                "plan_id": pid,
-            }
-        )
-    cand = None
-    if kind not in ("noop", "human_handoff"):
-        score = bounded_score(STAGE_EVIDENCE_SCORE[stage] if evidence_score is None else evidence_score)
-        cand = select_candidate(list(steps), set(completed), score)
-        if cand is not None:
-            facts.append(
-                {
-                    "step": "commercial_candidate_selected",
-                    "lead_id": lead.lead_id,
-                    "plan_id": pid,
-                    "step_id": cand.step_id,
-                    "kind": cand.kind,
-                    "title": cand.title,
-                    "requires_human_approval": cand.requires_approval,
-                    "evidence_score": score,
-                }
-            )
-    return Outcome(stage, True, plan, signal, cand, tuple(facts))
+        action, why = "human_handoff", f"handoff:{signal.reason}"
+    found = ld.candidates(list(steps), evidence_score=analysis["purchase_readiness"]) if action not in {"noop", "human_handoff"} else []
+    return {"action": action, "rationale": why, "handoff": signal.reason if signal else "", "severity": signal.severity if signal else "",
+            "offer": {"title": found[0].title, "step_id": found[0].step_id, "kind": found[0].kind} if found else None}
 
 
-def plans(payloads: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    out: dict[str, dict[str, Any]] = {}
-    for p in payloads:
-        if p.get("step") == "sales_plan_saved":
-            out[str(p["plan_id"])] = {**p, "approved": False}
-        elif p.get("step") == "sales_plan_approved" and p.get("plan_id") in out:
-            out[str(p["plan_id"])]["approved"] = True
-    return out
-
-
-def approve_plan(payloads: list[dict[str, Any]], plan_id: str) -> dict[str, Any]:
-    p = plans(payloads).get(plan_id)
-    if p is None:
-        raise ValueError("sales_plan_not_found")
-    if not p["requires_approval"]:
-        raise ValueError("sales_plan_not_outbound")
-    return {"step": "sales_plan_approved", "plan_id": plan_id}
-
-
-def authorize_outbound(payloads: list[dict[str, Any]], st: sl.State, plan_id: str) -> dict[str, Any]:
-    """Authorization only after explicit approval; sending is the executor's job."""
-    p = plans(payloads).get(plan_id)
-    if p is None or not p["approved"]:
-        raise PermissionError("sales_outbound_not_approved")
-    lead = st.leads[p["lead_id"]]
-    if lead.followup_suppressed or lead.stage in (sl.Stage.WON, sl.Stage.LOST) or not lead.customer_id:
-        raise PermissionError("sales_outbound_not_allowed")
-    return {
-        "plan_id": plan_id,
-        "lead_id": lead.lead_id,
-        "customer_id": lead.customer_id,
-        "action_kind": p["action_kind"],
-    }
+__all__ = ["ACTION_LABELS", "HANDOFF_LABELS", "HandoffSignal", "advise", "evaluate_handoff", "plan_action"]

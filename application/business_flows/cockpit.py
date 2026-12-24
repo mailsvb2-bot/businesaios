@@ -63,6 +63,7 @@ class Snapshot:
     external_product_facts: list[dict[str, Any]] = field(default_factory=list)
     business_id: str = ""
     viewer_id: int = 0  # Telegram user id of the staff member viewing the cockpit
+    native_ready: bool = False  # VK/MAX webhooks need a public HTTPS address
     connections: list[Any] = field(default_factory=list)  # messenger_switching connection rows
     team: dict = field(
         default_factory=dict
@@ -253,6 +254,10 @@ def messengers_screen(s: Snapshot) -> tuple[str, list[list[tuple[str, str]]]]:
 
     body = "\n".join(f"• @{b.username} — {b.status}" for b in s.bots) or "Бот не подключён. Подключить: /connect_bot"
     body += "".join(f"\n• {_PLATFORM_LABEL.get(c['platform'], c['platform'])} — {c['status']}" for c in s.connections)
+    states = {"telegram": [b.status for b in s.bots], **{p: [c["status"] for c in s.connections if c["platform"] == p] for p in ("vk", "max")}}
+    body += "\n\nСостояние каналов\n" + "\n".join(
+        f"• {_PLATFORM_LABEL[p]}: " + ms.AVAILABILITY[ms.availability(x, enabled=p == "telegram" or s.native_ready, ready=p == "telegram" or s.native_ready)]
+        for p, x in states.items())
     platforms = ms.available_switches(bots=s.bots, connections=s.connections) if s.viewer_id > 0 else ()
     rows = [[(f"↪️ Перейти в {_PLATFORM_LABEL[p]}", ms.switch_command(s.viewer_id, p))] for p in platforms]
     return "💬 Мессенджеры\n\n" + body, rows

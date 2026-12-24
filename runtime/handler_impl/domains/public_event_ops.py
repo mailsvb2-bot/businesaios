@@ -484,17 +484,65 @@ def _email_op(op, arg, *, body, effects, env, facts, done, now_ms, put):
         _, fs = nc.verify_and_activate_email_smtp(conns, arg.strip(), lambda c: _probe(probe, c, body, env))
         return put("✅ SMTP принят, подключение активно.", fs)
     cid, to, subject, text = (x.strip() for x in (arg.split("|") + ["", "", "", ""])[:4])  # email_test
-    target = None if not (to and subject and text) else es_target(conns, cid, to)
+    target = conns.get(cid) if to and subject and text and es_target(conns, cid, to) else None
     if target is None:
         raise ValueError("формат: /email_test conn_id | кому | тема | текст (подключение должно быть активным)")
     if not env_bool(EMAIL_ENV, False):
         return put(f"🔒 Отправка писем выключена ({EMAIL_ENV}): письмо «{subject}» для {to} записано, но не отправлено.",
                    [{"step": "email_dry_run", "connection_id": cid, "to": to, "subject": subject}])
-    out = effects.send_message(**_ids(body, env), user_id=to, text=text, subject=subject, channel="email",
-                               business_id=str(body.get("business_id") or body["tenant_id"]))
-    sent = not (isinstance(out, dict) and out.get("ok") is False)
+    sent = _smtp_send(effects, target, body, env, to=to, subject=subject, text=text)
     return put("📨 Письмо передано исполнителю." if sent else "⚠️ Письмо не отправлено.",
                [{"step": "email_sent", "connection_id": cid, "to": to, "subject": subject}] if sent else [])
+
+
+def _smtp_send(effects, conn, body, env, *, to, subject, text) -> bool:
+    """One letter from the business's own verified mailbox, through the executor."""
+    out = effects.email_smtp_send(**_ids(body, env), host=conn.host, port=conn.port, security=conn.security, connection_id=conn.id,
+                                  username_ref=conn.username_ref, password_ref=conn.password_ref, sender_email=conn.sender_email,
+                                  recipient=to, subject=subject, text=text)
+    return isinstance(out, dict) and out.get("ok") is True
+
+
+def send_business_email(body, effects, env, event_store, *, to, subject, text) -> tuple[bool, str]:
+    from application.business_flows import native_channels as nc
+    from application.business_flows.projection import flow_payloads
+    from runtime.platform.config.env_flags import env_bool
+
+    conns = [c for c in nc.email_replay(flow_payloads(event_store, tenant_id=body["tenant_id"], event_type="event_series@v1",
+                                                      business_id=str(body.get("business_id") or "") or None)).values() if c.status == "active"]
+    if len(conns) != 1:
+        return False, "📧 Нужна одна активная почта бизнеса: /email_connect, затем /email_verify"
+    if not env_bool(EMAIL_ENV, False):
+        return False, f"🔒 Отправка писем выключена ({EMAIL_ENV}): письмо не отправлено."
+    ok = _smtp_send(effects, conns[0], body, env, to=nc.normalize_email(to), subject=subject, text=text)
+    return ok, "📨 Письмо отправлено партнёру." if ok else "⚠️ Письмо не отправлено."
+
+
+def read_ucr_attendance(effects, body, env, *, conference: str, participant: str) -> dict[str, Any]:
+    from application.business_flows.public_events import ucr_conference_integration_id
+    from interfaces.ucr.gateway import UcrGatewayConfigurationError
+
+    try:
+        integration = ucr_conference_integration_id()
+    except UcrGatewayConfigurationError:
+        return {"ok": False, "reason": "ucr_not_configured"}
+    return dict(effects.read_conference_attendance(**_ids(body, env), conference_ref=conference, external_user_id=participant,
+                                                   integration_id=integration) or {})
+
+
+def ucr_attendance(effects, body, env, slot, arg, *, now_ms):
+    from interfaces.ucr.attendance import attendance_fact, parse_attendance_observation
+
+    parts = arg.split()
+    if slot is None or len(parts) != 3:
+        raise ValueError("формат: /attendance N ucr conference_id participant_id")
+    read = read_ucr_attendance(effects, body, env, conference=parts[1], participant=parts[2])
+    if not read.get("ok"):
+        return "🔒 Сервер конференций выключен или не настроен: посещаемость не проверена.", None
+    fact = attendance_fact(parse_attendance_observation(canonical_request=read["request"], result=read["result"],
+                                                        observation_key=f"ucr:{parts[1]}", current_head=None), slot, now_ms=now_ms)
+    return ("⏳ Клиент ещё на встрече: отметка появится после выхода." if fact is None else
+            "🧾 Сервер конференций подтвердил: " + ("был на встрече" if fact["status"] == "attended" else "не пришёл")), fact
 
 
 def _probe(probe: Any, conn: Any, body: dict[str, Any], env: Any) -> None:

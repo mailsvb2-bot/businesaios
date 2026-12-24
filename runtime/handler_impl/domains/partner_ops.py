@@ -273,6 +273,19 @@ def handle_partners(payload, effects, env, *, event_store, send_tracked, flow_se
             return send_tracked(body, effects, env, text=text, event_type="partners@v1", event_payload=change)
     except ValueError as exc:
         return send_tracked(body, effects, env, text=f"🤝 Не получилось: {exc}", event_type=None, event_payload=None)
+    if op == "stats":
+        return send_tracked(body, effects, env, text=pt.outreach_stats(facts), event_type=None, event_payload=None)
+    if op == "email":
+        from runtime.handler_impl.domains.public_event_ops import send_business_email
+
+        ref = arg.partition("|")[0].strip()
+        try:
+            to, subject, text = pt.outreach_email(known.get(ref), pt.statuses(facts).get(ref, ""), arg, facts)
+            sent, note = send_business_email(body, effects, env, event_store, to=to, subject=subject, text=text)
+        except (ValueError, PermissionError) as exc:
+            sent, note = False, f"🤝 Не получилось: {exc}"
+        return send_tracked(body, effects, env, text=note, event_type="partners@v1" if sent else None, event_payload={
+            "step": "partner_outreach_sent", "partner_id": ref, "channel": "email", "to": to, "subject": subject, "owner_approved": True} if sent else None)
     if op in {"invite", "join", "message_in", "stop", "send", "inbox"}:
         import secrets
         import time

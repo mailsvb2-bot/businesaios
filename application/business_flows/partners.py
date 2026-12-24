@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass
 from html import escape
 from typing import Any
@@ -120,6 +121,31 @@ def set_status(partner: Partner | None, current: str, status: str) -> dict[str, 
     if status not in STATUSES or status not in _NEXT.get(current or "new", set()):
         raise ValueError(f"partner_status_invalid:{current or 'new'}->{status}")
     return {"step": "partner_status", "partner_id": partner.partner_id, "status": status}
+
+
+def outreach_email(partner: Partner | None, status: str, arg: str, payloads: list[dict[str, Any]]) -> tuple[str, str, str]:
+    """(address, subject, text) of the first letter. The owner's command naming this partner is the explicit approval;
+    a private contact, a competitor, a refusal or a second letter is never allowed."""
+    parts = [x.strip() for x in str(arg or "").split("|")]
+    if len(parts) != 3 or not all(parts) or len(parts[1]) > 200 or len(parts[2]) > 4000:
+        raise ValueError("формат: /partner_email ID | Тема | Текст")
+    if partner is None:
+        raise ValueError("partner_not_found")
+    if partner.competitor or status in {"declined", "do_not_contact", "invalid"}:
+        raise PermissionError("этому партнёру писать нельзя")
+    if partner.basis != "public" or "@" not in partner.contact.strip("@"):
+        raise PermissionError("письмо можно отправить только на открытый рабочий e-mail партнёра")
+    if any(p.get("step") == "partner_outreach_sent" and p.get("partner_id") == partner.partner_id for p in payloads):
+        raise PermissionError("первое письмо уже отправлено, второе без ответа партнёра не отправляется")
+    return partner.contact, parts[1], parts[2]
+
+
+def outreach_stats(payloads: list[dict[str, Any]]) -> str:
+    counts = Counter(statuses(payloads).values())
+    steps = Counter(p.get("step") for p in payloads)
+    head = (f"🤝 Кандидатов: {len(replay(payloads))} · писем отправлено: {steps['partner_outreach_sent']} · "
+            f"ответов в чате: {steps['partner_message_in']} · подключено контактов: {steps['partner_joined']}")
+    return head + "".join(f"\n• {k}: {n}" for k, n in sorted(counts.items()))
 
 
 def _compact(value: object, maximum: int) -> str:

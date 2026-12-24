@@ -12,8 +12,12 @@ from typing import Any
 
 from interfaces.ads.base import AdsPlatform
 from interfaces.ads.yandex_direct_publication_proof import (
-    DirectAdIdentity, parse_ads_add_receipt, prepare_ads_add, prepare_ads_get,
-    verify_ads_get, validate_publication_context,
+    DirectAdIdentity,
+    parse_ads_add_receipt,
+    prepare_ads_add,
+    prepare_ads_get,
+    validate_publication_context,
+    verify_ads_get,
 )
 
 ProviderTransport = Callable[..., Awaitable[Mapping[str, Any]]]
@@ -115,7 +119,7 @@ class GovernedYandexDirectConnector:
 
 # --- P4-1: sealed Direct API v5 transport + read connector (registered only behind the per-connection flag) ---
 DIRECT_API_BASE = "https://api.direct.yandex.com/json/v501/"  # v501 is v5 plus unified campaigns
-DIRECT_SERVICES = frozenset({"ads", "campaigns", "adgroups", "clients", "adimages", "dictionaries", "reports"})
+DIRECT_SERVICES = frozenset({"ads", "campaigns", "adgroups", "clients", "adimages", "advideos", "creatives", "dictionaries", "reports"})
 
 
 class DirectSealedTransport:

@@ -107,3 +107,17 @@ def test_proto_fields_match_pinned_ucr_proto():
         assert set(mod.proto_request(m, req, tenant_id="t", integration_id="i", idempotency_key="k", conference_id="c")) == fields
     with pytest.raises(ValueError):
         mod.proto_request("EnsureParticipant", {"role": "boss", "external_user_id": "u"}, tenant_id="t", integration_id="i", idempotency_key="k", conference_id="c")
+
+
+def test_attendance_is_read_for_the_exact_participant_without_a_write_key():
+    seen = []
+
+    class Reader:
+        async def invoke_universal_conference(self, *, method, request):
+            seen.append((method.value, dict(request)))
+            return {"result": {"attendance": {"externalUserId": request["externalUserId"]}}}
+
+    fx = Fx(Reader())
+    out = fx.read_conference_attendance(decision_id="d", correlation_id="c", tenant_id="t", user_id="u", conference_ref="c-1", external_user_id="p-1", integration_id="i")
+    assert out["ok"] and seen[0][0] == "GetParticipantAttendance" and out["request"] == seen[0][1]
+    assert seen[0][1]["externalUserId"] == base64.b64encode(b"p-1").decode() and "p-1" not in repr(fx.event_log.events)

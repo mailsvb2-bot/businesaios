@@ -23,6 +23,7 @@ class AdDraft:
     currency: str = "RUB"
     target: dict[str, str] | None = None  # P4-1: verified account/campaign/ad group of this business
     creative: dict[str, Any] | None = None  # P4-1: image uploaded to the cabinet and read back
+    video: dict[str, Any] | None = None  # clip uploaded to the cabinet: video_id, creative_id once attached
     publication: dict[str, Any] | None = None  # P4-1: actual cabinet status after the executor publish
 
 
@@ -49,6 +50,8 @@ def replay(payloads: list[dict[str, Any]], *, business_id: str = "") -> dict[str
             out[did].target = {k: str(p[k]) for k in ("account_id", "campaign_id", "ad_group_id")}
         elif step == "ad_creative_verified" and did in out:
             out[did].creative = {k: p[k] for k in ("asset_id", "sha256", "size_bytes", "content_type", "image_hash", "account_id")}
+        elif step == "ad_video_checked" and did in out:
+            out[did].video = {k: str(p.get(k) or "") for k in ("sha256", "video_id", "creative_id", "account_id")} | {"attached": p.get("attached") is True}
         elif step == "ad_publication_checked" and did in out:
             out[did].publication = p["publication"]
         elif step == "ad_copy_edited" and did in out:

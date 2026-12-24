@@ -110,19 +110,25 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
     if not (isinstance(out, dict) and out.get("ok")):
         return send("⚠️ ИИ сейчас недоступен. Результат запроса не подтверждён; автоматического повтора не будет." if receipt else "⚠️ ИИ сейчас недоступен.")
     analysis = sa.parse_analysis(str(out.get("text") or ""))
+    from application.business_flows import ladder as ld
+    from application.business_flows import sales_orchestration as so
+
+    ladder_facts = projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="offer_ladder@v1", business_id=scope)
+    steps, _ = ld.replay(ladder_facts if scope else [p for p in ladder_facts if not p.get("business_id")])
     note, event = sa.suggestion(lead, analysis)
+    advice = so.advise(lead, analysis, steps)
+    if advice["handoff"] and not lead.handoff_open:
+        event = "handoff"  # an owner button, as every other stage change
+    note["sales_plan"] = advice
     token = "ai_" + uuid4().hex[:24]
     note.update(ai_review_context=context, ai_review_token=token, ai_review_event=event)
     if receipt:
         note.update(ai_source_digest=receipt, ai_draft_reply=analysis["reply"])
-    from application.business_flows import ladder as ld
-
-    facts = projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="offer_ladder@v1", business_id=scope)
-    steps, _ = ld.replay(facts if scope else [p for p in facts if not p.get("business_id")])
-    offer = sa.verified_offer(steps, analysis)
-    flag = (f"\n\n🪜 Подходящий шаг лестницы: {offer['title']}" if offer else "") + (
+    offer = sa.verified_offer(steps, analysis) or advice["offer"]
+    flag = f"\n\n➡️ Следующий шаг: {so.ACTION_LABELS[advice['action']]}" + (
+        f" ({so.HANDOFF_LABELS[advice['handoff']]})" if advice["handoff"] else "") + (f"\n\n🪜 Подходящий шаг лестницы: {offer['title']}" if offer else "") + (
         "\n(контакты скрыты перед отправкой в ИИ)" if redacted else ""
-    )
+    ) + (f"\nОтправить свой вариант: /lead_followup {lead.lead_id} | 1 | текст" if advice["action"] not in {"noop", "human_handoff"} else "")
     text = f"🤖 {lead.name}: черновик ответа (не отправлен клиенту)\n\n{analysis['reply']}{flag}"
     if not is_current():
         return stale()

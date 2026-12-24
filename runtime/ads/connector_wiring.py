@@ -317,7 +317,10 @@ async def execute_direct_publication(*, gateway: Any, binding: Any, asset: Any, 
 # --- P4-1: the executor's Yandex Direct ad-provider transport (registered by build_ads_runtime, flag-gated) ----
 CREATIVE_CONTENT_TYPES = {"image/png": b"\x89PNG", "image/jpeg": b"\xff\xd8\xff", "image/gif": b"GIF8"}
 CREATIVE_MAX_BYTES = 10_000_000  # Direct image limit
-SPEND_CONTROL_ACTIONS = frozenset({"read_budget", "configure_budget", "moderate_ad", "suspend_ad", "create_campaign"})
+SPEND_CONTROL_ACTIONS = frozenset({"read_budget", "configure_budget", "moderate_ad", "suspend_ad", "create_campaign",
+                                  "performance_report", "upload_video", "attach_video"})
+VIDEO_CONTENT_TYPES = {"video/mp4": (4, b"ftyp"), "video/quicktime": (4, b"ftyp"), "video/webm": (0, b"\x1aE\xdf\xa3")}
+VIDEO_MAX_BYTES = 100_000_000  # Direct video limit
 _AD_PROVIDER_TRANSPORTS: dict[str, Any] = {}
 
 
@@ -373,11 +376,26 @@ class DirectAdProviderTransport:
             raise ValueError("creative_sha256_invalid")
         return self.staging_dir / hashlib.sha256(f"{tenant_id}\0{business_id}".encode()).hexdigest()[:32] / sha256
 
+    def _staged_bytes(self, tenant_id: str, business_id: str, sha256: str) -> bytes:
+        data: bytes = self._staged(tenant_id, business_id, sha256).read_bytes()
+        if hashlib.sha256(data).hexdigest() != sha256:
+            raise PermissionError("creative_staging_tampered")
+        return data
+
     def stage_creative(self, *, tenant_id: str, business_id: str, data: bytes, content_type: str) -> dict[str, Any]:
-        """Content-addressed staging of the owner's image (no provider call); the executor uploads it later."""
-        magic = CREATIVE_CONTENT_TYPES.get(content_type)
-        if magic is None or not isinstance(data, bytes) or not 0 < len(data) <= CREATIVE_MAX_BYTES or not data.startswith(magic):
+        """Content-addressed staging of the owner's image or clip (no provider call); the executor uploads it later."""
+        video = content_type in VIDEO_CONTENT_TYPES
+        offset, magic = VIDEO_CONTENT_TYPES[content_type] if video else (0, CREATIVE_CONTENT_TYPES.get(content_type))
+        if (magic is None or not isinstance(data, bytes) or not 0 < len(data) <= (VIDEO_MAX_BYTES if video else CREATIVE_MAX_BYTES)
+                or not data.startswith(magic, offset)):
             raise ValueError("creative_image_invalid")
+        if not video:  # Direct takes one square: every picture becomes a clean 1080x1080 JPEG without metadata
+            from application.business_flows.ad_media import AssetError, normalize_image
+
+            try:
+                data, content_type = normalize_image(data), "image/jpeg"
+            except AssetError as exc:
+                raise ValueError("creative_image_invalid") from exc
         sha = hashlib.sha256(data).hexdigest()
         path = self._staged(tenant_id, business_id, sha)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -426,6 +444,14 @@ class DirectAdProviderTransport:
             result = await control.read_budget(campaign_id=p["campaign_id"], report_date=str(p["report_date"]))
         elif action == "configure_budget":
             result = await control.configure_budget(campaign_id=p["campaign_id"], hard_cap_minor=p["hard_cap_minor"], daily_cap_minor=p["daily_cap_minor"])
+        elif action == "performance_report":
+            rows = await control.performance(by=str(p["by"]), ids=p["ids"], date_from=str(p["date_from"]), date_to=str(p["date_to"]))
+            result = {"rows": rows, "account_id": account, "currency": (await control.campaign(p["currency_campaign_id"]))["currency"]}
+        elif action == "upload_video":
+            data = self._staged_bytes(tenant_id, business_id, str(p["sha256"]))
+            result = await control.upload_video(data=data, name=f"bai-{p['sha256'][:16]}")
+        elif action == "attach_video":
+            result = await control.attach_video(campaign_id=p["campaign_id"], ad_id=p["ad_id"], video_id=str(p["video_id"]), creative_id=str(p.get("creative_id") or ""))
         else:
             result = await control.act_on_ads(action.removesuffix("_ad"), campaign_id=p["campaign_id"], ad_ids=p.get("ad_ids") or ())
         return {"ok": True, "status": "verified", **result}
@@ -456,10 +482,7 @@ class DirectAdProviderTransport:
         if action == "upload_image":
             import base64
 
-            path = self._staged(tenant_id, business_id, str(p["sha256"]))
-            data = path.read_bytes()
-            if hashlib.sha256(data).hexdigest() != p["sha256"]:
-                raise PermissionError("creative_staging_tampered")
+            data = self._staged_bytes(tenant_id, business_id, str(p["sha256"]))
             t = self.transport_for(tenant_id=tenant_id, business_id=business_id)
             image_hash = yd.parse_adimages_add(await t.call(account_id=str(p["account_id"]), service="adimages", request=yd.prepare_adimages_add(
                 image_b64=base64.b64encode(data).decode("ascii"), name=f"bai-{p['sha256'][:16]}")))

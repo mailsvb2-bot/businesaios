@@ -156,9 +156,9 @@ def _program_lesson_complete(body, env, *, event_store, idempotency_path, arg):
 
 def _creatives_text(arg):
     """/ad_creatives [bookings|won] ; variant:job:bps:leads:bookings:won ; ... -> one bounded advisory step."""
-    from application.business_flows import yandex_growth as yg
+    from application.business_flows import creative_winner as cw
     parts = [p.strip() for p in arg.split(";") if p.strip()]
-    metric = parts.pop(0) if parts and parts[0] in yg.CREATIVE_METRICS else "bookings"
+    metric = parts.pop(0) if parts and parts[0] in cw.CREATIVE_METRICS else "bookings"
     keys = ("variant_id", "publication_job_id", "allocation_bps", "leads", "bookings", "won")
     arms = []
     for p in parts:
@@ -166,7 +166,7 @@ def _creatives_text(arg):
         if len(v) != 6:
             raise ValueError("формат: вариант:job:bps:лиды:записи:продажи")
         arms.append({k: (x if i < 2 else int(x)) for i, (k, x) in enumerate(zip(keys, v, strict=True))})
-    r = yg.creative_allocation(arms, running=True, metric=metric)
+    r = cw.creative_allocation(arms, running=True, metric=metric)
     rows = [f"🎯 Креативы ({metric}): {r['status']}"]
     if r.get("winner_variant_id"):
         rows.append(f"Лидер: {r['winner_variant_id']}")
@@ -422,7 +422,7 @@ def _panel(done, bk, op, arg, now, slots, facts, *, tenant_id, event_store, busi
 
 
 XP_OPS = frozenset(
-    {"xp_list", "xp_add", "xp_activate", "xp_bind", "xp_disable", "xp_feedback", "xp_value", "xp_ingest",
+    {"xp_list", "xp_add", "xp_activate", "xp_bind", "xp_disable", "xp_feedback", "xp_value", "xp_ingest", "xp_attendance",
      "xp_uiii_config", "xp_uiii_status", "xp_uiii_key_add", "xp_uiii_key_revoke", "xp_uiii_allow", "xp_uiii_deny"}
 )
 
@@ -584,17 +584,31 @@ def channel_booking_copies(effects, env, body, facts, slot, text, context, *, ki
         results.append(bool((result or {}).get("ok")))
     return results
 
-def _trials(op, arg, facts):
-    """Creative A/B trials (donor /experiments): owner-entered metrics, CAS winner apply; never touches ads."""
+def trial_flows(event_store, tenant_id, business_id):
+    """Timestamped promo and sales facts of one business plus its reporting timezone."""
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    from application.organization.registry import business_timezone
+
+    def rows(kind):
+        return [(datetime.fromtimestamp(ts / 1000, UTC).isoformat(), p) for ts, p in
+                projection.flow_rows(event_store, tenant_id=tenant_id, event_type=kind, business_id=business_id)]
+    return rows("bookings@v1"), rows("sales_pipeline@v1"), ZoneInfo(business_timezone(event_store, tenant_id=tenant_id, business_id=business_id or "") or "Europe/Moscow")
+
+
+def _trials(op, arg, facts, flows=None):
+    """Creative A/B trials (donor /experiments): counted from promo facts or owner-entered, CAS winner apply; never touches ads."""
     import time
 
     from application.business_flows import creative_trials as ct
     from application.business_flows import creative_winner as cw
+    from application.business_flows import promotion_attribution as pa
 
     trials, now = ct.replay(facts), int(time.time() * 1000)
     try:
         if op == "ad_trial":
-            ch = ct.record(arg, now_ms=now)
+            ch = ct.record(arg, now_ms=now, campaigns=pm.replay([p for _, p in flows()[0]]) if flows else None)
             return (f"🧪 Тест креативов {ch['trial_id'][:8]} сохранён. /ad_trial_view {ch['trial_id'][:8]}",
                     None if ch["trial_id"] in trials else ch)
         if op == "ad_trials":
@@ -603,11 +617,17 @@ def _trials(op, arg, facts):
             return "🧪 Тесты креативов\n" + ("\n".join(lines) or "Пока нет: /ad_trial") + ("\n…ещё" if more else ""), None
         ref, _, fp = arg.partition(" ")
         trial = trials[ct.resolve_reference(trials, role="owner", reference=ref)]
+        if flows and any(a.get("promotion_campaign_id") for a in trial["arms"]):
+            bookings, sales, zone = flows()
+            trial = pa.measured_trial(trial, bookings, sales, zone=zone)
         if op == "ad_trial_view":
             pv = cw.preview(trial)
             rec = pv["recommendation"]
             tail = f"\nПрименить: /ad_trial_apply {ref} {pv['fingerprint']}" if rec["status"] == "ready" else ""
-            return f"🧪 {ref}: {rec['status']} {rec.get('winner_variant_id') or ''}".rstrip() + tail, None
+            counts = "".join(f"\n• {a['variant_id']}: лиды {a['leads']}, записи {a['bookings']}, продажи {a['won']}"
+                             + (" (общая ссылка, по вариантам не делится)" if a.get("scope") == pa.SHARED else "") for a in trial["arms"])
+            counts += "".join(f"\n• вместе {', '.join(x['variant_ids'])}: лиды {x['leads']}, записи {x['bookings']}, продажи {x['won']}" for x in trial.get("shared_campaigns", ()))
+            return f"🧪 {ref}: {rec['status']} {rec.get('winner_variant_id') or ''}".rstrip() + counts + tail, None
         plan = cw.apply(trial, expected_revision=int(trial["revision"]), expected_fingerprint=fp.strip(), confirmed=True)
         return f"✅ Победитель {plan['winner_variant_id']} применён (ревизия {plan['revision']}).", ct.applied(plan, trial, now_ms=now)
     except (ValueError, PermissionError, cw.CreativeWinnerApplyError) as exc:

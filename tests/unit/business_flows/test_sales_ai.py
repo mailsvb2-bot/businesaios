@@ -509,3 +509,18 @@ def test_ai_inference_never_starts_when_pending_attempt_is_not_durable(flow, mon
     assert "не запущен" in flow.run(handler, op="ai", arg="1")[1]
     assert "Повтор автоматически не отправляется" in flow.run(handler, op="ai", arg="1")[1]
     assert calls == []
+
+
+def test_draft_names_the_next_step_and_hands_an_unhappy_customer_to_a_person(flow, monkeypatch):
+    answers = [json.dumps({**GOOD, "purchase_readiness": 0.5}, ensure_ascii=False), json.dumps({**GOOD, "negative_sentiment": True}, ensure_ascii=False)]
+    _setup(flow, monkeypatch, "")
+    flow.effects.marketing_llm_complete = lambda **kw: {"ok": True, "text": answers.pop(0)}
+    flow.run(handle_business_admin, op="setting", arg="sales_ai = on")
+    _, calm = flow.run(partial(handle_sales_pipeline, now_ms=NOW), op="ai", arg="1 | Расскажите подробнее")
+    assert "Следующий шаг: уточнить потребность" in calm and "/lead_followup" in calm
+    _, angry = flow.run(partial(handle_sales_pipeline, now_ms=NOW), op="ai", arg="1 | Мне всё не нравится")
+    msg = flow.effects.sent[-1]
+    assert "передать человеку (клиент недоволен)" in angry and "/lead_followup" not in angry
+    assert msg["track_payload"]["sales_plan"]["handoff"] == "negative_sentiment"
+    assert msg["reply_markup"]["inline_keyboard"][0][0]["callback_data"].endswith(":handoff")
+    assert not any(e["payload"].get("step") == "lead_event" for e in flow.store.events)  # advice alone changes nothing

@@ -34,6 +34,7 @@ from runtime.handler_impl.domains import admin_ops, partner_ops, public_event_op
 from runtime.handler_impl.domains import business_catalog_ops as catalog_ops
 from runtime.handler_impl.domains.admin_ops import _ads, member_businesses, render_admin_analytics
 from runtime.handlers.delivery_contract import delivery_kwargs
+from runtime.platform.config.env_flags import env_str
 
 # Backward-compatible import; the only implementation is native_channels.messenger_connections.
 _messenger_connections = nc.messenger_connections
@@ -293,6 +294,7 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
         catalog=ct.replay(facts("business_admin@v1")),
         timezone_name=tz,
         viewer_id=_viewer_id(body),
+        native_ready=nc.public_origin_ready(env_str("PUBLIC_BASE_URL", "")),
         connections=nc.messenger_connections(facts("business_admin@v1")),
     )
     parsed = cp.parse(str(body.get("arg") or "cpm:menu"))
@@ -531,7 +533,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
             return send_tracked(body, effects, env, text=text, event_type="business_admin@v1" if change else None, event_payload=change, reply_markup=markup)
 
         try:
-            return admin_ops._external_products(xp_done, op, arg, admin_facts, tenant_id=tenant_id, body=body, now_ms=now_ms or _now_ms(), vault=vault)
+            return admin_ops._external_products(xp_done, op, arg, admin_facts, tenant_id=tenant_id, body=body, now_ms=now_ms or _now_ms(), vault=vault, effects=effects, env=env)
         except ValueError as exc:
             return done(f"🔌 Не получилось: {exc}")
     try:
@@ -657,7 +659,8 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         if op.startswith("ad_"):
             return _ads(body, lambda text, change=None: done(text, {**change, "business_id": scope} if change and scope else change),
                         st, op, arg, admin_facts, lambda: sl.replay(flow_payloads(event_store, tenant_id=tenant_id,
-                            business_id=scope or None, event_type="sales_pipeline@v1")), effects=effects, env=env)
+                            business_id=scope or None, event_type="sales_pipeline@v1")), effects=effects, env=env,
+                        flows=lambda: catalog_ops.trial_flows(event_store, tenant_id, scope or None))
         if op == "audit":
             return done( "🧾 Журнал действий владельца\n" + "\n".join(ad.audit_lines(admin_facts, limit=int(arg) if arg.isdigit() else 20)) )
         if op.startswith("post"):
@@ -801,6 +804,8 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
                 return done( "🧾 Прошедшие встречи (/attendance N attended|no_show)\n" + ("\n".join(rows) or "Пока нет.") )
             n, _, status = arg.partition(" ")
             slot = past[int(n) - 1] if n.isdigit() and 0 < int(n) <= len(past) else None
+            if status.startswith("ucr "):  # N ucr conference_id participant_id: presence confirmed by the conference server
+                return done(*public_event_ops.ucr_attendance(effects, body, env, slot, status, now_ms=now))
             return done("🧾 Отмечено: " + status.strip(), es.mark_attendance(slot, status.strip(), now_ms=now))
         if op == "wizard_start":
             ch = wz.draft(user_id, arg)

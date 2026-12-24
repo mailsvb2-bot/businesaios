@@ -19,11 +19,11 @@
 
 | Кластер | Модулей | До | После | Владелец в BusinessAIOS / пробел |
 |---|---|---|---|---|
-| Реклама / Яндекс Директ | 17 | partial | ported_mapped | interfaces/ads (AdsWriteGateway, yandex_direct_governed_execution, publication_proof), application/analytics/yandex_direct_growth_projection; + business_flows/ad_spend_guard, ad_media (normalize_image, Pillow опционально), ad_publication_jobs (DryRun по умолчанию, реальные траты не подключены), yandex_growth |
+| Реклама / Яндекс Директ | 17 | partial | ported_mapped | interfaces/ads (AdsWriteGateway, yandex_direct_governed_execution, publication_proof), application/analytics/yandex_direct_growth_projection; + business_flows/ad_spend_guard, ad_media (normalize_image, Pillow опционально), ad_analytics, yandex_direct_spend_control, реальные траты не подключены), yandex_growth |
 | Activity ladder / удержание | 3 | partial | partial | core/retention (pricing_ladder, offer_steps); business_flows/catalog.py (профиль, предложения create/archive/rename/restore, форматы); нет offering process/retention batch и complete_profile |
 | Внешние коннекторы | 6 | partial | partial | interfaces/ads/*, connectors/platform |
 | Admin ops / поддержка | 7 | partial | partial | core/policies/telegram/handlers/admin, support.* (mapped); + /ops сводка (business_ops_summary@v1); + business_flows/delivery_routing.py (control: выбор маршрута доставки, статусы подключений, сводка) |
-| Продажи / Sales AI | 14 | ported | ported | sales.* слайсы mapped, commercial engagement; + business_flows/sales_orchestration.py (план/handoff/кандидат лестницы, outbound только после approve) |
+| Продажи / Sales AI | 14 | ported | ported | sales.* слайсы mapped, commercial engagement; + business_flows/sales_orchestration.py (совет в черновике ИИ: шаг, передача человеку, предложение лестницы) |
 | Кокпит владельца | 21 | partial | partial | platform.owner_cockpit_workspace (mapped) |
 | Бронирования + напоминания | 2 | partial | ported_core | application/business_flows/bookings.py + bookings@v1 (/add_slot,/slots,/book,/my_bookings,/cancel_booking); напоминания 24ч/1ч pull-режимом, push через воркер — нет |
 | Bot provisioning / мессенджеры | 7 | partial | partial | runtime/business_autonomy/messenger_cutover_admission.py (cutover-допуск), interfaces/telegram; нет managed-bot/BotFather state machine |
@@ -34,7 +34,7 @@
 | Клиенты/таймлайн | 2 | ported | ported | customer.timeline mapped, CustomerRegistry |
 | События/бронирования | 24 | partial | partial | event landing/promotion (mapped слайсы); bookings — см. отдельный кластер; event sessions/announcements/followups — нет |
 | Заказы/программы/фулфилмент | 7 | partial | partial | application/commerce/phase18_* (Order/Invoice/Checkout в Event Store, PG-бэкенд), lesson delivery; + PostgresJsonRegistryBackend (BUSINESAIOS_CLIENT_OUTCOME_BACKEND=postgres) и record_fulfilment (FULFILLED по доказательству доставки); автоматического fulfilment worker — нет; аудиокурсы — вне scope (отдельный будущий подключаемый бизнес), в патчах отсутствуют |
-| Поиск партнёров | 3 | partial | partial | application/partner (PartnerRegistry, growth_advisory) + business_flows/partners.py + partner_outreach.py (authorize/queue/reply-match gates, фактами, без отправки); нет discovery-коннектора (start/rerun campaign) |
+| Поиск партнёров | 3 | partial | partial | application/partner (PartnerRegistry, growth_advisory) + business_flows/partners.py + partner_ops.py (authorize/queue/reply-match gates, фактами, без отправки); нет discovery-коннектора (start/rerun campaign) |
 | Поиск партнёров (скоринг) | 2 | partial | ported_core | application/business_flows/partners.py + partners@v1 (/partner_add,/partners); discovery-коннектор и outreach — нет |
 | UCR интеграция | 2 | partial | partial | interfaces/ucr/gateway.py (клиент REST /v1, fail-closed) + effects_clients/ucr_gateway_transport.py; sidecar и attendance_* не перенесены, проверено только против loopback-фейка |
 
@@ -225,42 +225,42 @@ Modules with ported/obsolete functions:
 | ad_connections._client_id | ported | runtime/ads/connector_wiring.py env YANDEX_DIRECT_CLIENT_ID |
 | ad_connections._client_secret | ported | runtime/ads/connector_wiring.py SecretVault ref YANDEX_DIRECT_CLIENT_SECRET_REF |
 | ad_connections._redirect_uri | ported | runtime/ads/connector_wiring.py explicit redirect_uri parameter |
-| ad_connections._provider | ported | ad_publication_jobs.py: Session refresh-once, managed campaign ledger (created disabled), job queue/claim/submit; DryRunDirectProvider, no spend |
+| ad_connections._provider | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
 | ad_connections._vault | ported | interfaces/ads/ports.py SecretVault (existing owner) |
-| ad_connections._auth_error | ported | ad_publication_jobs.py: Session refresh-once, managed campaign ledger (created disabled), job queue/claim/submit; DryRunDirectProvider, no spend |
-| ad_connections._refresh_token_bundle | ported | ad_publication_jobs.py: Session refresh-once, managed campaign ledger (created disabled), job queue/claim/submit; DryRunDirectProvider, no spend |
-| ad_connections._managed_from_row | ported | ad_publication_jobs.py: Session refresh-once, managed campaign ledger (created disabled), job queue/claim/submit; DryRunDirectProvider, no spend |
-| ad_connections._managed_get | ported | ad_publication_jobs.py: Session refresh-once, managed campaign ledger (created disabled), job queue/claim/submit; DryRunDirectProvider, no spend |
-| ad_connections._reserve_managed_campaign | ported | ad_publication_jobs.py: Session refresh-once, managed campaign ledger (created disabled), job queue/claim/submit; DryRunDirectProvider, no spend |
-| ad_connections._claim_failed_managed_creation | ported | ad_publication_jobs.py: Session refresh-once, managed campaign ledger (created disabled), job queue/claim/submit; DryRunDirectProvider, no spend |
-| ad_connections._bind_managed_campaign | ported | ad_publication_jobs.py: Session refresh-once, managed campaign ledger (created disabled), job queue/claim/submit; DryRunDirectProvider, no spend |
-| ad_connections._mark_managed_failure | ported | ad_publication_jobs.py: Session refresh-once, managed campaign ledger (created disabled), job queue/claim/submit; DryRunDirectProvider, no spend |
-| ad_connections._mark_managed_refresh_failure | ported | ad_publication_jobs.py: Session refresh-once, managed campaign ledger (created disabled), job queue/claim/submit; DryRunDirectProvider, no spend |
+| ad_connections._auth_error | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_connections._refresh_token_bundle | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_connections._managed_from_row | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_connections._managed_get | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_connections._reserve_managed_campaign | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_connections._claim_failed_managed_creation | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_connections._bind_managed_campaign | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_connections._mark_managed_failure | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_connections._mark_managed_refresh_failure | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
 | ad_connections.start_yandex_direct_oauth | ported | runtime/ads/connector_wiring.py (governed OAuth lifecycle, production_ready truth) |
 | ad_connections.complete_yandex_direct_oauth | ported | runtime/ads/connector_wiring.py (governed OAuth lifecycle, production_ready truth) |
 | ad_connections.list_ad_connections | ported | runtime/ads/connector_wiring.py (governed OAuth lifecycle, production_ready truth) |
 | ad_connections.list_yandex_direct_campaigns | ported | interfaces/ads/read_service.py AdsReadService.list_campaigns (existing owner, token via TokenStore) |
-| ad_connections.ensure_yandex_managed_campaign | ported | ad_publication_jobs.py: Session refresh-once, managed campaign ledger (created disabled), job queue/claim/submit; DryRunDirectProvider, no spend |
+| ad_connections.ensure_yandex_managed_campaign | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
 | ad_connections.create_ad_publication_draft | ported | application/business_flows/ad_proposals.py (/ad_draft, /ads, /ad_publish gated by production_ready; no provider call) |
-| ad_connections.create_managed_ad_publication_draft | ported | ad_publication_jobs.py: Session refresh-once, managed campaign ledger (created disabled), job queue/claim/submit; DryRunDirectProvider, no spend |
+| ad_connections.create_managed_ad_publication_draft | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
 | ad_connections.confirm_ad_publication | ported | application/business_flows/ad_proposals.py (/ad_draft, /ads, /ad_publish gated by production_ready; no provider call) |
 | ad_connections.disconnect_ad_connection | ported | runtime/ads/connector_wiring.py (governed OAuth lifecycle, production_ready truth) |
 | ad_connections.list_ad_publications | ported | application/business_flows/ad_proposals.py (/ad_draft, /ads, /ad_publish gated by production_ready; no provider call) |
-| ad_connections._fail_claimed_job | ported | ad_publication_jobs.py: Session refresh-once, managed campaign ledger (created disabled), job queue/claim/submit; DryRunDirectProvider, no spend |
-| ad_connections._managed_name_for_job | ported | ad_publication_jobs.py: Session refresh-once, managed campaign ledger (created disabled), job queue/claim/submit; DryRunDirectProvider, no spend |
-| ad_connections._publish_job | ported | ad_publication_jobs.py: Session refresh-once, managed campaign ledger (created disabled), job queue/claim/submit; DryRunDirectProvider, no spend |
-| ad_connections.process_one_ad_publication | ported | ad_publication_jobs.py: Session refresh-once, managed campaign ledger (created disabled), job queue/claim/submit; DryRunDirectProvider, no spend |
+| ad_connections._fail_claimed_job | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_connections._managed_name_for_job | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_connections._publish_job | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_connections.process_one_ad_publication | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
 | ad_goal_autopilot._minimum_weekly_minor | ported | ad_proposals.consent: exact weekly cap >= BUSINESAIOS_AD_MIN_WEEKLY_MINOR via owner approval |
 | ad_goal_autopilot._caps | ported | ad_proposals.consent: exact weekly cap >= BUSINESAIOS_AD_MIN_WEEKLY_MINOR via owner approval |
 | ad_goal_autopilot.prepare_goal_spend_consent | ported | ad_proposals.consent: exact weekly cap >= BUSINESAIOS_AD_MIN_WEEKLY_MINOR via owner approval |
-| ad_goal_publication._publish_text | ported | ad_publication_jobs.submit/attach_media/process_pending_video; draft-only, dry-run provider |
-| ad_goal_publication._sync_copy | ported | ad_publication_jobs.submit/attach_media/process_pending_video; draft-only, dry-run provider |
-| ad_goal_publication._remember_media_error | ported | ad_publication_jobs.submit/attach_media/process_pending_video; draft-only, dry-run provider |
-| ad_goal_publication._attach_media | ported | ad_publication_jobs.submit/attach_media/process_pending_video; draft-only, dry-run provider |
-| ad_goal_publication._sync_submitted_media | ported | ad_publication_jobs.submit/attach_media/process_pending_video; draft-only, dry-run provider |
-| ad_goal_publication.submit_goal_publication | ported | ad_publication_jobs.submit/attach_media/process_pending_video; draft-only, dry-run provider |
-| ad_goal_publication.process_one_pending_video_asset | ported | ad_publication_jobs.submit/attach_media/process_pending_video; draft-only, dry-run provider |
-| ad_goal_publication.value | ported | ad_publication_jobs.submit/attach_media/process_pending_video; draft-only, dry-run provider |
+| ad_goal_publication._publish_text | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_goal_publication._sync_copy | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_goal_publication._remember_media_error | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_goal_publication._attach_media | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_goal_publication._sync_submitted_media | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_goal_publication.submit_goal_publication | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_goal_publication.process_one_pending_video_asset | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| ad_goal_publication.value | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
 | ad_publication_assets._normalized_image | ported | ad_media.normalize_image; Pillow optional (installed on box, not added to repo requirements) |
 | ad_publication_assets._publication_job | ported | ad_media.py fact-replay ledger; dry-run uploader; magic-byte+size/duration validation; Pillow resize NOT ported |
 | ad_publication_assets._reserve_upload | ported | ad_media.py fact-replay ledger; dry-run uploader; magic-byte+size/duration validation; Pillow resize NOT ported |
@@ -536,16 +536,16 @@ Modules with ported/obsolete functions:
 | control.business_connection_statuses | ported | application/business_flows/delivery_routing.py: route/connection selection + status/summary projections (pure; missing shared connection -> connection_proposed fact, vault: ref) |
 | control.business_delivery_summary | ported | application/business_flows/delivery_routing.py: route/connection selection + status/summary projections (pure; missing shared connection -> connection_proposed fact, vault: ref) |
 | control.count | ported | application/business_flows/delivery_routing.py: route/connection selection + status/summary projections (pure; missing shared connection -> connection_proposed fact, vault: ref) |
-| customer_activity._utc_now | ported | application/business_flows/customer_activity.py: summarize/tenant_activity/platform_activity/record_customer_contact (pure, staff+admin excluded, no shadow identities) |
-| customer_activity._iso | ported | application/business_flows/customer_activity.py: summarize/tenant_activity/platform_activity/record_customer_contact (pure, staff+admin excluded, no shadow identities) |
-| customer_activity._parse_dt | ported | application/business_flows/customer_activity.py: summarize/tenant_activity/platform_activity/record_customer_contact (pure, staff+admin excluded, no shadow identities) |
+| customer_activity._utc_now | ported | crm/customer_registry.py CustomerRegistry.activity on the owner KPI screen; contacts are recorded by CustomerRegistry.record_contact |
+| customer_activity._iso | ported | crm/customer_registry.py CustomerRegistry.activity on the owner KPI screen; contacts are recorded by CustomerRegistry.record_contact |
+| customer_activity._parse_dt | ported | crm/customer_registry.py CustomerRegistry.activity on the owner KPI screen; contacts are recorded by CustomerRegistry.record_contact |
 | customer_activity._row_value | obsolete | DB row accessor; records are plain dicts in customer_activity.py |
-| customer_activity._staff_subjects | ported | application/business_flows/customer_activity.py: summarize/tenant_activity/platform_activity/record_customer_contact (pure, staff+admin excluded, no shadow identities) |
-| customer_activity._load_activity | ported | application/business_flows/customer_activity.py: summarize/tenant_activity/platform_activity/record_customer_contact (pure, staff+admin excluded, no shadow identities) |
-| customer_activity.tenant_customer_activity | ported | application/business_flows/customer_activity.py: summarize/tenant_activity/platform_activity/record_customer_contact (pure, staff+admin excluded, no shadow identities) |
-| customer_activity.platform_customer_activity | ported | application/business_flows/customer_activity.py: summarize/tenant_activity/platform_activity/record_customer_contact (pure, staff+admin excluded, no shadow identities) |
-| customer_activity.record_customer_contact | ported | application/business_flows/customer_activity.py: summarize/tenant_activity/platform_activity/record_customer_contact (pure, staff+admin excluded, no shadow identities) |
-| customer_activity._after | ported | application/business_flows/customer_activity.py: summarize/tenant_activity/platform_activity/record_customer_contact (pure, staff+admin excluded, no shadow identities) |
+| customer_activity._staff_subjects | ported | crm/customer_registry.py CustomerRegistry.activity on the owner KPI screen; contacts are recorded by CustomerRegistry.record_contact |
+| customer_activity._load_activity | ported | crm/customer_registry.py CustomerRegistry.activity on the owner KPI screen; contacts are recorded by CustomerRegistry.record_contact |
+| customer_activity.tenant_customer_activity | ported | crm/customer_registry.py CustomerRegistry.activity on the owner KPI screen; contacts are recorded by CustomerRegistry.record_contact |
+| customer_activity.platform_customer_activity | ported | crm/customer_registry.py CustomerRegistry.activity on the owner KPI screen; contacts are recorded by CustomerRegistry.record_contact |
+| customer_activity.record_customer_contact | ported | crm/customer_registry.py CustomerRegistry.activity on the owner KPI screen; contacts are recorded by CustomerRegistry.record_contact |
+| customer_activity._after | ported | crm/customer_registry.py CustomerRegistry.activity on the owner KPI screen; contacts are recorded by CustomerRegistry.record_contact |
 | customer_timeline._bounded_text | ported | application/business_flows/customer_timeline.py + cpm:cust-time (bookings+attendance only; payments/attribution not customer-linked) |
 | customer_timeline.get_customer_timeline | ported | application/business_flows/customer_timeline.py + cpm:cust-time (bookings+attendance only; payments/attribution not customer-linked) |
 | customer_timeline.format_customer_timeline_lines | ported | application/business_flows/customer_timeline.py + cpm:cust-time (bookings+attendance only; payments/attribution not customer-linked) |
@@ -972,16 +972,16 @@ Modules with ported/obsolete functions:
 | partner_copy.generate | ported | partners.pitch (deterministic, deny-phrase check) |
 | partner_copy.generate | ported | partners.pitch (deterministic, deny-phrase check) |
 | partner_runtime.list_partner_campaigns | ported | partners.replay over partners@v1 facts |
-| partner_runtime.partner_stats | ported | application/business_flows/partner_outreach.py: send_connections/authorize_telegram_contact/queue_outreach (owner-approval gate for public email)/record_reply_if_expected/replies/stats; facts only, outbox sends |
+| partner_runtime.partner_stats | ported | application/business_flows/partners.py + partner_ops.py: invite/join opt-in, duplex messages, /partner_email first letter by owner command, /partner_stats |
 | partner_runtime.list_partner_candidates | ported | /partners |
 | partner_runtime.get_partner_candidate_view | ported | /partner_pitch |
-| partner_runtime.list_partner_send_connections | ported | application/business_flows/partner_outreach.py: send_connections/authorize_telegram_contact/queue_outreach (owner-approval gate for public email)/record_reply_if_expected/replies/stats; facts only, outbox sends |
-| partner_runtime.authorize_partner_telegram_contact | ported | application/business_flows/partner_outreach.py: send_connections/authorize_telegram_contact/queue_outreach (owner-approval gate for public email)/record_reply_if_expected/replies/stats; facts only, outbox sends |
-| partner_runtime.queue_partner_outreach | ported | application/business_flows/partner_outreach.py: send_connections/authorize_telegram_contact/queue_outreach (owner-approval gate for public email)/record_reply_if_expected/replies/stats; facts only, outbox sends |
-| partner_runtime.approve_and_queue_partner_email_outreach | ported | application/business_flows/partner_outreach.py: send_connections/authorize_telegram_contact/queue_outreach (owner-approval gate for public email)/record_reply_if_expected/replies/stats; facts only, outbox sends |
+| partner_runtime.list_partner_send_connections | ported | application/business_flows/partners.py + partner_ops.py: invite/join opt-in, duplex messages, /partner_email first letter by owner command, /partner_stats |
+| partner_runtime.authorize_partner_telegram_contact | ported | application/business_flows/partners.py + partner_ops.py: invite/join opt-in, duplex messages, /partner_email first letter by owner command, /partner_stats |
+| partner_runtime.queue_partner_outreach | ported | application/business_flows/partners.py + partner_ops.py: invite/join opt-in, duplex messages, /partner_email first letter by owner command, /partner_stats |
+| partner_runtime.approve_and_queue_partner_email_outreach | ported | application/business_flows/partners.py + partner_ops.py: invite/join opt-in, duplex messages, /partner_email first letter by owner command, /partner_stats |
 | partner_runtime.set_partner_candidate_status | ported | partners.set_status |
-| partner_runtime.record_partner_reply_if_expected | ported | application/business_flows/partner_outreach.py: send_connections/authorize_telegram_contact/queue_outreach (owner-approval gate for public email)/record_reply_if_expected/replies/stats; facts only, outbox sends |
-| partner_runtime.list_partner_replies | ported | application/business_flows/partner_outreach.py: send_connections/authorize_telegram_contact/queue_outreach (owner-approval gate for public email)/record_reply_if_expected/replies/stats; facts only, outbox sends |
+| partner_runtime.record_partner_reply_if_expected | ported | application/business_flows/partners.py + partner_ops.py: invite/join opt-in, duplex messages, /partner_email first letter by owner command, /partner_stats |
+| partner_runtime.list_partner_replies | ported | application/business_flows/partners.py + partner_ops.py: invite/join opt-in, duplex messages, /partner_email first letter by owner command, /partner_stats |
 | partner_runtime._value | obsolete | DB row accessor; facts are dicts |
 | partner_scoring.score_partner | ported | partners.rank |
 | partner_scoring._audience_score | ported | partners.rank |
@@ -1051,13 +1051,13 @@ Modules with ported/obsolete functions:
 | sales_operations.transition_sales_lead | ported | application.business_flows.sales.apply_event |
 | sales_operations.set_sales_next_action | ported | application.business_flows.sales.set_next |
 | sales_operations.add_sales_note | ported | application.business_flows.sales.add_note |
-| sales_orchestration._bounded_score | ported | application/business_flows/sales_orchestration.py: orchestrate/evaluate_handoff/plan_action/select_candidate/approve_plan/authorize_outbound over sales_pipeline facts; no sends |
+| sales_orchestration._bounded_score | ported | application/business_flows/sales_orchestration.py advise() inside the AI draft; an approved reply goes out through /lead_followup |
 | sales_orchestration._row_value | obsolete | DB row accessor; equivalent is fact replay plans() in sales_orchestration.py |
-| sales_orchestration._select_commercial_candidate | ported | application/business_flows/sales_orchestration.py: orchestrate/evaluate_handoff/plan_action/select_candidate/approve_plan/authorize_outbound over sales_pipeline facts; no sends |
-| sales_orchestration.orchestrate_sales_signal_in_transaction | ported | application/business_flows/sales_orchestration.py: orchestrate/evaluate_handoff/plan_action/select_candidate/approve_plan/authorize_outbound over sales_pipeline facts; no sends |
-| sales_orchestration.orchestrate_sales_signal | ported | application/business_flows/sales_orchestration.py: orchestrate/evaluate_handoff/plan_action/select_candidate/approve_plan/authorize_outbound over sales_pipeline facts; no sends |
-| sales_orchestration.authorize_sales_outbound | ported | application/business_flows/sales_orchestration.py: orchestrate/evaluate_handoff/plan_action/select_candidate/approve_plan/authorize_outbound over sales_pipeline facts; no sends |
-| sales_orchestration.approve_and_authorize_sales_outbound | ported | application/business_flows/sales_orchestration.py: orchestrate/evaluate_handoff/plan_action/select_candidate/approve_plan/authorize_outbound over sales_pipeline facts; no sends |
+| sales_orchestration._select_commercial_candidate | ported | application/business_flows/sales_orchestration.py advise() inside the AI draft; an approved reply goes out through /lead_followup |
+| sales_orchestration.orchestrate_sales_signal_in_transaction | ported | application/business_flows/sales_orchestration.py advise() inside the AI draft; an approved reply goes out through /lead_followup |
+| sales_orchestration.orchestrate_sales_signal | ported | application/business_flows/sales_orchestration.py advise() inside the AI draft; an approved reply goes out through /lead_followup |
+| sales_orchestration.authorize_sales_outbound | ported | application/business_flows/sales_orchestration.py advise() inside the AI draft; an approved reply goes out through /lead_followup |
+| sales_orchestration.approve_and_authorize_sales_outbound | ported | application/business_flows/sales_orchestration.py advise() inside the AI draft; an approved reply goes out through /lead_followup |
 | sales_state_machine.apply_sales_conversation_event | ported | application.business_flows.sales.apply_event/reduce |
 | sales_ui.list_sales_work | ported | application.business_flows.sales.render |
 | sales_ui.get_sales_work_item | ported | runtime.handler_impl.domains.business_flow_ops.handle_sales_pipeline op=card |
@@ -1123,16 +1123,16 @@ Modules with ported/obsolete functions:
 | visual_style_preferences.save_visual_style_preference | ported | visual_creatives.save_style + replay styles |
 | yandex_growth_analytics._percent | ported | ad_analytics: owner-entered Direct stats + local lead attribution |
 | yandex_growth_analytics._unit_cost | ported | ad_analytics: owner-entered Direct stats + local lead attribution |
-| yandex_growth_analytics._report_zone | ported | yandex_growth.py: read-only snapshot over ad_publication_jobs ledger + Session refresh-once; injected provider; no cross-currency cost sums |
-| yandex_growth_analytics._current_period | ported | yandex_growth.py: read-only snapshot over ad_publication_jobs ledger + Session refresh-once; injected provider; no cross-currency cost sums |
-| yandex_growth_analytics._event_window | ported | yandex_growth.py: read-only snapshot over ad_publication_jobs ledger + Session refresh-once; injected provider; no cross-currency cost sums |
-| yandex_growth_analytics._value | ported | yandex_growth.py: read-only snapshot over ad_publication_jobs ledger + Session refresh-once; injected provider; no cross-currency cost sums |
-| yandex_growth_analytics._load_tracked_ads | ported | yandex_growth.py: read-only snapshot over ad_publication_jobs ledger + Session refresh-once; injected provider; no cross-currency cost sums |
-| yandex_growth_analytics._load_local_attribution | ported | yandex_growth.py: read-only snapshot over ad_publication_jobs ledger + Session refresh-once; injected provider; no cross-currency cost sums |
-| yandex_growth_analytics._refresh_bundle | ported | yandex_growth.py: read-only snapshot over ad_publication_jobs ledger + Session refresh-once; injected provider; no cross-currency cost sums |
-| yandex_growth_analytics._ad_id_batches | ported | yandex_growth.py: read-only snapshot over ad_publication_jobs ledger + Session refresh-once; injected provider; no cross-currency cost sums |
-| yandex_growth_analytics._provider_rows | ported | yandex_growth.py: read-only snapshot over ad_publication_jobs ledger + Session refresh-once; injected provider; no cross-currency cost sums |
-| yandex_growth_analytics.get_yandex_growth_snapshot | ported | yandex_growth.py: read-only snapshot over ad_publication_jobs ledger + Session refresh-once; injected provider; no cross-currency cost sums |
+| yandex_growth_analytics._report_zone | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| yandex_growth_analytics._current_period | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| yandex_growth_analytics._event_window | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| yandex_growth_analytics._value | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| yandex_growth_analytics._load_tracked_ads | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| yandex_growth_analytics._load_local_attribution | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| yandex_growth_analytics._refresh_bundle | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| yandex_growth_analytics._ad_id_batches | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| yandex_growth_analytics._provider_rows | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
+| yandex_growth_analytics.get_yandex_growth_snapshot | ported | interfaces/ads/yandex_direct_spend_control.py + runtime/ads/connector_wiring.py: created off, read back, uploaded and changed only by the executor after consent (dry-run ledger removed) |
 | yandex_growth_analytics.ctr_percent | ported | ad_analytics: owner-entered Direct stats + local lead attribution |
 | yandex_growth_analytics.cpc_micros | ported | ad_analytics: owner-entered Direct stats + local lead attribution |
 | yandex_growth_analytics.cpl_micros | ported | ad_analytics: owner-entered Direct stats + local lead attribution |

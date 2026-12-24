@@ -248,3 +248,23 @@ def test_operator_channel_cannot_retarget_booking_or_change_telegram_consent(flo
         assert flow.effects.sent[-1]["channel"] == channel
     assert len(flow.store.events) == before
     assert "1 из 1" in _series(flow, when, op="dispatch")[1]
+
+
+def test_conference_server_confirms_presence_and_only_the_exact_participant_counts(flow, monkeypatch):
+    import base64
+
+    end, uid = _book(flow)["starts_at_ms"] + H, base64.b64encode(b"u2").decode()
+    monkeypatch.setenv("BUSINESAIOS_UCR_CONFERENCE_INTEGRATION_ID", "int-1")
+    calls, body = [], {"externalUserId": uid, "firstJoinAtUnixMs": end - H, "lastLeaveAtUnixMs": end, "totalConnectedSeconds": 3000, "joinCount": 1, "mediaReadyCount": 1}
+    answer = {"ok": True, "request": {"conferenceId": "c", "externalUserId": uid}, "result": {"attendance": body}}
+    flow.effects.read_conference_attendance = lambda **kw: calls.append(kw) or answer
+    assert "был на встрече" in _series(flow, end + H, op="attendance", arg="1 ucr conf-1 u2")[1]
+    fact = flow.store.events[-1]["payload"]
+    assert (fact["step"], fact["status"]) == ("attendance", "attended") and fact["evidence"].startswith("ucr-attendance:")
+    assert (calls[0]["conference_ref"], calls[0]["external_user_id"], calls[0]["integration_id"]) == ("conf-1", "u2", "int-1")
+    before = len(flow.store.events)
+    body["externalUserId"] = base64.b64encode(b"other").decode()
+    assert "Не получилось" in _series(flow, end + H, op="attendance", arg="1 ucr conf-1 u2")[1]
+    flow.effects.read_conference_attendance = lambda **kw: {"ok": False, "reason": "ucr_disabled"}
+    assert "выключен" in _series(flow, end + H, op="attendance", arg="1 ucr conf-1 u2")[1]
+    assert len(flow.store.events) == before

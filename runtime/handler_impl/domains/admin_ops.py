@@ -193,9 +193,21 @@ def render_admin_analytics(*, event_store, tenant_id: str, route: str, now_ms: i
         from core.admin.read_models.traffic import business_kpi_summary
 
         k = business_kpi_summary(event_store, tenant_id=tenant_id, business_id=str(business_id or ""), now_ms=now_ms)
+        import time
+
+        from application.organization.registry import business_timezone
+        from config.env_flags import env_csv
+        from core.admin.roles_read_model import team_roles_snapshot
+        from crm.customer_registry import CustomerRegistry
+
+        people = CustomerRegistry.activity(event_store, tenant_id=tenant_id, business_id=str(business_id), now_ms=now_ms or int(time.time() * 1000),
+                                           timezone=business_timezone(event_store, tenant_id=tenant_id, business_id=str(business_id)) or "Europe/Moscow",
+                                           staff_telegram_ids=[*team_roles_snapshot(event_store, tenant_id=tenant_id), *env_csv("ADMIN_USER_IDS")]) if business_id else None
+        crm = ("" if people is None else f"\n\n👥 Клиентов: {people['total']}, новых сегодня {people['new_today']}, за 7 дней {people['new_7d']}, "
+               f"писали сегодня {people['active_today']}" + "".join(f"\n  • {c}: {n}" for c, n in people["by_channel"].items()))
         return ("📊 Показатели бизнеса (30 дней)\n\n" f"🧲 Лиды: {k['leads']}\n" f"💬 Обращения клиентов: {k['inquiries']}\n"
                 f"🧾 Сделки и заказы: {k['orders']}\n" f"💳 Оплаты: {k['payments']}\n"
-                f"💸 Расходы (записи): {k['expenses']}\n" f"🤖 Действия ИИ: {k['ai_actions']}")
+                f"💸 Расходы (записи): {k['expenses']}\n" f"🤖 Действия ИИ: {k['ai_actions']}" + crm)
 
     if route == "admin:segments":
         s = read_model.segments_summary(event_store, tenant_id=tenant_id, days=30, now_ms=now_ms)
@@ -278,7 +290,7 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
                               "next_contact_at_ms": lead.next_contact_at_ms, "updated_at_ms": lead.updated_at_ms})
 
 
-def _direct_ad_op(body, effects, env, drafts, approvals, op, arg):
+def _direct_ad_op(body, effects, env, drafts, approvals, op, arg, context=lambda: ([], [])):
     """Route cabinet reads and writes through the existing guarded ads runtime."""
     from application.business_flows import ad_proposals as ap
     from application.business_flows.projection import stable_id
@@ -326,6 +338,39 @@ def _direct_ad_op(body, effects, env, drafts, approvals, op, arg):
             parts = [x.strip() for x in arg.split("|")]
             groups = read("list_ad_groups", {"account_id": parts[1], "campaign_id": parts[2]})["ad_groups"] if len(parts) == 4 and parts[2].isdecimal() else []
             return "🎯 Кампания и группа выбраны и подтверждены кабинетом.", ap.target_fact(drafts, arg, groups)
+        if op == "ad_report":  # [7|30] days of real cabinet numbers
+            from datetime import UTC, datetime, timedelta
+
+            from application.business_flows import ad_analytics as aa
+
+            managed, leads = context()
+            plan = aa.report_plan(drafts, managed)
+
+            def cabinet(account, by, ids, start, end, currency_campaign):
+                return read("performance_report", {"account_id": account, "by": by, "ids": ids, "date_from": start, "date_to": end,
+                                                   "currency_campaign_id": currency_campaign})
+            days = int(arg) if arg in {"7", "30"} else 30
+            return aa.cabinet_report(plan, leads, cabinet, days=days, today=(datetime.now(UTC) + timedelta(hours=3)).date()), None
+        if op == "ad_video":  # КОД | sha256 (staged clip) -> upload; repeat /ad_video КОД -> attach once converted
+            ref, sha = ([x.strip() for x in arg.split("|")] + [""])[:2]
+            d, video = ap.by_ref(drafts, ref), None
+            if d.target is None:
+                raise ValueError("сначала выберите кампанию и группу: /ad_target")
+            video = d.video if d.video and d.video["sha256"] and sha in {"", d.video["sha256"]} else None
+            if video is None:
+                if not sha:
+                    raise ValueError("формат: /ad_video КОД | sha256 загруженного ролика")
+                video = {"sha256": sha, "account_id": d.target["account_id"],
+                         **read("upload_video", {"account_id": d.target["account_id"], "sha256": sha}, key=f"advid:{sha}")}
+            fact = {"step": "ad_video_checked", "draft_id": d.draft_id, **{k: str(video.get(k) or "") for k in ("sha256", "account_id", "video_id", "creative_id")}}
+            ad_id = str((d.publication or {}).get("provider_object_id") or "")
+            if not ad_id:
+                return "🎬 Ролик загружен в кабинет. После публикации объявления повторите /ad_video " + d.draft_id, fact
+            res = read("attach_video", {**{k: d.target[k] for k in ("account_id", "campaign_id")}, "ad_id": ad_id, "video_id": fact["video_id"],
+                                        "creative_id": fact["creative_id"]}, key=stable_id("advideo", d.draft_id, fact["video_id"]))
+            fact |= {"creative_id": str(res.get("creative_id") or ""), "attached": res["attached"] is True}
+            return ("🎬 Ролик прикреплён к объявлению, кабинет подтвердил." if fact["attached"] else
+                    f"⏳ Яндекс ещё обрабатывает ролик. Повторите /ad_video {d.draft_id}"), fact
         if op == "ad_creative":  # N | sha256 | content_type (staged by the owner's upload)
             ref, sha, ctype = ([x.strip() for x in arg.split("|")] + ["", ""])[:3]
             d = ap.by_ref(drafts, ref)
@@ -377,7 +422,7 @@ def _tz_scope(body, event_store, idempotency_path, env):
     return {"tz": tz, "tz_write": write}
 
 
-def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None):
+def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None, flows=None):
     """Governed ad proposals (moved from business_catalog_ops next to _direct_ad_op, line cap): drafts, exact-cap consent via approvals, publish gated by connector truth."""
     from application.business_flows import ad_proposals as ap
     from interfaces.ads.registry import CONNECTORS
@@ -385,7 +430,7 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None
     from runtime.platform.config.env_flags import env_str
     business = str(body.get("business_id") or "")
     drafts = ap.replay(facts_, business_id=business)
-    if business and op in {"ad_consent", "ad_edit", "ad_stats", "ad_target", "ad_creative", "ad_status", "ad_publish"} and arg.partition("|")[0].strip() not in drafts:
+    if business and op in {"ad_consent", "ad_edit", "ad_stats", "ad_target", "ad_creative", "ad_video", "ad_status", "ad_publish"} and arg.partition("|")[0].strip() not in drafts:
         raise ValueError("укажите код черновика из /ads")
     if op == "ad_draft":
         ch = ap.draft(arg, business_id=business)
@@ -399,8 +444,14 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None
     if op == "ad_edit":
         ch = ap.edit_copy(drafts, arg)
         return done("✏️ Текст рекламы обновлён." if ch else "Без изменений.", ch)
+    from application.business_flows import ad_analytics as aa
+    from runtime.ads.connector_wiring import per_connection_readiness_enabled
+
+    managed = [p for p in ap.business_facts(facts_, business) if p.get("step") == "ad_managed_campaign"]
+    if (op in {"ad_targets", "ad_campaign", "ad_target", "ad_creative", "ad_video", "ad_report", "ad_status", "ad_publish"} and per_connection_readiness_enabled()
+            and effects is not None and (op != "ad_report" or aa.report_plan(drafts, managed))):  # P4-1: Direct per-connection path in this same executor op
+        return done(*_direct_ad_op(body, effects, env, drafts, st.approvals, op, arg, lambda: (managed, list(sl_replay().leads.values()))))
     if op in {"ad_stats", "ad_report"}:
-        from application.business_flows import ad_analytics as aa
         if op == "ad_stats":
             return done("📈 Статистика записана. /ad_report", aa.record(drafts, arg))
         leads = list(sl_replay().leads.values())
@@ -408,12 +459,7 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None
     if op == "ad_creatives":  # advisory only: never changes provider budget/allocation
         return done(_creatives_text(arg))
     if op.startswith("ad_trial"):
-        return done(*_trials(op, arg, ap.business_facts(facts_, business)))
-    from runtime.ads.connector_wiring import per_connection_readiness_enabled
-
-    if (op in {"ad_targets", "ad_campaign", "ad_target", "ad_creative", "ad_status", "ad_publish"} and per_connection_readiness_enabled()
-            and effects is not None):  # P4-1: Direct per-connection path in this same executor op
-        return done(*_direct_ad_op(body, effects, env, drafts, st.approvals, op, arg))
+        return done(*_trials(op, arg, ap.business_facts(facts_, business), flows))
     if op == "ad_publish":
         truth = CONNECTORS["yandex_direct"]
         ready = bool(truth["production_ready"]) and bool(truth["requires_human_approval"])
@@ -527,7 +573,7 @@ def _bookings_quarantine_note(raw, unscoped: bool, *, tenant_id, actor, event_st
     return f"\n🗄 Старых слотов без бизнеса в карантине: {len(legacy)}" if legacy and tenant_owner(event_store, tenant_id=tenant_id, user_id=actor) else ""
 
 
-def _external_products(done, op, arg, facts_, *, tenant_id, body, now_ms, vault=None):
+def _external_products(done, op, arg, facts_, *, tenant_id, body, now_ms, vault=None, effects=None, env=None):
     """External product connectors (external_products.py); facts carry secret refs only."""
 
     from datetime import UTC, datetime
@@ -595,6 +641,21 @@ def _external_products(done, op, arg, facts_, *, tenant_id, body, now_ms, vault=
     if op == "xp_bind":
         p = need(3, "/xp_bind ID customer_ref customer_id")
         return done("🔗 Привязано", xp.bind(st, p[0], customer_ref=p[1], customer_id=p[2]))
+    if op == "xp_attendance":  # verified UCR presence of a bound customer -> external evidence, nothing else changes
+        from application.business_flows.ucr_attendance_pilot import attendance_evidence
+        from runtime.handler_impl.domains.public_event_ops import read_ucr_attendance
+
+        cid, ref, conference = need(3, "/xp_attendance ID customer_ref conference_id")[:3]
+        customer = (st.connectors[cid].bindings.get(ref) if cid in st.connectors else None) or ""
+        if not customer:
+            raise ValueError("клиент не привязан: /xp_bind")
+        read = read_ucr_attendance(effects, body, env, conference=conference, participant=ref)
+        if not read.get("ok"):
+            return done("🔒 Сервер конференций выключен или не настроен: посещаемость не проверена.")
+        got = attendance_evidence(st, connector_id=cid, customer_id=customer, customer_ref=ref, canonical_request=read["request"],
+                                  observation_key=f"ucr:{conference}", result=read["result"], received=datetime.fromtimestamp(now_ms / 1000, UTC))
+        minutes = got["attendance"].total_connected_seconds // 60
+        return done(f"🎥 Присутствие подтверждено: {minutes} мин." if got["fact"] else "🎥 Новых подтверждённых данных о присутствии нет.", got["fact"])
     if op == "xp_disable":
         return done("⛔ Коннектор отключён", xp.disable(st, need(1, "/xp_disable ID")[0]))
     if op == "xp_feedback":

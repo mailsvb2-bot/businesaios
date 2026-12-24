@@ -94,6 +94,15 @@ class GuardedEffectsPort(EffectsPort):
     def ensure_customer_identity(self, **kwargs):  # type: ignore[override]
         return self._forward("ensure_customer_identity", **kwargs)
 
+    def read_conference_attendance(self, **kwargs):
+        return self._forward("read_conference_attendance", **kwargs)
+
+    def email_smtp_probe(self, **kwargs):
+        return self._forward("email_smtp_probe", **kwargs)
+
+    def email_smtp_send(self, **kwargs):
+        return self._forward("email_smtp_send", **kwargs)
+
     def run_conference_join_plan(self, **kwargs):  # type: ignore[override]
         return self._forward("run_conference_join_plan", **kwargs)
 

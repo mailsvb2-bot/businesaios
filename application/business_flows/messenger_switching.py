@@ -103,6 +103,22 @@ def switch_destination(command: str, **src: Any) -> StaffDestination | None:
     return StaffDestination(parsed[1], parsed[0], target)
 
 
-__all__ = ["CANON_MESSENGER_SWITCHING", "MessengerSwitchRejected", "PublicDestination", "StaffDestination",
+AVAILABILITY = {"active": "работает", "attention": "требует внимания", "configuring": "настраивается", "connectable": "можно подключить",
+                "connected_unavailable": "подключён, но сейчас выключен", "unavailable": "сейчас недоступен"}
+
+
+def availability(statuses: Iterable[str], *, enabled: bool, ready: bool) -> str:
+    """Donor capability_parity: what a channel really offers now, not only its stored status."""
+    known = {str(x).strip().lower() for x in statuses}
+    if "active" in known:
+        return ("active" if ready else "attention") if enabled else "connected_unavailable"
+    if known & {"attention", "error"}:
+        return "attention"
+    if known & {"pending", "provisioning"}:
+        return "configuring" if enabled and ready else "connected_unavailable"
+    return "connectable" if enabled and ready else "unavailable"
+
+
+__all__ = ["AVAILABILITY", "availability", "CANON_MESSENGER_SWITCHING", "MessengerSwitchRejected", "PublicDestination", "StaffDestination",
            "available_switches", "parse_switch_command", "public_destination", "public_destinations",
            "public_target", "switch_command", "switch_destination"]

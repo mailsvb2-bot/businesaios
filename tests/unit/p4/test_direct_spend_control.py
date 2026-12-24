@@ -25,7 +25,7 @@ class Cabinet:
         self.calls, self.writes, self.report = [], [], {"status": 200, "text": f"{DAY}\t7\t1500000\n"}
         self.campaigns = {7: self.campaign(7, "Весна")}
         self.groups, self.ads = {}, {109: self.ad(109, 7), 555: self.ad(555, 7, status="ACCEPTED", state="ON")}
-        self.apply = True
+        self.apply, self.reports, self.video = True, {}, "CONVERTING"
 
     @staticmethod
     def campaign(ident, name, **over):
@@ -44,7 +44,14 @@ class Cabinet:
         self.calls.append((service, method))
         if service == "reports":
             assert headers["returnMoneyInMicros"] == "true"
-            return self.report
+            return self.reports.get(p["ReportType"], self.report)
+        if service == "advideos":
+            if method == "add":
+                self.writes.append((service, method, p))
+            return {"result": {"AddResults": [{"Id": "vid1"}]} if method == "add" else {"AdVideos": [{"Id": "vid1", "Status": self.video}]}}
+        if service == "creatives":
+            self.writes.append((service, method, p))
+            return {"result": {"AddResults": [{"Id": 77}]}}
         if service == "dictionaries":
             return {"result": {"Currencies": [{"Currency": "RUB", "Properties": [{"Name": "MinimumWeeklySpendLimit", "Value": "300000000"}]}]}}
         if method == "get":
@@ -60,6 +67,10 @@ class Cabinet:
             self.groups[21] = {"Id": 21, "Name": row["Name"], "CampaignId": row["CampaignId"]}
             return {"result": {"AddResults": [{"Id": 21}]}}
         if method == "update":
+            if service == "ads":
+                row = p["Ads"][0]
+                self.ads[row["Id"]]["TextAd"] = row["TextAd"] if self.apply else {}
+                return {"result": {"UpdateResults": [{"Id": row["Id"]}]}}
             row = p["Campaigns"][0]
             if self.apply:
                 self.campaigns[row["Id"]]["UnifiedCampaign"] = row["UnifiedCampaign"]
@@ -193,3 +204,50 @@ def test_whole_launch_and_stop_through_the_operation_queue(cabinet, monkeypatch)
     facts += sg.revoke_consent(facts, auth, actor_member_id="owner", now=now)
     facts += sg.process_one_operation(facts, p, token, tz=tz, env=env, now=now)
     assert facts[-1]["step"] == "ad_spend_stopped" and cabinet.ads[109]["State"] == "SUSPENDED"
+
+
+def draft_with_ad(ad_id="109"):
+    return {"d1": ap.AdDraft("d1", "Йога", "Текст", "https://x.ru", target={"account_id": "acc", "campaign_id": "7", "ad_group_id": "21"},
+                             publication={"status": "verified", "provider_object_id": ad_id} if ad_id else None)}
+
+
+def test_cabinet_report_joins_real_numbers_with_our_own_results(cabinet):
+    from application.business_flows.sales import Lead, Stage
+
+    cabinet.reports = {"CAMPAIGN_PERFORMANCE_REPORT": {"status": 200, "text": "7\tВесна\t1000\t50\t2000000000\n"},
+                       "AD_PERFORMANCE_REPORT": {"status": 200, "text": "109\t7\tВесна\t400\t20\t900000000\n"}}
+    leads = [Lead("l1", "А", source="d1", stage=Stage.WON), Lead("l2", "Б", source="d1"), Lead("l3", "В", source="другое", stage=Stage.WON)]
+    text, fact = _direct_ad_op(BODY, Effects(), ENV, draft_with_ad(), {}, "ad_report", "7", lambda: ([], leads))
+    assert fact is None and cabinet.writes == []
+    assert "показы 1000, клики 50, CTR 5.00%, расход 2000,00" in text and "CPC 40,00" in text
+    assert "лиды 2, CPL 450,00" in text and "записи 1, клиенты 1, CAC 900,00" in text
+    cabinet.reports["AD_PERFORMANCE_REPORT"] = {"status": 200, "text": ""}  # a finished report without the ad is a real zero
+    assert "Расход на них: 0,00" in _direct_ad_op(BODY, Effects(), ENV, draft_with_ad(), {}, "ad_report", "", lambda: ([], leads))[0]
+
+
+@pytest.mark.parametrize("answer", [{"status": 202, "text": ""}, {"status": 200, "text": "8\tЧужая\t1\t1\t1"}, {"status": 200, "text": "7\tX\t1\t2\t1"}])
+def test_cabinet_report_never_shows_unfinished_foreign_or_impossible_numbers(cabinet, answer):
+    cabinet.reports = {"CAMPAIGN_PERFORMANCE_REPORT": answer}
+    text, _ = _direct_ad_op(BODY, Effects(), ENV, draft_with_ad(None), {}, "ad_report", "30")
+    assert text.startswith("⚠️") and "расход" not in text
+
+
+def test_video_is_uploaded_once_and_attached_only_after_conversion(cabinet):
+    direct = cw.registered_ad_provider_transport("t1")
+    clip = b"\x00\x00\x00\x18ftypmp42" + b"0" * 32
+    sha = direct.stage_creative(tenant_id="t1", business_id="b1", data=clip, content_type="video/mp4")["sha256"]
+    with pytest.raises(ValueError, match="creative_image_invalid"):
+        direct.stage_creative(tenant_id="t1", business_id="b1", data=b"not a clip", content_type="video/mp4")
+    drafts, facts = draft_with_ad(), [{"step": "ad_drafted", "draft_id": "d1", "title": "Йога", "text": "Текст", "url": "https://x.ru"}]
+    text, fact = _direct_ad_op(BODY, Effects(), ENV, drafts, {}, "ad_video", f"d1 | {sha}")
+    assert "обрабатывает" in text and fact["attached"] is False and "TextAd" not in cabinet.ads[109]
+    drafts["d1"].video = ap.replay([*facts, fact])["d1"].video
+    cabinet.video = "READY"
+    text, fact = _direct_ad_op(BODY, Effects(), ENV, drafts, {}, "ad_video", "d1")
+    assert "прикреплён" in text and (fact["creative_id"], fact["attached"]) == ("77", True)
+    assert [w[:2] for w in cabinet.writes] == [("advideos", "add"), ("creatives", "add"), ("ads", "update")]
+    drafts["d1"].video = ap.replay([*facts, fact])["d1"].video
+    cabinet.writes.clear()
+    assert _direct_ad_op(BODY, Effects(), ENV, drafts, {}, "ad_video", "d1")[1]["attached"] is True and cabinet.writes == []
+    cabinet.video = "ERROR"
+    assert "ad_video_processing_failed" in _direct_ad_op(BODY, Effects(), ENV, drafts, {}, "ad_video", "d1")[0]

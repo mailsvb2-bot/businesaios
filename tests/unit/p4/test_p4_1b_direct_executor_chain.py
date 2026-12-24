@@ -25,7 +25,19 @@ from runtime.handler_impl.domains.admin_ops import _direct_ad_op
 from tests.unit.p4.test_p4_1_yandex_direct_per_connection import Tokens
 
 ROOT = Path(__file__).resolve().parents[3]
-PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 200
+
+
+def _png() -> bytes:
+    from io import BytesIO
+
+    from PIL import Image
+
+    out = BytesIO()
+    Image.new("RGB", (300, 200), "navy").save(out, format="PNG")
+    return out.getvalue()
+
+
+PNG = _png()
 
 
 class ListingTokens(Tokens):
@@ -118,7 +130,7 @@ def test_full_chain_targets_creative_publish_readback(direct):
     assert fact == {"step": "ad_target_selected", "draft_id": fact["draft_id"], "account_id": "acc", "campaign_id": "7", "ad_group_id": "11"}
     staged = direct.transport.stage_creative(tenant_id="t1", business_id="b1", data=PNG, content_type="image/png")
     _, fact = _op(facts, approvals, "ad_creative", f"1 | {staged['sha256']} | image/png", fx)
-    assert fact["step"] == "ad_creative_verified" and fact["image_hash"] == "hash-abc" and fact["size_bytes"] == len(PNG)
+    assert fact["step"] == "ad_creative_verified" and fact["image_hash"] == "hash-abc" and fact["size_bytes"] == staged["size_bytes"]
     direct.http.calls.clear()
     text, fact = _op(facts, approvals, "ad_publish", "1", fx)
     assert fact["step"] == "ad_publish_authorized" and fact["publication"] == {"status": "verified", "provider_object_id": "109"}
@@ -212,7 +224,7 @@ def test_web_routes_bind_to_the_current_business(client, direct, monkeypatch):
     assert view["global_production_ready"] is False and view["action"]["business_id"] == "b1"
     staged = client.post("/business-workspace/ads/yandex-direct/creative",
                          json={"content_type": "image/png", "image_b64": base64.b64encode(PNG).decode()}).json()
-    assert staged["size_bytes"] == len(PNG) and len(staged["sha256"]) == 64
+    assert staged["content_type"] == "image/jpeg" and len(staged["sha256"]) == 64
     assert client.post("/business-workspace/ads/yandex-direct/creative", json={"content_type": "image/png", "image_b64": "!!"}).status_code == 422
 
     class Fake:
