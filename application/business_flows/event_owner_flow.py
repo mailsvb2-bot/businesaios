@@ -205,8 +205,12 @@ def live_text(snap: dict[str, Any]) -> str:
     return f"🔴 {snap['title']} ({snap['status']}, {snap['timezone']})\n" + "\n".join(rows)
 
 
+def participant_offer_text(event):
+    return f"Предложение · {event.title}\n{event.offer_url}"
+
+
 def validate_approved_participant_room(store, tenant, business, provider, payload, context, *, decision=None):
-    """Rebuild the participant's room card before resuming or executing any delayed send."""
+    """Rebuild the participant's room or requested offer before every delayed send."""
     from application.business_autonomy.provider_messaging_binding import PRIVATE_PROGRAM_RECIPIENTS, line_text_message
     from application.business_flows.projection import flow_payloads
     from application.organization.registry import active_businesses
@@ -219,21 +223,31 @@ def validate_approved_participant_room(store, tenant, business, provider, payloa
         board = pe.replay(history)
         reg = board.registrations[context["registration_id"]]
         event = board.events[reg.event_id]
-        if (set(context) != {"recipient", "account", "customer_id", "registration_id"}
+        offer = "offer_stamp" in context
+        expected_fields = {"recipient", "account", "customer_id", "registration_id"} | ({"offer_stamp"} if offer else set())
+        if (set(context) != expected_fields
                 or not business or business not in dict(active_businesses(store, tenant_id=tenant))
-                or event.business_id != business or event.status != "published" or pe.is_managed(event)
+                or event.business_id != business or event.status != "published"
                 or reg.status != "registered" or not customer or reg.customer_id != customer
                 or reg.registered_by != pe.verified_registration_subject(channel, business, account, peer)
                 or not account or payload["provider_account_id"] != account
                 or not peer or payload[PRIVATE_PROGRAM_RECIPIENTS[channel]] != peer or payload.get("attachments")
                 or CustomerRegistry.active_identity_owner(store, tenant_id=tenant, business_id=business,
-                    channel=channel, external_subject=peer, provider_account_id=account) != customer
-                or not join_ready(history, event.event_id)
-                or (line_text_message(payload) if channel == "line" else str(payload.get("text") or payload.get("message") or "")) != live_text(live_snapshot(history, event.slug))):
+                    channel=channel, external_subject=peer, provider_account_id=account) != customer):
+            raise RuntimeError("event_participant_room_no_longer_eligible")
+        if offer:
+            if not event.offer_url or context["offer_stamp"] != event.offer_stamp:
+                raise RuntimeError("event_participant_room_no_longer_eligible")
+            op, arg, expected = "pub_offer", f"{event.slug}|{event.offer_stamp}", participant_offer_text(event)
+        else:
+            if pe.is_managed(event) or not join_ready(history, event.event_id):
+                raise RuntimeError("event_participant_room_no_longer_eligible")
+            op, arg, expected = "pub_room", event.slug, live_text(live_snapshot(history, event.slug))
+        if (line_text_message(payload) if channel == "line" else str(payload.get("text") or payload.get("message") or "")) != expected:
             raise RuntimeError("event_participant_room_no_longer_eligible")
         if decision is not None:
             signed = decision.payload
-            if (decision.action != "event_series@v1" or signed["op"] != "pub_room" or signed["arg"] != event.slug
+            if (decision.action != "event_series@v1" or signed["op"] != op or "|".join(part.strip() for part in signed["arg"].split("|")) != arg
                     or signed["user_id"] != peer or signed["channel"] != channel
                     or signed["business_id"] != business or signed["provider_account_id"] != account):
                 raise RuntimeError("event_participant_room_decision_mismatch")

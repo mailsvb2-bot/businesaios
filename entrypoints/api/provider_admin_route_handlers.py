@@ -368,8 +368,8 @@ class ProviderAdminRouteHandlers:
             PRIVATE_PROGRAM_RECIPIENTS,
             line_text_message,
         )
-        _reject(getattr(decision, 'action', '') == 'event_series@v1' and archived_payload.get('op') == 'pub_room'
-                and archived_payload.get('channel') in PRIVATE_PROGRAM_RECIPIENTS and (line_text_message(provider_payload) if provider_key == 'line_messaging' else message).startswith('🔴') and event_room is None,
+        _reject(getattr(decision, 'action', '') == 'event_series@v1' and archived_payload.get('op') in {'pub_room', 'pub_offer'}
+                and archived_payload.get('channel') in PRIVATE_PROGRAM_RECIPIENTS and (line_text_message(provider_payload) if provider_key == 'line_messaging' else message).startswith(('🔴', 'Предложение ·')) and event_room is None,
                 'event_participant_room_approval_context_missing')
         if event_room is not None:
             from application.business_flows.event_owner_flow import validate_approved_participant_room

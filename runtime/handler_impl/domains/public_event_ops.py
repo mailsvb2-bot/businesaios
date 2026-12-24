@@ -218,12 +218,20 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     if len(regs) != 1 or verified_customer_id and regs[0].customer_id != verified_customer_id:
         return done(f"На событие нет вашей привязанной регистрации. /event_register {ev.slug} | имя | email")
     reg, = regs
-    if verified_customer_id and op in {"pub_links", "pub_offers", "pub_allow", "pub_offer", "pub_revoke"}:
+    if verified_customer_id and op in {"pub_links", "pub_allow"}:
         return done(f"Автоматические напоминания и предложения в этом канале пока недоступны. Вход: /event_room {ev.slug}")
     if op == "pub_offer":
         if not ev.offer_url or target.strip() != ev.offer_stamp:
             return done("Предложение недоступно или изменилось.")
-        return done(f"Предложение · {ev.title}\n{ev.offer_url}", consent.mark(reg.registration_id, "offer_clicked"))
+        if verified_customer_id:
+            body["_event_participant_room"] = {"account": account, "customer_id": verified_customer_id,
+                "registration_id": reg.registration_id, "offer_stamp": ev.offer_stamp}
+        return done(eo.participant_offer_text(ev), consent.mark(reg.registration_id, "offer_clicked"))
+    if verified_customer_id and op == "pub_offers":
+        rows = [[("Отозвать по всем каналам", f"pev:revoke:{ev.slug}")]]
+        if ev.offer_url and ev.status == "published":
+            rows.insert(0, [("Открыть предложение", f"pev:offer:{ev.slug}:{ev.offer_stamp}")])
+        return done("Предложения по запросу. Автоматические рассылки в этом канале недоступны.", rows=rows)
     if op in {"pub_offers", "pub_allow", "pub_revoke"}:
         return done(*consent.preference(b, payloads, reg, platform, op, target.strip(), now))
     if op == "pub_leave":

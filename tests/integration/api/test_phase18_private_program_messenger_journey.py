@@ -587,6 +587,53 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, tmp_pat
                 write_guard=guard, customer_event_store=store)
             delayed_job = dispatch(delayed)
             assert delayed_job.queued
+            # A private participant can pull the current offer, not subscribe to a campaign.
+            from application.business_flows import event_consent
+            owner_route = owner_commands(store, claims, "t", "b1")
+            owner_route(f"/event_offer_set {event.slug} | https://example.org/offer")
+            offered = board().events[event.event_id]
+            command = f"pev:offer:{event.slug}:{offered.offer_stamp}"
+            assert post(f"/event_offers {event.slug}").status_code == 200
+            assert command in sent[-1]["text"] and "https://example.org/offer" not in sent[-1]["text"]
+            assert post(command, who="101").status_code == 200 and "https://example.org/offer" not in sent[-1]["text"]
+            assert post(command, business="b2").status_code == 200 and "https://example.org/offer" not in sent[-1]["text"]
+            assert post(command).status_code == 200 and "https://example.org/offer" in sent[-1]["text"]
+            offer_msg = sent[-1]
+            offer_out = OutboundMessage(**{k: offer_msg[k] for k in ("decision_id", "correlation_id", "tenant_id", "business_id", "user_id", "channel", "text", "track_payload")})
+            offer_result = _NativeProviderQueueAdapter(channel, service_factory=Service).send(_bind_native_provider_context(offer_out))
+            assert offer_result.mode == "approval_required"
+            offer_payload, offer_context = captured["payload"], captured["approval_completion_context"]
+            offer_id = offer_result.detail["approval_id"]
+            workflow.evaluate(ApprovalDecision(approval_id=offer_id, tenant_id="t", actor_id="owner", role_id=RoleId.OWNER,
+                outcome=ApprovalOutcome.APPROVE, rationale="synthetic requested offer"))
+            offer_payload["_approval"]["approval_id"] = offer_id
+            assert offer_context["event_participant_room"]["offer_stamp"] == offered.offer_stamp
+            assert resume.resume_approved_message(tenant_id="t", approval_id=offer_id)["business_id"] == "b1"
+            offer_job = delayed.enqueue_sync(provider=provider, operation="message_send", mode="live", **SCOPE,
+                payload=offer_payload, approval_completion_context=offer_context)
+            assert offer_job.queued
+            owner_route(f"/event_offer_set {event.slug} | https://example.org/offer-new")
+            assert post(command).status_code == 200 and "https://example.org/offer" not in sent[-1]["text"]
+            with pytest.raises(RuntimeError, match="event_participant_room_no_longer_eligible"):
+                resume.resume_approved_message(tenant_id="t", approval_id=offer_id)
+            delayed.tick(provider_registry=provider_map(), tenant_id="t", job_id=offer_job.job_id)
+            assert len(wire_calls) == 1
+            def history():
+                return flow_payloads(store, tenant_id="t", event_type="event_series@v1")
+            assert not event_consent.active_channels(history(), reg.registration_id)
+            # Synthetic prior consent via canonical fact; the new private control can withdraw it.
+            from datetime import UTC, datetime
+            grant = event_consent.grant(board(), registration_id=reg.registration_id, channels=["telegram", "email"],
+                label="Школа", now=datetime.now(UTC))
+            store.append_event({"tenant_id": "t", "event_type": "event_series@v1", "user_id": "100", "payload": {**grant, "business_id": "b1"}})
+            assert post(f"/event_revoke {event.slug}", who="101").status_code == 200
+            assert event_consent.active_channels(history(), reg.registration_id) == ("email", "telegram")
+            assert post(f"/event_revoke {event.slug}").status_code == 200
+            assert "Согласие отозвано" in sent[-1]["text"]
+            assert not event_consent.active_channels(history(), reg.registration_id)
+            assert any(f.get("step") == "event_dispatch_cancelled" and f.get("scope") == "commercial"
+                for batch in history() if batch.get("step") == "batch" for f in batch["facts"])
+            assert board().registrations[reg.registration_id].status == "registered"
             assert post(f"/event_links {event.slug}").status_code == 200
             assert "пока недоступны" in sent[-1]["text"]
             seed(account_field, {"line": "ROTATED-BOT", "viber": "rotated-secret", "instagram": "901", "messenger": "901"}[channel])

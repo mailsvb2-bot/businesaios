@@ -6,14 +6,9 @@ changes its environment or reconstructs mutable global runtime ownership.
 """
 from __future__ import annotations
 
-import json
-import os
 import re
-import subprocess
-import sys
 import time
 from contextlib import ExitStack
-from pathlib import Path
 from typing import Any
 
 from application.decisioning.authenticated_command import (
@@ -23,9 +18,9 @@ from application.decisioning.authenticated_command import (
 )
 from bootstrap.boot_phases import boot_phase_10_resolve_storage_and_paths, boot_phase_20_keyring
 from core.users.read_model import user_settings
-from kernel.decision_crypto import decision_envelope_recovery_snapshot
 from kernel.decisioning.route_contract import DecisionRouteViolation
 from kernel.world_state import WorldStateV1
+from runtime.execution.decision_execution_service import execute_authenticated_tenant_worker
 from runtime.wiring import build_snapshot_store
 
 
@@ -68,21 +63,12 @@ class AuthenticatedTenantRuntimeDispatch:
         if not authorize_authenticated_command(decision, event_store=self.event_store):
             return {**base, "status": "blocked", "reason": "authenticated_action_operation_not_authorized"}
         tenant = _tenant(decision.payload.get("tenant_id"))
-        try:
-            completed = subprocess.run(
-                [sys.executable, "-m", "bootstrap.authenticated_runtime_worker"],
-                env={**os.environ, "TENANT_ID": tenant}, cwd=Path(__file__).resolve().parents[1],
-                input=json.dumps(decision_envelope_recovery_snapshot(envelope)),
-                text=True, capture_output=True, timeout=30, check=False,
-            )
-            result = json.loads(completed.stdout) if completed.returncode == 0 else None
-        except (OSError, subprocess.TimeoutExpired, ValueError):
-            result = None
+        result = execute_authenticated_tenant_worker(tenant_id=tenant, envelope=envelope)
         if not isinstance(result, dict):
             # Unknown completion cannot authorize another dispatch.
             return {**base, "status": "unverified", "reason": "runtime_tenant_worker_outcome_unknown"}
         details = result.get("details", {})
-        if any(details.get(key) != value for key, value in base["details"].items()):
+        if not isinstance(details, dict) or any(details.get(key) != value for key, value in base["details"].items()):
             return {**base, "status": "unverified", "reason": "runtime_tenant_worker_identity_mismatch"}
         if result.get("status") == "verified":
             if decision.action == "create_experiment@v1":

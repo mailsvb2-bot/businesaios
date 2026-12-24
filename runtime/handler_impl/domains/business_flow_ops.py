@@ -711,7 +711,7 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
                 return {"ok": False, "reason": "event_change_not_recorded"}
             recorded, change = True, None
         if rows and body.get("provider_account_id") and body.get("channel") in {"line", "viber", "instagram", "messenger"}:
-            rows = [[(label, command) for label, command in row if not command.startswith(("pev:links:", "pev:offers:"))] for row in rows]
+            rows = [[(label, command) for label, command in row if not command.startswith("pev:links:")] for row in rows]
             if op == "pub_register" and not any(rows):
                 slug = arg.split("|")[0].strip()
                 rows = [[("Войти", f"pev:room:{slug}"), ("Отменить регистрацию", f"pev:leave:{slug}")]]
