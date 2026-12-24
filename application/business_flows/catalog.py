@@ -577,6 +577,36 @@ def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id)
     actions = ([("Опубликовать", "publish")] if lessons else []) + [("В архив", "archive")]
     return text, [[(label, f"prg:{op}:{row['id']}:{row['revision']}") for label, op in actions], *nav]
 
+def customer_order_view(commerce, arg, *, tenant_id, business_id, customer_id, size):
+    from datetime import UTC, datetime
+
+    from application.commerce.phase18_commercial_access import customer_order_page
+    home = [("🧾 Мои заказы", "bk:orders:0"), ("📚 Мои программы", "bk:programs:0"), ("🏠 Кабинет", "bk:home")]
+    scope = dict(tenant_id=tenant_id, business_id=business_id)
+    try:
+        page = arg or "0"
+        if not page.isascii() or not page.isdecimal() or len(page) > 6:
+            raise ValueError("customer_order_page_invalid")
+        page = int(page)
+        purchases, checkout, paid_access = commerce()
+        items, pages = customer_order_page(purchases, checkout, paid_access, **scope, customer_id=customer_id, page=page, size=size)
+    except (ValueError, KeyError, RuntimeError):
+        return "Не удалось проверить заказы. Откройте актуальный список или попробуйте позже.", [home]
+    labels = {"draft": "черновик", "issued": "ожидает оплаты", "partially_paid": "частичная оплата требует сверки",
+              "paid": "оплата требует проверки", "void": "счёт аннулирован", "credited": "сумма скорректирована; возврат требует сверки", "uncollectible": "оплата недоступна"}
+    lines = ["🧾 Мои заказы", "Проверено: " + datetime.now(UTC).strftime("%d.%m.%Y %H:%M UTC")]
+    for row in items:
+        status = "оплата подтверждена" if row["eligible"] and row["verified"] else labels.get(row["invoice_status"], "статус требует проверки")
+        if row["order_status"] == "cancelled":
+            status = "заказ отменён; " + status
+        amount = row["amount_minor"]
+        price = f"{amount} Stars" if row["currency"] == "XTR" else f"{amount//100},{amount%100:02d} ₽"
+        lines.append(f"• {row['title'][:45]} — {price}; {status}")
+    lines.append(f"Страница {page+1}/{pages}" if items else "Заказов пока нет.")
+    nav = [(label, f"bk:orders:{p}") for label, p in (("⬅️ Назад", page-1), ("Вперёд ➡️", page+1)) if 0 <= p < pages]
+    return "\n".join(lines), ([nav] if nav else []) + [home]
+
+
 def customer_program_view(programs, op, arg, *, tenant_id, business_id, channel, external_subject,
                           completion_enabled, decision_id, recorded_at_ms, page_size=4, title_limit=200, provider_account_id=None):
     """Render the scoped customer program view using the canonical registry."""

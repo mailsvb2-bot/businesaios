@@ -74,6 +74,10 @@ function publicRepoUrl(value) {
   } catch { return null; }
 }
 
+const RESEARCH_REVIEW = {prioritize: "В приоритет исследования", archive: "В архив исследования"};
+const researchRevision = value => /^opportunity:[a-f0-9]{64}$/.test(value || "");
+const sameResearchSource = (a, b) => ["ingress", "owner_confirmed", "observation_id", "query", "url", "research_focus", "title", "observed_at"]
+  .every(key => a?.[key] === b?.[key]);
 const RESEARCH_FOCUS = {
   customer_need: "Проверка потребности клиентов",
   integration_feasibility: "Проверка возможности интеграции",
@@ -92,14 +96,23 @@ export function PublicMarketObservationPanel({ enabled, tenantId, businessId, se
   const [candidateBusy, setCandidateBusy] = useState(false);
   const [candidateError, setCandidateError] = useState("");
   const candidateGeneration = useRef(0);
+  const [reviewIntent, setReviewIntent] = useState(null);
 
   const isCandidate = (row) => row?.opportunity?.tenant_id === tenantId
     && row.opportunity.business_id === businessId && row.opportunity.source_kind === "public_repository_activity"
     && row.source?.ingress === "public_market_owner_qualification" && row.source.owner_confirmed === true
-    && row.source.observation_id && RESEARCH_FOCUS[row.source.research_focus] && publicRepoUrl(row.source.url);
+    && row.source.observation_id && RESEARCH_FOCUS[row.source.research_focus] && publicRepoUrl(row.source.url)
+    && row.opportunity.expected_value_minor === null && row.opportunity.currency === null
+    && researchRevision(row.revision) && ["active", "archived"].includes(row.opportunity.lifecycle_status)
+    && ["research_candidate", "research_prioritized"].includes(row.opportunity.stage_key)
+    && (row.review === null || (row.review?.ingress === "public_market_owner_review"
+      && researchRevision(row.review.expected_revision) && row.review.expected_revision !== row.revision
+      && row.review.observation_id === row.source.observation_id && Boolean(RESEARCH_REVIEW[row.review.review_decision])
+      && (row.review.review_decision === "archive" ? row.opportunity.lifecycle_status === "archived"
+        : row.opportunity.lifecycle_status === "active" && row.opportunity.stage_key === "research_prioritized")));
   useEffect(() => {
     const token = ++candidateGeneration.current;
-    setCandidates([]); setResearchFocus(""); setCandidateError(""); setCandidateBusy(false);
+    setCandidates([]); setReviewIntent(null); setResearchFocus(""); setCandidateError(""); setCandidateBusy(false);
     if (enabled && onListCandidates) {
       setCandidateBusy(true);
       onListCandidates().then(value => {
@@ -121,8 +134,7 @@ export function PublicMarketObservationPanel({ enabled, tenantId, businessId, se
       const saved = await onQualify({query: result.query, observation_key: result.qualificationKey,
         observation_id: result.observation_id, source_url: row.url, research_focus: researchFocus, confirmed_research_candidate: true});
       if (token !== candidateGeneration.current) return;
-      if (!isCandidate(saved) || saved.opportunity.stage_key !== "research_candidate"
-          || saved.opportunity.expected_value_minor !== null || saved.opportunity.currency !== null
+      if (!isCandidate(saved)
           || saved.source.observation_id !== result.observation_id || saved.source.url !== row.url || saved.source.research_focus !== researchFocus)
         throw new Error("unverified_candidate_save");
       setCandidates(items => [...items.filter(item => item.opportunity.opportunity_id !== saved.opportunity.opportunity_id), saved]);
@@ -131,6 +143,40 @@ export function PublicMarketObservationPanel({ enabled, tenantId, businessId, se
     } finally { if (token === candidateGeneration.current) setCandidateBusy(false); }
   };
 
+
+  const review = async (item, decision) => {
+    if (!enabled || candidateBusy || !onQualify || reviewIntent?.revision !== item.revision || reviewIntent.decision !== decision) return;
+    const token = ++candidateGeneration.current;
+    setCandidateBusy(true); setCandidateError("");
+    const exact = (row) => isCandidate(row) && row.opportunity.opportunity_id === item.opportunity.opportunity_id
+      && sameResearchSource(row.source, item.source) && row.review?.expected_revision === item.revision
+      && row.review.review_decision === decision && row.revision !== item.revision;
+    const accept = (row) => {
+      if (!exact(row)) throw Error("unverified_research_review");
+      if (token !== candidateGeneration.current) return;
+      setCandidates(items => items.map(old => old.opportunity.opportunity_id === row.opportunity.opportunity_id ? row : old));
+      setReviewIntent(null);
+    };
+    try {
+      accept(await onQualify({opportunity_id: item.opportunity.opportunity_id, expected_revision: item.revision,
+        review_decision: decision, confirmed_review: true}));
+    } catch {
+      if (token !== candidateGeneration.current) return;
+      try {
+        const value = await onListCandidates();
+        if (value?.tenant_id !== tenantId || value.business_id !== businessId || !Array.isArray(value.candidates)
+            || value.candidates.some(row => !isCandidate(row))) throw Error("unverified_candidate_list");
+        const row = value.candidates.find(row => row.opportunity.opportunity_id === item.opportunity.opportunity_id);
+        if (exact(row)) accept(row);
+        else if (token === candidateGeneration.current) {
+          setCandidates(value.candidates); setReviewIntent(null);
+          setCandidateError("Изменение не подтверждено. Проверьте обновлённый статус и выберите действие снова.");
+        }
+      } catch {
+        if (token === candidateGeneration.current) setCandidateError("Изменение не подтверждено. Можно повторить тот же запрос.");
+      }
+    } finally { if (token === candidateGeneration.current) setCandidateBusy(false); }
+  };
 
   useLayoutEffect(() => {
     generation.current += 1;
@@ -208,11 +254,23 @@ export function PublicMarketObservationPanel({ enabled, tenantId, businessId, se
     {candidateError ? <p className="error-box inline-error" role="alert">{candidateError}</p> : null}
     {candidates.length ? <div className="public-market-result" aria-live="polite">
       <strong>Сохранённые темы для проверки</strong>
-      <p className="muted-text">Это направления исследования по выбору владельца, не лиды и не прогноз выручки. Следующий шаг — проверить потребность клиентов независимо от GitHub.</p>
-      <ul>{candidates.map(item => <li key={item.opportunity.opportunity_id}>
+      <p className="muted-text">Это направления исследования по выбору владельца, не лиды и не прогноз выручки. Приоритетные темы проверяются первыми; архив сохраняет источник и решение владельца.</p>
+      <ul>{[...candidates].sort((a,b) => Number(a.opportunity.lifecycle_status === "archived") - Number(b.opportunity.lifecycle_status === "archived")
+        || Number(b.opportunity.stage_key === "research_prioritized") - Number(a.opportunity.stage_key === "research_prioritized")).map(item => <li key={item.opportunity.opportunity_id}>
         <a href={publicRepoUrl(item.source.url)} target="_blank" rel="noreferrer">{item.source.title}</a>
         <p>{RESEARCH_FOCUS[item.source.research_focus]} · {item.source.query} · {item.source.observed_at}</p>
-        <small>{item.opportunity.lifecycle_status === "active" && item.opportunity.stage_key === "research_candidate" ? "Тема сохранена" : "Статус изменён"} · не подтверждена коммерчески</small>
+        <small>{item.opportunity.lifecycle_status === "archived" ? "В архиве" : item.opportunity.stage_key === "research_prioritized" ? "Приоритет исследования" : "Тема сохранена"} · не подтверждена коммерчески</small>
+        {item.review && <small>Подтверждённое решение: {RESEARCH_REVIEW[item.review.review_decision]}</small>}
+        {item.opportunity.lifecycle_status === "active" && <div>
+          {Object.entries(RESEARCH_REVIEW).filter(([decision]) => decision === "archive" || item.opportunity.stage_key === "research_candidate")
+            .map(([decision, label]) => <button key={decision} className="secondary small" type="button" disabled={!enabled || candidateBusy}
+              onClick={() => setReviewIntent({revision: item.revision, decision})}>{label}</button>)}
+          {reviewIntent?.revision === item.revision && <div role="group" aria-label="Подтверждение решения исследования">
+            <p>{RESEARCH_REVIEW[reviewIntent.decision]}: {item.source.title}. Это не подтверждает спрос и не запускает коммерческие действия.</p>
+            <button type="button" className="primary small" disabled={candidateBusy} onClick={() => review(item, reviewIntent.decision)}>Подтвердить решение</button>
+            <button type="button" className="secondary small" disabled={candidateBusy} onClick={() => setReviewIntent(null)}>Не менять</button>
+          </div>}
+        </div>}
       </li>)}</ul>
     </div> : null}
   </article>;

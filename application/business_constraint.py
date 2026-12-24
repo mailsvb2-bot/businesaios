@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import time
 from dataclasses import replace
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter, read_event_fact_rows
+from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms, read_event_fact_rows
 from contracts.business_constraints import (
     BUSINESS_CONSTRAINT_SCHEMA_VERSION,
     BusinessConstraint,
@@ -116,9 +115,7 @@ class BusinessConstraintRegistry:
             id_prefix="business-constraint",
         )
 
-    @staticmethod
-    def _time(value: int | None) -> int:
-        return int(time.time() * 1000) if value is None else max(0, int(value))
+    _time = staticmethod(clamp_event_fact_time_ms)
 
     @staticmethod
     def _payload(constraint: BusinessConstraint) -> dict[str, object]:

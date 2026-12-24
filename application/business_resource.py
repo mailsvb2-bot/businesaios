@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import time
 from dataclasses import replace
 from typing import Any
 
 from application.asset import AssetProjector
-from application.ontology import EventFactLifecycleWriter, read_event_fact_rows
+from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms, read_event_fact_rows
 from contracts.asset import AssetLifecycleStatus
 from contracts.business_resource import (
     BUSINESS_RESOURCE_SCHEMA_VERSION,
@@ -111,9 +110,7 @@ class BusinessResourceRegistry:
             id_prefix="business-resource",
         )
 
-    @staticmethod
-    def _time(value: int | None) -> int:
-        return int(time.time() * 1000) if value is None else max(0, int(value))
+    _time = staticmethod(clamp_event_fact_time_ms)
 
     @staticmethod
     def _payload(resource: BusinessResource) -> dict[str, object]:

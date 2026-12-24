@@ -325,10 +325,11 @@ def validate_program_customer_reply(event_store, tenant_id, business_id, provide
     channel = provider_key.removesuffix("_messaging")
     from contracts.messaging_channels import private_event_recipient
 
-    target = PRIVATE_CUSTOMER_REPLY_RECIPIENTS.get(channel)
+    target = {**PRIVATE_CUSTOMER_REPLY_RECIPIENTS, "vk": "peer_id", "max": "user_id"}.get(channel)
     if (event_store is None or not target or not isinstance(binding, Mapping)
             or set(binding) != {"customer_id", "account", "recipient"}
             or not binding["recipient"] or payload.get(target) != private_event_recipient(channel, binding["recipient"], binding["account"])
+            or channel == "max" and payload.get("chat_id")
             or not binding["account"] or payload.get("provider_account_id") != binding["account"]
             or business_id not in dict(active_businesses(event_store, tenant_id=tenant_id))
             or not binding["customer_id"]

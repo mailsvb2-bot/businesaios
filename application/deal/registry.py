@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import time
 from dataclasses import replace
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter, read_event_fact_rows
+from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms, read_event_fact_rows
 from contracts.deal import Deal, DealLifecycleStatus, DealNotFound
 from reliability.idempotency_contract import IdempotencyStore
 
@@ -87,9 +86,7 @@ class DealRegistry:
             namespace="deal_fact", source="deal_registry", id_prefix="deal",
         )
 
-    @staticmethod
-    def _time(value: int | None) -> int:
-        return int(time.time() * 1000) if value is None else max(0, int(value))
+    _time = staticmethod(clamp_event_fact_time_ms)
 
     @staticmethod
     def _state_token(deal: Deal) -> str:

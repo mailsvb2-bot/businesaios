@@ -845,17 +845,20 @@
       "id": "participant.home_cabinet",
       "status": "implemented",
       "canonical_owner": "runtime.handler_impl.domains.business_flow_ops",
-      "source_of_truth": "event_store:bookings@v1",
+      "source_of_truth": "event_store:bookings@v1 + canonical CRM, Program, Order and Billing owners",
       "evidence": [
         "bookings@v1",
         "tests/unit/business_flows/test_bookings_flow.py",
-        "tests/unit/business_flows/test_customer_bot_policy_context.py"
+        "tests/unit/business_flows/test_customer_bot_policy_context.py",
+        "tests/integration/api/test_phase18_private_program_messenger_journey.py",
+        "tests/integration/api/test_phase18_paid_program_commercial_journey.py",
+        "tests/integration/api/test_phase18_native_customer_orders.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": null,
       "pr472_claimed_runtime_dependency_removed": null,
       "integration_missing_evidence": [
-        "orders/courses in cabinet",
+        "Own commercial order summary and course progress through canonical private customer routes tested with synthetic provider transport; historical identity-account linkage and live acceptance remain unverified",
         "live native Telegram/VK/MAX customer button delivery, MAX native feature flag and provider acknowledgements"
       ]
     },

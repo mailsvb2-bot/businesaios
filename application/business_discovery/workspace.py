@@ -129,11 +129,19 @@ class BusinessDiscoveryWorkspace:
                 if existing["source"] != source:
                     raise PublicMarketReadConflict("market_candidate_provenance_conflict")
                 return existing
-            created = self._opportunities.create(tenant_id=tenant_id, business_id=business_id,
+            self._opportunities.create(tenant_id=tenant_id, business_id=business_id,
                 opportunity_id=identity, idempotency_key=identity,
                 source_kind="public_repository_activity", stage_key="research_candidate",
                 event_metadata={"actor_id": _required(actor_id, "actor_id"), "provenance": source})
-            return {"opportunity": _jsonable_dataclass(created), "source": source}
+            return next(row for row in self.list_public_market_candidates(tenant_id=tenant_id, business_id=business_id)
+                        if row["opportunity"]["opportunity_id"] == identity)
+
+    def review_public_market_candidate(self, *, tenant_id, business_id, actor_id, **review):
+        if self._opportunities is None:
+            raise RuntimeError("opportunity_registry_unavailable")
+        with self._public_market_read_lock:
+            return self._opportunities.review_public_market_candidate(tenant_id=tenant_id, business_id=business_id,
+                actor_id=_required(actor_id, "actor_id"), **review)
 
     def describe(
         self,
@@ -242,12 +250,10 @@ class BusinessDiscoveryWorkspace:
             raise ValueError("explicit owner confirmation is required for canonical goal creation")
         if self._goals is None:
             raise RuntimeError("canonical BusinessGoalRegistry is not configured")
-        actor = _required(actor_id, "actor_id")
+        scope, actor = _owner_creation_scope(tenant_id, business_id, actor_id, idempotency_key)
         goal = self._goals.create(
-            tenant_id=_required(tenant_id, "tenant_id"),
-            business_id=_required(business_id, "business_id"),
+            **scope,
             goal_id=_required(goal_id, "goal_id"),
-            idempotency_key=_required(idempotency_key, "idempotency_key"),
             goal_kind=_required(goal_kind, "goal_kind"),
             target_key=target_key,
             metric=metric,
@@ -259,13 +265,6 @@ class BusinessDiscoveryWorkspace:
             parent_goal_id=parent_goal_id,
             priority=priority,
             occurred_at_ms=occurred_at_ms,
-            event_metadata={
-                "actor_id": actor,
-                "provenance": {
-                    "ingress": "business_discovery",
-                    "owner_confirmed": True,
-                },
-            },
         )
         return _jsonable_dataclass(goal)
 
@@ -309,12 +308,10 @@ class BusinessDiscoveryWorkspace:
             )
         if self._constraints is None:
             raise RuntimeError("canonical BusinessConstraintRegistry is not configured")
-        actor = _required(actor_id, "actor_id")
+        scope, _ = _owner_creation_scope(tenant_id, business_id, actor_id, idempotency_key)
         constraint = self._constraints.create(
-            tenant_id=_required(tenant_id, "tenant_id"),
-            business_id=_required(business_id, "business_id"),
+            **scope,
             constraint_id=_required(constraint_id, "constraint_id"),
-            idempotency_key=_required(idempotency_key, "idempotency_key"),
             constraint_kind=_required(constraint_kind, "constraint_kind"),
             severity=severity,
             subject_type=subject_type,
@@ -323,13 +320,6 @@ class BusinessDiscoveryWorkspace:
             comparison=comparison,
             threshold=threshold,
             occurred_at_ms=occurred_at_ms,
-            event_metadata={
-                "actor_id": actor,
-                "provenance": {
-                    "ingress": "business_discovery",
-                    "owner_confirmed": True,
-                },
-            },
         )
         return _jsonable_dataclass(constraint)
 
@@ -390,6 +380,13 @@ class BusinessDiscoveryWorkspace:
                 else [str(item.evidence_id) for item in record.evidence_refs]
             ),
         }
+
+
+def _owner_creation_scope(tenant_id, business_id, actor_id, idempotency_key):
+    actor = _required(actor_id, "actor_id")
+    return dict(tenant_id=_required(tenant_id, "tenant_id"), business_id=_required(business_id, "business_id"),
+                idempotency_key=_required(idempotency_key, "idempotency_key"),
+                event_metadata={"actor_id": actor, "provenance": {"ingress": "business_discovery", "owner_confirmed": True}}), actor
 
 
 def _jsonable_dataclass(value: object) -> dict[str, Any]:

@@ -25,6 +25,44 @@ def _checkout_payment_proof(invoices, saved, *, tenant_id, business_id, order_id
         provider_name=saved.provider_name, external_reference=saved.external_reference)
 
 
+def bound_order_invoice(invoices, order, link):
+    """One exact order/invoice/customer binding for every read surface."""
+    invoice = invoices.get(tenant_id=order.tenant_id, business_id=order.business_id, invoice_id=link["invoice_id"])
+    invoice.validate()
+    if (invoice.tenant_id != order.tenant_id or invoice.business_id != order.business_id
+            or invoice.invoice_id != link["invoice_id"] or invoice.total_minor != link["amount_minor"]
+            or invoice.currency != link["currency"] or dict(invoice.metadata).get("order_id") != order.order_id
+            or any(invoice.metadata.get(k) != link[k] for k in ("customer_id", "lead_id", "program_id", "offer_id", "catalog_id", "offer_fingerprint"))):
+        raise RuntimeError("commercial_invoice_provenance_invalid")
+    return invoice
+
+
+def customer_order_page(purchases, checkout, paid_access, *, tenant_id, business_id, customer_id, page, size):
+    """Read only purchases explicitly bound to the authenticated canonical customer."""
+    scope = dict(tenant_id=tenant_id, business_id=business_id)
+    matches = []
+    for order in purchases.orders.list_for_business(**scope):
+        if order.order_kind != _KIND:
+            continue
+        order, link = purchases._read(**scope, order_id=order.order_id)
+        if link["customer_id"] == customer_id:
+            matches.append((order, link))
+    pages = max(1, (len(matches) + size - 1) // size)
+    if not 0 <= page < pages:
+        raise ValueError("customer_order_page_invalid")
+    rows = list(reversed(matches))
+    result = []
+    for order, link in rows[page*size:(page+1)*size]:
+        invoice = bound_order_invoice(purchases.invoices, order, link)
+        _, verified, eligible, _, _ = commercial_payment_projection(
+            invoices=purchases.invoices, checkouts=checkout, paid_access=paid_access, order=order, invoice=invoice)
+        program = purchases.programs.get(**scope, program_id=link["program_id"])
+        result.append(dict(title=program["title"], amount_minor=invoice.total_minor, currency=invoice.currency,
+                           invoice_status=invoice.status.value, order_status=order.lifecycle_status.value,
+                           verified=verified, eligible=eligible))
+    return result, pages
+
+
 def commercial_payment_projection(*, invoices, checkouts, paid_access, order, invoice):
     scope = dict(tenant_id=order.tenant_id, business_id=order.business_id, order_id=order.order_id)
     saved = checkouts._saved(**scope) if checkouts is not None else None

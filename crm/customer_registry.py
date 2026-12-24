@@ -7,7 +7,7 @@ from dataclasses import replace
 from typing import Any
 from uuid import uuid4
 
-from application.ontology import assert_canonical_event_metadata, canonical_event_metadata
+from application.ontology import assert_canonical_event_metadata, canonical_event_metadata, read_event_fact_rows
 from contracts.customer import (
     Customer,
     CustomerIdentity,
@@ -117,28 +117,11 @@ class CustomerRegistry:
 
     @staticmethod
     def _read_facts(event_store, *, tenant_id: str, business_id: str) -> list[dict[str, Any]]:
-        rows: list[dict[str, Any]] = []
-        for append_order, event in enumerate(
-            event_store.iter_events(tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
-        ):
-            envelope = dict(event.get("payload") or {})
-            if str(envelope.get("business_id") or "") != str(business_id):
-                continue
-            fact_type = str(envelope.get("fact_type") or "")
-            if not fact_type.startswith("customer."):
-                continue
-            rows.append({
-                "fact_id": str(event.get("event_id") or ""),
-                "fact_type": fact_type,
-                "entity_id": str(envelope.get("entity_id") or ""),
-                "event_time_ms": int(envelope.get("event_time_ms") or event.get("timestamp_ms") or 0),
-                "observed_at_ms": int(envelope.get("observed_at_ms") or event.get("timestamp_ms") or 0),
-                "append_order": append_order,
-                "payload": dict(envelope.get("payload") or {}),
-                "correlation_id": event.get("correlation_id"),
-            })
-        rows.sort(key=lambda row: (row["event_time_ms"], row["observed_at_ms"], row["append_order"], row["fact_id"]))
-        return rows
+        return read_event_fact_rows(
+            event_store, tenant_id=tenant_id, business_id=business_id,
+            fact_types=None, fact_type_prefix="customer.",
+            include_correlation_id=True, normalize_tenant_scope=False,
+        )
 
     @staticmethod
     def _metadata_with_correlation(

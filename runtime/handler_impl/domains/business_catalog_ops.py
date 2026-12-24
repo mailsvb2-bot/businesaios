@@ -115,7 +115,7 @@ def program_screen(body, arg, *, event_store, actor, scope, decision_id):
 
 
 
-CUSTOMER_PROGRAM_OPS = frozenset({"programs_list", "program_detail", "program_complete"})
+CUSTOMER_PROGRAM_OPS = frozenset({"programs_list", "program_detail", "program_complete", "orders_list"})
 
 
 def _program_completion_registry(*, event_store, idempotency_path):

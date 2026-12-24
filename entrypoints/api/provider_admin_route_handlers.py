@@ -357,7 +357,7 @@ class ProviderAdminRouteHandlers:
         customer_reply = completion.get('program_customer_reply')
         if customer_reply is not None:
             _reject(not booking_action or not isinstance(customer_reply, Mapping)
-                    or archived_payload.get('op') not in {'programs_list', 'program_detail', 'program_complete'}
+                    or archived_payload.get('op') not in {'programs_list', 'program_detail', 'program_complete', 'orders_list'}
                     or archived_payload.get('business_id') != business_id or archived_payload.get('channel') != provider_map()[provider_key].messaging_channel
                     or archived_payload.get('user_id') != customer_reply.get('recipient') or archived_payload.get('provider_account_id') != customer_reply.get('account'), 'program_customer_reply_decision_mismatch')
             from application.commerce.phase18_program_lesson_delivery import validate_program_customer_reply

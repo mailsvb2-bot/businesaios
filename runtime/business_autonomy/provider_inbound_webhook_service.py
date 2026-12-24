@@ -149,7 +149,7 @@ class ProviderInboundWebhookService:
                 tenant_id=str(tenant_id), business_id=str(business_id), channel=str(inbound.get('channel') or ''),
                 external_subject=str(inbound.get('external_user_ref') or inbound.get('user_id') or ''),
                 occurred_at_ms=None, correlation_id=str(inbound.get('correlation_id') or '') or None,
-                **({'provider_account_id': account} if route.get('program_private_account') else {}),
+                **({'provider_account_id': account} if account else {}),
             )
             customer_id = customer.customer.customer_id
             customer = self.customer_registry.record_contact(

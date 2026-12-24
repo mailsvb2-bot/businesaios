@@ -69,6 +69,7 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
     "/slots": ("bookings@v1", "list", False),
     "/book": ("bookings@v1", "book", False),
     "/my_bookings": ("bookings@v1", "mine", False),
+    "/my_orders": ("bookings@v1", "orders_list", False),
     "/my_programs": ("bookings@v1", "programs_list", False),
     "/cancel_booking": ("bookings@v1", "cancel", False),
     "/me": ("bookings@v1", "home", False),
@@ -115,8 +116,8 @@ def booking_callback(ctx, user_id, data, route, ack):
         return propose("bookings@v1", {"user_id": user_id, "op": "referral_book", "arg": f"cpg_{match[1]}:{match[2]}", **trusted_sales_business_scope(ctx, owner=False), **_referral_source(ctx), **route, **ack})
     # Same scoped customer ingress and execution action as the booking menu.
     # The enrollment is only a selection, never an identity credential.
-    if match := re.fullmatch(r"bk:programs:([0-9]{1,6})", data):
-        return propose("bookings@v1", {"user_id": user_id, "op": "programs_list", "arg": match[1],
+    if match := re.fullmatch(r"bk:(programs|orders):([0-9]{1,6})", data):
+        return propose("bookings@v1", {"user_id": user_id, "op": match[1] + "_list", "arg": match[2],
                                        **trusted_sales_business_scope(ctx, owner=False), **route, **ack})
     if match := re.fullmatch(r"bk:program:([a-f0-9-]{36}):([0-9]{1,6})", data):
         return propose("bookings@v1", {"user_id": user_id, "op": "program_detail", "arg": f"{match[1]}:{match[2]}",

@@ -416,7 +416,7 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None
 
 # --- P5-7: bookings@v1 in one trusted business (same stored selection key as main's sales gate). ---
 SALES_BUSINESS_KEY = "sales:business"  # executor-written selection (main's handle_sales_pipeline uses the same key)
-BOOKING_CUSTOMER_OPS = frozenset({"offers_on", "offers_off", "list", "book", "mine", "cancel", "home", "link_channels", "channel_verify", "promo_open", "promo_book", "programs_list", "program_detail", "program_complete"})
+BOOKING_CUSTOMER_OPS = frozenset({"offers_on", "offers_off", "list", "book", "mine", "cancel", "home", "link_channels", "channel_verify", "promo_open", "promo_book", "programs_list", "program_detail", "program_complete", "orders_list"})
 
 
 def _pick_business(send, allowed: dict[str, str], text: str, reason: str):
@@ -604,21 +604,39 @@ def customer_program_reply(body, op, arg, env, *, event_store, idempotency_path,
     channel = str(body.get("channel") or "telegram")
     from application.business_autonomy.provider_messaging_binding import PRIVATE_CUSTOMER_REPLY_RECIPIENTS
     plain = channel in PRIVATE_CUSTOMER_REPLY_RECIPIENTS
-    if plain:
+    if plain or op == "orders_list":
         from crm.customer_registry import CustomerRegistry
+        account = body.get("provider_account_id") if channel != "telegram" else None
         customer_id = CustomerRegistry.active_identity_owner(event_store, tenant_id=tenant_id, business_id=scope,
                                                               channel=channel, external_subject=str(body["user_id"]),
-                                                              provider_account_id=body["provider_account_id"])
+                                                              provider_account_id=account)
         if not customer_id:
             return send(text="Не удалось подтвердить Ваш аккаунт в этом бизнесе. Обратитесь к владельцу.")
-        body["_program_customer_reply"] = {"customer_id": customer_id, "account": body["provider_account_id"]}
-    text, rows = catalog.customer_program_view(programs, op, arg, tenant_id=tenant_id, business_id=scope,
+        if account:
+            body["_program_customer_reply"] = {"customer_id": customer_id, "account": account}
+    if op == "orders_list":
+        from pathlib import Path
+
+        from reliability.idempotency_store import JsonlIdempotencyStore
+        from runtime.executor_api_support import build_canonical_program_commerce
+        from security.secret_vault import build_default_secret_vault
+
+        def commerce():
+            claims = JsonlIdempotencyStore(Path(idempotency_path).with_name("program-completion-idempotency.jsonl"))
+            customers = CustomerRegistry(event_store=event_store, idempotency_store=claims, pii_vault=build_default_secret_vault())
+            _, purchases, checkout, _, access = build_canonical_program_commerce(
+                event_store=event_store, idempotency_store=claims, canonical_customers=customers)
+            return purchases, checkout, access
+        text, rows = catalog.customer_order_view(commerce, arg, tenant_id=tenant_id, business_id=scope,
+            customer_id=customer_id, size=2 if plain else 4)
+    else:
+        text, rows = catalog.customer_program_view(programs, op, arg, tenant_id=tenant_id, business_id=scope,
         channel=channel, external_subject=str(body["user_id"]),
         completion_enabled=env_bool("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", False),
         decision_id=str(env.decision.decision_id), recorded_at_ms=int(time.time()*1000),
         **({"page_size": 2, "title_limit": 45, "provider_account_id": body["provider_account_id"]} if plain else {}))
     if plain:
-        commands = [f"{label[:30]}:\n{command}" for row in rows for label, command in row if command.startswith(("bk:program", "bk:done:"))]
+        commands = [f"{label[:30]}:\n{command}" for row in rows for label, command in row if command.startswith(("bk:program", "bk:done:", "bk:orders:"))]
         return send(text=text + "\n\nОтправьте код нужного действия отдельным сообщением:\n" + "\n".join(commands))
     return send(text=text, reply_markup=markup(rows))
 

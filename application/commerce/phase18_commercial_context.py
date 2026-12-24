@@ -12,7 +12,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from application.commerce.phase18_commercial_access import commercial_payment_projection
+from application.commerce.phase18_commercial_access import bound_order_invoice, commercial_payment_projection
 from application.commerce.phase18_commercial_order import bound_fulfilment_receipt
 from contracts.customer import CustomerStatus
 from contracts.lead import LeadLifecycleStatus
@@ -153,17 +153,7 @@ class CommercialJourneyContextReader:
                 continue
             if ref.get("customer_id") != lead.customer_id:
                 raise RuntimeError("commercial_context_order_customer_mismatch")
-            invoice = self._invoices.get(
-                tenant_id=tenant_id, business_id=business_id,
-                invoice_id=str(ref["invoice_id"]),
-            )
-            invoice.validate()
-            if (invoice.tenant_id != tenant_id or invoice.business_id != business_id
-                    or invoice.invoice_id != ref["invoice_id"]
-                    or dict(invoice.metadata).get("order_id") != order.order_id
-                    or invoice.total_minor != ref["amount_minor"]
-                    or invoice.currency != ref["currency"]):
-                raise RuntimeError("commercial_context_order_invoice_mismatch")
+            invoice = bound_order_invoice(self._invoices, order, ref)
             opened, verified, eligible, readiness_reason, _ = commercial_payment_projection(
                 invoices=self._invoices, checkouts=self._checkouts, paid_access=self._paid_access, order=order, invoice=invoice)
             delivery_verified = order.lifecycle_status.value == "fulfilled" and bound_fulfilment_receipt(

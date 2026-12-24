@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import time
 from typing import Any
 
 from application.lead.facts import LEAD_ARCHIVED, LEAD_CREATED, LEAD_UPDATED
 from application.lead.projector import LeadProjector
-from application.ontology import EventFactLifecycleWriter
+from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms
 from contracts.lead import Lead, LeadLifecycleStatus
 from reliability.idempotency_contract import IdempotencyStore
 
@@ -22,9 +21,7 @@ class LeadRegistry:
             namespace="lead_fact", source="lead_registry", id_prefix="lead",
         )
 
-    @staticmethod
-    def _time(value: int | None) -> int:
-        return int(time.time() * 1000) if value is None else max(0, int(value))
+    _time = staticmethod(clamp_event_fact_time_ms)
 
     @staticmethod
     def _state_token(lead: Lead) -> str:

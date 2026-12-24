@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass
 from threading import Event, Lock, Thread
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter
+from application.ontology import EventFactLifecycleWriter, require_event_fact_time_ms
 from application.task.facts import (
     TASK_ARTIFACT_ATTACHED,
     TASK_BLOCKED,
@@ -49,10 +48,7 @@ class DurableTaskRegistry:
 
     @staticmethod
     def _time(value: int | None) -> int:
-        when = int(time.time() * 1000) if value is None else int(value)
-        if when < 0:
-            raise ValueError("task timestamp cannot be negative")
-        return when
+        return require_event_fact_time_ms(value, error_message="task timestamp cannot be negative")
 
     @staticmethod
     def _state_token(task: DurableTask) -> str:
@@ -701,7 +697,7 @@ class TaskConflictLeaseHeartbeat:
     def __init__(
         self,
         *,
-        controller: "TaskConflictController",
+        controller: TaskConflictController,
         group: TaskConflictLeaseGroup,
         ttl_seconds: int,
         interval_seconds: float,

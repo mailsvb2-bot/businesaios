@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
 from application.business_flows.projection import flow_payloads, legacy_quarantine, legacy_quarantine_enabled
-from application.commerce.phase18_commercial_access import commercial_payment_projection
+from application.commerce.phase18_commercial_access import bound_order_invoice, commercial_payment_projection
 from config.env_flags import env_bool
 
 CANON_PHASE18_COMMERCIAL_OWNER_API = True
@@ -596,13 +596,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
 def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_access=None):
     order, link = purchases._read(tenant_id=tenant, business_id=business, order_id=order_id)
-    invoice = purchases.invoices.get(tenant_id=tenant, business_id=business, invoice_id=link["invoice_id"])
-    if (invoice.tenant_id != tenant or invoice.business_id != business
-            or invoice.total_minor != link["amount_minor"]
-            or invoice.currency != link["currency"]
-            or dict(invoice.metadata).get("order_id") != order_id
-            or any(invoice.metadata.get(k) != link[k] for k in ("customer_id", "lead_id", "program_id", "offer_id", "catalog_id", "offer_fingerprint"))):
-        raise RuntimeError("commercial_invoice_provenance_invalid")
+    invoice = bound_order_invoice(purchases.invoices, order, link)
     opened, verified, current_eligible, readiness_reason, observed_at_ms = commercial_payment_projection(
         invoices=purchases.invoices, checkouts=checkout, paid_access=paid_access, order=order, invoice=invoice)
     story = {}

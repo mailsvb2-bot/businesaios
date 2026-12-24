@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from typing import Any
 
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE, BusinessFactV1
@@ -93,32 +94,70 @@ def business_fact_from_event(event: dict[str, Any]) -> BusinessFactV1:
     )
 
 
-def read_event_fact_rows(event_store: Any, *, tenant_id: str, business_id: str,
-                         fact_types: frozenset[str], entity_id: str | None = None,
-                         source_contract: tuple[str, type[Exception], str] | None = None,
-                         include_provenance: bool = False, include_evidence: bool = False) -> list[dict[str, Any]]:
-    """Shared, read-only durable fact chronology; domain projectors own meaning and vocabulary."""
+def clamp_event_fact_time_ms(value: int | None) -> int:
+    """Existing clamping semantics for registry-supplied event timestamps."""
+    return int(time.time() * 1000) if value is None else max(0, int(value))
+
+
+def require_event_fact_time_ms(value: int | None, *, error_message: str) -> int:
+    """Strict registries retain their own negative-time rejection vocabulary."""
+    when = int(time.time() * 1000) if value is None else int(value)
+    if when < 0:
+        raise ValueError(error_message)
+    return when
+
+
+def read_event_fact_rows(
+    event_store: Any, *, tenant_id: str, business_id: str,
+    fact_types: frozenset[str] | None, entity_id: str | None = None,
+    source_contract: tuple[str, type[Exception], str] | None = None,
+    include_provenance: bool = False, include_evidence: bool = False,
+    order_by_append: bool = False, validate_source_across_entities: bool = False,
+    include_payload: bool = True, include_correlation_id: bool = False,
+    fact_type_prefix: str | None = None, normalize_tenant_scope: bool = True,
+) -> list[dict[str, Any]]:
+    """Shared, read-only durable fact chronology; domain projectors own meaning and vocabulary.
+
+    Append-order projectors deliberately do not interpret observation timestamps.
+    Some strict registries reject a noncanonical source anywhere in their business
+    scope before entity selection. Preserve those existing history invariants.
+    """
+    if (fact_types is None) == (fact_type_prefix is None) or fact_type_prefix == "":
+        raise ValueError("exactly one event fact type selector is required")
     rows: list[dict[str, Any]] = []
     for append_order, event in enumerate(event_store.iter_events(
-        tenant_id=str(tenant_id), start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE,
+        tenant_id=str(tenant_id) if normalize_tenant_scope else tenant_id,
+        start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE,
     )):
         envelope = dict(event.get("payload") or {})
         if str(envelope.get("business_id") or "") != str(business_id):
             continue
-        fact_type, actual_id = str(envelope.get("fact_type") or ""), str(envelope.get("entity_id") or "")
-        if fact_type not in fact_types or (entity_id is not None and actual_id != str(entity_id)):
+        fact_type = str(envelope.get("fact_type") or "")
+        if fact_type_prefix is not None and not fact_type.startswith(fact_type_prefix):
+            continue
+        actual_id = str(envelope.get("entity_id") or "")
+        if fact_type_prefix is None and fact_type not in (fact_types or ()):
+            continue
+        if not validate_source_across_entities and entity_id is not None and actual_id != str(entity_id):
             continue
         if source_contract is not None and str(event.get("source") or "") != source_contract[0]:
             raise source_contract[1](source_contract[2])
+        if validate_source_across_entities and entity_id is not None and actual_id != str(entity_id):
+            continue
         rows.append({
             "fact_id": str(event.get("event_id") or ""), "fact_type": fact_type, "entity_id": actual_id,
             "event_time_ms": int(envelope.get("event_time_ms") or event.get("timestamp_ms") or 0),
-            "observed_at_ms": int(envelope.get("observed_at_ms") or event.get("timestamp_ms") or 0),
-            "append_order": append_order, "payload": dict(envelope.get("payload") or {}),
+            **({} if order_by_append else {"observed_at_ms": int(envelope.get("observed_at_ms") or event.get("timestamp_ms") or 0)}),
+            "append_order": append_order,
+            **({"payload": dict(envelope.get("payload") or {})} if include_payload else {}),
             **({"provenance": dict(envelope.get("provenance") or {})} if include_provenance else {}),
             **({"source": str(event.get("source") or ""), "evidence_ids": tuple(envelope.get("evidence_ids") or ())} if include_evidence else {}),
+            **({"correlation_id": event.get("correlation_id")} if include_correlation_id else {}),
         })
-    rows.sort(key=lambda row: (row["event_time_ms"], row["observed_at_ms"], row["append_order"], row["fact_id"]))
+    if order_by_append:
+        rows.sort(key=lambda row: (row["append_order"], row["fact_id"]))
+    else:
+        rows.sort(key=lambda row: (row["event_time_ms"], row["observed_at_ms"], row["append_order"], row["fact_id"]))
     return rows
 
 

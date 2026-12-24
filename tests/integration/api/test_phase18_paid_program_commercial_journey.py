@@ -158,6 +158,25 @@ def environment(web=None):
     return SimpleNamespace(**locals())
 
 
+def test_customer_order_page_uses_reversal_authority_and_only_own_orders():
+    from application.commerce.phase18_commercial_access import customer_order_page
+    env = environment()
+    def view(customer_id=env.customer.customer_id):
+        return customer_order_page(env.purchases, env.checkout, env.paid_access, **env.scope,
+                                   customer_id=customer_id, page=0, size=2)[0]
+    assert view("different-customer") == []
+    before, = view()
+    assert before["invoice_status"] == "issued" and not before["verified"] and not before["eligible"]
+    env.settlement.reconcile(**env.scope, order_id=env.order.order_id)
+    paid, = view()
+    assert paid["invoice_status"] == "paid" and paid["verified"] and paid["eligible"]
+    env.reversal["reversed"] = True
+    reversed_order, = view()
+    assert reversed_order["verified"] and not reversed_order["eligible"]
+    assert not any(key in paid for key in ("order_id", "invoice_id", "checkout_url", "lessons"))
+    assert env.psp.calls == 1
+
+
 def test_whole_sale_paid_program_access_durable_replay_and_live_revocation():
     e = environment()
     scope, p, order, cid = e.scope, e.program, e.order, e.customer.customer_id

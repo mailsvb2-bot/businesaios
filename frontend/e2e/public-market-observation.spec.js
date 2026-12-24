@@ -23,6 +23,8 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   let requests = 0;
   let firstKey = null;
   let qualificationAttempts = 0;
+  let reviewAttempts = 0;
+  const revision = n => "opportunity:" + String(n).repeat(64);
   let storedCandidate = null;
   if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") {
     await page.route("**/api/business-workspace/discovery/public-market-candidates", async route => {
@@ -31,11 +33,23 @@ test("owner reads scoped public market evidence without inventing buyer demand",
       }});
       const body = route.request().postDataJSON();
       expect(route.request().headers()["x-api-key"]).toBe(owner.owner_session.api_key);
+      if (body.confirmed_review === true) {
+        expect(body).toEqual({opportunity_id: storedCandidate.opportunity.opportunity_id,
+          expected_revision: storedCandidate.revision, review_decision: reviewAttempts ? "archive" : "prioritize", confirmed_review: true});
+        reviewAttempts++;
+        storedCandidate = {...storedCandidate, revision: revision(reviewAttempts + 1), review: {
+          ingress: "public_market_owner_review", expected_revision: body.expected_revision,
+          review_decision: body.review_decision, observation_id: storedCandidate.source.observation_id},
+          opportunity: {...storedCandidate.opportunity, stage_key: "research_prioritized",
+            lifecycle_status: body.review_decision === "archive" ? "archived" : "active"}};
+        if (reviewAttempts === 1) return route.abort("connectionreset");
+        return route.fulfill({json: storedCandidate});
+      }
       expect(body).toEqual({ query: "appointment scheduling", observation_key: firstKey,
         observation_id: "verified-source-2", source_url: "https://github.com/example/appointments",
         confirmed_research_candidate: true, research_focus: "customer_need" });
       qualificationAttempts++;
-      storedCandidate = {opportunity: {tenant_id: owner.tenant_id, business_id: owner.business_id,
+      storedCandidate = {revision: revision(1), review: null, opportunity: {tenant_id: owner.tenant_id, business_id: owner.business_id,
         opportunity_id: "synthetic-market-research", source_kind: "public_repository_activity",
         stage_key: "research_candidate", lifecycle_status: "active", expected_value_minor: null, currency: null},
         source: {ingress: "public_market_owner_qualification", owner_confirmed: true, query: body.query,
@@ -108,6 +122,22 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   await expect(card.getByText(/не лиды и не прогноз выручки/)).toBeVisible();
   await expect(qualification).toBeDisabled();
   if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") expect(qualificationAttempts).toBe(2);
+  const prioritize = card.getByRole("button", {name: "В приоритет исследования", exact: true});
+  await prioritize.click();
+  await card.getByRole("button", {name: "Не менять"}).click();
+  await expect(card.getByText("Тема сохранена · не подтверждена коммерчески")).toBeVisible();
+  await prioritize.click();
+  await expect(card.getByRole("group", {name: "Подтверждение решения исследования"})).toContainText("не подтверждает спрос");
+  await card.getByRole("button", {name: "Подтвердить решение"}).click();
+  await expect(card.getByText("Приоритет исследования · не подтверждена коммерчески")).toBeVisible();
+  await expect(card.getByText("Подтверждённое решение: В приоритет исследования")).toBeVisible();
+  await expect(prioritize).toHaveCount(0);
+  await card.getByRole("button", {name: "В архив исследования", exact: true}).click();
+  await card.getByRole("button", {name: "Подтвердить решение"}).click();
+  await expect(card.getByText("В архиве · не подтверждена коммерчески")).toBeVisible();
+  await expect(card.getByText("Подтверждённое решение: В архив исследования")).toBeVisible();
+  await expect(card.getByRole("button", {name: "В архив исследования", exact: true})).toHaveCount(0);
+  if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") expect(reviewAttempts).toBe(2);
   await input.fill("empty public project");
   await expect(card.getByText("Подтверждённое наблюдение · GitHub")).toHaveCount(0);
   await expect(card.getByText("Сохранённые темы для проверки")).toBeVisible();
@@ -122,4 +152,8 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   await expect(card.getByText("Подтверждённое наблюдение · GitHub")).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
   if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") expect(requests).toBe(4);
+  await page.reload();
+  if (await routeButton.isVisible().catch(() => false)) await routeButton.click();
+  await expect(card.getByText("Подтверждённое решение: В архив исследования")).toBeVisible();
+  await expect(card.getByText("В архиве · не подтверждена коммерчески")).toBeVisible();
 });

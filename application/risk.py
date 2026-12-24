@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import time
 from dataclasses import replace
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter, read_event_fact_rows
+from application.ontology import EventFactLifecycleWriter, read_event_fact_rows, require_event_fact_time_ms
 from contracts.risk import (
     RISK_SCHEMA_VERSION,
     Risk,
@@ -130,10 +129,7 @@ class RiskRegistry:
 
     @staticmethod
     def _time(value: int | None) -> int:
-        when = int(time.time() * 1000) if value is None else int(value)
-        if when < 0:
-            raise ValueError("risk timestamp cannot be negative")
-        return when
+        return require_event_fact_time_ms(value, error_message="risk timestamp cannot be negative")
 
     @staticmethod
     def _transition_time(current: Risk, value: int | None) -> int:

@@ -97,7 +97,8 @@ def _signature(channel, body, secret):
 
 
 @pytest.mark.parametrize("channel", sorted(PRIVATE_EVENT_RECIPIENTS))
-def test_private_program_progress_and_completion_signed_http(channel, tmp_path, monkeypatch):
+@pytest.mark.parametrize("order_cabinet", [False, True])
+def test_private_program_progress_and_completion_signed_http(channel, order_cabinet, tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("BUSINESAIOS_SAFETY_SIGNING_SECRET", "test-private-program-signing")
     monkeypatch.setenv("BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "1")
@@ -245,6 +246,41 @@ def test_private_program_progress_and_completion_signed_http(channel, tmp_path, 
         assert done in card["text"] and "площадка приняла отправку" in card["text"]
         assert card["track_payload"]["_provider_native"]["provider_account_id"] == account
 
+        expected_wire = done
+        if order_cabinet:
+            from core.offers.offer_catalog_resolver import OfferCatalogResolver
+            from runtime.executor_api_support import build_canonical_program_commerce
+            from tests.integration.api.test_phase18_paid_program_commercial_journey import Catalog
+
+            monkeypatch.setattr(OfferCatalogResolver, "resolve", lambda _self, **kw: Catalog().resolve(**kw))
+            monkeypatch.setenv("BUSINESAIOS_SECRET_VAULT_BACKEND", "memory")
+            _, purchase_service, _, _, _ = build_canonical_program_commerce(
+                event_store=store, idempotency_store=claims, canonical_customers=customers)
+            paid = programs.publish(**SCOPE, actor_id="owner", title="Свой платный курс", lessons=[
+                {"title": "Скрытый урок", "content_kind": "text", "content_ref": "secret material"}],
+                access_mode="paid", idempotency_key="paid-own")
+            purchase_service.leads.create(**SCOPE, lead_id="lead-buyer", idempotency_key="lead-buyer",
+                customer_id=customer, conversation_id="own-dialog", channel=channel)
+            for i in range(3):
+                order = purchase_service.prepare_purchase(**SCOPE, lead_id="lead-buyer", customer_id=customer,
+                    program_id=paid["id"], offer_id="course", idempotency_key=f"own-order-{i}")
+                if i == 2:
+                    purchase_service.invoices.record_payment(**SCOPE, invoice_id=order.invoice_id,
+                        idempotency_key="manual-unverified", amount_minor=order.amount_minor)
+            assert post("/my_orders").status_code == 200
+            card = fx.sent[-1]
+            assert "Свой платный курс" in card["text"] and "1200,00 ₽" in card["text"]
+            assert "оплата требует проверки" in card["text"] and "ожидает оплаты" in card["text"]
+            assert "оплата подтверждена" not in card["text"] and "secret material" not in card["text"]
+            assert "Страница 1/2" in card["text"] and "bk:orders:1" in card["text"]
+            assert order.order_id not in card["text"] and order.invoice_id not in card["text"]
+            assert post("bk:orders:1").status_code == 200
+            assert "Страница 2/2" in fx.sent[-1]["text"]
+            for attack in ({"who": "101"}, {"business": "b2"}):
+                assert post("/my_orders", **attack).status_code == 200
+                assert "Свой платный курс" not in fx.sent[-1]["text"] and "Заказов пока нет" in fx.sent[-1]["text"]
+            expected_wire = "Свой платный курс"
+
         # Exact response goes through the guarded vendor adapter, not raw network.
         approvals = PersistentApprovalStore(tmp_path / "approvals.json")
         workflow = ApprovalWorkflow(store=approvals)
@@ -321,7 +357,7 @@ def test_private_program_progress_and_completion_signed_http(channel, tmp_path, 
         assert prepared["_prepared_only"] and prepared["request"]["json_body"]
         wire = prepared["request"]["json_body"]
         assert (wire["recipient"]["id"] if channel in {"instagram", "messenger"} else wire[PRIVATE_EVENT_RECIPIENTS[channel]]) == dm
-        assert done in (wire["messages"][0]["text"] if channel == "line" else wire["message"]["text"] if channel in {"instagram", "messenger"} else wire["text"])
+        assert expected_wire in (wire["messages"][0]["text"] if channel == "line" else wire["message"]["text"] if channel in {"instagram", "messenger"} else wire["text"])
 
         # Replay same exact vendor message, alternate HTTP event headers do not duplicate work.
         before = len(fx.sent)
@@ -342,6 +378,9 @@ def test_private_program_progress_and_completion_signed_http(channel, tmp_path, 
         seed(account_field, changed_account)
         assert post(done, rotate=True).status_code == 200
         assert "Не удалось подтвердить" in fx.sent[-1]["text"]
+        if order_cabinet:
+            assert post("/my_orders", rotate=True).status_code == 200
+            assert "Не удалось подтвердить" in fx.sent[-1]["text"] and "Свой платный курс" not in fx.sent[-1]["text"]
         assert not programs.list_lesson_completions(**scope)
         seed(account_field, configured)
         legacy = customers.ensure_customer_identity(**SCOPE, channel=channel, external_subject="Ulegacy" if channel == "slack" else "legacy").customer.customer_id

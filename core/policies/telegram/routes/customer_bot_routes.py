@@ -24,7 +24,7 @@ CUSTOMER_COMMANDS: tuple[str, ...] = tuple(
     c for c, (_a, _o, owner_only) in BUSINESS_FLOW_COMMANDS.items() if not owner_only
 )
 _MENU_HINTS = {"/slots": "свободные слоты", "/book": "записаться", "/my_bookings": "мои записи",
-               "/cancel_booking": "отменить запись", "/my_programs": "мои программы", "/me": "мой профиль",
+               "/cancel_booking": "отменить запись", "/my_programs": "мои программы", "/my_orders": "мои заказы", "/me": "мой профиль",
                "/delete_my_data": "удалить мои данные"}  # fmt: skip
 
 
