@@ -32,6 +32,7 @@ BROWSER_SCENARIOS = (
     ("owner recovers an existing lesson approval without browser-local IDs or a duplicate send", "program-lesson-recovery.spec.js"),
     ("owner sees imported history only for the selected customer without overwriting current work", "customer-imported-history.spec.js"),
     ("owner reads scoped public market evidence without inventing buyer demand", "public-market-observation.spec.js"),
+    ("owner sees partial cabinet spend, rereads without spending and recovers", "confirmed-ad-spend-journey.spec.js"),
 )
 
 STEP_SHAPE = json.loads(Path("tests/fixtures/playwright/onboarding-step-shape.json").read_text(encoding="utf-8"))

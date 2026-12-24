@@ -706,10 +706,10 @@ class _ExecutorAdProvider:
         r = self._checked(self._act("read_budget", {"campaign_id": campaign_id, "report_date": report_date}))
         names = ("external_account_id", "external_campaign_id", "currency", "strategy", "report_date")
         try:
-            return sg.BudgetReadout(**{k: str(r[k]) for k in names},
-                                    **{k: int(r.get(k) or 0) for k in ("available_budget_minor", "spent_today_minor",
-                                                                      "minimum_weekly_micros")},
-                                    launch_eligible=bool(r.get("launch_eligible", True)))
+            amounts = {k: r[k] for k in ("available_budget_minor", "spent_today_minor")} | {"minimum_weekly_micros": r.get("minimum_weekly_micros", 0)}
+            if any(type(v) is not int or v < 0 for v in amounts.values()):
+                raise ValueError("provider_amount_invalid")
+            return sg.BudgetReadout(**{k: str(r[k]) for k in names}, **amounts, launch_eligible=r.get("launch_eligible", True) is True)
         except (KeyError, TypeError, ValueError) as exc:
             raise sg.ProviderReadError("provider_readout_invalid") from exc
 
@@ -768,7 +768,7 @@ def spend_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
     business_id = str(body.get("business_id") or body["tenant_id"])
     provider = _ExecutorAdProvider(effects, body, env)
     archived = ad.is_archived(payloads)
-    auths = sg.authorizations_replay(payloads)
+    auths = sg.authorizations_replay([p for p in payloads if p.get("business_id") == business_id])
 
     def auth_of(token: str) -> Any:
         base = auths.get(token.strip())
@@ -816,9 +816,10 @@ def spend_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
                     continue
                 try:
                     readout = provider.read_budget("executor", campaign_id=auth.external_campaign_id, report_date=day, now=now)
-                    seen.append(sg.observe_spend(auth, readout, decision_id=str(env.decision.decision_id), now=now))
+                    seen.append(sg.observe_spend(auth, readout, decision_id=str(env.decision.decision_id), report_date=day, now=now))
                 except (sg.ProviderReadError, sg.SpendInvariantViolation) as exc:
                     failed.add(str(getattr(exc, "code", "") or exc)[:60])
+                    out.append(sg.observe_spend(auth, None, decision_id=str(env.decision.decision_id), report_date=day, now=now))
             lines.append((f"📊 Расход из кабинета записан по кампаниям: {len(seen)}." if seen else "ℹ️ Подтверждённых данных из кабинета нет.")
                          + (" Не прочитано: " + ", ".join(sorted(failed)) if failed else ""))
             out += seen

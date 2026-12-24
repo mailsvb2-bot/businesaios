@@ -731,8 +731,8 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
             return effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
                 user_id=user_id, event_type="event_series@v1", payload={**change, "tenant_id": tenant_id, "user_id": user_id,
                 "business_id": str(body.get("business_id") or "")})
-        # A failed or delayed acknowledgement must never defer a participant's withdrawal or a campaign stop.
-        if change and op in {"pub_revoke", "pub_cancel_yes", "pub_leave_yes", "pub_limits"}:
+        # Persist withdrawals and observed campaign evidence independently of owner acknowledgement.
+        if change and op in {"pub_revoke", "pub_cancel_yes", "pub_leave_yes", "pub_limits", "spend_sync"}:
             if not (record() or {}).get("ok"):
                 return {"ok": False, "reason": "event_change_not_recorded"}
             change = None

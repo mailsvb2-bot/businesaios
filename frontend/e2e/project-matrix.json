@@ -102,6 +102,13 @@
       "file": "public-market-observation.spec.js",
       "proof_mode": "source_locked_execution",
       "source_sha256": "2aee2d3a0acbe0b7be6f20933e4259c609aed8cd1d7d7bd005b222cfe78deae4"
+    },
+    {
+      "id": "confirmed_ad_spend_refresh_owner",
+      "title": "owner sees partial cabinet spend, rereads without spending and recovers",
+      "file": "confirmed-ad-spend-journey.spec.js",
+      "proof_mode": "source_locked_execution",
+      "source_sha256": "089bd64fcd1a1f988ed1e38e2a654966933d06bb55ffb96b253cf0d88ac2414d"
     }
   ]
 }

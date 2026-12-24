@@ -26,13 +26,19 @@ def _readout(spent, **kw):
     return g.BudgetReadout(**base)
 
 
+def _prepared(a):
+    return {"step": "ad_spend_prepared", "business_id": a.business_id, "authorization_id": a.authorization_id,
+            "snapshot": g._snap_dict(a.consent), "currency": a.currency,
+            "hard_cap_minor": a.hard_cap_minor, "daily_cap_minor": a.daily_cap_minor, "expires_at": a.expires_at.isoformat()}
+
+
 def test_confirmed_spend_uses_only_cabinet_readouts():
     assert g.confirmed_spend([], business_id="b") == {"status": "no_confirmed_source"}
     manual = {"step": "ad_stats_recorded", "draft_id": "d", "impressions": 10, "clicks": 1, "cost_minor": 99999, "currency": "RUB"}
     first = g.observe_spend(auth(), _readout(150), decision_id="d1", now=NOW)
     later = g.observe_spend(auth(), _readout(300), decision_id="d2", now=NOW)
     other_day = g.observe_spend(auth(), _readout(70, report_date="2026-10-22"), decision_id="d3", now=NOW)
-    spend = g.confirmed_spend([manual, first, later, other_day], business_id="b")
+    spend = g.confirmed_spend([_prepared(auth()), manual, first, later, other_day], business_id="b")
     assert spend["status"] == "confirmed" and spend["totals_minor"] == {"RUB": 370}  # latest per day, manual ignored
     assert (spend["date_from"], spend["date_to"], spend["campaigns"]) == ("2026-10-22", "2026-10-23", 1)
     assert g.confirmed_spend([first], business_id="other")["status"] == "no_confirmed_source"
@@ -116,3 +122,48 @@ def test_routes_and_ui_are_flagged():
     assert "Реклама (из кабинета)" in dash and "Пройдено уроков" in dash
     progress = (ROOT / "frontend/src/ProgramPublicationWorkspace.jsx").read_text(encoding="utf-8")
     assert "Отметить пройденным" in progress and "✓ пройден" in progress
+
+
+def test_confirmed_spend_separates_accounts_preserves_history_and_never_treats_failed_sync_as_zero():
+    from dataclasses import replace
+    from datetime import timedelta
+    a = auth()
+    b = replace(a, authorization_id="a2", consent=replace(a.consent, external_account_id="acc2"))
+    other = replace(a, authorization_id="foreign", business_id="other")
+    one = g.observe_spend(a, _readout(100), decision_id="d1", now=NOW)
+    two = g.observe_spend(b, _readout(70, external_account_id="acc2"), decision_id="d1", now=NOW)
+    later = g.observe_spend(a, _readout(120), decision_id="d2", now=NOW+timedelta(minutes=1))
+    failed = g.observe_spend(b, None, report_date="2026-10-23", decision_id="d3", now=NOW+timedelta(minutes=2))
+    foreign = g.observe_spend(other, _readout(900), decision_id="d1", now=NOW)
+    fake = {**one, "source": "manual", "spent_minor": 50000}
+    rows = [_prepared(a), _prepared(b), _prepared(other), one, two, later, foreign, fake, failed, one]  # replay older receipt last
+    partial = g.confirmed_spend(rows, business_id="b")
+    assert partial["status"] == "incomplete" and partial["totals_minor"] == {"RUB": 190}
+    assert partial["campaigns"] == 2 and partial["unavailable_campaign_days"] == 1
+    recovered = g.observe_spend(b, _readout(100, external_account_id="acc2"), decision_id="d4", now=NOW+timedelta(minutes=3))
+    complete = g.confirmed_spend([*rows, recovered], business_id="b")
+    assert complete["status"] == "confirmed" and complete["totals_minor"] == {"RUB": 220}
+    old = {k: v for k, v in one.items() if k != "external_account_id"}
+    assert g.confirmed_spend([old], business_id="b")["unbound_history"] is True
+    assert g.confirmed_spend([_prepared(a), old], business_id="b")["totals_minor"] == {"RUB": 100}
+    assert g.confirmed_spend([one], business_id="b")["unbound_history"] is True
+
+
+@pytest.mark.parametrize("bad", [{"spent_today_minor": None}, {"spent_today_minor": True}, {"spent_today_minor": 1.5},
+                                  {"report_date": "2026-10-22"}, {"external_account_id": "wrong"}])
+def test_spend_sync_bad_provider_receipt_is_persisted_as_unavailable(monkeypatch, bad):
+    from runtime.handler_impl.domains import public_event_ops as ops
+    monkeypatch.setenv(g.REPORT_TZ_ENV, "Europe/Moscow")
+    monkeypatch.setenv("BAI_CONFIRMED_AD_SPEND_ENABLED", "1")
+    monkeypatch.setattr(g, "authorizations_replay", lambda payloads: {"a1": auth()})
+    monkeypatch.setattr(g, "with_status", lambda payloads, a: a)
+    class Effects:
+        def ad_provider_action(self, **kw):
+            assert kw["action"] == "read_budget"
+            return {"ok": True, "status": "done", "result": {"external_account_id": "acc", "external_campaign_id": "cmp",
+                        "currency": "RUB", "strategy": "manual", "report_date": kw["params"]["report_date"],
+                        "available_budget_minor": 1000, "spent_today_minor": 100, **bad}}
+    out = []
+    ops.spend_op("spend_sync", "", body={"tenant_id": "t", "user_id": "owner", "business_id": "b"},
+                 effects=Effects(), env=ENV, payloads=[], put=lambda text, facts: out.extend(facts), now_ms=int(NOW.timestamp()*1000))
+    assert len(out) == 1 and out[0]["spent_minor"] is None

@@ -339,6 +339,10 @@ export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunG
 export function OwnerStartDashboard({ enabled, onLoad, inquiries, pendingApprovals, channelErrors, channelsNeedingAction, onOpenStep, onSyncAdSpend }) {
   const [facts, setFacts] = useState({ analytics: null, aiBudget: null });
   const [syncNote, setSyncNote] = useState("");
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [readRevision, setReadRevision] = useState(0);
+  const scopeGeneration = useRef(0);
+  useEffect(() => { scopeGeneration.current++; setSyncBusy(false); setSyncNote(""); return () => { scopeGeneration.current++; }; }, [enabled, onLoad]);
   const [loading, setLoading] = useState(Boolean(enabled));
   useEffect(() => {
     let cancelled = false;
@@ -348,7 +352,7 @@ export function OwnerStartDashboard({ enabled, onLoad, inquiries, pendingApprova
       .catch(() => { if (!cancelled) setFacts({ analytics: null, aiBudget: null }); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [enabled, onLoad]);
+  }, [enabled, onLoad, readRevision]);
   const business = facts.analytics?.business || {};
   const revenue = business.revenue || {};
   const meta = business.metadata || {};
@@ -358,15 +362,23 @@ export function OwnerStartDashboard({ enabled, onLoad, inquiries, pendingApprova
   const today = Array.isArray(facts.aiBudget?.periods) ? facts.aiBudget.periods.find((row) => row.period === "day") : null;
   const nextStep = buildIntelligenceNextSteps(business.diagnosis?.reasons || [])[0] || null;
   // P3-38: ad spend only from cabinet readouts recorded by the executor; owner-entered numbers are never shown here.
-  const adSpend = facts.adSpend?.status === "confirmed" ? facts.adSpend : null;
+  const adSpend = ["confirmed", "incomplete"].includes(facts.adSpend?.status) ? facts.adSpend : null;
   const adSpendText = adSpend ? Object.entries(adSpend.totals_minor || {}).map(([cur, minor]) => moneyFromMinor(Number(minor), cur)).join(" + ") : "";
   const syncAdSpend = async () => {
-    if (!onSyncAdSpend || !facts.adSpend?.sync_action) return;
+    if (!onSyncAdSpend || !facts.adSpend?.sync_action || syncBusy) return;
+    const generation = scopeGeneration.current;
+    setSyncBusy(true);
     try {
       const outcome = await onSyncAdSpend(facts.adSpend.sync_action);
-      setSyncNote(outcome?.ok === true || String(outcome?.status || "").toLowerCase() === "ok" ? "Запрос к кабинету выполнен. Обновите сводку." : "Кабинет не ответил подтверждёнными данными.");
+      if (generation !== scopeGeneration.current) return;
+      const status = String(outcome?.status || "").toLowerCase();
+      setSyncNote(["accepted", "queued", "ok"].includes(status) || outcome?.ok === true
+        ? "Запрос принят. Расход подтверждает только сохранённый ответ кабинета." : "Кабинет не ответил подтверждёнными данными.");
+      setReadRevision(value => value + 1);
     } catch {
-      setSyncNote("Не удалось запросить кабинет.");
+      if (generation === scopeGeneration.current) setSyncNote("Не удалось запросить кабинет.");
+    } finally {
+      if (generation === scopeGeneration.current) setSyncBusy(false);
     }
   };
   const known = (value) => (value === null || value === undefined || !Number.isFinite(Number(value)) ? "—" : metric(value));
@@ -377,9 +389,10 @@ export function OwnerStartDashboard({ enabled, onLoad, inquiries, pendingApprova
         <article><small>Новые обращения</small><strong>{known(inquiries)}</strong><span>{inquiries === null || inquiries === undefined ? "центр сообщений выключен или недоступен" : "входящие из журнала сообщений"}</span></article>
         <article><small>Продажи</small><strong>{known(revenue.purchase_success_count)}</strong><span>{amountReady ? moneyFromMinor(Number(meta.revenue_minor_total), currency) : "сумма только при строгих minor units"}</span></article>
         <article><small>Расходы</small><strong>{today && Number.isFinite(Number(today.spent_tokens)) ? `${metric(today.spent_tokens)} ток.` : "—"}</strong><span>{today ? "ИИ сегодня; рекламный расход без подтверждённого источника не показываем" : "нет подтверждённого источника расходов"}</span></article>
-        {facts.adSpend ? <article><small>Реклама (из кабинета)</small><strong>{adSpend ? adSpendText : "—"}</strong>
-          <span>{adSpend ? `${adSpend.date_from} — ${adSpend.date_to}, кампаний: ${adSpend.campaigns}` : "нет подтверждённых данных кабинета"}</span>
-          {facts.adSpend.sync_action ? <button type="button" className="ghost small" onClick={syncAdSpend}>Обновить из кабинета</button> : null}
+        {facts.adSpend ? <article><small>Реклама (из кабинета)</small><strong>{adSpendText || "—"}</strong>
+          <span>{adSpend?.status === "incomplete" ? "Неполные данные: показан только последний подтверждённый расход; требуется сверка" : adSpend ? `${adSpend.date_from} — ${adSpend.date_to}, кампаний: ${adSpend.campaigns}` : "нет подтверждённых данных кабинета"}</span>
+          {facts.adSpend.sync_action ? <button type="button" className="ghost small" disabled={syncBusy} onClick={syncAdSpend}>Обновить из кабинета</button> : null}
+          <button type="button" className="ghost small" disabled={loading} onClick={() => setReadRevision(value => value + 1)}>Перечитать подтверждённые расходы</button>
           {syncNote ? <span role="status">{syncNote}</span> : null}</article> : null}
         {facts.lessons ? <article><small>Пройдено уроков</small><strong>{known(facts.lessons.lessons_completed)}</strong>
           <span>учеников: {known(facts.lessons.learners)} · по каноническим событиям</span></article> : null}

@@ -1154,8 +1154,9 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       CONFIRMED_AD_SPEND ? getJson(`${baseApi}/business-workspace/commercial/ad-spend/confirmed`, authHeaders) : Promise.resolve(null),
       LESSON_COMPLETION ? getJson(`${baseApi}/business-workspace/programs/lesson-completions/summary`, authHeaders) : Promise.resolve(null)]);
     const value = (row) => (row.status === "fulfilled" ? row.value : null);
-    return { analytics: value(analytics)?.payload || null, aiBudget: value(aiBudget), adSpend: value(adSpend), lessons: value(lessons) };
-  }, [apiKey, analyticsUrl, authHeaders, baseApi]);
+    const spend = value(adSpend);
+    return { analytics: value(analytics)?.payload || null, aiBudget: value(aiBudget), adSpend: spend?.tenant_id === data.tenant_id && spend?.business_id === data.business_id ? spend : null, lessons: value(lessons) };
+  }, [apiKey, analyticsUrl, authHeaders, baseApi, data.tenant_id, data.business_id]);
   const syncAdSpend = useCallback(async (action) => {
     const key = `ad-spend-sync-${Date.now()}`;
     return postJson(actionExecuteUrl, { action_type: action.action_type, payload: { tenant_id: action.tenant_id, user_id: action.actor_id,
