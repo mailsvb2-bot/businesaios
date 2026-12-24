@@ -205,9 +205,10 @@ _PROVIDER_PATHS: dict[str, dict[str, tuple[FieldPath, ...]]] = {
     },
     "kakaotalk": {
         "user_id": (("userRequest", "user", "id"),),
-        "chat_id": (("userRequest", "user", "properties", "plusfriendUserKey"),),
+        "chat_id": (("userRequest", "user", "properties", "plusfriendUserKey"), ("userRequest", "user", "id")),
         "text": (("userRequest", "utterance"),),
-        "message_id": (("userRequest", "block", "id"),),
+        # A block is not a turn ID; an authenticated bridge may supply an explicit event/message ID.
+        "message_id": (("event_id",), ("message_id",)),
         "timestamp": (("userRequest", "timestamp"),),
     },
     "sms": {
@@ -417,25 +418,25 @@ def decode_provider_inbound(
         user_id = ""  # VK negative sender IDs are communities, not human customers.
 
     provider_message_id = _first_path_value(raw, paths.get("message_id", ()))
-    if provider_message_id is None:
-        for key in ("update_id", "event_id", "message_id", "client_msg_id", "id", "mid"):
-            value = _scalar_value(raw.get(key))
-            if value is not None and str(value).strip():
-                provider_message_id = value
-                break
-    if provider_message_id is None:
-        provider_message_id = _deep_first_value(raw, _GENERIC_KEYS["message_id"])
+    if provider_message_id is None and not (canonical == "kakaotalk" and isinstance(raw.get("userRequest"), Mapping)):
+        provider_message_id = _first_path_value(raw, tuple((key,) for key in ("update_id", "event_id", "message_id", "client_msg_id", "id", "mid")))
+        if provider_message_id is None:
+            provider_message_id = _deep_first_value(raw, _GENERIC_KEYS["message_id"])
     message_id = (
         provider_message_id
         if provider_message_id is not None and str(provider_message_id).strip()
         else stable_transport_message_id(channel=canonical, payload=raw)
     )
+    # Keep raw vendor IDs for compatibility; Telegram message IDs are chat-local.
+    local_id = _scalar_text(_path_value(raw, ("message", "message_id"))) if canonical == "telegram" else ""
+    transport_message_id = stable_transport_message_id(channel=canonical, payload={"chat_id": chat_id, "message_id": local_id}) if chat_id and local_id else message_id
     return {
         "channel": canonical,
         "user_id": user_id,
         "chat_id": chat_id,
         "text": _provider_text(canonical, raw, field_text("text")),
         "message_id": message_id,
+        "transport_message_id": transport_message_id,
         "external_user_ref": user_id or None,
         "timestamp_ms": _timestamp_from_payload(raw, paths.get("timestamp", ())),
         "locale": field_text("locale") or None,

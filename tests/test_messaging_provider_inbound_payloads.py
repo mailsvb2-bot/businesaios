@@ -264,3 +264,20 @@ def test_slack_world_state_ingress_uses_inner_event_payload() -> None:
     assert event.update_id == "Ev02"
     assert state.user_id == "U02"
     assert state.session["text"] == "nested slack"
+
+
+def test_kakao_skill_payload_with_explicit_bridge_event_id_distinguishes_identical_turns():
+    """A relay can attest a per-turn ID; the static skill/block IDs are never used."""
+    from application.business_autonomy.provider_catalog import provider_map
+    from runtime.business_autonomy.provider_webhook_messaging_bridge import resolve_provider_webhook_messaging_ingress
+
+    provider = provider_map()["kakaotalk_messaging"]
+    request = {"bot": {"id": "bot"}, "userRequest": {"user": {"id": "botUserKey"},
+        "block": {"id": "static-block"}, "utterance": "hello"},
+        "action": {"id": "static-skill", "params": {"message_id": "unrelated-context"}}}
+    first = resolve_provider_webhook_messaging_ingress(provider=provider, normalized_payload=request)
+    assert first.chat_id == "botUserKey"
+    assert first.transport_message_id.startswith("synthetic-kakaotalk-")
+    for value in ("turn-1", "turn-2"):
+        turn = resolve_provider_webhook_messaging_ingress(provider=provider, normalized_payload={**request, "event_id": value})
+        assert turn.transport_message_id == value

@@ -16,7 +16,7 @@ from runtime.business_autonomy.provider_webhook_inbound_handoff import build_pro
 from runtime.business_autonomy.provider_webhook_inbound_processor import ProviderWebhookInboundProcessor
 from runtime.business_autonomy.provider_webhook_inbound_result_summary import summarize_provider_webhook_inbound_result
 from runtime.business_autonomy.provider_webhook_replay_guard import ProviderWebhookReplayGuard
-from runtime.business_autonomy.provider_webhook_route_registry import ProviderWebhookRouteRegistry
+from runtime.business_autonomy.provider_webhook_route_registry import META_BATCH_PROVIDERS, ProviderWebhookRouteRegistry
 from runtime.business_autonomy.provider_webhook_runtime import ProviderWebhookRuntime
 from runtime.safety import verified_inbound_reply_scope
 
@@ -54,72 +54,63 @@ class ProviderInboundWebhookService:
     ) -> ProviderWebhookIngressResult:
         raw_digest = hashlib.sha256(bytes(body)).hexdigest()
         requested_event_key = str(event_key or '').strip()
+        requested_event_key = '' if requested_event_key == 'payload-digest-fallback' else requested_event_key
         route_registry = ProviderWebhookRouteRegistry()
         contract = self.webhook_runtime.describe(provider)
         # Untrusted webhook data must not become a canonical route before its
         # transport signature and configured recipient have been verified.
         first_route = {
-            'event_key': requested_event_key if requested_event_key and requested_event_key != 'payload-digest-fallback'
-                         else f'{provider.provider_key}:{raw_digest[:24]}',
+            'event_key': requested_event_key or f'{provider.provider_key}:{raw_digest[:24]}',
             'topic': str(topic or '').strip(), 'source_ref': '', 'resource_id': '',
             'payload_digest': raw_digest, 'messaging_ingress': {},
         }
-        route_event_key = str(first_route.get('event_key') or f'{provider.provider_key}:{raw_digest[:24]}')
-        effective_event_key = route_event_key if provider.provider_key in {'line_messaging', 'viber_messaging'} else (requested_event_key if requested_event_key and requested_event_key != 'payload-digest-fallback' else route_event_key)
-        effective_topic = str(topic or '').strip() or str(first_route.get('topic') or '')
+        effective_event_key, effective_topic = first_route['event_key'], first_route['topic']
         if not contract.enabled or not self.webhook_runtime.verify(provider=provider, tenant_id=tenant_id, business_id=business_id, headers=headers, body=body):
-            refs = self.audit_recorder.record_webhook_event(tenant_id=tenant_id, business_id=business_id, provider_key=provider.provider_key, event_key=effective_event_key, status='invalid_signature', accepted=False, metadata={'topic': effective_topic, 'verification_kind': contract.verification_kind})
-            export_refs = self.export_bridge.export_runtime_event(tenant_id=str(tenant_id), business_id=str(business_id), provider_key=provider.provider_key, event_kind='webhook', payload={'status': 'invalid_signature', 'accepted': False, 'topic': effective_topic})
-            self.observability.record_webhook(tenant_id=str(tenant_id), provider_key=provider.provider_key, status='invalid_signature', accepted=False, topic=effective_topic)
-            incident = self.incident_registry.append({'tenant_id': str(tenant_id), 'business_id': str(business_id), 'provider_key': provider.provider_key, 'kind': 'webhook', 'status': 'invalid_signature', 'severity': 'major', 'category': 'webhook_signature', 'message': 'invalid webhook signature', 'metadata': {'topic': effective_topic}})
-            return ProviderWebhookIngressResult(provider_key=provider.provider_key, event_key=effective_event_key, accepted=False, status='invalid_signature', metadata={'topic': effective_topic, 'audit_refs': refs, 'export_refs': export_refs, 'route': first_route, 'messaging_handoff': {}, 'messaging_inbound_result': {}, 'incident': incident})
+            return self._reject(provider, tenant_id, business_id, effective_event_key, effective_topic,
+                                'invalid_signature', 'webhook_signature', 'invalid webhook signature',
+                                {'verification_kind': contract.verification_kind}, route=first_route)
         try:
+            if provider.provider_key in META_BATCH_PROVIDERS:
+                legacy = route_registry.envelope_metadata(provider, headers, body)
+                legacy_key = requested_event_key or str(legacy['event_key'])
+                resolution = self.replay_guard.legacy_receipt_resolution(provider=provider, tenant_id=tenant_id, business_id=business_id, event_key=legacy_key, payload_digest=raw_digest, topic=str(topic or '').strip() or str(legacy['topic']))
+                if resolution is not None and not legacy_key.startswith('meta:'):
+                    return ProviderWebhookIngressResult(provider_key=provider.provider_key, event_key=legacy_key, accepted=False, status='replayed', metadata={'decision': {'resolution': resolution}})
             routes = route_registry.extract_many(provider, headers, body)
         except ValueError as exc:
             if str(exc) != 'PROVIDER_INBOUND_RECIPIENT_MISSING':
                 raise
-            refs = self.audit_recorder.record_webhook_event(
-                tenant_id=tenant_id, business_id=business_id, provider_key=provider.provider_key,
-                event_key=effective_event_key, status='recipient_missing', accepted=False,
-                metadata={'topic': effective_topic, 'reason': str(exc)},
-            )
-            export_refs = self.export_bridge.export_runtime_event(
-                tenant_id=str(tenant_id), business_id=str(business_id), provider_key=provider.provider_key,
-                event_kind='webhook', payload={'status': 'recipient_missing', 'accepted': False, 'topic': effective_topic},
-            )
-            self.observability.record_webhook(
-                tenant_id=str(tenant_id), provider_key=provider.provider_key,
-                status='recipient_missing', accepted=False, topic=effective_topic,
-            )
-            incident = self.incident_registry.append({
-                'tenant_id': str(tenant_id), 'business_id': str(business_id),
-                'provider_key': provider.provider_key, 'kind': 'webhook',
-                'status': 'recipient_missing', 'severity': 'major',
-                'category': 'webhook_recipient',
-                'message': 'inbound message has no verified reply recipient',
-                'metadata': {'topic': effective_topic, 'reason': str(exc)},
-            })
-            return ProviderWebhookIngressResult(
-                provider_key=provider.provider_key, event_key=effective_event_key,
-                accepted=False, status='recipient_missing',
-                metadata={
-                    'topic': effective_topic, 'audit_refs': refs, 'export_refs': export_refs,
-                    'messaging_handoff': {}, 'messaging_inbound_result': {}, 'incident': incident,
-                },
-            )
+            return self._reject(provider, tenant_id, business_id, effective_event_key, effective_topic,
+                                'recipient_missing', 'webhook_recipient', 'inbound message has no verified reply recipient',
+                                {'reason': str(exc)})
         first_route = routes[0]
-        route_event_key = str(first_route.get('event_key') or f'{provider.provider_key}:{raw_digest[:24]}')
+        route_event_key = str(first_route['event_key'])
         effective_event_key = (
-            route_event_key if provider.provider_key in {'line_messaging', 'viber_messaging'}
-            else requested_event_key if requested_event_key and requested_event_key != 'payload-digest-fallback'
-            else route_event_key
+            route_event_key if provider.provider_key in {'line_messaging', 'viber_messaging'} or route_event_key.startswith('meta:')
+            else requested_event_key or route_event_key
         )
-        effective_topic = str(topic or '').strip() or str(first_route.get('topic') or '')
+        effective_topic = str(first_route.get('topic') or '') if route_event_key.startswith('meta:') else str(topic or '').strip() or str(first_route.get('topic') or '')
         if len(routes) == 1:
+            native_key = str(first_route.get('native_event_key') or '')
+            if native_key:
+                if native_key != effective_event_key:
+                    # Do not execute a legacy request again after upgrading.
+                    resolution = self.replay_guard.legacy_receipt_resolution(provider=provider, tenant_id=tenant_id, business_id=business_id, event_key=effective_event_key, payload_digest=raw_digest, topic=effective_topic)
+                    if resolution is not None:
+                        return ProviderWebhookIngressResult(provider_key=provider.provider_key, event_key=effective_event_key, accepted=False, status='replayed', metadata={'decision': {'resolution': resolution}})
+                effective_event_key, effective_topic = native_key, str(first_route.get('topic') or '')
             return self._ingest_verified_route(provider=provider, tenant_id=tenant_id, business_id=business_id, route=first_route, event_key=effective_event_key, topic=effective_topic, owner_id=owner_id)
         results = tuple(self._ingest_verified_route(provider=provider, tenant_id=tenant_id, business_id=business_id, route=route, event_key=str(route.get('event_key') or ''), topic=str(route.get('topic') or ''), owner_id=owner_id) for route in routes)
         batch_results = tuple({'event_key': result.event_key, 'accepted': result.accepted, 'status': result.status, 'metadata': dict(result.metadata or {})} for result in results)
         return ProviderWebhookIngressResult(provider_key=provider.provider_key, event_key=f'{provider.provider_key}:batch:{raw_digest[:24]}', accepted=any(result.accepted for result in results), status='accepted' if any(result.accepted for result in results) else 'replayed', metadata={'batch_event_count': len(results), 'batch_results': batch_results, 'batch_transport_ack_safe': all(self.transport_ack_safe(result) for result in results)})
+
+    def _reject(self, provider, tenant_id, business_id, event_key, topic, status, category, message, detail, *, route=None):
+        metadata = {'topic': topic, **detail}
+        refs = self.audit_recorder.record_webhook_event(tenant_id=tenant_id, business_id=business_id, provider_key=provider.provider_key, event_key=event_key, status=status, accepted=False, metadata=metadata)
+        export_refs = self.export_bridge.export_runtime_event(tenant_id=str(tenant_id), business_id=str(business_id), provider_key=provider.provider_key, event_kind='webhook', payload={'status': status, 'accepted': False, 'topic': topic})
+        self.observability.record_webhook(tenant_id=str(tenant_id), provider_key=provider.provider_key, status=status, accepted=False, topic=topic)
+        incident = self.incident_registry.append({'tenant_id': str(tenant_id), 'business_id': str(business_id), 'provider_key': provider.provider_key, 'kind': 'webhook', 'status': status, 'severity': 'major', 'category': category, 'message': message, 'metadata': metadata if route is None else {'topic': topic}})
+        return ProviderWebhookIngressResult(provider_key=provider.provider_key, event_key=event_key, accepted=False, status=status, metadata={'topic': topic, 'audit_refs': refs, 'export_refs': export_refs, **({'route': route} if route is not None else {}), 'messaging_handoff': {}, 'messaging_inbound_result': {}, 'incident': incident})
 
     def _ingest_verified_route(
         self,

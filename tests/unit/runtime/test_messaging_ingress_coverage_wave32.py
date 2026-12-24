@@ -107,9 +107,9 @@ def test_every_concrete_provider_adapter_uses_the_provider_sender_contract() -> 
         }]}, "thread"),
         "wechat": ({"FromUserName": "user", "ToUserName": "thread",
                     "Content": "hello", "MsgId": "id-1"}, "user"),
-        "kakaotalk": ({"userRequest": {
+        "kakaotalk": ({"event_id": "id-1", "userRequest": {
             "user": {"id": "user", "properties": {"plusfriendUserKey": "thread"}},
-            "utterance": "hello", "block": {"id": "id-1"},
+            "utterance": "hello", "block": {"id": "static-skill-block"},
         }}, "thread"),
     }
     wrappers = {
@@ -140,6 +140,17 @@ def test_every_concrete_provider_adapter_uses_the_provider_sender_contract() -> 
         assert str(event.update_id) == ("1" if expected_channel == "vk" else "id-1")
         assert event.product_name == "Product"
         assert event.timezone == "UTC"
+
+    # A native Kakao skill callback need not carry an explicit per-turn id.
+    # Do not silently normalize the flow block as a unique message identity.
+    from contracts.messaging_event_identity import stable_transport_message_id
+
+    native = {"userRequest": fixtures["kakaotalk"][0]["userRequest"]}
+    later = {"userRequest": {**native["userRequest"], "utterance": "another message"}}
+    for payload in (native, later):
+        result = ingress.kakaotalk_payload_to_messaging_event(payload, tenant_id="tenant")
+        assert result.update_id == stable_transport_message_id(channel="kakaotalk", payload=payload)
+    assert ingress.kakaotalk_payload_to_messaging_event(native, tenant_id="tenant").update_id != ingress.kakaotalk_payload_to_messaging_event(later, tenant_id="tenant").update_id
 
     for expected_channel, adapter in {
         "web_chat": ingress.webchat_payload_to_messaging_event,
