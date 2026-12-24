@@ -73,16 +73,111 @@ def test_owner_advertising_prepare_uses_art_director_with_safe_rule_fallback(mon
 
     body = {"campaign_id": "c", "headline": "Химчистка", "description": "Чистим диваны",
             "brand_context": "Бренд", "campaign_goal": "Заявки", "kind": "image", "formats": ["square"]}
-    for agent, expected in ((Agent(), "мастер чистит диван"), (None, None)):
+    for agent, expected, requested, status in (
+        (Agent(), None, False, "not_requested"),
+        (Agent(), "мастер чистит диван", True, "requested"),
+        (None, None, True, "unavailable"),
+    ):
         router = APIRouter()
         module.register_business_workspace_commercial_routes(
             router=router, auth_bundle=None, purchases=None, scene_agent=agent,
         )
         app = FastAPI()
         app.include_router(router)
-        response = TestClient(app).post("/business-workspace/commercial/advertising/creatives/prepare", json=body)
+        response = TestClient(app).post("/business-workspace/commercial/advertising/creatives/prepare", json={**body, "use_ai": requested})
         assert response.status_code == 200, response.text
+        assert response.json()["ai_scene_status"] == status
+        assert response.json()["generation_submitted"] is False
         creatives = response.json()["creatives"]
         direction = dict(creatives[0]["visual_direction"])
         assert direction.get("action") == expected and direction["subject"]
     assert calls == [("ads.visual.scene", "tenant", "Химчистка. Чистим диваны")]
+
+
+def test_existing_generation_download_uses_signed_scope_and_canonical_receipt(tmp_path, monkeypatch):
+    import base64
+    from types import SimpleNamespace
+
+    from fastapi import APIRouter
+
+    from adapters.api.fastapi.auth_dependencies import AuthDependencyBundle, CompositeAuthPolicy
+    from application.business_flows import visual_creatives as vc
+    from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
+    from entrypoints.api.security_owner_bundle import ApiSecurityOwnerBundle
+    from runtime.platform.event_store.memory_event_store import MemoryEventStore
+
+    monkeypatch.setenv("BAI_AD_CREATIVE_LIBRARY_ENABLED", "true")
+    keys = PersistentApiKeyStore(path=tmp_path / "keys.json", pepper="visual-test")
+    policy = ApiKeyPolicy(store=keys)
+    def session(tenant="tenant-a", business="business-a", subject="owner-a"):
+        return policy.issue_owner_session(tenant_id=tenant, business_id=business, subject=subject)[1]
+    owner, foreign, peer, other_tenant = session(), session(business="business-b"), session(subject="owner-b"), session(tenant="tenant-b")
+    auth = AuthDependencyBundle(auth_policy=CompositeAuthPolicy(api_key_policy=policy),
+        security_guard=ApiSecurityOwnerBundle.default(audit_path=tmp_path / "security-audit.jsonl").api_surface_guard)
+    events = MemoryEventStore()
+    receipt, prepared = vc.gen_prepare(vc.GenLedger(), "owner-a", request_text="Approved image", brand_context="",
+        country_code="RU", provider_payload_json='{"kind":"image"}', now_ms=1000, business_id="business-a")
+    ledger = vc.gen_replay(prepared)
+    _, begin = vc.gen_begin_submission(ledger, "owner-a", receipt.id, now_ms=2000)
+    ledger = vc.gen_replay(begin, into=ledger)
+    _, complete = vc.gen_remember_job(ledger, "owner-a", receipt.id, source_job_id="stored-image", provider_status="succeeded",
+        provider_error_code="", now_ms=3000)
+    def record(facts, business="business-a"):
+        events.append_event({"tenant_id":"tenant-a","event_type":"event_series@v1","user_id":"owner-a",
+            "timestamp_ms":4000+len(events),"payload":{"step":"batch","business_id":business,"facts":facts}})
+    record(prepared + begin + complete)
+    raw = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR80AAAAASUVORK5CYII=")
+    reads=[]
+    status={"id":"stored-image","scope_id":"tenant-a","kind":"image","status":"succeeded","mime_type":"image/png","asset_ready":True}
+    def read_job(method,path,payload,**kwargs):
+        reads.append((method,path,payload))
+        assert method=="GET" and path.endswith("/stored-image") and payload=={"scope_id":"tenant-a"}
+        return dict(status)
+    def read_asset(job,tenant,transport):
+        reads.append(("bytes",job,tenant))
+        assert (job,tenant)==("stored-image","tenant-a")
+        return raw
+    from runtime._internal.effects_clients import visual_gateway_client
+    monkeypatch.setattr(visual_gateway_client, "visual_gateway_json", read_job)
+    monkeypatch.setattr(visual_gateway_client, "visual_image_bytes", read_asset)
+    from runtime.executor_api_support import read_stored_owner_visual_image
+    router=APIRouter()
+    module.register_business_workspace_commercial_routes(router=router,auth_bundle=auth,purchases=SimpleNamespace(),
+        event_store=events,visual_asset_reader=read_stored_owner_visual_image)
+    app=FastAPI()
+    app.include_router(router)
+    api=TestClient(app,base_url="https://testserver")
+    base="/business-workspace/commercial/advertising/creatives/library"
+    path=f"{base}/{receipt.id}/download"
+    def headers(key):
+        return {"X-API-Key":key}
+    assert api.get(path).status_code==401
+    for key in (foreign,peer,other_tenant):
+        assert api.get(base,headers=headers(key)).json()["owned_images"]==[]
+        assert api.get(path,headers=headers(key)).status_code==404
+    assert api.get(base+"/stored-image/download",headers=headers(owner)).status_code==404
+    assert not reads
+    library=api.get(base,headers=headers(owner)).json()
+    assert library["owned_images"]==[{"receipt_id":receipt.id,"title":"Approved image","status":"succeeded"}]
+    assert "stored-image" not in str(library)
+    actual=api.get(path,headers=headers(owner))
+    assert actual.status_code==200 and actual.content==raw
+    assert actual.headers["content-disposition"].startswith("attachment;") and actual.headers["cache-control"]=="private, no-store"
+    assert actual.headers["x-content-type-options"]=="nosniff"
+    assert [r[0] for r in reads]==["GET","bytes"]
+    for field,bad in (("scope_id","tenant-b"),("id","another-job"),("mime_type","text/html"),("status","running"),("kind","video")):
+        old=status[field]
+        status[field]=bad
+        assert api.get(path,headers=headers(owner)).status_code==409
+        status[field]=old
+    monkeypatch.setattr(visual_gateway_client, "visual_image_bytes", lambda *args: b"<svg>unsafe</svg>")
+    assert api.get(path,headers=headers(owner)).status_code==409
+    # Owner revocation after the read must invalidate the in-flight response.
+    def revoke(job,tenant,transport):
+        record([{"step":"gen_deleted","id":receipt.id}])
+        return raw
+    monkeypatch.setattr(visual_gateway_client, "visual_image_bytes", revoke)
+    assert api.get(path,headers=headers(owner)).status_code==404
+    assert api.get(base,headers=headers(owner)).json()["owned_images"]==[]
+    monkeypatch.setenv("BAI_AD_CREATIVE_LIBRARY_ENABLED","false")
+    assert api.get(path,headers=headers(owner)).status_code==404

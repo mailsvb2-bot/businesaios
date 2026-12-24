@@ -251,7 +251,7 @@ def register_public_api_routes(
                 )
         if event_landing_registry is not None:
             from application.commerce.phase18_commercial_context import CommercialJourneyContextReader
-            from runtime.executor_api_support import build_canonical_program_commerce
+            from runtime.executor_api_support import build_canonical_program_commerce, read_stored_owner_visual_image
             from runtime.messaging.conversation_registry import ConversationRegistry
             from runtime.messaging.message_registry import MessageRegistry
             (canonical_programs, commercial_purchases, commercial_checkout, commercial_settlement,
@@ -295,7 +295,7 @@ def register_public_api_routes(
                 paid_access=commercial_paid_access,
                 provider_handlers=provider_handlers,
                 scene_agent=getattr(dependency_container, "marketing_llm_agent", lambda: None)(),
-                event_store=event_store,
+                event_store=event_store, visual_asset_reader=read_stored_owner_visual_image,
                 partner_registry=PartnerRegistry(
                     event_store=event_store,
                     idempotency_store=dependency_container.api_idempotency_store,

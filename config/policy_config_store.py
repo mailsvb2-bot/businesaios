@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -16,32 +16,17 @@ from config.versioned_config_store import (
     require_text,
     require_timezone_aware,
 )
-from core.tenancy.normalization import normalize_tenant_id
+from config.versioned_config_store import (
+    normalize_optional_snapshot_tenant as _normalized_optional_tenant_id,
+)
+from config.versioned_config_store import (
+    parse_snapshot_updated_at as _parse_datetime,
+)
 
 CANON_COMPAT_SHIM = True
 CANON_POLICY_CONFIG_STORE = True
 
 _POLICY_NAMESPACE = "policy_config"
-
-
-def _normalized_optional_tenant_id(value: object) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValueError("tenant_id must be a string or None")
-    normalized = normalize_tenant_id(value)
-    return normalized or None
-
-
-def _parse_datetime(value: object) -> datetime:
-    if value is None or value == "":
-        return utc_now()
-    if not isinstance(value, str):
-        raise ValueError("updated_at must be an ISO-8601 string")
-    parsed = datetime.fromisoformat(value.strip())
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed
 
 
 @dataclass(frozen=True)

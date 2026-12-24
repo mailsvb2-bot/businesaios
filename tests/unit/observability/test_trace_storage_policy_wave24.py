@@ -80,6 +80,63 @@ def test_persistent_runtime_effect_trace_store_rotates_and_keeps_recent_effect_q
     assert path.with_suffix(".jsonl.1").exists()
 
 
+def test_shared_trace_storage_reopens_legacy_hashes_and_preserves_tenant_and_rotation(tmp_path) -> None:
+    import hashlib
+    import json
+    from dataclasses import asdict, replace
+    from datetime import UTC, datetime, timedelta
+
+    import pytest
+
+    from governance.persistence_codec import to_jsonable
+    from observability.decision_trace_store import InMemoryDecisionTraceStore
+    from observability.execution_trace_store import InMemoryExecutionTraceStore
+    from observability.runtime_effect_trace_store import InMemoryRuntimeEffectTraceStore
+
+    at = datetime(2026, 12, 23, tzinfo=UTC)
+    cases = (
+        ("decision", PersistentDecisionTraceStore, InMemoryDecisionTraceStore, DecisionTraceEvent(
+            tenant_id="tenant-a", trace_id="trace", decision_id="decision", emitted_at=at,
+            evidence_refs=("evidence-1",), payload={"x": "текст"})),
+        ("execution", PersistentExecutionTraceStore, InMemoryExecutionTraceStore, ExecutionTraceEvent(
+            tenant_id="tenant-a", trace_id="trace", run_id="run", sequence_no=0, stage=TraceStage.EXECUTION,
+            event_type="test", emitted_at=at)),
+        ("runtime effect", PersistentRuntimeEffectTraceStore, InMemoryRuntimeEffectTraceStore, RuntimeEffectTraceEvent(
+            tenant_id="tenant-a", trace_id="trace", effect_id="effect", effect_type="email.send",
+            disposition=EffectDisposition.SUCCEEDED, emitted_at=at, verification_reference="receipt")),
+    )
+    for kind, persistent_cls, memory_cls, first in cases:
+        path = tmp_path / (kind.replace(" ", "-") + ".jsonl")
+        # Independent pre-refactor writer format and bytes, not shared owner calls.
+        row = {str(k): to_jsonable(v) for k, v in asdict(first).items()}
+        row["previous_hash"] = "GENESIS"
+        row["record_hash"] = hashlib.sha256(json.dumps(row, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+        legacy = json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n"
+        path.write_text(legacy, encoding="utf-8")
+        policy = TraceStoragePolicy(max_records_per_segment=1, backup_count=2)
+        persistent = persistent_cls(path=path, storage_policy=policy)
+        memory = memory_cls()
+        memory.append(first)
+        assert memory._rows[0] == row
+        assert persistent.list_by_trace(tenant_id="tenant-a", trace_id="trace") == (first,)
+        second = replace(first, tenant_id="tenant-b", emitted_at=at + timedelta(seconds=1))
+        persistent.append(second)
+        memory.append(second)
+        assert path.with_suffix(".jsonl.1").read_text(encoding="utf-8") == legacy
+        for store in (persistent_cls(path=path, storage_policy=policy), memory):
+            store.validate_chain()
+            assert store.list_by_trace(tenant_id="tenant-a", trace_id="trace") == (first,)
+            assert store.list_by_trace(tenant_id="tenant-b", trace_id="trace") == (second,)
+        corrupted = json.loads(path.read_text(encoding="utf-8"))
+        corrupted["record_hash"] = "tampered"
+        path.write_text(json.dumps(corrupted) + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=f"{kind} trace chain record_hash mismatch"):
+            persistent.validate_chain()
+        memory._rows[-1]["record_hash"] = "tampered"
+        with pytest.raises(ValueError, match=f"{kind} trace chain record_hash mismatch"):
+            memory.validate_chain()
+
+
 def test_disabled_rotation_preserves_hash_chain_and_visibility(tmp_path):
     store = PersistentDecisionTraceStore(path=tmp_path / "trace.jsonl",
         storage_policy=TraceStoragePolicy(max_records_per_segment=1, backup_count=0))
@@ -92,14 +149,13 @@ def test_disabled_rotation_preserves_hash_chain_and_visibility(tmp_path):
 def test_chain_validation_holds_shared_lock_during_segment_reads(tmp_path, monkeypatch):
     import pytest
     fcntl = pytest.importorskip("fcntl")
-    from observability import trace_storage_policy as policy
     store = PersistentDecisionTraceStore(path=tmp_path / "trace.jsonl")
     store.append(DecisionTraceEvent(tenant_id="t", trace_id="trace", decision_id="id"))
-    original = policy.read_trace_segment_strict
+    original = store._read_segment
     def inspect(path):
         with store.path.with_suffix(".jsonl.lock").open("a+b") as handle:
             with pytest.raises(BlockingIOError):
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return original(path)
-    monkeypatch.setattr(policy, "read_trace_segment_strict", inspect)
+    monkeypatch.setattr(store, "_read_segment", inspect)
     store.validate_chain()

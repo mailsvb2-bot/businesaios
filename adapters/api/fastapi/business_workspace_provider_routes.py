@@ -112,7 +112,7 @@ def register_business_workspace_provider_routes(*, router: APIRouter, auth_bundl
         action = body.get('action')
         if action in ('request', 'status'):
             principal, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
-        elif action in ('participant_status', 'confirm'):
+        elif action in ('participant_status', 'confirm', 'withdraw'):
             _, principal = authorize_request(request=request, auth_bundle=auth_bundle)
             tenant_id = str(principal.tenant_id or '')
             business_id = str(principal.metadata.get('business_id') or '')
@@ -128,9 +128,9 @@ def register_business_workspace_provider_routes(*, router: APIRouter, auth_bundl
         try:
             result = handlers.account_consolidation_review(tenant_id=tenant_id, business_id=business_id,
                 actor_id=actor_id, action=action, body=body)
-            if action in ("participant_status", "confirm"):
+            if action in ("participant_status", "confirm", "withdraw"):
                 return {**{key: result[key] for key in ("source_user_id", "target_user_id", "review_id", "preview_fingerprint", "review_valid", "expires_at_ms", "can_apply")},
-                        "self_confirmed": actor_id in result["confirmed_account_ids"]}
+                        "self_confirmed": actor_id in result["confirmed_account_ids"], "self_withdrawn": actor_id in result["withdrawn_account_ids"]}
             return result
         except KeyError as exc:
             raise HTTPException(status_code=404, detail='account_review_not_found') from exc

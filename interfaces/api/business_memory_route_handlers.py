@@ -25,9 +25,7 @@ from entrypoints.api.business_memory_models import (
 from entrypoints.api.business_memory_models import (
     BusinessMemorySummaryResponse as BusinessMemorySummaryResponse,
 )
-from entrypoints.api.business_memory_route_handlers import (
-    BusinessMemoryRouteHandlers as _CanonicalBusinessMemoryRouteHandlers,
-)
+from entrypoints.api.business_memory_route_handlers import BusinessMemoryRouteHandlers as _CanonicalHandlers
 from entrypoints.api.headless_runtime_provider import (
     HeadlessRuntimeProvider,
     build_headless_runtime_provider,
@@ -49,8 +47,9 @@ def _default_runtime_provider() -> HeadlessRuntimeProvider:
 
 
 @dataclass(frozen=True)
-class BusinessMemoryRouteHandlers(_CanonicalBusinessMemoryRouteHandlers):
-    """Legacy constructor hook; all requests use the canonical route methods."""
+class BusinessMemoryRouteHandlers(_CanonicalHandlers):
+    """Use the canonical read owner; retain the legacy injectable runtime seam."""
+
     runtime_provider: HeadlessRuntimeProvider = field(default_factory=_default_runtime_provider)
 
 

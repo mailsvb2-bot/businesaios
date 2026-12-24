@@ -25,6 +25,7 @@ test("owner requests and two account holders independently confirm access withou
     preview_fingerprint: fingerprint, read_only: true, can_apply: false };
   let reviewId, active = true;
   const confirmed = new Set();
+  const withdrawn = new Set();
   await context.route("**/api/business-workspace/team", async route => {
     const owner = await ownerReady;
     return route.fulfill({ json: {tenant_id: owner.tenant_id, business_id: owner.business_id, actor_id: owner.user_id,
@@ -53,19 +54,23 @@ test("owner requests and two account holders independently confirm access withou
       expect(body.review_id).toBe(reviewId);
     }
     const result = {...plan, review_id: reviewId, review_valid: active, expires_at_ms: Date.now()+1000,
-      confirmed_account_ids: active ? [...confirmed] : [], both_accounts_confirmed: active && confirmed.size === 2};
+      confirmed_account_ids: active ? [...confirmed] : [], withdrawn_account_ids: [...withdrawn], both_accounts_confirmed: active && confirmed.size === 2};
     if (["request", "status"].includes(body.action)) {
       expect(key).toBe(ownerKey);
       return route.fulfill({json: result});
     }
     if (!actor) return route.fulfill({status:403, json:{detail:"self_authenticated_user_required"}});
+    if (body.action === "withdraw") {
+      expect(body.preview_fingerprint).toBe(fingerprint);
+      withdrawn.add(actor); active = false;
+    }
     if (body.action === "confirm") {
       expect(body.preview_fingerprint).toBe(fingerprint);
       expect(Object.keys(body).sort()).toEqual(["action", "preview_fingerprint", "review_id"]);
       confirmed.add(actor);
     }
     return route.fulfill({json:{source_user_id:"42",target_user_id:"43",review_id:reviewId,
-      review_valid:active,preview_fingerprint:fingerprint,can_apply:false,self_confirmed:confirmed.has(actor)}});
+      review_valid:active,preview_fingerprint:fingerprint,can_apply:false,self_confirmed:active && confirmed.has(actor),self_withdrawn:withdrawn.has(actor)}});
   });
   await page.getByRole("button", { name: /Создать мой ClientPlatform/ }).click();
   await ownerReady;
@@ -95,10 +100,15 @@ test("owner requests and two account holders independently confirm access withou
   }
   expect(confirmed.size).toBe(2);
   await expect(page.getByText(/Объединение не выполняется/)).toBeVisible();
+  await expect(page.getByText("/accountreview " + reviewId, {exact: true})).toBeVisible();
+  await participant.getByRole("button",{name:"Отказаться или отозвать подтверждение"}).click();
+  await expect(participant.getByText("Ваше подтверждение отозвано.")).toBeVisible();
+  await page.getByRole("button",{name:"Обновить подтверждения"}).click();
+  await expect(page.getByText("Участник отозвал подтверждение. Нужна новая проверка.")).toBeVisible();
   await participant.getByRole("button",{name:"Очистить доступ"}).click();
   await expect(participant.getByLabel("Код проверки")).toHaveValue("");
   active = false;
   await page.getByRole("button",{name:"Обновить подтверждения"}).click();
-  await expect(page.getByText("Проверка устарела. Нужна новая.")).toBeVisible();
+  await expect(page.getByText("Участник отозвал подтверждение. Нужна новая проверка.")).toBeVisible();
   await participant.close();
 });

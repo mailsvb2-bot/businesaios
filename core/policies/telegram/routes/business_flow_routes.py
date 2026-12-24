@@ -214,6 +214,10 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if data.startswith("cpe:") and has_permission(ctx, "operations"):
         return propose("event_series@v1", {"user_id": user_id, "op": "wizard", "arg": data[:64], **ack, **trusted_sales_business_scope(ctx)})
     args = str(ctx.args or "").strip()
+    if ctx.cmd == "/accountreview":
+        if session.get("channel") != "telegram" or str(session.get("telegram_chat_id") or session.get("chat_id") or "") != user_id:
+            return propose("send_message@v1", {"user_id": user_id, "text": "Подтверждение доступно только в личном чате с основным ботом."})
+        return propose("business_admin@v1", {"user_id": user_id, "op": "account_review", "arg": args[:120]})
     if ctx.cmd == "/customers" and has_permission(ctx, "customers"):  # donor search_customers: id-fragment search screen
         q = re.sub(r"[^0-9A-Za-z_-]", "", args)[:40]
         return propose(

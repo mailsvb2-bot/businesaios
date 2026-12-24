@@ -82,8 +82,8 @@ function AccountReview({ baseApi, headers, getJson, postJson }) {
       {!review && <button type="button" disabled={busy} onClick={() => reviewAction("request")}>Запросить подтверждения двух аккаунтов</button>}
       {review && <section aria-label="Подтверждения аккаунтов">
         <p>Код проверки (15 минут): <code>{review.review_id}</code></p>
-        <p>Каждый участник открывает <a href="?account_review=1" target="_blank" rel="noopener noreferrer">личное подтверждение</a> и использует только свой ключ. Никому не передавайте ключ доступа.</p>
-        <p>{review.review_valid ? `Подтверждено: ${review.confirmed_account_ids.length} из 2` : "Проверка устарела. Нужна новая."}</p>
+        <p>Каждый участник отправляет <code>/accountreview {review.review_id}</code> из своего личного чата с основным ботом Telegram. Если основной бот обслуживает другой кабинет, используйте <a href="?account_review=1" target="_blank" rel="noopener noreferrer">личное подтверждение</a> со своим ранее выданным ключом. Никому не передавайте ключ доступа.</p>
+        <p>{review.review_valid ? `Подтверждено: ${review.confirmed_account_ids.length} из 2` : review.withdrawn_account_ids?.length ? "Участник отозвал подтверждение. Нужна новая проверка." : "Проверка устарела. Нужна новая."}</p>
         <p>Подтверждения доступа не доказывают, что аккаунты принадлежат одному человеку. Объединение не выполняется.</p>
         <button type="button" disabled={busy} onClick={() => reviewAction("status")}>Обновить подтверждения</button>
       </section>}

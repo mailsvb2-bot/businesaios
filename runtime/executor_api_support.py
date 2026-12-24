@@ -253,3 +253,9 @@ def build_canonical_program_commerce(*, event_store, idempotency_store, canonica
         commercial_paid_access = merchant_bundle.paid_access
         canonical_programs.bind_paid_access_authority(commercial_paid_access)
     return canonical_programs, commercial_purchases, commercial_checkout, commercial_settlement, commercial_paid_access
+
+
+def read_stored_owner_visual_image(*, job_id: str, tenant_id: str) -> tuple[bytes, str]:
+    from runtime.executor import read_stored_owner_visual_image as read
+
+    return read(job_id=job_id, tenant_id=tenant_id)

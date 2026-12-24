@@ -621,3 +621,33 @@ def customer_program_reply(body, op, arg, env, *, event_store, idempotency_path,
         commands = [f"{label[:30]}:\n{command}" for row in rows for label, command in row if command.startswith(("bk:program", "bk:done:"))]
         return send(text=text + "\n\nОтправьте код нужного действия отдельным сообщением:\n" + "\n".join(commands))
     return send(text=text, reply_markup=markup(rows))
+
+
+def native_account_review(event_store, *, tenant_id: str, actor_id: str, arg: str, bound_business_id: str) -> tuple[str, bool]:
+    from application.organization.account_review import review_account_consolidation
+    from config.env_flags import env_bool
+    from core.admin.roles_read_model import account_review_business
+    from core.safety.controls.action_budget.models import verified_primary_telegram_actor
+
+    unavailable = "Проверка недоступна для этого аккаунта или устарела."
+    if not env_bool("BAI_WEB_TEAM_ROLES_ENABLED", False) or not verified_primary_telegram_actor(tenant_id, actor_id):
+        return unavailable, False
+    parts = arg.split()
+    if not parts or (len(parts) != 1 and (len(parts) != 3 or parts[1] not in ("confirm", "withdraw"))):
+        return "Введите /accountreview КОД из кабинета владельца.", False
+    try:
+        business_id = account_review_business(event_store, tenant_id=tenant_id, review_id=parts[0])
+        if bound_business_id and bound_business_id != business_id:
+            return unavailable, False
+        action = parts[1] if len(parts) == 3 else "participant_status"
+        plan = review_account_consolidation(event_store, tenant_id=tenant_id, business_id=business_id, actor_id=actor_id,
+            action=action, body={"review_id": parts[0], "preview_fingerprint": parts[2] if len(parts) == 3 else ""})
+    except (KeyError, ValueError):
+        return unavailable, False
+    if not plan["review_valid"]:
+        return ("Подтверждение отозвано.", True) if actor_id in plan["withdrawn_account_ids"] else (unavailable, False)
+    prefix = f"/accountreview {parts[0]}"
+    fingerprint = plan["preview_fingerprint"]
+    status = "Ваш доступ подтверждён." if actor_id in plan["confirmed_account_ids"] else f"Подтвердить только свой доступ:\n{prefix} confirm {fingerprint}"
+    return (f"Проверка доступа: {plan['source_user_id']} → {plan['target_user_id']}\n{status}"
+            f"\nОтказаться или отозвать подтверждение:\n{prefix} withdraw {fingerprint}\nОбъединение и изменение прав не выполняются."), True

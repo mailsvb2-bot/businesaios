@@ -205,10 +205,24 @@ def account_review_records(event_store: Any, *, tenant_id: str, business_id: str
     except KeyError as exc:
         raise ValueError("account_review_stale") from exc
     valid = request["preview_fingerprint"] == plan["preview_fingerprint"] and requests[0]["timestamp_ms"] <= now_ms < request["expires_at_ms"]
-    confirmed = sorted({ev["user_id"] for ev in rows if valid and ev["payload"].get("step") == "confirmed"
-        and ev["payload"].get("preview_fingerprint") == request["preview_fingerprint"] and ev.get("user_id") in pair
-        and requests[0]["timestamp_ms"] <= ev["timestamp_ms"] < request["expires_at_ms"]})
+    attestations = [ev for ev in rows if ev["payload"].get("preview_fingerprint") == request["preview_fingerprint"]
+                    and ev.get("user_id") in pair and requests[0]["timestamp_ms"] <= ev["timestamp_ms"] < request["expires_at_ms"]]
+    withdrawn = sorted({ev["user_id"] for ev in attestations if ev["payload"].get("step") == "withdrawn"})
+    valid = valid and not withdrawn
+    confirmed = sorted({ev["user_id"] for ev in attestations if valid and ev["payload"].get("step") == "confirmed"})
     return {**plan, "review_id": review_id, "expires_at_ms": request["expires_at_ms"], "review_valid": valid, "requested_by": requests[0]["user_id"],
-            "confirmed_account_ids": confirmed, "both_accounts_confirmed": len(confirmed) == 2,
+            "confirmed_account_ids": confirmed, "withdrawn_account_ids": withdrawn, "both_accounts_confirmed": len(confirmed) == 2,
             # Proof of account control is not proof of one human or authority to merge.
             "can_apply": False}
+
+
+def account_review_business(event_store, *, tenant_id: str, review_id: str) -> str:
+    """Resolve an opaque code in this tenant only; collisions fail closed."""
+    from core.events.event_types import ACCOUNT_CONSOLIDATION_REVIEW
+
+    scopes = {ev["payload"]["business_id"] for ev in _iter(event_store, tenant_id=tenant_id, event_type=ACCOUNT_CONSOLIDATION_REVIEW)
+              if ev.get("source") == "account_consolidation_review" and (ev.get("payload") or {}).get("step") == "requested"
+              and ev["payload"].get("review_id") == review_id and ev["payload"].get("business_id")}
+    if len(scopes) != 1:
+        raise KeyError("account_review_not_found")
+    return scopes.pop()

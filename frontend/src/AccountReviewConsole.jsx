@@ -11,14 +11,14 @@ export function AccountReviewConsole({ apiBase }) {
   const generation = useRef(0);
   const reset = () => { generation.current++; setBusy(false); setError(""); setReview(null); };
   const submit = async (action) => {
-    if (busy || (action === "confirm" && !review?.review_valid)) return;
+    if (busy || (["confirm", "withdraw"].includes(action) && !review?.review_valid)) return;
     const version = ++generation.current;
     setBusy(true); setError("");
     try {
       const response = await fetch(apiBase.replace(/\/$/, "") + "/business-workspace/team/account-consolidation/review", {
         method: "POST", headers: { "X-API-Key": key.trim(), "Content-Type": "application/json" },
         credentials: "omit", cache: "no-store",
-        body: JSON.stringify({ action, review_id: code.trim(), ...(action === "confirm" ? { preview_fingerprint: review.preview_fingerprint } : {}) })
+        body: JSON.stringify({ action, review_id: code.trim(), ...(["confirm", "withdraw"].includes(action) ? { preview_fingerprint: review.preview_fingerprint } : {}) })
       });
       if (version !== generation.current) return;
       if (!response.ok) {
@@ -43,8 +43,11 @@ export function AccountReviewConsole({ apiBase }) {
     {error && <p role="alert">{error}</p>}
     {review && <section role="status">
       <p>Аккаунты: {review.source_user_id} → {review.target_user_id}</p>
-      {!review.review_valid ? <p>Срок истёк или права изменены.</p> : review.self_confirmed ? <p>Ваше подтверждение сохранено.</p> :
-        <button type="button" disabled={busy} onClick={() => submit("confirm")}>Подтверждаю доступ к своему аккаунту</button>}
+      {!review.review_valid ? <p>{review.self_withdrawn ? "Ваше подтверждение отозвано." : "Срок истёк, права изменены или участник отказался."}</p> : <>
+        {review.self_confirmed ? <p>Ваше подтверждение сохранено.</p> :
+          <button type="button" disabled={busy} onClick={() => submit("confirm")}>Подтверждаю доступ к своему аккаунту</button>}
+        <button type="button" disabled={busy} onClick={() => submit("withdraw")}>Отказаться или отозвать подтверждение</button>
+      </>}
       <p>Это не разрешение на объединение аккаунтов.</p>
     </section>}
   </main>;

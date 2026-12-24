@@ -578,6 +578,10 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
     body = require_mapping(payload or {})
     tenant_id = required_str(body, "tenant_id")
     op, arg = str(body.get("op") or "summary"), str(body.get("arg") or "").strip()
+    if op == "account_review":
+        text, ok = admin_ops.native_account_review(event_store, tenant_id=tenant_id, actor_id=required_str(body, "user_id"), arg=arg,
+                                               bound_business_id=current_execution_business_id())
+        return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, ok=ok, reason="" if ok else "account_review_unavailable")
     admin_facts = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
     st = ad.replay(admin_facts)
 
@@ -1075,7 +1079,8 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
         if op == "card":
             lead = sl.pick(st, arg)
             notes = "\n".join(f"• {n}" for n in lead.notes) or "Заметок нет."
-            return done( f"👤 {lead.name} ({lead.source or 'источник не указан'})\nСтадия: {sl.LABELS[lead.stage]}\n{notes}" )
+            history = f"\n\n{lead.imported_history}" if lead.imported_history else ""
+            return done( f"👤 {lead.name} ({lead.source or 'источник не указан'})\nСтадия: {sl.LABELS[lead.stage]}\n{notes}{history}" )
         if op == "due":
             due = sl.due_actions(st, now_ms=now)
             return done( "⏰ Пора сделать\n\n" + ("\n".join(f"• {x.name}: {x.next_action}" for x in due) or "Ничего не просрочено.") )

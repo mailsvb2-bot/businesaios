@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import asdict
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
 from application.commerce.phase18_commercial_access import commercial_payment_projection
@@ -12,7 +12,7 @@ from application.commerce.phase18_commercial_access import commercial_payment_pr
 CANON_PHASE18_COMMERCIAL_OWNER_API = True
 
 
-def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, scene_agent=None, event_store=None, paid_access=None):
+def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, scene_agent=None, event_store=None, paid_access=None, visual_asset_reader=None):
     def scope(request):
         _, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         return tenant, business
@@ -27,32 +27,58 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         from core.llm.agent import LLMTaskContext
         tenant, business = scope(request)
         body = await json_body(request)
-        allowed = {"campaign_id", "headline", "description", "brand_context",
-                   "campaign_goal", "kind", "formats", "country_code"}
-        if not isinstance(body, dict) or set(body) != allowed - {"country_code"} and set(body) != allowed:
+        required = {"campaign_id", "headline", "description", "brand_context",
+                    "campaign_goal", "kind", "formats"}
+        if not isinstance(body, dict) or not required <= set(body) <= required | {"country_code", "use_ai"}:
             raise HTTPException(status_code=422, detail="advertising_brief_fields_invalid")
         if not isinstance(body.get("formats"), list):
             raise HTTPException(status_code=422, detail="advertising_formats_invalid")
         if not all(isinstance(body.get(k), str) and body[k].strip() for k in ("headline", "description")):
             raise HTTPException(status_code=422, detail="advertising_brief_invalid")
-        request_text = f"{body.get('headline')}. {body.get('description')}"
-        scene = await asyncio.to_thread(visual_scene_breakdown, scene_agent, LLMTaskContext(
-            tenant_id=tenant, offer={"request": request_text}, correlation_key=f"ad-scene:{business}"), request_text)
+        use_ai = body.get("use_ai", False)
+        if type(use_ai) is not bool:
+            raise HTTPException(status_code=422, detail="advertising_ai_selection_invalid")
+        # Validate the ENTIRE brief through the existing pure owner before
+        # invoking any accounted scene model. Invalid formats, scope, length
+        # or campaign never consume provider resources. Ordinary preview has
+        # no model call; explicit owner choice is for scene planning only.
+        inputs = dict(tenant_id=tenant, business_id=business, campaign_id=body["campaign_id"],
+                      headline=body["headline"], description=body["description"],
+                      brand_context=body["brand_context"], campaign_goal=body["campaign_goal"],
+                      kind=body["kind"], formats=tuple(body["formats"]), country_code=body.get("country_code", ""))
         try:
-            variants = prepare_advertising_creatives(
-                tenant_id=tenant, business_id=business,
-                campaign_id=body["campaign_id"], headline=body["headline"],
-                description=body["description"], brand_context=body["brand_context"],
-                campaign_goal=body["campaign_goal"], kind=body["kind"],
-                formats=tuple(body["formats"]),
-                country_code=body.get("country_code", ""), scene=scene,
-            )
+            variants = prepare_advertising_creatives(**inputs)
+            ai_status = "not_requested"
+            if use_ai and scene_agent is None:
+                ai_status = "unavailable"
+            elif use_ai:
+                request_text = f"{variants[0].headline}. {variants[0].description}"
+                scene = await asyncio.to_thread(visual_scene_breakdown, scene_agent, LLMTaskContext(
+                    tenant_id=tenant, offer={"request": request_text}, correlation_key=f"ad-scene:{business}"), request_text)
+                if scope(request) != (tenant, business):
+                    raise HTTPException(status_code=403, detail="business_workspace_scope_changed")
+                variants = prepare_advertising_creatives(**inputs, scene=scene)
+                # The canonical planner may fall back on rule-based scenes;
+                # don't claim a successful provider generation from its result.
+                ai_status = "requested"
         except (TypeError, ValueError, AttributeError) as exc:
             raise HTTPException(status_code=422, detail="advertising_brief_invalid") from exc
         return {"tenant_id": tenant, "business_id": business,
                 "draft_only": True, "generation_submitted": False,
                 "campaign_launched": False, "spend_authorized": False,
+                "ai_scene_status": ai_status,
                 "creatives": [asdict(item) for item in variants]}
+
+    def image_receipts(request):
+        from application.business_flows import creative_winner
+        from application.business_flows.projection import flow_payloads
+        from config.env_flags import env_bool
+        if not env_bool("BAI_AD_CREATIVE_LIBRARY_ENABLED", False) or event_store is None or visual_asset_reader is None:
+            raise HTTPException(status_code=404, detail="ad_creative_library_disabled")
+        principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
+        member = str(getattr(principal, "actor_id", "") or getattr(principal, "subject", "") or "")
+        facts = flow_payloads(event_store, tenant_id=tenant, business_id=business, event_type="event_series@v1")
+        return tenant, business, creative_winner.owner_image_receipts(facts, member)
 
     @router.get("/business-workspace/commercial/advertising/creatives/library", tags=["business-workspace"])
     async def ad_creative_library(request: Request):
@@ -67,8 +93,31 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
         def facts(event_type):  # main's rule: facts without business_id stay out of business projections
             return flow_payloads(event_store, tenant_id=tenant, event_type=event_type, business_id=business)
+        images = image_receipts(request)[2] if visual_asset_reader is not None else {}
         return {"tenant_id": tenant, "business_id": business,
-                **creative_winner.library(visual_facts=facts("event_series@v1"), trial_facts=facts("business_admin@v1"))}
+                **creative_winner.library(visual_facts=facts("event_series@v1"), trial_facts=facts("business_admin@v1")),
+                "owned_images": [{"receipt_id": r.id, "title": r.request_text, "status": r.status}
+                                 for r in images.values()]}
+
+    @router.get("/business-workspace/commercial/advertising/creatives/library/{receipt_id}/download", tags=["business-workspace"])
+    async def download_owned_image(receipt_id: str, request: Request):
+        tenant, business, images = image_receipts(request)
+        receipt = images.get(receipt_id)
+        if receipt is None:
+            raise HTTPException(status_code=404, detail="visual_receipt_not_found")
+        try:
+            data, mime = await asyncio.to_thread(visual_asset_reader, job_id=receipt.source_job_id, tenant_id=tenant)
+        except (ValueError, RuntimeError, OSError, TimeoutError) as exc:
+            raise HTTPException(status_code=409, detail="visual_asset_unavailable") from exc
+        current_tenant, current_business, current = image_receipts(request)
+        if (tenant, business) != (current_tenant, current_business) or current.get(receipt_id) != receipt:
+            raise HTTPException(status_code=404, detail="visual_receipt_not_found")
+        ext = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}.get(mime)
+        if not ext or not data or len(data) > 10_000_000:
+            raise HTTPException(status_code=409, detail="visual_asset_unavailable")
+        return Response(data, media_type=mime, headers={"Cache-Control": "private, no-store",
+                        "Content-Disposition": f'attachment; filename="creative-{receipt_id}.{ext}"',
+                        "X-Content-Type-Options": "nosniff"})
 
     @router.get("/business-workspace/commercial/ad-spend/confirmed", tags=["business-workspace"])
     async def confirmed_ad_spend(request: Request):

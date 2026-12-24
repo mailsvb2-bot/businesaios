@@ -23,7 +23,7 @@ STEP_SHA = "8d6789a4b0d9d30fcc28c8577045cdc3731613c1296bae8c59ce437d8db6f8b1"
 SOURCE_SHA = "3e10803fab762fcd7f2fb13cc9bd28a058e00d15cb5642363cd359e63d2ec326"
 EVENT_TITLE = "event landing owner journey: draft stays private, publish becomes public, unpublish revokes access"
 EVENT_SPEC = "event-landing-journey.spec.js"
-EVENT_SOURCE_SHA = "e638a218512dad9fabc52a496091a80d6bfa09997a4f237776a6bed3e515c45d"
+EVENT_SOURCE_SHA = "127dd3dd1096dbf39c2ab17a0c0215588a921c548b38c9a0453948f26a61f0b2"
 SUPPORT_TITLE = "support console rejects owner credentials and processes bounded cases without key persistence"
 SUPPORT_SPEC = "support-operator-journey.spec.js"
 SUPPORT_SOURCE_SHA = "4fa5e36ead481cd8e429d88f30d5c94a2422a2dee98ebbd85db6851f3bdfdf66"
@@ -44,11 +44,14 @@ CALENDAR_SPEC = "publication-calendar-journey.spec.js"
 CALENDAR_SOURCE_SHA = "77359b2ae3f2af4c4cdbaea4ea93e382616bf2b37307736f8d4f9937be226805"
 ACCOUNT_REVIEW_TITLE = "owner requests and two account holders independently confirm access without merging"
 ACCOUNT_REVIEW_SPEC = "account-review-journey.spec.js"
-ACCOUNT_REVIEW_SOURCE_SHA = "18133766724ad171f885b6fe93522dfbbaae0f4fc13041fa7256fa9cb0969cb9"
+ACCOUNT_REVIEW_SOURCE_SHA = "76f782a5e1224e0626740b3f9727b68a463664d3716b04bbc36b7d274435590b"
+CUSTOMER_HISTORY_TITLE = "owner sees imported history only for the selected customer without overwriting current work"
+CUSTOMER_HISTORY_SPEC = "customer-imported-history.spec.js"
+CUSTOMER_HISTORY_SOURCE_SHA = "eedb8941737750d834b22c3d2acf057c0ec07afeed44ad516311334caa701167"
 BROWSER_SCENARIOS = (
     (TITLE, SPEC), (NO_PROVIDER_TITLE, SPEC), (EVENT_TITLE, EVENT_SPEC), (SUPPORT_TITLE, SUPPORT_SPEC),
     (PROGRAM_TITLE, PROGRAM_SPEC), (COMMERCIAL_TITLE, COMMERCIAL_SPEC), (DIRECTORY_TITLE, DIRECTORY_SPEC),
-    (RECOVERY_TITLE, RECOVERY_SPEC), (CALENDAR_TITLE, CALENDAR_SPEC), (ACCOUNT_REVIEW_TITLE, ACCOUNT_REVIEW_SPEC),
+    (RECOVERY_TITLE, RECOVERY_SPEC), (CALENDAR_TITLE, CALENDAR_SPEC), (ACCOUNT_REVIEW_TITLE, ACCOUNT_REVIEW_SPEC), (CUSTOMER_HISTORY_TITLE, CUSTOMER_HISTORY_SPEC),
 )
 STEP_SHAPE = json.loads(Path("tests/fixtures/playwright/onboarding-step-shape.json").read_text(encoding="utf-8"))
 MATRIX = [
@@ -95,6 +98,9 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
         }, {
             "id": "account_consolidation_dual_review", "title": ACCOUNT_REVIEW_TITLE, "file": ACCOUNT_REVIEW_SPEC,
             "proof_mode": "source_locked_execution", "source_sha256": ACCOUNT_REVIEW_SOURCE_SHA,
+        }, {
+            "id": "customer_imported_history_selection", "title": CUSTOMER_HISTORY_TITLE, "file": CUSTOMER_HISTORY_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": CUSTOMER_HISTORY_SOURCE_SHA,
         }],
     }
     assert browser_evidence.browser_project_names() == tuple(item["name"] for item in MATRIX)
@@ -119,6 +125,9 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
     assert hashlib.sha256(calendar_spec.read_bytes()).hexdigest() == CALENDAR_SOURCE_SHA
     assert f'test("{CALENDAR_TITLE}"' in calendar_spec.read_text(encoding="utf-8")
     assert hashlib.sha256((Path("frontend/e2e") / ACCOUNT_REVIEW_SPEC).read_bytes()).hexdigest() == ACCOUNT_REVIEW_SOURCE_SHA
+    customer_history_spec = Path("frontend/e2e") / CUSTOMER_HISTORY_SPEC
+    assert hashlib.sha256(customer_history_spec.read_bytes()).hexdigest() == CUSTOMER_HISTORY_SOURCE_SHA
+    assert f'test("{CUSTOMER_HISTORY_TITLE}"' in customer_history_spec.read_text(encoding="utf-8")
     assert 'test("support console rejects owner credentials' in operator_spec.read_text(encoding="utf-8")
     assert 'await page.getByRole("button", { name: "Взять в работу" }).click()' in operator_spec.read_text(encoding="utf-8")
     assert 'test("event landing owner journey: draft stays private' in Path("frontend/e2e/event-landing-journey.spec.js").read_text(encoding="utf-8")

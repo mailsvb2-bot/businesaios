@@ -70,6 +70,8 @@ from runtime.execution.executor_trace_runtime import (
 )
 from runtime.executor_api_support import (
     _deny_autonomy_execution as executor_api_deny_autonomy_execution,
+)
+from runtime.executor_api_support import (
     _dispatch as executor_api_dispatch,
 )
 from runtime.executor_api_support import (
@@ -505,28 +507,39 @@ __all__ = [
 # route-level provider dispatch logic from becoming a second execution brain.
 
 
-def build_sealed_commercial_merchant_bundle(
-    *, purchases, event_store, idempotency_store, transport=None,
-):
+def _sealed_yookassa_merchant(*, transport=None):
+    """One credential check and sealed effect binding for both merchant assemblies."""
     from functools import partial
 
-    from application.commerce.phase18_commercial_checkout import (
-        build_yookassa_commercial_bundle,
-    )
     from runtime._internal.effects_clients.yookassa_client import (
         create_merchant_payment,
         fetch_merchant_payment,
         resolve_credentials,
     )
 
-    merchant_id, secret, api = resolve_credentials()
-    if not merchant_id or not secret :
+    merchant_id, secret, _ = resolve_credentials()
+    if not merchant_id or not secret:
         raise RuntimeError("commercial_merchant_configuration_missing")
+    return (
+        merchant_id,
+        partial(create_merchant_payment, transport=transport),
+        partial(fetch_merchant_payment, transport=transport),
+    )
+
+
+def build_sealed_commercial_merchant_bundle(
+    *, purchases, event_store, idempotency_store, transport=None,
+):
+    from application.commerce.phase18_commercial_checkout import (
+        build_yookassa_commercial_bundle,
+    )
+
+    merchant_id, create_payment, fetch_payment = _sealed_yookassa_merchant(transport=transport)
     return build_yookassa_commercial_bundle(
         purchases=purchases, event_store=event_store,
         idempotency_store=idempotency_store, merchant_id=merchant_id,
-        sealed_create_payment=partial(create_merchant_payment, transport=transport),
-        sealed_fetch_payment=partial(fetch_merchant_payment, transport=transport),
+        sealed_create_payment=create_payment,
+        sealed_fetch_payment=fetch_payment,
     )
 
 
@@ -566,27 +579,25 @@ def build_sealed_stars_commercial_merchant_bundle(
 def build_sealed_dual_commercial_merchant_bundle(
     *, purchases, event_store, idempotency_store, payer_resolver, transport=None,
 ):
-    from functools import partial
-
     from application.commerce.phase18_commercial_checkout import (
         build_dual_commercial_merchant_bundle,
     )
-    from runtime._internal.effects_clients.yookassa_client import (
-        create_merchant_payment,
-        fetch_merchant_payment,
-        resolve_credentials,
-    )
 
-    merchant_id, secret, api = resolve_credentials()
-    if not merchant_id or not secret:
-        raise RuntimeError("commercial_merchant_configuration_missing")
+    merchant_id, create_payment, fetch_payment = _sealed_yookassa_merchant(transport=transport)
     client, bot_id, key = _sealed_stars_merchant(transport=transport)
     return build_dual_commercial_merchant_bundle(
         purchases=purchases, event_store=event_store,
         idempotency_store=idempotency_store, merchant_id=merchant_id,
-        sealed_create_payment=partial(create_merchant_payment, transport=transport),
-        sealed_fetch_payment=partial(fetch_merchant_payment, transport=transport),
+        sealed_create_payment=create_payment,
+        sealed_fetch_payment=fetch_payment,
         bot_id=bot_id, signing_secret=key, payer_resolver=payer_resolver,
         sealed_create_invoice_link=client.create_stars_invoice_link,
         sealed_read_transactions=client.list_stars_transactions,
     )
+
+
+def read_stored_owner_visual_image(*, job_id: str, tenant_id: str) -> tuple[bytes, str]:
+    """Serve existing owner-approved visual content through the canonical gateway."""
+    from runtime._internal.effects_clients.visual_gateway_client import read_stored_visual_image
+
+    return read_stored_visual_image(job_id, tenant_id)

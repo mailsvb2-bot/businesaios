@@ -11,6 +11,7 @@ class SqliteEventStoreWriteApi:
     """Write-path API for SqliteEventStore."""
 
     _db: sqlite3.Connection | None
+    _atomic_write_active: bool
 
     def append_event(self, event: dict, *, commit: bool = True) -> None:
         assert self._db is not None
@@ -53,5 +54,5 @@ class SqliteEventStoreWriteApi:
             ts=append.timestamp_ms,
             payload_obj=dict(append.payload),
         )
-        if commit:
+        if commit and not self._atomic_write_active:
             self._db.commit()

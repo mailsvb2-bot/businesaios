@@ -53,6 +53,18 @@ def _customer_interval_conflict(slots: dict[str, Slot], candidate: Slot) -> bool
                and s.customer_id == candidate.customer_id and _overlaps(s, candidate)
                for s in slots.values())
 
+def validate_imported_calendar(slots: dict[str, Slot], affected: set[str]) -> None:
+    """Check only newly imported active appointments against the final calendar.
+
+    Old unrelated overlaps are not reinterpreted. A newly activated appointment
+    must satisfy the same interval invariant as booking through the live owner.
+    """
+    for sid in affected:
+        slot = slots.get(sid)
+        if slot and slot.status == "booked" and _customer_interval_conflict(slots, slot):
+            raise ValueError("donor booking interval conflict: customer already has an overlapping appointment")
+
+
 def validate_schedule_changes(slots: dict[str, Slot], changes: list[dict[str, Any]]) -> None:
     """Check the final schedule atomically, not intermediate series positions.
 

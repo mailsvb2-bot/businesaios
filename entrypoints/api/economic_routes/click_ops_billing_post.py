@@ -1,23 +1,18 @@
-from __future__ import annotations
-
 """Billing route owner logic for EconomicRouteHandlers."""
 
-from entrypoints.api.economic_models import EconomicExportResponse, EconomicTruthResponse
-from runtime.export.client_outcome_export import export_client_outcome_truth_snapshot, verify_client_outcome_truth_export
+from __future__ import annotations
+
 from click_economics.public_api import (
-    build_click_billing_settlement_record_from_client_outcome,
     build_click_billing_provider_dispatch_from_client_outcome,
+    build_click_billing_settlement_record_from_client_outcome,
 )
-from importlib import import_module
+from entrypoints.api.economic_models import EconomicExportResponse, EconomicTruthResponse
+from runtime.economic_execution import build_click_provider_dispatch_execution_contract
+from runtime.export.client_outcome_export import (
+    export_client_outcome_truth_snapshot,
+    verify_client_outcome_truth_export,
+)
 
-
-
-def _build_click_provider_dispatch_execution_contract():
-    owner = '.'.join(('runtime', 'executor'))
-    return getattr(import_module(owner), 'build_click_provider_dispatch_execution_contract')
-
-
-build_click_provider_dispatch_execution_contract = _build_click_provider_dispatch_execution_contract()
 
 def get_click_billing_settlement_truth(handlers, *, order_id: str, lead_id: str) -> EconomicTruthResponse:
     payloads = handlers._build_client_outcome_payloads(order_id=order_id, lead_id=lead_id)

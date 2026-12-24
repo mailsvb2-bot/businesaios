@@ -47,6 +47,12 @@ def verified_inbound_reply_scope(*, tenant_id: str, channel: str, user_id: str,
         _VERIFIED_INGRESS.reset(token)
 
 
+def verified_primary_telegram_actor(tenant_id: str, actor_id: str) -> bool:
+    scope = _VERIFIED_INGRESS.get()
+    return bool(scope and type(scope[3]) is int and scope[3] >= 0 and
+                scope == (tenant_id, "telegram", actor_id, scope[3], actor_id, _execution_owner(), "primary"))
+
+
 def _proof_mac(proof: Mapping[str, Any], secret: bytes) -> str:
     material = json.dumps([proof.get(field) for field in _PROOF_FIELDS],
                           separators=(",", ":"), ensure_ascii=False).encode()

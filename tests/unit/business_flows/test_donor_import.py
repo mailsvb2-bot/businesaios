@@ -1,6 +1,8 @@
 import argparse
 import sqlite3
 
+import pytest
+
 from application.business_flows import admin as ad
 from application.business_flows import bookings as bk
 from application.business_flows import partners as pt
@@ -85,37 +87,36 @@ def _args(donor, apply):
     return argparse.Namespace(donor=str(donor), business_id="B", tenant="t1", owner_user_id="100", apply=apply)
 
 
-def test_dry_run_writes_nothing_and_apply_is_idempotent(tmp_path, flow):
+def test_dry_run_writes_nothing_and_apply_is_idempotent(tmp_path):
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
     _donor(tmp_path / "cp.db")
-    store = flow.store
-    store.append_event = lambda ev, commit=True: store.events.append(ev)
-    store.commit = lambda: None
-    dry = tool.run(_args(tmp_path / "cp.db", False), store=store)
-    assert dry["mode"] == "dry-run" and store.events == [] and dry["facts_total"] > 0
-    assert dry["skipped"] == {"business_members:owner_is_tenant": 1}
-    first = tool.run(_args(tmp_path / "cp.db", True), store=store)
-    assert first["written"] == dry["facts_total"]
-    again = tool.run(_args(tmp_path / "cp.db", True), store=store)
-    assert again["written"] == 0 and again["already_imported"] == dry["facts_total"]
+    with SqliteEventStore(str(tmp_path / "events.db")) as store:
+        dry = tool.run(_args(tmp_path / "cp.db", False), store=store)
+        assert dry["mode"] == "dry-run" and not list(store.iter_events(tenant_id="t1", start_ms=0)) and dry["facts_total"] > 0
+        assert dry["skipped"] == {"business_members:owner_is_tenant": 1}
+        first = tool.run(_args(tmp_path / "cp.db", True), store=store)
+        assert first["written"] == dry["facts_total"]
+        again = tool.run(_args(tmp_path / "cp.db", True), store=store)
+        assert again["written"] == 0 and again["already_imported"] == dry["facts_total"]
 
-    def facts(et):
-        return flow_payloads(store, tenant_id="t1", event_type=et)
+        def facts(et):
+            return flow_payloads(store, tenant_id="t1", event_type=et)
 
-    slots = sorted(bk.replay(facts("bookings@v1")).values(), key=lambda s: s.starts_at_ms)
-    assert [(s.title, s.status, s.customer_id, s.duration_min) for s in slots] == [
-        ("Разбор", "booked", "cp:c1", 60),
-        ("Разбор", "open", "", 30),
-    ]
-    adm = ad.replay(facts("business_admin@v1"))
-    assert adm.prices == {"Разбор": (150000, "RUB")}
-    pay = next(iter(adm.payments.values()))
-    assert pay.reference == "INV-7" and pay.refunded_minor == 150000
-    lead = next(iter(sl.replay(facts("sales_pipeline@v1")).leads.values()))
-    assert lead.name == "Анна" and lead.stage == sl.Stage.QUALIFIED and lead.next_action == "Позвонить"
-    assert list(pt.replay(facts("partners@v1")).values())[0].tags == ("йога", "спорт")
-    assert [p.status for p in pb.replay(facts("business_admin@v1")).values()] == ["scheduled"]
-    assert rr.team_roles_snapshot(store, tenant_id="t1") == {"200": ["marketing"]}
-
+        slots = sorted(bk.replay(facts("bookings@v1")).values(), key=lambda s: s.starts_at_ms)
+        assert [(s.title, s.status, s.customer_id, s.duration_min) for s in slots] == [
+            ("Разбор", "booked", "cp:c1", 60),
+            ("Разбор", "open", "", 30),
+        ]
+        adm = ad.replay(facts("business_admin@v1"))
+        assert adm.prices == {"Разбор": (150000, "RUB")}
+        pay = next(iter(adm.payments.values()))
+        assert pay.reference == "INV-7" and pay.refunded_minor == 150000
+        lead = next(iter(sl.replay(facts("sales_pipeline@v1")).leads.values()))
+        assert lead.name == "Анна" and lead.stage == sl.Stage.QUALIFIED and lead.next_action == "Позвонить"
+        assert list(pt.replay(facts("partners@v1")).values())[0].tags == ("йога", "спорт")
+        assert [p.status for p in pb.replay(facts("business_admin@v1")).values()] == ["scheduled"]
+        assert rr.team_roles_snapshot(store, tenant_id="t1") == {"200": ["marketing"]}
 
 def test_real_sqlite_event_store_roundtrip(tmp_path):
     from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
@@ -469,6 +470,403 @@ def test_modern_donor_money_requires_exact_outcome_and_refund_evidence(tmp_path)
         report = tool.run(_args(donor, True), store=store)
         assert report["skipped"]["business_payments:canonical_outcome_missing_or_mismatch"] == 2
         assert not ad.replay(flow_payloads(store, tenant_id="t1", event_type="business_admin@v1")).payments
+
+
+def _cutover_fixture(donor, monkeypatch, store):
+    from application.organization import OrganizationRegistry
+    from crm.customer_registry import CustomerRegistry
+    from reliability.idempotency_store import InMemoryIdempotencyStore
+    from security.secret_vault import InMemorySecretVault
+
+    _donor(donor)
+    with sqlite3.connect(donor) as conn:
+        conn.execute("ALTER TABLE customers ADD COLUMN status")
+        conn.execute("UPDATE customers SET status='active'")
+        conn.execute("CREATE TABLE customer_identities (id,business_id,customer_id,platform,external_subject,status)")
+        conn.execute("INSERT INTO customer_identities VALUES ('i1','B','c1','telegram','123456789','active')")
+    for flag in ("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", "BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "BAI_SALES_BUSINESS_SCOPE_REQUIRED"):
+        monkeypatch.setenv(flag, "1")
+    monkeypatch.setenv("ADMIN_USER_IDS", "100")
+    reg = OrganizationRegistry(event_store=store, idempotency_store=InMemoryIdempotencyStore())
+    for bid in ("target-a", "target-b"):
+        reg.create(tenant_id="t1", business_id=bid, organization_id=bid, idempotency_key=bid, name=bid)
+    crm = CustomerRegistry(event_store=store, idempotency_store=InMemoryIdempotencyStore(), pii_vault=InMemorySecretVault())
+    args = _args(donor, True)
+    args.target_business_id = "target-a"
+    return args, crm
+
+
+def _booking_write(store, bid, ts, payload):
+    store.append_event({
+        "event_id": f"live:{bid}:{ts}:{payload['step']}", "tenant_id": "t1",
+        "user_id": "100", "source": "telegram", "event_type": "bookings@v1",
+        "timestamp_ms": ts, "decision_id": None, "correlation_id": "live",
+        "payload": {**payload, "business_id": bid},
+    })
+
+
+def _calendar(store, bid="target-a"):
+    return bk.replay(flow_payloads(store, tenant_id="t1", event_type="bookings@v1", business_id=bid))
+
+
+def test_calendar_cutover_rejects_overlap_and_preserves_live_history(tmp_path, monkeypatch):
+    import pytest
+
+    from application.business_flows import donor_import as ci
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    donor = tmp_path / "source.db"
+    with SqliteEventStore(str(tmp_path / "target.db")) as store:
+        args, crm = _cutover_fixture(donor, monkeypatch, store)
+        original = donor.read_bytes()
+        starts = ci.iso_ms("2027-02-01T12:30:00Z")
+        now = ci.iso_ms("2026-12-01T12:00:00Z")
+        for bid in ("target-a", "target-b"):
+            _booking_write(store, bid, now, {"step": "slot_opened", "slot_id": "native", "title": "Существующая", "starts_at_ms": starts, "duration_min": 60})
+            slots = _calendar(store, bid)
+            _booking_write(store, bid, now + 1, bk.book(slots, slots["native"], customer_id="123456789", now_ms=now))
+        assert tool.run(args, store=store)["verified_customer_links"] == 0
+        imported = next(s for s in _calendar(store).values() if s.customer_id == "cp:c1")
+        crm.ensure_customer_identity(tenant_id="t1", business_id="target-a", channel="telegram", external_subject="123456789")
+        before = _calendar(store)
+        for apply in (False, True):
+            args.apply = apply
+            with pytest.raises(ValueError, match="interval conflict"):
+                tool.run(args, store=store)
+            assert _calendar(store) == before
+        assert donor.read_bytes() == original
+        assert _calendar(store, "target-b")["native"].status == "booked"
+        # Late replay must not silently erase the revision of the live claim.
+        _booking_write(store, "target-a", now + 2, bk.cancel(before["native"], customer_id="123456789", now_ms=now))
+        cancelled = _calendar(store)["native"]
+        with pytest.raises(ValueError, match="interval conflict"):
+            tool.run(args, store=store)
+        assert _calendar(store)["native"] == cancelled
+        assert _calendar(store)[imported.slot_id].customer_id == "cp:c1"
+        assert _calendar(store, "target-b")["native"].status == "booked"
+
+
+def test_late_identity_link_cannot_resurrect_cancelled_imported_booking(tmp_path, monkeypatch):
+    import pytest
+
+    from application.business_flows import donor_import as ci
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    with SqliteEventStore(str(tmp_path / "target.db")) as store:
+        args, crm = _cutover_fixture(tmp_path / "source.db", monkeypatch, store)
+        tool.run(args, store=store)
+        imported = next(s for s in _calendar(store).values() if s.customer_id == "cp:c1")
+        now = ci.iso_ms("2026-12-01T12:00:00Z")
+        _booking_write(store, "target-a", now, bk.cancel(imported, customer_id="cp:c1", now_ms=now))
+        assert _calendar(store)[imported.slot_id].status == "open"
+        crm.ensure_customer_identity(tenant_id="t1", business_id="target-a", channel="telegram", external_subject="123456789")
+        with pytest.raises(ValueError, match="live history requires reconciliation"):
+            tool.run(args, store=store)
+        assert _calendar(store)[imported.slot_id].status == "open"
+
+
+def test_cutover_writer_reservation_and_atomic_rollback_then_retry(tmp_path, monkeypatch, capsys):
+    import json
+
+    import pytest
+
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    donor, event_db = tmp_path / "source.db", tmp_path / "target.db"
+    _donor(donor)
+    source_bytes = donor.read_bytes()
+    with SqliteEventStore(str(event_db)) as store, sqlite3.connect(event_db, timeout=0) as observer:
+        original = store.append_event
+        calls = 0
+
+        def fail_third(event, *, commit=True):
+            nonlocal calls
+            calls += 1
+            # A separate runtime connection cannot write while preflight and
+            # canonical append share the reservation, and sees no partial data.
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                observer.execute("BEGIN IMMEDIATE")
+            assert observer.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
+            original(event, commit=commit)
+            if calls == 3:
+                raise RuntimeError("interrupted import")
+
+        monkeypatch.setattr(store, "append_event", fail_third)
+        args = _args(donor, True)
+        with pytest.raises(RuntimeError, match="interrupted import"):
+            tool.run(args, store=store)
+        assert calls == 3
+        assert not list(store.iter_events(tenant_id="t1", start_ms=0))
+        assert observer.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
+        assert observer.execute("SELECT last_seq FROM event_append_sequence").fetchone()[0] == 0
+        assert donor.read_bytes() == source_bytes
+        observer.execute("BEGIN IMMEDIATE")
+        observer.rollback()
+        # Real command-line entrypoint retries after the failed transaction,
+        # then idempotently returns zero on an identical second execution.
+    argv = ["--donor", str(donor), "--business-id", "B", "--tenant", "t1",
+            "--owner-user-id", "100", "--events-db", str(event_db), "--apply"]
+    assert tool.main(argv) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["written"] > 0
+    assert tool.main(argv) == 0
+    assert json.loads(capsys.readouterr().out)["written"] == 0
+    assert donor.read_bytes() == source_bytes
+    with SqliteEventStore(str(event_db)) as store:
+        assert len(bk.replay(flow_payloads(store, tenant_id="t1", event_type="bookings@v1"))) == 2
+        assert len(sl.replay(flow_payloads(store, tenant_id="t1", event_type="sales_pipeline@v1")).leads) == 1
+
+
+def _native_donor_connection(donor, platform, account, *, status="active"):
+    ctype = {"vk": "vk_community", "max": "max_personal_bot", "telegram": "telegram_managed_bot"}[platform]
+    with sqlite3.connect(donor) as conn:
+        conn.execute("DELETE FROM customer_identities")
+        conn.execute("INSERT INTO customer_identities VALUES ('native-id','B','c1',?,'77','active')", (platform,))
+        conn.execute("CREATE TABLE connections(id,business_id,platform,connection_type,external_account_id,status,credential_reference)")
+        conn.execute("INSERT INTO connections VALUES ('conn','B',?,?,?,?, 'vault://synthetic-never-read')",
+                     (platform, ctype, account, status))
+        conn.execute("INSERT INTO connections VALUES ('other','OTHER',?,?,?,?,'vault://unrelated')",
+                     (platform, ctype, "999", "active"))
+
+
+def _native_record_contact(store, platform, account, business, *, subject="77"):
+    from types import SimpleNamespace
+
+    from core.events.log import EventLog
+    from runtime.handler_impl.domains.business_flow_ops import handle_sales_pipeline
+    from tests.unit.p5.test_p5_5_business_role_bindings import Effects
+
+    effects = Effects()
+    correlation = f"verified-inbound-{platform}-{account}-{business}-{subject}"
+    env = SimpleNamespace(decision=SimpleNamespace(decision_id=f"d-{correlation}", correlation_id=correlation))
+
+    def track(**kw):
+        EventLog(store, tenant="t1").emit(**kw, source="tracking", timestamp_ms=1790000000000)
+        return {"ok": True}
+
+    effects.track_event = track
+    if platform == "telegram":
+        # Telegram's real effect records business facts only after an accepted
+        # reply. Keep the actual tracker/provenance; replace transport with a
+        # synthetic accepted send and freeze its event timestamp.
+        from runtime._internal.effects_actions.telegram.messaging_parts.tracking import track_business_event
+
+        event_log = SimpleNamespace(emit=lambda **kw: EventLog(store, tenant="t1").emit(timestamp_ms=1790000000000, **kw))
+        send = effects.send_message
+
+        def accepted_send(**kw):
+            result = send(**kw)
+            track_business_event(SimpleNamespace(event_log=event_log), user_id=kw["user_id"], decision_id=kw["decision_id"],
+                                 correlation_id=kw["correlation_id"], track_event_type=kw["track_event_type"], track_payload=kw["track_payload"])
+            return result
+        effects.send_message = accepted_send
+    # This is the production sales action receiving verified webhook metadata;
+    # the fixture replaces the signed provider ingress with synthetic values.
+    result = handle_sales_pipeline({"tenant_id": "t1", "business_id": business, "user_id": subject,
+                                    "op": "inbound", "channel": platform, "provider_account_id": account,
+                                    "chat_id": subject if platform in ("vk", "telegram") else "700", "arg": "Запись"},
+                                   effects, env, event_store=store)
+    assert result["ok"] and (len(effects.sent) == 1 if platform == "telegram" else not effects.sent)
+
+
+@pytest.mark.parametrize("platform,account", [("vk", "900"), ("max", "901")])
+def test_native_clientplatform_cutover_requires_same_verified_bot_and_client(tmp_path, monkeypatch, platform, account):
+    from core.events.log import EventLog
+    from core.policies.telegram.unified_policy import UnifiedTelegramPolicyV3
+    from runtime.handler_impl.domains.business_flow_ops import handle_bookings
+    from runtime.messaging.inbound_message import InboundMessage
+    from runtime.messaging.inbound_to_world_state import map_inbound_to_world_state
+    from runtime.platform.donor_db_reader import read_donor
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+    from tests.unit.p5.test_p5_5_business_role_bindings import ENV, Effects
+
+    donor = tmp_path / "source.db"
+    with SqliteEventStore(str(tmp_path / "target.db")) as store:
+        args, crm = _cutover_fixture(donor, monkeypatch, store)
+        _native_donor_connection(donor, platform, account)
+        source = read_donor(str(donor), "B")
+        assert "credential_reference" not in source["connections"][0] and len(source["connections"]) == 1
+        assert tool.run(args, store=store)["verified_customer_links"] == 0
+        imported = next(s for s in _calendar(store).values() if s.customer_id == "cp:c1")
+        for business in ("target-a", "target-b"):
+            crm.ensure_customer_identity(tenant_id="t1", business_id=business, channel=platform, external_subject="77")
+        assert tool.run(args, store=store)["verified_customer_links"] == 0
+        _native_record_contact(store, platform, account, "target-b")
+        _native_record_contact(store, platform, "999", "target-a")
+        assert tool.run(args, store=store)["verified_customer_links"] == 0
+        _native_record_contact(store, platform, account, "target-a")
+
+        # A second active donor bot would make the source route ambiguous.
+        with sqlite3.connect(donor) as conn:
+            conn.execute("INSERT INTO connections SELECT 'second',business_id,platform,connection_type,'999',status,credential_reference FROM connections WHERE id='conn'")
+        assert tool.run(args, store=store)["verified_customer_links"] == 0
+        with sqlite3.connect(donor) as conn:
+            conn.execute("DELETE FROM connections WHERE id='second'")
+        original = donor.read_bytes()
+
+        args.apply = False
+        assert tool.run(args, store=store)["verified_customer_links"] == 1
+        assert _calendar(store)[imported.slot_id].customer_id == "cp:c1"
+        args.apply = True
+        assert tool.run(args, store=store)["written"] == 1
+        assert tool.run(args, store=store)["written"] == 0
+        assert _calendar(store)[imported.slot_id].customer_id == f"{platform}:{account}:77"
+        assert not _calendar(store, "target-b")
+
+        def visit(command, *, current_account=account, business="target-a", user="77"):
+            message = InboundMessage(tenant_id="t1", user_id=user, channel=platform, text=command,
+                                     transport_message_id="m-1", metadata={"chat_id": user if platform == "vk" else "700"},
+                                     verified_business_id=business, verified_provider_account_id=current_account)
+            act = UnifiedTelegramPolicyV3().propose(map_inbound_to_world_state(message))
+            assert act.action == "bookings@v1"
+            effects = Effects()
+
+            def track(**kw):
+                EventLog(store, tenant="t1").emit(**kw, source="tracking", timestamp_ms=1790000000001)
+                return {"ok": True}
+
+            effects.track_event = track
+            result = handle_bookings({"tenant_id": "t1", **act.payload}, effects, ENV,
+                                     event_store=store, now_ms=1790000000000)
+            return result, effects.sent
+
+        assert "Разбор" in visit("/my_bookings")[1][0]["text"]
+        # The canonical reminder path queues to the exact existing provider
+        # account and never treats queue admission as a delivered reminder.
+        from runtime.business_autonomy import provider_sync_history
+
+        history = provider_sync_history.ProviderSyncHistory(store=provider_sync_history.InMemoryProviderSyncHistoryStore())
+        monkeypatch.setattr(provider_sync_history, "ProviderSyncHistory", lambda: history)
+        due_at = imported.starts_at_ms - 60 * 60_000
+        dispatcher = Effects()
+        handle_bookings({"tenant_id": "t1", "business_id": "target-a", "user_id": "100", "op": "dispatch"},
+                        dispatcher, ENV, event_store=store, now_ms=due_at)
+        reminder = next(m for m in dispatcher.sent if m.get("channel") == platform and m.get("user_id") == "77")
+        assert reminder["track_event_type"] == "bookings@v1"  # existing receipt-bound delivery owner
+        context = reminder["track_payload"]["_provider_booking_reminder"]
+        native = reminder["track_payload"]["_provider_native"]
+        assert native["provider_account_id"] == account
+        coordinate = "peer_id" if platform == "vk" else "user_id"
+        with monkeypatch.context() as patch:
+            patch.setattr(bk.time, "time", lambda: due_at / 1000)
+            bk.validate_approved_reminder(store, "t1", "target-a", platform+"_messaging",
+                                         {coordinate: "77", "provider_account_id": account}, {**context, "recipient": "77"})
+            with pytest.raises(RuntimeError, match="booking_reminder_no_longer_eligible"):
+                bk.validate_approved_reminder(store, "t1", "target-a", platform+"_messaging",
+                                             {coordinate: "77", "provider_account_id": "999"}, {**context, "recipient": "77"})
+        assert not any(p.get("step") == "reminder_sent" for p in flow_payloads(store, tenant_id="t1", event_type="bookings@v1", business_id="target-a"))
+        for wrong in ({"current_account": "999"}, {"business": "target-b"}, {"user": "78"}):
+            assert "Пока пусто" in visit("/my_bookings", **wrong)[1][0]["text"]
+        assert visit("/cancel_booking 1")[0]["ok"]
+        assert _calendar(store)[imported.slot_id].status == "open"
+        assert "Пока пусто" in visit("/my_bookings")[1][0]["text"]
+        # The importer never modifies the donor itself; the only edits above
+        # are the explicitly synthetic ambiguity fixture.
+        assert read_donor(str(donor), "B") == source
+        assert donor.read_bytes() == original
+
+
+
+def test_legacy_connection_metadata_cannot_break_the_existing_read_only_import(tmp_path):
+    from runtime.platform.donor_db_reader import read_donor
+
+    donor = tmp_path / "source.db"
+    _donor(donor)
+    with sqlite3.connect(donor) as conn:
+        conn.execute("CREATE TABLE connections(id,business_id,credential_reference)")
+        conn.execute("INSERT INTO connections VALUES ('old','B','vault://synthetic-never-read')")
+    original = donor.read_bytes()
+    rows = read_donor(str(donor), "B")
+    assert "connections" not in rows
+    assert rows["booking_slots"]
+    assert donor.read_bytes() == original
+
+@pytest.mark.parametrize("platform,account", [("vk", "900"), ("max", "901"), ("telegram", "902")])
+def test_native_sales_cutover_preserves_history_on_exact_live_lead(tmp_path, monkeypatch, platform, account):
+    from core.events.log import EventLog
+    from runtime.handler_impl.domains.business_flow_ops import handle_sales_pipeline
+    from runtime.platform.donor_db_reader import read_donor
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+    from tests.unit.p5.test_p5_5_business_role_bindings import ENV, Effects
+
+    donor = tmp_path / "source.db"
+    with SqliteEventStore(str(tmp_path / "target.db")) as store:
+        args, crm = _cutover_fixture(donor, monkeypatch, store)
+        _native_donor_connection(donor, platform, account)
+        with sqlite3.connect(donor) as conn:
+            conn.execute("ALTER TABLE clientplatform_sales_leads ADD COLUMN opportunity_key")
+            conn.execute("ALTER TABLE clientplatform_sales_leads ADD COLUMN source_ref")
+            if platform == "telegram":
+                opportunity, source_ref = "managed-bot:r1:telegram:77", "managed_bot:r1"
+                table, account_col = "managed_bots", "external_bot_id"
+            else:
+                opportunity, source_ref = f"channel:{platform}:route:r1:77", f"{platform}:route:r1"
+                table, account_col = "messenger_ingress_routes", "external_route_id"
+            conn.execute("UPDATE clientplatform_sales_leads SET source_kind=?,opportunity_key=?,source_ref=? WHERE id='l1'",
+                         (platform, opportunity, source_ref))
+            conn.execute(f"CREATE TABLE {table}(id,business_id,connection_id,platform,{account_col},status,webhook_secret_reference)")
+            conn.execute(f"INSERT INTO {table} VALUES ('r1','B','conn',?,?,'active','vault://synthetic-never-read')", (platform, account))
+            conn.execute(f"INSERT INTO {table} VALUES ('foreign','OTHER','other',?,'999','active','secret://not-in-snapshot')", (platform,))
+        source = read_donor(str(donor), "B")
+        assert source[table] == [{"id": "r1", "business_id": "B", "connection_id": "conn",
+                                  "platform": platform, account_col: account, "status": "active"}]
+        original = donor.read_bytes()
+        args.apply = False
+        assert tool.run(args)["deferred_native_leads"] == 1
+        args.apply = True
+        first = tool.run(args,store=store)
+        assert first["skipped"]["clientplatform_sales_leads:awaiting_verified_live_route"] == 1
+
+        def state(business="target-a"):
+            return sl.replay(flow_payloads(store,tenant_id="t1",event_type="sales_pipeline@v1",business_id=business))
+
+        assert not state().leads
+        for business in ("target-a","target-b"):
+            crm.ensure_customer_identity(tenant_id="t1", business_id=business, channel=platform, external_subject="77")
+        _native_record_contact(store, platform, account, "target-b")
+        _native_record_contact(store, platform, "999", "target-a")
+        assert tool.run(args,store=store)["verified_native_lead_links"] == 0
+        _native_record_contact(store, platform, account,"target-a")
+        lead = next(x for x in state().leads.values() if x.provider_account_id==account)
+        log = EventLog(store,tenant="t1")
+        for step, payload in (("lead_next",{"text":"Новый шаг владельца","due_ms":1900000000000}),
+                              ("followup_optout",{})):
+            log.emit(source="tracking",event_type="sales_pipeline@v1",user_id="100",timestamp_ms=1790000000002,
+                     decision_id=f"owner-{step}",correlation_id=f"owner-{step}",
+                     payload={"step":step,"lead_id":lead.lead_id,"business_id":"target-a","tenant_id":"t1",**payload})
+        args.apply = False
+        preview = tool.run(args,store=store)
+        assert preview["verified_native_lead_links"] == 1
+        assert preview["to_import"]["sales_pipeline@v1:lead_imported_context"] == 1
+        assert not state().leads[lead.lead_id].imported_history
+        args.apply = True
+        before = len(state().leads)
+        result = tool.run(args,store=store)
+        assert result["verified_native_lead_links"] == 1
+        assert tool.run(args,store=store)["written"] == 0
+        current = state().leads[lead.lead_id]
+        assert len(state().leads)==before
+        assert current.stage==sl.Stage.ENGAGED and current.next_action=="Новый шаг владельца"
+        assert current.followup_suppressed and not current.followup_id
+        assert "История ClientPlatform" in current.imported_history and "Позвонить" in current.imported_history and "квалифицирован" in current.imported_history
+        assert not any(x.imported_history for x in state("target-b").leads.values())
+        from application.business_flows import cockpit_sales
+        view = cockpit_sales.customer_sales_view(state(), [{"channel":platform,"external_subject":"77"}], now_ms=1790000000003)
+        exact = next(x for x in view if x["lead_id"] == lead.lead_id)
+        assert exact["imported_history"] == current.imported_history and exact["next_action"] == "Новый шаг владельца"
+        assert exact["confirmed_result"] is None
+        assert "История ClientPlatform" in cockpit_sales.screen("sales-lead", (lead.lead_id,), state(), now_ms=1790000000003)[0]
+        effects = Effects()
+        answer = handle_sales_pipeline({"tenant_id":"t1","business_id":"target-a","user_id":"100","op":"card","arg":lead.lead_id},
+                                       effects,ENV,event_store=store)
+        assert answer["ok"] and "История ClientPlatform" in effects.sent[0]["text"] and "Позвонить" in effects.sent[0]["text"]
+        assert donor.read_bytes()==original
+        with sqlite3.connect(donor) as conn:
+            conn.execute(f"UPDATE {table} SET status='disabled' WHERE id='r1'")
+        snapshot = list(store.iter_events(tenant_id="t1",start_ms=0))
+        with pytest.raises(ValueError,match="sales opportunity conflict"):
+            tool.run(args,store=store)
+        assert list(store.iter_events(tenant_id="t1",start_ms=0))==snapshot
 
 
 def test_donor_support_import_replays_history_requeues_and_never_grants_access(tmp_path, monkeypatch):
