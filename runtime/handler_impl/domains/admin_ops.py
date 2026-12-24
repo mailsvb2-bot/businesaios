@@ -314,6 +314,13 @@ def _direct_ad_op(body, effects, env, drafts, approvals, op, arg):
             return ("🗂 Группы кампании:\n" + "\n".join(f"• {g['ad_group_id']} — {g['name']} ({g['status']})" for g in groups)
                     + "\nВыбрать: /ad_target N | логин | ID кампании | ID группы",
                     {"step": "ad_cabinet_groups", "business_id": business, "account_id": parts[0], "campaign_id": parts[1], "ad_groups": groups})
+        if op == "ad_campaign":
+            from datetime import UTC, datetime, timedelta
+            request = ap.campaign_request(arg, business_id=business, start_date=(datetime.now(UTC) + timedelta(hours=3)).date().isoformat())
+            made = read("create_campaign", request, key=stable_id("adcamp", business, request["account_id"], request["name"]))
+            where = f"{made['account_id']} | {made['campaign_id']} | {made['ad_group_id']}"
+            return (f"🗂 Кампания «{made['name']}» готова. Показы выключены, деньги не тратятся.\nВыбрать: /ad_target N | {where}",
+                    {"step": "ad_managed_campaign", "business_id": business, **{k: made[k] for k in ("account_id", "campaign_id", "ad_group_id", "name")}})
         if op == "ad_target":
             parts = [x.strip() for x in arg.split("|")]
             groups = read("list_ad_groups", {"account_id": parts[1], "campaign_id": parts[2]})["ad_groups"] if len(parts) == 4 and parts[2].isdecimal() else []
@@ -403,7 +410,7 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None
         return done(*_trials(op, arg, ap.business_facts(facts_, business)))
     from runtime.ads.connector_wiring import per_connection_readiness_enabled
 
-    if (op in {"ad_targets", "ad_target", "ad_creative", "ad_status", "ad_publish"} and per_connection_readiness_enabled()
+    if (op in {"ad_targets", "ad_campaign", "ad_target", "ad_creative", "ad_status", "ad_publish"} and per_connection_readiness_enabled()
             and effects is not None):  # P4-1: Direct per-connection path in this same executor op
         return done(*_direct_ad_op(body, effects, env, drafts, st.approvals, op, arg))
     if op == "ad_publish":

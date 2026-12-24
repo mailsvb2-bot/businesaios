@@ -677,7 +677,7 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
                 return effects.discover_visual_brand(**_ids(body, env), user_id=member, business_id=business, **kwargs)
             return done(*brand_discovery.brand_screen(history, business, member, arg, discover_site=discover_site))
         if op in SPEND_OPS:
-            return spend_op(op, arg, body=body, effects=effects, env=env, payloads=payloads, put=put, now_ms=now_ms)
+            return spend_op(op, arg, body=body, effects=effects, env=env, payloads=payloads, put=put, now_ms=now_ms, facts=facts)
         if op in {"asset_set", "asset_show", "asset_send"}:  # ev | stage | slot [| kind | media_reference]
             p = _parts(arg, 3)
             ev, stage, slot = p[:3]
@@ -748,12 +748,12 @@ class _ExecutorAdProvider:
     """AdProviderPort-shaped adapter over the executor effect. Credentials live in the executor transport (env:/vault:
     refs resolved there); nothing here ever sees a token. A dry run maps to ProviderReadError/{"dry_run": True}."""
 
-    def __init__(self, effects: Any, body: dict[str, Any], env: Any) -> None:
-        self._fx, self._body, self._env = effects, body, env
+    def __init__(self, effects: Any, body: dict[str, Any], env: Any, ad_ids: Any = None) -> None:
+        self._fx, self._body, self._env, self._ad_ids = effects, body, env, ad_ids or (lambda campaign_id: [])
 
     def _act(self, action: str, params: dict[str, Any], key: str = "") -> dict[str, Any]:
         return self._fx.ad_provider_action(**_ids(self._body, self._env), user_id=str(self._body["user_id"]), action=action,
-                                           params=params, idempotency_key=key)
+                                           params={"business_id": str(self._body.get("business_id") or ""), **params}, idempotency_key=key)
 
     def _checked(self, out: dict[str, Any]) -> dict[str, Any]:
 
@@ -762,9 +762,10 @@ class _ExecutorAdProvider:
         if out.get("status") == "dry_run":
             raise sg.ProviderReadError("provider_dry_run")
         if not out.get("ok"):
+            reason = out.get("error") or (out.get("result") or {}).get("error")
             if out.get("status") in {"unconfigured", "refused"}:  # never retried: nothing was sent
-                raise sg.SpendInvariantViolation(str(out.get("error") or out.get("status")))
-            raise sg.ProviderReadError(str(out.get("error") or "provider_error")[:60])
+                raise sg.SpendInvariantViolation(str(reason or out.get("status")))
+            raise sg.ProviderReadError(str(reason or "provider_error")[:60])
         return dict(out.get("result") or {})
 
     def refresh(self, bundle: Any) -> dict[str, str]:
@@ -784,10 +785,7 @@ class _ExecutorAdProvider:
 
     def list_campaigns(self) -> list[dict[str, str]]:
 
-        result = self._checked(self._act(
-            "list_campaigns", {"business_id": str(self._body.get("business_id") or "")},
-        ))
-        return sg.cabinet_rows(result)
+        return sg.cabinet_rows(self._checked(self._act("list_campaigns", {})))
 
     def _mutate(self, action: str, params: dict[str, Any], key: str) -> dict[str, Any]:
         out = self._act(action, params, key)
@@ -799,10 +797,10 @@ class _ExecutorAdProvider:
                                                  "daily_cap_minor": daily_cap_minor}, idempotency_key)
 
     def moderate_ad(self, access_token: str, *, campaign_id: str, idempotency_key: str) -> dict[str, Any]:
-        return self._mutate("moderate_ad", {"campaign_id": campaign_id}, idempotency_key)
+        return self._mutate("moderate_ad", {"campaign_id": campaign_id, "ad_ids": self._ad_ids(campaign_id)}, idempotency_key)
 
     def suspend_ad(self, access_token: str, *, campaign_id: str, idempotency_key: str) -> dict[str, Any]:
-        return self._mutate("suspend_ad", {"campaign_id": campaign_id}, idempotency_key)
+        return self._mutate("suspend_ad", {"campaign_id": campaign_id, "ad_ids": self._ad_ids(campaign_id)}, idempotency_key)
 
 
 def _spend_process(payloads, provider, tz, now, put, text, pre=()):
@@ -825,17 +823,19 @@ def _spend_process(payloads, provider, tz, now, put, text, pre=()):
 
 
 def spend_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any, payloads: list[dict[str, Any]], put: Any,
-             now_ms: int) -> Any:
+             now_ms: int, facts: Any = None) -> Any:
     """Owner-only spend / retire / video ops. All OFF by default; DecisionCore decides, only the executor acts."""
     import uuid
 
+    from application.business_flows import ad_proposals as ap
     from application.business_flows import admin as ad
     from application.business_flows import event_consent as ecn
     from application.business_flows import public_events as pe
 
     now = datetime.fromtimestamp(now_ms / 1000, tz=UTC)
     business_id = str(body.get("business_id") or body["tenant_id"])
-    provider = _ExecutorAdProvider(effects, body, env)
+    provider = _ExecutorAdProvider(effects, body, env, facts and (lambda campaign_id: ap.published_ad_ids(
+        facts("business_admin@v1"), business_id=str(body.get("business_id") or ""), campaign_id=campaign_id)))
     archived = ad.is_archived(payloads)
     auths = sg.authorizations_replay([p for p in payloads if p.get("business_id") == business_id])
 

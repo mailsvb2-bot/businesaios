@@ -56,6 +56,23 @@ def replay(payloads: list[dict[str, Any]], *, business_id: str = "") -> dict[str
     return out
 
 
+def published_ad_ids(payloads: list[dict[str, Any]], *, business_id: str, campaign_id: str) -> list[str]:
+    """Exact ads this business created in the campaign; moderation and suspension never touch any other ad."""
+    ids = {str((d.publication or {}).get("provider_object_id") or "") for d in replay(payloads, business_id=business_id).values()
+           if (d.target or {}).get("campaign_id") == str(campaign_id)}
+    return sorted(ids - {""})
+
+
+def campaign_request(arg: str, *, business_id: str, start_date: str) -> dict[str, Any]:
+    """``login | name | region ids`` -> a disabled draft campaign named so that a repeat finds the same one."""
+    parts = [x.strip() for x in str(arg or "").split("|")]
+    regions = parts[2].split(",") if len(parts) == 3 else []
+    if len(parts) != 3 or not all(parts) or len(parts[1]) > 120 or not all(x.strip().isdecimal() for x in regions):
+        raise ValueError("формат: /ad_campaign логин | Название | ID регионов через запятую (Москва — 213)")
+    return {"account_id": parts[0], "name": f"{parts[1]} · BAI {stable_id('adcamp', business_id, parts[0], parts[1])[-10:]}",
+            "region_ids": sorted({int(x) for x in regions}), "start_date": start_date}
+
+
 def draft(arg: str, *, business_id: str = "") -> dict[str, Any]:
     parts = [x.strip() for x in str(arg or "").split("|")]
     if len(parts) != 3 or not all(parts):

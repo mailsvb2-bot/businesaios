@@ -94,6 +94,7 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
     "/ad_publish": ("business_admin@v1", "ad_publish", True),
     "/ad_targets": ("business_admin@v1", "ad_targets", True),
     "/ad_target": ("business_admin@v1", "ad_target", True),
+    "/ad_campaign": ("business_admin@v1", "ad_campaign", True),
     "/ad_creative": ("business_admin@v1", "ad_creative", True),
     "/ad_status": ("business_admin@v1", "ad_status", True),
 }

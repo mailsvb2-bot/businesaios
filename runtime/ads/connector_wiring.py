@@ -317,6 +317,7 @@ async def execute_direct_publication(*, gateway: Any, binding: Any, asset: Any, 
 # --- P4-1: the executor's Yandex Direct ad-provider transport (registered by build_ads_runtime, flag-gated) ----
 CREATIVE_CONTENT_TYPES = {"image/png": b"\x89PNG", "image/jpeg": b"\xff\xd8\xff", "image/gif": b"GIF8"}
 CREATIVE_MAX_BYTES = 10_000_000  # Direct image limit
+SPEND_CONTROL_ACTIONS = frozenset({"read_budget", "configure_budget", "moderate_ad", "suspend_ad", "create_campaign"})
 _AD_PROVIDER_TRANSPORTS: dict[str, Any] = {}
 
 
@@ -410,12 +411,33 @@ class DirectAdProviderTransport:
             kind=AdAssetKind.IMAGE, source=AdAssetSource.UPLOAD, content_type=a["content_type"], sha256=a["sha256"],
             size_bytes=int(a["size_bytes"]), state=AdAssetState.READY, provider_image_hash=p["image_hash"])
 
+    async def _spend_control(self, action: str, p: dict[str, Any], tenant_id: str, business_id: str) -> dict[str, Any]:
+        """Budget reads, consented caps, exact-ad moderation/suspension and managed drafts for one bound account."""
+        from interfaces.ads.yandex_direct_spend_control import DirectSpendControl
+
+        accounts = await self.business_accounts(tenant_id=tenant_id, business_id=business_id)
+        account = str(p.get("account_id") or (accounts[0] if len(accounts) == 1 else ""))
+        if account not in accounts:
+            raise PermissionError("direct_account_ambiguous" if accounts and not account else "direct_connection_missing")
+        control = DirectSpendControl(account_id=account, transport=self.transport_for(tenant_id=tenant_id, business_id=business_id))
+        if action == "create_campaign":
+            result = await control.ensure_managed_campaign(name=str(p["name"]), region_ids=list(p["region_ids"]), start_date=str(p["start_date"]))
+        elif action == "read_budget":
+            result = await control.read_budget(campaign_id=p["campaign_id"], report_date=str(p["report_date"]))
+        elif action == "configure_budget":
+            result = await control.configure_budget(campaign_id=p["campaign_id"], hard_cap_minor=p["hard_cap_minor"], daily_cap_minor=p["daily_cap_minor"])
+        else:
+            result = await control.act_on_ads(action.removesuffix("_ad"), campaign_id=p["campaign_id"], ad_ids=p.get("ad_ids") or ())
+        return {"ok": True, "status": "verified", **result}
+
     async def _dispatch(self, action: str, p: dict[str, Any], key: str, tenant_id: str) -> dict[str, Any]:
         from interfaces.ads import yandex_direct_governed_execution as yd
 
         business_id = str(p.get("business_id") or "")
         if not business_id:
             raise PermissionError("business_scope_required")
+        if action in SPEND_CONTROL_ACTIONS:
+            return await self._spend_control(action, p, tenant_id, business_id)
         if action == "list_campaigns":
             accounts = [str(p["account_id"])] if p.get("account_id") else await self.business_accounts(tenant_id=tenant_id, business_id=business_id)
             if not accounts:
