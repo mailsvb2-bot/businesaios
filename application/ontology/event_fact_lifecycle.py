@@ -134,6 +134,21 @@ class EventFactLifecycleWriter:
         if not all((self._namespace, self._source, self._id_prefix)):
             raise ValueError("ontology mutation identity is required")
 
+    @staticmethod
+    def plan_event(*, fact_id: str, tenant_id: str, business_id: str, entity_id: str, fact_type: str,
+                   source: str, payload: dict[str, object], occurred_at_ms: int,
+                   observed_at_ms: int | None = None, event_metadata: dict[str, object] | None = None) -> dict[str, Any]:
+        """Construct the canonical fact without I/O, including historical import drafts.
+
+        Explicit historical IDs preserve already imported event identity. The offline
+        importer retains its existing atomic batch reservation and durable readback;
+        ordinary writes still use append_once and its canonical idempotency claim.
+        """
+        observed = int(occurred_at_ms if observed_at_ms is None else observed_at_ms)
+        return BusinessFactV1(fact_id=fact_id, tenant_id=str(tenant_id), business_id=str(business_id),
+            fact_type=str(fact_type), entity_id=str(entity_id), event_time_ms=int(occurred_at_ms),
+            observed_at_ms=observed, source=source, payload=dict(payload), **_event_metadata(event_metadata)).as_event()
+
     def _scope(self, *, tenant_id: str, business_id: str, entity_id: str, operation: str, idempotency_key: str, payload: dict[str, object]):
         key = str(idempotency_key or "").strip()
         if not key:
@@ -307,8 +322,9 @@ class EventFactLifecycleWriter:
             raise RuntimeError("ontology idempotency claim completed without durable fact")
         if decision.resolution is not IdempotencyResolution.ACCEPTED:
             raise RuntimeError(f"ontology mutation rejected: {decision.resolution.value}")
-        observed = int(occurred_at_ms if observed_at_ms is None else observed_at_ms)
-        event = BusinessFactV1(fact_id=fact_id, tenant_id=str(tenant_id), business_id=str(business_id), fact_type=str(fact_type), entity_id=str(entity_id), event_time_ms=int(occurred_at_ms), observed_at_ms=observed, source=self._source, payload=dict(payload), **metadata).as_event()
+        event = self.plan_event(fact_id=fact_id, tenant_id=tenant_id, business_id=business_id, entity_id=entity_id,
+            fact_type=fact_type, source=self._source, payload=payload, occurred_at_ms=occurred_at_ms,
+            observed_at_ms=observed_at_ms, event_metadata=metadata)
         try:
             self._events.append_event(event)
         except Exception:

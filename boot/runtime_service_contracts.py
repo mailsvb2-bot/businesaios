@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from runtime.constructor_tokens import is_valid_runtime_construction_token
@@ -77,27 +80,35 @@ class ActionExecutor(SealedType):
                 "Use canonical boot factory path."
             )
 
-    _runtime_executor: Any = field(default=None, init=False, repr=False)
-    _command_authority: Any = field(default=None, init=False, repr=False)
+    _binding: ContextVar = field(default_factory=lambda: ContextVar("runtime_action_owner_binding", default=None), init=False, repr=False)
 
-    def bind_runtime(self, *, runtime_executor: Any, command_authority: Any) -> None:
+    @contextmanager
+    def _scope(self, runtime_executor, command_authority, dispatch):
+        if self._binding.get() is not None:
+            raise RuntimeError("runtime_action_owner_binding_invalid")
+        token = self._binding.set((runtime_executor, command_authority, dispatch))
+        try:
+            yield
+        finally:
+            self._binding.reset(token)
+
+    def bind_runtime(self, *, runtime_executor: Any, command_authority: Any):
         from runtime.executor import RuntimeExecutor
 
-        if self._runtime_executor is not None or self._tenant_dispatch is not None or not isinstance(runtime_executor, RuntimeExecutor) or not callable(command_authority):
+        if not isinstance(runtime_executor, RuntimeExecutor) or not callable(command_authority):
             raise RuntimeError("runtime_action_owner_binding_invalid")
-        self._runtime_executor, self._command_authority = runtime_executor, command_authority
+        return partial(self._scope, runtime_executor, command_authority, None)
 
-    _tenant_dispatch: Any = field(default=None, init=False, repr=False)
-
-    def bind_tenant_dispatch(self, dispatch: Any) -> None:
-        if self._runtime_executor is not None or self._tenant_dispatch is not None or not callable(dispatch.execute):
+    def bind_tenant_dispatch(self, dispatch: Any):
+        if not callable(dispatch.execute):
             raise RuntimeError("runtime_action_owner_binding_invalid")
-        self._tenant_dispatch = dispatch
+        return partial(self._scope, None, None, dispatch)
 
     def execute(self, action: object) -> dict:
-        if self._tenant_dispatch is not None:
-            return self._tenant_dispatch.execute(action)
-        return execute_authenticated_runtime_action(action, executor=self._runtime_executor, authority=self._command_authority)
+        runtime_executor, command_authority, dispatch = self._binding.get() or (None, None, None)
+        if dispatch is not None:
+            return dispatch.execute(action)
+        return execute_authenticated_runtime_action(action, executor=runtime_executor, authority=command_authority)
 
 
 def execute_authenticated_runtime_action(action: object, *, executor: Any, authority: Any) -> dict:

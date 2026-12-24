@@ -627,7 +627,7 @@ def native_account_review(event_store, *, tenant_id: str, actor_id: str, arg: st
     from application.organization.account_review import review_account_consolidation
     from config.env_flags import env_bool
     from core.admin.roles_read_model import account_review_business
-    from core.safety.controls.action_budget.models import verified_primary_telegram_actor
+    from runtime.safety import verified_primary_telegram_actor
 
     unavailable = "Проверка недоступна для этого аккаунта или устарела."
     if not env_bool("BAI_WEB_TEAM_ROLES_ENABLED", False) or not verified_primary_telegram_actor(tenant_id, actor_id):

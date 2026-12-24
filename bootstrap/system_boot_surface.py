@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from adapters.api.fastapi.dependencies import FastAPIDependencyContainer
 from bootstrap.app_boot_result import AppBootResult
@@ -83,13 +83,14 @@ def build_system_boot_surface(
                 owned_event_store_stack
             )
 
+    execution_scope = None
     if any(value is not None for value in (runtime_executor, command_binding, command_authority)):
         from runtime.service_names import RuntimeServiceName
         if (runtime_executor is None or command_binding is None or not callable(command_authority)
                 or runtime_executor._runtime_infra.event_store is not resolved_shared["canonical_business_event_store"]
                 or command_binding.snapshot_store is not runtime_executor._snapshot_store):
             raise RuntimeError("runtime_command_owner_shared_store_binding_required")
-        app_boot_surface.result.runtime.registry.get(RuntimeServiceName.ACTION_EXECUTOR).bind_runtime(
+        execution_scope = app_boot_surface.result.runtime.registry.get(RuntimeServiceName.ACTION_EXECUTOR).bind_runtime(
             runtime_executor=runtime_executor, command_authority=command_authority)
         resolved_shared["authenticated_decision_command_binding"] = command_binding
     elif owned_event_store_stack is not None:
@@ -97,8 +98,15 @@ def build_system_boot_surface(
         from runtime.service_names import RuntimeServiceName
 
         dispatch = AuthenticatedTenantRuntimeDispatch(event_store=resolved_shared["canonical_business_event_store"])
-        app_boot_surface.result.runtime.registry.get(RuntimeServiceName.ACTION_EXECUTOR).bind_tenant_dispatch(dispatch)
+        execution_scope = app_boot_surface.result.runtime.registry.get(RuntimeServiceName.ACTION_EXECUTOR).bind_tenant_dispatch(dispatch)
         resolved_shared["authenticated_decision_command_binding"] = dispatch
+    if execution_scope is not None:
+        # The sovereign registry is process-wide; each HTTP app owns its own
+        # store handle. Carry that app's binding only through the existing port.
+        application = app_boot_surface.result.decision_application
+        port = replace(application.decision_execution_port, execution_scope=execution_scope)
+        result = replace(app_boot_surface.result, decision_application=replace(application, decision_execution_port=port))
+        app_boot_surface = replace(app_boot_surface, result=result)
     if resolved_shared.get("marketing_llm") is None:
         import logging
 

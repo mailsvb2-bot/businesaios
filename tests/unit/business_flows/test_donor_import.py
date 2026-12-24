@@ -935,6 +935,21 @@ def test_donor_support_import_replays_history_requeues_and_never_grants_access(t
         cases = SupportCaseRegistry(event_store=store, idempotency_store=claims)
         assert not cases.list(tenant_id="t1", business_id="target-a")
         args.apply = True
+        # Interrupt after a canonical historical support fact actually enters the
+        # same transaction as the other imported domains. Nothing may survive.
+        previous = list(store.iter_events(tenant_id="t1", start_ms=0))
+        original_append = store.append_event
+        def fail_support(event, **kwargs):
+            original_append(event, **kwargs)
+            if event.get("source") == "support_case_registry":
+                raise RuntimeError("interrupted support import")
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "append_event", fail_support)
+            with pytest.raises(RuntimeError, match="interrupted support import"):
+                tool.run(args, store=store)
+        assert list(store.iter_events(tenant_id="t1", start_ms=0)) == previous
+        assert not cases.list(tenant_id="t1", business_id="target-a")
+        assert donor.read_bytes() == before
         assert tool.run(args, store=store)["written"] == dry["facts_total"]
         assert tool.run(args, store=store)["written"] == 0
         args.target_business_id = "target-b"

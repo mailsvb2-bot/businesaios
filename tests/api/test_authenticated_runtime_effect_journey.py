@@ -125,29 +125,41 @@ def _run_full_boot():
     import httpx
 
     from bootstrap.platform_boot_surface import build_platform_boot_surface
+    from bootstrap.system_boot_surface import build_system_boot_surface
     from core.users.read_model import user_settings
     from entrypoints.api.api_key_policy import PersistentApiKeyStore
     from governance.rbac_contract import RoleId
+    from runtime.service_names import RuntimeServiceName
 
     actor = "same-actor"
     keys = PersistentApiKeyStore(pepper="isolated-proof-pepper")
     tokens = {tenant: keys.issue(tenant_id=tenant, subject=actor, actor_id=actor, roles=(RoleId.SYSTEM,))[1]
               for tenant in ("tenant-a", "tenant-b")}
+    first_surface = build_system_boot_surface()
     surface = build_platform_boot_surface()
+    first_store = first_surface.dependency_container.canonical_business_event_store()
     store = surface.dependency_container.canonical_business_event_store()
+    assert first_store is not store
+    action_owner = first_surface.result.runtime.registry.get(RuntimeServiceName.ACTION_EXECUTOR)
+    assert action_owner is surface.result.runtime.registry.get(RuntimeServiceName.ACTION_EXECUTOR)
     if os.environ.get("STORAGE_BACKEND") == "postgres":
         from runtime.platform.event_store.postgres_event_store import PostgresEventStore
         assert isinstance(store, PostgresEventStore), type(store)
     async def journey():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=surface.http_app), base_url="https://testserver") as client:
+        async with (httpx.AsyncClient(transport=httpx.ASGITransport(app=first_surface.http_app), base_url="https://testserver") as first_client,
+                    httpx.AsyncClient(transport=httpx.ASGITransport(app=surface.http_app), base_url="https://testserver") as client):
             for tenant, zone in (("tenant-a", "Europe/Moscow"), ("tenant-b", "Europe/Paris")):
                 headers = {"x-api-key": tokens[tenant], "x-tenant-id": tenant,
                            "x-action-id": "self-setting", "x-idempotency-key": "self-setting"}
                 body = {"action_type": "set_user_setting@v1", "payload": {"user_id": actor, "key": "timezone", "value": zone}}
-                result = await client.post("/actions/execute", json=body, headers=headers)
+                scoped_client = first_client if tenant == "tenant-a" else client
+                result = await scoped_client.post("/actions/execute", json=body, headers=headers)
                 assert result.status_code == 200 and result.json()["status"] == "verified", result.text
-                assert (await client.post("/actions/execute", json=body, headers=headers)).json() == result.json()
+                assert (await scoped_client.post("/actions/execute", json=body, headers=headers)).json() == result.json()
                 assert len(list(store.iter_events(tenant_id=tenant,start_ms=0,event_type="user_setting_set"))) == 1
+                if tenant == "tenant-a":
+                    assert user_settings(first_store, tenant_id=tenant, user_id=actor) == {"timezone": zone}
+                    first_surface.dependency_container.shutdown()
             # A different actor or altered payload cannot consume a verified receipt.
             _, other_token = keys.issue(tenant_id="tenant-a", subject="other-actor", actor_id="other-actor", roles=(RoleId.SYSTEM,))
             headers = {"x-api-key": other_token, "x-tenant-id": "tenant-a", "x-action-id": "self-setting", "x-idempotency-key": "self-setting"}
@@ -162,6 +174,7 @@ def _run_full_boot():
             assert user_settings(store, tenant_id="tenant-b", user_id=actor) == {"timezone":"Europe/Paris"}
             assert os.environ["TENANT_ID"] == "parent-tenant"
     asyncio.run(journey())
+    assert action_owner.execute(object())["reason"] == "runtime_effect_executor_not_bound"
     from runtime.wiring import load_archived_decision
     for tenant in ("tenant-a", "tenant-b"):
         decision_id = f"api-command:{tenant}:self-setting"

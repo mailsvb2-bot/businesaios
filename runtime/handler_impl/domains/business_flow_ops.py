@@ -29,7 +29,7 @@ from application.organization.registry import active_businesses
 from core.admin import roles_read_model as rr
 from runtime.execution.context import current_execution_business_id
 from runtime.handler_impl.core.payloads import require_mapping, required_str
-from runtime.handler_impl.domains import admin_ops, public_event_ops
+from runtime.handler_impl.domains import admin_ops, partner_ops, public_event_ops
 from runtime.handler_impl.domains import business_catalog_ops as catalog_ops
 from runtime.handler_impl.domains.admin_ops import _ads, member_businesses, render_admin_analytics
 from runtime.handlers.delivery_contract import delivery_kwargs
@@ -95,7 +95,8 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     op, arg, now = str(body.get("op") or "list"), str(body.get("arg") or "").strip(), now_ms or _now_ms()
     channel = str(body.get("channel") or "telegram")
     if op in {"referral_open", "referral_book"}:
-        return catalog_ops.partner_referral_landing(body, effects, env, event_store, op, arg, now,
+        return partner_ops.partner_referral_landing(body, effects, env, event_store, op, arg, now,
+            booking_reply=catalog_ops.booking_reply,
             send=partial(_flow_send, "bookings@v1", body, effects, env))
     try:
         if channel in {"line", "viber", "instagram", "messenger"} and op in catalog_ops.CUSTOMER_PROGRAM_OPS:
@@ -196,149 +197,9 @@ def _participant_send(body, effects, env, text, customer_id, *, event_type=None,
 
 
 def handle_partners(payload, effects, env, *, event_store):
-    """Owner partner search: add candidates, rank against goal terms (advisory, never contacts anyone)."""
-    from html import escape
-
-
-    body = require_mapping(payload or {})
-    tenant_id = required_str(body, "tenant_id")
-    op, arg = str(body.get("op") or "rank"), str(body.get("arg") or "").strip()
-    active = active_businesses(event_store, tenant_id=tenant_id)
-    scope = None
-    if active:
-        if op in {"join", "message_in", "stop"}:
-            scope = catalog_ops.partner_contact_scope(body, event_store, active, op, arg)
-        else:
-            scope = _owner_view_scope(body, event_store, tenant_id, "business_manage")
-        if not scope:
-            return send_tracked(body, effects, env, text="Партнёрский раздел недоступен для этого бизнеса.", event_type=None, event_payload=None, ok=False)
-        body["business_id"] = scope
-    facts = flow_payloads(event_store, tenant_id=tenant_id, event_type="partners@v1", business_id=scope)
-    known = pt.replay(facts)
-    try:
-        if op == "add":
-            change = pt.parse_partner(arg)
-            text = f"🤝 Партнёр добавлен: {change['name']} (всего {len(known | {change['partner_id']: None})})"
-            return send_tracked(body, effects, env, text=text, event_type="partners@v1", event_payload=change)
-    except ValueError as exc:
-        return send_tracked(body, effects, env, text=f"🤝 Не получилось: {exc}", event_type=None, event_payload=None)
-    if op in {"invite", "join", "message_in", "stop", "send", "inbox"}:
-        import secrets
-        import time
-
-        from application.business_flows import partners as dialogue
-
-        user_id = required_str(body, "user_id")
-        channel = str(body.get("channel") or "telegram").strip()
-        reply = partial(_flow_send, "partners@v1", body, effects, env)
-        try:
-            if channel != "telegram":
-                raise ValueError("partner_dialogue_telegram_only")
-            chat_id = str(body.get("source_chat_id") or "")
-            if op in {"join", "message_in", "stop"} and chat_id != user_id:
-                raise ValueError("partner_private_chat_required")
-            if op == "invite":
-                if arg not in known:
-                    raise ValueError("partner_not_found")
-                token = secrets.token_urlsafe(32)
-                fact = dialogue.invitation(arg, token, int(time.time()) + 604800)
-                return reply("🔐 Приглашение для партнёра " + escape(known[arg].name) +
-                             "\nПередайте адресату лично: /partner_join " + token +
-                             "\nТокен одноразовый, действует 7 дней.", fact)
-            if op == "join":
-                fact = dialogue.claim_invitation(facts, arg, user_id, now=int(time.time()))
-                return reply("✅ Контакт подтверждён. Напишите: /partner_message Ваш текст. Отключить: /partner_stop" if fact
-                             else "✅ Контакт уже подтверждён.", fact)
-            if op == "stop":
-                fact = dialogue.unsubscribe(facts, user_id)
-                return reply("🚫 Переписка отключена. Новые сообщения вам не отправляются." if fact
-                             else "ℹ️ Активная переписка не найдена.", fact)
-            if op == "message_in":
-                source_key = str(body.get("source_message_key") or
-                                 env.decision.correlation_id or env.decision.decision_id)
-                fact = dialogue.inbound_message(facts, user_id, arg, "telegram:" + user_id + ":" + source_key)
-                return reply("✅ Сообщение принято. Владелец увидит его в разделе партнёров." if fact
-                             else "✅ Сообщение уже учтено.", fact)
-            if op == "inbox":
-                if arg and arg not in known:
-                    raise ValueError("partner_not_found")
-                contacts = dialogue.bound_contacts(facts)
-                messages = [f for f in facts if f.get("step") in {"partner_message_in", "partner_message_out"}
-                            and (not arg or f.get("partner_id") == arg)]
-                lines = [f"{'📩' if m['step'].endswith('in') else '📤'} "
-                         f"{escape(known[m['partner_id']].name if m['partner_id'] in known else m['partner_id'])}: "
-                         f"{escape(m['text'][:350])}" for m in messages[-10:]]
-                return reply("🤝 Переписка (последние 10):\n" +
-                             ("\n".join(lines) or "Пока пусто.")[:3300] +
-                             f"\nПодключено контактов: {len(contacts)}\nОтвет: /partner_send ID | текст")
-            ref, separator, content = arg.partition("|")
-            partner_id = ref.strip()
-            if not separator:
-                raise ValueError("format: /partner_send ID | текст")
-            key = str(env.decision.correlation_id or env.decision.decision_id)
-            fact = dialogue.outbound_message(facts, partner_id, content, key)
-            if any(f.get("step") == "partner_message_out" and f.get("message_key") == key for f in facts):
-                return reply("ℹ️ Ответ уже отправлялся, повторная отправка заблокирована.")
-            recipient = dialogue.bound_contacts(facts)[partner_id]
-            # Only the existing canonical messaging effect may perform transport I/O.
-            # Recording the fact is coupled to the verified delivery receipt.
-            return send_tracked({**body, "channel": "telegram"}, effects, env,
-                                text=escape(fact["text"]), event_type="partners@v1",
-                                event_payload=fact, to_user_id=recipient)
-        except (ValueError, LookupError, PermissionError) as exc:
-            return reply(f"🤝 Не получилось: {exc}")
-    partner_markup = {"inline_keyboard": [
-        [{"text": "🤝 Список партнёров", "callback_data": "cp:partner:rank"}],
-        [{"text": "🧾 Коммерческие предложения", "callback_data": "cp:partner:quotes"}],
-        [{"text": "📩 Переписка", "callback_data": "cp:partner:inbox"}],
-        [{"text": "⬅️ Главное меню", "callback_data": "menu_main"}],
-    ]}
-    if op == "ai_draft":
-        scope = _sales_ai_scope(body, event_store, tenant_id)
-        settings = sa.scoped_settings(flow_payloads(event_store, tenant_id=tenant_id,
-            event_type="business_admin@v1"), scope) if scope is not None else {}
-        return catalog_ops.partner_ai_draft(arg, known, settings, body, effects, env,
-            send=lambda text: send_tracked(body, effects, env, text=text,
-                event_type=None, event_payload=None, reply_markup=partner_markup))
-    if op in {"quote", "quotes", "approve_quote", "reject_quote"}:
-        return catalog_ops.partner_quote_flow(
-            op, arg, facts, known, partner_markup, tenant_id=tenant_id,
-            event_store=event_store, user_id=required_str(body, "user_id"), business_id=scope,
-            done=lambda text, change, markup: send_tracked(
-                body, effects, env, text=text, event_type="partners@v1" if change else None,
-                event_payload=change, reply_markup=markup,
-            ),
-        )
-    if op in {"campaign", "ref_result"}:
-        if scope and op == "ref_result":
-            return send_tracked(body, effects, env, text="Результат считается только по фактически подтверждённой записи.", event_type=None, event_payload=None, ok=False)
-        text, ch = catalog_ops._partner_growth(pt, op, arg, tenant_id, known, facts)
-        return send_tracked(body, effects, env, text=text, event_type="partners@v1" if ch else None, event_payload=ch)
-    if op in {"status", "pitch", "ref"}:
-        text, change = pt.partner_card(known, op, arg, tenant_id, facts, scope or "",
-            flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1", business_id=scope) if scope and op == "ref" else ())
-        if scope and op == "ref":
-            text = catalog_ops.partner_referral_link(text)
-        return send_tracked(body, effects, env, text=text,
-                            event_type="partners@v1" if change else None, event_payload=change)
-    terms = [t for t in arg.replace(",", " ").split() if t]
-    fits = pt.rank(known, terms)
-    lines = [
-        f"{i}. {f.partner.name} [{f.partner.partner_id}] — {f.total:.0f}/100" + (f" ({'; '.join(f.reasons)})" if f.reasons else "")
-        for i, f in enumerate(fits, 1)
-    ]
-    head = f"🤝 Партнёры под цель «{' '.join(terms) or 'любая'}» (рекомендации, ничего не отправляется):"
-    return send_tracked(
-        body,
-        effects,
-        env,
-        text=head + "\n\n" + ("\n".join(lines) or "Список пуст: /partner_add") +
-        "\n\n📩 Переписка: /partner_inbox · Пригласить: /partner_invite ID · Ответ: /partner_send ID | текст" +
-        "\n🧾 Цены: /partner_quotes · черновик: /partner_quote ID | копейки | RUB | условия",
-        event_type=None,
-        event_payload=None,
-        reply_markup=partner_markup,
-    )
+    return partner_ops.handle_partners(payload, effects, env, event_store=event_store,
+        send_tracked=send_tracked, flow_send=_flow_send, owner_view_scope=_owner_view_scope,
+        sales_ai_scope=_sales_ai_scope)
 
 
 def handle_offer_ladder(payload, effects, env, *, event_store):
@@ -873,7 +734,7 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
         st, slots = es.replay(series), bk.replay(facts("bookings@v1"))
         tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))
         if op == "landing":
-            return public_event_ops._landing(body, effects, env, facts, slots, arg, done, tz=tz)
+            return catalog_ops._landing(body, effects, env, facts, slots, arg, done, tz=tz)
         if op == "visual_publish":
             return catalog_ops._visual_publish(body, facts, arg, done)
         if op == "visual":

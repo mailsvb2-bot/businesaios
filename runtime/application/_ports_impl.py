@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -54,6 +56,7 @@ class DecisionExecutionPort:
     """
 
     decision_core: object
+    execution_scope: Callable[[], AbstractContextManager] | None = None
 
     def __post_init__(self) -> None:
         validate_no_raw_decision_helpers(self.decision_core)
@@ -68,10 +71,11 @@ class DecisionExecutionPort:
         return self.decision_core
 
     def execute(self, envelope: object) -> Any:
-        return execute_locked_application_action(
-            owner=self.execution_owner,
-            action=envelope,
-        )
+        with self.execution_scope() if self.execution_scope is not None else nullcontext():
+            return execute_locked_application_action(
+                owner=self.execution_owner,
+                action=envelope,
+            )
 
     def execute_action(self, envelope: object) -> Any:
         """Historical method name with envelope-only semantics."""

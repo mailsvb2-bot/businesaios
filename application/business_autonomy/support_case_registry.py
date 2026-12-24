@@ -23,7 +23,7 @@ from application.business_autonomy.support_case_contract import (
     normalize_support_summary,
 )
 from application.ontology import EventFactLifecycleWriter
-from contracts.event_store import BUSINESS_FACT_EVENT_TYPE, BusinessFactV1
+from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
 from reliability.idempotency_scope import hash_scope_seed
 
 _CREATED = "support_case.created"
@@ -179,7 +179,7 @@ class SupportCaseRegistry:
                 state = claims = claim_stamp = resolved_stamp = None
                 last_ms = 0
 
-                def emit(kind, audit_id, actor, stamp, body):
+                def emit(kind, audit_id, actor, stamp, body, *, case_id):
                     assert_ts = datetime.fromisoformat(stamp)
                     if assert_ts.tzinfo is None:
                         raise ValueError("missing timezone")
@@ -187,11 +187,11 @@ class SupportCaseRegistry:
                     fact_id = "support-case-import:" + str(uuid5(NAMESPACE_URL,
                         f"{tenant_id}:{source_business_id}:{case_id}:{audit_id}"))
                     body.update(import_source="clientplatform" if kind != _REQUEUED else "migration")
-                    return BusinessFactV1(fact_id=fact_id, tenant_id=tenant_id, business_id=business_id,
-                        entity_id=case_id, event_time_ms=ms, observed_at_ms=ms,
-                        fact_type=kind, source="support_case_registry", actor_id=actor, payload=body,
-                        provenance={"source_business_id": source_business_id, "source_case_id": case_id,
-                                    "source_audit_id": audit_id if kind != _REQUEUED else None}).as_event()
+                    return EventFactLifecycleWriter.plan_event(fact_id=fact_id, tenant_id=tenant_id, business_id=business_id,
+                        entity_id=case_id, occurred_at_ms=ms, observed_at_ms=ms,
+                        fact_type=kind, source="support_case_registry", payload=body,
+                        event_metadata={"actor_id": actor, "provenance": {"source_business_id": source_business_id,
+                            "source_case_id": case_id, "source_audit_id": audit_id if kind != _REQUEUED else None}})
 
                 for index, audit in enumerate(history):
                     action, stamp = audit["event_type"], audit["created_at"]
@@ -219,7 +219,7 @@ class SupportCaseRegistry:
                         raise ValueError("invalid legacy audit actor")
                     if json.loads(audit["detail"]) != {"category": row["category"], "status": state}:
                         raise ValueError("legacy audit detail differs")
-                    draft = emit(kind, normalize_support_case_id(audit["id"]), actor, stamp, body)
+                    draft = emit(kind, normalize_support_case_id(audit["id"]), actor, stamp, body, case_id=case_id)
                     if draft["timestamp_ms"] < last_ms:
                         raise ValueError("invalid legacy audit chronology")
                     last_ms = draft["timestamp_ms"]
@@ -239,7 +239,7 @@ class SupportCaseRegistry:
                 requeued_at = previous["payload"]["payload"]["occurred_at"] if previous else _now()
                 actor = "clientplatform:platform_operator:" + claims
                 drafts.append(emit(_REQUEUED, "handoff", "clientplatform:migration", requeued_at,
-                                   dict(operator_id=actor, expected_revision=len(drafts), occurred_at=requeued_at)))
+                                   dict(operator_id=actor, expected_revision=len(drafts), occurred_at=requeued_at), case_id=case_id))
             # The entire previously imported prefix must still match. Never
             # rebind imported data or overwrite native cases/changes.
             for index, event in enumerate(existing[:len(drafts)]):

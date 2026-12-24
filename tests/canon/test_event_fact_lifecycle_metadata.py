@@ -1,7 +1,7 @@
 import pytest
 
 from application.ontology import EventFactLifecycleWriter
-from contracts.event_store import canonical_business_event_contract
+from contracts.event_store import BusinessFactV1, canonical_business_event_contract
 from reliability import InMemoryIdempotencyStore
 from runtime.platform.event_store.memory_event_store import MemoryEventStore
 
@@ -120,3 +120,24 @@ def test_native_business_event_fails_closed_without_versioned_business_scope() -
     event["payload"] = {"schema_version": 2, "metadata": {"tenant_id": "tenant-1"}}
     with pytest.raises(ValueError, match="business_id"):
         canonical_business_event_contract(event)
+
+
+def test_pure_historical_plan_preserves_exact_legacy_fact_and_does_not_write() -> None:
+    writer, events = _writer()
+    payload = {"operator_id": "clientplatform:platform_operator:42", "nested": {"revision": 2}}
+    provenance = {"source_business_id": "donor", "source_audit_id": "audit-1"}
+    common = dict(fact_id="support-case-import:abc", tenant_id="tenant", business_id="business",
+                  entity_id="case", fact_type="support_case.claimed", source="support_case_registry", payload=payload)
+    expected = BusinessFactV1(**common, event_time_ms=12, observed_at_ms=34,
+                              actor_id="legacy-operator", provenance=provenance).as_event()
+    plan = writer.plan_event(**common, occurred_at_ms=12, observed_at_ms=34,
+                            event_metadata={"actor_id": "legacy-operator", "provenance": provenance})
+    assert plan == expected == writer.plan_event(**common, occurred_at_ms=12, observed_at_ms=34,
+                                                event_metadata={"actor_id": "legacy-operator", "provenance": provenance})
+    assert len(events) == 0
+    payload["nested"]["revision"] = 3
+    provenance["source_audit_id"] = "different"
+    assert plan == expected  # caller mutation cannot change a preflighted batch event
+    with pytest.raises(ValueError, match="unsupported canonical event metadata"):
+        writer.plan_event(**common, occurred_at_ms=12, event_metadata={"provider_secret": "never"})
+    assert len(events) == 0

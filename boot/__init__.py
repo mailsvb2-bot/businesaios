@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import importlib
 
-from shared.alias_modules import install_lazy_module_aliases
-
 Any = object
 CANON_BOOT_PACKAGE_API = True
 CANON_LEGACY_BOOTSTRAP_PACKAGE_SHIM = True
@@ -129,7 +127,7 @@ def __dir__() -> list[str]:
 
 
 def _install_compat_aliases() -> None:
-    install_lazy_module_aliases(__name__, _COMPAT_ALIAS_MAP)
+    _load_attr("shared.alias_modules", "install_lazy_module_aliases")(__name__, _COMPAT_ALIAS_MAP)
 
 
 _install_compat_aliases()
