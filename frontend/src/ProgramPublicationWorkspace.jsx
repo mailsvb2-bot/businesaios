@@ -14,12 +14,23 @@ const KINDS = [
 const LESSON_MATERIALS = String(import.meta.env.VITE_BAI_PROGRAM_LESSON_MATERIALS || "").trim().toLowerCase() === "true";
 const MATERIAL_KINDS = KINDS.filter(([kind]) => kind !== "audio");
 const newMaterial = () => ({ editor_id: crypto.randomUUID(), title: "", content_kind: "video", content_ref: "" });
+const canonicalTitle = (value) => value.trim().replace(/\s+/gu, " ");
 const lessonPayload = (item) => {
-  const base = { title: item.title.trim(), content_kind: item.content_kind, content_ref: item.content_ref.trim() };
+  const base = { title: canonicalTitle(item.title), content_kind: item.content_kind, content_ref: item.content_ref.trim() };
   const materials = (item.materials || []).filter((row) => row.title.trim() || row.content_ref.trim())
-    .map((row) => ({ title: row.title.trim(), content_kind: row.content_kind, content_ref: row.content_ref.trim() }));
+    .map((row) => ({ title: canonicalTitle(row.title), content_kind: row.content_kind, content_ref: row.content_ref.trim() }));
   return LESSON_MATERIALS && materials.length ? { ...base, materials } : base;
 };
+
+// The server receipt must prove exact ordered content, not merely the number of lessons.
+function matchesProgramContent(actual, expected) {
+  return Array.isArray(actual) && actual.length === expected.length && expected.every((item, index) => {
+    const row = actual[index];
+    return row?.position === index + 1 && row.title === item.title &&
+      row.content_kind === item.content_kind && row.content_ref === item.content_ref &&
+      matchesProgramContent(row.materials ?? [], item.materials ?? []);
+  });
+}
 
 // P2-43: learner -> lesson -> send -> check result; approval IDs stay server-side (default OFF).
 const SIMPLE_LESSON_SEND = String(import.meta.env.VITE_BAI_SIMPLE_LESSON_SEND || "").trim().toLowerCase() === "true";
@@ -486,7 +497,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
       return;
     }
     const payload = {
-      title: title.trim(),
+      title: canonicalTitle(title),
       lessons: lessons.map(lessonPayload),
       ...(!editingDraft ? { access_mode: accessMode } : {}),
     };
@@ -512,8 +523,8 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
         }, headers);
       if (!published || published.tenant_id !== tenantId ||
           published.business_id !== businessId || published.status !== "active" || (published.access_mode ?? "free") !== accessMode ||
-          published.title !== payload.title || !Array.isArray(published.lessons) ||
-          published.lessons.length !== payload.lessons.length || !published.id) {
+          published.title !== payload.title || !matchesProgramContent(published.lessons, payload.lessons) ||
+          (editingDraft && (published.id !== editingDraft.id || published.revision !== editingDraft.revision + 1)) || !published.id) {
         throw new Error("Сервер не подтвердил публикацию; повтор сохранит номер операции.");
       }
       ++catalogGeneration.current;
@@ -582,7 +593,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
       setError("Укажите и название, и материал каждого добавленного урока.");
       return;
     }
-    const payload = { title: title.trim(), lessons: selected };
+    const payload = { title: canonicalTitle(title), lessons: selected };
     const signature = JSON.stringify(payload);
     const requestSignature = (editingDraft?.id || "new") + ":" + accessMode + ":" + signature;
     if (!draftPending.current || draftPending.current.signature !== requestSignature) {
@@ -604,8 +615,9 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
         }, headers);
       if (saved?.tenant_id !== tenantId || saved?.business_id !== businessId ||
           saved?.status !== "draft" || (saved.access_mode ?? "free") !== accessMode || saved?.title !== payload.title ||
-          !Array.isArray(saved?.lessons) || saved.lessons.length !== payload.lessons.length ||
-          !Number.isInteger(saved?.revision) || saved.revision < 1 || !saved.id) {
+          !matchesProgramContent(saved?.lessons, payload.lessons) ||
+          saved.revision !== (editingDraft ? editingDraft.revision + 1 : 1) ||
+          (editingDraft && saved.id !== editingDraft.id) || !saved.id) {
         throw new Error("Сервер не подтвердил сохранение черновика.");
       }
       ++catalogGeneration.current;

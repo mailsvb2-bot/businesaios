@@ -734,13 +734,14 @@
         "application/partner/registry.py",
         "application/business_flows/retention.py",
         "runtime/handler_impl/domains/business_catalog_ops.py",
-        "tests/unit/business_flows/test_retention.py"
+        "tests/unit/business_flows/test_retention.py",
+        "tests/integration/api/test_partner_referral_native_journey.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "mapped",
       "pr472_claimed_runtime_dependency_removed": false,
       "integration_missing_evidence": [
-        "paid-customer cohort and deduplicated lead journey implemented; referral and live migrated cohort parity still required"
+        "paid-customer cohort and deduplicated lead journey implemented; isolated Telegram referral opening, CRM lead and accepted booking verified; other native channels and live migrated cohort parity still required"
       ]
     },
     {
@@ -861,7 +862,8 @@
       "canonical_owner": "runtime.handler_impl.domains.business_flow_ops",
       "source_of_truth": "event_store:partners@v1",
       "evidence": [
-        "partners@v1"
+        "partners@v1",
+        "tests/integration/api/test_partner_referral_native_journey.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": null,

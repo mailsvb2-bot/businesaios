@@ -261,7 +261,7 @@ def register_business_workspace_program_routes(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except RuntimeError as exc:
             if str(exc) in {"program_revision_conflict", "program_idempotency_conflict",
-                            "program_draft_not_editable"} or str(exc).startswith("ontology transition rejected:"):
+                            "program_draft_not_editable", "program_materials_editor_disabled"} or str(exc).startswith("ontology transition rejected:"):
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             raise
 

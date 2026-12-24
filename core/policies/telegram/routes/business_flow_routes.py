@@ -98,13 +98,21 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
 }
 
 
+def _referral_source(ctx):
+    session = getattr(ctx.state, "session", None) or {}
+    return {"source_chat_id": str(session.get("messaging_chat_id") or session.get("telegram_chat_id") or session.get("chat_id") or "")[:120], "channel": str(session.get("channel") or "telegram")}
+
 def booking_deeplink(ctx, user_id, args, route):
+    if args.startswith("cpg_"):
+        return propose("bookings@v1", {"user_id": user_id, "op": "referral_open", "arg": args[:64], **trusted_sales_business_scope(ctx, owner=False), **_referral_source(ctx), **route})
     promo = args.startswith("cpa_")
     return propose("bookings@v1", {"user_id": user_id, "op": "promo_open" if promo else "channel_verify",
                                   "arg": args[:64 if promo else 200], **trusted_sales_business_scope(ctx, owner=False), **route})
 
 
 def booking_callback(ctx, user_id, data, route, ack):
+    if match := re.fullmatch(r"bk:ref:([a-f0-9]{12}):([a-f0-9]{20})", data):
+        return propose("bookings@v1", {"user_id": user_id, "op": "referral_book", "arg": f"cpg_{match[1]}:{match[2]}", **trusted_sales_business_scope(ctx, owner=False), **_referral_source(ctx), **route, **ack})
     # Same scoped customer ingress and execution action as the booking menu.
     # The enrollment is only a selection, never an identity credential.
     if match := re.fullmatch(r"bk:programs:([0-9]{1,6})", data):
@@ -212,7 +220,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
             "business_ops_summary@v1",
             {"user_id": user_id, "op": "cockpit", "arg": f"cpm:customers:{q}" if q else "cpm:customers"},
         )
-    if ctx.cmd == "/start" and args.startswith(("cpa_", "ecv_")):
+    if ctx.cmd == "/start" and args.startswith(("cpa_", "ecv_", "cpg_")):
         return booking_deeplink(ctx, user_id, args, booking_route)
     if ctx.cmd == "/delete_my_data" and session.get("channel") not in (None, "", "telegram"):
         return None  # External identities require verified account linkage before erasure.
@@ -232,6 +240,8 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
         return None  # Reject rather than silently truncate public keys or rights.
     scoped = op.startswith(("ad_", "xp_", "post")) or op in {"adproject", "approvals", "approve", "reject", "revoke"}
     scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or scoped else {}
+    if action in {"partners@v1", "offer_ladder@v1"}:
+        scope = trusted_sales_business_scope(ctx, owner=owner_only)
     if action == "bookings@v1":  # P5-7: owner ops may use the stored selection; customer ops verified ingress only
         scope = trusted_sales_business_scope(ctx, owner=owner_only or op == "home_owner")
         scope.update(booking_route)

@@ -60,7 +60,9 @@ def _content(kind_value: object, ref_value: object, *, allow_audio: bool = True)
     kind = _required(kind_value, "content_kind", maximum=16).lower()
     if kind not in _CONTENT_KINDS or (kind == "audio" and not allow_audio):
         raise ValueError("program_content_kind_invalid")
-    ref = _required(ref_value, "content_ref", maximum=2048)
+    ref = ref_value.strip() if isinstance(ref_value, str) else ""
+    if not ref or len(ref) > 2048 or any(ord(char) < 32 for char in ref):
+        raise ValueError("program_content_ref_invalid")
     if kind == "link":
         parsed = urlsplit(ref)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
@@ -349,6 +351,8 @@ class ProgramPublicationRegistry:
             raise RuntimeError("program_draft_not_editable")
         if row["revision"] != expected_revision:
             raise RuntimeError("program_revision_conflict")
+        if action == "save" and not _materials_enabled() and any(item.get("materials") for item in row["lessons"]):
+            raise RuntimeError("program_materials_editor_disabled")
         if action == "publish" and not row["lessons"]:
             raise ValueError("program_lessons_count_invalid")
         self._writer.append_transition_once(

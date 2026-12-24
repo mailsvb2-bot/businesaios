@@ -102,7 +102,7 @@ def bookings_business_scope_required() -> bool:
 
 def scoped_flow_events() -> tuple[str, ...]:
     """Tag new sales and booking facts with a selected business; read gating remains independently controlled."""
-    return ("sales_pipeline@v1", "bookings@v1")
+    return ("sales_pipeline@v1", "bookings@v1", "partners@v1", "offer_ladder@v1")
 
 
 def bookings_facts(payloads: list[dict[str, Any]], *, business_id: str, strict_scope: bool = False) -> list[dict[str, Any]]:

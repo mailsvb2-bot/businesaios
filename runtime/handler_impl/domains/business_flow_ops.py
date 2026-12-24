@@ -94,6 +94,9 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     tenant_id, user_id = required_str(body, "tenant_id"), required_str(body, "user_id")
     op, arg, now = str(body.get("op") or "list"), str(body.get("arg") or "").strip(), now_ms or _now_ms()
     channel = str(body.get("channel") or "telegram")
+    if op in {"referral_open", "referral_book"}:
+        return catalog_ops.partner_referral_landing(body, effects, env, event_store, op, arg, now,
+            send=partial(_flow_send, "bookings@v1", body, effects, env))
     try:
         if channel in {"line", "viber", "instagram", "messenger"} and op in catalog_ops.CUSTOMER_PROGRAM_OPS:
             if not (projection.bookings_business_scope_required() and body.get("business_id") and body.get("provider_account_id")):
@@ -200,7 +203,17 @@ def handle_partners(payload, effects, env, *, event_store):
     body = require_mapping(payload or {})
     tenant_id = required_str(body, "tenant_id")
     op, arg = str(body.get("op") or "rank"), str(body.get("arg") or "").strip()
-    facts = flow_payloads(event_store, tenant_id=tenant_id, event_type="partners@v1")
+    active = active_businesses(event_store, tenant_id=tenant_id)
+    scope = None
+    if active:
+        if op in {"join", "message_in", "stop"}:
+            scope = catalog_ops.partner_contact_scope(body, event_store, active, op, arg)
+        else:
+            scope = _owner_view_scope(body, event_store, tenant_id, "business_manage")
+        if not scope:
+            return send_tracked(body, effects, env, text="Партнёрский раздел недоступен для этого бизнеса.", event_type=None, event_payload=None, ok=False)
+        body["business_id"] = scope
+    facts = flow_payloads(event_store, tenant_id=tenant_id, event_type="partners@v1", business_id=scope)
     known = pt.replay(facts)
     try:
         if op == "add":
@@ -290,17 +303,22 @@ def handle_partners(payload, effects, env, *, event_store):
     if op in {"quote", "quotes", "approve_quote", "reject_quote"}:
         return catalog_ops.partner_quote_flow(
             op, arg, facts, known, partner_markup, tenant_id=tenant_id,
-            event_store=event_store, user_id=required_str(body, "user_id"),
+            event_store=event_store, user_id=required_str(body, "user_id"), business_id=scope,
             done=lambda text, change, markup: send_tracked(
                 body, effects, env, text=text, event_type="partners@v1" if change else None,
                 event_payload=change, reply_markup=markup,
             ),
         )
     if op in {"campaign", "ref_result"}:
-        text, ch = catalog_ops._partner_growth(pt, op, arg, tenant_id, known, flow_payloads(event_store, tenant_id=tenant_id, event_type="partners@v1"))
+        if scope and op == "ref_result":
+            return send_tracked(body, effects, env, text="Результат считается только по фактически подтверждённой записи.", event_type=None, event_payload=None, ok=False)
+        text, ch = catalog_ops._partner_growth(pt, op, arg, tenant_id, known, facts)
         return send_tracked(body, effects, env, text=text, event_type="partners@v1" if ch else None, event_payload=ch)
     if op in {"status", "pitch", "ref"}:
-        text, change = pt.partner_card(known, op, arg, tenant_id, facts)
+        text, change = pt.partner_card(known, op, arg, tenant_id, facts, scope or "",
+            flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1", business_id=scope) if scope and op == "ref" else ())
+        if scope and op == "ref":
+            text = catalog_ops.partner_referral_link(text)
         return send_tracked(body, effects, env, text=text,
                             event_type="partners@v1" if change else None, event_payload=change)
     terms = [t for t in arg.replace(",", " ").split() if t]
@@ -329,7 +347,12 @@ def handle_offer_ladder(payload, effects, env, *, event_store):
     body = require_mapping(payload or {})
     tenant_id = required_str(body, "tenant_id")
     op, arg = str(body.get("op") or "show"), str(body.get("arg") or "").strip()
-    steps, _ = ld.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="offer_ladder@v1"))
+    scope = _owner_view_scope(body, event_store, tenant_id, "business_manage") if active_businesses(event_store, tenant_id=tenant_id) else None
+    if not scope and active_businesses(event_store, tenant_id=tenant_id):
+        return send_tracked(body, effects, env, text="Раздел недоступен для этого бизнеса.", event_type=None, event_payload=None, ok=False)
+    if scope:
+        body["business_id"] = scope
+    steps, _ = ld.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="offer_ladder@v1", business_id=scope))
     try:
         if op == "add":
             change = ld.parse_step(arg, position=len(steps) + 1)
@@ -593,14 +616,11 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
         except (RuntimeError, ValueError):
             text, markup = "🔔 Настройки не сохранены. Попробуйте ещё раз.", None
     elif op == "programs":
-        actor, scope = required_str(body, "user_id"), str(body.get("business_id") or "")
-        allowed = member_businesses(event_store, tenant_id=tenant_id, actor=actor)
-        if not scope and len(allowed) == 1:
-            scope = body["business_id"] = next(iter(allowed))
-        if (scope not in allowed or current_execution_business_id() not in ("", None, scope)
-                or not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="business_manage")):
-            return done("Выберите доступный бизнес через /sales_business.")
-        text, markup = catalog_ops.program_screen(body, arg, event_store=event_store, actor=actor, scope=scope,
+        scope = _owner_view_scope(body, event_store, tenant_id, "business_manage")
+        if not scope or scope not in active_businesses(event_store, tenant_id=tenant_id):
+            return send_tracked(body, effects, env, text="Выберите доступный бизнес через /sales_business.", event_type=None, event_payload=None, ok=False, reason="forbidden")
+        body["business_id"] = scope
+        text, markup = catalog_ops.program_screen(body, arg, event_store=event_store, actor=required_str(body, "user_id"), scope=scope,
             decision_id=env.decision.decision_id)
     else:
         text = None
@@ -629,6 +649,12 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
     try:
         if op == "setting":
             key = arg.partition("=")[0].strip().casefold()
+            if key.startswith(pt.PARTNER_BUDGET_KEY_PREFIX) and active_businesses(event_store, tenant_id=tenant_id):
+                scope = _owner_view_scope(body, event_store, tenant_id, "business_manage")
+                if not scope:
+                    return done("Выберите доступный бизнес через /sales_business.")
+                ch = ad.set_setting(st, arg)
+                return done(f"⚙️ {ch['key']} = {ch['value']}", {**ch, "business_id": scope})
             if key in sa.SALES_AI_SETTINGS or "=" not in arg:
                 scope = _sales_ai_scope(body, event_store, tenant_id)
                 settings = sa.scoped_settings(admin_facts, scope) if scope is not None else {}
@@ -645,6 +671,11 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
                 st = ad.replay([p for p in admin_facts if p.get("key") != "offer_url" or p.get("business_id") == scope])
             if "=" not in arg:
                 visible = {**{k: v for k, v in st.settings.items() if k not in sa.SALES_AI_SETTINGS}, **settings}
+                if active_businesses(event_store, tenant_id=tenant_id):
+                    budget_scope = _owner_view_scope(body, event_store, tenant_id, "business_manage")
+                    visible = {k: v for k, v in visible.items() if not k.startswith(pt.PARTNER_BUDGET_KEY_PREFIX)}
+                    if budget_scope:
+                        visible.update({k: v for k, v in ad.replay([p for p in admin_facts if p.get("business_id") == budget_scope]).settings.items() if k.startswith(pt.PARTNER_BUDGET_KEY_PREFIX)})
                 return done("\n".join(f"{k} = {v}" for k, v in sorted(visible.items())) or "⚙️ Настроек пока нет.")
             ch = ad.set_setting(st, arg)
             if ch["key"] == "offer_url" and body.get("business_id"):

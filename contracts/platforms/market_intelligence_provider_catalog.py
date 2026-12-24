@@ -41,6 +41,21 @@ class ProviderCatalogEntry:
     metadata: Mapping[str, Any] | None = None
 
 
+MARKET_INTELLIGENCE_ACTION_TO_FAMILY: dict[str, str] = {
+    'sync_marketplace_catalog': 'marketplace',
+    'sync_ads_library': 'ads_library',
+    'sync_competitor_analytics': 'competitor_analytics',
+    'sync_search_intelligence': 'search_intelligence',
+    'sync_professional_discussions': 'professional_network',
+    'sync_content_publications': 'content_platform',
+    'sync_app_store_intelligence': 'app_store',
+    'sync_review_intelligence': 'review_platform',
+    'crawl_competitor_landing': 'landing_intelligence',
+    'sync_video_platform': 'video_platform',
+    'sync_ads_spy_intelligence': 'ads_spy',
+    'sync_newsletter_intelligence': 'newsletter_intelligence',
+}
+
 FAMILY_OPERATIONS: dict[str, tuple[str, ...]] = {
     "marketplace": ("sync_catalog", "fetch_listing", "fetch_reviews", "fetch_pricing", "fetch_images"),
     "ads_library": ("sync_ads", "fetch_creative", "fetch_landing_url", "fetch_engagement"),
@@ -142,6 +157,7 @@ def operations_for_family(source_family: str) -> tuple[str, ...]:
 __all__ = [
     "CANON_MARKET_INTELLIGENCE_PROVIDER_CATALOG",
     "FAMILY_OPERATIONS",
+    "MARKET_INTELLIGENCE_ACTION_TO_FAMILY",
     "PROVIDER_ALIASES",
     "PROVIDER_CATALOG",
     "PROVIDER_FAMILY_MAP",
