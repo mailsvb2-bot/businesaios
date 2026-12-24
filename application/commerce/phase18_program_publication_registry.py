@@ -15,6 +15,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 
 from application.business_autonomy.provider_catalog import MESSAGING_CHANNEL_PROVIDER_KEYS
 from application.business_autonomy.provider_messaging_binding import PRIVATE_PROGRAM_RECIPIENTS
+from application.business_flows import media_library
 from application.ontology import EventFactLifecycleWriter
 from contracts.customer import CustomerIdentityStatus, CustomerNotFound, CustomerStatus
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
@@ -67,6 +68,8 @@ def _content(kind_value: object, ref_value: object, *, allow_audio: bool = True)
         parsed = urlsplit(ref)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
             raise ValueError("program_link_https_required")
+    if ref.startswith("media:") and (kind in {"link", "text", "task"} or not media_library.is_reference(ref)):
+        raise ValueError("program_content_ref_invalid")
     return kind, ref
 
 
@@ -789,6 +792,10 @@ class ProgramPublicationRegistry:
             if item["content_kind"] == "text":
                 continue
             ref = item["content_ref"]
+            if media_library.is_reference(ref):
+                if media_library.links_ready():
+                    continue
+                return False
             try:
                 url = urlsplit(ref)
                 if (url.scheme != "https" or not url.hostname or "@" in url.netloc or url.port == 0
@@ -848,11 +855,18 @@ class ProgramPublicationRegistry:
             f"businessaios:lesson-message:{tenant_id}:{business_id}:"
             f"{program['id']}:{enrollment['id']}:{lesson_position}",
         ).hex
+
+        def content(index: int, item: dict[str, object]) -> object:
+            if not media_library.is_reference(item["content_ref"]):
+                return item["content_ref"]
+            return media_library.lesson_link(tenant_id=tenant_id, business_id=business_id, enrollment_id=enrollment["id"],
+                                             position=lesson_position, index=index)
+
         message = (
             f'Программа: {program["title"]}\n'
             f'Урок {lesson_position}: {lesson["title"]}\n'
-            f'{lesson["content_ref"]}\n'
-            + "".join(f'{item["title"]}: {item["content_ref"]}\n' for item in materials)
+            f'{content(0, lesson)}\n'
+            + "".join(f'{item["title"]}: {content(index, item)}\n' for index, item in enumerate(materials, 1))
             + f'Код материала: {lesson_marker}'
         )
         if channel in PRIVATE_PROGRAM_RECIPIENTS:
@@ -868,6 +882,28 @@ class ProgramPublicationRegistry:
             "status": "requires_owner_review_and_approval",
             "next_boundary": "/actions/execute",
         }
+
+    def lesson_file(self, *, tenant_id: str, business_id: str, enrollment_id: str, position: int, index: int, signature: str) -> tuple[str, str]:
+        """(reference, title) behind a personal link. The customer and the paid access are checked again on every request."""
+        if not media_library.lesson_link_valid(signature, tenant_id=tenant_id, business_id=business_id, enrollment_id=enrollment_id,
+                                               position=position, index=index):
+            raise PermissionError("program_file_link_invalid")
+        rows = [row for row in self._enrollments(tenant_id=tenant_id, business_id=business_id) if row["id"] == enrollment_id]
+        if len(rows) != 1:
+            raise KeyError("program_enrollment_not_found")
+        scope = dict(tenant_id=tenant_id, business_id=business_id, program_id=rows[0]["program_id"])
+        self._active_customer(tenant_id, business_id, rows[0]["customer_id"])
+        self._require_program_access(**scope, customer_id=rows[0]["customer_id"], enrollment=rows[0])
+        lesson = next((item for item in self.get(**scope)["lessons"] if item["position"] == position), None)
+        items = [] if lesson is None else [lesson, *(lesson.get("materials") or [])]
+        if not 0 <= index < len(items) or not media_library.is_reference(items[index]["content_ref"]):
+            raise KeyError("program_lesson_not_found")
+        return items[index]["content_ref"], items[index]["title"]
+
+    def media_references(self, *, tenant_id: str, business_id: str) -> set[str]:
+        """Stored files still used by any program of the business, archived ones included."""
+        return {item["content_ref"] for row in self._records(tenant_id=tenant_id, business_id=business_id) for lesson in row["lessons"]
+                for item in (lesson, *(lesson.get("materials") or [])) if media_library.is_reference(item["content_ref"])}
 
     def get_enrollment(
         self, *, tenant_id: str, business_id: str, program_id: str,

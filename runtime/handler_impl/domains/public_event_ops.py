@@ -7,6 +7,7 @@ effect ``ensure_customer_identity``; reminder links are issued only for CRM-proj
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -14,6 +15,8 @@ from typing import Any
 from application.business_flows import ad_media as am
 from application.business_flows import event_series as es
 from application.business_flows import visual_creatives as vc
+
+LOGGER = logging.getLogger(__name__)
 
 OWNER_EVENTS = frozenset({"pub_set_offer", "pub_limits", "pub_message", "pub_send", "pub_notices", "pub_create", "pub_list", "pub_live", "pub_target", "pub_schedule", "pub_session_set", "pub_session_remove", "pub_cancel", "pub_cancel_yes"})
 PUB_OPS = OWNER_EVENTS | {"pub_offer", "pub_offers", "pub_allow", "pub_revoke", "pub_register", "pub_links", "pub_verify", "pub_room", "pub_leave", "pub_leave_yes"}
@@ -357,19 +360,47 @@ def _ids(body: dict[str, Any], env: Any) -> dict[str, str]:
             "tenant_id": str(body["tenant_id"])}
 
 
+def _owner_reference(value: str) -> bool:
+    """A stored file, an https address or a Telegram file id. Never a path on the server: it would be read and sent out."""
+    from urllib.parse import urlsplit
+
+    from application.business_flows.media_library import is_reference
+
+    ref = str(value or "")
+    if is_reference(ref):
+        return True
+    if any(c.isspace() or ord(c) < 32 for c in ref) or not 0 < len(ref) <= 2048 or "\\" in ref:
+        return False
+    if "/" not in ref and "." not in ref and ":" not in ref:
+        return True
+    url = urlsplit(ref)
+    return url.scheme == "https" and bool(url.hostname) and url.port != 0 and "@" not in url.netloc
+
+
+def participant_visual(body: dict[str, Any], effects: Any, env: Any, message: dict[str, Any]) -> None:
+    """The picture goes right before its text. The text is the message itself, so a failed picture never holds it back."""
+    send, ref, peer = getattr(effects, "send_photo", None), str(message.get("visual") or ""), str(message["to"])
+    if not ref or not callable(send) or not peer.isdecimal() or not _owner_reference(ref):
+        return
+    try:
+        out = send(**_ids(body, env), business_id=str(body.get("business_id") or body["tenant_id"]), user_id=peer, path=ref, caption=None, channel="telegram")
+    except (OSError, RuntimeError, ValueError):
+        LOGGER.warning("event visual was not sent", exc_info=True, extra={"key": message["key"]})
+        return
+    if not isinstance(out, dict) or not out.get("ok"):
+        LOGGER.warning("event visual was not sent", extra={"key": message["key"], "error": str((out or {}).get("meta") or "")[:200]})
+
+
 def _asset_send(body, effects, env, done, asset, caption, ids):
     """Owner preview of a stored visual. The photo effect is executor-owned and a dry run until the flag is on."""
     if asset is None:
         raise ValueError("визуал не найден: /event_asset ev | stage | slot | image | ref")
-    if asset["kind"] != "image":
-        from urllib.parse import urlsplit
-        ref = asset["media_reference"]
-        url = urlsplit(ref)
-        if (url.scheme == "https" and url.hostname and url.port != 0 and "@" not in url.netloc and "\\" not in ref
-                and not any(c.isspace() or ord(c) < 32 for c in ref) and len(ref) <= 2048):
-            return done(f"🎬 Предпросмотр видео · ревизия {asset['revision']}\n{ref}")
-        return done("ℹ️ Видео хранится как ссылка; отправка видеофайла в чат не подключена (нет исполнителя send_video). "
-                    "Создать ролик: /event_video событие | описание.")
+    ref = str(asset["media_reference"])
+    if asset["source"] != "generated" and not _owner_reference(ref):
+        return done("ℹ️ Этот визуал сохранён в старом виде. Пришлите файл с подписью /event_asset код | этап | место.")
+    if asset["kind"] != "image" and not ref.startswith("media:"):
+        return done(f"🎬 Предпросмотр видео · ревизия {asset['revision']}\n{ref}" if ref.startswith("https://") else
+                    "ℹ️ Пришлите ролик с подписью /event_asset код | этап | место. Создать ролик: /event_video событие | описание.")
     send = getattr(effects, "send_photo", None)
     if send is None:
         return done("🔒 Отправка фото недоступна в этом исполнителе.")
@@ -381,7 +412,7 @@ def _asset_send(body, effects, env, done, asset, caption, ids):
         return done("⚠️ Фото не отправлено: " + str((out or {}).get("reason") or "ошибка доставки"))
     if out.get("status") == "dry_run":
         return done("🔒 Отправка фото выключена (BAI_PHOTO_DELIVERY_ENABLED): показал бы это изображение, но ничего не ушло.")
-    return done("🖼 Изображение отправлено.")
+    return done("🖼 Изображение отправлено." if asset["kind"] == "image" else "🎬 Ролик отправлен.")
 
 
 def _gen_submit(gens, member, rid, now_ms, put, send):
@@ -676,7 +707,7 @@ def _adproject_op(arg, *, body, effects, env, facts, done, now_ms, put):
     if verb == "show":
         rows = [[(label, f"eap:p:{v.id}:{v.revision}:{fmt}") for label, fmt in group] for group in (
             (("Квадрат", "square"), ("Лента", "feed")), (("История", "story"), ("Горизонтальный", "landscape"))
-        )] if v.kind == "image" and v.source_job_id else []
+        )] + [[("🖼 В объявление", f"eap:ad:{v.id}")]] if v.kind == "image" and v.source_job_id else []
         hint = "Предпросмотр без публикации" if rows else f"Источник из студии — /adproject bind {v.id} | код задачи"
         return put(f"🎨 Проект {v.id}: {v.status}, r{v.revision}, источник: {v.source_job_id or '—'}\n{v.headline}\n{v.body}\n"
                    f"{v.cta} · {v.layout} · {v.font_preset} · {' '.join(v.brand().values())}\n"
@@ -803,8 +834,19 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
             p = _parts(arg, 3)
             ev, stage, slot = p[:3]
             if op == "asset_set":
+                if attachment := body.get("attachment"):
+                    from runtime.handler_impl.domains.user_ops import store_owner_media, sweep_media
+
+                    es.get_asset(st, ev, stage, slot)
+                    if stage not in es.CONTENT_STAGES or len(p) != 3:
+                        raise ValueError("подпись к файлу: /event_asset код | этап | место")
+                    kept = store_owner_media(body, effects, env, business_id=business or tenant, attachment=attachment)
+                    p += [kept["kind"], kept["reference"]]
+                    sweep_media(event_store, tenant_id=tenant, business_id=business or tenant)
                 if len(p) < 5:
-                    raise ValueError("формат: /event_asset ev | stage | slot | image|video | ссылка_на_файл")
+                    raise ValueError("пришлите файл с подписью /event_asset код | этап | место или укажите ссылку: … | image|video | https://…")
+                if not _owner_reference(p[4]):
+                    raise ValueError("нужен файл с подписью или ссылка https://")
                 a, fs = es.set_asset_reference(st, event_id=ev, stage=stage, slot_key=slot, kind=p[3],
                                                media_reference=p[4], source="owner")
                 return put(f"🖼 Визуал сохранён (ревизия {a['revision']}).", fs)
@@ -814,7 +856,8 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
             return _asset_send(body, effects, env, done, a, None, _ids(body, env))
         if op == "content_mode":  # ev | stage | text|text_with_image|text_in_image
             ev, stage, mode = _parts(arg, 3)[:3]
-            if mode == "text_with_video" and vc.video_generation_mode() != "motion":
+            own_clip = any(k[:2] == (ev, stage) and a["kind"] == "video" for k, a in st.assets.items())
+            if mode == "text_with_video" and not own_clip and vc.video_generation_mode() != "motion":
                 raise ValueError(f"видео выключено: включите {vc.VIDEO_ENV} (только российский провайдер yandexart_motion)")
             ch = es.set_content_mode(ev, stage, mode)
             hint = f"\n/event_visual_prep {ev} | {stage} | m1 | Заголовок | Текст" if mode in {"text_with_image", "text_in_image"} else ""

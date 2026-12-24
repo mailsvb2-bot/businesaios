@@ -119,33 +119,33 @@ def _facts(flow, step):
 
 
 def test_asset_set_show_replace_queues_cleanup(flow) -> None:
-    assert "Визуал сохранён (ревизия 1)" in _run(flow, "asset_set", "e1 | warmup | k1 | image | /m/a.png")
+    assert "Визуал сохранён (ревизия 1)" in _run(flow, "asset_set", "e1 | warmup | k1 | image | https://cdn.example.org/a.png")
     assert "ревизия 1" in _run(flow, "asset_show", "e1 | warmup | k1")
-    assert "ревизия 2" in _run(flow, "asset_set", "e1 | warmup | k1 | image | /m/b.png")
-    assert _facts(flow, "batch")[0]["facts"][1] == {"step": "media_cleanup_queued", "reference": "/m/a.png",
+    assert "ревизия 2" in _run(flow, "asset_set", "e1 | warmup | k1 | image | https://cdn.example.org/b.png")
+    assert _facts(flow, "batch")[0]["facts"][1] == {"step": "media_cleanup_queued", "reference": "https://cdn.example.org/a.png",
                                                     "reason": "superseded_event_content_asset"}
     assert "ревизия 2" in _run(flow, "asset_show", "e1 | warmup | k1")  # batch facts replay
-    assert "Не получилось" in _run(flow, "asset_set", "e1 | nope | k1 | image | /m/a.png")
-    assert "Не получилось" in _run(flow, "asset_set", "e1 | warmup | k1 | gif | /m/a.png")
+    assert "Не получилось" in _run(flow, "asset_set", "e1 | nope | k1 | image | https://cdn.example.org/a.png")
+    assert "Не получилось" in _run(flow, "asset_set", "e1 | warmup | k1 | gif | https://cdn.example.org/a.png")
 
 
 def test_asset_send_is_dry_run_without_flag_and_executor_call_with_flag(flow, monkeypatch) -> None:
     calls = []
     flow.effects.send_photo = lambda **kw: calls.append(kw) or {"ok": True, "status": "dry_run"}
-    _run(flow, "asset_set", "e1 | warmup | k1 | image | /m/a.png")
+    _run(flow, "asset_set", "e1 | warmup | k1 | image | https://cdn.example.org/a.png")
     assert "ничего не ушло" in _run(flow, "asset_send", "e1 | warmup | k1")
-    assert calls[0]["path"] == "/m/a.png" and calls[0]["user_id"] == "u1" and calls[0]["decision_id"] == "d"
+    assert calls[0]["path"] == "https://cdn.example.org/a.png" and calls[0]["user_id"] == "u1" and calls[0]["decision_id"] == "d"
     flow.effects.send_photo = lambda **kw: {"ok": True, "status": "sent"}
     assert "отправлено" in _run(flow, "asset_send", "e1 | warmup | k1")
     flow.effects.send_photo = lambda **kw: {"ok": False, "reason": "TELEGRAM_BOT_TOKEN_MISSING"}
     assert "не отправлено" in _run(flow, "asset_send", "e1 | warmup | k1")
     assert "Не получилось" in _run(flow, "asset_send", "e1 | warmup | nokey")
-    _run(flow, "asset_set", "e1 | warmup | kv | video | /m/v.mp4")
-    assert "Видео хранится как ссылка" in _run(flow, "asset_send", "e1 | warmup | kv")
+    _run(flow, "asset_set", "e1 | warmup | kv | video | file_id_of_a_clip")
+    assert "Пришлите ролик" in _run(flow, "asset_send", "e1 | warmup | kv")
 
 
 def test_asset_send_without_photo_effect_is_closed(flow) -> None:
-    _run(flow, "asset_set", "e1 | warmup | k1 | image | /m/a.png")
+    _run(flow, "asset_set", "e1 | warmup | k1 | image | https://cdn.example.org/a.png")
     assert "недоступна" in _run(flow, "asset_send", "e1 | warmup | k1")
 
 

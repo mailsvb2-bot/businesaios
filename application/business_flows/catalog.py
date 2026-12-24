@@ -465,6 +465,8 @@ def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id)
     """Owner catalogue UI. Revisions and all mutations belong to ProgramPublicationRegistry."""
     from hashlib import sha256
 
+    from application.business_flows.media_library import is_reference, links_ready
+
     scope = dict(tenant_id=tenant_id, business_id=business_id)
     key = sha256(f"{decision_id}|{arg}".encode()).hexdigest()
     write = dict(**scope, actor_id=actor, idempotency_key=key)
@@ -506,7 +508,7 @@ def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id)
                     back = [("К программе", f"prg:open:{ref}")]
                     if verb == "remove":
                         return f"Удалить урок «{item['title']}»?", [[("Удалить", f"prg:delete:{ref}:{index+1}"), ("Отмена", f"prg:view:{ref}:{index+1}")]]
-                    text = f"{index+1}. {item['title']}\n{item['content_kind']}\n{item['content_ref']}"
+                    text = f"{index+1}. {item['title']}\n{item['content_kind']}\n{'📎 загруженный файл' if is_reference(item['content_ref']) else item['content_ref']}"
                     for material in item.get("materials", []):
                         text += f"\n+ {material['position']}. {material['title'][:45]} ({material['content_kind']})"
                     moves = [("Назад", "view", index), ("Далее", "view", index+2)]
@@ -564,14 +566,17 @@ def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id)
         text += "\n🔒 Платная программа. Для зачисления требуется подтверждённый доступ."
     blocked = [str(x["position"]) for x in lessons if not programs.supports_lesson_message(x)]
     if blocked:
-        text += "\n⚠️ Для отправки нужен текст или HTTPS-ссылка на каждый материал. Не поддерживается доставка уроков " + ", ".join(blocked)
+        text += "\n⚠️ Для отправки нужен текст, HTTPS-ссылка или файл на каждый материал. Не поддерживается доставка уроков " + ", ".join(blocked)
+        if not links_ready():
+            text += "\nВыдача загруженных файлов не настроена оператором (PUBLIC_BASE_URL и BAI_MEDIA_LINK_SECRET)."
     if lessons and row["status"] != "archived":
         nav.insert(0, [("Открыть уроки", f"prg:view:{row['id']}:{row.get('revision', 1)}:1")])
     if row["status"] != "draft":
         return text + ("\nВ архиве" if row["status"] == "archived" else "\nОпубликовано в каталоге. Рассылка не запускалась."), nav
     ref = f"{row['id']} {row['revision']}"
     text += (f"\nЧерновик · /programs add {ref} | Урок | text | Содержание"
-             f"\n/programs rename {ref} | Название\nВиды материалов — text, link, video, image, document, task, mixed, audio.")
+             f"\n/programs rename {ref} | Название\nВиды материалов — text, link, video, image, document, task, mixed, audio."
+             f"\n📎 Файл до 20 МБ — пришлите его с подписью /programs add {ref} | Название")
     if lessons:
         text += f"\n/programs edit {ref} | 1 | Урок | link | https://example.org\n/programs remove {ref} | 1"
     actions = ([("Опубликовать", "publish")] if lessons else []) + [("В архив", "archive")]

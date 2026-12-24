@@ -145,6 +145,10 @@ def _world_state_from_update(
         product_name=env_str("PRODUCT_NAME", "BusinesAIOS"),
         timezone=env_str("SYSTEM_TZ", "Europe/Amsterdam"),
     )
+    from application.business_flows import media_library
+
+    # The caption is already the text of the event. Customer bots and edited messages never bring a file in.
+    attachment = media_library.telegram_attachment(update.get("message")) if customer_route is None else None
     timestamp_ms = int(event.timestamp_ms or 0) or _now_ms()
     state = messaging_event_to_world_state(event)
 
@@ -162,6 +166,7 @@ def _world_state_from_update(
         "is_callback": bool(callback),
         "callback_data": str(callback.get("data") or "") if callback else "",
         "callback_query_id": str(callback.get("id")) if callback.get("id") is not None else None,
+        **({"attachment": attachment, "attachment_help": media_library.HOW_TO} if attachment else {}),
     }
     meta = {
         **dict(state.meta or {}),

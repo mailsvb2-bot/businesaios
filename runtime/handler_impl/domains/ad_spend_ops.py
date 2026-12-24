@@ -289,7 +289,37 @@ def spend_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
     raise ValueError("unknown op")
 
 
-def _direct_ad_op(body, effects, env, drafts, approvals, op, arg, context=lambda: ([], [])):
+def _ad_file(body, effects, env, source, own_facts):
+    """Stage the picture or clip for the cabinet: the attached file, a finished studio image, a layout or an ordered clip."""
+    from runtime.handler_impl.domains.public_event_ops import _poll_job
+    from runtime.handler_impl.domains.user_ops import store_owner_media
+
+    business, member = str(body["business_id"]), str(body["user_id"])
+    if body.get("attachment"):
+        return store_owner_media(body, effects, env, business_id=business, attachment=body["attachment"], target="ads")
+    word, _, ref = source.partition(":")
+    if word not in {"gen", "layout", "video"} or not ref:
+        return None
+    from application.business_flows import ad_media as am
+    from application.business_flows import event_series as es
+
+    facts = es.expand(own_facts())
+    extra: dict[str, Any] = {}
+    if word == "gen":
+        job_id = vc.gen_get(vc.gen_replay(facts), member, ref).source_job_id
+    elif word == "layout":
+        project = am.get_project(am.eap_replay(facts), member, ref)
+        job_id, extra = project.source_job_id, {"render_preview": (project, "square")}
+    else:
+        job_id = next((str(p.get("job_id")) for p in facts if p.get("job_id") == ref and p.get("step") == "video_generation_requested" and not p.get("dry_run")), "")
+    kind = "video" if word == "video" else "image"
+    job = _poll_job(effects, body, env, job_id, kind)
+    if job["status"] != "succeeded" or not job["asset_ready"]:
+        raise ValueError("файл ещё не готов: повторите позже")
+    return store_owner_media(body, effects, env, business_id=business, visual_job_id=job_id, visual_kind=kind, target="ads", **extra)
+
+
+def _direct_ad_op(body, effects, env, drafts, approvals, op, arg, context=lambda: ([], []), visuals=list):
     """Route cabinet reads and writes through the existing guarded ads runtime."""
     from application.business_flows import ad_proposals as ap
     from application.business_flows.projection import stable_id
@@ -355,10 +385,12 @@ def _direct_ad_op(body, effects, env, drafts, approvals, op, arg, context=lambda
             d, video = ap.by_ref(drafts, ref), None
             if d.target is None:
                 raise ValueError("сначала выберите кампанию и группу: /ad_target")
+            if staged := _ad_file(body, effects, env, sha, visuals):
+                sha = staged["sha256"]
             video = d.video if d.video and d.video["sha256"] and sha in {"", d.video["sha256"]} else None
             if video is None:
                 if not sha:
-                    raise ValueError("формат: /ad_video КОД | sha256 загруженного ролика")
+                    raise ValueError("пришлите ролик с подписью /ad_video КОД или укажите готовый: /ad_video КОД | video:номер задания")
                 video = {"sha256": sha, "account_id": d.target["account_id"],
                          **read("upload_video", {"account_id": d.target["account_id"], "sha256": sha}, key=f"advid:{sha}")}
             fact = {"step": "ad_video_checked", "draft_id": d.draft_id, **{k: str(video.get(k) or "") for k in ("sha256", "account_id", "video_id", "creative_id")}}
@@ -370,11 +402,15 @@ def _direct_ad_op(body, effects, env, drafts, approvals, op, arg, context=lambda
             fact |= {"creative_id": str(res.get("creative_id") or ""), "attached": res["attached"] is True}
             return ("🎬 Ролик прикреплён к объявлению, кабинет подтвердил." if fact["attached"] else
                     f"⏳ Яндекс ещё обрабатывает ролик. Повторите /ad_video {d.draft_id}"), fact
-        if op == "ad_creative":  # N | sha256 | content_type (staged by the owner's upload)
+        if op == "ad_creative":  # N + picture | N | gen:заявка | N | layout:проект | N | sha256 | content_type (staged through the web page)
             ref, sha, ctype = ([x.strip() for x in arg.split("|")] + ["", ""])[:3]
             d = ap.by_ref(drafts, ref)
             if d.target is None:
                 raise ValueError("сначала выберите кампанию и группу: /ad_target")
+            if staged := _ad_file(body, effects, env, sha, visuals):
+                sha, ctype = staged["sha256"], staged["content_type"]
+            if not sha:
+                raise ValueError("пришлите картинку с подписью /ad_creative КОД или укажите готовую: /ad_creative КОД | gen:заявка")
             res = read("upload_image", {"account_id": d.target["account_id"], "sha256": sha}, key=f"adimg:{sha}")
             return "🖼 Изображение загружено в кабинет и подтверждено чтением.", ap.creative_fact(d, res, ctype)
         d = ap.by_ref(drafts, arg)
@@ -397,7 +433,7 @@ def _direct_ad_op(body, effects, env, drafts, approvals, op, arg, context=lambda
         return f"⚠️ {exc}", None
 
 
-def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None, flows=None):
+def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None, flows=None, visuals=None):
     """Governed ad proposals (moved from business_catalog_ops next to _direct_ad_op, line cap): drafts, exact-cap consent via approvals, publish gated by connector truth."""
     from application.business_flows import ad_proposals as ap
     from interfaces.ads.registry import CONNECTORS
@@ -405,6 +441,11 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None
     from runtime.platform.config.env_flags import env_str
     business = str(body.get("business_id") or "")
     drafts = ap.replay(facts_, business_id=business)
+    if business and op == "ad_creative" and arg.startswith("layout:"):  # the layout already knows its draft
+        from application.business_flows import ad_media as am
+        from application.business_flows import event_series as es
+
+        arg = f"{am.get_project(am.eap_replay(es.expand((visuals or list)())), str(body['user_id']), arg[7:]).publication_job_id} | {arg}"
     if business and op in {"ad_consent", "ad_edit", "ad_stats", "ad_target", "ad_creative", "ad_video", "ad_status", "ad_publish"} and arg.partition("|")[0].strip() not in drafts:
         raise ValueError("укажите код черновика из /ads")
     if op == "ad_draft":
@@ -425,7 +466,7 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None
     managed = [p for p in ap.business_facts(facts_, business) if p.get("step") == "ad_managed_campaign"]
     if (op in {"ad_targets", "ad_campaign", "ad_target", "ad_creative", "ad_video", "ad_report", "ad_status", "ad_publish"} and per_connection_readiness_enabled()
             and effects is not None and (op != "ad_report" or aa.report_plan(drafts, managed))):  # P4-1: Direct per-connection path in this same executor op
-        return done(*_direct_ad_op(body, effects, env, drafts, st.approvals, op, arg, lambda: (managed, list(sl_replay().leads.values()))))
+        return done(*_direct_ad_op(body, effects, env, drafts, st.approvals, op, arg, lambda: (managed, list(sl_replay().leads.values())), visuals or list))
     if op in {"ad_stats", "ad_report"}:
         if op == "ad_stats":
             return done("📈 Статистика записана. /ad_report", aa.record(drafts, arg))

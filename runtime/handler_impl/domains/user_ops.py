@@ -361,3 +361,37 @@ def platform_resources(body, effects, env, *, event_store, done):
     fact = {"step": pr.STEP, "state": state, "pending": left[-20:]}
     changed = fact != {key: saved.get(key) for key in fact}
     return done("", fact if changed else None)
+
+
+MEDIA_REFUSALS = {
+    "media_too_large": "Файл больше 20 МБ: Telegram не отдаёт такие файлы ботам. Выложите его на Яндекс Диск и пришлите ссылку.",
+    "media_type_unsupported": "Такой тип файла не принимается. Подойдут JPG, PNG, WEBP, GIF, MP4, MOV, WEBM, MP3, OGG, M4A, WAV, PDF, TXT, EPUB, Word, Excel и PowerPoint.",
+    "telegram_file_unavailable": "Telegram не отдал файл. Пришлите его ещё раз.",
+    "ad_cabinet_not_connected": "Рекламный кабинет не подключён: загружать некуда.",
+    "creative_image_invalid": "Кабинет принимает картинки JPG, PNG, GIF и ролики MP4, MOV, WEBM.",
+}
+
+
+def store_owner_media(body, effects, env, *, business_id, **source):
+    """The owner's file, or a finished render, fetched and kept by the executor. A refusal is a text for the person."""
+    receive = getattr(effects, "receive_media", None)
+    if not callable(receive):
+        raise ValueError("Приём файлов в этом исполнителе недоступен.")
+    try:
+        return receive(tenant_id=required_str(body, "tenant_id"), business_id=business_id, user_id=required_str(body, "user_id"),
+                       decision_id=str(env.decision.decision_id), correlation_id=str(env.decision.correlation_id), **source)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(MEDIA_REFUSALS.get(str(exc), "Файл не сохранён. Пришлите его ещё раз.")) from exc
+
+
+def sweep_media(event_store, *, tenant_id, business_id):
+    """Delete stored files that neither a lesson nor an event visual uses any more."""
+    from application.business_flows import event_series as es
+    from application.business_flows import media_library
+    from application.business_flows.projection import flow_payloads
+    from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
+
+    used = ProgramPublicationRegistry(event_store=event_store, idempotency_store=None).media_references(tenant_id=tenant_id, business_id=business_id)
+    assets = es.replay(es.expand(flow_payloads(event_store, tenant_id=tenant_id, event_type="event_series@v1"))).assets
+    used |= {a["media_reference"] for a in assets.values()}
+    return media_library.prune(used, tenant_id=tenant_id, business_id=business_id)

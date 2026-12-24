@@ -181,6 +181,8 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if re.fullmatch(r"eap:p:[a-f0-9-]{36}:[0-9]{1,9}:(square|feed|story|landscape)", data) and has_permission(ctx, "business_manage"):
         return propose("event_series@v1", {"user_id": user_id, "op": "adproject", "arg": "preview " + data[6:].replace(":", " | "),
                                            **trusted_sales_business_scope(ctx), **ack})
+    if re.fullmatch(r"eap:ad:[a-f0-9-]{36}", data) and has_permission(ctx, "business_manage"):
+        return propose("business_admin@v1", {"user_id": user_id, "op": "ad_creative", "arg": "layout:" + data[7:], **trusted_sales_business_scope(ctx), **ack})
     if re.fullmatch(r"eap:(create:addraft_[a-f0-9]{16}|show:[a-f0-9-]{36}|list:[0-9]{1,6})", data) and has_permission(ctx, "business_manage"):
         return propose("event_series@v1", {"user_id": user_id, "op": "adproject", "arg": data[4:].replace(":", " "),
                                            **trusted_sales_business_scope(ctx), **ack})
@@ -245,6 +247,8 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
         return None  # External identities require verified account linkage before erasure.
     route = BUSINESS_FLOW_COMMANDS.get(str(ctx.cmd or ""))
     if route is None:
+        if session.get("attachment") and not ctx.cmd and not str(session.get("text") or "").strip() and has_permission(ctx, "business_manage"):
+            return propose("send_message@v1", {"user_id": user_id, "text": str(session.get("attachment_help") or "")[:1000]})
         return None
     action, op, owner_only = route
     if op == "home" and has_permission(ctx, "business_read"):
@@ -277,8 +281,9 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
                        "source_message_key": str(session.get("transport_message_id") or session.get("telegram_update_id") or "")[:120],
                        "source_chat_id": str(session.get("messaging_chat_id") or session.get("telegram_chat_id") or session.get("chat_id") or "")[:120]}
                       if action == "partners@v1" and op in {"join", "message_in", "stop", "send", "invite", "inbox"} else {})
+    attached = {"attachment": dict(session["attachment"])} if session.get("attachment") and op in {"programs", "ad_creative", "ad_video", "asset_set"} else {}
     return propose(action, {"user_id": user_id, "op": op, "arg": str(ctx.args or "").strip()[:cap],
-                            **scope, **partner_source})
+                            **scope, **partner_source, **attached})
 
 
 # --- «Продажи» as buttons (P1-16/20) ---

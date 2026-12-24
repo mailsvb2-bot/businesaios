@@ -518,7 +518,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
             return send_tracked(body, effects, env, text="Выберите доступный бизнес через /sales_business.", event_type=None, event_payload=None, ok=False, reason="forbidden")
         body["business_id"] = scope
         text, markup = catalog_ops.program_screen(body, arg, event_store=event_store, actor=required_str(body, "user_id"), scope=scope,
-            decision_id=env.decision.decision_id)
+            env=env, effects=effects)
     else:
         text = None
     if text is not None:
@@ -667,7 +667,8 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
             return _ads(body, lambda text, change=None: done(text, {**change, "business_id": scope} if change and scope else change),
                         st, op, arg, admin_facts, lambda: sl.replay(flow_payloads(event_store, tenant_id=tenant_id,
                             business_id=scope or None, event_type="sales_pipeline@v1")), effects=effects, env=env,
-                        flows=lambda: catalog_ops.trial_flows(event_store, tenant_id, scope or None))
+                        flows=lambda: catalog_ops.trial_flows(event_store, tenant_id, scope or None),
+                        visuals=lambda: flow_payloads(event_store, tenant_id=tenant_id, business_id=scope or None, event_type="event_series@v1"))
         if op == "audit":
             return done( "🧾 Журнал действий владельца\n" + "\n".join(ad.audit_lines(admin_facts, limit=int(arg) if arg.isdigit() else 20)) )
         if op.startswith("post"):
@@ -781,7 +782,7 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
             return gate
         scope = body["business_id"] if projection.bookings_business_scope_required() else None
         series = facts("event_series@v1")
-        st, slots = es.replay(series), bk.replay(facts("bookings@v1"))
+        st, slots = es.replay(es.expand(series)), bk.replay(facts("bookings@v1"))
         tz = business_timezone(event_store, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""))
         if op == "landing":
             return catalog_ops._landing(body, effects, env, facts, slots, arg, done, tz=tz)
@@ -850,6 +851,7 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
             sent = 0
             for m in due:
                 receipt = {"step": "series_sent", "key": m["key"], "kind": m["kind"]}
+                public_event_ops.participant_visual(body, effects, env, m)
                 out = _participant_send(body, effects, env, m["text"], m["to"], event_type="event_series@v1", event_payload=receipt)
                 sent += bool((out or {}).get("ok"))
             note = "" if offer else "\n(Продажные письма выключены: задайте /setting offer_url = https://…)"

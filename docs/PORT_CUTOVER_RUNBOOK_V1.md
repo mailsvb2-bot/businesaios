@@ -14,6 +14,7 @@
 | `BUSINESAIOS_UCR_GATEWAY_TIMEOUT_SEC`, `_MAX_RESPONSE_BYTES` | лимиты | interfaces/ucr/gateway.py |
 | `BUSINESAIOS_UCR_GATEWAY_URL` для своего моста | `http://127.0.0.1:8098` (контейнер из `deploy/gateways.compose.yml`, профиль `ucr`) | gateways/ucr_sidecar |
 | `BUSINESAIOS_MAX_CA_FILE` | путь к `deploy/certs/russian_trusted_root_ca.crt` | runtime/business_autonomy/provider_transport_bindings.py |
+| `BAI_MEDIA_LINK_SECRET` | Секрет не короче 32 знаков для личных ссылок на файлы уроков. Нужен и боту, и API, одинаковый. Вместе с `PUBLIC_BASE_URL` (https) включает выдачу файлов; пусто — урок с загруженным файлом не отправляется. Смена секрета отключает старые ссылки | application/business_flows/media_library.py |
 | `BAI_RESOURCE_ALERT_CHAT_IDS` | Чаты Telegram через запятую, куда идут предупреждения о лимитах генерации, сбоях сервисов и балансе Яндекса. Пусто — монитор выключен. Нужны также `BAI_BUSINESS_AUTOMATION_ENABLED=1` и `VISUAL_GATEWAY_URL`. Команда `/resources` работает и без этого, только для администратора платформы | runtime/integration/business_automation_loop.py |
 | `BAI_RESOURCE_WATCH_INTERVAL_S` | Как часто проверять ресурсы, секунд. По умолчанию 300, не чаще 60 | runtime/integration/business_automation_loop.py |
 | `BAI_BALANCE_ALERT_THRESHOLDS` | Пороги баланса Yandex Cloud для предупреждений, по умолчанию `5000,2000,1000,500,100,0` | runtime/handler_impl/domains/user_ops.py |

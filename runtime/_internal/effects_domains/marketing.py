@@ -309,6 +309,42 @@ class MarketingEffectsMixin:
                 out[part] = {"error": code if code.startswith("visual_gateway_") else f"visual_gateway_{type(exc).__name__}"}
         return out
 
+    def receive_media(self, *, tenant_id, business_id, user_id, decision_id, correlation_id, attachment=None, visual_job_id="",
+                      render_preview=None, visual_kind="image", target="library") -> dict[str, Any]:
+        """Fetch one owner file (from Telegram or a finished render) and keep it: for lessons and events, or staged for the ad cabinet."""
+        from application.business_flows import media_library as lib
+
+        assert_called_from_executor()
+        tenant = self._visual_tenant(tenant_id, "receive_media")
+        decision, correlation, user = _visual_identity(decision_id=decision_id, correlation_id=correlation_id, user_id=user_id)
+        business = str(business_id or "").strip()
+        if not business or bool(attachment) == bool(visual_job_id) or target not in {"library", "ads"}:
+            raise ValueError("media_request_invalid")
+        source = dict(attachment or {})
+        if attachment:
+            from runtime._internal.effects_clients.telegram_client import TelegramClient
+
+            if int(source.get("size") or 0) > lib.MAX_BYTES:
+                raise ValueError("media_too_large")
+            data = TelegramClient(transport=self.http_transport).download_file(str(source.get("file_id") or ""), limit=lib.MAX_BYTES)
+        else:
+            from runtime._internal.effects_clients.visual_gateway_client import visual_image_bytes
+
+            data = visual_image_bytes(visual_job_id, tenant, self.http_transport, render_preview, kind="video" if visual_kind == "video" else "image")
+        ext = lib.extension(data, name=str(source.get("name") or ""), mime=str(source.get("mime") or ""), sent_as=str(source.get("sent_as") or "video"))
+        if target == "ads":
+            from runtime.ads.connector_wiring import registered_ad_provider_transport
+
+            transport = registered_ad_provider_transport(tenant)
+            if transport is None:
+                raise RuntimeError("ad_cabinet_not_connected")
+            stored = transport.stage_creative(tenant_id=tenant, business_id=business, data=data, content_type=lib.TYPES[ext][0])
+        else:
+            stored = lib.store(data, ext, tenant_id=tenant, business_id=business)
+        self.event_log.emit(event_type="media_received", source="runtime_effects", user_id=user, decision_id=decision, correlation_id=correlation,
+                            payload={"tenant_id": tenant, "business_id": business, "target": target, "content_type": lib.TYPES[ext][0], "size": len(data)})
+        return {"ok": True, **stored}
+
     def _record_variant(self, event_type: str, *, decision_id: str, correlation_id: str, user_id: str, step_key: str, variant: str) -> dict[str, bool]:
         assert_called_from_executor()
         self.event_log.emit(event_type=event_type, source="marketing", user_id=str(user_id), decision_id=str(decision_id), correlation_id=str(correlation_id), payload={"step_key": str(step_key), "variant": str(variant)})

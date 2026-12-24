@@ -101,7 +101,8 @@ def _catalog(done, op, arg, facts_, now=None, *, tz, tz_write=None):
     return done(cg.offerings_text(c))
 
 
-def program_screen(body, arg, *, event_store, actor, scope, decision_id):
+def program_screen(body, arg, *, event_store, actor, scope, env, effects=None):
+    from application.business_flows import media_library
     from application.business_flows.cockpit import markup
     from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
     from bootstrap.bootstrap_config_surface import build_bootstrap_config_surface
@@ -110,9 +111,18 @@ def program_screen(body, arg, *, event_store, actor, scope, decision_id):
     # Telegram and HTTP must contend on the same revision claim.
     claims = SQLiteIdempotencyStore(build_bootstrap_config_surface().api_idempotency_path)
     programs = ProgramPublicationRegistry(event_store=event_store, idempotency_store=claims)
+    if attachment := body.get("attachment"):
+        from runtime.handler_impl.domains.user_ops import store_owner_media, sweep_media
+        try:
+            media_library.program_argument(arg, {"kind": "document", "reference": "-"}, name=str(attachment.get("name") or ""))  # refuse a wrong caption first
+            arg = media_library.program_argument(arg, store_owner_media(body, effects, env, business_id=scope, attachment=attachment),
+                                                 name=str(attachment.get("name") or ""))
+        except ValueError as exc:
+            return f"📎 {exc}", None
+        sweep_media(event_store, tenant_id=body["tenant_id"], business_id=scope)
     try:
         text, rows = cg.program_editor(programs, arg, tenant_id=body["tenant_id"], business_id=scope,
-                                       actor=actor, decision_id=decision_id)
+                                       actor=actor, decision_id=env.decision.decision_id)
     except (ValueError, KeyError, RuntimeError):
         return "Проверьте поля и версию программы. Обновите список через /programs.", None
     return text, markup(rows)

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import FileResponse
 
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
+from application.business_flows import media_library
 from application.commerce.phase18_program_lesson_delivery import reconcile_program_lesson_provider_acceptance
 from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry, lesson_continuation
 
@@ -20,6 +22,22 @@ def register_business_workspace_program_routes(
         if not actor_id:
             raise HTTPException(status_code=403, detail="program_actor_required")
         return tenant_id, business_id, actor_id
+
+    @router.get("/program-files/{enrollment_id}/{position}/{index}", tags=["public-site"], response_class=FileResponse, response_model=None)
+    def program_file(enrollment_id: str, position: int, index: int, t: str = "", b: str = "", s: str = "") -> Response:
+        """A lesson file by the personal link from the approved message. No sign-in: the signature and live access decide."""
+        try:
+            reference, title = programs.lesson_file(tenant_id=t, business_id=b, enrollment_id=enrollment_id, position=position, index=index, signature=s)
+            path = media_library.path_of(reference, tenant_id=t, business_id=b)
+        except (PermissionError, KeyError, ValueError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail="program_file_not_found") from exc
+        except RuntimeError as exc:  # access revoked or its authority unavailable
+            raise HTTPException(status_code=403, detail="program_file_access_denied") from exc
+        kind = media_library.TYPES[path.suffix[1:]][1]
+        return FileResponse(path, media_type=media_library.content_type(reference), filename=title[:80].replace("/", "-") + path.suffix,
+                            content_disposition_type="attachment" if kind == "document" else "inline",
+                            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+                                     "X-Robots-Tag": "noindex", "Content-Security-Policy": "default-src 'none'; media-src 'self'; img-src 'self'; sandbox"})
 
     @router.get("/business-workspace/programs", tags=["business-workspace"])
     async def list_programs(request: Request, limit: int = 50):

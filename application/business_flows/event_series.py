@@ -165,6 +165,8 @@ def previews(st: State) -> list[str]:
             text, src = _template(st, "followup", segment, stage)
             rows.append(
                 f"followup {segment} {stage} (+{offset // HOUR_MS} ч, {SEGMENT_LABEL[segment]}) [{src}]: {text}")
+    rows.append("📎 Картинка или ролик к сообщению — пришлите файл с подписью /event_asset all | warmup | warmup-1 "
+                "или /event_asset all | post_event_followup | no_show-1, затем включите: /event_content all | warmup | text_with_image")
     return rows
 
 
@@ -201,6 +203,12 @@ def segment_of(st: State, slot: Any) -> str | None:
     return {"attended": "attended_unpaid", "no_show": "no_show"}.get(status or "")
 
 
+def _message_visual(find: Any, st: State, slot_id: str, slot_key: str) -> dict[str, str]:
+    """The owner's picture or clip for this message: of one meeting, or ``all`` for the whole series."""
+    asset = find(st, event_id=slot_id, slot_key=slot_key) or find(st, event_id="all", slot_key=slot_key)
+    return {"visual": asset[1]} if asset else {}
+
+
 def due_messages(st: State, slots: dict[str, Any], *, now_ms: int, offer_url: str = "") -> list[dict[str, Any]]:
     """Every message whose time has come, not yet sent; each carries its idempotent key."""
     out: list[dict[str, Any]] = []
@@ -212,7 +220,8 @@ def due_messages(st: State, slots: dict[str, Any], *, now_ms: int, offer_url: st
             key = stable_id("warm", slot.slot_id, slot.customer_id, days)
             if at <= now_ms < slot.starts_at_ms and key not in st.sent:
                 text = _template(st, "warmup", "all", i)[0].format(title=slot.title, days=_days(days))
-                out.append({"key": key, "to": slot.customer_id, "kind": "warmup", "text": text})
+                out.append({"key": key, "to": slot.customer_id, "kind": "warmup", "text": text,
+                            **_message_visual(active_warmup_visual_asset, st, slot.slot_id, f"warmup-{i}")})
         segment = segment_of(st, slot)
         if not segment or not followup_allowed(st, segment) or not offer_url or not st.consent.get(slot.customer_id):
             continue
@@ -222,7 +231,8 @@ def due_messages(st: State, slots: dict[str, Any], *, now_ms: int, offer_url: st
             if at <= now_ms <= at + GRACE_MS and key not in st.sent:
                 text = _template(st, "followup", segment, stage)[0].format(title=slot.title, offer=offer_url)
                 out.append({"key": key, "to": slot.customer_id, "kind": "followup",
-                        "text": text + "\n\nОтписаться: /offers_off"})
+                        "text": text + "\n\nОтписаться: /offers_off",
+                        **_message_visual(active_followup_visual_asset, st, slot.slot_id, f"{segment}-{stage}")})
                 break  # one follow-up per participant per run
     return out
 

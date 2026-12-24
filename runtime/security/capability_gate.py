@@ -85,6 +85,9 @@ class GuardedEffectsPort(EffectsPort):
     def read_platform_resources(self, **kwargs):
         return self._forward("read_platform_resources", **kwargs)
 
+    def receive_media(self, **kwargs):
+        return self._forward("receive_media", **kwargs)
+
     def generate_visual_creative(self, **kwargs):  # type: ignore[override]
         return self._forward("generate_visual_creative", **kwargs)
 
