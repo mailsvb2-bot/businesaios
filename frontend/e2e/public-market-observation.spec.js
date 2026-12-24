@@ -22,7 +22,28 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   const owner = await ownerResponse.json();
   let requests = 0;
   let firstKey = null;
+  let qualificationAttempts = 0;
+  let storedCandidate = null;
   if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") {
+    await page.route("**/api/business-workspace/discovery/public-market-candidates", async route => {
+      if (route.request().method() === "GET") return route.fulfill({ json: {
+        tenant_id: owner.tenant_id, business_id: owner.business_id, candidates: storedCandidate ? [storedCandidate] : []
+      }});
+      const body = route.request().postDataJSON();
+      expect(route.request().headers()["x-api-key"]).toBe(owner.owner_session.api_key);
+      expect(body).toEqual({ query: "appointment scheduling", observation_key: firstKey,
+        observation_id: "verified-source-2", source_url: "https://github.com/example/appointments",
+        confirmed_research_candidate: true, research_focus: "customer_need" });
+      qualificationAttempts++;
+      storedCandidate = {opportunity: {tenant_id: owner.tenant_id, business_id: owner.business_id,
+        opportunity_id: "synthetic-market-research", source_kind: "public_repository_activity",
+        stage_key: "research_candidate", lifecycle_status: "active", expected_value_minor: null, currency: null},
+        source: {ingress: "public_market_owner_qualification", owner_confirmed: true, query: body.query,
+          observation_id: body.observation_id, url: body.source_url, research_focus: body.research_focus, title: "example/appointments",
+          observed_at: "2026-12-23T21:00:00Z"}};
+      if (qualificationAttempts === 1) return route.abort("connectionreset");
+      return route.fulfill({json: storedCandidate});
+    });
     await page.route("**/api/business-workspace/discovery/public-market-observations", async route => {
       const request = route.request();
       const body = request.postDataJSON();
@@ -74,8 +95,22 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   await expect(card.getByText("Подтверждённое наблюдение · GitHub")).toBeVisible();
   await expect(card.getByRole("link", { name: "example/appointments" })).toHaveAttribute("href", "https://github.com/example/appointments");
   await expect(card.getByText(/Звёзды: 12 · форки: 3/)).toBeVisible();
+  const qualification = card.getByRole("button", {name: "Сохранить для проверки"});
+  await expect(qualification).toBeDisabled();
+  await card.getByLabel("Цель проверки").selectOption("customer_need");
+  await qualification.click();
+  if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") {
+    await expect(card.getByRole("alert")).toContainText("Сохранение не подтверждено");
+    await qualification.click();
+  }
+  await expect(card.getByText("Сохранённые темы для проверки")).toBeVisible();
+  await expect(card.getByText(/Проверка потребности клиентов · appointment scheduling/)).toBeVisible();
+  await expect(card.getByText(/не лиды и не прогноз выручки/)).toBeVisible();
+  await expect(qualification).toBeDisabled();
+  if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") expect(qualificationAttempts).toBe(2);
   await input.fill("empty public project");
-  await expect(card.getByRole("link", { name: "example/appointments" })).toHaveCount(0);
+  await expect(card.getByText("Подтверждённое наблюдение · GitHub")).toHaveCount(0);
+  await expect(card.getByText("Сохранённые темы для проверки")).toBeVisible();
   await expect(button).toBeDisabled();
   await confirm.check();
   await button.click();
@@ -84,7 +119,7 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   await confirm.check();
   await button.click();
   await expect(card.getByRole("alert")).toContainText("Источник не подтвердил наблюдение");
-  await expect(card.locator(".public-market-result")).toHaveCount(0);
+  await expect(card.getByText("Подтверждённое наблюдение · GitHub")).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
   if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") expect(requests).toBe(4);
 });

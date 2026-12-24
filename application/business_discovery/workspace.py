@@ -17,6 +17,7 @@ from application.business_discovery.ingress import (
     ProviderObservationIngressResult,
 )
 from application.business_goal import BusinessGoalRegistry
+from application.opportunity import OpportunityRegistry
 from contracts.event_store import EventStore, supports_event_store
 from runtime.state import StateSynthesisEngine
 from runtime.state.state_contract import StateFieldRecord, StateSynthesizedSnapshot
@@ -65,6 +66,7 @@ class BusinessDiscoveryWorkspace:
         legacy_onboarding_migrator: LegacyOnboardingMigrator | None = None,
         public_market_loop_factory=None,
         public_market_idempotency_store=None,
+        opportunity_registry: OpportunityRegistry | None = None,
     ) -> None:
         if state_engine.snapshot_store is None:
             raise ValueError("canonical durable StateSnapshotStore is required")
@@ -79,6 +81,7 @@ class BusinessDiscoveryWorkspace:
         self._legacy_onboarding_migrator = legacy_onboarding_migrator
         self._public_market_loop_factory = public_market_loop_factory
         self._public_market_idempotency_store = public_market_idempotency_store
+        self._opportunities = opportunity_registry
         self._public_market_read_lock = RLock()
 
     def read_public_market(self, *, tenant_id: str, business_id: str, query: str, idempotency_key: str) -> dict[str, Any]:
@@ -88,6 +91,49 @@ class BusinessDiscoveryWorkspace:
             return _observe_public_market(loop=self._public_market_loop_factory(),
                 idempotency_store=self._public_market_idempotency_store, tenant_id=tenant_id,
                 business_id=business_id, query=query, idempotency_key=idempotency_key)
+
+    def list_public_market_candidates(self, *, tenant_id: str, business_id: str) -> list[dict[str, Any]]:
+        if self._opportunities is None:
+            raise RuntimeError("opportunity_registry_unavailable")
+        return self._opportunities.public_market_candidates(tenant_id=tenant_id, business_id=business_id)
+
+    def qualify_public_market(self, *, tenant_id: str, business_id: str, actor_id: str,
+                              query: str, observation_key: str, observation_id: str, source_url: str, research_focus: str) -> dict[str, Any]:
+        from reliability.idempotency_contract import IdempotencyState
+        from reliability.idempotency_scope import hash_scope_seed
+
+        if self._opportunities is None or self._public_market_idempotency_store is None:
+            raise RuntimeError("opportunity_registry_unavailable")
+        if research_focus not in {"customer_need", "integration_feasibility", "competitive_features"}:
+            raise ValueError("market_research_focus_invalid")
+        key, query = _public_market_key(tenant_id, business_id, query, observation_key)
+        with self._public_market_read_lock:
+            record = self._public_market_idempotency_store.get(key=key)
+            if (record is None or record.state is not IdempotencyState.COMPLETED
+                    or not record.idempotency_key.same_scope(key)):
+                raise LookupError("verified_observation_not_found")
+            observed = _verified_market_record(record.metadata.get("response_payload"), record.result_ref,
+                                               tenant_id, business_id, query)
+            if observed["observation_id"] != observation_id:
+                raise LookupError("verified_observation_not_found")
+            rows = [row for row in observed["records"] if isinstance(row, Mapping) and row.get("url") == source_url]
+            if len(rows) != 1 or not re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", source_url):
+                raise LookupError("verified_market_source_not_found")
+            identity = "market-research:" + hash_scope_seed(tenant_id, business_id, observation_id, source_url, research_focus)
+            source = {"ingress": "public_market_owner_qualification", "owner_confirmed": True,
+                      "observation_id": observation_id, "query": query, "url": source_url, "research_focus": research_focus,
+                      "title": rows[0]["title"], "observed_at": observed["summary"]["observed_at"]}
+            existing = next((row for row in self.list_public_market_candidates(tenant_id=tenant_id, business_id=business_id)
+                             if row["opportunity"]["opportunity_id"] == identity), None)
+            if existing is not None:
+                if existing["source"] != source:
+                    raise PublicMarketReadConflict("market_candidate_provenance_conflict")
+                return existing
+            created = self._opportunities.create(tenant_id=tenant_id, business_id=business_id,
+                opportunity_id=identity, idempotency_key=identity,
+                source_kind="public_repository_activity", stage_key="research_candidate",
+                event_metadata={"actor_id": _required(actor_id, "actor_id"), "provenance": source})
+            return {"opportunity": _jsonable_dataclass(created), "source": source}
 
     def describe(
         self,
@@ -693,11 +739,9 @@ class PublicMarketReadConflict(RuntimeError):
     pass
 
 
-def _observe_public_market(*, loop, idempotency_store, tenant_id: str, business_id: str, query: str, idempotency_key: str) -> dict[str, Any]:
-    from reliability.idempotency_contract import IdempotencyResolution
+def _public_market_key(tenant: str, business: str, query: str, idempotency_key: str):
     from reliability.idempotency_scope import build_idempotency_key
 
-    tenant, business = tenant_id.strip(), business_id.strip()
     if not tenant or not business:
         raise ValueError("verified_business_scope_required")
     query = " ".join(query.split())
@@ -705,18 +749,34 @@ def _observe_public_market(*, loop, idempotency_store, tenant_id: str, business_
         raise ValueError("public_market_query_invalid")
     if not re.fullmatch(r"[A-Za-z0-9._:-]{1,120}", idempotency_key):
         raise ValueError("public_market_idempotency_key_required")
-    key = build_idempotency_key(tenant_id=tenant, namespace="business_discovery.public_market",
-        operation="observe", key=idempotency_key, semantic_scope={"business_id": business, "query": query})
+    return build_idempotency_key(tenant_id=tenant, namespace="business_discovery.public_market",
+        operation="observe", key=idempotency_key, semantic_scope={"business_id": business, "query": query}), query
+
+
+def _verified_market_record(recorded, result_ref, tenant, business, query):
+    if (not isinstance(recorded, Mapping) or recorded.get("business_id") != business
+            or recorded.get("tenant_id") != tenant or recorded.get("query") != query
+            or recorded.get("status") != "verified_observation" or not result_ref
+            or recorded.get("observation_id") != result_ref
+            or recorded.get("provider") != "github_open_products"
+            or recorded.get("commercial_action_executed") is not False or recorded.get("ad_spend") is not False
+            or not isinstance(recorded.get("summary"), Mapping)
+            or recorded["summary"].get("evidence_kind") != "public_repository_activity"
+            or not recorded["summary"].get("observed_at") or not isinstance(recorded.get("records"), list)):
+        raise PublicMarketReadConflict("public_market_replay_not_available")
+    return recorded
+
+
+def _observe_public_market(*, loop, idempotency_store, tenant_id: str, business_id: str, query: str, idempotency_key: str) -> dict[str, Any]:
+    from reliability.idempotency_contract import IdempotencyResolution
+
+    tenant, business = tenant_id.strip(), business_id.strip()
+    key, query = _public_market_key(tenant, business, query, idempotency_key)
     owner = "market-observation:" + uuid4().hex
     reservation = idempotency_store.reserve(key=key, owner_id=owner, lease_ttl_seconds=300)
     if reservation.resolution is IdempotencyResolution.REPLAY_COMPLETED:
-        recorded = reservation.record.metadata.get("response_payload")
-        if (not isinstance(recorded, Mapping) or recorded.get("business_id") != business
-                or recorded.get("tenant_id") != tenant or recorded.get("query") != query
-                or recorded.get("status") != "verified_observation"
-                or recorded.get("observation_id") != reservation.replay_result_ref
-                or not isinstance(recorded.get("summary"), Mapping)):
-            raise PublicMarketReadConflict("public_market_replay_not_available")
+        recorded = _verified_market_record(reservation.record.metadata.get("response_payload"),
+                                           reservation.replay_result_ref, tenant, business, query)
         return {**recorded, "summary": {**recorded["summary"], "observation_replayed": True}}
     if reservation.resolution is not IdempotencyResolution.ACCEPTED:
         raise PublicMarketReadConflict(reservation.resolution.value)

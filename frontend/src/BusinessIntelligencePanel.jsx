@@ -74,7 +74,12 @@ function publicRepoUrl(value) {
   } catch { return null; }
 }
 
-export function PublicMarketObservationPanel({ enabled, tenantId, businessId, sessionKey, onObserve }) {
+const RESEARCH_FOCUS = {
+  customer_need: "Проверка потребности клиентов",
+  integration_feasibility: "Проверка возможности интеграции",
+  competitive_features: "Сравнение функций продукта"
+};
+export function PublicMarketObservationPanel({ enabled, tenantId, businessId, sessionKey, onObserve, onQualify, onListCandidates }) {
   const [query, setQuery] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -82,6 +87,50 @@ export function PublicMarketObservationPanel({ enabled, tenantId, businessId, se
   const [error, setError] = useState("");
   const generation = useRef(0);
   const pending = useRef(null);
+  const [candidates, setCandidates] = useState([]);
+  const [researchFocus, setResearchFocus] = useState("");
+  const [candidateBusy, setCandidateBusy] = useState(false);
+  const [candidateError, setCandidateError] = useState("");
+  const candidateGeneration = useRef(0);
+
+  const isCandidate = (row) => row?.opportunity?.tenant_id === tenantId
+    && row.opportunity.business_id === businessId && row.opportunity.source_kind === "public_repository_activity"
+    && row.source?.ingress === "public_market_owner_qualification" && row.source.owner_confirmed === true
+    && row.source.observation_id && RESEARCH_FOCUS[row.source.research_focus] && publicRepoUrl(row.source.url);
+  useEffect(() => {
+    const token = ++candidateGeneration.current;
+    setCandidates([]); setResearchFocus(""); setCandidateError(""); setCandidateBusy(false);
+    if (enabled && onListCandidates) {
+      setCandidateBusy(true);
+      onListCandidates().then(value => {
+        if (token !== candidateGeneration.current) return;
+        if (value?.tenant_id !== tenantId || value.business_id !== businessId || !Array.isArray(value.candidates)
+            || value.candidates.some(row => !isCandidate(row))) throw new Error("unverified_candidate_list");
+        setCandidates(value.candidates);
+      }).catch(() => { if (token === candidateGeneration.current) setCandidateError("Список сохранённых тем не подтверждён."); })
+        .finally(() => { if (token === candidateGeneration.current) setCandidateBusy(false); });
+    }
+    return () => { candidateGeneration.current += 1; };
+  }, [tenantId, businessId, sessionKey, enabled]);
+
+  const qualify = async (row) => {
+    if (!enabled || !result || !onQualify || !researchFocus || candidateBusy) return;
+    const token = ++candidateGeneration.current;
+    setCandidateBusy(true); setCandidateError("");
+    try {
+      const saved = await onQualify({query: result.query, observation_key: result.qualificationKey,
+        observation_id: result.observation_id, source_url: row.url, research_focus: researchFocus, confirmed_research_candidate: true});
+      if (token !== candidateGeneration.current) return;
+      if (!isCandidate(saved) || saved.opportunity.stage_key !== "research_candidate"
+          || saved.opportunity.expected_value_minor !== null || saved.opportunity.currency !== null
+          || saved.source.observation_id !== result.observation_id || saved.source.url !== row.url || saved.source.research_focus !== researchFocus)
+        throw new Error("unverified_candidate_save");
+      setCandidates(items => [...items.filter(item => item.opportunity.opportunity_id !== saved.opportunity.opportunity_id), saved]);
+    } catch {
+      if (token === candidateGeneration.current) setCandidateError("Сохранение не подтверждено. Можно повторить без создания дубля.");
+    } finally { if (token === candidateGeneration.current) setCandidateBusy(false); }
+  };
+
 
   useLayoutEffect(() => {
     generation.current += 1;
@@ -93,7 +142,7 @@ export function PublicMarketObservationPanel({ enabled, tenantId, businessId, se
   const changeQuery = (event) => {
     generation.current += 1;
     pending.current = null;
-    setQuery(event.target.value); setConfirmed(false); setResult(null); setError(""); setBusy(false);
+    setQuery(event.target.value); setResearchFocus(""); setConfirmed(false); setResult(null); setError(""); setBusy(false);
   };
   const submit = async (event) => {
     event.preventDefault();
@@ -117,7 +166,7 @@ export function PublicMarketObservationPanel({ enabled, tenantId, businessId, se
         throw new Error("unverified_market_observation");
       }
       pending.current = null;
-      setResult(observed);
+      setResult({...observed, qualificationKey: request.key});
     } catch (failure) {
       if (token !== generation.current) return;
       // A transport failure can mean the observation was already saved. Retry
@@ -135,19 +184,36 @@ export function PublicMarketObservationPanel({ enabled, tenantId, businessId, se
     <div><p className="eyebrow">Автономный коммерческий рост · источники</p><h3 id="public-market-title">Наблюдение за открытыми продуктами</h3></div>
     <p className="muted-text">Бесплатное чтение публичного поиска GitHub. Оно показывает активность разработчиков и открытые продукты, а не число покупателей, продажи, прибыль или размер рынка. Реклама и сообщения не запускаются.</p>
     <form className="public-market-form" onSubmit={submit}>
-      <label>Публичная тема поиска<input value={query} onChange={changeQuery} maxLength={120} placeholder="Например, appointment scheduling" disabled={!enabled || busy} /></label>
+      <label>Публичная тема поиска<input value={query} onChange={changeQuery} maxLength={120} placeholder="Например, appointment scheduling" disabled={!enabled || busy || candidateBusy} /></label>
       <label className="public-market-confirm"><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} disabled={!enabled || busy} /> В теме нет персональных данных или конфиденциальной информации бизнеса.</label>
-      <button className="primary small" type="submit" disabled={!enabled || !confirmed || busy || query.trim().length < 3}>{busy ? "Читаем источник…" : "Получить рыночные наблюдения"}</button>
+      <button className="primary small" type="submit" disabled={!enabled || !confirmed || busy || candidateBusy || query.trim().length < 3}>{busy ? "Читаем источник…" : "Получить рыночные наблюдения"}</button>
     </form>
     {error ? <p className="error-box inline-error" role="alert">{error}</p> : null}
     {result ? <div className="public-market-result" aria-live="polite">
       <strong>Подтверждённое наблюдение · GitHub</strong>
       <small>Время источника: {result.summary.observed_at}{result.summary.observation_replayed ? " · сохранённый результат" : ""}</small>
       <span>Найдено публичных репозиториев: {metric(result.summary.matching_public_repositories)}. Показано: {result.records.length}{result.summary.sample_limited ? " (ограниченная выборка)" : ""}.</span>
+      {onQualify && result.records.length ? <label>Цель проверки
+        <select value={researchFocus} disabled={!enabled || candidateBusy} onChange={event => setResearchFocus(event.target.value)}>
+          <option value="">Выберите цель</option>{Object.entries(RESEARCH_FOCUS).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
+        </select></label> : null}
       {result.records.length ? <ul>{result.records.map((row, i) => <li key={row.url || i}>
         {publicRepoUrl(row.url) ? <a href={publicRepoUrl(row.url)} target="_blank" rel="noreferrer">{row.title}</a> : <strong>{row.title}</strong>}
         {row.description ? <p>{row.description}</p> : null}<small>Звёзды: {metric(row.stars)} · форки: {metric(row.forks)}</small>
+        {onQualify && publicRepoUrl(row.url) ? <div><button type="button" className="secondary small"
+          disabled={!enabled || candidateBusy || !researchFocus || candidates.some(item => item.source.observation_id === result.observation_id && item.source.url === row.url && item.source.research_focus === researchFocus)}
+          onClick={() => qualify(row)}>Сохранить для проверки</button></div> : null}
       </li>)}</ul> : <p>Источник подтвердил пустую выборку. Это не означает отсутствия спроса.</p>}
+    </div> : null}
+    {candidateError ? <p className="error-box inline-error" role="alert">{candidateError}</p> : null}
+    {candidates.length ? <div className="public-market-result" aria-live="polite">
+      <strong>Сохранённые темы для проверки</strong>
+      <p className="muted-text">Это направления исследования по выбору владельца, не лиды и не прогноз выручки. Следующий шаг — проверить потребность клиентов независимо от GitHub.</p>
+      <ul>{candidates.map(item => <li key={item.opportunity.opportunity_id}>
+        <a href={publicRepoUrl(item.source.url)} target="_blank" rel="noreferrer">{item.source.title}</a>
+        <p>{RESEARCH_FOCUS[item.source.research_focus]} · {item.source.query} · {item.source.observed_at}</p>
+        <small>{item.opportunity.lifecycle_status === "active" && item.opportunity.stage_key === "research_candidate" ? "Тема сохранена" : "Статус изменён"} · не подтверждена коммерчески</small>
+      </li>)}</ul>
     </div> : null}
   </article>;
 }

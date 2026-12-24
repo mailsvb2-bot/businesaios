@@ -1813,7 +1813,9 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         key={`${data.tenant_id}:${data.business_id}:${data.user_id}`}
         enabled={Boolean(apiKey)}
         marketObservation={{ tenantId: data.tenant_id, businessId: data.business_id, sessionKey: apiKey,
-          onObserve: (body, key) => postJson(`${discoveryUrl}/public-market-observations`, body, { ...authHeaders, "X-Idempotency-Key": key }) }}
+          onObserve: (body, key) => postJson(`${discoveryUrl}/public-market-observations`, body, { ...authHeaders, "X-Idempotency-Key": key }),
+          onQualify: body => postJson(`${discoveryUrl}/public-market-candidates`, body, authHeaders),
+          onListCandidates: () => getJson(`${discoveryUrl}/public-market-candidates`, authHeaders) }}
         initialGoal={GOALS.find((goal) => goal.value === profile.goal)?.title || "Улучшить результаты бизнеса"}
         onLoad={loadBusinessIntelligence}
         onRunGoal={runAdvisoryGoal}
