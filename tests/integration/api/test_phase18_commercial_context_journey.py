@@ -810,7 +810,28 @@ def test_qualification_http_uses_timed_durable_psp_proof_and_scope(tmp_path, mon
         assert data["buyer_qualification"]["channels"] == [{"channel": "telegram", "older_leads": 20,
             "older_captures": 1, "recent_leads": 10, "recent_captures": 1, "unverified_money_leads": 0,
             "historical_capture_rate": 0.1}]
-        assert http.get(base + "/funnel-metrics", headers={"X-API-Key": alien}).json()["buyer_qualification"]["channels"] == []
+        from core.actions.catalog import build_schema_registry
+        from runtime.handlers.experiments_build import handle_create_experiment
+        from runtime.platform.event_store.memory_event_store import MemoryEventStore
+        [proposal] = data["buyer_qualification"]["experiment_proposals"]
+        assert proposal["status"] == "blocked_before_execution"
+        assert proposal["action_type"] == "create_experiment@v1"
+        assert proposal["blocking_reasons"] == ["measurement_assignment_unverified", "owner_decision_authority_required"]
+        payload = proposal["payload"]
+        assert all(payload[k] == scope[k] for k in ("tenant_id", "business_id"))
+        assert payload["audience_key"] == "telegram"
+        assert payload["primary_metric"] == data["buyer_qualification"]["basis"]
+        assert payload["minimum_sample_size"] == 100 and payload["duration_days"] == 60
+        assert build_schema_registry().validate(proposal["action_type"], payload, version=1) == 1
+        assert http.get(base + "/funnel-metrics", headers=headers).json()["buyer_qualification"]["experiment_proposals"] == [proposal]
+        # Contract proof in a separate in-memory store only: the signed owner read has no execution authority.
+        isolated = MemoryEventStore()
+        verified = handle_create_experiment(payload, None, SimpleNamespace(decision=SimpleNamespace(
+            action=proposal["action_type"], decision_id="test-only", correlation_id="test-only",
+            issuer_id="test-only", contract_v2={"business_id": scope["business_id"]})), event_store=isolated)
+        assert verified["status"] == "verified" and verified["experiment_id"] == payload["experiment_id"]
+        foreign = http.get(base + "/funnel-metrics", headers={"X-API-Key": alien}).json()["buyer_qualification"]
+        assert foreign["channels"] == foreign["experiment_proposals"] == []
         assert http.get(base + "/funnel-metrics").status_code == 401
         path = base + f"/leads/{recent[2].lead_id}"
         context = http.get(path + "/context", headers=headers).json()
@@ -824,6 +845,8 @@ def test_qualification_http_uses_timed_durable_psp_proof_and_scope(tmp_path, mon
             manual = ctx["purchase"].prepare_purchase(**scope, lead_id=recent[1].lead_id, customer_id=recent[1].customer_id,
                 program_id=ctx["published"]["id"], offer_id="verified", idempotency_key="manual-order")
             ctx["invoices"].record_payment(**scope, invoice_id=manual.invoice_id, amount_minor=manual.amount_minor, idempotency_key="manual-paid")
-        uncertain = http.get(base + "/funnel-metrics", headers=headers).json()["buyer_qualification"]["channels"][0]
+        uncertain_result = http.get(base + "/funnel-metrics", headers=headers).json()["buyer_qualification"]
+        assert uncertain_result["experiment_proposals"] == []
+        uncertain = uncertain_result["channels"][0]
         assert uncertain["recent_captures"] == 1 and uncertain["unverified_money_leads"] == 1
         assert uncertain["historical_capture_rate"] is None

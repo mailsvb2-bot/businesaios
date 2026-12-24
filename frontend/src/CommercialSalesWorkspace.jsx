@@ -45,6 +45,19 @@ const STAGE_TITLE = { new: "новый", discovered: "новый", engaged: "к�
   won: "сделка", lost: "отказ", do_not_contact: "не беспокоить" };
 const qualificationCounts = (row) => [row.older_leads, row.older_captures, row.recent_leads, row.recent_captures, row.unverified_money_leads]
   .every(v => Number.isSafeInteger(v) && v >= 0) && row.older_captures <= row.older_leads && row.recent_captures <= row.recent_leads;
+const qualificationProposalsValid = (q, tenant, business) => Array.isArray(q.experiment_proposals) &&
+  q.experiment_proposals.length === q.channels.filter(row => row.historical_capture_rate !== null).length &&
+  new Set(q.experiment_proposals.map(p => p?.channel)).size === q.experiment_proposals.length &&
+  q.experiment_proposals.every(p => p?.status === "blocked_before_execution" && p.action_type === "create_experiment@v1" &&
+    q.channels.some(row => row.channel === p.channel && row.historical_capture_rate !== null) &&
+    p.blocking_reasons?.includes("owner_decision_authority_required") && p.blocking_reasons?.includes("measurement_assignment_unverified") &&
+    p.payload?.tenant_id === tenant && p.payload?.business_id === business && p.payload.audience_key === p.channel &&
+    /^exp_[a-f0-9]{32}$/.test(p.payload.experiment_id) && /^[a-f0-9]{64}$/.test(p.payload.metadata?.historical_cohort_fingerprint) &&
+    p.payload.experiment_id === "exp_" + p.payload.metadata.historical_cohort_fingerprint.slice(0, 32) &&
+    p.payload.primary_metric === q.basis && p.payload.minimum_sample_size === 100 && p.payload.duration_days === 60 &&
+    p.payload.variants?.length === 2 && p.payload.variants[0]?.role === "control" && p.payload.variants[1]?.role === "treatment" &&
+    p.payload.variants.every(v => v?.traffic_share === 0.5 && typeof v.name === "string") &&
+    typeof p.payload.name === "string" && typeof p.payload.hypothesis === "string");
 const qualificationValid = (q) => q?.basis === "canonical_lead_verified_capture_30d" && q.horizon_days === 30 &&
   typeof q.proof_available === "boolean" && Array.isArray(q.channels) && new Set(q.channels.map(row => row?.channel)).size === q.channels.length &&
   q.channels.every(row => row && typeof row.channel === "string" && row.channel && qualificationCounts(row) &&
@@ -370,7 +383,8 @@ export function CommercialSalesWorkspace({
             !Number.isSafeInteger(result.externally_verified_order_count) || !Number.isSafeInteger(result.currently_eligible_order_count) ||
             !validAmounts(result.verified_gross_captured_minor_by_currency) || !validAmounts(result.current_eligible_minor_by_currency) ||
             !validAmounts(result.overdue_followup_by_stage) || !Array.isArray(result.priority_review_stages) ||
-            result.net_revenue_not_computed !== true || !qualificationValid(result.buyer_qualification)) throw Error("Сервер не подтвердил показатели");
+            result.net_revenue_not_computed !== true || !qualificationValid(result.buyer_qualification) ||
+            !qualificationProposalsValid(result.buyer_qualification, result.tenant_id, result.business_id)) throw Error("Сервер не подтвердил показатели");
         setGrowthReview({ orderId, metrics: result });
       }
     } catch (reason) {
@@ -590,6 +604,13 @@ export function CommercialSalesWorkspace({
               <span>{row.historical_capture_rate === null ? "Данных недостаточно или история неустойчива; оценки нет." : `Контрольный исторический ориентир: ${Math.round(row.historical_capture_rate * 100)}%.`}</span>
               {row.unverified_money_leads > 0 ? <small>Не подтверждено платёжной системой: {row.unverified_money_leads} обращений. Не считаем отказами.</small> : null}
             </article>)}
+            {growthReview.metrics.buyer_qualification.experiment_proposals.map(proposal => <details key={proposal.payload.experiment_id}>
+              <summary>Проект эксперимента: {proposal.channel}</summary>
+              <p>{proposal.payload.name}. {proposal.payload.hypothesis}</p>
+              <p>{proposal.payload.variants.map(v => v.name + " — " + v.traffic_share * 100 + "%").join("; ")}.</p>
+              <p>Показатель: доля обращений с подтверждённой оплатой за 30 дней. Операционный минимум — {proposal.payload.minimum_sample_size} наблюдений, окно эксперимента — {proposal.payload.duration_days} дней; мощность теста не рассчитана.</p>
+              <p role="status">Не запущен: требуется проверка назначения вариантов и измерения результата, затем авторизованное решение владельца. Прирост не доказан, рассылки и расходы не выполнялись.</p>
+            </details>)}
             {!growthReview.metrics.buyer_qualification.channels.length ? <p>Исторических связанных обращений пока нет.</p> : null}
           </div>
         </> : null}

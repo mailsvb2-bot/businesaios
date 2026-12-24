@@ -130,7 +130,14 @@ async function exerciseSale(page, info, finalApproval) {
             unverified_money_leads: 0, historical_capture_rate: qualificationMalformed ? 0.9 : 0.1 },
           { channel: "vk", older_leads: 2, older_captures: 1, recent_leads: 0, recent_captures: 0,
             unverified_money_leads: 0, historical_capture_rate: null }
-        ] } });
+        ], experiment_proposals: [{channel: "telegram", status: "blocked_before_execution", action_type: "create_experiment@v1",
+          blocking_reasons: ["measurement_assignment_unverified", "owner_decision_authority_required"],
+          payload: {tenant_id: owner.tenant_id, business_id: owner.business_id, experiment_id: "exp_" + "a".repeat(32),
+            audience_key: "telegram", primary_metric: "canonical_lead_verified_capture_30d", minimum_sample_size: 100, duration_days: 60,
+            name: "Проверка квалификации обращений", hypothesis: "Уточнение потребности может изменить частоту оплат.",
+            metadata: {historical_cohort_fingerprint: "a".repeat(64)},
+            variants: [{name: "Текущий сценарий", role: "control", traffic_share: 0.5},
+              {name: "Уточнение потребности", role: "treatment", traffic_share: 0.5}]}}] } });
     if (path.endsWith("/orders/order-fixture/attribution") && req.method() === "GET")
       return json(route, {kind: "attribution_result", payload: {tenant_id: owner.tenant_id, business_id: owner.business_id,
         chain: {conversion: "order-fixture"}, verified: providerSettled && !providerRefunded,
@@ -241,6 +248,10 @@ async function exerciseSale(page, info, finalApproval) {
   await expect(qualification.getByText("Контрольный исторический ориентир: 10%.")).toBeVisible();
   await expect(qualification.getByText(/Данных недостаточно или история неустойчива/)).toBeVisible();
   await expect(qualification.getByText(/не вероятность покупки конкретного клиента/)).toBeVisible();
+  await qualification.getByText("Проект эксперимента: telegram").click();
+  await expect(qualification.getByText(/Не запущен: требуется проверка назначения вариантов/)).toBeVisible();
+  await expect(qualification.getByText(/Текущий сценарий — 50%/)).toBeVisible();
+  await expect(qualification.getByText("Проект эксперимента: vk")).toHaveCount(0);
   expect(followupKeys).toHaveLength(0);
   await expect(metrics.getByText(/маржа и прибыль не рассчитаны/)).toBeVisible();
   const leadButton = panel.getByRole("button", { name: /telegram · new/ });
