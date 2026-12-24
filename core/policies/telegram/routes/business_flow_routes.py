@@ -222,7 +222,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
             return propose("business_admin@v1", {"user_id": user_id, "op": op, "arg": cid, **scope, **ack})
         return None
     if data.startswith("cpm:") and has_permission(ctx, cockpit_permission(data)):
-        return propose("business_ops_summary@v1", {"user_id": user_id, "op": "cockpit", "arg": data[:120], **ack})
+        return propose("business_ops_summary@v1", {"user_id": user_id, "op": "cockpit", "arg": data[:120], **trusted_sales_business_scope(ctx), **ack})
     if data.startswith("cpe:") and has_permission(ctx, "operations"):
         return propose("event_series@v1", {"user_id": user_id, "op": "wizard", "arg": data[:64], **ack, **trusted_sales_business_scope(ctx)})
     args = str(ctx.args or "").strip()
@@ -234,7 +234,8 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
         q = re.sub(r"[^0-9A-Za-z_-]", "", args)[:40]
         return propose(
             "business_ops_summary@v1",
-            {"user_id": user_id, "op": "cockpit", "arg": f"cpm:customers:{q}" if q else "cpm:customers"},
+            {"user_id": user_id, "op": "cockpit", "arg": f"cpm:customers:{q}" if q else "cpm:customers",
+             **trusted_sales_business_scope(ctx)},
         )
     if ctx.cmd == "/start" and args.startswith(("cpa_", "ecv_", "cpg_")):
         return booking_deeplink(ctx, user_id, args, booking_route)
@@ -255,7 +256,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if op.startswith("xp_uiii_") and len(args) > cap:
         return None  # Reject rather than silently truncate public keys or rights.
     scoped = op.startswith(("ad_", "xp_", "post")) or op in {"adproject", "approvals", "approve", "reject", "revoke"}
-    scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or scoped else {}
+    scope = trusted_sales_business_scope(ctx) if action in {"sales_pipeline@v1", "business_ops_summary@v1"} or scoped else {}
     if action in {"partners@v1", "offer_ladder@v1"}:
         scope = trusted_sales_business_scope(ctx, owner=owner_only)
     if action == "bookings@v1":  # P5-7: owner ops may use the stored selection; customer ops verified ingress only
@@ -264,7 +265,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if op == "programs" or action == "event_series@v1" and op in {"brand", "studio", "studio_note", "stage_visual", "gen", "content_mode"}:
         scope = trusted_sales_business_scope(ctx)
         cap = 2400 if op == "programs" else 800
-    if action == "event_series@v1" or op in {"setting", "ai_draft"}:
+    if action == "event_series@v1" or op in {"setting", "ai_draft"} or action == "business_admin@v1" and owner_only:
         scope = trusted_sales_business_scope(ctx, owner=owner_only)
     if action in {"event_series@v1", "business_admin@v1"}:
         scope.update(event_route if action == "event_series@v1" and op.startswith("pub_") and not owner_only else native)

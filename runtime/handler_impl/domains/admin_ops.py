@@ -250,6 +250,16 @@ def member_businesses(event_store, *, tenant_id: str, actor: str) -> dict[str, s
                               active=dict(active_businesses(event_store, tenant_id=tenant_id)))
 
 
+def business_choices(event_store, tenant_id: str, actor: str) -> dict | None:
+    """Buttons for a person working in several businesses; the choice itself is saved by sales_pipeline@v1."""
+    from config.env_flags import env_bool
+
+    choices = member_businesses(event_store, tenant_id=tenant_id, actor=actor) if env_bool("BAI_SALES_BUSINESS_SCOPE_REQUIRED", False) else {}
+    if len(choices) < 2:
+        return None
+    return {"inline_keyboard": [[{"text": f"🏢 {name}"[:60], "callback_data": f"sales:biz:{bid}"}] for bid, name in list(choices.items())[:20]]}
+
+
 def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op, arg, send):
     """D1: canonical LeadRegistry work (take/assign/note/stage/next contact) after DecisionCore.
 

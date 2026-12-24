@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Кабинет</title>
+<link rel="stylesheet" href="/clientplatform/cockpit/app.css">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script defer src="/clientplatform/cockpit/app.js"></script>
+</head>
+<body>
+<main>
+  <section id="screen" aria-live="polite" tabindex="-1"><p>Открываем кабинет…</p></section>
+  <section id="buttons"></section>
+  <section id="forms"></section>
+  <form id="command">
+    <label for="command-text">Команда или сообщение</label>
+    <div class="line"><input id="command-text" name="text" maxlength="4096" autocomplete="off" placeholder="/slots"><button type="submit">Отправить</button></div>
+  </form>
+</main>
+</body>
+</html>

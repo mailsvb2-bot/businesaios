@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from application.business_flows import cockpit_booking as _cb
 from application.business_flows import cockpit_events as _ce
@@ -376,11 +377,13 @@ def _extra_screen(a: str, parsed: Parsed, s: Snapshot) -> tuple[str, list[list[t
             ("💳 Все платежи", "cpm:payments:0"), ("💳 Тарифы ClientPlatform", "sub:menu")
         )
     if a == "services":
+        from application.business_flows.admin import money
+        from application.business_flows.catalog import active_offerings
+
         prices = getattr(adm, "prices", {}) or {}
-        body = (
-            "\n".join(f"• {k} — {v}" for k, v in sorted(prices.items()))
-            or "Цен нет. Добавить: /price Услуга | 1500 RUB"
-        )
+        titles = dict.fromkeys([*(o.title for o in (active_offerings(s.catalog) if s.catalog else ())), *sorted(prices)])
+        body = "\n".join(f"• {x} — {money(*prices[x]) if x in prices else 'цена не задана'}" for x in titles) or (
+            "Услуг нет. Добавить: /offering_add группа | Название | описание\nЦена: /price Услуга | 1500 RUB")
         return "🧾 Услуги и цены\n\n" + body, _rows(("🧾 Цены", "cpm:prices"))
     if a == "settings":
         settings = getattr(adm, "settings", {}) or {}
@@ -493,3 +496,20 @@ def markup(rows: list[list[tuple[str, str]]]) -> dict[str, Any] | None:
     if not rows:
         return None
     return {"inline_keyboard": [[{"text": t, "callback_data": c} for t, c in row] for row in rows]}
+
+
+def mini_app_url(public_base_url: str) -> str:
+    """HTTPS address of the cockpit inside Telegram, or "" while it is switched off."""
+    from config.env_flags import env_bool
+
+    base = urlsplit(str(public_base_url or "").strip().rstrip("/"))
+    if not env_bool("BAI_TELEGRAM_MINI_APP_ENABLED", False) or base.scheme != "https" or not base.hostname or base.username or base.query or base.fragment:
+        return ""
+    return f"{base.geturl()}/clientplatform/cockpit"
+
+
+def with_mini_app(keyboard: dict[str, Any] | None, public_base_url: str) -> dict[str, Any] | None:
+    url = mini_app_url(public_base_url)
+    if not url or not keyboard:
+        return keyboard
+    return {"inline_keyboard": [*keyboard["inline_keyboard"], [{"text": "📱 Открыть кабинет", "web_app": {"url": url}}]]}

@@ -329,13 +329,14 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
     except ValueError as exc:
         return send_tracked( body, effects, env, text=f"⚠️ Не получилось: {exc}", event_type=None, event_payload=None )
     text, rows = cp.render(screen, after, is_owner=True)
+    keyboard = cp.with_mini_app(cp.markup(rows), env_str("PUBLIC_BASE_URL", "")) if screen.action == "menu" and not body.get("channel") else cp.markup(rows)
     if parsed.action in cb.MUTATIONS:
         text = cb.result_text(change, tz) + "\n\nДобавить ещё: кнопка ниже."
     if event_type == "business_admin@v1" and change:
         if not _record_owner_fact(body, effects, env, event_type, change, lambda: facts(event_type)):
             return send_tracked(body, effects, env, text="Запись не подтверждена. Проверьте историю и повторите.", event_type=None, event_payload=None, ok=False, reason="business_change_not_recorded")
         event_type, change = None, None
-    return send_tracked(body, effects, env, text=prefix + text, event_type=event_type, event_payload=change, reply_markup=cp.markup(rows))
+    return send_tracked(body, effects, env, text=prefix + text, event_type=event_type, event_payload=change, reply_markup=keyboard)
 
 def _actor_permits(body: dict, *, event_store, tenant_id: str, permission: str) -> bool:
     """Re-check a signed request against durable roles; ignore client UX roles."""
@@ -400,7 +401,8 @@ def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: i
     permission = cockpit_permission(str(body.get("arg") or "cpm:menu")) if op == "cockpit" else {"outcomes": "payments", "trace": "customers", "economics": "analytics", "journey": "analytics"}.get(op, "business_read")
     selected = _owner_view_scope(body, event_store, tenant_id, permission)
     if selected is None:
-        return send_tracked(body, effects, env, text="Выберите доступный бизнес. Доступ к данным запрещён.", event_type=None, event_payload=None, ok=False, reason="forbidden")
+        return send_tracked(body, effects, env, text="Выберите доступный бизнес. Доступ к данным запрещён.", event_type=None, event_payload=None, ok=False, reason="forbidden",
+                            reply_markup=admin_ops.business_choices(event_store, tenant_id, str(body["user_id"])))
     body["business_id"] = selected
     def timed(event_type):
         return [(at, p) for at, p in flow_rows(event_store, tenant_id=tenant_id, event_type=event_type, business_id=selected or None)
@@ -474,8 +476,8 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
     st = ad.replay(admin_facts)
 
     done = partial(_flow_send, "business_admin@v1", body, effects, env)
-    if op in {"pay", "refund", "price", "customer_archive", "audit"}:
-        scope = _owner_view_scope(body, event_store, tenant_id, {"customer_archive": "customers", "audit": "business_manage"}.get(op, "payments"))
+    if op in {"pay", "refund", "price", "customer_archive", "audit", "autopilot"} | catalog_ops.CATALOG_OPS or op.startswith("policy"):
+        scope = _owner_view_scope(body, event_store, tenant_id, "payments" if op in {"pay", "refund", "price"} else "customers" if op == "customer_archive" else "business_manage")
         if scope is None:
             return send_tracked(body, effects, env, text="Доступ запрещён.", event_type=None, event_payload=None, ok=False, reason="forbidden")
         body["business_id"] = scope
@@ -891,8 +893,8 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
                 decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
                 tenant_id=tenant_id, user_id=required_str(body, "user_id"),
                 key="sales:business", value={"business_id": arg})
-            return send_tracked(body, effects, env, text=f"✅ Выбран бизнес «{choices[arg]}».",
-                                event_type=None, event_payload=None)
+            return send_tracked(body, effects, env, text=f"✅ Выбран бизнес «{choices[arg]}».", event_type=None, event_payload=None,
+                                reply_markup={"inline_keyboard": [[{"text": "🏠 Кабинет", "callback_data": "cpm:menu"}]]})
         if not business_id and op != "inbound" and len(choices) == 1:
             business_id = next(iter(choices))
             body["business_id"] = business_id

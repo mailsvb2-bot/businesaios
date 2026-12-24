@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from runtime._internal.effects_actions.telegram.messaging_parts.tracking import emit_warning
+from runtime.execution.context import capture_reply
 from runtime.messaging.bridge import get_multichannel_effects_bridge
 from runtime.messaging.delivery_result import DeliveryResult
 from runtime.observability.telemetry import telegram_api_span
@@ -155,6 +156,9 @@ def build_single_sender(self):
         native_context = (selected_msg.track_payload or {}).get("_provider_native") if isinstance(selected_msg.track_payload, dict) else None
         business_telegram = selected_msg.channel == "telegram" and isinstance(native_context, Mapping) and str(native_context.get("provider_key") or "") == "telegram_bot"
         if selected_msg.channel == "telegram" and not business_telegram:
+            if capture_reply(user_id=selected_msg.user_id, text=selected_msg.text, reply_markup=selected_msg.reply_markup):
+                return True, {"channel": "telegram", "mode": "mini_app", "delivery_key": selected_msg.delivery_key,
+                              "payload_digest": getattr(selected_msg, "payload_digest", None), "delivery_finalized": True}
             telegram_pre_send(self, msg=selected_msg)
             telegram_throttle(self, user_id=selected_msg.user_id, decision_id=selected_msg.decision_id, correlation_id=selected_msg.correlation_id, force_direct=callable(getattr(selected_msg, "transport_guard", None)))
             return telegram_delivery(self, msg=selected_msg)

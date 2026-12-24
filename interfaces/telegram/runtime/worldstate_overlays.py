@@ -74,4 +74,5 @@ def finalize_world_state(*, ws: WorldStateV1, overlays: TelegramCompatOverlays) 
         timestamp_ms=int(overlays.timestamp_ms),
         tenant_id=str(overlays.tenant_id),
         user_id=str(overlays.user_id),
+        meta={**dict(ws.meta or {}), **overlays.meta},
     )

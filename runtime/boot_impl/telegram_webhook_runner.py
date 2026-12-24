@@ -162,6 +162,12 @@ def build_telegram_webhook_app(*, core: Any, executor: Any, event_store: Any,
 
     _register_external_product_ingress(router, core=core, executor=executor, event_store=event_store)
     _register_provider_webhook_ingress(router, core=core, executor=executor)
+    if env_bool("BAI_TELEGRAM_MINI_APP_ENABLED", False):
+        from adapters.api.fastapi.public_pages_routes import register_mini_app_routes
+        from runtime.integration.telegram_mini_app import TelegramMiniApp
+
+        register_mini_app_routes(router=router, mini_app=TelegramMiniApp(
+            process_update=runtime.process_update, bot_token=resolve_telegram_bot_token()))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

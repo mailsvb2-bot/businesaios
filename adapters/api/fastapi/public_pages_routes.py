@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
 
 from fastapi import HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from application.public_site.landing_content import SECURITY_HEADERS
@@ -21,12 +23,17 @@ def _response(page: tuple[int, str, str]) -> Response:
     return HTMLResponse(html, status_code=status, headers=SECURITY_HEADERS)
 
 
-async def _form(request: Request) -> dict[str, str]:
+async def _body(request: Request) -> bytes:
     raw = bytearray()
     async for chunk in request.stream():
         if len(raw) + len(chunk) > MAX_FORM_BYTES:
             raise HTTPException(status_code=413, detail="payload_too_large")
         raw.extend(chunk)
+    return bytes(raw)
+
+
+async def _form(request: Request) -> dict[str, str]:
+    raw = await _body(request)
     try:
         return {k: v[0] for k, v in parse_qs(raw.decode("utf-8"), max_num_fields=20).items()}
     except ValueError as exc:
@@ -40,7 +47,7 @@ def register_public_pages_routes(*, router: Any, ingress: Any) -> None:
 
     @router.post("/clientplatform/b/{token}", response_model=None)
     async def business_submit(token: str, request: Request) -> Response:
-        return _response(await run_in_threadpool(ingress.business, token, {}, await _form(request)))
+        return _response(ingress.business(token, {}, await _form(request)))  # a decision: same thread as the Telegram webhook
 
     @router.get("/clientplatform/acquire", response_model=None)
     async def promotion_entry(source: str = "") -> Response:
@@ -51,4 +58,51 @@ def register_public_pages_routes(*, router: Any, ingress: Any) -> None:
         return _response(await run_in_threadpool(ingress.event, slug, dict(request.query_params)))
 
 
-__all__ = ["register_public_pages_routes"]
+MINI_APP_FILES = {"": "index.html", "/app.js": "app.js", "/app.css": "app.css"}
+MINI_APP_HEADERS = {
+    "Cache-Control": "no-store, max-age=0",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": ("default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'self' https://telegram.org; "
+                                "style-src 'self'; connect-src 'self'; frame-ancestors https://web.telegram.org https://*.telegram.org"),
+}
+
+
+def register_mini_app_routes(*, router: Any, mini_app: Any) -> None:
+    """Cockpit inside Telegram; identity comes only from the signature checked by the injected app."""
+    root = Path(__file__).resolve().parent / "mini_app"
+
+    def page(name: str) -> Any:
+        async def serve() -> Response:
+            return FileResponse(root / name, headers=MINI_APP_HEADERS)
+        return serve
+
+    for suffix, name in MINI_APP_FILES.items():
+        router.add_api_route(f"/clientplatform/cockpit{suffix}", page(name), methods=["GET"], response_model=None)
+
+    async def answer(request: Request, call: Any) -> Response:
+        from runtime.integration.telegram_mini_app import MiniAppAccessError
+
+        try:
+            body = json.loads(await _body(request))
+            if not isinstance(body, dict):
+                raise ValueError("request_invalid")
+            result = call(body)  # like the Telegram webhook: one decision at a time, on the thread that owns the stores
+        except MiniAppAccessError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=400, detail="request_invalid") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return JSONResponse(result, headers={"Cache-Control": "no-store, max-age=0"})
+
+    @router.post("/clientplatform/cockpit/api/open", response_model=None)
+    async def open_app(request: Request) -> Response:
+        return await answer(request, lambda body: mini_app.open(str(body.get("init_data") or "")))
+
+    @router.post("/clientplatform/cockpit/api/act", response_model=None)
+    async def act(request: Request) -> Response:
+        return await answer(request, lambda body: {"replies": mini_app.act(str(body.get("session") or ""), body)})
+
+
+__all__ = ["register_mini_app_routes", "register_public_pages_routes"]

@@ -139,12 +139,12 @@ def build_world_state_for_telegram(
     )
     events = latest_events(event_store=event_store, tenant_id=str(tenant_id or "default"), user_id=str(ctx.chat_id), limit=int(limit))
     ws = build_world_state_from_events(
-        events,
+        tenant_id=str(tenant_id or "default"),
+        user_id=str(ctx.chat_id),
         session=dict(overlays.session),
-        meta=dict(overlays.meta),
         product=dict(overlays.product),
         economy=dict(overlays.economy),
-        entitlements=dict(overlays.entitlements),
+        events=events,
     )
     ws = apply_causal_overlay(ws=ws, events=events)
     return finalize_world_state(ws=ws, overlays=overlays)
