@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from core.growth.ads.creative.prompting import render_pack_idempotency_key, scene_from_text, scene_key_elements
+from core.growth.ads.creative.semantics import semantic_flags
 from runtime._internal.effects_clients.visual_gateway_client import visual_gateway_json
 from runtime._internal.effects_domains.visual_creative_gateway import (
     VISUAL_NEGATIVE_PROMPT,
@@ -216,7 +217,7 @@ class MarketingEffectsMixin:
         elements, missing = scene_key_elements(direction), []
         if job["status"] == "succeeded" and job["kind"] == "image":
             request = ("; ".join(f"видно: {item}" for item in elements) + ". " + payload["prompt"])[:1500]
-            contract = {"version": 1, "kind": "image", "country_code": payload["country_code"], "owner_request": request, "semantic_flags": []}
+            contract = {"version": 1, "kind": "image", "country_code": payload["country_code"], "owner_request": request, "semantic_flags": list(semantic_flags(request))}
             try:
                 qa = visual_gateway_json("POST", f"/v1/creative/generations/{job['id']}/semantic-qa", {"scope_id": tenant, "contract": contract}, timeout_s=60, transport=self.http_transport)
             except Exception:

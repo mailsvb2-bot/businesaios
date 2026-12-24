@@ -1,0 +1,101 @@
+# Standalone servers beside the application: image/video generation and the UCR bridge.
+# Nothing here starts by itself:
+#   docker compose -f deploy/gateways.compose.yml --env-file deploy/gateways.env --profile visual up -d --build
+# Ports are published on loopback only, where the systemd application reaches them. Provider keys live in
+# deploy/gateways.env, which the application never reads.
+name: businesaios-gateways
+
+x-hardening: &hardening
+  restart: unless-stopped
+  env_file: [gateways.env]
+  read_only: true
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  visual-provider:
+    <<: *hardening
+    profiles: ["visual"]
+    build:
+      context: ..
+      dockerfile: gateways/visual_provider/Dockerfile
+      args:
+        VCS_REF: ${BUILD_VCS_REF:-unknown}
+    environment:
+      VISUAL_GATEWAY_DB: /data/visual_gateway.sqlite3
+      VISUAL_CREATIVE_OUTPUT_DIR: /tmp/visual-output
+      VISUAL_TRANSIENT_OUTPUT_REQUIRED: "1"
+      VISUAL_CREATIVE_ENABLED: "1"
+      VISUAL_DEPLOYMENT_COUNTRY: ${VISUAL_DEPLOYMENT_COUNTRY:-RU}
+      YANDEX_ART_PIPELINE: ${YANDEX_ART_PIPELINE:-images}
+      GIGACHAT_CA_BUNDLE_FILE: /etc/ssl/russian_trusted_ca.pem
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    volumes:
+      - ${VISUAL_PROVIDER_DATA_DIR:-visual_provider_data}:/data
+      - ${VISUAL_PROVIDER_SECRETS_DIR:-./gateway-secrets}:/run/secrets/visual-provider:ro
+      - ./certs/russian_trusted_ca.pem:/etc/ssl/russian_trusted_ca.pem:ro
+    expose: ["8097"]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import json,os,urllib.request;
+          token=os.environ['VISUAL_GATEWAY_UPSTREAM_TOKEN'];
+          request=urllib.request.Request('http://127.0.0.1:8097/v1/providers',headers={'Authorization':'Bearer '+token});
+          payload=json.load(urllib.request.urlopen(request,timeout=3));
+          assert payload.get('enabled') is True and bool(payload.get('configured_image'))
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+
+  visual-render:
+    <<: *hardening
+    profiles: ["visual"]
+    build:
+      context: ..
+      dockerfile: gateways/visual_render/Dockerfile
+      args:
+        VCS_REF: ${BUILD_VCS_REF:-unknown}
+    environment:
+      VISUAL_GATEWAY_STATE_DIR: /var/lib/visual-gateway
+      VISUAL_GATEWAY_ASSET_DIR: /tmp/visual-gateway-assets
+      VISUAL_GATEWAY_TRANSIENT_OUTPUT_REQUIRED: "1"
+      VISUAL_GATEWAY_UPSTREAM_URL: http://visual-provider:8097
+    depends_on:
+      visual-provider:
+        condition: service_healthy
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+    volumes: ["visual_render_state:/var/lib/visual-gateway"]
+    ports: ["127.0.0.1:${VISUAL_GATEWAY_LOCAL_PORT:-8096}:8080"]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import os,urllib.request;
+          request=urllib.request.Request('http://127.0.0.1:8080/v1/capabilities',headers={'Authorization':'Bearer '+os.environ['VISUAL_GATEWAY_TOKEN']});
+          urllib.request.urlopen(request,timeout=3).read()
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+
+  ucr-bridge:
+    <<: *hardening
+    profiles: ["ucr"]
+    build:
+      context: ..
+      dockerfile: gateways/ucr_sidecar/Dockerfile
+    environment:
+      UCR_BRIDGE_BIND_HOST: 0.0.0.0
+      UCR_BRIDGE_BIND_PORT: "8098"
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    ports: ["127.0.0.1:${UCR_GATEWAY_LOCAL_PORT:-8098}:8098"]
+
+volumes:
+  visual_provider_data:
+  visual_render_state:

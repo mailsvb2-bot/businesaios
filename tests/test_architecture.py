@@ -33,7 +33,7 @@ ALLOWED_SDK_PREFIXES = (
     "runtime/_internal/effects_clients/",
     "runtime/_internal/effects_actions/",
     "scripts/ci/",
-    "scripts/dev/",
+    "scripts/dev/", "gateways/",
 )
 
 # sqlite3 is allowed ONLY in runtime.platform storage implementations.

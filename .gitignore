@@ -94,3 +94,5 @@ data/tenancy/*.sqlite3-journal
 # Canonical systemd installer output (not source)
 /lib/libuiii_core.so
 /lib/.libuiii_core.so.new
+deploy/gateways.env
+deploy/gateway-secrets/

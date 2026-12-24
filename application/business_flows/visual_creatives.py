@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
+from core.growth.ads.creative.semantics import semantic_flags
 from shared.env_access import env_bool
 
 CANON_VISUAL_CREATIVES = True
@@ -196,7 +197,7 @@ def freeze_payload(
         raise ValueError("visual_request_required")
     if kind not in {"image", "video"}:
         raise ValueError("visual_kind: image, video")
-    contract = fallback_scene_contract(request=owner, semantic_flags=())
+    contract = fallback_scene_contract(request=owner, semantic_flags=semantic_flags(owner))
     prompt = " ".join(p for p in (owner, _clean(brand_context, 400)) if p)[:1500]
     value: dict[str, object] = {
         "version": 4,
@@ -865,8 +866,7 @@ def studio_screen(facts, member, business, arg, now_ms):
     else:
         request, action = _one_line(arg), "auto"
         values = vs.infer_style(request, saved)
-        flags = ("transformation",) if re.search(r"превраща|становится|до и после|transforms? into", request, re.I) else ()
-        contract = vs.fallback_scene_contract(request=request, semantic_flags=flags)
+        contract = vs.fallback_scene_contract(request=request, semantic_flags=semantic_flags(request))
     variants = vs.fallback_variants(contract=contract, style=vs.StudioStyle(values))
     if action == "auto" or not chosen:
         chosen = vs.recommended_scene_variant(variants)

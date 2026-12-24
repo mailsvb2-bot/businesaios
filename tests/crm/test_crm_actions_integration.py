@@ -1,4 +1,4 @@
-from crm.actions.crm_append_note_action import CrmAppendNoteAction
+from crm.actions import CrmAppendNoteAction
 
 
 def test_action_has_stable_type():

@@ -63,6 +63,35 @@ docker compose -f deploy/docker-compose.yml --profile telegram up -d --build
 
 Webhook-based providers remain attached to the API/provider-webhook runtime; do not create an always-on service for each messenger.
 
+## Серверы генерации и мост UCR
+
+Это отдельные контейнеры рядом с приложением. По умолчанию не запускаются, наружу порты не открывают.
+
+```bash
+cp deploy/gateways.env.example deploy/gateways.env && chmod 600 deploy/gateways.env
+```
+
+Заполните ключи и запустите:
+
+```bash
+docker compose -f deploy/gateways.compose.yml --env-file deploy/gateways.env --profile visual up -d --build
+```
+
+В настройках приложения укажите `VISUAL_GATEWAY_URL=http://127.0.0.1:8096` и тот же `VISUAL_GATEWAY_TOKEN`.
+
+- Яндекс: вместо ключа API можно положить ключ сервисного аккаунта в `deploy/gateway-secrets/authorized-key.json` и задать `YANDEX_ART_AUTHORIZED_KEY_FILE`. Тогда токены обновляются сами.
+- Переезд с сервера ClientPlatform: остановите старый контейнер, укажите его каталог в `VISUAL_PROVIDER_DATA_DIR` и `VISUAL_GATEWAY_UPSTREAM_CLIENT_ID=clientplatform`. История заданий и защита от повторной оплаты сохранятся.
+- Мост UCR запускается так же с `--profile ucr` и слушает `http://127.0.0.1:8098`. Настройки на стороне приложения: `docs/PORT_CUTOVER_RUNBOOK_V1.md`.
+
+## Российские сертификаты
+
+Сертификаты Минцифры лежат в `deploy/certs`. Доверие включается только для нужного сервиса, а не для всего сервера:
+
+- MAX: приложению нужен путь к `russian_trusted_root_ca.crt` (имя настройки — в `docs/PORT_CUTOVER_RUNBOOK_V1.md`).
+- GigaChat: серверу генерации уже подключён `russian_trusted_ca.pem` (корневой и промежуточный).
+
+Промежуточный сертификат действует до 6 марта 2027 года. Тест начнёт падать за 30 дней до срока.
+
 ## Release acceptance
 
 A server release is accepted only when:
