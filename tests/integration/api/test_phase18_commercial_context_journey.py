@@ -425,6 +425,7 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
     metrics = http.get(base + "/funnel-metrics", headers=headers).json()
     assert metrics["current_eligible_minor_by_currency"] == {order.currency: order.amount_minor}
     assert metrics["verified_gross_captured_minor_by_currency"] == {order.currency: order.amount_minor}
+    assert metrics["order_review_by_blocker"] == {}
     monkeypatch.setenv("BAI_ORDER_PAYMENT_STORY_ENABLED", "1")
     assert http.get(base + "/orders/" + order.order_id, headers=headers).json()["story"]["counts_as_revenue"]
 
@@ -453,6 +454,9 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
     metrics = http.get(base + "/funnel-metrics", headers=headers).json()
     assert metrics["verified_gross_captured_minor_by_currency"] == {order.currency: order.amount_minor}
     assert metrics["current_eligible_minor_by_currency"] == {}
+    assert metrics["order_review_by_blocker"] == {"payment_reversed_or_disputed": {
+        "order_ids": [order.order_id], "verified_minor_by_currency": {order.currency: order.amount_minor}}}
+    assert http.get(base + "/funnel-metrics", headers={"X-API-Key": alien}).json()["order_review_by_blocker"] == {}
     story = http.get(base + "/orders/" + order.order_id, headers=headers).json()["story"]
     assert story["state"] == "reversed" and story["counts_as_revenue"] is False
 

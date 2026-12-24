@@ -97,6 +97,8 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
   const [pages, setPages] = useState(null);
   const [webinars, setWebinars] = useState(null);
   const [webinar, setWebinar] = useState(false);
+  const editorDialog = useRef(null);
+  const editorLauncher = useRef(null);
   const pending = useRef(null);
   const writeInFlight = useRef(false);
   const currentId = eventId.trim();
@@ -337,9 +339,23 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
   };
 
   return (
-    <section className="panel event-landing-editor" aria-labelledby="business-event-landing-title">
+    <section className="panel event-landing-launch" aria-labelledby="business-event-landing-title">
       <div className="panel-title-row">
         <div><p className="eyebrow">Мероприятия</p><h2 id="business-event-landing-title">Страница мероприятия</h2></div>
+        <span className="privacy-badge">Страница для участников</span>
+      </div>
+      <p className="muted-text">Создавайте и публикуйте страницы мероприятий, управляйте заявками участников.</p>
+      <button ref={editorLauncher} type="button" className="primary" aria-haspopup="dialog" disabled={!apiKey} onClick={() => editorDialog.current?.showModal()}>Открыть редактор</button>
+      {!apiKey ? <p className="error-box">Сначала восстановите доступ владельца к кабинету.</p> : null}
+      {dirty || pending.current ? <p role="status" className="muted-text">В редакторе осталось незавершённое действие.</p> : null}
+      {/* A top-layer scroll surface isolates a write from unrelated workspace
+          reads expanding above it, without waiting for any external provider. */}
+      <dialog ref={editorDialog} className="panel event-landing-editor" aria-labelledby="event-landing-editor-title"
+        onCancel={(event) => { if (busy || writeInFlight.current) event.preventDefault(); }}
+        onClose={() => editorLauncher.current?.focus({ preventScroll: true })}>
+      <div className="panel-title-row">
+        <div><p className="eyebrow">Мероприятия</p><h2 id="event-landing-editor-title">Редактор страницы мероприятия</h2></div>
+        <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => { if (!writeInFlight.current) editorDialog.current?.close(); }}>Закрыть редактор</button>
         <span className="privacy-badge">{webinar ? "Вебинар из бота" : "Страница для участников"}</span>
       </div>
       <p className="muted-text">Откройте мероприятие по его ID или создайте черновик. После сохранения можно опубликовать страницу, а затем снять её с публикации. Пока вы не нажали «Опубликовать», посетители не увидят черновик.</p>
@@ -448,6 +464,7 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
         {previewContent ? <EventLandingPreview content={previewContent} /> : <p role="status">Заполните все пары FAQ и сократите списки до шести пунктов для предпросмотра.</p>}
       </details>
       <small className="muted-text">С опубликованной страницы можно оставить заявку. Доставка уведомлений и проведение платежей не подключаются автоматически.</small>
+      </dialog>
     </section>
   );
 }

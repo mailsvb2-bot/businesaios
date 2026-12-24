@@ -53,14 +53,18 @@ def send_tracked(body, effects, env, *, text: str, event_type: str | None, event
             tracked["business_id"] = str(body["business_id"]).strip()
     public_event = str(body.get("op") or "") in public_event_ops.PUB_OPS
     native_booking = bool(body.get("_booking_native"))
-    if public_event and body.get("provider_account_id") and body.get("channel") not in {"telegram", "vk", "max"}:
+    channel = body.get("channel")
+    if native_booking or public_event and body.get("provider_account_id") and channel not in {"telegram", "vk", "max"}:
         from contracts.messaging_channels import private_event_recipient
-        tracked = {**(tracked or {}), "_provider_native": {"provider_account_id": body["provider_account_id"],
-            **({"channel_id": private_event_recipient("slack", user_id, body["provider_account_id"])} if body["channel"] == "slack" else {})}}
-        body["channel_policy"] = None  # never fall back to another channel for a private event response
-    if native_booking or public_event and body.get("channel") == "max":
-        tracked = {**(tracked or {}), "_provider_native": ({"provider_account_id": body["provider_account_id"],
-            **({"chat_id": ""} if body["channel"] == "max" else {"peer_id": user_id} if body["channel"] == "vk" else {})} if native_booking else {"chat_id": ""})}
+        native = {"provider_account_id": body["provider_account_id"]}
+        if channel == "slack":
+            native["channel_id"] = private_event_recipient("slack", user_id, body["provider_account_id"])
+        elif channel in {"max", "vk"}:
+            native.update({"chat_id": ""} if channel == "max" else {"peer_id": user_id})
+        tracked = {**(tracked or {}), "_provider_native": native}
+        body["channel_policy"] = None  # never fall back to another channel for a private response
+    elif public_event and channel == "max":
+        tracked = {**(tracked or {}), "_provider_native": {"chat_id": ""}}
     for kind in ("_program_customer_reply", "_event_participant_room"):
         if body.get(kind):
             tracked = {**(tracked or {}), kind: body[kind]}
@@ -105,7 +109,8 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
             booking_reply=catalog_ops.booking_reply,
             send=partial(_flow_send, "bookings@v1", body, effects, env))
     try:
-        if channel in {"line", "viber", "instagram", "messenger"} and op in catalog_ops.CUSTOMER_PROGRAM_OPS:
+        from application.business_autonomy.provider_messaging_binding import PRIVATE_CUSTOMER_REPLY_RECIPIENTS
+        if channel in PRIVATE_CUSTOMER_REPLY_RECIPIENTS and op in catalog_ops.CUSTOMER_PROGRAM_OPS:
             if not (projection.bookings_business_scope_required() and body.get("business_id") and body.get("provider_account_id")):
                 raise ValueError("program_private_identity_unverified")
             body.update(_booking_native=True, channel_policy=None)

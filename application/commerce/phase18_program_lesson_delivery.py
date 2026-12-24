@@ -12,7 +12,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from application.business_autonomy.provider_messaging_binding import PRIVATE_PROGRAM_RECIPIENTS, line_text_message
+from application.business_autonomy.provider_messaging_binding import (
+    PRIVATE_CUSTOMER_REPLY_RECIPIENTS,
+    PRIVATE_PROGRAM_RECIPIENTS,
+    line_text_message,
+)
 from billing.commercial_cycle_contract import InvoiceLifecycleStatus
 from billing.invoice_lifecycle import CommercialInvoiceEnvelope
 from execution.approval_gate_support import build_approval_request_fingerprint
@@ -319,10 +323,12 @@ def validate_program_customer_reply(event_store, tenant_id, business_id, provide
     from crm.customer_registry import CustomerRegistry
 
     channel = provider_key.removesuffix("_messaging")
-    target = PRIVATE_PROGRAM_RECIPIENTS.get(channel)
+    from contracts.messaging_channels import private_event_recipient
+
+    target = PRIVATE_CUSTOMER_REPLY_RECIPIENTS.get(channel)
     if (event_store is None or not target or not isinstance(binding, Mapping)
             or set(binding) != {"customer_id", "account", "recipient"}
-            or not binding["recipient"] or payload.get(target) != binding["recipient"]
+            or not binding["recipient"] or payload.get(target) != private_event_recipient(channel, binding["recipient"], binding["account"])
             or not binding["account"] or payload.get("provider_account_id") != binding["account"]
             or business_id not in dict(active_businesses(event_store, tenant_id=tenant_id))
             or not binding["customer_id"]

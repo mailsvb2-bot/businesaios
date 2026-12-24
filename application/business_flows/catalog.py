@@ -578,14 +578,15 @@ def program_editor(programs, arg, *, tenant_id, business_id, actor, decision_id)
     return text, [[(label, f"prg:{op}:{row['id']}:{row['revision']}") for label, op in actions], *nav]
 
 def customer_program_view(programs, op, arg, *, tenant_id, business_id, channel, external_subject,
-                          completion_enabled, decision_id, recorded_at_ms, page_size=4, title_limit=200):
+                          completion_enabled, decision_id, recorded_at_ms, page_size=4, title_limit=200, provider_account_id=None):
     """Render the scoped customer program view using the canonical registry."""
     from uuid import UUID
 
     from contracts.customer import CustomerIdentityConflict
 
     home = [("📚 Мои программы", "bk:programs:0"), ("🏠 Кабинет", "bk:home")]
-    scope = dict(tenant_id=tenant_id, business_id=business_id, channel=channel, external_subject=external_subject)
+    scope = dict(tenant_id=tenant_id, business_id=business_id, channel=channel, external_subject=external_subject,
+                 **({"provider_account_id": provider_account_id} if provider_account_id is not None else {}))
     confirmed = False
     try:
         if op == "programs_list":

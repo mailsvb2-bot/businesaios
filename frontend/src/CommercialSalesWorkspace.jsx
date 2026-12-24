@@ -20,7 +20,7 @@ const STORY_STATES = {
   draft: "Черновик", awaiting_checkout: "Ждёт ссылки на оплату", awaiting_payment: "Ждёт оплаты",
   partially_paid: "Оплачено частично", needs_reconciliation: "Оплачено, но не сверено",
   revenue_confirmed: "Поступление подтверждено и актуально", closed_without_revenue: "Закрыт без выручки",
-  reversed: "Возврат или отмена после оплаты"
+  reversed: "Актуальная оплата недоступна для исполнения"
 };
 const headersFor = (key) => ({ "X-API-Key": key });
 const receiptIsOrder = (order) => Boolean(
@@ -41,6 +41,16 @@ const isSafeCheckoutUrl = (url) => {
   }
 };
 
+const ORDER_REVIEW_TITLE = {
+  closed_order_or_invoice: "Заказ или счёт закрыт",
+  payment_pending: "Ожидается подтверждение оплаты",
+  payment_unverified: "Сумма учтена без подтверждения PSP",
+  payment_authority_unconfigured: "Проверка актуальности оплаты недоступна",
+  payment_reversed_or_disputed: "Актуальность оплаты не подтверждена (возврат, спор или проверка)",
+  party_or_program_not_active: "Клиент, обращение или программа неактивны",
+  invoice_not_paid: "Счёт не подтверждён полностью", order_not_active: "Заказ неактивен",
+  psp_not_verified: "Оплата не подтверждена PSP"
+};
 const STAGE_TITLE = { new: "новый", discovered: "новый", engaged: "контакт подтверждён", need_known: "потребность зафиксирована", checkout: "переход к оплате", contacted: "связались", qualified: "квалифицирован", offer_presented: "предложение отправлено",
   won: "сделка", lost: "отказ", do_not_contact: "не беспокоить" };
 const qualificationCounts = (row) => [row.older_leads, row.older_captures, row.recent_leads, row.recent_captures, row.unverified_money_leads]
@@ -451,9 +461,8 @@ export function CommercialSalesWorkspace({
     order.program_id === selectedProgram && order.offer_id === quote.offer_id &&
     order.status === "active" &&
     ["issued", "partially_paid", "paid"].includes(order.invoice_status)));
-  const money = (minor, currency) => (minor / 100).toLocaleString("ru-RU", {
-    minimumFractionDigits: 2, maximumFractionDigits: 2
-  }) + " " + currency;
+  const money = (minor, currency) => (currency === "XTR" ? minor.toLocaleString("ru-RU") :
+    (minor / 100).toLocaleString("ru-RU", {minimumFractionDigits: 2, maximumFractionDigits: 2})) + " " + currency;
   const selected = useMemo(
     () => orders.find((item) => item.order_id === selectedId) || null,
     [orders, selectedId]
@@ -464,6 +473,26 @@ export function CommercialSalesWorkspace({
     const exactScope = (row) => row?.tenant_id === tenantId && row?.business_id === businessId;
     const validAmounts = (row) => row && typeof row === "object" && !Array.isArray(row) &&
       Object.values(row).every((v) => Number.isSafeInteger(v) && v >= 0);
+    const validReview = (result) => {
+      const groups = result.order_review_by_blocker;
+      if (!groups || typeof groups !== "object" || Array.isArray(groups)) return false;
+      const seen = new Set(), totals = Object.create(null);
+      for (const [reason, group] of Object.entries(groups)) {
+        if (!Object.hasOwn(ORDER_REVIEW_TITLE, reason) || !Array.isArray(group?.order_ids) || !group.order_ids.length ||
+            !validAmounts(group.verified_minor_by_currency)) return false;
+        for (const id of group.order_ids) {
+          if (typeof id !== "string" || !id || seen.has(id)) return false;
+          seen.add(id);
+        }
+        for (const [currency, minor] of Object.entries(group.verified_minor_by_currency))
+          totals[currency] = (totals[currency] || 0) + minor;
+      }
+      const gross = result.verified_gross_captured_minor_by_currency, eligible = result.current_eligible_minor_by_currency;
+      return seen.size === result.order_count - result.currently_eligible_order_count &&
+        [...new Set([...Object.keys(gross), ...Object.keys(eligible), ...Object.keys(totals)])].every(currency =>
+          (Object.hasOwn(gross, currency) ? gross[currency] : 0) ===
+          (Object.hasOwn(eligible, currency) ? eligible[currency] : 0) + (totals[currency] || 0));
+    };
     try {
       const result = await getJson(endpoint + (orderId ? "/orders/" + encodeURIComponent(orderId) + "/attribution" : "/funnel-metrics"), auth);
       if (generation !== reviewGeneration.current) return;
@@ -477,7 +506,7 @@ export function CommercialSalesWorkspace({
         if (!exactScope(result) || !Number.isSafeInteger(result.lead_count) || !Number.isSafeInteger(result.order_count) ||
             !Number.isSafeInteger(result.externally_verified_order_count) || !Number.isSafeInteger(result.currently_eligible_order_count) ||
             !validAmounts(result.verified_gross_captured_minor_by_currency) || !validAmounts(result.current_eligible_minor_by_currency) ||
-            !validAmounts(result.overdue_followup_by_stage) || !Array.isArray(result.priority_review_stages) ||
+            !validAmounts(result.overdue_followup_by_stage) || !Array.isArray(result.priority_review_stages) || !validReview(result) ||
             result.net_revenue_not_computed !== true || !qualificationValid(result.buyer_qualification) ||
             !qualificationProposalsValid(result.buyer_qualification, result.tenant_id, result.business_id)) throw Error("Сервер не подтвердил показатели");
         setGrowthReview({ orderId, metrics: result });
@@ -488,7 +517,7 @@ export function CommercialSalesWorkspace({
   };
   const displayAmounts = (values) => Object.entries(values).map(([currency, minor]) => money(minor, currency)).join("; ") || "нет подтверждённых сумм";
   const paymentText = (o) => {
-    if (o.payment_readiness_reason === "payment_reversed_or_disputed") return "Платёж возвращён или оспорен";
+    if (o.payment_readiness_reason === "payment_reversed_or_disputed") return "Актуальность оплаты не подтверждена (возврат, спор или проверка)";
     if (o.invoice_status === "credited") return "Кредитован или возвращён";
     if (o.invoice_status === "paid") {
       if (o.current_payment_eligible === true) return "Оплата подтверждена, возврат не обнаружен";
@@ -689,6 +718,20 @@ export function CommercialSalesWorkspace({
           <p>Приоритет проверки просроченных контактов: {growthReview.metrics.priority_review_stages.map(stage =>
             (STAGE_TITLE[stage] || stage) + " — " + growthReview.metrics.overdue_followup_by_stage[stage]).join("; ") || "нет просроченных назначений"}.</p>
           <small>Это очередь проверки, не доказанная причина потери. Чистая выручка, маржа и прибыль не рассчитаны.</small>
+          <div aria-label="Причины блокировки коммерческого результата">
+            <h4>Заказы, требующие проверки</h4>
+            <small>Это наблюдаемые препятствия, а не доказанная потеря денег. Суммы — только оплаты с доступным подтверждением PSP; нет прогноза прибыли или суммы возврата.</small>
+            {!Object.keys(growthReview.metrics.order_review_by_blocker).length ? <p>Нет заказов с блокировкой готовности.</p> : null}
+            {Object.entries(growthReview.metrics.order_review_by_blocker).map(([reason, group]) => <details key={reason}>
+              <summary>{ORDER_REVIEW_TITLE[reason]}: {group.order_ids.length}</summary>
+              <p>Подтверждённые оплаты в этой группе: {displayAmounts(group.verified_minor_by_currency)}.</p>
+              {group.order_ids.map(id => <button key={id} type="button" className="ghost"
+                disabled={!orders.some(order => order.order_id === id)} onClick={() => { setSelectedId(id); void reviewGrowth(id); }}>
+                Проверить заказ № {id.slice(-8)}
+              </button>)}
+              {group.order_ids.some(id => !orders.some(order => order.order_id === id)) ? <small>Обновите список заказов, чтобы открыть новые записи.</small> : null}
+            </details>)}
+          </div>
           <div aria-label="Историческая проверка квалификации">
             <h4>Исторический ориентир по обращениям</h4>
             <small>Два непересекающихся периода от 90 до 60 и от 60 до 30 дней назад. Считаем одну полную оплату с подтверждением платёжной системы, зафиксированным по связанному обращению в первые 30 дней; это не вероятность покупки конкретного клиента, не маржа и не оценка качества канала.</small>

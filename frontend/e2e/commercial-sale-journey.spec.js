@@ -50,7 +50,7 @@ async function exerciseSale(page, info, finalApproval) {
   const followupKeys = [];
   let approvalStatus = "requested";
   let lookupForeign = false;
-  let metricsForeign = true;
+  let metricsForeign = true, reviewMalformed = true;
   let qualificationMalformed = true, proposalMalformed = true;
   const draftRows = [], draftKeys = [];
   let advisoryStale = true;
@@ -144,6 +144,12 @@ async function exerciseSale(page, info, finalApproval) {
         verified_gross_captured_minor_by_currency: providerSettled ? {RUB: offer.amount_minor} : {},
         current_eligible_minor_by_currency: providerSettled && !providerRefunded ? {RUB: offer.amount_minor} : {},
         overdue_followup_by_stage: {new: 1}, priority_review_stages: ["new"], net_revenue_not_computed: true,
+        order_review_by_blocker: reviewMalformed ? {payment_pending: {order_ids: ["impossible-order"], verified_minor_by_currency: {}}}
+          : created.length && (!providerSettled || providerRefunded) ? {
+              [providerRefunded ? "payment_reversed_or_disputed" : "payment_pending"]: {
+                order_ids: [created[0].order_id], verified_minor_by_currency: providerRefunded ? {RUB: offer.amount_minor} : {}
+              }
+            } : {},
         buyer_qualification: { basis: "canonical_lead_verified_capture_30d", horizon_days: 30, proof_available: true, channels: [
           { channel: "telegram", older_leads: 20, older_captures: 2, recent_leads: 10, recent_captures: 1,
             unverified_money_leads: 0, historical_capture_rate: qualificationMalformed ? 0.9 : 0.1 },
@@ -243,6 +249,7 @@ async function exerciseSale(page, info, finalApproval) {
   expect(actualBody.tenant_id).toBe(actualOwner.tenant_id);
   expect(actualBody.business_id).toBe(actualOwner.business_id);
   expect(actualBody.buyer_qualification).toMatchObject({basis: "canonical_lead_verified_capture_30d", horizon_days: 30, channels: []});
+  expect(actualBody.order_review_by_blocker).toEqual({});
   const salesLink = page.getByRole("link", { name: "Продажи", exact: true });
   if (await salesLink.isVisible()) await salesLink.click();
   const funnel = page.getByLabel("Воронка продаж");
@@ -258,6 +265,9 @@ async function exerciseSale(page, info, finalApproval) {
   await metrics.getByRole("button", {name: "Проверить показатели"}).click();
   await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
   metricsForeign = false;
+  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+  await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
+  reviewMalformed = false;
   await metrics.getByRole("button", {name: "Проверить показатели"}).click();
   await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
   qualificationMalformed = false;
@@ -392,12 +402,16 @@ async function exerciseSale(page, info, finalApproval) {
   created[0].status = "fulfilled";
   await panel.getByRole("button", { name: "Сверить платёж с PSP" }).click();
   await expect(panel.getByRole("status")).toContainText("PSP подтвердил возврат");
-  await expect(panel.getByText("Отмечен исполненным · Платёж возвращён или оспорен")).toBeVisible();
+  await expect(panel.getByText("Отмечен исполненным · Актуальность оплаты не подтверждена (возврат, спор или проверка)")).toBeVisible();
   await expect(panel.getByText("Оплата подтверждена, возврат не обнаружен")).toHaveCount(0);
   await metrics.getByRole("button", {name: "Проверить показатели"}).click();
   await expect(metrics.getByText(/Исторически подтверждённых оплат: 1/)).toBeVisible();
   await expect(metrics.getByText(/Заказов с актуальной подтверждённой готовностью: 0/)).toBeVisible();
-  await lineage.getByRole("button", {name: "Проверить атрибуцию"}).click();
+  const review = metrics.getByLabel("Причины блокировки коммерческого результата");
+  await review.getByText("Актуальность оплаты не подтверждена (возврат, спор или проверка): 1", {exact: true}).click();
+  await expect(review.getByText(/Подтверждённые оплаты в этой группе: .*890/)).toBeVisible();
+  await expect(review.getByText(/не доказанная потеря денег/)).toBeVisible();
+  await review.getByRole("button", {name: "Проверить заказ № -fixture"}).click();
   await expect(lineage.getByText(/Полный актуальный результат не подтверждён/)).toBeVisible();
 
   expect(reconcileAttempts).toBe(3);

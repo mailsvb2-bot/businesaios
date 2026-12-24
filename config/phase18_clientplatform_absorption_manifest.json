@@ -327,7 +327,7 @@
       "id": "commerce.program_builder_delivery",
       "status": "mapped",
       "canonical_owner": "application.commerce.phase18_program_publication_registry.ProgramPublicationRegistry + EventFactLifecycleWriter",
-      "source_of_truth": "BusinessFactV1 program.published/draft.* and program.enrollment_created in canonical EventStore; resumable paid and free drafts, customer-bound enrollment, ordered HTTPS lesson links, provider acceptance and owner-attested completion. Private file ingestion and live recipient delivery remain unproven; signed native lesson progress/completion for LINE, Viber, Instagram and Messenger verified with simulated transport",
+      "source_of_truth": "BusinessFactV1 program.published/draft.* and program.enrollment_created in canonical EventStore; resumable paid and free drafts, customer-bound enrollment, ordered HTTPS lesson links, provider acceptance and owner-attested completion. Private file ingestion and live recipient delivery remain unproven; signed native lesson progress/completion for LINE, Viber, Instagram, Messenger and Slack private DM verified with guarded simulated transport; Slack pulls existing enrollment progress, including lessons accepted through a separately linked supported delivery channel; Slack lesson pushes are not enabled",
       "evidence": [
         "application/commerce/phase18_program_publication_registry.py",
         "application/commerce/phase18_program_lesson_delivery.py",

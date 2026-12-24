@@ -217,6 +217,8 @@ def test_owner_scoped_order_payment_visibility_and_psp_guard(tmp_path):
         assert metrics["externally_verified_order_count"] == 0
         assert metrics["verified_gross_captured_minor_by_currency"] == {}
         assert metrics["external_payment_proof_required"] is True
+        assert metrics["order_review_by_blocker"] == {"payment_pending": {
+            "order_ids": [order["order_id"]], "verified_minor_by_currency": {}}}
 
         denied = client.post(base + "/orders/" + order["order_id"] + "/checkout",
                              headers=owner_headers)

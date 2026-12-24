@@ -36,7 +36,7 @@ def _run():
     from runtime import executor_api_support
     from tests.integration.api.test_phase18_commercial_context_journey import _build
 
-    proofs, provider_calls = {}, []
+    proofs, provider_calls, reversed_ids = {}, [], set()
     def create(request):
         ref = request.metadata["order_id"]
         provider_calls.append("checkout")
@@ -50,7 +50,7 @@ def _run():
     composition = []
     def commerce(**kwargs):
         result = original(**{**kwargs, "commercial_payment_adapter":adapter,"commercial_payment_verifier":verifier,
-                           "commercial_reversal_reader":lambda **_: False,"commercial_merchant_id":"merchant"})
+                           "commercial_reversal_reader":lambda **scope: scope["order_id"] in reversed_ids,"commercial_merchant_id":"merchant"})
         composition.append(result)
         return result
     with patch.object(executor_api_support, "build_canonical_program_commerce", commerce):
@@ -81,10 +81,10 @@ def _run():
         recent = [make_lead(i) for i in range(20,30)]
     checkout = CommercialCheckoutCoordinator(purchase_service=ctx["purchase"],payment_adapter=adapter,event_store=store,idempotency_store=ctx["claims"])
     settlement = CommercialSettlementReconciler(purchases=ctx["purchase"],checkouts=checkout,payment_verifier=verifier,configured_merchant_id="merchant")
-    def purchase(lead,key,age,verified=True):
+    def purchase(lead,key,age,verified=True,currency="RUB"):
         with patch("time.time",return_value=(now-age*day)/1000):
             order=ctx["purchase"].prepare_purchase(**scope,lead_id=lead.lead_id,customer_id=lead.customer_id,
-                program_id=ctx["published"]["id"],offer_id="verified",idempotency_key=key)
+                program_id=ctx["published"]["id"],offer_id="verified",idempotency_key=key,currency=currency)
             if verified:
                 opened=checkout.open_checkout(**scope,order_id=order.order_id)
                 proofs[opened.external_reference]=ProviderSettlementEvidence(provider_name="sandbox",merchant_id="merchant",external_reference=opened.external_reference,
@@ -92,7 +92,8 @@ def _run():
                 assert settlement.reconcile(**scope,order_id=order.order_id).provider_verified
             else:
                 ctx["invoices"].record_payment(**scope,invoice_id=order.invoice_id,amount_minor=order.amount_minor,idempotency_key=key)
-    purchase(old[0],"verified-old",65)
+            return order
+    old_order=purchase(old[0],"verified-old",65)
     purchase(recent[0],"verified-recent",25)
     keys=ApiKeyPolicy(store=PersistentApiKeyStore(pepper="isolated-proof-pepper"))
     def session(business):
@@ -103,6 +104,7 @@ def _run():
     with TestClient(surface.http_app,base_url="https://testserver") as client:
         metrics=client.get(base+"/funnel-metrics",headers=headers)
         assert metrics.status_code == 200, metrics.text
+        assert metrics.json()["order_review_by_blocker"] == {}
         [proposal]=metrics.json()["buyer_qualification"]["experiment_proposals"]
         payload={**proposal["payload"],"draft_only":True}
         body={"action_type":"create_experiment@v1","payload":payload}
@@ -129,8 +131,24 @@ def _run():
         assert not list(store.iter_events(tenant_id="tenant-a",event_type="experiment.assignment_recorded@v1"))
         assert provider_calls==before
         purchase(recent[1],"unknown-money",20,False)
+        review=client.get(base+"/funnel-metrics",headers=headers).json()["order_review_by_blocker"]
+        assert list(review)==["payment_unverified"] and len(review["payment_unverified"]["order_ids"])==1
+        assert review["payment_unverified"]["verified_minor_by_currency"]=={}
+        assert client.get(base+"/funnel-metrics",headers=foreign).json()["order_review_by_blocker"]=={}
         assert client.post("/actions/execute",json=body,headers=auth).status_code==409
         assert client.get(base+"/qualification-experiments",headers=session("business-a")).json()["experiments"]==[saved]
+        # The canonical priced_offer defines XTR as a whole unit, unlike RUB.
+        from core.offers.offer_types import OfferSummary
+        stars_catalog=SimpleNamespace(resolve=lambda *,key: SimpleNamespace(id="catalog@v1",list_offers=lambda: [
+            OfferSummary(offer_id="verified",title="Published",base_price_rub=400,
+                         meta={"program_id":key.product_id,"business_id":key.business_id,"price_stars":137})]))
+        with patch.object(ctx["purchase"],"offers",stars_catalog):
+            stars=purchase(recent[2],"verified-stars",20,currency="XTR")
+        reversed_ids.update((old_order.order_id,stars.order_id))
+        mixed=client.get(base+"/funnel-metrics",headers=headers).json()["order_review_by_blocker"]
+        assert set(mixed["payment_reversed_or_disputed"]["order_ids"]) == {old_order.order_id,stars.order_id}
+        assert mixed["payment_reversed_or_disputed"]["verified_minor_by_currency"] == {"RUB":old_order.amount_minor,"XTR":137}
+        assert mixed["payment_unverified"]["verified_minor_by_currency"] == {}
         store.append_event({"tenant_id":"tenant-a","event_type":"admin_role_set","user_id":"admin",
             "payload":{"target_user_id":actor,"role":"owner","business_id":"business-a","enabled":False}})
         assert client.get(base+"/qualification-experiments",headers=headers).status_code==403

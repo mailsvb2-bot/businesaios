@@ -23,7 +23,6 @@ from adapters.api.fastapi.provider_webhook_routes import register_provider_webho
 from application.business_autonomy.provider_catalog import provider_map
 from application.business_autonomy.provider_messaging_binding import (
     PRIVATE_EVENT_RECIPIENTS,
-    PRIVATE_PROGRAM_RECIPIENTS,
     private_program_account,
 )
 from application.commerce.phase18_program_lesson_delivery import validate_program_customer_reply
@@ -97,7 +96,7 @@ def _signature(channel, body, secret):
     return {"X-Hub-Signature-256": "sha256=" + digest.hexdigest()}
 
 
-@pytest.mark.parametrize("channel", sorted(PRIVATE_PROGRAM_RECIPIENTS))
+@pytest.mark.parametrize("channel", sorted(PRIVATE_EVENT_RECIPIENTS))
 def test_private_program_progress_and_completion_signed_http(channel, tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("BUSINESAIOS_SAFETY_SIGNING_SECRET", "test-private-program-signing")
@@ -110,6 +109,7 @@ def test_private_program_progress_and_completion_signed_http(channel, tmp_path, 
         "viber": ("auth_token", "auth_token", "vendor-signature-test"),
         "instagram": ("app_secret", "ig_user_id", "900"),
         "messenger": ("app_secret", "page_id", "900"),
+        "slack": ("webhook_secret", "team_id", "T01"),
     }[channel]
     secret = "vendor-signature-test"
 
@@ -120,9 +120,15 @@ def test_private_program_progress_and_completion_signed_http(channel, tmp_path, 
     for business in ("b1", "b2"):
         seed(signing_field, secret, business)
         seed(account_field, configured, business)
-        seed("webhook_secret", "bridge-key", business)
+        seed("webhook_secret", secret if channel == "slack" else "bridge-key", business)
+        if channel == "slack":
+            seed("api_app_id", "A01", business)
+            seed("bot_token", "xoxb-test", business)
         for extra in ("access_token", "channel_access_token", "verify_token", "sender_name"):
             seed(extra, "test-configured", business)
+    actor = "U100" if channel == "slack" else "100"
+    dm = "D01" if channel == "slack" else actor
+    account = slack_event_account(configured, "A01", dm) if channel == "slack" else private_program_account(channel, configured)
     customers = CustomerRegistry(event_store=store, idempotency_store=claims, pii_vault=vault)
     programs = ProgramPublicationRegistry(event_store=store, idempotency_store=claims, customer_registry=customers)
     owner = PersistentApiKeyStore(path=tmp_path / "keys.json", pepper="phase18-private-program")
@@ -176,10 +182,14 @@ def test_private_program_progress_and_completion_signed_http(channel, tmp_path, 
     with TestClient(app, base_url="https://testserver", raise_server_exceptions=False) as client:
         seq = 0
 
-        def post(text, *, who="100", business="b1", invalid=False, wrong=False, bridge=False, repeat=None, rotate=False):
+        def post(text, *, who="100", business="b1", invalid=False, wrong=False, bridge=False, repeat=None, rotate=False, alternate_dm=False):
             nonlocal seq
             seq += 1
-            raw = _request(channel, who, text, repeat or seq, wrong=wrong)
+            raw = _request(channel, "U" + who if channel == "slack" else who, text, repeat or seq, wrong=wrong)
+            if alternate_dm:
+                raw["event"]["channel"] = "D02"
+            if rotate and channel == "slack":
+                raw["team_id"] = "T02"
             if rotate and channel == "line":
                 raw["destination"] = "ROTATED-BOT"
             elif rotate and channel in {"instagram", "messenger"}:
@@ -188,16 +198,16 @@ def test_private_program_progress_and_completion_signed_http(channel, tmp_path, 
             body = json.dumps(raw, sort_keys=True).encode()
             hs = _signature(channel, body, "wrong-secret" if invalid else ("rotated-secret" if rotate and channel == "viber" else secret))
             if bridge:
-                hs = {"X-BusinessAIOS-Webhook-Secret": "bridge-key"}
+                hs = {"X-BusinessAIOS-Webhook-Secret": secret if channel == "slack" else "bridge-key"}
             return client.post(f"/providers/webhook/t/{business}/{provider.provider_key}", content=body, headers=hs)
 
         assert post("/my_programs", invalid=True).status_code == 403
         assert inbound_actions == []
         first_contact = post("/my_programs")
         assert first_contact.status_code == 200 and "пока не выдали" in fx.sent[-1]["text"]
-        customer = customers.find_by_identity(**SCOPE, channel=channel, external_subject="100").customer.customer_id
-        assert CustomerRegistry.active_identity_owner(store, **SCOPE, channel=channel, external_subject="100",
-            provider_account_id=private_program_account(channel, configured)) == customer
+        customer = customers.find_by_identity(**SCOPE, channel=channel, external_subject=actor).customer.customer_id
+        assert CustomerRegistry.active_identity_owner(store, **SCOPE, channel=channel, external_subject=actor,
+            provider_account_id=account) == customer
         pub = client.post("/business-workspace/programs", headers=headers, json={"title": "Свой курс", "idempotency_key": "pub",
             "lessons": [{"title": "Учебный материал " + "😀" * 150, "content_kind": "link", "content_ref": "https://example.test/secret"},
                         {"title": "Следующий", "content_kind": "text", "content_ref": "PRIVATE LESSON 2"}]})
@@ -209,7 +219,12 @@ def test_private_program_progress_and_completion_signed_http(channel, tmp_path, 
         enrollment = enrolled.json()
         # Real provider-acceptance owner receives synthetic verified outcome.
         scope = dict(**SCOPE, program_id=program["id"], enrollment_id=enrollment["id"])
-        programs.record_provider_acceptance(**scope, lesson_position=1, provider_key=provider.provider_key,
+        if channel == "slack":
+            # This pull journey does not enable unsolicited Slack lesson pushes.
+            customers.attach_identity(**SCOPE, customer_id=customer, channel="telegram", external_subject="200")
+            plan = programs.lesson_send_plan(**scope, lesson_position=1, channel="telegram")
+            assert plan["provider_key"] == "telegram_bot" and plan["recipient"] == "200"
+        programs.record_provider_acceptance(**scope, lesson_position=1, provider_key="telegram_bot" if channel == "slack" else provider.provider_key,
             approval_id="ap-1", decision_id="lesson-sent", provider_message_id="provider-msg",
             history_id="provider-evidence", recorded_at_ms=1_700_000_000_000)
         outcome_path = base_path + "/enrollments/" + enrollment["id"] + "/provider-outcomes"
@@ -228,7 +243,6 @@ def test_private_program_progress_and_completion_signed_http(channel, tmp_path, 
         assert len(card["text"].encode("utf-16-le")) // 2 <= 1000
         done = f"bk:done:{enrollment['id']}:1:0"
         assert done in card["text"] and "площадка приняла отправку" in card["text"]
-        account = private_program_account(channel, configured)
         assert card["track_payload"]["_provider_native"]["provider_account_id"] == account
 
         # Exact response goes through the guarded vendor adapter, not raw network.
@@ -265,8 +279,8 @@ def test_private_program_progress_and_completion_signed_http(channel, tmp_path, 
         queued = _NativeProviderQueueAdapter(channel, service_factory=Service).send(_bind_native_provider_context(out))
         assert not queued.ok and queued.mode == "approval_required"
         payload, binding = captured["payload"], captured["completion"]["program_customer_reply"]
-        assert payload[PRIVATE_PROGRAM_RECIPIENTS[channel]] == "100"
-        assert binding == {"customer_id": customer, "account": account, "recipient": "100"}
+        assert payload[PRIVATE_EVENT_RECIPIENTS[channel]] == dm
+        assert binding == {"customer_id": customer, "account": account, "recipient": actor}
         validate_program_customer_reply(store, "t", "b1", provider.provider_key, payload, binding)
         workflow.evaluate(ApprovalDecision(approval_id=queued.detail["approval_id"], tenant_id="t", actor_id="owner", role_id=RoleId.OWNER,
             outcome=ApprovalOutcome.APPROVE, rationale="test response"))
@@ -306,7 +320,7 @@ def test_private_program_progress_and_completion_signed_http(channel, tmp_path, 
         prepared = transport.execute(provider=provider, operation="message_send", **SCOPE, payload=payload)
         assert prepared["_prepared_only"] and prepared["request"]["json_body"]
         wire = prepared["request"]["json_body"]
-        assert (wire["recipient"]["id"] if channel in {"instagram", "messenger"} else wire[PRIVATE_PROGRAM_RECIPIENTS[channel]]) == "100"
+        assert (wire["recipient"]["id"] if channel in {"instagram", "messenger"} else wire[PRIVATE_EVENT_RECIPIENTS[channel]]) == dm
         assert done in (wire["messages"][0]["text"] if channel == "line" else wire["message"]["text"] if channel in {"instagram", "messenger"} else wire["text"])
 
         # Replay same exact vendor message, alternate HTTP event headers do not duplicate work.
@@ -317,20 +331,26 @@ def test_private_program_progress_and_completion_signed_http(channel, tmp_path, 
         for attack in ({"who": "101"}, {"business": "b2"}):
             assert post(done, **attack).status_code == 200
             assert "недоступна" in fx.sent[-1]["text"]
+        if channel == "slack":
+            assert post(done, alternate_dm=True).status_code == 200
+            assert "Не удалось подтвердить" in fx.sent[-1]["text"]
+            with pytest.raises(RuntimeError, match="program_customer_reply_binding_invalid"):
+                validate_program_customer_reply(store, "t", "b1", provider.provider_key, {**payload, "channel": "D02"}, binding)
+            assert transport.execute(provider=provider, operation="message_send", **SCOPE, payload={**payload, "channel": "D02"})["reason"] == "provider_account_mismatch"
         assert not programs.list_lesson_completions(**scope)
-        changed_account = {"line": "ROTATED-BOT", "viber": "rotated-secret", "instagram": "901", "messenger": "901"}[channel]
+        changed_account = {"line": "ROTATED-BOT", "viber": "rotated-secret", "instagram": "901", "messenger": "901", "slack": "T02"}[channel]
         seed(account_field, changed_account)
         assert post(done, rotate=True).status_code == 200
         assert "Не удалось подтвердить" in fx.sent[-1]["text"]
         assert not programs.list_lesson_completions(**scope)
         seed(account_field, configured)
-        legacy = customers.ensure_customer_identity(**SCOPE, channel=channel, external_subject="legacy").customer.customer_id
+        legacy = customers.ensure_customer_identity(**SCOPE, channel=channel, external_subject="Ulegacy" if channel == "slack" else "legacy").customer.customer_id
         # A legacy identity was never cryptographically associated with the configured provider account.
         legacy_enrollment = programs.enroll_customer(**SCOPE, actor_id="owner", program_id=program["id"], customer_id=legacy)
         assert post("/my_programs", who="legacy").status_code == 200
         assert "Не удалось подтвердить" in fx.sent[-1]["text"] and legacy_enrollment["id"] not in fx.sent[-1]["text"]
-        assert CustomerRegistry.active_identity_owner(store, **SCOPE, channel=channel, external_subject="legacy",
-            provider_account_id=private_program_account(channel, configured)) is None
+        assert CustomerRegistry.active_identity_owner(store, **SCOPE, channel=channel, external_subject="Ulegacy" if channel == "slack" else "legacy",
+            provider_account_id=account) is None
         before = len(fx.sent)
         assert post(done, wrong=True).status_code >= 400
         assert len(fx.sent) == before

@@ -339,6 +339,21 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         verified = [order for order in orders if order["provider_verified"]]
         gross: dict[str, int] = {}
         eligible: dict[str, int] = {}
+        review: dict[str, dict] = {}
+        for order in orders:
+            if order["current_payment_eligible"]:
+                continue
+            if order["status"] not in {"active", "fulfilled"} or order["invoice_status"] in {"void", "credited", "uncollectible"}:
+                reason = "closed_order_or_invoice"
+            elif not order["provider_verified"]:
+                reason = "payment_unverified" if order["paid_minor"] else "payment_pending"
+            else:
+                reason = order["payment_readiness_reason"]
+            group = review.setdefault(reason, {"order_ids": [], "verified_minor_by_currency": {}})
+            group["order_ids"].append(order["order_id"])
+            if order["provider_verified"]:
+                totals, currency = group["verified_minor_by_currency"], order["currency"]
+                totals[currency] = totals.get(currency, 0) + order["paid_minor"]
         for order in verified:
             currency = order["currency"]
             gross[currency] = gross.get(currency, 0) + order["paid_minor"]
@@ -352,6 +367,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             "buyer_qualification": qualification_history(purchases, checkout, paid_access, tenant, business, now_ms=now_ms, leads=leads, orders=orders),
             "overdue_followup_by_stage": due, "priority_review_stages": sorted(k for k, v in due.items() if v == max(due.values())),
             "current_eligible_minor_by_currency": eligible,
+            "order_review_by_blocker": review,
             "order_count": len(orders),
             "externally_verified_order_count": len(verified),
             "verified_gross_captured_minor_by_currency": gross,

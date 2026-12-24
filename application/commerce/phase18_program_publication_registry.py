@@ -895,23 +895,23 @@ class ProgramPublicationRegistry:
         )
 
 
-    def _customer_enrollment_scope(self, *, tenant_id: str, business_id: str, channel: str, external_subject: str):
+    def _customer_enrollment_scope(self, *, tenant_id: str, business_id: str, channel: str, external_subject: str, provider_account_id=None):
         """Use the CRM's active verified binding, never a caller-provided customer ID."""
         from crm.customer_registry import CustomerRegistry
 
         customer = CustomerRegistry.active_identity_owner(self._events, tenant_id=tenant_id, business_id=business_id,
-                                                          channel=channel, external_subject=external_subject)
+                                                          channel=channel, external_subject=external_subject, provider_account_id=provider_account_id)
         if not customer:
             return None, []
         return customer, self._enrollments(tenant_id=tenant_id, business_id=business_id, customer_id=customer)
 
     def customer_program_progress(self, *, tenant_id: str, business_id: str, channel: str, external_subject: str,
-                                  page: int = 0, enrollment_id: str | None = None, page_size: int = 5):
+                                  page: int = 0, enrollment_id: str | None = None, page_size: int = 5, provider_account_id=None):
         """Only an enrollee's own progress metadata; never expose protected materials, receipts or PII."""
         if type(page) is not int or not 0 <= page <= 999999 or not 1 <= page_size <= 6:
             raise ValueError("program_customer_page_invalid")
         customer, rows = self._customer_enrollment_scope(tenant_id=tenant_id, business_id=business_id,
-                                                         channel=channel, external_subject=external_subject)
+                                                         channel=channel, external_subject=external_subject, provider_account_id=provider_account_id)
         selected = rows if enrollment_id is None else [row for row in rows if row["id"] == enrollment_id]
         if enrollment_id is not None and len(selected) != 1:
             raise KeyError("program_customer_enrollment_unavailable")
@@ -954,14 +954,14 @@ class ProgramPublicationRegistry:
         return {"items": items, "page": page, "pages": count, "identity_verified": customer is not None}
 
     def complete_customer_lesson(self, *, tenant_id: str, business_id: str, channel: str, external_subject: str,
-                                 enrollment_id: str, lesson_position: int, decision_id: str, recorded_at_ms: int):
+                                 enrollment_id: str, lesson_position: int, decision_id: str, recorded_at_ms: int, provider_account_id=None):
         """Free-program self-attestation on the same canonical completion owner.
 
         Paid fulfillment retains its owner-confirmed commercial evidence rule;
         customer clicks can never mark a paid order fulfilled.
         """
         customer, rows = self._customer_enrollment_scope(tenant_id=tenant_id, business_id=business_id,
-                                                         channel=channel, external_subject=external_subject)
+                                                         channel=channel, external_subject=external_subject, provider_account_id=provider_account_id)
         selected = [row for row in rows if row["id"] == enrollment_id]
         if not customer or len(selected) != 1:
             raise KeyError("program_customer_enrollment_unavailable")

@@ -9,6 +9,19 @@ test("event landing owner journey: draft stays private, publish becomes public, 
   const eventId = "event-landing-e2e-" + suffix + "-" + Date.now();
   const title = "Подтверждённое мероприятие " + suffix;
 
+  // Hold a real provider response while the owner starts editing. On a slow
+  // workspace restore its lists can grow by thousands of pixels during a click.
+  let releaseProvider;
+  const providerGate = new Promise((resolve) => { releaseProvider = resolve; });
+  let providerFetched = false;
+  const providerPattern = "**/api/business-workspace/providers";
+  const holdProvider = async (route) => {
+    const result = await route.fetch();
+    providerFetched = result.status() === 200;
+    await providerGate;
+    await route.fulfill({ response: result });
+  };
+  await page.route(providerPattern, holdProvider);
   await page.goto("/");
   await expect(page.getByRole("heading", { name: /Подключите бизнес/ })).toBeVisible();
 
@@ -31,8 +44,12 @@ test("event landing owner journey: draft stays private, publish becomes public, 
   const account = await response.json();
   expect(account.owner_session?.api_key).toBeTruthy();
 
-  const panel = page.locator(".event-landing-editor");
-  await expect(panel.getByRole("heading", { name: "Страница мероприятия" })).toBeVisible();
+  const launch = page.locator(".event-landing-launch");
+  const panel = page.getByRole("dialog", { name: "Редактор страницы мероприятия" });
+  await expect(launch.getByRole("heading", { name: "Страница мероприятия" })).toBeVisible();
+  await launch.getByRole("button", { name: "Открыть редактор" }).click();
+  await expect(panel.getByRole("heading", { name: "Редактор страницы мероприятия" })).toBeVisible();
+  await expect.poll(() => providerFetched).toBe(true);
   // Async analysis may expand by hundreds of pixels; it must not sit above write forms.
   const analysisBelowWriteForms = await page.locator(".intelligence-panel").evaluate((analysis) =>
     [".event-landing-editor", '[aria-labelledby="business-settings-title"]'].every((selector) => {
@@ -53,6 +70,7 @@ test("event landing owner journey: draft stays private, publish becomes public, 
   }));
   const layoutBefore = await measureHorizontalOverflow();
   expect(layoutBefore.document, JSON.stringify(layoutBefore)).toBeLessThanOrEqual(layoutBefore.viewport + 1);
+  expect(await panel.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   await panel.getByLabel("ID мероприятия").fill(eventId);
   await panel.getByLabel("Название мероприятия *").fill(title);
   await panel.getByLabel("Описание").fill("Описание создаётся в черновике владельца.");
@@ -80,14 +98,39 @@ test("event landing owner journey: draft stays private, publish becomes public, 
   };
   await page.route(endpointPattern, holdFirstCreate);
   try {
-    await panel.getByRole("button", { name: "Создать черновик" }).click();
+    const create = panel.getByRole("button", { name: "Создать черновик" });
+    await create.scrollIntoViewIfNeeded();
+    const before = await create.boundingBox();
+    expect(before).not.toBeNull();
+    const point = { x: before.x + before.width / 2, y: before.y + before.height / 2 };
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    releaseProvider();
+    // Prove actual provider restore completed while activation is in flight.
+    await expect(page.getByText("Восстанавливаем кабинет и проверяем подключения…")).not.toBeVisible();
+    const after = await create.boundingBox();
+    expect(after).not.toBeNull();
+    expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1);
+    await page.mouse.up();
     await expect.poll(() => firstServerStatus).toBe(200);
     // The form must remain locked while the server response is pending.
     await expect(panel.getByLabel("Название мероприятия *")).toBeDisabled();
     await expect(panel.getByLabel("Описание")).toBeDisabled();
     await expect(panel.getByRole("button", { name: "Создаём…" })).toBeDisabled();
-  } finally { releaseFirstResponse(); }
+    await expect(panel.getByRole("button", { name: "Закрыть редактор" })).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeVisible();
+  } finally { releaseProvider(); releaseFirstResponse(); }
+  await page.unroute(providerPattern, holdProvider);
   await expect(panel.getByRole("alert")).toContainText("Сервер не подтвердил действие");
+  await expect(panel.getByLabel("Название мероприятия *")).toHaveValue(title);
+  // Closing a locally failed/ambiguous write must not erase the draft or its
+  // idempotency key before the owner can reopen and reconcile it.
+  await panel.getByRole("button", { name: "Закрыть редактор" }).click();
+  await expect(panel).not.toBeVisible();
+  await expect(launch.getByRole("button", { name: "Открыть редактор" })).toBeFocused();
+  await expect(launch.getByText("В редакторе осталось незавершённое действие.")).toBeVisible();
+  await launch.getByRole("button", { name: "Открыть редактор" }).click();
   await expect(panel.getByLabel("Название мероприятия *")).toHaveValue(title);
   await panel.getByRole("button", { name: "Создать черновик" }).click();
   await expect(panel.getByText(/Черновик создан/)).toBeVisible();
@@ -96,6 +139,7 @@ test("event landing owner journey: draft stays private, publish becomes public, 
   await page.unroute(endpointPattern, holdFirstCreate);
   const layoutAfter = await measureHorizontalOverflow();
   expect(layoutAfter.document, JSON.stringify(layoutAfter)).toBeLessThanOrEqual(layoutAfter.viewport + 1);
+  expect(await panel.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   await expect(panel.getByText(/Статус: черновик/)).toBeVisible();
   await panel.getByRole("button", { name: "Мои мероприятия" }).click();
   const existing = panel.getByRole("button", { name: title + " · черновик" });
@@ -154,4 +198,7 @@ test("event landing owner journey: draft stays private, publish becomes public, 
   await expect(panel.getByText(/Снято с публикации/)).toBeVisible();
   const removed = await page.request.get(apiPublicUrl);
   expect(removed.status()).toBe(404);
+  await page.keyboard.press("Escape");
+  await expect(panel).not.toBeVisible();
+  await expect(launch.getByRole("button", { name: "Открыть редактор" })).toBeFocused();
 });
