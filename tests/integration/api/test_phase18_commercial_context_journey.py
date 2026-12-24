@@ -298,7 +298,7 @@ def test_canonical_inbound_count_does_not_include_outbound_messages():
     assert after.context_fingerprint != before.context_fingerprint
 
 
-def test_context_reads_durable_checkout_and_verified_capture_without_inventing_delivery(monkeypatch):
+def test_context_reads_durable_checkout_and_verified_capture_without_inventing_delivery(monkeypatch, tmp_path):
     from application.commerce.phase18_commercial_checkout import CommercialCheckoutCoordinator
     from billing.payment_provider_contract import PaymentCheckoutSession
     from billing.phase18_commercial_settlement import CommercialSettlementReconciler, ProviderSettlementEvidence
@@ -397,6 +397,37 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
     assert attribution["causality_level"] == "correlated"
     assert attribution["learning_eligible"] is False
     assert set(attribution["learning_blockers"]) == {"goal", "decision", "action", "interaction", "canonical_reward_binding_unavailable"}
+    from fastapi import APIRouter, FastAPI
+    from fastapi.testclient import TestClient
+
+    from adapters.api.fastapi.auth_dependencies import AuthDependencyBundle, CompositeAuthPolicy
+    from adapters.api.fastapi.business_workspace_commercial_routes import register_business_workspace_commercial_routes
+    from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
+    from entrypoints.api.security_owner_bundle import ApiSecurityOwnerBundle
+
+    policy = ApiKeyPolicy(store=PersistentApiKeyStore(path=tmp_path / "keys.json", pepper="test-attribution"))
+    _, owner = policy.issue_owner_session(**scope, subject="owner")
+    _, alien = policy.issue_owner_session(tenant_id=scope["tenant_id"], business_id="foreign", subject="foreign")
+    auth = AuthDependencyBundle(auth_policy=CompositeAuthPolicy(api_key_policy=policy),
+        security_guard=ApiSecurityOwnerBundle.default(audit_path=tmp_path / "audit.jsonl").api_surface_guard)
+    router = APIRouter()
+    register_business_workspace_commercial_routes(router=router, auth_bundle=auth, purchases=ctx["purchase"],
+                                                 checkout=checkout, paid_access=access, settlement=settlement)
+    app = FastAPI()
+    app.include_router(router)
+    http = TestClient(app, base_url="https://testserver")
+    base = "/business-workspace/commercial"
+    url = base + "/orders/" + order.order_id + "/attribution"
+    headers = {"X-API-Key": owner}
+    assert http.get(url).status_code == 401
+    assert http.get(url, headers={"X-API-Key": alien}).status_code == 404
+    assert http.get(url, headers=headers).json() == envelope
+    metrics = http.get(base + "/funnel-metrics", headers=headers).json()
+    assert metrics["current_eligible_minor_by_currency"] == {order.currency: order.amount_minor}
+    assert metrics["verified_gross_captured_minor_by_currency"] == {order.currency: order.amount_minor}
+    monkeypatch.setenv("BAI_ORDER_PAYMENT_STORY_ENABLED", "1")
+    assert http.get(base + "/orders/" + order.order_id, headers=headers).json()["story"]["counts_as_revenue"]
+
     def absent_enrollment(**_):
         raise KeyError("program_enrollment_not_found")
 
@@ -418,6 +449,13 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
         assert not access.outcome_attribution(**scope, order_id=order.order_id)["payload"]["chain"]["outcome"]
     reversal["reversed"] = True
     assert access.outcome_attribution(**scope, order_id=order.order_id)["payload"]["verified"] is False
+    assert http.get(url, headers=headers).json()["payload"]["verified"] is False
+    metrics = http.get(base + "/funnel-metrics", headers=headers).json()
+    assert metrics["verified_gross_captured_minor_by_currency"] == {order.currency: order.amount_minor}
+    assert metrics["current_eligible_minor_by_currency"] == {}
+    story = http.get(base + "/orders/" + order.order_id, headers=headers).json()["story"]
+    assert story["state"] == "reversed" and story["counts_as_revenue"] is False
+
     # Even if the generic customer/program entitlement reports another paid
     # purchase, the existing enrollment must use its original order.
     access.require_access = lambda **_: True

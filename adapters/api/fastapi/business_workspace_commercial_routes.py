@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import asdict
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -302,10 +303,14 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         tenant, business = scope(request)
         leads = purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
         statuses: dict[str, int] = {}
+        due, now_ms = {}, time.time_ns() // 1_000_000
         for lead in leads:
             if lead.customer_id and lead.conversation_id and lead.channel:
                 stage = str(lead.status or "new")
                 statuses[stage] = statuses.get(stage, 0) + 1
+                if (lead.lifecycle_status.value == "active" and stage in {"new", "contacted", "qualified", "offer_presented"}
+                        and lead.next_contact_at_ms is not None and lead.next_contact_at_ms <= now_ms):
+                    due[stage] = due.get(stage, 0) + 1
         orders = [
             _order_status(purchases, tenant, business, order.order_id, checkout=checkout, paid_access=paid_access)
             for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business)
@@ -313,14 +318,19 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         ]
         verified = [order for order in orders if order["provider_verified"]]
         gross: dict[str, int] = {}
+        eligible: dict[str, int] = {}
         for order in verified:
             currency = order["currency"]
             gross[currency] = gross.get(currency, 0) + order["paid_minor"]
+            if order["current_payment_eligible"]:
+                eligible[currency] = eligible.get(currency, 0) + order["paid_minor"]
         return {
             "tenant_id": tenant,
             "business_id": business,
             "lead_count": sum(statuses.values()),
-            "stages": statuses,
+            "stages": statuses, "observed_at_ms": now_ms,
+            "overdue_followup_by_stage": due, "priority_review_stages": sorted(k for k, v in due.items() if v == max(due.values())),
+            "current_eligible_minor_by_currency": eligible,
             "order_count": len(orders),
             "externally_verified_order_count": len(verified),
             "verified_gross_captured_minor_by_currency": gross,
@@ -470,6 +480,16 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         except LookupError as exc:
             raise HTTPException(status_code=404, detail="commercial_order_not_found") from exc
 
+    @router.get("/business-workspace/commercial/orders/{order_id}/attribution", tags=["business-workspace"])
+    async def read_order_attribution(order_id: str, request: Request):
+        tenant, business = scope(request)
+        if paid_access is None:
+            raise HTTPException(status_code=503, detail="commercial_attribution_authority_unconfigured")
+        try:
+            return paid_access.outcome_attribution(tenant_id=tenant, business_id=business, order_id=order_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail="commercial_order_not_found") from exc
+
     @router.post("/business-workspace/commercial/orders/{order_id}/checkout", tags=["business-workspace"])
     async def open_checkout(order_id: str, request: Request):
         tenant, business = scope(request)
@@ -534,7 +554,8 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_
     if env_bool("BAI_ORDER_PAYMENT_STORY_ENABLED", False):
         story = {"story": _order_story(order_status=order.lifecycle_status.value, invoice_status=invoice.status.value,
                                        amount_minor=invoice.total_minor, paid_minor=invoice.paid_minor,
-                                       checkout_opened=opened, provider_verified=verified)}
+                                       checkout_opened=opened, provider_verified=verified,
+                                       current_eligible=current_eligible, readiness_reason=readiness_reason)}
     return {
         **story,
         "order_id": order_id, "status": order.lifecycle_status.value,
@@ -549,7 +570,8 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_
     }
 
 def _order_story(*, order_status: str, invoice_status: str, amount_minor: int, paid_minor: int,
-                 checkout_opened: bool, provider_verified: bool) -> dict:
+                 checkout_opened: bool, provider_verified: bool,
+                 current_eligible: bool = False, readiness_reason: str = "") -> dict:
     """Read-only canonical order+invoice+PSP history; unverified paid invoices are not revenue."""
     issued = invoice_status in {"issued", "partially_paid", "paid", "void", "credited", "uncollectible"}
     steps = [
@@ -562,7 +584,8 @@ def _order_story(*, order_status: str, invoice_status: str, amount_minor: int, p
     if invoice_status in {"void", "credited", "uncollectible"} or order_status not in {"active", "fulfilled"}:
         state = "closed_without_revenue" if not provider_verified else "reversed"
     elif verified_full:
-        state = "revenue_confirmed"
+        state = ("revenue_confirmed" if current_eligible else
+                 "reversed" if readiness_reason == "payment_reversed_or_disputed" else "needs_reconciliation")
     elif invoice_status == "paid":
         state = "needs_reconciliation"
     elif paid_minor > 0:

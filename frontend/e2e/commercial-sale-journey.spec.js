@@ -50,6 +50,7 @@ async function exerciseSale(page, info, finalApproval) {
   const followupKeys = [];
   let approvalStatus = "requested";
   let lookupForeign = false;
+  let metricsForeign = true;
   const json = (route, body, status = 200) => route.fulfill({
     status, contentType: "application/json", body: JSON.stringify(body)
   });
@@ -115,6 +116,18 @@ async function exerciseSale(page, info, finalApproval) {
     const req = route.request();
     if (req.headers()["x-api-key"] === owner.owner_session.api_key) capturedAuthorization++;
     const path = new URL(req.url()).pathname;
+    if (path.endsWith("/funnel-metrics") && req.method() === "GET")
+      return json(route, { tenant_id: owner.tenant_id, business_id: metricsForeign ? "foreign" : owner.business_id,
+        lead_count: 1, order_count: created.length, externally_verified_order_count: providerSettled ? 1 : 0,
+        currently_eligible_order_count: providerSettled && !providerRefunded ? 1 : 0,
+        verified_gross_captured_minor_by_currency: providerSettled ? {RUB: offer.amount_minor} : {},
+        current_eligible_minor_by_currency: providerSettled && !providerRefunded ? {RUB: offer.amount_minor} : {},
+        overdue_followup_by_stage: {new: 1}, priority_review_stages: ["new"], net_revenue_not_computed: true });
+    if (path.endsWith("/orders/order-fixture/attribution") && req.method() === "GET")
+      return json(route, {kind: "attribution_result", payload: {tenant_id: owner.tenant_id, business_id: owner.business_id,
+        chain: {conversion: "order-fixture"}, verified: providerSettled && !providerRefunded,
+        current_payment_eligible: providerSettled && !providerRefunded, causality_level: "correlated",
+        missing_chain: ["goal", "action", "outcome"], learning_blockers: ["goal", "action", "outcome"], learning_eligible: false }});
     if (path.endsWith("/leads") && req.method() === "GET")
       return json(route, { leads: [lead], work: { endpoint: "/actions/execute", action_type: "sales_pipeline@v1",
         tenant_id: owner.tenant_id, business_id: owner.business_id, actor_id: "owner-fixture",
@@ -194,6 +207,13 @@ async function exerciseSale(page, info, finalApproval) {
   const panel = page.getByRole("region", { name: "Заказы и платежи" });
   await expect(panel.getByLabel("Обращение клиента").locator("option", { hasText: lead.customer_id })).toHaveCount(1);
   await panel.getByRole("button", { name: "Обновить" }).click();
+  const metrics = panel.getByLabel("Подтверждённые коммерческие показатели");
+  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+  await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
+  metricsForeign = false;
+  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+  await expect(metrics.getByText("Приоритет проверки просроченных контактов: новый — 1.")).toBeVisible();
+  await expect(metrics.getByText(/маржа и прибыль не рассчитаны/)).toBeVisible();
   const leadButton = panel.getByRole("button", { name: /telegram · new/ });
   await leadButton.click();
   const work = panel.getByLabel("Работа с лидом");
@@ -278,12 +298,24 @@ async function exerciseSale(page, info, finalApproval) {
   await expect(submit).toBeDisabled();
   await panel.getByRole("button", { name: "Обновить" }).click();
   await expect(panel.getByText("Оплата подтверждена, возврат не обнаружен")).toBeVisible();
+  const lineage = panel.getByLabel("Доказательства коммерческого результата");
+  await lineage.getByRole("button", {name: "Проверить атрибуцию"}).click();
+  await expect(lineage.getByText(/корреляция, не причинная связь/)).toBeVisible();
+  await expect(lineage.getByText(/Обучение не разрешено/)).toBeVisible();
+  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+  await expect(metrics.getByText(/Заказов с актуальной подтверждённой готовностью: 1/)).toBeVisible();
   providerRefunded = true;
   created[0].status = "fulfilled";
   await panel.getByRole("button", { name: "Сверить платёж с PSP" }).click();
   await expect(panel.getByRole("status")).toContainText("PSP подтвердил возврат");
   await expect(panel.getByText("Отмечен исполненным · Платёж возвращён или оспорен")).toBeVisible();
   await expect(panel.getByText("Оплата подтверждена, возврат не обнаружен")).toHaveCount(0);
+  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+  await expect(metrics.getByText(/Исторически подтверждённых оплат: 1/)).toBeVisible();
+  await expect(metrics.getByText(/Заказов с актуальной подтверждённой готовностью: 0/)).toBeVisible();
+  await lineage.getByRole("button", {name: "Проверить атрибуцию"}).click();
+  await expect(lineage.getByText(/Полный актуальный результат не подтверждён/)).toBeVisible();
+
   expect(reconcileAttempts).toBe(3);
   expect(checkoutAttempts).toBe(2);
   expect(capturedAuthorization).toBeGreaterThan(0);

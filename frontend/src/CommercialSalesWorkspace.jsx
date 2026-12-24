@@ -19,7 +19,7 @@ const STORY_STEPS = {
 const STORY_STATES = {
   draft: "Черновик", awaiting_checkout: "Ждёт ссылки на оплату", awaiting_payment: "Ждёт оплаты",
   partially_paid: "Оплачено частично", needs_reconciliation: "Оплачено, но не сверено",
-  revenue_confirmed: "Выручка подтверждена", closed_without_revenue: "Закрыт без выручки",
+  revenue_confirmed: "Поступление подтверждено и актуально", closed_without_revenue: "Закрыт без выручки",
   reversed: "Возврат или отмена после оплаты"
 };
 const headersFor = (key) => ({ "X-API-Key": key });
@@ -204,6 +204,8 @@ export function CommercialSalesWorkspace({
   const auth = useMemo(() => headersFor(apiKey), [apiKey]);
   const [orders, setOrders] = useState([]);
   const [reconciliation, setReconciliation] = useState(null);
+  const [growthReview, setGrowthReview] = useState(null);
+  const reviewGeneration = useRef(0);
   const [leads, setLeads] = useState([]);
   const [leadWork, setLeadWork] = useState(null);
   const [programs, setPrograms] = useState([]);
@@ -229,6 +231,8 @@ export function CommercialSalesWorkspace({
   const refresh = useCallback(async (signal) => {
     if (!apiKey) return;
     const generation = ++refreshGeneration.current;
+    ++reviewGeneration.current;
+    setGrowthReview(null);
     const isCurrent = () => !signal?.aborted && generation === refreshGeneration.current;
     setBusy(true);
     setError("");
@@ -287,6 +291,7 @@ export function CommercialSalesWorkspace({
     return () => {
       controller.abort();
       ++refreshGeneration.current;
+      ++reviewGeneration.current;
     };
   }, [apiKey, refresh]);
 
@@ -331,6 +336,34 @@ export function CommercialSalesWorkspace({
     () => orders.find((item) => item.order_id === selectedId) || null,
     [orders, selectedId]
   );
+  const reviewGrowth = async (orderId = null) => {
+    const generation = ++reviewGeneration.current;
+    setGrowthReview({ orderId, pending: true });
+    const exactScope = (row) => row?.tenant_id === tenantId && row?.business_id === businessId;
+    const validAmounts = (row) => row && typeof row === "object" && !Array.isArray(row) &&
+      Object.values(row).every((v) => Number.isSafeInteger(v) && v >= 0);
+    try {
+      const result = await getJson(endpoint + (orderId ? "/orders/" + encodeURIComponent(orderId) + "/attribution" : "/funnel-metrics"), auth);
+      if (generation !== reviewGeneration.current) return;
+      if (orderId) {
+        const row = result?.payload;
+        if (result?.kind !== "attribution_result" || !exactScope(row) || row.chain?.conversion !== orderId ||
+            !Array.isArray(row.missing_chain) || !Array.isArray(row.learning_blockers) || typeof row.verified !== "boolean" ||
+            typeof row.learning_eligible !== "boolean" || typeof row.current_payment_eligible !== "boolean") throw Error("Несовпадение доказательств заказа");
+        setGrowthReview({ orderId, attribution: row });
+      } else {
+        if (!exactScope(result) || !Number.isSafeInteger(result.lead_count) || !Number.isSafeInteger(result.order_count) ||
+            !Number.isSafeInteger(result.externally_verified_order_count) || !Number.isSafeInteger(result.currently_eligible_order_count) ||
+            !validAmounts(result.verified_gross_captured_minor_by_currency) || !validAmounts(result.current_eligible_minor_by_currency) ||
+            !validAmounts(result.overdue_followup_by_stage) || !Array.isArray(result.priority_review_stages) ||
+            result.net_revenue_not_computed !== true) throw Error("Сервер не подтвердил показатели");
+        setGrowthReview({ orderId, metrics: result });
+      }
+    } catch (reason) {
+      if (generation === reviewGeneration.current) setGrowthReview({ orderId, error: "Данные не подтверждены: " + (reason?.message || "ошибка сервера") });
+    }
+  };
+  const displayAmounts = (values) => Object.entries(values).map(([currency, minor]) => money(minor, currency)).join("; ") || "нет подтверждённых сумм";
   const paymentText = (o) => {
     if (o.payment_readiness_reason === "payment_reversed_or_disputed") return "Платёж возвращён или оспорен";
     if (o.invoice_status === "credited") return "Кредитован или возвращён";
@@ -517,6 +550,20 @@ export function CommercialSalesWorkspace({
       {error ? <div className="error-box inline-error" role="alert">{error}</div> : null}
       {notice ? <p role="status">{notice}</p> : null}
       {!loaded && !error ? <p className="muted-text">Подтверждённые данные загружаются.</p> : null}
+      {loaded ? <div className="recovery-box" aria-label="Подтверждённые коммерческие показатели">
+        <h3>Коммерческие показатели по каноническим заказам</h3>
+        <button type="button" className="ghost" disabled={busy || growthReview?.pending} onClick={() => void reviewGrowth()}>Проверить показатели</button>
+        {growthReview?.orderId === null && growthReview.error ? <p role="alert">{growthReview.error}</p> : null}
+        {growthReview?.metrics ? <>
+          <p>Связанных обращений: {growthReview.metrics.lead_count}. Заказов: {growthReview.metrics.order_count}.</p>
+          <p>Исторически подтверждённых оплат: {growthReview.metrics.externally_verified_order_count}; {displayAmounts(growthReview.metrics.verified_gross_captured_minor_by_currency)}.</p>
+          <p>Заказов с актуальной подтверждённой готовностью: {growthReview.metrics.currently_eligible_order_count}; {displayAmounts(growthReview.metrics.current_eligible_minor_by_currency)}.</p>
+          <p>Приоритет проверки просроченных контактов: {growthReview.metrics.priority_review_stages.map(stage =>
+            (STAGE_TITLE[stage] || stage) + " — " + growthReview.metrics.overdue_followup_by_stage[stage]).join("; ") || "нет просроченных назначений"}.</p>
+          <small>Это очередь проверки, не доказанная причина потери. Чистая выручка, маржа и прибыль не рассчитаны.</small>
+        </> : null}
+      </div> : null}
+
       {loaded ? (
         <form onSubmit={createOrder} aria-label="Подготовить заказ по обращению">
           <h3>Подготовить платное предложение</h3>
@@ -632,8 +679,10 @@ export function CommercialSalesWorkspace({
             <li key={order.order_id}>
               <button type="button" className="ghost"
                 aria-expanded={selectedId === order.order_id}
-                onClick={() => setSelectedId((current) =>
-                  current === order.order_id ? "" : order.order_id)}>
+                onClick={() => {
+                  ++reviewGeneration.current; setGrowthReview(null);
+                  setSelectedId((current) => current === order.order_id ? "" : order.order_id);
+                }}>
                 {money(order.amount_minor, order.currency)} · {order.status === "cancelled" ? "Отменён · " : order.status === "fulfilled" ? "Отмечен исполненным · " : ""}{paymentText(order)}
               </button>
               {selected?.order_id === order.order_id ? (
@@ -642,13 +691,24 @@ export function CommercialSalesWorkspace({
                   <p><strong>Счёт:</strong> {order.invoice_id}</p>
                   <p><strong>Предложение:</strong> {order.offer_id}</p>
                   <p><strong>Учтено в Billing:</strong> {money(order.paid_minor, order.currency)}</p>
+                  <div aria-label="Доказательства коммерческого результата">
+                    <button type="button" className="ghost" disabled={busy || growthReview?.pending} onClick={() => void reviewGrowth(order.order_id)}>Проверить атрибуцию</button>
+                    {growthReview?.orderId === order.order_id && growthReview.error ? <p role="alert">{growthReview.error}</p> : null}
+                    {growthReview?.orderId === order.order_id && growthReview.attribution ? <>
+                      <p>{growthReview.attribution.verified && growthReview.attribution.current_payment_eligible ? "Оплата и исполнение подтверждены" : "Полный актуальный результат не подтверждён"}.</p>
+                      <p>Уровень доказательства: {growthReview.attribution.causality_level === "correlated" ? "корреляция, не причинная связь" : growthReview.attribution.causality_level}.</p>
+                      <p>Недостающие звенья: {growthReview.attribution.missing_chain.join(", ") || "нет"}.</p>
+                      <p>{growthReview.attribution.learning_eligible ? "Допустим для обучения по правилам сервера" : "Обучение не разрешено"}; прибыль не подтверждена.</p>
+                    </> : null}
+                  </div>
+
                   {ORDER_PAYMENT_STORY && order.story && Array.isArray(order.story.steps) ? (
                     <div className="order-payment-story">
                       <p><strong>История:</strong> {STORY_STATES[order.story.state] || order.story.state}</p>
                       <ol>{order.story.steps.map((item) => (
                         <li key={item.step}>{item.done ? "✓" : "○"} {STORY_STEPS[item.step] || item.step}</li>
                       ))}</ol>
-                      {order.story.counts_as_revenue ? null : <small>В выручку попадает только оплата, подтверждённая платёжной системой.</small>}
+                      {order.story.counts_as_revenue ? null : <small>Актуальное поступление не подтверждено. Чистая выручка и прибыль здесь не рассчитаны.</small>}
                     </div>
                   ) : null}
                   {order.status === "active" && order.invoice_status === "issued" && order.paid_minor === 0 ? (

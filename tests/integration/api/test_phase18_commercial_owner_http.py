@@ -179,11 +179,18 @@ def test_owner_scoped_order_payment_visibility_and_psp_guard(tmp_path):
         assert before_metrics.status_code == 200
         assert before_metrics.json()["lead_count"] == 1
         assert before_metrics.json()["order_count"] == 0
+        assert before_metrics.json()["current_eligible_minor_by_currency"] == {}
+        assert before_metrics.json()["priority_review_stages"] == []
+        leads.record_work(**scope, lead_id="lead-a", actor_id="owner-a", idempotency_key="past-contact", next_contact_at_ms=1)
+        overdue = client.get(base + "/funnel-metrics", headers=owner_headers).json()
+        assert overdue["overdue_followup_by_stage"] == {"new": 1}
+        assert overdue["priority_review_stages"] == ["new"]
         assert before_metrics.json()["verified_gross_captured_minor_by_currency"] == {}
         foreign_metrics = client.get(base + "/funnel-metrics", headers={"X-API-Key": alien})
         assert foreign_metrics.status_code == 200
         assert foreign_metrics.json()["lead_count"] == 0
         assert foreign_metrics.json()["order_count"] == 0
+        assert foreign_metrics.json()["priority_review_stages"] == []
         assert client.get(base + "/funnel-metrics").status_code == 401
         leads_response = client.get(base + "/leads", headers=owner_headers)
         assert leads_response.status_code == 200
@@ -200,6 +207,7 @@ def test_owner_scoped_order_payment_visibility_and_psp_guard(tmp_path):
         assert detail.status_code == 200
         assert detail.json()["invoice_status"] == "issued"
         assert detail.json()["provider_verified"] is False
+        assert client.get(base + "/orders/" + order["order_id"] + "/attribution", headers=owner_headers).status_code == 503
         assert client.get(base + "/orders/" + order["order_id"],
                           headers={"X-API-Key": alien}).status_code == 404
         assert client.get(base + "/orders", headers={"X-API-Key": alien}).json() == {"orders": []}
