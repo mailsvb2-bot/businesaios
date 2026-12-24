@@ -1,0 +1,28 @@
+[Unit]
+Description=businessaios encrypted backup
+Documentation=https://github.com/mailsvb2-bot/businesaios
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/businesaios
+EnvironmentFile=/opt/businesaios/.env
+ExecStart=/usr/bin/flock --wait 600 /run/businesaios-backup/lock /bin/bash /opt/businesaios/scripts/server/encrypted_backup.sh backup
+User=businesaios
+Group=businesaios
+RuntimeDirectory=businesaios-backup
+RuntimeDirectoryPreserve=yes
+StateDirectory=businesaios-backup
+StateDirectoryMode=0700
+TimeoutStartSec=45min
+Nice=10
+IOWeight=20
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/businesaios
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

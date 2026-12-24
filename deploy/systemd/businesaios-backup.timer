@@ -1,0 +1,11 @@
+[Unit]
+Description=businessaios encrypted backup (schedule)
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+Unit=businesaios-backup.service
+
+[Install]
+WantedBy=timers.target

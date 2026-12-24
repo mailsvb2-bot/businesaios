@@ -76,3 +76,13 @@ A server release is accepted only when:
 7. the canonical post-deploy smoke/user journey succeeds.
 
 Do not use the historical `RUN_MODE=telegram/evolution` pair as the platform deployment model. Those names remain only as internal compatibility implementation details behind `scripts.server.run_profile`.
+
+## Резервные копии
+
+1. На другом компьютере выполните `age-keygen -o businesaios-backup.key`. Закрытый ключ храните там: на сервере он не нужен, без него копию не прочитать.
+2. В `/opt/businesaios/.env` впишите открытый ключ `BAI_BACKUP_AGE_RECIPIENT=age1...` и, для второго места хранения, `BAI_BACKUP_S3_URL=https://сервер/бакет` с ключами доступа.
+3. Установите с `ENABLE_BACKUPS=1`. Копия создаётся каждый час, свежесть проверяется каждые 15 минут: `systemctl status businesaios-backup businesaios-backup-freshness`.
+
+Копия содержит базу PostgreSQL (если задан `POSTGRES_DSN`) и каталог данных. Локальные копии старше 14 дней удаляются только после новой успешной; срок хранения в S3 задаётся в самом бакете.
+
+Проверка восстановления (раз в месяц, с закрытым ключом): `BAI_BACKUP_AGE_IDENTITY_FILE=путь scripts/server/encrypted_backup.sh restore-check`. Настоящее восстановление: `age -d -i ключ файл.tar.age | tar x`, затем `pg_restore` в пустую базу и возврат каталога `data`.

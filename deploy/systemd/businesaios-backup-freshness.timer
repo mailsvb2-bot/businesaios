@@ -1,0 +1,11 @@
+[Unit]
+Description=businessaios backup freshness check (schedule)
+
+[Timer]
+OnCalendar=*:05/15
+RandomizedDelaySec=60
+Persistent=true
+Unit=businesaios-backup-freshness.service
+
+[Install]
+WantedBy=timers.target
