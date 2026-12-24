@@ -33,6 +33,15 @@ def _private_program_coordinate(key, raw, ingress):
     """Only native, private, customer-originated text with an event ID may authorize program UX."""
     subject, chat = ingress.get('user_id'), ingress.get('chat_id')
     text = ingress.get('text')
+    if key == 'slack_messaging':
+        from contracts.messaging_channels import slack_event_account
+        event = _obj(raw.get('event'))
+        if (raw.get('type') == 'event_callback' and raw.get('event_id') and event.get('type') == 'message'
+                and event.get('channel_type') == 'im' and not any(k in event for k in ('subtype', 'bot_id', 'bot_profile'))
+                and subject and subject.startswith(('U', 'W')) and event.get('user') == subject and event.get('channel') == chat
+                and isinstance(event.get('text'), str) and event['text'].strip() == text):
+            return slack_event_account(raw.get('team_id'), raw.get('api_app_id'), chat), str(raw['event_id'])
+        return "", ""
     if not subject or chat != subject:
         return "", ""
     if key == 'line_messaging':

@@ -17,7 +17,7 @@ from application.decisioning.authenticated_command import (
     verify_experiment_draft,
 )
 from bootstrap.boot_phases import boot_phase_10_resolve_storage_and_paths, boot_phase_20_keyring
-from core.users.read_model import user_settings
+from core.users.read_model import user_settings, user_timezone_preference
 from kernel.decisioning.route_contract import DecisionRouteViolation
 from kernel.world_state import WorldStateV1
 from runtime.execution.decision_execution_service import execute_authenticated_tenant_worker
@@ -75,7 +75,7 @@ class AuthenticatedTenantRuntimeDispatch:
                 verified = verify_experiment_draft(self.event_store, tenant, decision.payload["business_id"],
                     decision.payload["actor_id"], decision.payload, details)
             else:
-                verified = user_settings(self.event_store, tenant_id=tenant, user_id=decision.payload["actor_id"]).get("timezone") == decision.payload["value"]
+                verified = user_timezone_preference(self.event_store, tenant_id=tenant, user_id=decision.payload["actor_id"]) == decision.payload["value"]
             if not verified:
                 return {**base, "status": "unverified", "reason": "runtime_tenant_worker_readback_mismatch"}
         return result

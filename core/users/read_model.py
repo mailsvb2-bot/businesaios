@@ -88,6 +88,14 @@ def user_settings(event_store: Any, *, tenant_id: str = "default", user_id: str)
     )
 
 
+USER_TIMEZONE_SETTING_KEY = "timezone"
+
+
+def user_timezone_preference(event_store: Any, *, tenant_id: str, user_id: str) -> Any:
+    """The personal setting only; no business or default-zone fallback on effect readback."""
+    return user_settings(event_store, tenant_id=tenant_id, user_id=user_id).get(USER_TIMEZONE_SETTING_KEY)
+
+
 def user_city(event_store: Any, *, tenant_id: str = "default", user_id: str, default: str = "") -> str:
     settings = user_settings(event_store, tenant_id=str(tenant_id), user_id=user_id)
     city = settings.get("city")

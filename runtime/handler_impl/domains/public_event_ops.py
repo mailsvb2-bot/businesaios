@@ -73,10 +73,11 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     business, subject = str(body.get("business_id") or ""), f"{platform}:{user_id}"
     verified_customer_id = None
     if platform not in ec.PLATFORMS:
-        from application.business_autonomy.provider_messaging_binding import PRIVATE_PROGRAM_RECIPIENTS
+        from application.business_autonomy.provider_messaging_binding import PRIVATE_EVENT_RECIPIENTS
+        from contracts.messaging_channels import private_event_recipient
         from crm.customer_registry import CustomerRegistry
         account = str(body.get("provider_account_id") or "")
-        if op in OWNER_EVENTS or platform not in PRIVATE_PROGRAM_RECIPIENTS or not business or not account:
+        if op in OWNER_EVENTS or platform not in PRIVATE_EVENT_RECIPIENTS or not business or not private_event_recipient(platform, user_id, account) or not account:
             return {"ok": False, "status": "blocked", "reason": "event_private_channel_unverified_or_unsupported"}
         verified_customer_id = CustomerRegistry.active_identity_owner(event_store, tenant_id=tenant_id, business_id=business,
             channel=platform, external_subject=user_id, provider_account_id=account)

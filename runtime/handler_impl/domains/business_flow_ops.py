@@ -54,7 +54,9 @@ def send_tracked(body, effects, env, *, text: str, event_type: str | None, event
     public_event = str(body.get("op") or "") in public_event_ops.PUB_OPS
     native_booking = bool(body.get("_booking_native"))
     if public_event and body.get("provider_account_id") and body.get("channel") not in {"telegram", "vk", "max"}:
-        tracked = {**(tracked or {}), "_provider_native": {"provider_account_id": body["provider_account_id"]}}
+        from contracts.messaging_channels import private_event_recipient
+        tracked = {**(tracked or {}), "_provider_native": {"provider_account_id": body["provider_account_id"],
+            **({"channel_id": private_event_recipient("slack", user_id, body["provider_account_id"])} if body["channel"] == "slack" else {})}}
         body["channel_policy"] = None  # never fall back to another channel for a private event response
     if native_booking or public_event and body.get("channel") == "max":
         tracked = {**(tracked or {}), "_provider_native": ({"provider_account_id": body["provider_account_id"],
@@ -710,7 +712,7 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
                     return send_tracked(body, effects, env, text=message, event_type=None, event_payload=None, ok=False, reason="event_change_not_recorded")
                 return {"ok": False, "reason": "event_change_not_recorded"}
             recorded, change = True, None
-        if rows and body.get("provider_account_id") and body.get("channel") in {"line", "viber", "instagram", "messenger"}:
+        if rows and body.get("provider_account_id") and body.get("channel") in {"line", "viber", "instagram", "messenger", "slack"}:
             rows = [[(label, command) for label, command in row if not command.startswith("pev:links:")] for row in rows]
             if op == "pub_register" and not any(rows):
                 slug = arg.split("|")[0].strip()

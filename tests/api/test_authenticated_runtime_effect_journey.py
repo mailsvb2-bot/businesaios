@@ -120,6 +120,7 @@ def test_full_boot_two_tenant_runtime_effects(tmp_path):
 
 
 def _run_full_boot():
+    os.environ["BAI_BUSINESS_TIMEZONE_CANONICAL_ENABLED"] = "1"
     import asyncio
 
     import httpx
@@ -172,15 +173,25 @@ def _run_full_boot():
             assert blocked.json()["reason"] == "idempotency_authenticated_request_mismatch", blocked.text
             assert user_settings(store, tenant_id="tenant-a", user_id=actor) == {"timezone":"Europe/Moscow"}
             assert user_settings(store, tenant_id="tenant-b", user_id=actor) == {"timezone":"Europe/Paris"}
-            from application.organization.registry import OrganizationRegistry
+            from application.organization.registry import OrganizationRegistry, business_timezone
             from core.experiments.repositories.event_store_repository import EventStoreExperimentRepository
+            from core.users.read_model import user_timezone_preference
             from entrypoints.api.api_key_policy import ApiKeyPolicy
             from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
             from runtime.experiments import build_experiments_service
             claims = SQLiteIdempotencyStore(Path(os.environ["DATA_DIR"]) / "draft-claims.sqlite")
             org = OrganizationRegistry(event_store=store, idempotency_store=claims)
             for scoped_tenant, business in (("tenant-a", "draft-biz"), ("tenant-b", "draft-biz")):
-                org.create(tenant_id=scoped_tenant,business_id=business,organization_id=business,idempotency_key=business)
+                org.create(tenant_id=scoped_tenant,business_id=business,organization_id=business,idempotency_key=business,timezone_name="Asia/Tokyo")
+                assert business_timezone(store, tenant_id=scoped_tenant, business_id=business) == "Asia/Tokyo"
+                assert user_timezone_preference(store, tenant_id=scoped_tenant, user_id=actor) == ({"tenant-a":"Europe/Moscow", "tenant-b":"Europe/Paris"}[scoped_tenant])
+            distinct = {"action_type":"set_user_setting@v1","payload":{"user_id":actor,"key":"timezone","value":"Europe/Rome"}}
+            distinct_headers = {"x-api-key":tokens["tenant-a"],"x-tenant-id":"tenant-a","x-action-id":"personal-zone","x-idempotency-key":"personal-zone"}
+            changed = await client.post("/actions/execute",json=distinct,headers=distinct_headers)
+            assert changed.status_code == 200 and changed.json()["status"] == "verified", changed.text
+            assert user_timezone_preference(store, tenant_id="tenant-a", user_id=actor) == "Europe/Rome"
+            assert user_timezone_preference(store, tenant_id="tenant-b", user_id=actor) == "Europe/Paris"
+            assert business_timezone(store, tenant_id="tenant-a", business_id="draft-biz") == "Asia/Tokyo"
             grant = {"target_user_id": actor, "role": "owner", "business_id": "draft-biz", "enabled": True}
             store.append_event({"tenant_id":"tenant-a","event_type":"admin_role_set","user_id":"admin","payload":grant})
             owner_keys = ApiKeyPolicy(store=keys)

@@ -57,3 +57,6 @@ def private_program_account(channel: str, configured: str) -> str:
     if not configured or len(configured) > 512:
         return ""
     return "sha256:" + hmac.new(configured.encode(), b"businessaios:private-program-reply-account", hashlib.sha256).hexdigest() if channel == "viber" else configured
+
+
+PRIVATE_EVENT_RECIPIENTS = {**PRIVATE_PROGRAM_RECIPIENTS, "slack": "channel"}

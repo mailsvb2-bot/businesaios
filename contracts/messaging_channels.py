@@ -65,3 +65,18 @@ __all__ = [
     "CHANNEL_WECHAT",
     "CHANNEL_WHATSAPP",
 ]
+
+def slack_event_account(team, app, dm):
+    """Native Slack DM identity binds workspace, app and conversation, not just actor."""
+    parts = (team, app, dm)
+    if not all(isinstance(value, str) and 2 <= len(value) <= 64 and value.isascii()
+               and value.isalnum() and value.startswith(prefix) for value, prefix in zip(parts, "TAD", strict=True)):
+        return ""
+    return "slack:" + ":".join(parts)
+
+
+def private_event_recipient(channel, actor, account):
+    if channel != "slack":
+        return actor
+    parts = str(account).split(":")
+    return parts[3] if len(parts) == 4 and slack_event_account(*parts[1:]) == account else ""

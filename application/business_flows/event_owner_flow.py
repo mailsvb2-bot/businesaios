@@ -211,9 +211,10 @@ def participant_offer_text(event):
 
 def validate_approved_participant_room(store, tenant, business, provider, payload, context, *, decision=None):
     """Rebuild the participant's room or requested offer before every delayed send."""
-    from application.business_autonomy.provider_messaging_binding import PRIVATE_PROGRAM_RECIPIENTS, line_text_message
+    from application.business_autonomy.provider_messaging_binding import PRIVATE_EVENT_RECIPIENTS, line_text_message
     from application.business_flows.projection import flow_payloads
     from application.organization.registry import active_businesses
+    from contracts.messaging_channels import private_event_recipient
     from crm.customer_registry import CustomerRegistry
 
     try:
@@ -231,7 +232,7 @@ def validate_approved_participant_room(store, tenant, business, provider, payloa
                 or reg.status != "registered" or not customer or reg.customer_id != customer
                 or reg.registered_by != pe.verified_registration_subject(channel, business, account, peer)
                 or not account or payload["provider_account_id"] != account
-                or not peer or payload[PRIVATE_PROGRAM_RECIPIENTS[channel]] != peer or payload.get("attachments")
+                or not peer or payload[PRIVATE_EVENT_RECIPIENTS[channel]] != private_event_recipient(channel, peer, account) or payload.get("attachments")
                 or CustomerRegistry.active_identity_owner(store, tenant_id=tenant, business_id=business,
                     channel=channel, external_subject=peer, provider_account_id=account) != customer):
             raise RuntimeError("event_participant_room_no_longer_eligible")

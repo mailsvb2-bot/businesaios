@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from application.decisioning.decision_command import DecisionCommand
 from contracts.action_budget import EXPERIMENT_DRAFT_FIELDS
+from core.users.read_model import USER_TIMEZONE_SETTING_KEY
 from entrypoints.api.request_context import RequestContext
 from kernel.decisioning.route_contract import EXPECTED_ISSUER_ID, DecisionRouteViolation
 from kernel.world_state import WorldStateV1
@@ -148,7 +149,7 @@ def authorize_authenticated_self_setting(decision: Any) -> bool:
     No generic admin or provider actions are admitted by this capability."""
     body = decision.payload
     if (decision.policy_id != "authenticated-api-command@v1" or decision.action != "set_user_setting@v1"
-            or body.get("key") != "timezone" or body.get("user_id") != body.get("actor_id")
+            or body.get("key") != USER_TIMEZONE_SETTING_KEY or body.get("user_id") != body.get("actor_id")
             or set(body) - {"tenant_id", "business_id", "actor_id", "user_id", "key", "value", "action_id", "idempotency_key", "meta"}):
         return False
     meta = body.get("meta") or {}

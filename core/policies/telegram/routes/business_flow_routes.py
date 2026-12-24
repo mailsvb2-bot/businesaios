@@ -154,7 +154,9 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     ack.update(native)
     # Participant actions carry the inbound channel even when it cannot yet support this journey.
     event_route = {"channel": str(session["channel"])} if session.get("channel") not in (None, "", "telegram") else {}
-    if event_route and session.get("chat_id") == user_id and session.get("verified_provider_account_id"):
+    from contracts.messaging_channels import private_event_recipient
+    if event_route and session.get("verified_provider_account_id") and session.get("chat_id") == private_event_recipient(
+            session.get("channel"), user_id, session["verified_provider_account_id"]):
         event_route["provider_account_id"] = str(session["verified_provider_account_id"])
     booking_route = {"channel": str(session["channel"]), "provider_account_id": str(session.get("verified_provider_account_id") or "")} if session.get("channel") not in (None, "", "telegram") else {}
     if data.startswith("bk:"):

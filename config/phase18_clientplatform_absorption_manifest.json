@@ -765,7 +765,7 @@
       "pr472_claimed_status": "implemented",
       "pr472_claimed_runtime_dependency_removed": true,
       "integration_missing_evidence": [
-        "Real provider acceptance and migrated identity/account binding; remaining native channel contracts not covered by this lesson journey"
+        "Private event self-service through signed Slack DM (workspace/app/conversation plus distinct actor), LINE/Viber/Instagram/Messenger proven with controlled native transport; real provider acceptance, migrated identity/account binding, proactive dispatch and remaining channel parity still unproven"
       ]
     },
     {
@@ -952,14 +952,15 @@
       "canonical_owner": "runtime.handler_impl.domains.business_flow_ops",
       "source_of_truth": "event_store:event_series@v1",
       "evidence": [
-        "event_series@v1"
+        "event_series@v1",
+        "tests/integration/api/test_phase18_private_program_messenger_journey.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": null,
       "pr472_claimed_runtime_dependency_removed": null,
       "integration_missing_evidence": [
         "paid-customer exclusion (manual payments are not linked to participants)",
-        "multi-channel routing (Telegram only)",
+        "Private native registration/room/offer/withdrawal/cancellation proven with controlled LINE, Viber, Instagram, Messenger and Slack transport; owner-initiated multi-channel series, live delivery and migrated identities remain unproven",
         "media in series messages"
       ]
     },

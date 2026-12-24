@@ -160,6 +160,10 @@ def register_public_api_routes(
         else None
     )
 
+    # Optional capability: owner drafts require the canonical store, but
+    # perimeter/owner-session routes also support minimal containers.
+    store_accessor = getattr(dependency_container, "canonical_business_event_store", None)
+    canonical_store = store_accessor() if callable(store_accessor) else None
     register_public_core_routes(
         router=router,
         health_handler=health_handler,
@@ -170,7 +174,7 @@ def register_public_api_routes(
         governance_advanced_handlers=governance_advanced_handlers,
         enforce_public_security=enforce_public_security,
         owner_action_draft_projector=owner_action_draft_projector, auth_bundle=auth_bundle,
-        owner_event_store=dependency_container.canonical_business_event_store() if dependency_container is not None else None,
+        owner_event_store=canonical_store,
     )
     if dependency_container is not None:
         @router.get('/providers/webhook/{tenant_id}/{business_id}/{provider_key}', tags=['provider-runtime'])
@@ -192,7 +196,7 @@ def register_public_api_routes(
     event_store = None
     event_landing_registry = None
     if dependency_container is not None and getattr(dependency_container, 'api_idempotency_store', None) is not None:
-        event_store = dependency_container.canonical_business_event_store()
+        event_store = canonical_store
         if event_store is not None:
             from application.lead.registry import LeadRegistry as _EventLeadRegistry  # P2-45 canonical inquiry owner
             event_landing_registry = EventLandingRegistry(
@@ -241,7 +245,7 @@ def register_public_api_routes(
         if dependency_container is not None and getattr(dependency_container, "api_idempotency_store", None) is not None:
             # Canonical event/idempotency owners only: never invent an isolated
             # support ledger if the application has no durable Event Spine.
-            support_event_store = dependency_container.canonical_business_event_store()
+            support_event_store = canonical_store
             if support_event_store is not None:
                 register_business_workspace_support_case_routes(
                     router=router, auth_bundle=auth_bundle,

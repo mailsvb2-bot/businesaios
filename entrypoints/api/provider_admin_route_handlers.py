@@ -365,11 +365,11 @@ class ProviderAdminRouteHandlers:
         message = str(provider_payload.get('message') or provider_payload.get('text') or '')
         event_room = completion.get('event_participant_room')
         from application.business_autonomy.provider_messaging_binding import (
-            PRIVATE_PROGRAM_RECIPIENTS,
+            PRIVATE_EVENT_RECIPIENTS,
             line_text_message,
         )
         _reject(getattr(decision, 'action', '') == 'event_series@v1' and archived_payload.get('op') in {'pub_room', 'pub_offer'}
-                and archived_payload.get('channel') in PRIVATE_PROGRAM_RECIPIENTS and (line_text_message(provider_payload) if provider_key == 'line_messaging' else message).startswith(('🔴', 'Предложение ·')) and event_room is None,
+                and archived_payload.get('channel') in PRIVATE_EVENT_RECIPIENTS and (line_text_message(provider_payload) if provider_key == 'line_messaging' else message).startswith(('🔴', 'Предложение ·')) and event_room is None,
                 'event_participant_room_approval_context_missing')
         if event_room is not None:
             from application.business_flows.event_owner_flow import validate_approved_participant_room

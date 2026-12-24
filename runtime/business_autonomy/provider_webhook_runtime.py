@@ -128,6 +128,14 @@ class ProviderWebhookRuntime:
     def native_program_account(self, *, provider, tenant_id, business_id, headers, body):
         """Recheck the native signature with the credential used to bind the reply account."""
         channel = provider.messaging_channel
+        if channel == "slack":
+            from contracts.messaging_channels import slack_event_account
+            normalized = {str(k).lower(): str(v) for k, v in headers.items()}
+            if not normalized.get("x-slack-signature") or not self.verify(provider=provider, tenant_id=tenant_id, business_id=business_id, headers=headers, body=body):
+                return "", ""
+            raw = ProviderPayloadNormalizers.parse_webhook_json(body)
+            account = slack_event_account(raw.get("team_id"), raw.get("api_app_id"), (raw.get("event") or {}).get("channel"))
+            return account, account
         if channel not in PRIVATE_PROGRAM_ACCOUNT_FIELDS:
             return "", ""
         header, secret = {"line": ("x-line-signature", "channel_secret"),

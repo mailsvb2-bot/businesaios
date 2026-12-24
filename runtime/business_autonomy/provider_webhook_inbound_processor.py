@@ -41,7 +41,7 @@ class ProviderWebhookInboundProcessor:
             external_user_ref=str(payload.get('external_user_ref') or payload.get('user_id') or ''),
             metadata={**metadata, 'source': 'provider_webhook_handoff', 'chat_id': str(payload.get('chat_id') or '')},
             verified_business_id=business_id,
-            verified_provider_account_id=str(handoff.get("verified_provider_account_id") or "") if business_id and handoff.get("provider_key") in {"telegram_bot", "vk_messaging", "max_messaging", "line_messaging", "viber_messaging", "instagram_messaging", "messenger_messaging"} else "",
+            verified_provider_account_id=str(handoff.get("verified_provider_account_id") or "") if business_id and handoff.get("provider_key") in {"telegram_bot", "vk_messaging", "max_messaging", "line_messaging", "viber_messaging", "instagram_messaging", "messenger_messaging", "slack_messaging"} else "",
         )
         envelope = process_inbound_gateway_message(gateway=gateway, message=message)
         result = {'accepted': True, 'decision_envelope': envelope}

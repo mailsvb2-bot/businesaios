@@ -27,6 +27,7 @@ class _Decision:
     correlation_id: str = "correlation-1"
     action: str = "send_message@v1"
     payload: dict | None = None
+    policy_id: str = "test-runtime-policy"
 
 
 @dataclass
@@ -570,3 +571,12 @@ def test_canonical_reliability_reservation_keeps_original_identity_after_termina
     assert blocked.resolution is IdempotencyResolution.REJECTED_TERMINAL_FAILED
     assert blocked.record.metadata["original_decision_id"] == "first-42"
     assert blocked.record.metadata["original_action"] == "send_message@v1"
+
+
+@pytest.mark.parametrize("policy", [None, "", " "])
+def test_dispatch_rejects_missing_policy_before_lookup_or_effect(policy):
+    from runtime.execution.executor_stages import dispatch_effects
+    decision = SimpleNamespace(action="send_message@v1", policy_id=policy)
+    executor = SimpleNamespace(_extract_ck=lambda *_: pytest.fail("lookup must not run"))
+    with pytest.raises(RuntimeError, match="DECISION_POLICY_ID_REQUIRED"):
+        dispatch_effects(executor=executor, env=SimpleNamespace(decision=decision), depth=0, enqueue=True)

@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -20,9 +21,14 @@ from adapters.api.fastapi.auth_dependencies import AuthDependencyBundle, Composi
 from adapters.api.fastapi.business_workspace_program_routes import register_business_workspace_program_routes
 from adapters.api.fastapi.provider_webhook_routes import register_provider_webhook_routes
 from application.business_autonomy.provider_catalog import provider_map
-from application.business_autonomy.provider_messaging_binding import PRIVATE_PROGRAM_RECIPIENTS, private_program_account
+from application.business_autonomy.provider_messaging_binding import (
+    PRIVATE_EVENT_RECIPIENTS,
+    PRIVATE_PROGRAM_RECIPIENTS,
+    private_program_account,
+)
 from application.commerce.phase18_program_lesson_delivery import validate_program_customer_reply
 from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
+from contracts.messaging_channels import slack_event_account
 from core.policies.telegram.unified_policy import UnifiedTelegramPolicyV3
 from crm.customer_registry import CustomerRegistry
 from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
@@ -58,6 +64,10 @@ SCOPE = {"tenant_id": "t", "business_id": "b1"}
 
 def _request(channel, subject, text, seq, *, wrong=False):
     """Emit real-shaped private native messages (wrong is group/echo or wrong account)."""
+    if channel == "slack":
+        return {"type": "event_callback", "team_id": "T01", "api_app_id": "A01", "event_id": f"Ev{seq}",
+                "event": {"type": "message", "channel_type": "channel" if wrong else "im", "channel": "D01",
+                          "user": subject, "text": text, "ts": str(seq)}}
     if channel == "line":
         return {"destination": "LINEBOT", "events": [{
             "type": "message", "webhookEventId": f"evt{seq}",
@@ -75,6 +85,10 @@ def _request(channel, subject, text, seq, *, wrong=False):
 
 
 def _signature(channel, body, secret):
+    if channel == "slack":
+        ts = str(int(time.time()))
+        return {"X-Slack-Request-Timestamp": ts,
+                "X-Slack-Signature": "v0=" + hmac.new(secret.encode(), b"v0:" + ts.encode() + b":" + body, hashlib.sha256).hexdigest()}
     digest = hmac.new(secret.encode(), body, hashlib.sha256)
     if channel == "line":
         return {"X-Line-Signature": base64.b64encode(digest.digest()).decode()}
@@ -382,7 +396,7 @@ def test_signed_meta_native_batch_replays_per_message_not_http_request(channel, 
     assert len(seen) == 2
 
 
-@pytest.mark.parametrize("channel", sorted(PRIVATE_PROGRAM_RECIPIENTS))
+@pytest.mark.parametrize("channel", sorted(PRIVATE_EVENT_RECIPIENTS))
 def test_private_event_registration_room_withdrawal_signed_http(channel, tmp_path, monkeypatch):
     from application.business_flows import public_events as pe
     from application.business_flows.projection import flow_payloads
@@ -403,12 +417,14 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, tmp_pat
     claims, vault = SQLiteIdempotencyStore(tmp_path / "claims.db"), InMemorySecretVault()
     provider = provider_map()[channel + "_messaging"]
     signing_field, account_field, configured = {
+        "slack": ("webhook_secret", "team_id", "T01"),
         "line": ("channel_secret", "bot_user_id", "LINEBOT"),
         "viber": ("auth_token", "auth_token", "vendor-signature-test"),
         "instagram": ("app_secret", "ig_user_id", "900"),
         "messenger": ("app_secret", "page_id", "900"),
     }[channel]
     secret = "vendor-signature-test"
+    actor, target = ("U100", "D01") if channel == "slack" else ("100", "100")
 
     def seed(name, value, business="b1"):
         vault.seed_plaintext(ref=SecretRef(tenant_id="t", connector_id=provider.connector_id,
@@ -417,7 +433,10 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, tmp_pat
     for business in ("b1", "b2"):
         seed(signing_field, secret, business)
         seed(account_field, configured, business)
-        seed("webhook_secret", "bridge-key", business)
+        seed("webhook_secret", secret if channel == "slack" else "bridge-key", business)
+        if channel == "slack":
+            seed("api_app_id", "A01", business)
+            seed("bot_token", "xoxb-test", business)
         for extra in ("access_token", "channel_access_token", "verify_token", "sender_name"):
             seed(extra, "test-configured", business)
     path = str(tmp_path / "events.db")
@@ -485,10 +504,14 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, tmp_pat
             return pe.replay(flow_payloads(store, tenant_id="t", event_type="event_series@v1"))
 
         with TestClient(app, base_url="https://testserver", raise_server_exceptions=False) as client:
-            def post(command, *, who="100", business="b1", wrong=False, bridge=False, rotate=False, repeat=None):
+            def post(command, *, who="100", business="b1", wrong=False, bridge=False, rotate=False, repeat=None, alternate_dm=False):
                 nonlocal seq
                 seq += 1
-                raw = _request(channel, who, command, repeat or seq, wrong=wrong)
+                raw = _request(channel, "U" + who if channel == "slack" else who, command, repeat or seq, wrong=wrong)
+                if alternate_dm:
+                    raw["event"]["channel"] = "D02"
+                if rotate and channel == "slack":
+                    raw["team_id"] = "T02"
                 if rotate and channel == "line":
                     raw["destination"] = "ROTATED-BOT"
                 elif rotate and channel in {"instagram", "messenger"}:
@@ -496,7 +519,7 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, tmp_pat
                 body = json.dumps(raw, sort_keys=True).encode()
                 hs = _signature(channel, body, "rotated-secret" if rotate and channel == "viber" else secret)
                 if bridge:
-                    hs = {"X-BusinessAIOS-Webhook-Secret": "bridge-key"}
+                    hs = {"X-BusinessAIOS-Webhook-Secret": secret if channel == "slack" else "bridge-key"}
                 return client.post(f"/providers/webhook/t/{business}/{provider.provider_key}", content=body, headers=hs)
 
             signup = f"/event_register {event.slug} | Anna | anna@example.test"
@@ -504,29 +527,31 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, tmp_pat
             assert post(signup, wrong=True, who="group").status_code >= 400
             assert not board().registrations and not sent
             first = post(signup)
-            assert "Привязка клиента не сохранена" in sent[-1]["text"], (first.status_code, first.text, sent)
+            assert sent and "Привязка клиента не сохранена" in sent[-1]["text"], (first.status_code, first.text, sent, actions)
             reg, = board().registrations.values()
             assert reg.customer_id is None
             assert post(signup).status_code == 200 and "Клиент привязан" in sent[-1]["text"]
             reg, = board().registrations.values()
-            account = private_program_account(channel, configured)
+            account = slack_event_account(configured, "A01", target) if channel == "slack" else private_program_account(channel, configured)
             assert actions[-1].payload["provider_account_id"] == account
-            customer = CustomerRegistry.active_identity_owner(store, **SCOPE, channel=channel, external_subject="100", provider_account_id=account)
+            customer = CustomerRegistry.active_identity_owner(store, **SCOPE, channel=channel, external_subject=actor, provider_account_id=account)
             assert reg.customer_id == customer
             assert CustomerRegistry.active_identity_owner(store, **SCOPE, channel="email", external_subject="anna@example.test") is None
-            assert reg.registered_by == pe.verified_registration_subject(channel, "b1", account, "100")
+            assert reg.registered_by == pe.verified_registration_subject(channel, "b1", account, actor)
             assert post(signup).status_code == 200
             assert len(board().registrations) == 1
             room = f"pev:room:{event.slug}"
             for kwargs in ({"who": "101"}, {"business": "b2"}):
                 assert post(room, **kwargs).status_code == 200
                 assert "https://example.org/room" not in sent[-1]["text"]
+            if channel == "slack":
+                assert post(room, alternate_dm=True).status_code == 200 and "https://example.org/room" not in sent[-1]["text"]
             assert post(room).status_code == 200
             msg = sent[-1]
             assert "https://example.org/room" in msg["text"]
             out = OutboundMessage(**{k: msg[k] for k in ("decision_id", "correlation_id", "tenant_id", "business_id", "user_id", "channel", "text", "track_payload")})
             native = _bind_native_provider_context(out).track_payload["_provider_native"]
-            assert native[PRIVATE_PROGRAM_RECIPIENTS[channel]] == "100"
+            assert native["channel_id" if channel == "slack" else PRIVATE_EVENT_RECIPIENTS[channel]] == target
             assert native["business_id"] == "b1" and native["provider_account_id"] == account
             captured, wire_calls = {}, []
             approvals = PersistentApprovalStore(tmp_path / "approvals.json")
@@ -556,13 +581,17 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, tmp_pat
             assert not result.ok and result.mode == "approval_required"
             assert captured["business_id"] == "b1" and captured["provider_key"] == provider.provider_key
             payload = captured["payload"]
-            assert payload["provider_account_id"] == account and payload[PRIVATE_PROGRAM_RECIPIENTS[channel]] == "100"
+            assert payload["provider_account_id"] == account and payload[PRIVATE_EVENT_RECIPIENTS[channel]] == target
             transport = build_live_http_transports(vault, bind_live_network=False)[provider.provider_key]
             prepared = transport.execute(provider=provider, operation="message_send", **SCOPE, payload=payload)
             assert prepared["_prepared_only"] and prepared["request"]["json_body"]
+            if channel == "slack":
+                assert prepared["request"]["json_body"]["channel"] == target
+                assert transport.execute(provider=provider, operation="message_send", **SCOPE,
+                    payload={**payload, "channel": "D02"})["reason"] == "provider_account_mismatch"
             completion = captured["approval_completion_context"]
             assert completion == {"event_participant_room": {"account": account, "customer_id": customer,
-                "registration_id": reg.registration_id, "recipient": "100"}}
+                "registration_id": reg.registration_id, "recipient": actor}}
             approval_id = result.detail["approval_id"]
             workflow.evaluate(ApprovalDecision(approval_id=approval_id, tenant_id="t", actor_id="owner", role_id=RoleId.OWNER,
                 outcome=ApprovalOutcome.APPROVE, rationale="synthetic room send"))
@@ -636,7 +665,7 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, tmp_pat
             assert board().registrations[reg.registration_id].status == "registered"
             assert post(f"/event_links {event.slug}").status_code == 200
             assert "пока недоступны" in sent[-1]["text"]
-            seed(account_field, {"line": "ROTATED-BOT", "viber": "rotated-secret", "instagram": "901", "messenger": "901"}[channel])
+            seed(account_field, {"slack": "T02", "line": "ROTATED-BOT", "viber": "rotated-secret", "instagram": "901", "messenger": "901"}[channel])
             assert post(room, rotate=True).status_code == 200 and "https://example.org/room" not in sent[-1]["text"]
             assert transport.execute(provider=provider, operation="message_send", **SCOPE, payload=payload)["reason"] == "provider_account_mismatch"
             seed(account_field, configured)
@@ -644,7 +673,7 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, tmp_pat
             assert f"pev:leave_yes:{event.slug}" in sent[-1]["text"] and sent[-1]["reply_markup"] is None
             assert post(f"pev:leave_yes:{event.slug}", who="101").status_code == 200
             assert board().registrations[reg.registration_id].status == "registered"
-            if channel == "line":
+            if channel in {"line", "slack"}:
                 assert post(f"pev:leave_yes:{event.slug}").status_code == 200
                 assert board().registrations[reg.registration_id].status == "cancelled"
             elif channel == "viber":

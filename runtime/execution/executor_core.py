@@ -33,7 +33,10 @@ def assert_timescale_allowed(*, action: str, timescale: TimeScale) -> None:
 def verify_authenticated_command_world(snapshot_store: Any, decision: Any) -> None:
     """An authenticated explicit command must carry the actual signed world,
     never a request-id placeholder or a mutable snapshot from another scope."""
-    if decision.policy_id != "authenticated-api-command@v1":
+    policy_id = getattr(decision, "policy_id", None)
+    if not isinstance(policy_id, str) or not policy_id.strip():
+        raise RuntimeError("DECISION_POLICY_ID_REQUIRED")
+    if policy_id != "authenticated-api-command@v1":
         return
     raw = snapshot_store.get(decision.snapshot_id) if snapshot_store is not None else None
     if not isinstance(raw, bytes | bytearray):
