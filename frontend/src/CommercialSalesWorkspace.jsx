@@ -50,11 +50,13 @@ const qualificationProposalsValid = (q, tenant, business) => Array.isArray(q.exp
   new Set(q.experiment_proposals.map(p => p?.channel)).size === q.experiment_proposals.length &&
   q.experiment_proposals.every(p => p?.status === "blocked_before_execution" && p.action_type === "create_experiment@v1" &&
     q.channels.some(row => row.channel === p.channel && row.historical_capture_rate !== null) &&
-    p.blocking_reasons?.includes("owner_decision_authority_required") && p.blocking_reasons?.includes("measurement_assignment_unverified") &&
+    Array.isArray(p.blocking_reasons) && p.blocking_reasons.length === 2 && p.blocking_reasons.includes("owner_decision_authority_required") && p.blocking_reasons.includes("measurement_assignment_unverified") &&
     p.payload?.tenant_id === tenant && p.payload?.business_id === business && p.payload.audience_key === p.channel &&
     /^exp_[a-f0-9]{32}$/.test(p.payload.experiment_id) && /^[a-f0-9]{64}$/.test(p.payload.metadata?.historical_cohort_fingerprint) &&
     p.payload.experiment_id === "exp_" + p.payload.metadata.historical_cohort_fingerprint.slice(0, 32) &&
     p.payload.primary_metric === q.basis && p.payload.minimum_sample_size === 100 && p.payload.duration_days === 60 &&
+    p.payload.subject_key === "lead" && Array.isArray(p.payload.overlap_keys) && p.payload.overlap_keys.length === 1 && p.payload.overlap_keys[0] === "lead_qualification:" + p.channel &&
+    p.payload.metadata?.sample_basis === "operational_floor_not_power_calculation" &&
     p.payload.variants?.length === 2 && p.payload.variants[0]?.role === "control" && p.payload.variants[1]?.role === "treatment" &&
     p.payload.variants.every(v => v?.traffic_share === 0.5 && typeof v.name === "string") &&
     typeof p.payload.name === "string" && typeof p.payload.hypothesis === "string");

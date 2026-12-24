@@ -51,7 +51,7 @@ async function exerciseSale(page, info, finalApproval) {
   let approvalStatus = "requested";
   let lookupForeign = false;
   let metricsForeign = true;
-  let qualificationMalformed = true;
+  let qualificationMalformed = true, proposalMalformed = true;
   let advisoryStale = true;
   const json = (route, body, status = 200) => route.fulfill({
     status, contentType: "application/json", body: JSON.stringify(body)
@@ -133,9 +133,9 @@ async function exerciseSale(page, info, finalApproval) {
         ], experiment_proposals: [{channel: "telegram", status: "blocked_before_execution", action_type: "create_experiment@v1",
           blocking_reasons: ["measurement_assignment_unverified", "owner_decision_authority_required"],
           payload: {tenant_id: owner.tenant_id, business_id: owner.business_id, experiment_id: "exp_" + "a".repeat(32),
-            audience_key: "telegram", primary_metric: "canonical_lead_verified_capture_30d", minimum_sample_size: 100, duration_days: 60,
+            subject_key: proposalMalformed ? "customer" : "lead", overlap_keys: ["lead_qualification:telegram"], audience_key: "telegram", primary_metric: "canonical_lead_verified_capture_30d", minimum_sample_size: 100, duration_days: 60,
             name: "Проверка квалификации обращений", hypothesis: "Уточнение потребности может изменить частоту оплат.",
-            metadata: {historical_cohort_fingerprint: "a".repeat(64)},
+            metadata: {historical_cohort_fingerprint: "a".repeat(64), sample_basis: "operational_floor_not_power_calculation"},
             variants: [{name: "Текущий сценарий", role: "control", traffic_share: 0.5},
               {name: "Уточнение потребности", role: "treatment", traffic_share: 0.5}]}}] } });
     if (path.endsWith("/orders/order-fixture/attribution") && req.method() === "GET")
@@ -242,6 +242,9 @@ async function exerciseSale(page, info, finalApproval) {
   await metrics.getByRole("button", {name: "Проверить показатели"}).click();
   await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
   qualificationMalformed = false;
+  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+  await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
+  proposalMalformed = false;
   await metrics.getByRole("button", {name: "Проверить показатели"}).click();
   await expect(metrics.getByText("Приоритет проверки просроченных контактов: новый — 1.")).toBeVisible();
   const qualification = metrics.getByLabel("Историческая проверка квалификации");
