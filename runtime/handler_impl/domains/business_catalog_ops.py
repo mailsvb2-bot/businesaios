@@ -485,6 +485,9 @@ def booking_reply(send, body, effects, env, event_store, text, change=None, mark
             if not slot or (slot.customer_id, slot.status, slot.revision) != (*expected, change["revision"]) or change["slot_id"] in bk.inactive_imported_booking_routes(latest_facts, event_store, tenant, business):
                 from core.ux.unified_messenger_menu import customer_booking_menu
                 return send("📅 Запись изменилась. Откройте актуальное расписание.", markup=customer_booking_menu())
+            if step == "booked" and business:
+                from application.business_flows.followup_execution import stop_converted_followups
+                stop_converted_followups(event_store, {"tenant_id": tenant, "business_id": business}, effects, env)
             if body.get("_booking_native"):
                 body["_booking_notice"] = {key: change[key] for key in ("step", "slot_id", "customer_id", "revision")}
         elif step in {"slot_edited", "slot_rescheduled", "series_rescheduled"}:

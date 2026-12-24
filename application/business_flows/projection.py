@@ -61,9 +61,12 @@ def flow_rows(
     event_type: str,
     user_id: str | None = None,
     business_id: str | None = None,
+    strict: bool = False,
 ) -> list[tuple[int, dict[str, Any]]]:
     """Tracked flow payloads oldest-first with their recorded ``timestamp_ms``."""
-    events = best_effort_iter_events(
+    from contracts.event_store import iter_events_strict
+
+    events = list(iter_events_strict(event_store, tenant_id=tenant_id, event_type=event_type, start_ms=0, user_id=user_id)) if strict else best_effort_iter_events(
         event_store=event_store,
         where=f"business_flows.{event_type}",
         tenant_id=str(tenant_id),

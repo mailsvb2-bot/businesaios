@@ -4,7 +4,8 @@ from config.strategic_growth_policy import DEFAULT_EXPERIMENTS_SERVICE_POLICY, E
 from core.experiments.builders.service_support import build_empty_result as build_empty_result
 from core.experiments.builders.service_support import build_evaluation_summary, build_variant_metric_snapshot
 from core.experiments.builders.variant_selection_builder import VariantSelectionBuilder
-from core.experiments.enums import VariantRole
+from core.experiments.enums import ExperimentStatus, VariantRole
+from core.experiments.errors import InvalidExperimentStateError
 from core.experiments.evaluators.experiment_result_evaluator import ExperimentResultEvaluator
 from core.experiments.guard import ExperimentsGuard
 from core.experiments.guards.assignment_input_guard import AssignmentInputGuard
@@ -78,6 +79,16 @@ class ExperimentsService:
             existing_plans=self._experiment_repository.list_all(),
         )
         return self._experiment_writer.activate(plan)
+
+    def discard_draft(self, experiment_id: str, *, receipt: dict) -> ExperimentPlan:
+        plan = self._reader.get(experiment_id)
+        if (plan.owner != receipt["actor_id"] or plan.status not in {ExperimentStatus.DRAFT, ExperimentStatus.DISCARDED}
+                or plan.subject_key != "lead" or plan.experiment_id != "exp_" + plan.metadata.get("historical_cohort_fingerprint", "")[:32]
+                or plan.metadata.get("sample_basis") != "operational_floor_not_power_calculation"
+                or not plan.metrics or plan.metrics[0].metric_key != "canonical_lead_verified_capture_30d"
+                or any(self._assignment_repository.list_by_experiment(experiment_id)) or any(self._result_repository.list_by_experiment(experiment_id))):
+            raise InvalidExperimentStateError("qualification draft not eligible for discard")
+        return self._experiment_writer.discard(plan, receipt)
 
     def assign_subject(self, experiment_id: str, subject_id: str, correlation_id: str, assigned_at: str):
         self._assignment_input_guard.validate(

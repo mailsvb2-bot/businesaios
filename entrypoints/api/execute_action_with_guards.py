@@ -100,7 +100,8 @@ class ExecuteActionWithGuards:
         # The existing idempotency key is tenant-scoped; actual self-setting
         # receipts must additionally bind the actor and exact request.
         binding = None
-        if request.action_type in {"set_user_setting@v1", "create_experiment@v1"} and request_context is not None:
+        from contracts.action_budget import EXPERIMENT_DRAFT_ACTIONS
+        if request.action_type in EXPERIMENT_DRAFT_ACTIONS | {"set_user_setting@v1"} and request_context is not None:
             canonical = {
                 "tenant": tenant_id, "actor": request_context.actor_id, "subject": request_context.subject,
                 "roles": sorted(request_context.metadata.get("principal_roles", ())), "business": request_context.metadata.get("authenticated_business_id"),

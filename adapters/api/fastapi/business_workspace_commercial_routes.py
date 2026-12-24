@@ -380,7 +380,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         if not durable_experiment_owner(event_store, tenant, business, actor):
             raise HTTPException(403, "experiment_draft_owner_required")
         scope_args = {"tenant_id": tenant, "business_id": business}
-        plans = [p for p in EventStoreExperimentRepository(event_store, **scope_args).list_all()
+        plans = [(p, receipt) for p, receipt in EventStoreExperimentRepository(event_store, **scope_args).list_with_discard_receipts()
                  if p.subject_key == "lead" and p.metadata.get("historical_cohort_fingerprint")
                  and p.metrics and p.metrics[0].metric_key == "canonical_lead_verified_capture_30d"]
         assignments, results = EventStoreAssignmentRepository(event_store, **scope_args), EventStoreResultRepository(event_store, **scope_args)
@@ -391,7 +391,8 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                   "plan_fingerprint": plan_fingerprint(plan), "current_cohort": plan.experiment_id in current,
                   "sample_basis": plan.metadata.get("sample_basis"), "variants": [asdict(v) for v in plan.variants],
                   "metrics": [asdict(m) for m in plan.metrics], "overlap_keys": plan.overlap_keys,
-                  "minimum_sample_size": plan.minimum_sample_size, "duration_days": plan.duration_days} for plan in plans]
+                  "minimum_sample_size": plan.minimum_sample_size, "duration_days": plan.duration_days,
+                  "owned_by_session": plan.owner == actor, "discard_receipt": {k:v for k,v in receipt.items() if k != "actor_id"} if receipt else None} for plan, receipt in plans]
         return {"tenant_id": tenant, "business_id": business, "experiments": items}
 
     @router.post("/business-workspace/commercial/leads/{lead_id}/engagement-review", tags=["business-workspace"])

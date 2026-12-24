@@ -71,9 +71,10 @@ class AuthenticatedTenantRuntimeDispatch:
         if not isinstance(details, dict) or any(details.get(key) != value for key, value in base["details"].items()):
             return {**base, "status": "unverified", "reason": "runtime_tenant_worker_identity_mismatch"}
         if result.get("status") == "verified":
-            if decision.action == "create_experiment@v1":
+            from contracts.action_budget import EXPERIMENT_DRAFT_ACTIONS
+            if decision.action in EXPERIMENT_DRAFT_ACTIONS:
                 verified = verify_experiment_draft(self.event_store, tenant, decision.payload["business_id"],
-                    decision.payload["actor_id"], decision.payload, details)
+                    decision.payload["actor_id"], decision.payload, details, action=decision.action)
             else:
                 verified = user_timezone_preference(self.event_store, tenant_id=tenant, user_id=decision.payload["actor_id"]) == decision.payload["value"]
             if not verified:

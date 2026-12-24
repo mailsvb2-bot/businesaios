@@ -17,7 +17,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from application.decisioning.decision_command import DecisionCommand
-from contracts.action_budget import allowed_experiment_draft, qualification_draft_requested
+from contracts.action_budget import allowed_experiment_command, qualification_draft_requested
 from core.users.read_model import USER_TIMEZONE_SETTING_KEY
 from entrypoints.api.request_context import RequestContext
 from kernel.decisioning.route_contract import EXPECTED_ISSUER_ID, DecisionRouteViolation
@@ -181,17 +181,24 @@ def authorize_authenticated_command(decision, *, event_store=None):
     meta = body.get("meta") or {}
     proof = meta.get("authenticated_command") or {}
     actor, business = body.get("actor_id"), body.get("business_id")
-    return (decision.action == "create_experiment@v1" and decision.policy_id == "authenticated-api-command@v1"
-            and body.get("draft_only") is True and allowed_experiment_draft(body)
+    return (decision.policy_id == "authenticated-api-command@v1"
+            and allowed_experiment_command(decision.action, body)
             and actor == meta.get("actor_id") == proof.get("subject") and proof.get("source") == "authenticated_api"
             and business == proof.get("business_id") and "owner" in meta.get("role_ids", [])
             and durable_experiment_owner(event_store, body.get("tenant_id"), business, actor))
 
 
-def verify_experiment_draft(store, tenant, business, actor, body, details):
+def verify_experiment_draft(store, tenant, business, actor, body, details, *, action="create_experiment@v1"):
     from core.experiments.repositories.event_store_repository import EventStoreExperimentRepository, plan_fingerprint
 
-    plan = EventStoreExperimentRepository(store, tenant_id=tenant, business_id=business).get(details.get("experiment_id", ""))
+    repository = EventStoreExperimentRepository(store, tenant_id=tenant, business_id=business)
+    plan = repository.get(details.get("experiment_id", ""))
+    if action == "discard_experiment_draft@v1":
+        return (plan is not None and plan.experiment_id == body.get("experiment_id") and plan.owner == actor
+                and plan.status.value == details.get("experiment_status") == "discarded"
+                and plan_fingerprint(plan) == details.get("plan_fingerprint")
+                and repository.discard_receipt(plan.experiment_id) == {"actor_id": actor, "expected_plan_fingerprint": body["expected_plan_fingerprint"],
+                    "decision_id": details.get("decision_id"), "correlation_id": details.get("correlation_id")})
     if plan is not None and qualification_draft_requested(body) and (plan.experiment_id != body.get("experiment_id") or plan.subject_key != body.get("subject_key")
                 or plan.audience_key != body.get("audience_key") or any(plan.metadata.get(k) != v for k, v in body["metadata"].items())
                 or [{"name": v.name, "role": v.role.value, "traffic_share": v.traffic_share} for v in plan.variants] != body["variants"]):

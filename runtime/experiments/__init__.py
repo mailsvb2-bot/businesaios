@@ -8,6 +8,7 @@ CANON_RUNTIME_PACKAGE_ALIAS_NAMESPACE = True
 
 _PUBLIC_ATTRS = {
     "ACTION_CREATE_EXPERIMENT_V1": ("core.actions.names", "ACTION_CREATE_EXPERIMENT_V1"),
+    "ACTION_DISCARD_EXPERIMENT_DRAFT_V1": ("core.actions.names", "ACTION_DISCARD_EXPERIMENT_DRAFT_V1"),
     "Experiment": ("core.experiments.contracts", "Experiment"),
     "ExperimentPlanBuilder": ("core.experiments.builders.experiment_plan_builder", "ExperimentPlanBuilder"),
     "MetricDirection": ("core.experiments.enums", "MetricDirection"),

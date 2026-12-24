@@ -15,8 +15,9 @@ ADMIN_ANALYTICS_ROUTES = frozenset({
     "admin:segments", "admin:ab", "admin:giftshare", "admin:funnel2", "admin:kpi",
 })
 
-EXPERIMENT_DRAFT_FIELDS = frozenset({"tenant_id", "business_id", "actor_id", "action_id", "meta", "idempotency_key",
-    "draft_only", "name", "hypothesis", "primary_metric", "minimum_sample_size", "duration_days", "overlap_keys"})
+EXPERIMENT_DRAFT_ACTIONS = frozenset({"create_experiment@v1", "discard_experiment_draft@v1"})
+_DRAFT_SCOPE_FIELDS = frozenset({"tenant_id", "business_id", "actor_id", "action_id", "meta", "idempotency_key"})
+EXPERIMENT_DRAFT_FIELDS = _DRAFT_SCOPE_FIELDS | {"draft_only", "name", "hypothesis", "primary_metric", "minimum_sample_size", "duration_days", "overlap_keys"}
 
 # These fields are allowed only as the complete, server-validated qualification proposal.
 QUALIFICATION_DRAFT_FIELDS = frozenset({"experiment_id", "subject_key", "audience_key", "variants", "metadata"})
@@ -47,3 +48,12 @@ def allowed_experiment_draft(payload):
     if not qualification_draft_requested(payload):
         return not set(payload) - EXPERIMENT_DRAFT_FIELDS
     return not set(payload) - EXPERIMENT_DRAFT_FIELDS - QUALIFICATION_DRAFT_FIELDS and qualification_draft_shape(payload)
+
+def allowed_experiment_command(action, payload):
+    if action == "create_experiment@v1":
+        return payload.get("draft_only") is True and allowed_experiment_draft(payload)
+    fingerprint, experiment_id = payload.get("expected_plan_fingerprint"), payload.get("experiment_id")
+    return (action == "discard_experiment_draft@v1" and not set(payload) - _DRAFT_SCOPE_FIELDS - {"experiment_id", "expected_plan_fingerprint", "confirmed_discard"}
+            and payload.get("confirmed_discard") is True and isinstance(experiment_id, str) and experiment_id.startswith("exp_")
+            and len(experiment_id) == 36 and isinstance(fingerprint, str) and len(fingerprint) == 64
+            and all(c in "0123456789abcdef" for c in experiment_id[4:] + fingerprint))

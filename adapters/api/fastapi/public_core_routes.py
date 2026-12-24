@@ -105,15 +105,21 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
                 or request.action_type == 'admin_set_role@v1' and (claimed_business != principal_business
                     or request.payload.get('admin_id') != request_context.actor_id)):
             raise HTTPException(status_code=403, detail='api_business_scope_violation')
-        if request.action_type == "create_experiment@v1":
+        from contracts.action_budget import (
+            EXPERIMENT_DRAFT_ACTIONS,
+            allowed_experiment_command,
+            qualification_draft_requested,
+        )
+        if request.action_type in EXPERIMENT_DRAFT_ACTIONS:
             from adapters.api.fastapi.router_support import business_owner_scope
             from application.decisioning.authenticated_command import durable_experiment_owner, verify_experiment_draft
 
             _, tenant, business = business_owner_scope(request=http_request, auth_bundle=auth_bundle, required_scope="provider_control_plane")
-            if request.payload.get("draft_only") is not True or not durable_experiment_owner(owner_event_store, tenant, business, request_context.actor_id):
+            if (request.action_type == "create_experiment@v1" and request.payload.get("draft_only") is not True
+                    or request.action_type != "create_experiment@v1" and not allowed_experiment_command(request.action_type, request.payload)
+                    or not durable_experiment_owner(owner_event_store, tenant, business, request_context.actor_id)):
                 raise HTTPException(403, "experiment_draft_owner_required")
-            from contracts.action_budget import qualification_draft_requested
-            if qualification_draft_requested(request.payload) and (qualification_draft_guard is None or not qualification_draft_guard(tenant, business, request.payload)):
+            if request.action_type == "create_experiment@v1" and qualification_draft_requested(request.payload) and (qualification_draft_guard is None or not qualification_draft_guard(tenant, business, request.payload)):
                 raise HTTPException(409, "qualification_proposal_stale_or_invalid")
         idempotency_key = http_request.headers.get('x-idempotency-key') or http_request.headers.get('idempotency-key')
         action_id = http_request.headers.get('x-action-id') or http_request.headers.get('action-id')
@@ -123,8 +129,8 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
             idempotency_key=idempotency_key,
             action_id=action_id,
         )
-        if (request.action_type == "create_experiment@v1" and result.status == "verified"
-                and not verify_experiment_draft(owner_event_store, tenant, business, request_context.actor_id, request.payload, result.details)):
+        if (request.action_type in EXPERIMENT_DRAFT_ACTIONS and result.status == "verified"
+                and not verify_experiment_draft(owner_event_store, tenant, business, request_context.actor_id, request.payload, result.details, action=request.action_type)):
             return result.model_copy(update={"status": "unverified", "reason": "experiment_draft_readback_mismatch", "details": {}})
         return result
 

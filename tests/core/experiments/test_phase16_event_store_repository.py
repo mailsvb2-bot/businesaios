@@ -9,7 +9,10 @@ import pytest
 from core.experiments.builders.experiment_plan_builder import ExperimentPlanBuilder
 from core.experiments.enums import MetricDirection, VariantRole
 from core.experiments.errors import ExperimentOverlapViolation, ExperimentValidationError, ResultValidationError
-from core.experiments.repositories.event_store_repository import EventStoreExperimentRepository, EventStoreResultRepository
+from core.experiments.repositories.event_store_repository import (
+    EventStoreExperimentRepository,
+    EventStoreResultRepository,
+)
 from runtime.experiments import build_experiments_service
 from runtime.platform.event_store.memory_event_store import MemoryEventStore
 from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
@@ -398,3 +401,119 @@ def test_authorized_experiment_identity_cannot_be_rewritten():
 
     with pytest.raises(ValueError, match="identity collision"):
         repo.save(changed)
+
+
+def test_experiment_serialization_preserves_exact_parent_plan_fingerprint():
+    from core.experiments.repositories.event_store_repository import plan_fingerprint
+
+    plan = _plan(experiment_id="exp_fingerprint_lock")
+    plan = replace(plan, variants=[replace(v, variant_id=f"var_{i}") for i, v in enumerate(plan.variants)],
+                   metadata={"source": "test", "decision_id": "old-decision"})
+    assert plan_fingerprint(plan) == "6d384c0b7ec20e91bb5d8bf20512d85bb56a25aef651919fafa1a3661a34b6ae"
+
+
+def _qualification_plan(hex_digit):
+    return ExperimentPlanBuilder().build(
+        experiment_id="exp_" + hex_digit * 32, name="Qualification", hypothesis="Bounded qualification change",
+        subject_key="lead", audience_key="telegram", owner="owner",
+        variant_definitions=[("control", VariantRole.CONTROL, 0.5), ("treatment", VariantRole.TREATMENT, 0.5)],
+        metric_definitions=[("canonical_lead_verified_capture_30d", MetricDirection.INCREASE, 0., False)],
+        minimum_sample_size=100, duration_days=60, overlap_keys=["lead_qualification:telegram"],
+        metadata={"historical_cohort_fingerprint": hex_digit * 64, "sample_basis": "operational_floor_not_power_calculation"})
+
+
+def test_discard_scope_receipt_is_terminal_and_releases_overlap_after_restart(tmp_path):
+    from core.experiments.enums import ExperimentStatus
+    from core.experiments.errors import InvalidExperimentStateError
+    from core.experiments.repositories.event_store_repository import plan_fingerprint
+
+    path = str(tmp_path / "qualification.sqlite")
+    scope = {"tenant_id": "tenant-1", "business_id": "business-1"}
+    with SqliteEventStore(path) as store:
+        service = _service(store)
+        draft = service.register_experiment(_qualification_plan("a"), activate=False)
+        receipt = {"actor_id": "owner", "expected_plan_fingerprint": plan_fingerprint(draft),
+                   "decision_id": "discard-real-decision", "correlation_id": "discard-real-correlation"}
+        repo = EventStoreExperimentRepository(store, **scope)
+        with pytest.raises(InvalidExperimentStateError):
+            service.discard_draft(draft.experiment_id, receipt={**receipt, "actor_id": "stranger"})
+        with pytest.raises(ValueError, match="precondition"):
+            service.discard_draft(draft.experiment_id, receipt={**receipt, "expected_plan_fingerprint": "0"*64})
+        with pytest.raises(ValueError):
+            repo.save(replace(draft, status=ExperimentStatus.DISCARDED), discard_receipt={**receipt, "correlation_id": ""})
+        with pytest.raises(ExperimentOverlapViolation):
+            service.register_experiment(_qualification_plan("b"), activate=False)
+        discarded = service.discard_draft(draft.experiment_id, receipt=receipt)
+        assert discarded == replace(draft, status=ExperimentStatus.DISCARDED)
+        assert service.discard_draft(draft.experiment_id, receipt=receipt) == discarded
+        with pytest.raises(ValueError):
+            service.discard_draft(draft.experiment_id, receipt={**receipt, "decision_id": "another-cancel"})
+        with pytest.raises(ValueError):
+            repo.save(replace(draft, status=ExperimentStatus.ACTIVE))
+        rows = list(store.iter_events(tenant_id=scope["tenant_id"], event_type="experiment.state_changed@v1"))
+        assert [x["payload"]["revision"] for x in rows] == [1, 2]
+        assert rows[1]["decision_id"] == receipt["decision_id"] and rows[1]["correlation_id"] == receipt["correlation_id"]
+        assert rows[1]["payload"]["discard_receipt"] == receipt
+
+    with SqliteEventStore(path) as store:
+        repo = EventStoreExperimentRepository(store, **scope)
+        assert repo.discard_receipt(draft.experiment_id) == receipt
+        assert repo.get(draft.experiment_id) == discarded
+        assert EventStoreExperimentRepository(store, tenant_id="tenant-1", business_id="foreign").discard_receipt(draft.experiment_id) is None
+        next_draft = _service(store).register_experiment(_qualification_plan("b"), activate=False)
+        assert next_draft.status == ExperimentStatus.DRAFT
+        with pytest.raises(InvalidExperimentStateError):
+            _service(store).assign_subject(draft.experiment_id, "subject", "correlation", "2026-12-24T10:00:00Z")
+
+
+def test_discard_races_activation_without_resurrection_or_false_receipt():
+    from core.experiments.enums import ExperimentStatus
+    from core.experiments.errors import InvalidExperimentStateError
+    from core.experiments.repositories.event_store_repository import plan_fingerprint
+
+    store = MemoryEventStore()
+    service = _service(store)
+    draft = service.register_experiment(_qualification_plan("c"), activate=False)
+    receipt = {"actor_id": "owner", "expected_plan_fingerprint": plan_fingerprint(draft),
+               "decision_id": "discard", "correlation_id": "correlation"}
+    barrier = Barrier(2)
+
+    def call(discard):
+        barrier.wait()
+        try:
+            if discard:
+                return _service(store).discard_draft(draft.experiment_id, receipt=receipt)
+            return _service(store).register_experiment(draft)
+        except (ValueError, InvalidExperimentStateError):
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(call, (True, False)))
+    [winner] = [result for result in outcomes if result is not None]
+    repo = EventStoreExperimentRepository(store, tenant_id="tenant-1", business_id="business-1")
+    assert repo.get(draft.experiment_id) == winner
+    assert repo.discard_receipt(draft.experiment_id) == (receipt if winner.status == ExperimentStatus.DISCARDED else None)
+    assert len(list(store.iter_events(tenant_id="tenant-1", event_type="experiment.state_changed@v1"))) == 2
+
+
+def test_discard_never_removes_active_or_assigned_draft():
+    from core.experiments.errors import InvalidExperimentStateError
+    from core.experiments.repositories.event_store_repository import EventStoreAssignmentRepository, plan_fingerprint
+    from core.experiments.types import ExperimentAssignment
+
+    store = MemoryEventStore()
+    service = _service(store)
+    active = service.register_experiment(_qualification_plan("d"))
+    receipt = {"actor_id": "owner", "expected_plan_fingerprint": plan_fingerprint(active),
+               "decision_id": "discard-active", "correlation_id": "corr-active"}
+    with pytest.raises(InvalidExperimentStateError):
+        service.discard_draft(active.experiment_id, receipt=receipt)
+    draft = _service(store, business_id="different-business").register_experiment(_qualification_plan("e"), activate=False)
+    # Inject a deliberately inconsistent synthetic assignment to prove fail-closed readback
+    # rather than changing canonical assign_subject's DRAFT guard.
+    EventStoreAssignmentRepository(store, tenant_id="tenant-1", business_id="different-business").save(
+        ExperimentAssignment("asg_invalid_draft", draft.experiment_id, "subject", draft.variants[0].variant_id,
+                             "2026-12-24T10:00:00Z", "corr-test"))
+    with pytest.raises(InvalidExperimentStateError):
+        _service(store, business_id="different-business").discard_draft(draft.experiment_id,
+            receipt={**receipt, "expected_plan_fingerprint": plan_fingerprint(draft)})

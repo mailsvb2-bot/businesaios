@@ -11,6 +11,7 @@ ACTION_EXECUTE_PLAN_V1 = "execute_plan@v1"
 ACTION_AI_CEO_PLAN_V1 = "ai_ceo_plan" + "@v1"
 ACTION_ROUTE_LEAD_V1 = "route_lead@v1"
 ACTION_CREATE_EXPERIMENT_V1 = "create_experiment@v1"
+ACTION_DISCARD_EXPERIMENT_DRAFT_V1 = "discard_experiment_draft@v1"
 
 ACTION_ENQUEUE_EVOLUTION_JOB_V1 = "enqueue_evolution_job@v1"
 ACTION_APPLY_OFFER_PATCH_V1 = "apply_offer_patch@v1"

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import asdict, replace
+from enum import Enum
 from threading import RLock
 from uuid import uuid4
 
@@ -118,6 +119,23 @@ class _ScopedEventRepository:
             },
         )
 
+    def _append_verified(self, *, append, read, expected, collision, missing):
+        try:
+            self._append(**append)
+        except Exception as exc:
+            persisted = read()
+            if persisted is None:
+                raise
+            if persisted != expected:
+                raise ValueError(collision) from exc
+            return persisted
+        persisted = read()
+        if persisted is None:
+            raise RuntimeError(missing)
+        if persisted != expected:
+            raise ValueError(collision)
+        return persisted
+
     def _payloads(self, event_type: str):
         for event in self._events(event_type):
             payload = dict(event.get("payload") or {})
@@ -128,38 +146,15 @@ class _ScopedEventRepository:
 def plan_fingerprint(plan: ExperimentPlan) -> str:
     return payload_hash(_plan_dict(plan))
 
+def _event_dict(record) -> dict:
+    return asdict(record, dict_factory=lambda items: {key: value.value if isinstance(value, Enum) else value for key, value in items})
+
+
 def _plan_dict(plan: ExperimentPlan) -> dict:
-    return {
-        "experiment_id": plan.experiment_id,
-        "name": plan.name,
-        "hypothesis": plan.hypothesis,
-        "subject_key": plan.subject_key,
-        "audience_key": plan.audience_key,
-        "owner": plan.owner,
-        "status": plan.status.value,
-        "variants": [
-            {
-                "variant_id": item.variant_id,
-                "name": item.name,
-                "role": item.role.value,
-                "traffic_share": item.traffic_share,
-            }
-            for item in plan.variants
-        ],
-        "metrics": [
-            {
-                "metric_key": item.metric_key,
-                "direction": item.direction.value,
-                "minimum_detectable_effect": item.minimum_detectable_effect,
-                "guardrail": item.guardrail,
-            }
-            for item in plan.metrics
-        ],
-        "minimum_sample_size": plan.minimum_sample_size,
-        "duration_days": plan.duration_days,
-        "overlap_keys": list(plan.overlap_keys),
-        "metadata": dict(plan.metadata),
-    }
+    data = _event_dict(plan)
+    for key in ("variants", "metrics", "overlap_keys"):
+        data[key] = list(data[key])
+    return data
 
 
 def _plan_from_dict(data: dict) -> ExperimentPlan:
@@ -194,6 +189,12 @@ def _plan_from_dict(data: dict) -> ExperimentPlan:
         overlap_keys=[str(item) for item in data.get("overlap_keys", [])],
         metadata={str(key): str(value) for key, value in dict(data.get("metadata") or {}).items()},
     )
+
+
+def _valid_discard_receipt(plan, receipt):
+    return (isinstance(receipt, dict) and set(receipt) == {"expected_plan_fingerprint", "actor_id", "decision_id", "correlation_id"}
+            and receipt["expected_plan_fingerprint"] == plan_fingerprint(replace(plan, status=ExperimentStatus.DRAFT))
+            and receipt["actor_id"] == plan.owner and all(isinstance(receipt[k], str) and receipt[k] for k in ("decision_id", "correlation_id")))
 
 
 class EventStoreExperimentRepository(_ScopedEventRepository):
@@ -314,90 +315,76 @@ class EventStoreExperimentRepository(_ScopedEventRepository):
                 return persisted
         raise RuntimeError("EXPERIMENT_OVERLAP_REGISTRY_CONTENTION")
 
-    def _latest(self) -> dict[str, tuple[int, ExperimentPlan]]:
-        latest: dict[str, tuple[int, ExperimentPlan]] = {}
-        conflicts: set[tuple[str, int]] = set()
-        fingerprints: dict[tuple[str, int], str] = {}
+    def _state_records(self):
+        records = {}
         for payload in self._payloads(EXPERIMENT_STATE_CHANGED):
             plan = _plan_from_dict(dict(payload.get("plan") or {}))
             revision = int(payload.get("revision") or 1)
-            key = (plan.experiment_id, revision)
-            fingerprint = payload_hash(_plan_dict(plan))
-            previous = fingerprints.get(key)
-            if previous is not None and previous != fingerprint:
-                conflicts.add(key)
-            fingerprints[key] = fingerprint
-            current = latest.get(plan.experiment_id)
-            if current is None or revision > current[0]:
-                latest[plan.experiment_id] = (revision, plan)
-        if conflicts:
-            raise RuntimeError("EXPERIMENT_STATE_CONFLICT")
+            key, receipt = (plan.experiment_id, revision), payload.get("discard_receipt")
+            current = (plan, receipt)
+            if key in records and (plan_fingerprint(records[key][0]) != plan_fingerprint(plan) or records[key][1] != receipt):
+                raise RuntimeError("EXPERIMENT_STATE_CONFLICT")
+            if plan.status == ExperimentStatus.DISCARDED and not _valid_discard_receipt(plan, receipt):
+                raise RuntimeError("EXPERIMENT_DISCARD_RECEIPT_INVALID")
+            if plan.status != ExperimentStatus.DISCARDED and receipt is not None:
+                raise RuntimeError("EXPERIMENT_DISCARD_RECEIPT_INVALID")
+            records[key] = current
+        for (experiment_id, revision), (plan, receipt) in records.items():
+            previous = records.get((experiment_id, revision - 1))
+            if receipt is not None and (previous is None or previous[0] != replace(plan, status=ExperimentStatus.DRAFT)):
+                raise RuntimeError("EXPERIMENT_DISCARD_PREDECESSOR_INVALID")
+            if previous is not None and previous[0].status == ExperimentStatus.DISCARDED:
+                raise RuntimeError("EXPERIMENT_DISCARD_TERMINAL")
+        return records
+
+    def _latest(self):
+        latest = {}
+        for (experiment_id, revision), (plan, receipt) in self._state_records().items():
+            if experiment_id not in latest or revision > latest[experiment_id][0]:
+                latest[experiment_id] = (revision, plan, receipt)
         return latest
 
-    def _revision(self, experiment_id: str, revision: int) -> ExperimentPlan | None:
-        found = None
-        fingerprint = None
-        for payload in self._payloads(EXPERIMENT_STATE_CHANGED):
-            plan = _plan_from_dict(dict(payload.get("plan") or {}))
-            if plan.experiment_id != str(experiment_id):
-                continue
-            if int(payload.get("revision") or 1) != int(revision):
-                continue
-            current_fingerprint = payload_hash(_plan_dict(plan))
-            if fingerprint is not None and current_fingerprint != fingerprint:
-                raise RuntimeError("EXPERIMENT_STATE_CONFLICT")
-            fingerprint = current_fingerprint
-            found = plan
-        return found
-
-    def save(self, plan: ExperimentPlan) -> ExperimentPlan:
+    def save(self, plan: ExperimentPlan, *, discard_receipt=None) -> ExperimentPlan:
         with _EXPERIMENT_REPOSITORY_LOCK:
             current = self._latest().get(plan.experiment_id)
             if current is not None:
-                revision, existing = current
-                if existing == plan:
+                revision, existing, prior_receipt = current
+                if existing == plan and discard_receipt == prior_receipt:
                     return plan
-                if plan.status == ExperimentStatus.DRAFT or replace(plan, status=existing.status) != existing:
+                if existing.status == ExperimentStatus.DISCARDED or plan.status == ExperimentStatus.DRAFT or replace(plan, status=existing.status) != existing:
                     raise ValueError("experiment plan identity collision")
                 next_revision = revision + 1
             else:
                 next_revision = 1
-            event_id = _revision_event_id(
-                kind="state",
-                tenant_id=self._tenant_id,
-                business_id=self._business_id,
-                entity_id=plan.experiment_id,
-                revision=next_revision,
-            )
-            try:
-                self._append(
-                    event_type=EXPERIMENT_STATE_CHANGED,
-                    entity_id=plan.experiment_id,
-                    event_id=event_id,
-                    body={"revision": next_revision, "plan": _plan_dict(plan)},
-                    decision_id=str(plan.metadata.get("decision_id") or "") or None,
-                    correlation_id=str(plan.metadata.get("correlation_id") or "") or None,
-                )
-            except Exception as exc:
-                persisted = self._revision(plan.experiment_id, next_revision)
-                if persisted is not None:
-                    if persisted == plan:
-                        return persisted
-                    raise ValueError("experiment plan identity collision") from exc
-                raise
-            persisted = self._revision(plan.experiment_id, next_revision)
-            if persisted is None:
-                raise RuntimeError("EXPERIMENT_STATE_APPEND_NOT_OBSERVED")
-            if persisted != plan:
-                raise ValueError("experiment plan identity collision")
-            return persisted
+            if plan.status == ExperimentStatus.DISCARDED:
+                if current is None or existing.status != ExperimentStatus.DRAFT or not _valid_discard_receipt(plan, discard_receipt):
+                    raise ValueError("experiment discard precondition mismatch")
+            elif discard_receipt is not None:
+                raise ValueError("experiment discard receipt requires discarded state")
+            event_id = _revision_event_id(kind="state", tenant_id=self._tenant_id, business_id=self._business_id,
+                entity_id=plan.experiment_id, revision=next_revision)
+            proof = discard_receipt or plan.metadata
+            persisted = self._append_verified(append={"event_type": EXPERIMENT_STATE_CHANGED, "entity_id": plan.experiment_id,
+                "event_id": event_id, "body": {"revision": next_revision, "plan": _plan_dict(plan),
+                    **({"discard_receipt": dict(discard_receipt)} if discard_receipt else {})},
+                "decision_id": str(proof.get("decision_id") or "") or None, "correlation_id": str(proof.get("correlation_id") or "") or None},
+                read=lambda: self._state_records().get((plan.experiment_id, next_revision)), expected=(plan, discard_receipt),
+                collision="experiment plan identity collision", missing="EXPERIMENT_STATE_APPEND_NOT_OBSERVED")
+            return persisted[0]
 
     def get(self, experiment_id: str) -> ExperimentPlan | None:
         current = self._latest().get(str(experiment_id))
         return None if current is None else current[1]
 
+    def discard_receipt(self, experiment_id: str):
+        current = self._latest().get(str(experiment_id))
+        return dict(current[2]) if current is not None and current[2] is not None else None
+
+    def list_with_discard_receipts(self):
+        return [(plan, dict(receipt) if receipt is not None else None) for _, plan, receipt in self._latest().values()]
+
     def list_all(self):
-        return [item[1] for item in self._latest().values()]
+        return [plan for plan, _ in self.list_with_discard_receipts()]
 
 
 class EventStoreAssignmentRepository(_ScopedEventRepository):
@@ -469,13 +456,6 @@ def _result_from_dict(data: dict) -> ExperimentResult:
     )
 
 
-def _result_dict(result: ExperimentResult) -> dict:
-    data = asdict(result)
-    data["risk_level"] = result.risk_level.value
-    data["rollout_decision"] = result.rollout_decision.value
-    return data
-
-
 class EventStoreResultRepository(_ScopedEventRepository):
     def _records(self, experiment_id: str) -> list[tuple[int, ExperimentResult]]:
         records: dict[int, ExperimentResult] = {}
@@ -486,7 +466,7 @@ class EventStoreResultRepository(_ScopedEventRepository):
                 continue
             result = _result_from_dict(raw)
             revision = int(payload.get("revision") or 1)
-            fingerprint = payload_hash(_result_dict(result))
+            fingerprint = payload_hash(_event_dict(result))
             previous = fingerprints.get(revision)
             if previous is not None and previous != fingerprint:
                 raise RuntimeError("EXPERIMENT_RESULT_CONFLICT")
@@ -510,26 +490,10 @@ class EventStoreResultRepository(_ScopedEventRepository):
                 entity_id=result.experiment_id,
                 revision=next_revision,
             )
-            try:
-                self._append(
-                    event_type=EXPERIMENT_RESULT_RECORDED,
-                    entity_id=result.result_id,
-                    event_id=event_id,
-                    body={"revision": next_revision, "result": _result_dict(result)},
-                )
-            except Exception as exc:
-                persisted = dict(self._records(result.experiment_id)).get(next_revision)
-                if persisted is not None:
-                    if persisted == result:
-                        return persisted
-                    raise ValueError("experiment result revision collision") from exc
-                raise
-            persisted = dict(self._records(result.experiment_id)).get(next_revision)
-            if persisted is None:
-                raise RuntimeError("EXPERIMENT_RESULT_APPEND_NOT_OBSERVED")
-            if persisted != result:
-                raise ValueError("experiment result revision collision")
-            return persisted
+            return self._append_verified(append={"event_type": EXPERIMENT_RESULT_RECORDED, "entity_id": result.result_id,
+                "event_id": event_id, "body": {"revision": next_revision, "result": _event_dict(result)}},
+                read=lambda: dict(self._records(result.experiment_id)).get(next_revision), expected=result,
+                collision="experiment result revision collision", missing="EXPERIMENT_RESULT_APPEND_NOT_OBSERVED")
 
     def list_by_experiment(self, experiment_id: str):
         return [result for _, result in self._records(experiment_id)]

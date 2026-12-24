@@ -80,7 +80,7 @@ const qualificationValid = (q) => q?.basis === "canonical_lead_verified_capture_
 
 
 const draftStatus = {draft: "Черновик", active: "Активен", paused: "Приостановлен",
-  evaluated: "Оценён", completed: "Завершён", blocked: "Заблокирован"};
+  evaluated: "Оценён", completed: "Завершён", blocked: "Заблокирован", discarded: "Отменён"};
 const reservesOverlap = (row) => ["draft", "active", "paused"].includes(row.status);
 const persistedQualificationValid = (row) => row &&
   /^[a-f0-9]{64}$/.test(row.historical_cohort_fingerprint || "") &&
@@ -88,6 +88,13 @@ const persistedQualificationValid = (row) => row &&
   /^[a-f0-9]{64}$/.test(row.plan_fingerprint || "") && typeof row.name === "string" && row.name &&
   typeof row.hypothesis === "string" && row.hypothesis && typeof row.audience_key === "string" &&
   row.subject_key === "lead" && Object.hasOwn(draftStatus, row.status) && typeof row.current_cohort === "boolean" &&
+  typeof row.owned_by_session === "boolean" &&
+  (row.status === "discarded" ? row.assignment_count === 0 && row.result_count === 0 &&
+    /^[a-f0-9]{64}$/.test(row.discard_receipt?.expected_plan_fingerprint || "") &&
+    row.discard_receipt.expected_plan_fingerprint !== row.plan_fingerprint &&
+    typeof row.discard_receipt?.decision_id === "string" && row.discard_receipt.decision_id &&
+    typeof row.discard_receipt?.correlation_id === "string" && row.discard_receipt.correlation_id
+    : row.discard_receipt === null) &&
   [row.assignment_count, row.result_count].every(v => Number.isSafeInteger(v) && v >= 0) &&
   row.sample_basis === "operational_floor_not_power_calculation" && row.minimum_sample_size === 100 && row.duration_days === 60 &&
   Array.isArray(row.overlap_keys) && row.overlap_keys.length === 1 && row.overlap_keys[0] === "lead_qualification:" + row.audience_key &&
@@ -98,13 +105,20 @@ const persistedQualificationValid = (row) => row &&
   row.metrics[0].direction === "increase" && row.metrics[0].minimum_detectable_effect === 0 && row.metrics[0].guardrail === false;
 const exactSavedDraft = (row, proposal) => {
   const subject = proposal.payload;
-  return row && row.experiment_id === subject.experiment_id && row.status === "draft" &&
+  return row && row.owned_by_session && row.experiment_id === subject.experiment_id && row.status === "draft" &&
     row.assignment_count === 0 && row.result_count === 0 && row.name === subject.name &&
     row.hypothesis === subject.hypothesis && row.audience_key === subject.audience_key &&
     row.historical_cohort_fingerprint === subject.metadata.historical_cohort_fingerprint &&
     row.variants.every((v, i) => v.name === subject.variants[i].name &&
       v.role === subject.variants[i].role && v.traffic_share === subject.variants[i].traffic_share);
 };
+
+const canDiscard = (row) => row?.owned_by_session && row.status === "draft" && !row.assignment_count && !row.result_count;
+const exactDiscard = (row, previous) => row?.owned_by_session && row.status === "discarded" &&
+  row.experiment_id === previous.experiment_id && row.discard_receipt?.expected_plan_fingerprint === previous.plan_fingerprint &&
+  row.name === previous.name && row.hypothesis === previous.hypothesis && row.audience_key === previous.audience_key &&
+  row.historical_cohort_fingerprint === previous.historical_cohort_fingerprint &&
+  row.variants.every((v, i) => v.variant_id === previous.variants[i].variant_id && v.name === previous.variants[i].name);
 
 /** Only the canonical readback may establish that a historical proposal is saved. */
 function QualificationDrafts({ apiBase, apiKey, tenantId, businessId, qualification, getJson, postJson }) {
@@ -137,7 +151,8 @@ function QualificationDrafts({ apiBase, apiKey, tenantId, businessId, qualificat
     busy.current = true;
     const epoch = generation.current;
     const { experiment_id, metadata } = proposal.payload;
-    const actionId = "qualification-draft-" + metadata.historical_cohort_fingerprint;
+    const discardCount = records.filter(row => row.status === "discarded" && row.audience_key === proposal.channel).length;
+    const actionId = "qualification-draft-" + metadata.historical_cohort_fingerprint + (discardCount ? "-after-discard-" + discardCount : "");
     setNotice("Сверяем и сохраняем только черновик…");
     setConfirmed("");
     try {
@@ -169,6 +184,37 @@ function QualificationDrafts({ apiBase, apiKey, tenantId, businessId, qualificat
       }
     } finally { if (epoch === generation.current) busy.current = false; }
   };
+  const discard = async (previous) => {
+    if (busy.current || !records || confirmed !== "discard:" + previous.experiment_id || !canDiscard(previous)) return;
+    busy.current = true;
+    const epoch = generation.current;
+    const actionId = "qualification-discard-" + previous.plan_fingerprint;
+    setConfirmed(""); setNotice("Проверяем и отменяем только неисполненный черновик…");
+    try {
+      const result = await postJson(apiBase.replace(/\/$/, "") + "/actions/execute",
+        {action_type: "discard_experiment_draft@v1", payload: {tenant_id: tenantId, business_id: businessId,
+          experiment_id: previous.experiment_id, expected_plan_fingerprint: previous.plan_fingerprint, confirmed_discard: true}},
+        {...auth, "X-Action-ID": actionId, "X-Idempotency-Key": actionId});
+      if (epoch !== generation.current) return;
+      const row = (await read(epoch)).find(item => item.experiment_id === previous.experiment_id);
+      if (epoch !== generation.current) return;
+      if (result?.status !== "verified" || result?.details?.experiment_status !== "discarded"
+          || result.details.experiment_id !== previous.experiment_id || !exactDiscard(row, previous)
+          || result.details.plan_fingerprint !== row.plan_fingerprint || result.details.decision_id !== row.discard_receipt.decision_id
+          || result.details.correlation_id !== row.discard_receipt.correlation_id) throw Error("Нет точного подтверждения отмены");
+      setNotice("Черновик отменён и проверен в реестре. История сохранена.");
+    } catch {
+      try {
+        const row = (await read(epoch)).find(item => item.experiment_id === previous.experiment_id);
+        if (epoch !== generation.current) return;
+        const exact = exactDiscard(row, previous);
+        setNotice(exact ? "Отмена найдена в реестре. Повторять не нужно." : "Отмена не подтверждена. Сначала обновите показатели.");
+        if (!exact) setRecords(null);
+      } catch {
+        if (epoch === generation.current) { setRecords(null); setNotice("Результат отмены неизвестен. Сначала обновите показатели."); }
+      }
+    } finally { if (epoch === generation.current) busy.current = false; }
+  };
   return <section aria-label="Черновики экспериментов квалификации">
     <h4>Черновики экспериментов</h4>
     {notice ? <p role="status">{notice}</p> : null}
@@ -182,7 +228,14 @@ function QualificationDrafts({ apiBase, apiKey, tenantId, businessId, qualificat
         <p>Показатель: доля обращений с подтверждённой оплатой за 30 дней. Минимум: {row.minimum_sample_size}; длительность: {row.duration_days} дней. Мощность теста не рассчитана.</p>
         <p>Подтверждённых записей о назначении вариантов: {row.assignment_count}; записей результатов: {row.result_count}. Эти количества не доказывают коммерческий эффект.</p>
         <p>{row.current_cohort ? "Исторический набор совпал при последней серверной проверке." : "Исторический набор изменился или доказательства недоступны. Этот план нельзя считать готовым к запуску."}</p>
-        {row.status === "draft" && (row.assignment_count > 0 || row.result_count > 0) ? <p role="alert">Черновик содержит факты исполнения: состояние противоречиво. Запуск и повторное сохранение не разрешены.</p> : null}
+        {row.status === "draft" && (row.assignment_count > 0 || row.result_count > 0) ? <p role="alert">Черновик содержит факты исполнения: состояние противоречиво. Запуск, отмена и повторное сохранение не разрешены.</p> : null}
+        {row.status === "discarded" && <p>Отменённый черновик нельзя запустить; исходный план и решение об отмене сохранены.</p>}
+        {canDiscard(row) && <button type="button" disabled={busy.current} onClick={() => setConfirmed("discard:" + row.experiment_id)}>Подготовить отмену черновика</button>}
+        {confirmed === "discard:" + row.experiment_id && canDiscard(row) && <div>
+          <p>Отменить этот неисполненный черновик? История сохранится, запуск будет заблокирован.</p>
+          <button type="button" disabled={busy.current} onClick={() => void discard(row)}>Подтвердить отмену черновика</button>
+          <button type="button" onClick={() => setConfirmed("")}>Не отменять</button>
+        </div>}
       </details>
     </article>)}
     {records && !records.length ? <p>Сохранённых экспериментов нет.</p> : null}
@@ -196,8 +249,9 @@ function QualificationDrafts({ apiBase, apiKey, tenantId, businessId, qualificat
         <p>{proposal.payload.variants.map(v => v.name + " — " + v.traffic_share * 100 + "%").join("; ")}.</p>
         <p>Показатель: доля обращений с подтверждённой оплатой за 30 дней. Операционный минимум — {proposal.payload.minimum_sample_size} наблюдений, окно эксперимента — {proposal.payload.duration_days} дней; мощность теста не рассчитана.</p>
         <p>Не запущен: требуется проверка назначения вариантов и измерения результата, затем авторизованное решение владельца. Прирост не доказан, рассылки и расходы не выполнялись.</p>
-        {already && !exactSavedDraft(already, proposal) ? <p role="alert">Сохранённый эксперимент отличается от предлагаемого черновика либо имеет факты исполнения. Повторное сохранение не разрешено.</p> : null}
-        {competing && <p role="status">Для этого канала уже есть незавершённый эксперимент, сохраняющий ограничение пересечения. Новый черновик заблокирован до его штатного завершения.</p>}
+        {already?.status === "discarded" ? <p>Этот черновик отменён. Для нового плана требуется новый набор доказательств.</p> :
+          already && !exactSavedDraft(already, proposal) ? <p role="alert">Сохранённый эксперимент отличается от предлагаемого черновика либо принадлежит другому владельцу или имеет факты исполнения. Повторное сохранение не разрешено.</p> : null}
+        {competing && <p role="status">Для этого канала уже есть незавершённый эксперимент, сохраняющий ограничение пересечения. Новый черновик заблокирован до его штатного завершения или отмены неисполненного черновика.</p>}
         {!already && !competing && <button type="button" disabled={!records || busy.current} onClick={() => setConfirmed(id)}>Подготовить сохранение черновика</button>}
         {confirmed === id && !already && !competing && <div>
           <p>Сохранить этот проект без запуска и расходов?</p>

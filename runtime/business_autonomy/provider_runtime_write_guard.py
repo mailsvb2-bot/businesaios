@@ -20,6 +20,7 @@ def validate_delivery_context(store, programs, tenant, business, provider, paylo
     from application.business_flows.bookings import validate_approved_reminder
     from application.business_flows.event_consent import validate_approved_campaign
     from application.business_flows.event_owner_flow import validate_approved_participant_room
+    from application.business_flows.followup_execution import validate_approved_followup
     from application.commerce.phase18_program_lesson_delivery import (
         validate_program_customer_reply,
         validate_program_lesson_binding,
@@ -27,7 +28,7 @@ def validate_delivery_context(store, programs, tenant, business, provider, paylo
 
     validators = {"event_campaign": validate_approved_campaign, "booking_reminder": validate_approved_reminder,
                   "booking_notice": validate_approved_reminder, "event_participant_room": validate_approved_participant_room,
-                  "program_customer_reply": validate_program_customer_reply}
+                  "program_customer_reply": validate_program_customer_reply, "sales_followup": validate_approved_followup}
     for kind in kinds:
         if kind not in completion:
             continue

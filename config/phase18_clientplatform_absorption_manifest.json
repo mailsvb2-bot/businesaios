@@ -971,7 +971,8 @@
       "canonical_owner": "runtime.handler_impl.domains.business_flow_ops",
       "source_of_truth": "event_store:sales_pipeline@v1",
       "evidence": [
-        "sales_pipeline@v1"
+        "sales_pipeline@v1",
+        "tests/integration/api/test_phase18_booking_stops_sales_followup.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": null,

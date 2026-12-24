@@ -140,14 +140,57 @@ def _run():
         assert len(list(store.iter_events(tenant_id="tenant-a",event_type="experiment.state_changed@v1")))==1
         assert not list(store.iter_events(tenant_id="tenant-a",event_type="experiment.assignment_recorded@v1"))
         assert provider_calls==before
+        assert saved["owned_by_session"] is True and saved["discard_receipt"] is None
+        with patch("time.time",return_value=(now-45*day)/1000):
+            make_lead(30)
+        [next_proposal]=client.get(base+"/funnel-metrics",headers=headers).json()["buyer_qualification"]["experiment_proposals"]
+        next_payload={**next_proposal["payload"],"draft_only":True}
+        assert next_payload["experiment_id"] != payload["experiment_id"]
+        blocked_key="qualification-draft-"+next_payload["metadata"]["historical_cohort_fingerprint"]
+        blocked_headers={**headers,"x-action-id":blocked_key,"x-idempotency-key":blocked_key}
+        assert client.post("/actions/execute",json={**body,"payload":next_payload},headers=blocked_headers).json()["status"]!="verified"
+        discard={"action_type":"discard_experiment_draft@v1","payload":{**scope,"experiment_id":plan.experiment_id,
+            "expected_plan_fingerprint":saved["plan_fingerprint"],"confirmed_discard":True}}
+        dk="qualification-discard-"+saved["plan_fingerprint"]
+        dauth={**headers,"x-action-id":dk,"x-idempotency-key":dk}
+        assert client.post("/actions/execute",json={**discard,"payload":{**discard["payload"],"confirmed_discard":False}},headers=dauth).status_code==403
+        assert client.post("/actions/execute",json=discard,headers=foreign).status_code==403
+        store.append_event({"tenant_id":"tenant-a","event_type":"admin_role_set","user_id":"admin",
+            "payload":{"target_user_id":"co-owner","role":"owner","business_id":"business-a","enabled":True}})
+        co={"x-api-key":keys.issue_owner_session(tenant_id="tenant-a",business_id="business-a",subject="co-owner")[1],
+            "x-action-id":"co-owner-discard","x-idempotency-key":"co-owner-discard"}
+        assert client.get(base+"/qualification-experiments",headers=co).json()["experiments"][0]["owned_by_session"] is False
+        assert client.post("/actions/execute",json=discard,headers=co).json()["status"]!="verified"
+        wrong={**discard,"payload":{**discard["payload"],"expected_plan_fingerprint":"0"*64}}
+        assert client.post("/actions/execute",json=wrong,headers={**headers,"x-action-id":"wrong-discard","x-idempotency-key":"wrong-discard"}).json()["status"]!="verified"
+        assert len(list(store.iter_events(tenant_id="tenant-a",event_type="experiment.state_changed@v1")))==1
+        cancelled=client.post("/actions/execute",json=discard,headers=dauth)
+        assert cancelled.status_code==200 and cancelled.json()["status"]=="verified", cancelled.text
+        cd=cancelled.json()["details"]
+        assert cd["experiment_status"]=="discarded" and cd["experiment_id"]==plan.experiment_id
+        assert client.post("/actions/execute",json=discard,headers=dauth).json()==cancelled.json()
+        [retired]=client.get(base+"/qualification-experiments",headers=headers).json()["experiments"]
+        assert retired["status"]=="discarded" and retired["current_cohort"] is False
+        assert retired["plan_fingerprint"]==cd["plan_fingerprint"]!=saved["plan_fingerprint"]
+        assert retired["discard_receipt"]=={"expected_plan_fingerprint":saved["plan_fingerprint"],
+            "decision_id":cd["decision_id"],"correlation_id":cd["correlation_id"]}
+        assert retired["assignment_count"]==retired["result_count"]==0 and retired["variants"]==saved["variants"]
+        assert repo.discard_receipt(plan.experiment_id)["actor_id"]==actor
+        resumed_key=blocked_key+"-after-discard-1"
+        resumed_headers={**headers,"x-action-id":resumed_key,"x-idempotency-key":resumed_key}
+        resumed=client.post("/actions/execute",json={**body,"payload":next_payload},headers=resumed_headers)
+        assert resumed.status_code==200 and resumed.json()["status"]=="verified", resumed.text
+        assert len(list(store.iter_events(tenant_id="tenant-a",event_type="experiment.state_changed@v1")))==3
+        assert provider_calls==before
         purchase(recent[1],"unknown-money",20,False)
         review=client.get(base+"/funnel-metrics",headers=headers).json()["order_review_by_blocker"]
         assert list(review)==["payment_unverified"] and len(review["payment_unverified"]["order_ids"])==1
         assert review["payment_unverified"]["verified_minor_by_currency"]=={}
         assert client.get(base+"/funnel-metrics",headers=foreign).json()["order_review_by_blocker"]=={}
         assert client.post("/actions/execute",json=body,headers=auth).status_code==409
-        assert client.get(base+"/qualification-experiments",headers=session("business-a")).json()["experiments"]==[
-            {**saved,"current_cohort":False}]
+        persisted=client.get(base+"/qualification-experiments",headers=session("business-a")).json()["experiments"]
+        assert len(persisted)==2 and all(not row["current_cohort"] for row in persisted)
+        assert next(row for row in persisted if row["experiment_id"]==plan.experiment_id)==retired
         # The canonical priced_offer defines XTR as a whole unit, unlike RUB.
         from core.offers.offer_types import OfferSummary
         stars_catalog=SimpleNamespace(resolve=lambda *,key: SimpleNamespace(id="catalog@v1",list_offers=lambda: [

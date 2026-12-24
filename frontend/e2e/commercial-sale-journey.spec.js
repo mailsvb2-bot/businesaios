@@ -53,7 +53,7 @@ async function exerciseSale(page, info, finalApproval) {
   let metricsForeign = true, reviewMalformed = true;
   let qualificationMalformed = true, proposalMalformed = true, proposalFingerprint = "a".repeat(64);
   let forgedDraftReadback = finalApproval === "delivered";
-  const draftRows = [], draftKeys = [];
+  const draftRows = [], draftKeys = [], discardKeys = [];
   let advisoryStale = true;
   const json = (route, body, status = 200) => route.fulfill({
     status, contentType: "application/json", body: JSON.stringify(body)
@@ -83,25 +83,40 @@ async function exerciseSale(page, info, finalApproval) {
     const owner = await ownerReady;
     const body = req.postDataJSON();
     if (body.action_type === "create_experiment@v1") {
-      const expected = "exp_" + "a".repeat(32);
+      const expected = "exp_" + proposalFingerprint.slice(0, 32);
       expect(body.payload).toMatchObject({ tenant_id: owner.tenant_id, business_id: owner.business_id,
         experiment_id: expected, draft_only: true, subject_key: "lead", audience_key: "telegram",
         primary_metric: "canonical_lead_verified_capture_30d", overlap_keys: ["lead_qualification:telegram"] });
-      const key = "qualification-draft-" + "a".repeat(64);
+      const key = "qualification-draft-" + proposalFingerprint + (draftRows.length ? "-after-discard-1" : "");
       expect(req.headers()["x-action-id"]).toBe(key);
       expect(req.headers()["x-idempotency-key"]).toBe(key);
       draftKeys.push(key);
-      expect(draftRows).toHaveLength(0);
+      expect(draftRows.filter(row => row.status === "draft")).toHaveLength(0);
+      const planFingerprint = draftRows.length ? "e".repeat(64) : "b".repeat(64);
       draftRows.push({experiment_id: expected, status: "draft", name: body.payload.name, hypothesis: body.payload.hypothesis,
+        owned_by_session: true, discard_receipt: null,
         subject_key: body.payload.subject_key, audience_key: "telegram", assignment_count: 0, result_count: 0,
-        current_cohort: true, historical_cohort_fingerprint: "a".repeat(64), plan_fingerprint: "b".repeat(64),
+        current_cohort: true, historical_cohort_fingerprint: proposalFingerprint, plan_fingerprint: planFingerprint,
         variants: body.payload.variants.map((v, i) => ({...v, variant_id: "var_" + i})),
         metrics: [{metric_key: body.payload.primary_metric, direction: "increase", minimum_detectable_effect: 0, guardrail: false}],
         minimum_sample_size: body.payload.minimum_sample_size, duration_days: body.payload.duration_days,
         sample_basis: body.payload.metadata.sample_basis, overlap_keys: body.payload.overlap_keys});
       // Ambiguous response after a durable state change must be reconciled, not re-executed.
       if (finalApproval === "delivered") return json(route, {detail: "response_lost"}, 503);
-      return json(route, {status:"verified", details:{experiment_id:expected, experiment_status:"draft", plan_fingerprint:"b".repeat(64)}});
+      return json(route, {status:"verified", details:{experiment_id:expected, experiment_status:"draft", plan_fingerprint:planFingerprint}});
+    }
+    if (body.action_type === "discard_experiment_draft@v1") {
+      const row = draftRows[0], key = "qualification-discard-" + row.plan_fingerprint;
+      expect(body.payload).toEqual({tenant_id: owner.tenant_id, business_id: owner.business_id, experiment_id:row.experiment_id,
+        expected_plan_fingerprint:row.plan_fingerprint, confirmed_discard:true});
+      expect(req.headers()["x-action-id"]).toBe(key);
+      expect(req.headers()["x-idempotency-key"]).toBe(key);
+      discardKeys.push(key); expect(discardKeys).toHaveLength(1);
+      const receipt={expected_plan_fingerprint:row.plan_fingerprint, decision_id:"discard-decision",correlation_id:"discard-correlation"};
+      row.status="discarded"; row.discard_receipt=receipt; row.plan_fingerprint="d".repeat(64);
+      if (finalApproval === "delivered") return json(route, {detail:"response_lost"},503);
+      return json(route,{status:"verified",details:{experiment_id:row.experiment_id,experiment_status:"discarded",
+        plan_fingerprint:row.plan_fingerprint,decision_id:receipt.decision_id,correlation_id:receipt.correlation_id}});
     }
     expect(body.action_type).toBe("sales_pipeline@v1");
     expect(body.payload.business_id).toBe(owner.business_id);
@@ -330,6 +345,26 @@ async function exerciseSale(page, info, finalApproval) {
   await expect(draftPanel.getByText(/Новый черновик заблокирован до его штатного завершения/)).toBeVisible();
   await expect(draftPanel.getByRole("button", {name: "Подготовить сохранение черновика"})).toHaveCount(0);
   expect(draftKeys).toHaveLength(1);
+  await draftPanel.getByRole("button",{name:"Подготовить отмену черновика"}).click();
+  await expect(draftPanel.getByText(/Отменить этот неисполненный черновик/)).toBeVisible();
+  await draftPanel.getByRole("button",{name:"Не отменять"}).click();
+  expect(discardKeys).toHaveLength(0);
+  await draftPanel.getByRole("button",{name:"Подготовить отмену черновика"}).click();
+  await draftPanel.getByRole("button",{name:"Подтвердить отмену черновика"}).click();
+  await expect(draftPanel.getByText("Текущий статус: Отменён")).toBeVisible();
+  await expect(draftPanel.getByRole("status")).toContainText(finalApproval === "delivered" ? "Отмена найдена в реестре" : "Черновик отменён и проверен в реестре");
+  await expect(draftPanel.getByText(/Отменённый черновик нельзя запустить/)).toBeVisible();
+  await expect(draftPanel.getByRole("button",{name:"Подготовить отмену черновика"})).toHaveCount(0);
+  expect(discardKeys).toHaveLength(1);
+  await draftPanel.getByRole("button",{name:"Подготовить сохранение черновика"}).click();
+  await draftPanel.getByRole("button",{name:"Подтвердить сохранение черновика"}).click();
+  await expect(draftPanel.getByText("Сохранённый черновик (не запущен)")).toBeVisible();
+  await expect(draftPanel.getByText("Текущий статус: Отменён")).toBeVisible();
+  expect(draftKeys).toEqual(["qualification-draft-"+"a".repeat(64),"qualification-draft-"+"c".repeat(64)+"-after-discard-1"]);
+  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+  await expect(draftPanel.getByText("Сохранённый черновик (не запущен)")).toBeVisible();
+  await expect(draftPanel.getByText("Текущий статус: Отменён")).toBeVisible();
+  expect(discardKeys).toHaveLength(1);
   await expect(metrics.getByText(/маржа и прибыль не рассчитаны/)).toBeVisible();
   const leadButton = panel.getByRole("button", { name: /telegram · new/ });
   await leadButton.click();
