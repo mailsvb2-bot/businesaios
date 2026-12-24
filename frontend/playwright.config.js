@@ -72,6 +72,9 @@ export default defineConfig({
   // Run at most one worker per browser project (WebKit's heavy owner journey
   // exceeds its deadline if two same-project browsers compete); run two
   // distinct project lanes against the canonical API and PostgreSQL instance.
+  // Matrix order starts slow desktop WebKit first; the other lane handles
+  // Chromium and Firefox before starting Mobile Safari, rather than leaving
+  // that slow project alone at the end of the suite.
   // Retain every original reporter, suite and per-journey deadline.
   workers: 2,
   retries: 0,

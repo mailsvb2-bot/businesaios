@@ -538,12 +538,13 @@ async function exerciseSale(page, info, finalApproval) {
       .some(([key, value]) => (key + value).includes("ak_")));
   expect(leaked).toBe(false);
 }
-test("owner can quote, create and recover a canonical sale without inventing payment", async ({ page, browser }, info) => {
+// Each owner starts from a fresh signed browser context of its own. Both
+// terminal branches execute the complete helper (including all safety, lost
+// acknowledgement, reread and payment assertions) on every browser. They are
+// independent end-to-end journeys, not successive steps of one owner case.
+test("owner can quote, create and recover a canonical sale without inventing payment: rejected follow-up", async ({ page }, info) => {
   await exerciseSale(page, info, "rejected");
-  // The second owner needs a new signed browser session with the same device
-  // profile. A new tab in the previous context inherits its owner cookies.
-  const { viewport, userAgent, deviceScaleFactor, isMobile, hasTouch } = info.project.use;
-  const second = await browser.newContext({ baseURL: new URL(page.url()).origin, viewport, userAgent, deviceScaleFactor, isMobile, hasTouch });
-  try { await exerciseSale(await second.newPage(), info, "delivered"); }
-  finally { await second.close(); }
+});
+test("owner can quote, create and recover a canonical sale without inventing payment: confirmed follow-up delivery", async ({ page }, info) => {
+  await exerciseSale(page, info, "delivered");
 });
