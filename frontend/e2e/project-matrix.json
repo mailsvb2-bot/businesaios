@@ -108,7 +108,7 @@
       "title": "owner sees partial cabinet spend, rereads without spending and recovers",
       "file": "confirmed-ad-spend-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "089bd64fcd1a1f988ed1e38e2a654966933d06bb55ffb96b253cf0d88ac2414d"
+      "source_sha256": "b5e0f4319c2ecf4ef9e3d0abf1d6f6664b94d3b95bc96e6a6125990c82cb43e9"
     }
   ]
 }

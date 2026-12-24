@@ -41,6 +41,35 @@ test("owner sees partial cabinet spend, rereads without spending and recovers", 
   await expect(card).toBeVisible();
   await expect(card.getByText("Неполные данные:", {exact: false})).toBeVisible();
   await expect(card.locator("strong")).toContainText("190");
+  // The actual dashboard includes a long Russian badge. Prove it and its
+  // title remain fully visible, not clipped, when owner checks a narrow phone.
+  const ownerPanel = page.locator(".owner-start-panel");
+  const ownerBadge = ownerPanel.locator(".panel-title-row .privacy-badge");
+  await expect(ownerBadge).toHaveText("Только подтверждённые факты");
+  const originalViewport = page.viewportSize();
+  for (const width of [320, 390, 430, 768]) {
+    await page.setViewportSize({width, height: originalViewport.height});
+    const layout = await ownerPanel.locator(".panel-title-row").evaluate(row => {
+      const rowBox = row.getBoundingClientRect();
+      const bounds = node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return [...range.getClientRects()].filter(rect => rect.width && rect.height);
+      };
+      const visible = node => {
+        const box = node.getBoundingClientRect();
+        return box.left >= rowBox.left - 1 && box.right <= rowBox.right + 1 &&
+          bounds(node).every(rect => rect.left >= box.left - 1 && rect.right <= box.right + 1);
+      };
+      const badge = row.querySelector(".privacy-badge");
+      return {viewport: document.documentElement.clientWidth, document: document.documentElement.scrollWidth,
+        titleVisible: visible(row.querySelector("h2")), badgeVisible: visible(badge)};
+    });
+    expect(layout.titleVisible && layout.badgeVisible, JSON.stringify(layout)).toBe(true);
+    expect(layout.document, JSON.stringify(layout)).toBeLessThanOrEqual(layout.viewport + 1);
+    await expect(ownerBadge).toHaveText("Только подтверждённые факты");
+  }
+  await page.setViewportSize(originalViewport);
   await card.getByRole("button", {name: "Обновить из кабинета"}).click();
   await expect(card.getByText(/Запрос принят/)).toBeVisible();
   await expect(card.getByText(/Неполные данные/)).toBeVisible();
