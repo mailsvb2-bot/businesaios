@@ -30,9 +30,10 @@ SUPPORT_SOURCE_SHA = "4fa5e36ead481cd8e429d88f30d5c94a2422a2dee98ebbd85db6851f3b
 PROGRAM_TITLE = "owner creates and publishes a multi-lesson program through the canonical catalog"
 PROGRAM_SPEC = "program-publication-journey.spec.js"
 PROGRAM_SOURCE_SHA = "945f1101d5f3a14dc573cfe2b510e68e05f34663c907e5f11c15ef2756a93152"
-COMMERCIAL_TITLE = "owner can quote, create and recover a canonical sale without inventing payment"
+COMMERCIAL_REJECTED_TITLE = "owner can quote, create and recover a canonical sale without inventing payment: rejected follow-up"
+COMMERCIAL_DELIVERED_TITLE = "owner can quote, create and recover a canonical sale without inventing payment: confirmed follow-up delivery"
 COMMERCIAL_SPEC = "commercial-sale-journey.spec.js"
-COMMERCIAL_SOURCE_SHA = "fff0f0543a15e9bda88f8b8836d68228de63319931ed0b2cf80219b8a7b40be4"
+COMMERCIAL_SOURCE_SHA = "36148f53a253d84e5ec15d798ac4166e15b0cd3e2afbba46199064daf81c0ac6"
 DIRECTORY_TITLE = "platform directory search is scoped, audited and cleared on revocation"
 DIRECTORY_SPEC = "platform-directory-journey.spec.js"
 DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
@@ -56,17 +57,17 @@ SPEND_SPEC = "confirmed-ad-spend-journey.spec.js"
 SPEND_SOURCE_SHA = "b5e0f4319c2ecf4ef9e3d0abf1d6f6664b94d3b95bc96e6a6125990c82cb43e9"
 BROWSER_SCENARIOS = (
     (TITLE, SPEC), (NO_PROVIDER_TITLE, SPEC), (EVENT_TITLE, EVENT_SPEC), (SUPPORT_TITLE, SUPPORT_SPEC),
-    (PROGRAM_TITLE, PROGRAM_SPEC), (COMMERCIAL_TITLE, COMMERCIAL_SPEC), (DIRECTORY_TITLE, DIRECTORY_SPEC),
+    (PROGRAM_TITLE, PROGRAM_SPEC), (COMMERCIAL_REJECTED_TITLE, COMMERCIAL_SPEC), (COMMERCIAL_DELIVERED_TITLE, COMMERCIAL_SPEC), (DIRECTORY_TITLE, DIRECTORY_SPEC),
     (RECOVERY_TITLE, RECOVERY_SPEC), (CALENDAR_TITLE, CALENDAR_SPEC), (ACCOUNT_REVIEW_TITLE, ACCOUNT_REVIEW_SPEC), (CUSTOMER_HISTORY_TITLE, CUSTOMER_HISTORY_SPEC),
     (PUBLIC_MARKET_TITLE, PUBLIC_MARKET_SPEC), (SPEND_TITLE, SPEND_SPEC),
 )
 STEP_SHAPE = json.loads(Path("tests/fixtures/playwright/onboarding-step-shape.json").read_text(encoding="utf-8"))
 MATRIX = [
+    {"name": "webkit", "device": "Desktop Safari", "engine": "webkit", "surface": "desktop"},
     {"name": "chromium", "device": "Desktop Chrome", "engine": "chromium", "surface": "desktop"},
     {"name": "firefox", "device": "Desktop Firefox", "engine": "firefox", "surface": "desktop"},
-    {"name": "webkit", "device": "Desktop Safari", "engine": "webkit", "surface": "desktop"},
-    {"name": "Mobile Chrome", "device": "Pixel 5", "engine": "chromium", "surface": "mobile"},
     {"name": "Mobile Safari", "device": "iPhone 12", "engine": "webkit", "surface": "mobile"},
+    {"name": "Mobile Chrome", "device": "Pixel 5", "engine": "chromium", "surface": "mobile"},
 ]
 
 
@@ -91,7 +92,10 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
             "id": "program_publication_owner_journey", "title": PROGRAM_TITLE, "file": PROGRAM_SPEC,
             "proof_mode": "source_locked_execution", "source_sha256": PROGRAM_SOURCE_SHA,
         }, {
-            "id": "commercial_owner_sale_checkout_ui", "title": COMMERCIAL_TITLE, "file": COMMERCIAL_SPEC,
+            "id": "commercial_owner_sale_checkout_rejected", "title": COMMERCIAL_REJECTED_TITLE, "file": COMMERCIAL_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": COMMERCIAL_SOURCE_SHA,
+        }, {
+            "id": "commercial_owner_sale_checkout_delivered", "title": COMMERCIAL_DELIVERED_TITLE, "file": COMMERCIAL_SPEC,
             "proof_mode": "source_locked_execution", "source_sha256": COMMERCIAL_SOURCE_SHA,
         }, {
             "id": "platform_directory_access_review", "title": DIRECTORY_TITLE, "file": DIRECTORY_SPEC,
@@ -127,7 +131,11 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
     assert hashlib.sha256(Path("frontend/e2e/program-publication-journey.spec.js").read_bytes()).hexdigest() == PROGRAM_SOURCE_SHA
     commercial_spec = Path("frontend/e2e") / COMMERCIAL_SPEC
     assert hashlib.sha256(commercial_spec.read_bytes()).hexdigest() == COMMERCIAL_SOURCE_SHA
-    assert f'test("{COMMERCIAL_TITLE}"' in commercial_spec.read_text(encoding="utf-8")
+    commercial_source = commercial_spec.read_text(encoding="utf-8")
+    assert f'test("{COMMERCIAL_REJECTED_TITLE}"' in commercial_source
+    assert f'test("{COMMERCIAL_DELIVERED_TITLE}"' in commercial_source
+    assert commercial_source.count('await exerciseSale(page, info, "rejected");') == 1
+    assert commercial_source.count('await exerciseSale(page, info, "delivered");') == 1
     directory_spec = Path("frontend/e2e") / DIRECTORY_SPEC
     assert hashlib.sha256(directory_spec.read_bytes()).hexdigest() == DIRECTORY_SOURCE_SHA
     assert f'test("{DIRECTORY_TITLE}"' in directory_spec.read_text(encoding="utf-8")
