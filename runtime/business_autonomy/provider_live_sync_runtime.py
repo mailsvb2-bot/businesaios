@@ -175,10 +175,14 @@ class ProviderLiveSyncRuntime:
                 parsed_response = self.response_parsers.parse(provider=provider, operation=normalized_operation, response=response)
             response['parsed_response'] = parsed_response
             response_ok = bool(response.pop('_response_ok', parsed_response.get('ok', True))) and not parsed_response.get('error_code')
+            if normalized_operation == 'message_send' and response_ok and (not parsed_response.get('resource_id') or parsed_response.get('delivery_state') not in {None, 'accepted'}):
+                parsed_response.update(ok=False, delivery_state='unknown', error_category='ambiguous_delivery', retryable=False)
+                response_ok = False
             metadata = {**base_metadata, 'transport_response': response, 'response_parser': self.response_parsers.describe(provider=provider),
                 'connector_quota': quota_evidence, 'transport_latency_ms': (perf_counter()-transport_started)*1000.0}
             if response.pop('_prepared_only', False):
                 status, response_ok = 'live_prepared_only', False
+                metadata['parsed_response'] = {'delivery_state': 'not_attempted'}
             else:
                 retry_metadata = self._retry_metadata(provider_key=provider.provider_key, category=str(parsed_response.get('error_category') or 'provider_runtime_error'), retryable=bool(parsed_response.get('retryable')), attempts=max(1, int(attempts or 1)), retry_after_seconds=parsed_response.get('retry_after_seconds')) if not response_ok else {}
                 status = 'live_executed' if response_ok else 'live_execution_failed'

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from pathlib import Path
+
+import pytest
 
 import application.business_autonomy.provider_admin_service as provider_admin_module
 from application.business_autonomy.provider_admin_contract import ProviderCredentialSubmission
@@ -252,7 +255,8 @@ def test_slack_discord_approved_queue_execution_is_one_shot_and_replay_safe(tmp_
         first = queue.enqueue_sync(provider=provider, tenant_id='tenant-a', business_id=business_id, operation='message_send', mode='live', payload=payload)
         duplicate = queue.enqueue_sync(provider=provider, tenant_id='tenant-a', business_id=business_id, operation='message_send', mode='live', payload=payload)
         assert first.queued is True and duplicate.job_id == first.job_id and duplicate.status == 'dedupe_existing'
-        assert store.get(tenant_id='tenant-a', job_id=first.job_id).max_attempts == 1
+        assert store.get(tenant_id='tenant-a', job_id=first.job_id).max_attempts == 6
+        assert store.get(tenant_id='tenant-a', job_id=first.job_id).claim_expiry_policy is JobClaimExpiryPolicy.DEAD_LETTER_AMBIGUOUS
         report = queue.tick(provider_registry={provider_key: provider}, tenant_id='tenant-a', job_id=first.job_id)
         assert report['succeeded'] == 1 and len(transport.calls) == 1
         history_by_job = runtime.sync_history.find_for_queue_jobs(
@@ -884,3 +888,89 @@ def test_native_media_missing_source_fails_before_approval_or_queue(tmp_path: Pa
     assert result.queued is False and result.status == 'canonical_media_source_invalid'
     assert str(missing) not in repr(result.metadata)
     assert result.metadata['fail_closed_before_queue'] is True
+
+
+# All HTTP-based guarded messaging providers reach the same approved queue;
+# network responses below stand in for the provider boundary, not a live send.
+NATIVE_DELIVERY_CASES = (
+    ('telegram_bot', {'chat_id': '42', 'text': 'hello'}, {'ok': True, 'result': {'message_id': 42}}, {}, '42'),
+    ('whatsapp_cloud', {'to': '1234567890', 'text': 'hello', 'whatsapp_policy_attestation': {'recipient_opted_in': True, 'customer_service_window': True}}, {'messages': [{'id': 'wamid.42'}]}, {}, 'wamid.42'),
+    ('vk_messaging', {'peer_id': '42', 'text': 'hello'}, {'response': 42}, {}, '42'),
+    ('max_messaging', {'chat_id': '42', 'text': 'hello'}, {'message': {'body': {'mid': 'max-42'}}}, {}, 'max-42'),
+    ('slack_messaging', {'channel_id': 'C42', 'text': 'hello'}, {'ok': True, 'ts': '42.001', 'channel': 'C42'}, {}, '42.001'),
+    ('discord_messaging', {'channel_id': '42', 'text': 'hello'}, {'id': '42', 'channel_id': '42'}, {}, '42'),
+    ('instagram_messaging', {'recipient_id': '42', 'text': 'hello'}, {'recipient_id': '42', 'message_id': 'ig42'}, {}, 'ig42'),
+    ('messenger_messaging', {'recipient_id': '42', 'text': 'hello'}, {'recipient_id': '42', 'message_id': 'fb42'}, {}, 'fb42'),
+    ('line_messaging', {'to': 'U42', 'text': 'hello'}, {}, {'X-Line-Request-Id': 'line42'}, 'line42'),
+    ('viber_messaging', {'receiver': '42', 'text': 'hello'}, {'status': 0, 'message_token': 42}, {}, '42'),
+)
+
+
+def _native_transport_queue(tmp_path, case, responses):
+    key, message, *_ = case
+    business = f"biz-{key}"
+    provider, guard, payload = _approved_native_guard(provider_key=key, business_id=business, message_payload=message)
+    vault, store = InMemorySecretVault(), SqliteJobStore(tmp_path / "delivery.sqlite3")
+    for field in provider.secret_fields:
+        vault.seed_plaintext(
+            ref=SecretRef(tenant_id='tenant-a', connector_id=provider.connector_id, scope=business, secret_name=f'{provider.connector_id}.{field.secret_name}'),
+            plaintext='configured-test-secret',
+        )
+
+    class Transport:
+        def __init__(self):
+            self.policies = []
+        def execute(self, **kwargs):
+            job_id = kwargs['payload']['_provider_queue_job_id']
+            self.policies.append(store.get(tenant_id=kwargs['tenant_id'], job_id=job_id).claim_expiry_policy)
+            return responses[len(self.policies) - 1]
+
+    transport = Transport()
+    runtime = ProviderLiveSyncRuntime(vault, transports={key: transport}, write_guard=guard)
+    queue = ProviderQueueExecutionRuntime(vault, runtime, store=store, write_guard=guard, idempotency_store=InMemoryIdempotencyStore())
+    args = dict(provider=provider, tenant_id='tenant-a', business_id=business, operation='message_send', mode='live', payload=payload)
+    first = queue.enqueue_sync(**args)
+    assert first.queued
+    duplicate = queue.enqueue_sync(**args)
+    assert duplicate.job_id == first.job_id
+    tick = dict(provider_registry={key: provider}, tenant_id='tenant-a', job_id=first.job_id)
+    return queue, store, transport, runtime, first.job_id, business, tick
+
+
+@pytest.mark.parametrize('case', NATIVE_DELIVERY_CASES, ids=[c[0] for c in NATIVE_DELIVERY_CASES])
+def test_native_rate_limit_is_retried_with_receipt_and_fenced_next_write(tmp_path, case):
+    key, _, body, headers, receipt = case
+    queue, store, transport, runtime, job_id, business, tick = _native_transport_queue(tmp_path, case, [
+        {'http_status': 429, 'response_body': '{"error":{"code":429}}', 'response_headers': {'Retry-After': '1'}},
+        {'http_status': 200, 'response_body': json.dumps(body), 'response_headers': headers},
+    ])
+    report = queue.tick(**tick)
+    pending = store.get(tenant_id='tenant-a', job_id=job_id)
+    assert report['retried'] == 1 and pending.state is JobState.PENDING
+    assert pending.claim_expiry_policy is JobClaimExpiryPolicy.RETRY_IF_BUDGET
+    # Due-time progression: reschedule only the existing safe retry.
+    import time
+    time.sleep(1.05)
+    assert queue.tick(**tick)['succeeded'] == 1
+    expected = JobClaimExpiryPolicy.RETRY_IF_BUDGET if key == 'vk_messaging' else JobClaimExpiryPolicy.DEAD_LETTER_AMBIGUOUS
+    assert transport.policies == [expected, expected], "the next possible write is fenced before transport"
+    assert queue.tick(**tick)['succeeded'] == 0
+    history = runtime.sync_history.find_for_queue_jobs(tenant_id='tenant-a', business_id=business, provider_key=key, queue_job_ids=(job_id,))
+    assert history[job_id]['parsed_response']['resource_id'] == receipt
+
+
+@pytest.mark.parametrize('case', [c for c in NATIVE_DELIVERY_CASES if c[0] != 'vk_messaging'], ids=[c[0] for c in NATIVE_DELIVERY_CASES if c[0] != 'vk_messaging'])
+@pytest.mark.parametrize('response', [
+    {'http_status': 200, 'response_body': '{"ok":true}'},
+    {'http_status': 503, 'response_body': '{"error":{"code":503}}'},
+    {'http_status': 429, 'response_body': '{"error":{"code":429}}', 'error_kind': 'transport_timeout'},
+], ids=['missing-receipt', 'ambiguous-5xx', 'not-a-verified-429'])
+def test_nonidempotent_native_unknown_write_never_replays_or_claims_receipt(tmp_path, case, response):
+    queue, store, transport, runtime, job_id, business, tick = _native_transport_queue(tmp_path, case, [response])
+    report = queue.tick(**tick)
+    terminal = store.get(tenant_id='tenant-a', job_id=job_id)
+    assert report['dead_lettered'] == 1 and report['retried'] == 0
+    assert terminal.state is JobState.DEAD_LETTER and 'ambiguous_delivery' in str(terminal.last_error)
+    assert queue.tick(**tick)['succeeded'] == 0 and len(transport.policies) == 1
+    history = runtime.sync_history.find_for_queue_jobs(tenant_id='tenant-a', business_id=business, provider_key=case[0], queue_job_ids=(job_id,))
+    assert not history[job_id]['accepted']
