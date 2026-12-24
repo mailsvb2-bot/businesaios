@@ -44,6 +44,7 @@ def _iter_prod_py() -> list[pathlib.Path]:
         "docs",
         "env",
         "experimental",
+        "gateways",  # separate containers; isolation is locked by tests/arch/test_gateway_isolation.py
         "node_modules",
         "scripts",
         "site-packages",

@@ -49,6 +49,17 @@ def register_public_pages_routes(*, router: Any, ingress: Any) -> None:
     async def business_submit(token: str, request: Request) -> Response:
         return _response(ingress.business(token, {}, await _form(request)))  # a decision: same thread as the Telegram webhook
 
+    @router.get("/clientplatform/my-data/{token}", response_model=None)
+    async def personal_data_page(token: str) -> Response:
+        return _response(await run_in_threadpool(ingress.personal_data, token, confirmed=False))
+
+    @router.post("/clientplatform/my-data/{token}", response_model=None)
+    async def personal_data_archive(token: str) -> Response:
+        result = ingress.personal_data(token, confirmed=True)
+        if isinstance(result, bytes):
+            return Response(result, media_type="application/zip", headers={**SECURITY_HEADERS, "Content-Disposition": 'attachment; filename="my-data.zip"'})
+        return _response(result)
+
     @router.get("/clientplatform/acquire", response_model=None)
     async def promotion_entry(source: str = "") -> Response:
         return _response(await run_in_threadpool(ingress.promotion, source))

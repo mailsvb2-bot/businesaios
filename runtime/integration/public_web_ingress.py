@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from html import escape
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote
 
 from application.business_flows import promotions as pm
 from application.business_flows import public_business_entry as entry
@@ -80,6 +80,42 @@ class PublicWebIngress:
             return accepted
         return 409, entry.form_page(name, **view, error="Заявка не принята. Укажите один контакт или попробуйте позже."), ""
 
+    def personal_data(self, token: str, *, confirmed: bool) -> Page | bytes:
+        """GET explains, POST burns the one-time link and returns the archive (link previews never spend it)."""
+        import io
+        import json
+        import zipfile
+
+        from core.privacy.data_rights import DataExportRequest, DataRightsService
+        from runtime.handler_impl.domains.user_ops import privacy_export_link
+        from runtime.platform.privacy.event_store_data_source import (
+            ClientFactsDataSource,
+            EventStoreUserDataSource,
+            sha256_hex,
+        )
+
+        key, now = sha256_hex(token), int(time.time() * 1000)
+        person = privacy_export_link(self._facts("privacy_export@v1"), key, now_ms=now)
+        if not person:
+            return _message(410, "Ссылка больше не действует", "Запросите новую в боте: /export_data")
+        if not confirmed:
+            return 200, entry.page("Ваши данные", "<h1>Ваши данные</h1><p>Архив скачивается один раз. Храните его там, где к нему нет доступа у других.</p>"
+                                                  "<form method=post><button>Скачать архив</button></form>"), ""
+        base = messaging_event_to_world_state(MessagingIngressEvent(channel="telegram", user_id=person, chat_id=person, tenant_id=self._tenant, timestamp_ms=now))
+        state = replace(base, session={**dict(base.session), "source": "privacy_export_page", "export_key": key})
+        try:
+            execute_runtime_decision(issuer=self._core, executor=self._executor, state=state)
+        except DecisionGatewayContractError:
+            LOGGER.warning("personal data export was not accepted", exc_info=True)
+        if privacy_export_link(self._facts("privacy_export@v1"), key, now_ms=now):  # still unspent: the decision was not carried out
+            return _message(503, "Не удалось подготовить архив", "Попробуйте ещё раз через минуту.")
+        data = DataRightsService(sources={"events": EventStoreUserDataSource(self._store), "business_records": ClientFactsDataSource(self._store)}).export_user(
+            DataExportRequest(tenant_id=self._tenant, user_id=person))
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("my-data.json", json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True, default=str))
+        return packed.getvalue()
+
     def promotion(self, source: str) -> Page:
         """Neutral promotion destination: only the messengers this business has really connected."""
         from runtime.handler_impl.domains.business_catalog_ops import _destination
@@ -118,7 +154,7 @@ class PublicWebIngress:
             return _message(200, event.title, f"Начало {event.local_start_label()}. Регистрация в боте: /event_register {event.slug} | имя | email")
         params = {"event_tenant": self._tenant, "event_business": event.business_id, "event_id": event.event_id}
         params.update({k: str(query[k])[:n] for k, n in (("source", 160), ("campaign_ref", 200)) if query.get(k)})
-        return 302, "", f"{site}/?{urlencode(params)}"
+        return 302, "", f"{site}/?" + "&".join(f"{quote(str(k), safe='')}={quote(str(v), safe='')}" for k, v in params.items())
 
 
 __all__ = ["SOURCE", "PublicWebIngress"]

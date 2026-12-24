@@ -131,6 +131,12 @@ class PostgresOutbox:
         )
         self._port.commit()
 
+    def delete_finished(self, decision_id: str) -> None:
+        """Erase one finished message; work still waiting for delivery is never dropped."""
+        assert self._port is not None
+        self._port.execute("DELETE FROM outbox WHERE decision_id=%s AND status NOT IN ('pending','delivering');", (str(decision_id),))
+        self._port.commit()
+
     def schedule_retry(self, decision_id: str, next_attempt_at_ms: int) -> None:
         assert self._port is not None
         row = self._port.fetchone("SELECT retry_count FROM outbox WHERE decision_id=%s LIMIT 1;", (str(decision_id),))

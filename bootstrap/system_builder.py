@@ -90,6 +90,10 @@ def build_system(*, event_store=None, explicit_command_only: bool = False):
                 explicit_command_only=explicit_command_only,
             )
         )
+        ctx.set_value("decision_copies", lambda: {
+            "archive": core._archive, "snapshots": core._snapshots, "outbox": executor._outbox,
+            "checkpoints": getattr(getattr(executor, "_reliability", None), "checkpoint_store", None),
+        })
         return core, executor, services.event_log, event_store, payment_outbox, stack, learning_job
     except Exception:
         stack.close()

@@ -106,17 +106,20 @@ def delete_user_events(
     *,
     tenant_id: str,
     user_id: str,
+    keep_event_ids=(),
 ) -> int:
-    """Delete all events for a user within a tenant. Irreversible."""
+    """Delete a user's events within a tenant, except the listed refusals. Irreversible."""
     tid = str(tenant_id or "").strip()
     uid = str(user_id or "").strip()
     if not tid:
         raise ValueError("tenant_id is required (strict)")
     if not uid:
         raise ValueError("user_id is required (strict)")
-    row = db.execute("SELECT COUNT(1) FROM events WHERE tenant_id=? AND user_id=?", (tid, uid)).fetchone()
-    before = int(row[0] or 0) if row else 0
-    db.execute("DELETE FROM events WHERE tenant_id=? AND user_id=?", (tid, uid))
+    keep = {str(x) for x in keep_event_ids}
+    doomed = [(row[0],) for row in db.execute("SELECT event_id FROM events WHERE tenant_id=? AND user_id=?", (tid, uid)) if row[0] not in keep]
+    before = len(doomed)
+    db.executemany("DELETE FROM events WHERE event_id=?", doomed)
+    db.execute("DELETE FROM event_counters WHERE user_id=?", (uid,))
     # Derived per-user projections are personal data too: erase them in the same transaction.
     for table in ("user_state", "user_features_daily"):
         db.execute(f"DELETE FROM {table} WHERE tenant_id=? AND user_id=?", (tid, uid))

@@ -38,7 +38,7 @@ def test_offer_ladder_unlocks_steps_by_evidence(flow) -> None:
         ld.parse_step("upsell | x | 0.1", position=1)
 
 
-def test_participant_home_and_pd_deletion_reopens_slot(flow) -> None:
+def test_participant_home_and_pd_deletion_reopens_slot(flow, monkeypatch) -> None:
     run = partial(flow.run, partial(handle_bookings, now_ms=NOW))
     flow.store.events.append(
         {
@@ -57,6 +57,9 @@ def test_participant_home_and_pd_deletion_reopens_slot(flow) -> None:
     )
     run(op="book", arg="1")
     assert "Ближайшая запись" in run(op="home")[1]
+    out, refused = flow.run(handle_privacy_delete, op="request", arg="подтверждаю")
+    assert out["ok"] and "снимите с себя роль" in refused  # the owner's name is on the accounts of the business
+    monkeypatch.delenv("ADMIN_USER_IDS")
     _, ask = flow.run(handle_privacy_delete, op="request", arg="")
     assert "необратимо" in ask and not any(e["event_type"] == "privacy_deleted@v1" for e in flow.store.events)
     out, done = flow.run(handle_privacy_delete, op="request", arg="подтверждаю")

@@ -161,6 +161,12 @@ class SqliteOutbox:
             "delivered_at_ms": int(row[9] or 0) if row[9] is not None else None,
         }
 
+    def delete_finished(self, decision_id: str) -> None:
+        """Erase one finished message; work still waiting for delivery is never dropped."""
+        assert self._conn is not None
+        self._conn.execute("DELETE FROM outbox WHERE decision_id=? AND status NOT IN ('pending','delivering')", (str(decision_id),))
+        self._conn.commit()
+
     def schedule_retry(self, decision_id: str, next_attempt_at_ms: int) -> None:
         assert self._conn is not None
 

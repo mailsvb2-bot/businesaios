@@ -117,6 +117,15 @@ class SqliteDecisionArchive:
             return None
         return env
 
+    def delete(self, decision_id: str) -> str:
+        """Erase one archived decision; returns the id of its state snapshot ("" when there is none)."""
+        row = self._db.fetchone("SELECT envelope_json FROM decision_archive WHERE decision_id=?", (str(decision_id),))
+        if not row:
+            return ""
+        self._db.execute("DELETE FROM decision_archive WHERE decision_id=?", (str(decision_id),))
+        self._db.commit()
+        return str((json.loads(str(row[0] or "{}")).get("decision") or {}).get("snapshot_id") or "")
+
     def ping(self) -> bool:
         try:
             return self._db.fetchone("SELECT 1") is not None

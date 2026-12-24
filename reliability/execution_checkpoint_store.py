@@ -294,6 +294,26 @@ class JsonlExecutionCheckpointStore(ExecutionCheckpointStore):
                 fh.flush()
                 os.fsync(fh.fileno())
 
+    def delete_decisions(self, *, tenant_id: str, decision_ids: set[str]) -> int:
+        """Erase the recovery copies of finished decisions; the file is replaced atomically."""
+        with self._lock:
+            lines = self._path.read_text(encoding="utf-8").splitlines() if self._path.exists() else []
+            rows = [json.loads(line) for line in lines if line.strip()]
+            kept = [row for row in rows if row.get("tenant_id") != tenant_id or row.get("decision_id") not in decision_ids]
+            if len(kept) == len(rows):
+                return 0
+            fresh = InMemoryExecutionCheckpointStore()
+            for row in kept:
+                fresh.append(ExecutionCheckpoint.from_row(row))
+            draft = self._path.with_suffix(".erase")
+            with draft.open("w", encoding="utf-8") as fh:
+                fh.writelines(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in kept)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(draft, self._path)
+            self._cache = fresh
+            return len(rows) - len(kept)
+
     def latest(self, *, tenant_id: str, run_id: str) -> ExecutionCheckpoint | None:
         return self._cache.latest(tenant_id=tenant_id, run_id=run_id)
 

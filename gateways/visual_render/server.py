@@ -20,6 +20,7 @@ from typing import Any
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 from PIL import Image, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
+from PIL.ImageOps import fit as crop_to_size
 
 CONTRACT_VERSION = "1.0"
 FORMATS: dict[str, tuple[int, int]] = {
@@ -952,7 +953,7 @@ def _render_image(config: GatewayConfig, source: bytes, pack_dir: Path, formats:
     assets: list[dict[str, Any]] = []
     for format_id in formats:
         width, height = FORMATS[format_id]
-        fitted = ImageOps.fit(base, (width, height), method=Image.Resampling.LANCZOS)
+        fitted = crop_to_size(base, (width, height), method=Image.Resampling.LANCZOS)
         canvas = fitted.convert("RGBA")
         canvas.alpha_composite(_overlay(config, width, height, composition))
         output = io.BytesIO()

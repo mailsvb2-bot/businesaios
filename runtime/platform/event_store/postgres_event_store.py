@@ -376,6 +376,15 @@ class PostgresEventStore:
             tuple(params),
         )
         return _row_to_event(tuple(row)) if row else None
+    def delete_user_events(self, *, tenant_id: str, user_id: str, keep_event_ids: Iterable[str] = ()) -> int:
+        """Erase one person's events inside one tenant, except the listed refusals. Irreversible."""
+        tid, uid = str(tenant_id or "").strip(), str(user_id or "").strip()
+        if not tid or not uid:
+            raise ValueError("tenant_id and user_id are required (strict)")
+        rows = self._db.fetchall("DELETE FROM events WHERE tenant_id = %s AND user_id = %s AND NOT (event_id = ANY(%s)) RETURNING 1;",
+                                 (tid, uid, [str(x) for x in keep_event_ids]))
+        self._db.commit()
+        return len(rows)
     def get_setting(self, *, tenant_id: str, key: str):
         row = self._db.fetchone("SELECT value_json FROM settings WHERE tenant_id=%s AND key=%s", (str(tenant_id), str(key)))
         if not row:

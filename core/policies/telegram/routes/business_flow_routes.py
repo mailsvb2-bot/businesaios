@@ -149,6 +149,8 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if session.get("source") == "public_business_form":  # validated website form of one business
         return propose("sales_pipeline@v1", {"user_id": user_id, "op": "web_lead", "arg": "", "business_id": str(session["web_business_id"]),
                                              "form": dict(session["web_form"])})
+    if session.get("source") == "privacy_export_page":  # one-time link opened by the person it was issued to
+        return propose("privacy_export@v1", {"user_id": user_id, "op": "download", "arg": str(session["export_key"])[:64]})
     if session.get("source") == "managed_bot_update":  # Bot API managed_bot update, not user text
         mb = session.get("managed_bot") or {}
         arg = f"{str(mb.get('bot_id') or '')[:20]} {str(mb.get('username') or '')[:64]}"

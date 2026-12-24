@@ -213,11 +213,11 @@ def test_authorized_key_file_and_json_parse_failures_are_bounded(monkeypatch, tm
 def test_ps256_signer_invokes_openssl_and_cleans_private_tempfile(monkeypatch):
     observed = {}
 
-    def fake_run(args, *, input, stdout, stderr, check, timeout):
+    def fake_run(args, *, input, capture_output, check, timeout):
         observed["args"] = args
         observed["input"] = input
         observed["path"] = args[-1]
-        assert check is False
+        assert check is False and capture_output is True
         assert timeout == 10
         return SimpleNamespace(returncode=0, stdout=b"signed", stderr=b"")
 
