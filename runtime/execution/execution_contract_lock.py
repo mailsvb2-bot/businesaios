@@ -150,7 +150,8 @@ def _build_action_payload(*, env: Any, output: Mapping[str, Any] | None = None) 
     action_name = str(getattr(decision, "action", "") or "")
     decision_id = str(getattr(decision, "decision_id", "") or "")
     category, confirmation_mode = _action_verification_contract(action_name, payload, output)
-    if str(getattr(decision, "policy_id", "") or "") == AUTOMATION_POLICY_ID and _safe_dict(output).get("status") == SCHEDULED_INTERNAL_ONLY:
+    records_only = str(getattr(decision, "policy_id", "") or "") == AUTOMATION_POLICY_ID or (action_name, payload.get("op")) == ("sales_pipeline@v1", "web_lead")
+    if records_only and _safe_dict(output).get("status") == SCHEDULED_INTERNAL_ONLY:
         confirmation_mode = "not_required"  # nobody was messaged: external_outcome_verified stays False
     return {
         **payload,

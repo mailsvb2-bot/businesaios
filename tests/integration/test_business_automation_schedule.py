@@ -227,11 +227,29 @@ def _full_boot():
         assert archived.decision.policy_id == AUTOMATION_POLICY_ID and archived.decision.action == "bookings@v1"
         automation._next = 0.0
         assert automation.tick(now_ms=now + 400_000) == 0 and len(sent) == 1
+        _website_lead(core, executor, store)
+        assert len(sent) == 1  # a website form messages nobody
         print("AUTOMATION_THROUGH_DECISION_CORE")
     finally:
         stack.close()
         if store_stack:
             store_stack.close()
+
+
+def _website_lead(core, executor, store):
+    from application.business_flows import public_business_entry as entry
+    from application.business_flows.public_business_entry import business_token
+    from runtime.integration.public_web_ingress import PublicWebIngress
+
+    web = PublicWebIngress(core=core, executor=executor, event_store=store, tenant_id="tenant-a", owner_user_id="100")
+    form = {"name": "Анна", "email": "anna@example.ru", "consent": "yes"}
+    status, html, _ = web.business(business_token("b"), {}, form)
+    assert status == 200 and "Спасибо" in html, html
+    lead, = [p for p in flow_payloads(store, tenant_id="tenant-a", event_type="sales_pipeline@v1", business_id="b") if p["step"] == "lead_inbound"]
+    assert lead["customer_id"] and "anna@" not in repr(lead)
+    assert web.business(business_token("b"), {}, {**form, "phone": "+79001112233"})[0] == 200  # the same person again: one lead
+    entry.DAILY_LEAD_LIMIT = 0  # a refusal by the executor reaches the visitor as a page, not as a crash
+    assert web.business(business_token("b"), {}, {**form, "email": "other@example.ru"})[0] == 409
 
 
 def append_event(store, now, payload):

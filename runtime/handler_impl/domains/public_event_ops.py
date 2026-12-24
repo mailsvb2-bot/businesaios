@@ -518,6 +518,51 @@ def send_business_email(body, effects, env, event_store, *, to, subject, text) -
     return ok, "📨 Письмо отправлено партнёру." if ok else "⚠️ Письмо не отправлено."
 
 
+def business_page_url(body) -> str:
+    from application.business_flows.native_channels import public_origin_ready
+    from application.business_flows.public_business_entry import entry_url
+    from runtime.platform.config.env_flags import env_str
+
+    base, business = env_str("PUBLIC_BASE_URL", ""), str(body.get("business_id") or "")
+    return entry_url(public_base_url=base, business_id=business) if business and public_origin_ready(base) else ""
+
+
+def web_lead(body, effects, env, *, event_store, now_ms: int):
+    """Website form -> canonical customer + one inbound lead. Nobody is messaged: the owner sees it in /leads."""
+    from application.business_flows import public_business_entry as entry
+    from application.business_flows.projection import flow_rows
+    from application.organization.registry import active_businesses
+    from contracts.customer import CustomerIdentityConflict
+    from core.policies.offer_outcome_emit_policy import SCHEDULED_INTERNAL_ONLY
+    from crm.customer_registry import CustomerRegistry
+
+    tenant_id, business_id = str(body["tenant_id"]), str(body.get("business_id") or "")
+    if business_id not in active_businesses(event_store, tenant_id=tenant_id):
+        return {"ok": False, "status": "rejected", "reason": "public_business_unavailable"}
+    rows = flow_rows(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1", business_id=business_id)
+    if sum(p.get("surface") == "public_business_entry" and now_ms - ts < 86_400_000 for ts, p in rows) >= entry.DAILY_LEAD_LIMIT:
+        return {"ok": False, "status": "rejected", "reason": "public_business_daily_limit"}
+    crm, scope = _ExecutorCrm(effects, env), {"tenant_id": tenant_id, "business_id": business_id}
+
+    def ensure(*, customer_id, **identity):
+        if customer_id is None:
+            return crm.ensure_customer_identity(**scope, **identity).customer.customer_id
+        crm.attach_identity(customer_id=customer_id, **scope, **identity)
+        return customer_id
+
+    try:
+        fact = entry.capture_lead([p for _, p in rows], business_id=business_id, form=entry.clean_form({**dict(body.get("form") or {}), "consent": "yes"}),
+                                  find_customer=lambda ch, s: CustomerRegistry.active_identity_owner(event_store, channel=ch, external_subject=s, **scope),
+                                  ensure_customer=ensure)
+    except (ValueError, PermissionError, LookupError, CustomerIdentityConflict) as exc:
+        return {"ok": False, "status": "rejected", "reason": f"public_lead_{type(exc).__name__}"}
+    if fact is None:
+        return {"ok": True, "status": SCHEDULED_INTERNAL_ONLY}
+    saved = effects.track_event(decision_id=str(env.decision.decision_id), correlation_id=str(env.decision.correlation_id), user_id=str(body["user_id"]),
+                               event_type="sales_pipeline@v1", payload={**fact, **scope, "user_id": str(body["user_id"])})
+    return {"ok": bool((saved or {}).get("ok")), "status": SCHEDULED_INTERNAL_ONLY}
+
+
 def read_ucr_attendance(effects, body, env, *, conference: str, participant: str) -> dict[str, Any]:
     from application.business_flows.public_events import ucr_conference_integration_id
     from interfaces.ucr.gateway import UcrGatewayConfigurationError

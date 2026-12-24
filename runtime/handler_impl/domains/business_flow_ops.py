@@ -295,6 +295,7 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
         timezone_name=tz,
         viewer_id=_viewer_id(body),
         native_ready=nc.public_origin_ready(env_str("PUBLIC_BASE_URL", "")),
+        page_url=public_event_ops.business_page_url(body),
         connections=nc.messenger_connections(facts("business_admin@v1")),
     )
     parsed = cp.parse(str(body.get("arg") or "cpm:menu"))
@@ -866,6 +867,8 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
     business_id = str(body.get("business_id") or "").strip() or None
     from config.env_flags import env_bool
 
+    if op == "web_lead":
+        return public_event_ops.web_lead(body, effects, env, event_store=event_store, now_ms=now)
     if op == "legacy_attribute":
         return admin_ops.attribute_legacy_lead(body, event_store, tenant_id, business_id, arg, partial(send_tracked, body, effects, env))
 

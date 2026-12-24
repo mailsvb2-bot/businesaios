@@ -84,6 +84,7 @@ def _build_webhook_runtime(*, core: Any, executor: Any, event_store: Any,
 def _register_external_product_ingress(router, *, core: Any, executor: Any, event_store: Any) -> None:
     """Signed external-product webhooks to the canonical owner."""
     import os
+
     from adapters.api.fastapi.external_product_webhook_routes import register_external_product_webhook_routes
     from runtime.integration import external_product_ingress as xpi
 
@@ -97,10 +98,17 @@ def _register_external_product_ingress(router, *, core: Any, executor: Any, even
 
     register_external_product_webhook_routes(router=router, ingest=ingest)
 
+    from adapters.api.fastapi.public_pages_routes import register_public_pages_routes
+    from runtime.integration.public_web_ingress import PublicWebIngress
+
+    register_public_pages_routes(router=router, ingress=PublicWebIngress(
+        core=core, executor=executor, event_store=event_store, tenant_id=tenant_id, owner_user_id=owner))
+
 
 def _register_provider_webhook_ingress(router, *, core: Any, executor: Any) -> None:
     """Opt-in provider ingress shares the existing DecisionCore and Executor."""
     from dataclasses import replace
+
     from runtime.platform.config.feature_flags import FeatureFlags
     if not FeatureFlags.is_enabled("PROVIDER_WEBHOOK_INBOUND_EXECUTION"):
         return
