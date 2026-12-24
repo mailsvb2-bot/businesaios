@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from application.business_flows import admin, publications, sales
+from application.business_flows import admin, bookings, publications, sales
 from application.business_flows.projection import scoped_flow_events, stable_id
 
 SOURCE = "donor_import"
@@ -59,11 +59,79 @@ def iso_ms(value: object, default: int = 0) -> int:
 Rows = Mapping[str, list[Mapping[str, Any]]]
 
 
+def _decimal_subject(value: str) -> bool:
+    return value.isascii() and value.isdecimal() and not value.startswith("0")
+
+
+def _native_account_evidence(rows: Rows) -> dict[str, str]:
+    from application.business_flows.delivery_routing import CUSTOMER_CONNECTION_TYPES
+
+    accounts: dict[str, str] = {}
+    for platform in ("telegram", "vk", "max"):
+        active = [r for r in rows.get("connections", []) if r.get("platform") == platform
+                  and r.get("status") == "active" and r.get("connection_type") in CUSTOMER_CONNECTION_TYPES[platform]]
+        # Do not silently choose another bot, even for the same provider.
+        if len(active) == 1 and _decimal_subject(account := str(active[0].get("external_account_id") or "")):
+            accounts[platform] = account
+    return accounts
+
+
+def _verified_native_inbound_routes(store: Any, *, tenant_id: str, business_id: str, accounts: Mapping[str, str]) -> dict[tuple[str, str], tuple[str, int]]:
+    """Bind the existing runtime inbound opportunity to its original receipt.
+
+    Use the earliest exact receipt for deterministic historical annotations;
+    verify that the current canonical lead still belongs to the same route.
+    """
+    if not accounts:
+        return {}
+    routes: dict[tuple[str, str], tuple[str, int]] = {}
+    history = []
+    for ev in store.iter_events(tenant_id=tenant_id, start_ms=0, end_ms=None, event_type="sales_pipeline@v1"):
+        p = ev.get("payload") or {}
+        if p.get("business_id") != business_id or p.get("tenant_id") not in (None, tenant_id):
+            continue
+        history.append((int(ev["timestamp_ms"]), p))
+        if p.get("step") != "lead_inbound" or p.get("tenant_id") != tenant_id:
+            continue
+        platform = str(p.get("source") or "")
+        account = accounts.get(platform)
+        subject = str(p.get("customer_id") or "")
+        correlation = ev.get("correlation_id") or ev.get("decision_id")
+        expected_source = "runtime_effects.track" if platform == "telegram" else "tracking"
+        if (not account or ev.get("source") != expected_source or not ev.get("decision_id") or not correlation
+                or p.get("surface") != "messenger" or str(ev.get("user_id")) != subject or str(p.get("user_id")) != subject
+                or not _decimal_subject(subject) or p.get("provider_account_id") != account):
+            continue
+        source_ref = f"{platform}-bot:{account}"
+        lid = stable_id("lead", f"channel:{platform}:{source_ref}:{subject}")
+        if p.get("dedupe_key") != f"customer-message:{platform}:{source_ref}:{correlation}" or p.get("lead_id") != lid:
+            continue
+        if sales.native_followup_route(business_id, platform, subject, account, str(p.get("conversation_ref") or "")):
+            stamp = int(ev["timestamp_ms"])
+            prior = routes.get((platform, subject))
+            if prior is None or stamp < prior[1]:
+                routes[(platform, subject)] = (lid, stamp)
+    # A historical receipt alone does not grant today's route if an
+    # inconsistent target event replaced the lead or changed its owner.
+    current = sales.replay([p for _, p in sorted(history, key=lambda row: row[0])]).leads
+    result = {}
+    for (platform, subject), (lid, stamp) in routes.items():
+        lead = current.get(lid)
+        if lead and (lead.source, lead.customer_id, lead.provider_account_id) == (platform, subject, accounts[platform]) and sales.native_followup_route(
+            business_id, platform, subject, accounts[platform], lead.conversation_ref
+        ):
+            result[(platform, subject)] = (lid, stamp)
+    return result
+
+
 def verified_customer_links(rows: Rows, *, store: Any, tenant_id: str, business_id: str) -> dict[str, tuple[str, str]]:
     from crm.customer_registry import CustomerRegistry
 
     active = {str(r["id"]) for r in rows.get("customers", []) if r.get("status") == "active"}
+    accounts = _native_account_evidence(rows)
+    inbound = _verified_native_inbound_routes(store, tenant_id=tenant_id, business_id=business_id, accounts=accounts)
     owners, links = {}, {}
+    alternatives: dict[str, set[tuple[str, str]]] = {}
     for r in rows.get("customer_identities", []):
         cid, platform, subject = str(r["customer_id"]), str(r["platform"]), str(r.get("external_subject") or "")
         if cid not in active or r.get("status") != "active" or platform not in {"telegram", "vk", "max"} or not subject:
@@ -71,12 +139,87 @@ def verified_customer_links(rows: Rows, *, store: Any, tenant_id: str, business_
         owner = CustomerRegistry.active_identity_owner(store, tenant_id=tenant_id, business_id=business_id, channel=platform, external_subject=subject)
         if owner and owners.setdefault(cid, owner) != owner:
             raise ValueError("donor identities resolve to different target customers")
-        if (owner and platform == "telegram" and subject.isascii() and subject.isdecimal() and not subject.startswith("0")
-                and links.setdefault(cid, (owner, subject)) != (owner, subject)):
-            raise ValueError("ambiguous donor Telegram booking identity")
-    if len(set(links.values())) != len(links):
+        if not owner or not _decimal_subject(subject):
+            continue
+        if platform == "telegram":
+            if links.setdefault(cid, (owner, subject)) != (owner, subject):
+                raise ValueError("ambiguous donor Telegram booking identity")
+        elif (platform, subject) in inbound:
+            route = bookings.booking_customer_key(subject, platform, accounts[platform])
+            alternatives.setdefault(cid, set()).add((owner, route))
+    for cid, candidates in alternatives.items():
+        # Preserve the already supported Telegram mapping. Without it, a
+        # single proven native route may activate the appointment; multiple
+        # equally valid routes require explicit owner reconciliation.
+        if cid not in links and len(candidates) == 1:
+            links[cid] = next(iter(candidates))
+    if len({owner for owner, _ in links.values()}) != len(links):
         raise ValueError("multiple donor customers share a target booking identity")
     return links
+
+
+def verified_native_lead_links(rows: Rows, *, store: Any, tenant_id: str, business_id: str) -> tuple[dict[str, tuple[str, int]], dict[str, str]]:
+    """Join donor ingress route → donor account/customer → target inbound lead.
+
+    The donor uses a UUID route key; the target uses its provider account.
+    Neither display names nor identical subject numbers across platforms are
+    evidence. Defer modern native rows rather than create a duplicate lead
+    or grant outbound authority before a verified customer message exists.
+    """
+    from crm.customer_registry import CustomerRegistry
+
+    accounts = _native_account_evidence(rows)
+    inbound = _verified_native_inbound_routes(store, tenant_id=tenant_id, business_id=business_id, accounts=accounts) if store is not None else {}
+    active_customers = {str(r["id"]) for r in rows.get("customers", []) if r.get("status") == "active"}
+    connections = {str(r["id"]): r for r in rows.get("connections", [])}
+    routes = {str(r["id"]): r for r in rows.get("messenger_ingress_routes", [])}
+    managed = {str(r["id"]): r for r in rows.get("managed_bots", [])}
+    linked, deferred = {}, {}
+    seen_targets = {}
+    for row in rows.get("clientplatform_sales_leads", []):
+        platform, lid, cid = str(row.get("source_kind") or ""), str(row["id"]), str(row["customer_id"])
+        opportunity = str(row.get("opportunity_key") or "")
+        prefix = f"channel:{platform}:route:"
+        if platform == "telegram" and opportunity.startswith("managed-bot:"):
+            route_id, sep, tail = opportunity.removeprefix("managed-bot:").partition(":telegram:")
+            subject = tail
+            route = managed.get(route_id, {})
+            route_account = route.get("external_bot_id")
+            expected_source_ref = f"managed_bot:{route_id}"
+        elif platform in ("vk", "max") and opportunity.startswith(prefix):
+            route_id, sep, subject = opportunity[len(prefix):].partition(":")
+            route = routes.get(route_id, {})
+            route_account = route.get("external_route_id")
+            expected_source_ref = f"{platform}:route:{route_id}"
+        else:
+            continue  # legacy or non-messenger rows retain the existing historical mapping
+        deferred[lid] = "native_route_requires_reconciliation"
+        connection = connections.get(str(route.get("connection_id") or ""), {})
+        account = accounts.get(platform)
+        if (not sep or not _decimal_subject(subject) or not account or cid not in active_customers
+                or row.get("source_ref") != expected_source_ref
+                or route.get("platform") != platform or route.get("status") != "active"
+                or str(route_account or "") != account
+                or connection.get("platform") != platform or connection.get("status") != "active"
+                or str(connection.get("external_account_id") or "") != account):
+            continue
+        identities = [i for i in rows.get("customer_identities", []) if i.get("status") == "active"
+                      and i.get("platform") == platform and str(i.get("external_subject")) == subject]
+        if len(identities) != 1 or str(identities[0].get("customer_id")) != cid:
+            continue
+        owner = CustomerRegistry.active_identity_owner(store, tenant_id=tenant_id, business_id=business_id,
+                                                       channel=platform, external_subject=subject) if store is not None else None
+        evidence = inbound.get((platform, subject))
+        if not owner or not evidence:
+            deferred[lid] = "awaiting_verified_live_route"
+            continue
+        target_id, _ = evidence
+        if target_id in seen_targets:
+            raise ValueError("multiple donor sales opportunities resolve to the same target lead")
+        seen_targets[target_id] = lid
+        linked[lid] = evidence
+        deferred.pop(lid)
+    return linked, deferred
 
 
 def _payment_proofs(rows: Rows) -> dict[str, list[tuple[Mapping[str, Any], Mapping[str, Any]]]] | None:
@@ -115,7 +258,7 @@ def _verified_payment_offering(row: Mapping[str, Any], proofs: list[tuple[Mappin
     return True, offering
 
 
-def build_facts(rows: Rows, *, owner_user_id: str, target_business_id: str = "", source_business_id: str = "", customer_links: Mapping[str, tuple[str, str]] | None = None) -> tuple[list[Fact], dict[str, int]]:
+def build_facts(rows: Rows, *, owner_user_id: str, target_business_id: str = "", source_business_id: str = "", customer_links: Mapping[str, tuple[str, str]] | None = None, lead_links: Mapping[str, tuple[str, int]] | None = None, deferred_leads: Mapping[str, str] | None = None) -> tuple[list[Fact], dict[str, int]]:
     """Return facts oldest-first plus a count of skipped donor rows per table (with reason keys)."""
     out: list[Fact] = []
     skipped: Counter[str] = Counter()
@@ -193,6 +336,29 @@ def build_facts(rows: Rows, *, owner_user_id: str, target_business_id: str = "",
         if stage not in LEAD_STAGE:
             skipped["clientplatform_sales_leads:unknown_stage"] += 1
             continue
+        donor_id = str(r["id"])
+        if reason := (deferred_leads or {}).get(donor_id):
+            skipped[f"clientplatform_sales_leads:{reason}"] += 1
+            continue
+        if link := (lead_links or {}).get(donor_id):
+            # Preserve the old owner's stage and next action as historical
+            # context on the existing lead, not as a new inbound message,
+            # payment, current task or permission to contact the customer.
+            target_lead, receipt_at = link
+            next_action = str(r.get("next_action") or "").strip()[:200]
+            due_at = str(r.get("due_at") or "").strip()[:40]
+            stage_label = {"new": "новый", "contacted": "контакт установлен", "qualified": "квалифицирован",
+                           "checkout": "оформлял покупку", "won": "отмечен как купивший", "lost": "закрыт без покупки"}[stage]
+            text = f"История ClientPlatform: этап «{stage_label}»."
+            if next_action:
+                text += f" Прежний следующий шаг: {next_action}"
+                if due_at:
+                    text += f" ({due_at})"
+            record("sales_pipeline@v1", "lead", r["id"], lead_id=target_lead)(
+                max(iso_ms(r.get("updated_at") or r.get("created_at")), receipt_at) + 1,
+                "lead_imported_context", text=text[:300],
+            )
+            continue
         name = (customers.get(str(r["customer_id"])) or f"Клиент {str(r['customer_id'])[:8]}")[:80]
         source = str(r.get("source_kind") or "")[:60]
         lid = stable_id("lead", f"{name.casefold()}#{r['id']}", source.casefold())
@@ -250,7 +416,7 @@ def build_facts(rows: Rows, *, owner_user_id: str, target_business_id: str = "",
     return sorted(out, key=lambda f: f.timestamp_ms), dict(skipped)
 
 
-def plan(facts: list[Fact], *, iter_events: Callable[..., Iterable[Mapping[str, Any]]] | None, tenant_id: str, payment_rows: Iterable[Mapping[str, Any]] = ()) -> list[Fact]:
+def plan(facts: list[Fact], *, iter_events: Callable[..., Iterable[Mapping[str, Any]]] | None, tenant_id: str, payment_rows: Iterable[Mapping[str, Any]] = (), deferred_leads: Mapping[str, str] | None = None) -> list[Fact]:
     """Preflight collisions and previously imported evidence before any write."""
     expected = {(f.event_type, f.import_ref): f for f in facts}
     if len(expected) != len(facts):
@@ -266,14 +432,22 @@ def plan(facts: list[Fact], *, iter_events: Callable[..., Iterable[Mapping[str, 
                 raise ValueError("multiple donor appointments collide in the target calendar" if key[0] == "bookings@v1" else "donor payment references collide")
             openings[key] = f
     blocked = {f"pay:{r['id']}" for r in payment_rows} - {ref for et, ref in expected if et == "business_admin@v1"}
+    blocked_leads = {f"lead:{lid}" for lid in (deferred_leads or {})}
     collisions = set()
+    # Read the actual scoped calendar, not just imported references. Pending
+    # historical facts are replayed in the same order as the live read model.
+    booking_history: dict[str | None, list[tuple[int, dict[str, Any]]]] = {}
     if iter_events:
-        for et in {f.event_type for f in facts} | ({"business_admin@v1"} if blocked else set()):
+        for et in {f.event_type for f in facts} | ({"business_admin@v1"} if blocked else set()) | ({"sales_pipeline@v1"} if blocked_leads else set()):
             for ev in iter_events(tenant_id=tenant_id, start_ms=0, end_ms=None, event_type=et):
                 payload = ev.get("payload") or {}
                 key = (et, str(payload.get("import_ref") or ""))
+                if et == "bookings@v1":
+                    booking_history.setdefault(payload.get("business_id"), []).append((int(ev["timestamp_ms"]), dict(payload)))
                 if et == "business_admin@v1" and key[1] in blocked:
                     raise ValueError("donor payment conflict: prior import now lacks admissible evidence")
+                if et == "sales_pipeline@v1" and key[1] in blocked_leads:
+                    raise ValueError("donor sales opportunity conflict: prior link now requires reconciliation")
                 if (f := expected.get(key)) is not None:
                     if dict(ev) != to_event(f, tenant_id=tenant_id) or key not in pending:
                         raise ValueError(f"donor import conflict: {f.import_ref}; existing evidence cannot be rebound or overwritten")
@@ -283,11 +457,34 @@ def plan(facts: list[Fact], *, iter_events: Callable[..., Iterable[Mapping[str, 
                     if payload.get("step") == "booking_customer_linked" and ekey in openings:
                         raise ValueError("donor booking identity conflict: prior verified link is no longer available")
                     collisions.add(ekey)
-                    collisions.update((et, payload.get("business_id"), item.get("slot_id")) for item in payload.get("sessions", []))
+                    collisions.update((et, payload.get("business_id"), item.get("slot_id"))
+                                      for item in (*payload.get("sessions", []), *payload.get("changes", [])))
     for key in collisions & openings.keys():
         f = openings[key]
         if (f.event_type, f.import_ref) in pending:
             raise ValueError("donor appointment conflicts with existing target calendar" if key[0] == "bookings@v1" else "donor payment reference collides with existing target evidence")
+    affected: dict[str | None, set[str]] = {}
+    before = {business: bookings.replay([p for _, p in sorted(history, key=lambda row: row[0])])
+              for business, history in booking_history.items()}
+    for f in pending.values():
+        if f.event_type != "bookings@v1":
+            continue
+        _, business, sid = entity_key(f.event_type, f.payload)
+        # Importing a late identity or state fact behind live cancellation,
+        # rescheduling, or reminder evidence could retroactively alter replay.
+        # Require explicit reconciliation instead of rewriting that history.
+        if (f.event_type, business, sid) in collisions:
+            raise ValueError("donor appointment conflicts with existing target calendar: live history requires reconciliation")
+        affected.setdefault(business, set()).add(sid)
+        booking_history.setdefault(business, []).append((f.timestamp_ms, f.payload))
+    for business, slots in affected.items():
+        history = sorted(booking_history[business], key=lambda row: row[0])
+        after = bookings.replay([p for _, p in history])
+        # Historical insertion may make a later valid live "booked" fact fail
+        # replay, hiding its reservation rather than creating a visible overlap.
+        if any(after.get(sid) != slot for sid, slot in before.get(business, {}).items() if sid not in slots):
+            raise ValueError("donor booking interval conflict: import would change existing target calendar")
+        bookings.validate_imported_calendar(after, slots)
     return list(pending.values())
 
 

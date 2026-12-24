@@ -52,7 +52,7 @@
       "title": "event landing owner journey: draft stays private, publish becomes public, unpublish revokes access",
       "file": "event-landing-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "e638a218512dad9fabc52a496091a80d6bfa09997a4f237776a6bed3e515c45d"
+      "source_sha256": "127dd3dd1096dbf39c2ab17a0c0215588a921c548b38c9a0453948f26a61f0b2"
     },
     {
       "id": "support_operator_claim_resolve",
@@ -88,6 +88,13 @@
       "file": "program-lesson-recovery.spec.js",
       "proof_mode": "source_locked_execution",
       "source_sha256": "6219759081f764609219a0b5126ac36568690cf8d1c612f8210f709361d456f2"
+    },
+    {
+      "id": "customer_imported_history_selection",
+      "title": "owner sees imported history only for the selected customer without overwriting current work",
+      "file": "customer-imported-history.spec.js",
+      "proof_mode": "source_locked_execution",
+      "source_sha256": "eedb8941737750d834b22c3d2acf057c0ec07afeed44ad516311334caa701167"
     }
   ]
 }

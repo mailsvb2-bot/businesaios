@@ -56,8 +56,44 @@ test("event landing owner journey: draft stays private, publish becomes public, 
   await panel.getByLabel("ID мероприятия").fill(eventId);
   await panel.getByLabel("Название мероприятия *").fill(title);
   await panel.getByLabel("Описание").fill("Описание создаётся в черновике владельца.");
+  // A real committed write with a lost network acknowledgement must not
+  // silently discard newer owner edits or create a second server revision.
+  const writes = [];
+  let releaseFirstResponse;
+  const firstResponseGate = new Promise((resolve) => { releaseFirstResponse = resolve; });
+  let firstServerStatus;
+  const endpointPattern = `**/api/business-workspace/event-landings/${eventId}`;
+  const holdFirstCreate = async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const request = route.request().postDataJSON();
+    writes.push(request);
+    if (writes.length !== 1) return route.continue();
+    try {
+      const serverResponse = await route.fetch();
+      firstServerStatus = serverResponse.status();
+      await firstResponseGate;
+      await route.abort("failed");
+    } catch (error) {
+      await route.abort("failed").catch(() => {});
+      throw error;
+    }
+  };
+  await page.route(endpointPattern, holdFirstCreate);
+  try {
+    await panel.getByRole("button", { name: "Создать черновик" }).click();
+    await expect.poll(() => firstServerStatus).toBe(200);
+    // The form must remain locked while the server response is pending.
+    await expect(panel.getByLabel("Название мероприятия *")).toBeDisabled();
+    await expect(panel.getByLabel("Описание")).toBeDisabled();
+    await expect(panel.getByRole("button", { name: "Создаём…" })).toBeDisabled();
+  } finally { releaseFirstResponse(); }
+  await expect(panel.getByRole("alert")).toContainText("Сервер не подтвердил действие");
+  await expect(panel.getByLabel("Название мероприятия *")).toHaveValue(title);
   await panel.getByRole("button", { name: "Создать черновик" }).click();
   await expect(panel.getByText(/Черновик создан/)).toBeVisible();
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toEqual(writes[0]);
+  await page.unroute(endpointPattern, holdFirstCreate);
   const layoutAfter = await measureHorizontalOverflow();
   expect(layoutAfter.document, JSON.stringify(layoutAfter)).toBeLessThanOrEqual(layoutAfter.viewport + 1);
   await expect(panel.getByText(/Статус: черновик/)).toBeVisible();

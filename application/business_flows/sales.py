@@ -41,6 +41,7 @@ class Lead:
     next_action: str = ""
     due_ms: int = 0
     notes: tuple[str, ...] = ()
+    imported_history: str = ""  # donor history, never a current operational instruction
     handoff_open: bool = False
     customer_id: str = ""
     followup_id: str = ""
@@ -226,6 +227,9 @@ def replay(payloads: list[dict[str, Any]]) -> State:
             st.leads[lid] = replace(lead, assignee=str(p.get("assignee") or ""))
         elif step == "lead_next_cleared":
             st.leads[lid] = replace(lead, next_action="", due_ms=0)
+        elif step == "lead_imported_context":
+            if p.get("business_id") and p.get("import_source_business_id") and str(p.get("import_ref") or "").startswith("lead:"):
+                st.leads[lid] = replace(lead, imported_history=str(p.get("text") or "")[:300])
         elif step == "lead_note":
             st.leads[lid] = replace(lead, notes=(*lead.notes, p["text"])[-20:])
     for lid, lead in st.leads.items():

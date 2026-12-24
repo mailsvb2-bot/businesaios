@@ -105,4 +105,13 @@ def library(*, visual_facts: list[dict[str, Any]], trial_facts: list[dict[str, A
     return {"visuals": visuals, "trials": trials, "apply_requires_review": True, "spend_authorized": False}
 
 
-__all__ = ["CANON_CREATIVE_WINNER", "CreativeWinnerApplyError", "apply", "fingerprint", "library", "preview"]
+def owner_image_receipts(visual_facts, member):
+    """Existing generation facts are the owner; never resolve a raw job ID from a user."""
+    from application.business_flows import event_series as es
+    from application.business_flows import visual_creatives as vc
+
+    return {r.id: r for r in vc.gen_replay(es.expand(visual_facts)).values()
+            if r.member_id == member and r.source_job_id and r.status in {"succeeded", "delivered"}}
+
+
+__all__ = ["CANON_CREATIVE_WINNER", "CreativeWinnerApplyError", "apply", "fingerprint", "library", "preview", "owner_image_receipts"]
