@@ -25,7 +25,7 @@ def test_person_takes_and_erases_their_data(tmp_path, backend):
            "BUSINESAIOS_DATA_DIR": str(tmp_path), "BUSINESAIOS_HOME": str(tmp_path / "home"), "RUNTIME_DIR": str(tmp_path / "runtime"),
            "TENANT_ID": "tenant-a", "TELEGRAM_BOT_TOKEN": "100:test", "BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH": str(tmp_path / "master.key"),
            "TELEGRAM_WEBHOOK_SECRET": SECRET, "TG_RATE_BURST": "100", "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
-           "ADMIN_USER_IDS": "100", "PUBLIC_BASE_URL": "https://app.example.test", "POSTGRES_DSN": dsn, "BUSINESAIOS_ENABLE_POSTGRES_EVENT_STORE": "1"}
+           "ADMIN_USER_IDS": "100", "PUBLIC_BASE_URL": "https://app.example.test", "BAI_PUBLIC_WEB_ENABLED": "1", "POSTGRES_DSN": dsn, "BUSINESAIOS_ENABLE_POSTGRES_EVENT_STORE": "1"}
     code = "from tests.integration.test_personal_data_rights import _full_boot; _full_boot()"
     result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=100)
     assert result.returncode == 0 and "DATA_RIGHTS_THROUGH_DECISION_CORE" in result.stdout, result.stdout[-3000:] + result.stderr[-3000:]
@@ -43,14 +43,15 @@ def _full_boot():
     from application.business_flows.event_series import consent
     from main import build_system
     from runtime._internal.effects_clients.telegram_client import TelegramClient
-    from runtime.boot_impl import telegram_webhook_runner as runner
     from runtime.business_autonomy.ontology_runtime import build_canonical_ontology_event_store
+    from runtime.entrypoints.telegram_longpoll import build_web_app
 
     sent, me = [], 700_000_000 + os.getpid()  # a new person on every run: PostgreSQL keeps earlier ones
     TelegramClient._http_post = lambda self, **kw: sent.append(kw) or {"ok": True, "result": {"message_id": 7, "chat": {"id": me}}}
     store, store_stack = build_canonical_ontology_event_store(None)
     core, executor, event_log, outbox, job, stack, _ = build_system(event_store=store)
-    app = runner.build_telegram_webhook_app(core=core, executor=executor, event_store=store, event_log=event_log, payment_outbox=outbox, learning_job=job)
+    app = build_web_app(core=core, executor=executor, event_store=store, event_log=event_log, background=asyncio.Event().wait,
+                        secret_token=os.environ["TELEGRAM_WEBHOOK_SECRET"], webhook_path="/telegram/webhook")
     number = [0]
 
     def http(method, path, **kw):

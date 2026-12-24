@@ -14,7 +14,8 @@
 | `BUSINESAIOS_UCR_GATEWAY_TIMEOUT_SEC`, `_MAX_RESPONSE_BYTES` | лимиты | interfaces/ucr/gateway.py |
 | `BUSINESAIOS_UCR_GATEWAY_URL` для своего моста | `http://127.0.0.1:8098` (контейнер из `deploy/gateways.compose.yml`, профиль `ucr`) | gateways/ucr_sidecar |
 | `BUSINESAIOS_MAX_CA_FILE` | путь к `deploy/certs/russian_trusted_root_ca.crt` | runtime/business_autonomy/provider_transport_bindings.py |
-| `BAI_TELEGRAM_MINI_APP_ENABLED` | `1` — кабинет внутри Telegram: кнопка в главном меню кабинета и адрес `/clientplatform/cockpit`. Нужен `PUBLIC_BASE_URL` с HTTPS. По умолчанию выключено | runtime/integration/telegram_mini_app.py |
+| `BAI_PUBLIC_WEB_ENABLED` | `1` — процесс бота сам отдаёт публичные страницы, архив личных данных и Mini App на порту `TELEGRAM_HEALTH_PORT` (8088). Работает и при длинном опросе, и при webhook. Прокси должен направлять на этот порт пути `/clientplatform/`, `/e/` и адрес webhook. Без `PUBLIC_BASE_URL` с HTTPS не включается. По умолчанию выключено | runtime/entrypoints/telegram_longpoll.py |
+| `BAI_TELEGRAM_MINI_APP_ENABLED` | `1` — кабинет внутри Telegram: кнопка в главном меню кабинета и адрес `/clientplatform/cockpit`. Нужен `BAI_PUBLIC_WEB_ENABLED=1`. По умолчанию выключено | runtime/integration/telegram_mini_app.py |
 
 Транспорт UCR внедряется исполнителем: `runtime/_internal/effects_clients/ucr_gateway_transport.py`
 (внутри запечатанного сетевого периметра, переиспользует `sync_request`).

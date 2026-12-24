@@ -19,7 +19,7 @@ from runtime.integration import telegram_mini_app as mini
 
 TOKEN = "100:test"
 ENV = {"BAI_TELEGRAM_MINI_APP_ENABLED": "1", "BAI_SALES_BUSINESS_SCOPE_REQUIRED": "1", "BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED": "1",
-       "ADMIN_USER_IDS": "100", "PUBLIC_BASE_URL": "https://app.example.test"}
+       "ADMIN_USER_IDS": "100", "PUBLIC_BASE_URL": "https://app.example.test", "BAI_PUBLIC_WEB_ENABLED": "1"}
 
 
 def signed(user_id=100, *, at=None, token=TOKEN, **extra):
@@ -103,8 +103,8 @@ def _full_boot():
     from main import build_system
     from reliability.idempotency_store import InMemoryIdempotencyStore
     from runtime._internal.effects_clients.telegram_client import TelegramClient
-    from runtime.boot_impl import telegram_webhook_runner as runner
     from runtime.business_autonomy.ontology_runtime import build_canonical_ontology_event_store
+    from runtime.entrypoints.telegram_longpoll import build_web_app
 
     sent = []
     TelegramClient._http_post = lambda self, **kw: sent.append(kw) or {"ok": True, "result": {"message_id": 7, "chat": {"id": 100}}}
@@ -113,7 +113,8 @@ def _full_boot():
     registry = OrganizationRegistry(event_store=store, idempotency_store=InMemoryIdempotencyStore())
     for bid, name in (("b", "Студия"), ("c", "Кофейня")):
         registry.create(tenant_id="tenant-a", business_id=bid, organization_id=bid, name=name, idempotency_key=f"org-{bid}")
-    app = runner.build_telegram_webhook_app(core=core, executor=executor, event_store=store, event_log=event_log, payment_outbox=outbox, learning_job=job)
+    app = build_web_app(core=core, executor=executor, event_store=store, event_log=event_log, background=asyncio.Event().wait,
+                        secret_token=os.environ["TELEGRAM_WEBHOOK_SECRET"], webhook_path="/telegram/webhook")
     number = [0]
 
     class Client:

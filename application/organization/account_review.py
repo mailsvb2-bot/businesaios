@@ -1,4 +1,4 @@
-"""Single account-review command owner; no account merger or permission writer."""
+"""Single account-review command owner. It records consent and the merge plan; permissions are changed by the executor."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -52,3 +52,36 @@ def review_account_consolidation(store, *, tenant_id: str, business_id: str, act
         source="account_consolidation_review", user_id=actor_id,
         payload={**payload, "business_id": business_id, "review_id": review_id}, timestamp_ms=now)
     return account_review_records(store, **scope, review_id=review_id, now_ms=now)
+
+
+def begin_account_merge(store, *, tenant_id: str, business_id: str, operator_id: str, review_id: str, fingerprint: str,
+                        reason: str) -> dict[str, Any]:
+    """Plan fixed at the operator's approval. A repeated call returns the same plan, so an interrupted merge is finished, not redone."""
+    import time
+
+    from core.admin.roles_read_model import account_merge_record, account_review_records, platform_admin
+    from core.events.event_types import ACCOUNT_CONSOLIDATION_REVIEW
+    from core.events.log import EventLog
+
+    if not platform_admin(operator_id):
+        raise ValueError("account_merge_operator_required")
+    started = account_merge_record(store, tenant_id=tenant_id, review_id=review_id)
+    if started:
+        if started["preview_fingerprint"] != fingerprint:
+            raise ValueError("account_review_stale")
+        return started
+    now = int(time.time() * 1000)
+    plan = account_review_records(store, tenant_id=tenant_id, business_id=business_id, review_id=review_id, now_ms=now)
+    if not plan["review_valid"] or plan["preview_fingerprint"] != fingerprint:
+        raise ValueError("account_review_stale")
+    if not plan["both_accounts_confirmed"]:
+        raise ValueError("account_merge_needs_both_confirmations")
+    if "nonlocal_access_requires_platform_review" in plan["blockers"]:
+        raise ValueError("account_merge_nonlocal_access")
+    if not 3 <= len(reason) <= 500:
+        raise ValueError("account_merge_reason_required")
+    payload = {"step": "merge_started", "business_id": business_id, "review_id": review_id, "preview_fingerprint": fingerprint, "reason": reason,
+               **{key: plan[key] for key in ("source_user_id", "target_user_id", "source_roles")}}
+    EventLog(store, tenant=tenant_id).emit(event_type=ACCOUNT_CONSOLIDATION_REVIEW, source="account_consolidation_review",
+                                           user_id=operator_id, payload=payload, timestamp_ms=now)
+    return {**payload, "merged": False}

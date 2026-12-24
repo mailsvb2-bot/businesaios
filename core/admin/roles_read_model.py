@@ -240,3 +240,13 @@ def account_review_business(event_store, *, tenant_id: str, review_id: str) -> s
     if len(scopes) != 1:
         raise KeyError("account_review_not_found")
     return scopes.pop()
+
+
+def account_merge_record(event_store: Any, *, tenant_id: str, review_id: str) -> dict[str, Any]:
+    """The approved merge plan and whether it is finished; {} when no merge was started."""
+    from core.events.event_types import ACCOUNT_CONSOLIDATION_REVIEW
+
+    rows = [ev["payload"] for ev in _iter(event_store, tenant_id=tenant_id, event_type=ACCOUNT_CONSOLIDATION_REVIEW)
+            if (ev.get("payload") or {}).get("review_id") == review_id]
+    started = next((p for p in rows if p.get("step") == "merge_started"), None)
+    return {**started, "merged": any(p.get("step") == "merged" for p in rows)} if started else {}

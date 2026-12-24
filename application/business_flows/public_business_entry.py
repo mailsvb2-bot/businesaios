@@ -91,6 +91,14 @@ def capture_lead(sales_payloads: list[dict[str, Any]], *, business_id: str, form
             "origin": form.get("source") or "business_page", "campaign_ref": form.get("campaign_ref") or ""}
 
 
+def public_web_base() -> str:
+    """Address of the web entrance served by the bot process; "" when it is switched off, so no link leads nowhere."""
+    from config.env_flags import env_bool, env_str
+
+    base = env_str("PUBLIC_BASE_URL", "").strip().rstrip("/")
+    return base if env_bool("BAI_PUBLIC_WEB_ENABLED", False) and base.startswith("https://") else ""
+
+
 def page(title: str, body: str) -> str:
     return ("<!doctype html><html lang=ru><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>{escape(title)}</title><style>*{{box-sizing:border-box}}body{{font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;"

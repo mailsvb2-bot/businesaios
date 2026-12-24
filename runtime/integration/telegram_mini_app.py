@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import re
 import time
 from collections.abc import Callable, Mapping
@@ -18,9 +19,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
 
+from runtime.decision_gateway import DecisionGatewayContractError
 from runtime.execution.context import reply_capture_scope
 
 INIT_DATA_MAX_AGE_S = 300
+LOGGER = logging.getLogger(__name__)
 SESSION_TTL_S = 3600
 MAX_INIT_DATA_BYTES = 12_288
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
@@ -126,7 +129,13 @@ class TelegramMiniApp:
         update = ({"callback_query": {"from": person, "message": message, "data": press}} if press
                   else {"message": {**message, "from": person, "text": text}})
         with reply_capture_scope(str(user_id)) as replies:
-            self._process({"update_id": update_id, **update})
+            try:
+                self._process({"update_id": update_id, **update})
+            except DecisionGatewayContractError:
+                if not replies:
+                    raise
+                # Refused, and the person has been told why: that answer is what the app shows.
+                LOGGER.warning("mini app request was refused", exc_info=True)
         return list(replies)
 
 

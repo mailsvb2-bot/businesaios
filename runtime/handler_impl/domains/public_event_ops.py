@@ -520,10 +520,9 @@ def send_business_email(body, effects, env, event_store, *, to, subject, text) -
 
 def business_page_url(body) -> str:
     from application.business_flows.native_channels import public_origin_ready
-    from application.business_flows.public_business_entry import entry_url
-    from runtime.platform.config.env_flags import env_str
+    from application.business_flows.public_business_entry import entry_url, public_web_base
 
-    base, business = env_str("PUBLIC_BASE_URL", ""), str(body.get("business_id") or "")
+    base, business = public_web_base(), str(body.get("business_id") or "")
     return entry_url(public_base_url=base, business_id=business) if business and public_origin_ready(base) else ""
 
 

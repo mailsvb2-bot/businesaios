@@ -81,8 +81,9 @@ def test_start_deep_link_routes_to_promo_open() -> None:
 
 
 def test_candidates_fallback_when_profile_empty():
-    from application.business_flows import promotions as pm
     import dataclasses
+
+    from application.business_flows import promotions as pm
     fields = [f.name for f in dataclasses.fields(pm.Brief)]
     vals = {f: "" for f in fields}
     vals.update(offering_title="Промо", local_start="21.11 16:00", duration_min=60)
@@ -115,6 +116,7 @@ def test_acquisition_destination_url_and_native_links() -> None:
 
 def test_promote_without_n_uses_nearest_slot_and_shows_url(flow, monkeypatch) -> None:
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://ex.ru")
+    monkeypatch.setenv("BAI_PUBLIC_WEB_ENABLED", "1")
     run = partial(flow.run, partial(handle_bookings, now_ms=NOW))
     run(op="add_slot", arg="2027-01-22 15:00 60 Поздний")
     run(op="add_slot", arg="2027-01-20 15:00 60 Ранний")

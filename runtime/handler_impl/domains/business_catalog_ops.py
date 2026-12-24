@@ -256,10 +256,11 @@ PROMO_OPS = frozenset({"promote", "promotions", "promo_open", "promo_book"})
 def _destination(camp, *, tenant_id, event_store):
     """Acquisition destination for a campaign over the replayed bot + native channel connections."""
     from application.business_flows import bot_provisioning as botprov
+    from application.business_flows.public_business_entry import public_web_base
 
     bots = list(botprov.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="bot_provisioning@v1")).values())
     conns = nc.messenger_connections(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
-    return pm.acquisition_destination(camp, base_url=env_str("PUBLIC_BASE_URL", ""), bots=bots, connections=conns)
+    return pm.acquisition_destination(camp, base_url=public_web_base(), bots=bots, connections=conns)
 
 
 def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, event_store, tz):

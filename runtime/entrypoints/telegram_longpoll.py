@@ -11,6 +11,7 @@ channel-specific decision paths.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import replace
@@ -322,12 +323,14 @@ def _run_longpoll(
     customer_gateway: Any = None,
     read_store: Any = None,
     automation: Any = None,
+    serve_web: Any = None,
 ) -> None:
     _validate_startup(token)
-    _start_health_if_enabled(event_log)
+    if serve_web is None:
+        _start_health_if_enabled(event_log)
 
     poll_timeout_s = max(1, env_int("TELEGRAM_POLL_TIMEOUT_S", 30))
-    poll_timeout_s = min(poll_timeout_s, 2) if customer_gateway is not None else poll_timeout_s
+    poll_timeout_s = min(poll_timeout_s, 2 if customer_gateway is not None else 10 if serve_web is not None else poll_timeout_s)
     request_timeout_s = max(
         poll_timeout_s + 5,
         env_int("TELEGRAM_REQUEST_TIMEOUT_S", poll_timeout_s + 5),
@@ -377,66 +380,62 @@ def _run_longpoll(
     backlog = inbox.backlog_counts()
     _LOG.info("telegram inbox recovery finished pending=%d dead_letter=%d",
               backlog["pending"], backlog["dead_letter"])
+    def fetch() -> dict[str, Any]:  # network wait only: touches no store, so it may run on another thread
+        payload: dict[str, Any] = {"timeout": poll_timeout_s}
+        if offset is not None:
+            payload["offset"] = offset
+        payload.update(allowed_updates_param())  # opt-in managed_bot delivery
+        return _response_payload(_http_json("GET", _telegram_api_url(token, "getUpdates"), payload, timeout_s=request_timeout_s))
+
+    def accept(response: dict[str, Any]) -> float:
+        """Stage and execute what arrived; returns the pause before the next poll."""
+        nonlocal offset
+        if not response.get("ok"):
+            raise RuntimeError(str(response.get("description") or response))
+        updates = response.get("result") if isinstance(response.get("result"), list) else []
+        _append_event(event_log, event_type="telegram_polled", payload={"updates": len(updates)})
+        # The remote cursor is never advanced until every returned update
+        # is durably staged, including those whose execution may fail.
+        offset = inbox.stage(updates) if updates else inbox.cursor()
+        replay_pending()
+        if customer_gateway is not None:
+            customer_started = time.monotonic()
+            try:
+                customer_gateway.tick()
+            except Exception:
+                _LOG.exception("customer bot gateway tick failed")
+            if (elapsed_ms := int((time.monotonic() - customer_started) * 1000)) >= 1500:
+                _LOG.warning("telegram customer gateway slow tick_ms=%s", elapsed_ms)
+        if automation is not None:
+            automation.tick()
+        return 0.0 if updates else idle_sleep_s
+
+    def failed(exc: Exception) -> float:
+        _append_event(event_log, event_type="telegram_poll_error", payload={"error": type(exc).__name__, "message": str(exc)})
+        _LOG.exception("telegram polling iteration failed")
+        return float(max(1, env_int("TELEGRAM_ERROR_SLEEP_S", 3)))
+
+    if serve_web is not None:
+        async def background() -> None:
+            while True:
+                try:
+                    pause = accept(await asyncio.to_thread(fetch))
+                except Exception as exc:
+                    pause = failed(exc)
+                await asyncio.sleep(pause)
+
+        serve_web(background=background)
+        return
     while True:
         try:
-            payload: dict[str, Any] = {"timeout": poll_timeout_s}
-            if offset is not None:
-                payload["offset"] = offset
-            payload.update(allowed_updates_param())  # opt-in managed_bot delivery
-            response = _response_payload(
-                _http_json(
-                    "GET",
-                    _telegram_api_url(token, "getUpdates"),
-                    payload,
-                    timeout_s=request_timeout_s,
-                )
-            )
-            if not response.get("ok"):
-                raise RuntimeError(str(response.get("description") or response))
-            updates = (
-                response.get("result")
-                if isinstance(response.get("result"), list)
-                else []
-            )
-            _append_event(
-                event_log,
-                event_type="telegram_polled",
-                payload={"updates": len(updates)},
-            )
-            # The remote cursor is never advanced until every returned update
-            # is durably staged, including those whose execution may fail.
-            offset = inbox.stage(updates) if updates else inbox.cursor()
-            replay_pending()
-            if customer_gateway is not None:
-                customer_started = time.monotonic()
-                try:
-                    customer_gateway.tick()
-                except Exception:
-                    _LOG.exception("customer bot gateway tick failed")
-                if (elapsed_ms := int((time.monotonic() - customer_started) * 1000)) >= 1500:
-                    _LOG.warning("telegram customer gateway slow tick_ms=%s", elapsed_ms)
-            if automation is not None:
-                automation.tick()
-            if not updates and idle_sleep_s > 0:
-                time.sleep(idle_sleep_s)
+            pause = accept(fetch())
+            if pause > 0:
+                time.sleep(pause)
         except KeyboardInterrupt:
-            _append_event(
-                event_log,
-                event_type="telegram_stopped",
-                payload={"reason": "keyboard_interrupt"},
-            )
+            _append_event(event_log, event_type="telegram_stopped", payload={"reason": "keyboard_interrupt"})
             raise
         except Exception as exc:
-            _append_event(
-                event_log,
-                event_type="telegram_poll_error",
-                payload={
-                    "error": type(exc).__name__,
-                    "message": str(exc),
-                },
-            )
-            _LOG.exception("telegram polling iteration failed")
-            time.sleep(max(1, env_int("TELEGRAM_ERROR_SLEEP_S", 3)))
+            time.sleep(failed(exc))
 
 def _webhook_public_url(path: str) -> str:
     explicit = env_str("TELEGRAM_WEBHOOK_URL", "").strip()
@@ -486,6 +485,7 @@ def _run_webhook(
     event_log: Any,
     read_store: Any = None,
     automation: Any = None,
+    serve_web: Any = None,
 ) -> None:
     from runtime.effects import start_telegram_webhook_server_in_thread
     from runtime.health.server import HealthSnapshot
@@ -519,6 +519,21 @@ def _run_webhook(
             read_store=read_store,
         )
 
+    if serve_web is not None:
+        if not secret_token:
+            raise RuntimeError("telegram_webhook_secret_required")
+        _set_webhook_if_configured(token=token, path=path, secret_token=secret_token)
+        _append_event(event_log, event_type="telegram_started", payload={"mode": "webhook", "port": port, "path": path})
+
+        async def background() -> None:
+            while True:
+                if automation is not None:
+                    automation.tick()
+                await asyncio.sleep(15)
+
+        serve_web(background=background, process_update=_on_update, secret_token=secret_token, webhook_path="/" + path.lstrip("/"),
+                  host=host, port=port)
+        return
     snapshot = HealthSnapshot(
         event_log=event_log,
         name="telegram-webhook",
@@ -546,6 +561,33 @@ def _run_webhook(
         if automation is not None:
             automation.tick()
         time.sleep(max(1, min(env_int("TELEGRAM_WEBHOOK_IDLE_SLEEP_S", 3600), 15 if automation is not None else 3600)))
+
+def build_web_app(*, core: Any, executor: Any, event_log: Any, event_store: Any, background: Any, process_update: Any = None, **webhook: Any) -> Any:
+    """Public pages, Mini App and webhooks on the same stores, DecisionCore and executor as the chat."""
+    from runtime.boot.telegram_webhook_runner import TelegramProcessIngress, build_telegram_webhook_app
+    from runtime.health.server import HealthSnapshot
+
+    def execute(update: dict[str, Any]) -> None:
+        _execute_update(core=core, executor=executor, event_log=event_log, update=update, transport="web", read_store=event_store)
+
+    return build_telegram_webhook_app(core=core, executor=executor, event_store=event_store, event_log=event_log, ingress=TelegramProcessIngress(
+        process_update=process_update or execute, background=background, health=HealthSnapshot(event_log=event_log, name="telegram").collect, **webhook))
+
+
+def _web_server(*, core: Any, executor: Any, event_log: Any, event_store: Any) -> Any:
+    from application.business_flows.public_business_entry import public_web_base
+
+    if event_store is None or not public_web_base():
+        return None
+
+    def serve(*, host: str = "", port: int = 0, **ingress: Any) -> None:
+        from runtime.effects import serve_asgi_app
+
+        serve_asgi_app(build_web_app(core=core, executor=executor, event_log=event_log, event_store=event_store, **ingress),
+                       host=host or env_str("HEALTH_HOST", "127.0.0.1"), port=port or env_int("TELEGRAM_HEALTH_PORT", 8088))
+
+    return serve
+
 
 def runtime_bootstrap() -> None:
     mark_telegram_token_source()
@@ -581,6 +623,7 @@ def run_telegram(
         tenant_id=_configured_telegram_tenant_id(), event_store=event_store,
         run=lambda state: execute_runtime_decision(issuer=core, executor=executor, state=state),
     ) if event_store is not None and env_bool(AUTOMATION_ENV, False) else None
+    serve_web = _web_server(core=core, executor=executor, event_log=event_log, event_store=event_store)
     if env_bool("TELEGRAM_USE_WEBHOOK", False) or env_bool(
         "TELEGRAM_WEBHOOK_ENABLED",
         False,
@@ -592,6 +635,7 @@ def run_telegram(
             event_log=event_log,
             read_store=event_store if event_store is not None else event_log,
             automation=automation,
+            serve_web=serve_web,
         )
         return
     import os
@@ -612,6 +656,7 @@ def run_telegram(
         customer_gateway=gateway,
         read_store=event_store if event_store is not None else event_log,
         automation=automation,
+        serve_web=serve_web,
     )
 
 
@@ -625,6 +670,7 @@ __all__ = [
     "CANON_TELEGRAM_EXECUTES_ONLY_THROUGH_DECISION_GATEWAY",
     "WorldStateV1",
     "build_system",
+    "build_web_app",
     "run_telegram",
     "runtime_bootstrap",
 ]

@@ -18,7 +18,17 @@ def start_yookassa_webhook_server_in_thread(*, host: str, port: int, path: str, 
         event_store=event_store,
         payment_outbox=payment_outbox,
     )
+
+
+def serve_asgi_app(app: Any, *, host: str, port: int) -> None:
+    """Serve a web application on the calling thread until the process is asked to stop."""
+    import uvicorn
+
+    uvicorn.run(app, host=str(host), port=int(port), log_level="warning")
+
+
 __all__ = [
+    "serve_asgi_app",
     "start_health_server_in_thread",
     "start_yookassa_webhook_server_in_thread",
 ]

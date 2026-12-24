@@ -612,16 +612,18 @@ def customer_program_reply(body, op, arg, env, *, event_store, idempotency_path,
     return send(text=text, reply_markup=markup(rows))
 
 
-def native_account_review(event_store, *, tenant_id: str, actor_id: str, arg: str, bound_business_id: str) -> tuple[str, bool]:
+def native_account_review(event_store, *, tenant_id: str, actor_id: str, arg: str, bound_business_id: str, merge=None) -> tuple[str, bool]:
     from application.organization.account_review import review_account_consolidation
     from config.env_flags import env_bool
-    from core.admin.roles_read_model import account_review_business
+    from core.admin.roles_read_model import account_review_business, platform_admin
     from runtime.safety import verified_primary_telegram_actor
 
     unavailable = "Проверка недоступна для этого аккаунта или устарела."
     if not env_bool("BAI_WEB_TEAM_ROLES_ENABLED", False) or not verified_primary_telegram_actor(tenant_id, actor_id):
         return unavailable, False
     parts = arg.split()
+    if merge is not None and platform_admin(actor_id):
+        return _operator_account_merge(event_store, tenant_id=tenant_id, operator_id=actor_id, arg=arg, merge=merge)
     if not parts or (len(parts) != 1 and (len(parts) != 3 or parts[1] not in ("confirm", "withdraw"))):
         return "Введите /accountreview КОД из кабинета владельца.", False
     try:
@@ -639,4 +641,70 @@ def native_account_review(event_store, *, tenant_id: str, actor_id: str, arg: st
     fingerprint = plan["preview_fingerprint"]
     status = "Ваш доступ подтверждён." if actor_id in plan["confirmed_account_ids"] else f"Подтвердить только свой доступ:\n{prefix} confirm {fingerprint}"
     return (f"Проверка доступа: {plan['source_user_id']} → {plan['target_user_id']}\n{status}"
-            f"\nОтказаться или отозвать подтверждение:\n{prefix} withdraw {fingerprint}\nОбъединение и изменение прав не выполняются."), True
+            f"\nОтказаться или отозвать подтверждение:\n{prefix} withdraw {fingerprint}\nОбъединяет аккаунты только администратор платформы после двух подтверждений."), True
+
+
+MERGE_REFUSALS = {
+    "account_review_stale": "Состояние изменилось или срок проверки истёк. Начните новую проверку в кабинете.",
+    "account_merge_needs_both_confirmations": "Нужны подтверждения обоих аккаунтов.",
+    "account_merge_nonlocal_access": "У одного из аккаунтов есть права вне этого бизнеса. Сначала снимите их: /team.",
+    "account_merge_reason_required": "Укажите причину (от 3 символов).",
+}
+
+
+def _operator_account_merge(event_store, *, tenant_id: str, operator_id: str, arg: str, merge) -> tuple[str, bool]:
+    """Platform administrator: review the plan, then approve exactly that plan with its code and a reason.
+    An explained refusal is a delivered answer (True), not a failed effect."""
+    import time
+
+    from application.organization.account_review import begin_account_merge
+    from core.admin.roles_read_model import account_merge_record, account_review_business, account_review_records
+
+    review_id, _, rest = arg.strip().partition(" ")
+    verb, _, tail = rest.strip().partition(" ")
+    fingerprint, _, reason = tail.strip().partition(" ")
+    try:
+        business_id = account_review_business(event_store, tenant_id=tenant_id, review_id=review_id)
+        if verb == "merge":
+            plan = begin_account_merge(event_store, tenant_id=tenant_id, business_id=business_id, operator_id=operator_id,
+                                       review_id=review_id, fingerprint=fingerprint, reason=" ".join(reason.split()))
+            if not plan["merged"] and not merge(plan):
+                return "⚠️ Объединение начато, но не закончено. Повторите ту же команду.", True
+            return f"✅ Аккаунты объединены: {plan['source_user_id']} → {plan['target_user_id']}. Права и открытые заявки переданы, история сохранена.", True
+        if verb:
+            return "Формат: /accountreview КОД merge ОТПЕЧАТОК причина", True
+        if done := account_merge_record(event_store, tenant_id=tenant_id, review_id=review_id):
+            return (f"Объединение {done['source_user_id']} → {done['target_user_id']}: "
+                    + ("выполнено." if done["merged"] else "начато, но не закончено. Повторите команду merge.")), True
+        plan = account_review_records(event_store, tenant_id=tenant_id, business_id=business_id, review_id=review_id, now_ms=int(time.time() * 1000))
+    except KeyError:
+        return "Проверка не найдена.", True
+    except ValueError as exc:
+        return MERGE_REFUSALS.get(str(exc), "Объединение недоступно."), True
+    state = f"Подтвердили: {len(plan['confirmed_account_ids'])} из 2" if plan["review_valid"] else MERGE_REFUSALS["account_review_stale"]
+    return (f"Объединение аккаунтов {plan['source_user_id']} → {plan['target_user_id']}\nБизнес: {business_id}\n{state}\n"
+            f"Права источника: {', '.join(plan['source_roles'])}\nНовые права получателя: {', '.join(plan['proposed_role_expansion']) or 'нет'}\n"
+            + ("⛔ " + MERGE_REFUSALS["account_merge_nonlocal_access"] + "\n" if "nonlocal_access_requires_platform_review" in plan["blockers"] else "")
+            + f"\nОбъединить:\n/accountreview {review_id} merge {plan['preview_fingerprint']} причина"), True
+
+
+def merge_accounts(plan, effects, env, *, event_store, tenant_id: str, operator_id: str) -> bool:
+    """Executor side of an approved plan: rights and open leads move, history stays. Every step may be repeated safely."""
+    from application.business_flows import sales as sl
+    from application.business_flows.projection import flow_payloads
+    from core.admin.roles_read_model import role_bindings
+
+    source, target, business_id = plan["source_user_id"], plan["target_user_id"], plan["business_id"]
+    trace = {"decision_id": env.decision.decision_id, "correlation_id": env.decision.correlation_id}
+    for user, enabled in ((target, True), (source, False)):  # nobody loses access before the other has it
+        for role in plan["source_roles"]:
+            effects.admin_set_role(**trace, tenant_id=tenant_id, admin_id=operator_id, target_user_id=user, role=role, enabled=enabled, business_id=business_id)
+    leads = sl.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1", business_id=business_id)).leads.values()
+    facts = [("sales_pipeline@v1", {"step": "lead_assigned", "lead_id": lead.lead_id, "assignee": target, "business_id": business_id})
+             for lead in leads if lead.assignee == source and lead.stage not in (sl.Stage.WON, sl.Stage.LOST)]
+    held = role_bindings(event_store, tenant_id=tenant_id, user_id=target).get(business_id, set())
+    if not set(plan["source_roles"]) <= held or role_bindings(event_store, tenant_id=tenant_id, user_id=source).get(business_id):
+        return False
+    facts.append(("account_consolidation_review@v1", {"step": "merged", **{key: plan[key] for key in ("business_id", "review_id", "preview_fingerprint")}}))
+    return all((effects.track_event(**trace, user_id=operator_id, event_type=event_type, payload={"tenant_id": tenant_id, "user_id": operator_id, **payload})
+                or {}).get("ok") for event_type, payload in facts)  # stops at the first unsaved fact, "merged" is the last one

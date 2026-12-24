@@ -50,6 +50,12 @@ def load_effects_impl() -> Any:
         return _effects_impl().Effects
 
 
+def serve_asgi_app(app: Any, *, host: str, port: int) -> None:
+    with allow_internal_import():
+        servers = importlib.import_module("runtime._internal.effects_servers")
+    servers.serve_asgi_app(app, host=host, port=port)
+
+
 def start_health_server_in_thread(*, snapshot: HealthSnapshot, host: str, port: int) -> Any:
     return _effects_impl().start_health_server_in_thread(snapshot=snapshot, host=host, port=port)
 
@@ -190,6 +196,7 @@ def EffectActionType():
 __all__ = [
     "CANON_RUNTIME_EFFECTS_IMPORT_SURFACE",
     "load_effects_impl",
+    "serve_asgi_app",
     "start_health_server_in_thread",
     "start_telegram_webhook_server_in_thread",
     "start_yookassa_webhook_server_in_thread",

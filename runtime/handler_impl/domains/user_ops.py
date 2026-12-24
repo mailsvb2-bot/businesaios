@@ -118,8 +118,8 @@ def handle_privacy_export(payload, effects, env, *, event_store):
     import time
     from collections import Counter
 
+    from application.business_flows.public_business_entry import public_web_base
     from core.privacy.data_rights import DataExportRequest, DataRightsService
-    from runtime.platform.config.env_flags import env_str
     from runtime.platform.privacy.event_store_data_source import (
         ClientFactsDataSource,
         EventStoreUserDataSource,
@@ -139,8 +139,8 @@ def handle_privacy_export(payload, effects, env, *, event_store):
         lines = [f"• {name}: {count}" for name, count in types.most_common(15)]
         text = "🔐 Ваши данные\n\n" + f"Записей: {len(items)}\n" + ("\n".join(lines) or "Записей нет.")
         track, ok = "privacy_export@v1", True
-        base = env_str("PUBLIC_BASE_URL", "").strip().rstrip("/")
-        if items and base.startswith("https://"):
+        base = public_web_base()
+        if items and base:
             token = secrets.token_urlsafe(32)
             link = {"step": "link_issued", "export_key": sha256_hex(token), "expires_ms": now_ms + PRIVACY_EXPORT_LINK_TTL_MS}
             markup = {"inline_keyboard": [[{"text": "📦 Скачать архив", "url": f"{base}/clientplatform/my-data/{token}"}]]}

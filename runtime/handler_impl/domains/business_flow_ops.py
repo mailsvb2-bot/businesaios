@@ -17,6 +17,7 @@ from application.business_flows import native_channels as nc
 from application.business_flows import partners as pt
 from application.business_flows import projection
 from application.business_flows.projection import bookings_facts, flow_payloads, flow_rows, scoped_flow_events
+from application.business_flows.public_business_entry import public_web_base
 from application.organization.registry import business_timezone
 
 # isort: split
@@ -329,7 +330,7 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
     except ValueError as exc:
         return send_tracked( body, effects, env, text=f"⚠️ Не получилось: {exc}", event_type=None, event_payload=None )
     text, rows = cp.render(screen, after, is_owner=True)
-    keyboard = cp.with_mini_app(cp.markup(rows), env_str("PUBLIC_BASE_URL", "")) if screen.action == "menu" and not body.get("channel") else cp.markup(rows)
+    keyboard = cp.with_mini_app(cp.markup(rows), public_web_base()) if screen.action == "menu" and not body.get("channel") else cp.markup(rows)
     if parsed.action in cb.MUTATIONS:
         text = cb.result_text(change, tz) + "\n\nДобавить ещё: кнопка ниже."
     if event_type == "business_admin@v1" and change:
@@ -470,7 +471,8 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
     op, arg = str(body.get("op") or "summary"), str(body.get("arg") or "").strip()
     if op == "account_review":
         text, ok = admin_ops.native_account_review(event_store, tenant_id=tenant_id, actor_id=required_str(body, "user_id"), arg=arg,
-                                               bound_business_id=current_execution_business_id())
+                                               bound_business_id=current_execution_business_id(), merge=partial(admin_ops.merge_accounts, effects=effects, env=env,
+                                               event_store=event_store, tenant_id=tenant_id, operator_id=str(body["user_id"])))
         return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, ok=ok, reason="" if ok else "account_review_unavailable")
     admin_facts = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
     st = ad.replay(admin_facts)
@@ -945,7 +947,8 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
             return done("⏰ Следующий шаг записан", ch)
         if op == "assign":
 
-            members = set(rr.team_roles_snapshot(event_store, tenant_id=tenant_id)) | {str(body.get("user_id") or "")}
+            members = {uid for uid, held in rr.role_grants(event_store, tenant_id=tenant_id).items()
+                       if any(on and scope in ("", business_id or scope) for (_, scope), on in held.items())} | {str(body.get("user_id") or "")}
             ch = sl.assign(st, arg, members=members - {""})
             if ch is None:
                 return done("ℹ️ Без изменений")
