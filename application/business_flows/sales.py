@@ -122,6 +122,7 @@ def replay(payloads: list[dict[str, Any]]) -> State:
     seen_inbound: set[tuple[str, ...]] = set()
     inbound_businesses: dict[str, str] = {}
     opted_out_routes: set[tuple[str, str, str, str, str]] = set()
+    suppressed: set[tuple[str, str, str]] = set()  # imported refusals by messenger address, any bot of the business
     native_routes: dict[tuple[str, str, str, str, str], set[str]] = {}
     lead_routes: dict[str, tuple[str, str, str, str, str]] = {}
 
@@ -169,6 +170,8 @@ def replay(payloads: list[dict[str, Any]]) -> State:
             )
             for sibling in aliases(lid):  # preserve any reserved receipt while cancelling the plan
                 st.leads[sibling] = _stop_followup(st.leads[sibling])
+        elif step == "contact_suppressed":
+            suppressed.add((str(p.get("business_id") or ""), str(p["source"]), str(p["customer_id"])))
         elif lead is None:
             continue
         elif step == "followup_started" and lead.followup_id == p.get("followup_id"):
@@ -233,7 +236,8 @@ def replay(payloads: list[dict[str, Any]]) -> State:
         elif step == "lead_note":
             st.leads[lid] = replace(lead, notes=(*lead.notes, p["text"])[-20:])
     for lid, lead in st.leads.items():
-        if _followup_route(lead, inbound_businesses.get(lid, "")) in opted_out_routes:
+        if (_followup_route(lead, inbound_businesses.get(lid, "")) in opted_out_routes
+                or (inbound_businesses.get(lid, ""), lead.source, lead.customer_id) in suppressed):
             st.leads[lid] = _stop_followup(lead, followup_suppressed=True)
     for members in native_routes.values():
         occupied = {lid for lid in members if _occupies_followup_route(st.leads[lid])}

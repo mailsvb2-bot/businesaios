@@ -23,6 +23,8 @@
 
 - Публичные страницы (режим Telegram webhook): `/clientplatform/b/…` с формой заявки, `/clientplatform/acquire`, `/e/…` → страница события на сайте (`BAI_PUBLIC_SITE_URL`).
 
+- Перенос данных: `scripts/migration/donor_import.py --donor env:ИМЯ_ПЕРЕМЕННОЙ` читает рабочий PostgreSQL одним снимком только на чтение (34 таблицы). Отказы от сообщений и согласия записываются одной операцией вместе с мероприятиями и регистрациями; при противоречии в согласиях импорт останавливается целиком. `--with-customers` создаёт карточки клиентов, страницы мероприятий, программы и записи на них. Прогресс уроков, история продаж и расходы на рекламу не переносятся и видны в отчёте или остаются в исходной базе.
+
 Осталось: разделы 2 и далее. Таблицы ниже описывают состояние до этой ветки.
 
 ## 1. Код есть, но не подключён
@@ -51,7 +53,7 @@
 |---|---|---|---|
 | 1 | Запуск и остановка рекламы, бюджет | `integrations/yandex_direct_{actions,budget,moderation}.py` | Согласия и очередь есть, но транспорт (`runtime/ads/connector_wiring.py`, `_dispatch`) умеет только `list_campaigns`, `list_ad_groups`, `upload_image`, `publish_ad`, `ad_status`. `read_budget`, `configure_budget`, `moderate_ad`, `suspend_ad` дают `direct_action_unsupported` даже при включённых флагах |
 | 2 | Создание управляемой кампании | `UNIFIED_CAMPAIGN` в `integrations/yandex_direct.py` | Не найдено; публикация идёт в уже существующую кампанию и группу |
-| 3 | Перенос данных | 131 таблица, рабочая база PostgreSQL | `runtime/platform/donor_db_reader.py` читает 17 таблиц и только SQLite |
+| 3 | Перенос данных | 131 таблица, рабочая база PostgreSQL | `runtime/platform/donor_db_reader.py` читает 34 таблицы, SQLite и PostgreSQL |
 | 4 | Автоматические напоминания о записи | `runtime/booking_reminders.py`, фоновая очередь | Отправка есть по команде `/send_reminders`; запуска по расписанию не найдено |
 | 5 | Автоматические прогревы и дожим после мероприятий | планировщик `runtime/dispatch_runtime.py` | Отправка по команде владельца; расписания не найдено |
 | 6 | Серверы генерации | `visual_provider_gateway/`, `visual_gateway/` | Только клиент (`visual_gateway_client.py`), серверной части нет |
@@ -90,7 +92,7 @@
 - **Лимит строк.** Сокращать код или увеличить.
 - **Зарубежные генераторы** (OpenAI, Runway). В #615 для видео разрешён только `yandexart_motion`, в доноре есть и другие.
 
-## 4. Таблицы, которые импорт не читает (114)
+## 4. Таблицы, которые импорт не читал на 24.12.2026 (114; 17 из них теперь читаются)
 
 Среди них важные для пользователей: согласия и отписки (`clientplatform_event_commercial_*`, `clientplatform_sales_contact_suppressions`), мероприятия и регистрации (`clientplatform_events`, `*_event_registrations`, `*_event_sessions`), программы (`programs`, `lessons`, `enrollments`, `lesson_progress`), расходы (`ad_spend_authorizations`, `ad_spend_consent_receipts`, `ad_managed_campaigns`), история продаж (`clientplatform_sales_events`, `*_followups`, `*_handoffs`), партнёры (`partner_campaigns`, `partner_outreach_approvals`), лестницы (`commercial_ladders`, `commercial_ladder_steps`), профили и направления (`business_profiles`, `clientplatform_activity_directions`), аккаунты (`accounts`, `account_channel_identities`).
 
