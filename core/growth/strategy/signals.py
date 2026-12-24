@@ -3,13 +3,13 @@ from __future__ import annotations
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
 from config.strategic_growth_policy import DEFAULT_GROWTH_SIGNALS_POLICY, GrowthSignalsPolicy
 from contracts.event_store import iter_events_strict
 from core.actions.names import ACTION_ADS_APPLY_EXECUTE_V1
-from core.growth.ledger_v2 import _event_business_id
+from core.growth.ledger_v2 import _count_events, _day_start_ms, _event_business_id
 from core.growth.today_ledger import build_today_kpi
 from core.observability.errors import log_exception_throttled
 
@@ -55,6 +55,42 @@ def _compute_retention(events: Iterable[dict[str, Any]], *, window_days: int | N
     return float(len(active & recent)) / float(len(active))
 
 
+SALES_STAGES = ("discovered", "engaged", "need_known", "qualified", "offer_presented", "checkout", "won")
+
+
+def pipeline_states(rows: Iterable[tuple[int, Mapping[str, Any]]], *, cohort_start: int = 0) -> dict[str, tuple[int, str, str, int]]:
+    """One historical-stage projection of the canonical sales facts, keyed by lead, not message/customer."""
+    states, older = {}, set()
+    for ts, p in rows:
+        lid, step = str(p.get("lead_id") or ""), p.get("step")
+        if not lid:
+            continue
+        if ts < cohort_start:
+            older.add(lid)
+            continue
+        if step in ("lead_added", "lead_inbound") and lid not in older:
+            states.setdefault(lid, (0, "open", str(p.get("source") or "unknown"), ts))
+        if lid not in states:
+            continue
+        rank, final, source, last = states[lid]
+        if step == "lead_inbound":
+            rank = max(rank, 1)
+        elif step == "lead_event":
+            stage = p.get("stage")
+            if stage == "lost":
+                final = "lost"
+            elif stage in SALES_STAGES:
+                rank, final = max(rank, SALES_STAGES.index(stage)), "won" if stage == "won" else "open"
+        elif step == "lead_reopened":
+            rank, final = max(rank, 1), "open"
+        states[lid] = (rank, final, str(p.get("source") or source) if source == "unknown" else source, max(last, ts))
+    return states
+
+
+def loss_stages(states: Collection[tuple]) -> dict[str, int]:
+    return {stage: sum(rank == index and final == "lost" for rank, final, *_ in states) for index, stage in enumerate(SALES_STAGES[:-1])}
+
+
 def _sales_counts(states: dict[str, tuple[int, str, str]]) -> dict[str, int | float]:
     ranks = [rank for rank, _disposition, _source in states.values()]
     discovered, engaged = len(states), sum(rank >= 1 for rank in ranks)
@@ -69,18 +105,21 @@ def _sales_counts(states: dict[str, tuple[int, str, str]]) -> dict[str, int | fl
 
 def _sales_funnel(event_store: Any, *, tenant_id: str, business_id: str, now_ms: int, policy: GrowthSignalsPolicy) -> dict[str, Any]:
     start_ms = now_ms - max(1, int(policy.sales_funnel_window_days)) * int(policy.day_ms)
-    empty = {"schema_version": 1, "tenant_id": tenant_id, "start_ms": start_ms, "end_ms": now_ms, "total": _sales_counts({}), "by_source": []}
+    empty = {"schema_version": 1, "tenant_id": tenant_id, "start_ms": start_ms, "end_ms": now_ms, "total": _sales_counts({}), "by_source": [], "basis": "unavailable", "loss_stages": {}}
     if not callable(getattr(event_store, "iter_events", None)):
         return empty
     states: dict[str, tuple[int, str, str]] = {}
     try:
-        for event in iter_events_strict(event_store, tenant_id=tenant_id, start_ms=start_ms, end_ms=now_ms):
+        pipeline = [(int(e["timestamp_ms"]), e["payload"]) for e in iter_events_strict(event_store, tenant_id=tenant_id, start_ms=0, end_ms=now_ms, event_type="sales_pipeline@v1")
+                    if e.get("event_type") == "sales_pipeline@v1" and isinstance(e.get("payload"), dict) and e["payload"].get("business_id") == business_id]
+        for event in (() if pipeline else iter_events_strict(event_store, tenant_id=tenant_id, start_ms=start_ms, end_ms=now_ms)):
             row, event_type = dict(event or {}), str((event or {}).get("event_type") or "").strip()
+            payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+            if _event_business_id(row) != business_id:
+                continue
             transition = _SALES_EVENTS.get(event_type)
             if transition is None:
                 continue
-            payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
-            if _event_business_id(row) != business_id: continue
             subject = str(payload.get("subject_id") or payload.get("customer_id") or payload.get("lead_id") or row.get("user_id") or "").strip()
             if not subject:
                 continue
@@ -94,10 +133,12 @@ def _sales_funnel(event_store: Any, *, tenant_id: str, business_id: str, now_ms:
     except Exception as exc:
         log_exception_throttled(log, "growth_sales_funnel_projection_failed", exc)
         return empty
+    if pipeline:  # Never add legacy telemetry to canonical lead identities.
+        states = {lid: data[:3] for lid, data in pipeline_states(sorted(pipeline, key=lambda row: row[0]), cohort_start=start_ms).items()}
     grouped: dict[str, dict[str, tuple[int, str, str]]] = defaultdict(dict)
     for subject, state in states.items():
         grouped[state[2]][subject] = state
-    return {**empty, "total": _sales_counts(states), "by_source": [{"source": source, "counts": _sales_counts(rows)} for source, rows in sorted(grouped.items())]}
+    return {**empty, "basis": "sales_pipeline" if pipeline else "legacy_telemetry", "loss_stages": loss_stages(states.values()) if pipeline else {}, "total": _sales_counts(states), "by_source": [{"source": source, "counts": _sales_counts(rows)} for source, rows in sorted(grouped.items())]}
 
 
 def build_signals(event_store: Any, *, tenant_id: str, business_id: str, limit: int | None = None, policy: GrowthSignalsPolicy = DEFAULT_GROWTH_SIGNALS_POLICY) -> GrowthSignalV1:
@@ -108,7 +149,7 @@ def build_signals(event_store: Any, *, tenant_id: str, business_id: str, limit: 
     d1 = _compute_retention(events, window_days=policy.retention_window_days, return_days=policy.retention_d1_days, policy=policy) * policy.percentage_multiplier
     d7 = _compute_retention(events, window_days=policy.retention_window_days, return_days=policy.retention_d7_days, policy=policy) * policy.percentage_multiplier
     leads = int(kpi.leads)
-    purchases = _count_events_today(events, event_type="purchase_completed@v1")
+    purchases = _count_events(event_store, tenant_id=tenant_id, business_id=business_id, event_type="purchase_completed@v1", start_ms=_day_start_ms(now_ms), end_ms=now_ms)
     conv = (float(purchases) / float(leads) * policy.percentage_multiplier) if leads > 0 else policy.zero_ratio
     return GrowthSignalV1(
         ts_ms=now_ms,
@@ -150,21 +191,6 @@ def _latest_events(event_store: Any, *, tenant_id: str, event_type: str, limit: 
             yield from latest(tenant_id=tenant_id, event_types=(event_type,), limit=int(limit)) or []
         except Exception:
             return
-
-
-def _count_events_today(events: Iterable[dict[str, Any]], *, event_type: str) -> int:
-    now_ms = int(time.time() * 1000)
-    day_start = now_ms - (now_ms % DEFAULT_GROWTH_SIGNALS_POLICY.day_ms)
-    count = 0
-    for event in events:
-        try:
-            if str(event.get("event_type") or "") != str(event_type):
-                continue
-            if int(event.get("timestamp_ms") or 0) >= day_start:
-                count += 1
-        except Exception:
-            continue
-    return count
 
 
 def _top_channels(events: Iterable[dict[str, Any]], *, top_n: int) -> Iterable[str]:

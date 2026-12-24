@@ -73,7 +73,7 @@
       "title": "owner can quote, create and recover a canonical sale without inventing payment",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "99f11985dd1f59044c2fefce57ca1c4fb068bfca270a45e1233f29a7e9059352"
+      "source_sha256": "1c918f1747abf734f124765475bb8724ff9c38d731edf152e5b7b15de18a565c"
     },
     {
       "id": "platform_directory_access_review",

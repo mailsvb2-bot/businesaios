@@ -54,6 +54,20 @@ async function exerciseSale(page, info, finalApproval) {
     status, contentType: "application/json", body: JSON.stringify(body)
   });
 
+  await page.route("**/api/business-workspace/sales-sources*", async (route) => {
+    const owner = await ownerReady;
+    const source = new URL(route.request().url()).searchParams.get("source") || "channels";
+    const view = (key, title, loss_stages) => ({
+      key, title, kind: "channels", providers: [key], connected: true, read_confirmed: true,
+      contacts: 10, deals: 10, funnel: { won: 0, lost: 3, open: 7, stale: 2, win_rate: 0,
+        stale_after_days: 14, basis: "highest_stage_reached", stage_conversion: [], loss_stages }
+    });
+    expect(route.request().headers()["x-api-key"]).toBe(owner.owner_session.api_key);
+    return json(route, { tenant_id: owner.tenant_id, business_id: owner.business_id,
+      canonical_source: "channels", selected_source: source, available: ["channels", "second"],
+      sources: [view("channels", "Мессенджеры", { engaged: 3, qualified: 0 }),
+        view("second", "Другой источник", { engaged: 1, qualified: 2 })] });
+  });
   await page.route("**/api/business-workspace/programs", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
     const owner = await ownerReady;
@@ -169,6 +183,14 @@ async function exerciseSale(page, info, finalApproval) {
   });
   await page.getByRole("button", { name: /Создать мой ClientPlatform/ }).click();
   await ownerReady;
+  const salesLink = page.getByRole("link", { name: "Продажи", exact: true });
+  if (await salesLink.isVisible()) await salesLink.click();
+  const funnel = page.getByLabel("Воронка продаж");
+  await expect(funnel.getByText(/Приоритет проверки:.*3 закрытых отказов/)).toBeVisible();
+  await expect(funnel.getByText(/не доказанная причина потери/)).toBeVisible();
+  await page.getByRole("button", { name: "Показать этот источник" }).click();
+  await expect(funnel.getByText("Убедительного ключевого этапа пока нет.")).toBeVisible();
+  await expect(funnel.getByText(/Приоритет проверки/)).toHaveCount(0);
   const panel = page.getByRole("region", { name: "Заказы и платежи" });
   await expect(panel.getByLabel("Обращение клиента").locator("option", { hasText: lead.customer_id })).toHaveCount(1);
   await panel.getByRole("button", { name: "Обновить" }).click();

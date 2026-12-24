@@ -33,6 +33,7 @@ def test_pipeline_funnel_counts_highest_stage_reached_won_lost_and_stale():
     first = f["stage_conversion"][0]
     assert first == {"from": "discovered", "to": "engaged", "reached": 2, "base": 3, "rate": round(2 / 3, 4)}
     assert f["win_rate"] == 0.5
+    assert f["loss_stages"]["need_known"] == 1 and sum(f["loss_stages"].values()) == 1
     assert sales_center.pipeline_funnel([], now_ms=NOW) is None
 
 
@@ -65,3 +66,41 @@ def test_sources_carry_the_funnel_from_the_real_pipeline(flow):
     out = H(customer_event_store=flow.store).get_sales_sources(tenant_id="t1", business_id="b1")
     funnel = out["sources"][0]["funnel"]
     assert funnel["won"] == 1 and funnel["reached"]["engaged"] == 1 and lead_id
+
+
+def test_owner_sales_api_and_strategy_share_actual_flow_evidence(flow, monkeypatch):
+    import time
+
+    from fastapi import APIRouter, FastAPI
+    from fastapi.testclient import TestClient
+
+    import adapters.api.fastapi.business_workspace_provider_routes as routes
+    from core.growth.strategy.signals import build_signals
+    from entrypoints.api.provider_admin_route_handlers import ProviderAdminRouteHandlers
+
+    now = int(time.time() * 1000)
+    run = partial(flow.run, partial(handle_sales_pipeline, now_ms=now))
+    for label in ("А", "Б", "В"):
+        run(op="add", arg=f"{label} | vk", business_id="b1")
+        lead_id = flow.store.events[-1]["payload"]["lead_id"]
+        run(op="event", arg=f"{lead_id} contact", business_id="b1")
+        run(op="event", arg=f"{lead_id} declined", business_id="b1")
+    for idx, event in enumerate(flow.store.events):
+        event["timestamp_ms"] = now - 1000 + idx
+
+    class Handlers(ProviderAdminRouteHandlers):
+        def list_provider_catalog(self, **_):
+            return {"providers": []}
+
+    monkeypatch.setattr(routes, "_workspace_scope", lambda **_: (None, "t1", "b1"))
+    monkeypatch.setenv("BAI_SALES_CENTER_SOURCES_ENABLED", "1")
+    router, app = APIRouter(), FastAPI()
+    routes.register_business_workspace_provider_routes(router=router, auth_bundle=None,
+        provider_admin_handlers=Handlers(customer_event_store=flow.store))
+    app.include_router(router)
+    response = TestClient(app).get("/business-workspace/sales-sources")
+    assert response.status_code == 200
+    funnel = response.json()["sources"][0]["funnel"]
+    strategy = build_signals(flow.store, tenant_id="t1", business_id="b1").sales_funnel
+    assert funnel["loss_stages"] == strategy["loss_stages"]
+    assert funnel["loss_stages"]["engaged"] == 3
