@@ -15,7 +15,7 @@ from application.business_flows import ad_media as am
 from application.business_flows import event_series as es
 from application.business_flows import visual_creatives as vc
 
-OWNER_EVENTS = frozenset({"pub_set_offer", "pub_limits", "pub_message", "pub_send", "pub_create", "pub_list", "pub_live", "pub_target", "pub_schedule", "pub_session_set", "pub_session_remove", "pub_cancel", "pub_cancel_yes"})
+OWNER_EVENTS = frozenset({"pub_set_offer", "pub_limits", "pub_message", "pub_send", "pub_notices", "pub_create", "pub_list", "pub_live", "pub_target", "pub_schedule", "pub_session_set", "pub_session_remove", "pub_cancel", "pub_cancel_yes"})
 PUB_OPS = OWNER_EVENTS | {"pub_offer", "pub_offers", "pub_allow", "pub_revoke", "pub_register", "pub_links", "pub_verify", "pub_room", "pub_leave", "pub_leave_yes"}
 # Real ad spend, business retirement and video: every op is owner-only (route flag) and OFF by default (dry run + event).
 SPEND_OPS = frozenset({"spend_sync", "spend_prepare", "spend_consent", "spend_launch", "spend_stop", "spend_status", "spend_process", "spend_guard",
@@ -90,6 +90,8 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
 
     if op in OWNER_EVENTS and not authorized(user_id, business):
         return done("Недостаточно прав для управления событием. Выберите бизнес через /sales_business.")
+    if op == "pub_notices":
+        return _event_notices(body, effects, env, payloads, business, now, done)
     if op == "pub_list":
         rows = [[(e.title[:45], f"pev:live:{e.slug}")] for e in b.events.values()
                 if e.creator == user_id and e.business_id == business and e.status == "published"]
@@ -264,6 +266,33 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
         rows = "\n".join(f"{p}: /event_verify {ec.PREFIX}{t}" for p, t in tokens.items())
         return done(f"🔗 Ссылки для напоминаний (1 час, одноразовые):\n{rows}", ch)
     raise ValueError("unknown op")
+
+
+def _event_notices(body, effects, env, history, business, now, done):
+    """Reminders and schedule changes for registered participants; every attempt is recorded and never repeated blindly."""
+    from application.business_flows.event_notifications import due_event_notices
+    from runtime.handler_impl.domains.admin_ops import _card_outcome
+
+    due, sent, pending = due_event_notices(history, business_id=business, now=now), 0, 0
+    for n in due:
+        channel, peer = n["channel"], n["recipient"]
+        route = {"_event_notice": {"key": n["key"]}, "_provider_native": {"chat_id": ""} if channel == "max" else {"peer_id": peer}}
+        try:
+            out = effects.send_message(**_ids(body, env), business_id=business, channel=channel, user_id=peer, text=n["text"],
+                                       channel_policy=None, track_payload=route if channel != "telegram" else None)
+            outcome = _card_outcome(delivery=out, ok=True)
+            mode = (out.get("meta") or {}).get("mode") if isinstance(out, dict) else ""
+            state = "sent" if outcome["ok"] else "pending" if mode in {"approval_required", "in_progress", "queued", "accepted"} else ""
+        except OSError:  # the message may have left: never send it twice
+            outcome, state = {"ok": False}, "unknown"
+        body.setdefault("_scheduled_deliveries", []).append(outcome)
+        if not state:
+            continue  # refused before sending: the next run tries again
+        sent, pending = sent + (state == "sent"), pending + (state != "sent")
+        effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id, user_id=str(body["user_id"]),
+                            event_type="event_series@v1", payload={"step": "event_notice", "state": state, "tenant_id": str(body["tenant_id"]),
+                            "business_id": business, **{k: n[k] for k in ("key", "event_id", "registration_id", "kind", "channel")}})
+    return done(f"⏰ Извещения о мероприятиях: отправлено {sent} из {len(due)}. Ожидают согласования или доставки — {pending}.")
 
 
 def _campaign(ev, op, target, history, now, effects, env, tenant, facts, done, authorized):

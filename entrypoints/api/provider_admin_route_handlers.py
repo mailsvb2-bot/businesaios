@@ -353,6 +353,11 @@ class ProviderAdminRouteHandlers:
             from application.business_flows.event_consent import validate_approved_campaign
             validate_approved_campaign(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload,
                                        completion['event_campaign'], decision=decision)
+        event_notice = completion.get('event_notice')
+        _reject(getattr(decision, 'action', '') == 'event_series@v1' and archived_payload.get('op') == 'pub_notices' and event_notice is None, 'event_notice_approval_context_missing')
+        if event_notice is not None:
+            from application.business_flows.event_notifications import validate_approved_event_notice
+            validate_approved_event_notice(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload, event_notice, decision=decision)
         booking_action = getattr(decision, 'action', '') == 'bookings@v1'
         customer_reply = completion.get('program_customer_reply')
         if customer_reply is not None:

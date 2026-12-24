@@ -51,7 +51,7 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
         "visual_publish", "brand", "studio", "studio_note", "gen", "email_connect", "email_verify", "email_test", "adproject", "event_ads",
         series="preview", series_text="text", series_reset="reset", send_series="dispatch",
         new_event="wizard_start", event_place="place", event_create="pub_create", event_live="pub_live", events="pub_list",
-        event_message="pub_message", event_send="pub_send", event_limits="pub_limits", event_offer_set="pub_set_offer",
+        event_message="pub_message", event_send="pub_send", event_limits="pub_limits", event_notices="pub_notices", event_offer_set="pub_set_offer",
         event_room_set="pub_target", event_schedule_view="pub_schedule", event_session_set="pub_session_set", event_session_remove="pub_session_remove", event_cancel="pub_cancel",
         event_asset="asset_set", event_asset_show="asset_show", event_asset_send="asset_send",
         event_visual_prep="stage_visual", event_content="content_mode", ad_spend_prepare="spend_prepare",

@@ -145,7 +145,7 @@ class ProviderLiveSyncRuntime:
             if not quota.allowed:
                 return finish('connector_quota_exceeded', metadata={**base_metadata, 'connector_quota': quota_evidence})
         if _approval_completion_context and (denied := validate_delivery_context(self.customer_event_store, self.programs, tenant_id, business_id, provider.provider_key,
-                caller_payload, _approval_completion_context, ("sales_followup", "event_campaign", "booking_reminder", "booking_notice", "program_lesson", "program_customer_reply", "event_participant_room"))):
+                caller_payload, _approval_completion_context, ("sales_followup", "event_campaign", "event_notice", "booking_reminder", "booking_notice", "program_lesson", "program_customer_reply", "event_participant_room"))):
             return finish(denied[0], metadata={"parsed_response": {"delivery_state": "not_attempted"}, **guard})
         transport_started = perf_counter()
         try:

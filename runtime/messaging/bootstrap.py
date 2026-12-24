@@ -92,7 +92,7 @@ class _NativeProviderQueueAdapter:
         followup = (msg.track_payload or {}).get("_sales_followup")
         if self.channel in {"telegram", "vk", "max"} and isinstance(followup, Mapping):
             completion_context = {"sales_followup": {**followup, "delivery_key": msg.delivery_key, "recipient": msg.user_id}}
-        for key in ("event_campaign", "booking_reminder", "booking_notice", "program_lesson", "program_customer_reply", "event_participant_room"):
+        for key in ("event_campaign", "event_notice", "booking_reminder", "booking_notice", "program_lesson", "program_customer_reply", "event_participant_room"):
             context_value = (msg.track_payload or {}).get("_provider_"+key if key.startswith("booking_") else "_"+key)
             if context_value is not None:
                 if (key not in {"program_lesson", "program_customer_reply", "event_participant_room"} and self.channel not in {"vk", "max"}) or not isinstance(context_value, Mapping) or not context_value or completion_context:

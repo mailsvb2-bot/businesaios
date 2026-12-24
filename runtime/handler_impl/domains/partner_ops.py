@@ -127,20 +127,59 @@ def partner_referral_link(text):
 
 
 def _partner_growth(pt, op, arg, tenant_id, known, facts):
-    """Partner campaigns (discovery provider not connected: preparation only) and confirmed referral results."""
+    """Confirmed referral results."""
 
     try:
-        if op == "campaign":  # Название | N
-            name, _, n = arg.partition("|")
-            ch = pt.start_campaign(name, int(n.strip() or 50), today=datetime.now(UTC).date().isoformat())
-            return (f"🤝 Кампания «{ch['name']}» (цель {ch['target_count']}) сохранена. Поиск партнёров "
-                    "не подключён: добавляйте кандидатов /partner_add — никому ничего не отправляется."), ch
         tok, _, key = arg.partition(" ")  # ref_TOKEN ключ_результата
         ch = pt.record_referral_result(known, facts, tenant_id, tok, key)
         return ("✅ Результат партнёра учтён." if ch else "ℹ️ Этот результат уже учтён."), ch
     except (ValueError, LookupError) as exc:
         return f"🤝 Не получилось: {exc}", None
 
+
+
+_SEARCH_REFUSALS = {
+    "disabled": "Поиск партнёров выключен (BAI_PARTNER_DISCOVERY_ENABLED)",
+    "credential_missing": "Нет ключа ВКонтакте: подключите сообщество или задайте BAI_VK_SEARCH_ACCESS_TOKEN",
+    "vk_5": "ВКонтакте не принял ключ", "vk_15": "ВКонтакте не разрешает поиск этому ключу",
+    "vk_27": "Ключ сообщества не подходит для поиска: нужен ключ пользователя (BAI_VK_SEARCH_ACCESS_TOKEN)",
+}
+
+
+def _partner_campaign(arg, facts, known, body, effects, env, *, event_store, tenant_id, business_id, send):
+    """/partner_campaign Название | N | слова: search, scoring and a prepared offer per candidate. Nobody is contacted."""
+    from application.business_flows import catalog as cg
+
+    name, n, words = (x.strip() for x in (arg.split("|") + ["", ""])[:3])
+    started = pt.start_campaign(name, int(n) if n.isdigit() else 50, today=datetime.now(UTC).date().isoformat())
+    profile = cg.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=business_id or None))
+    offerings = [x.title for x in profile.offerings.values()]
+
+    def discover(terms, limit):
+        search = getattr(effects, "discover_partners", None)
+        if search is None:
+            raise LookupError("Поиск партнёров не подключён в этом исполнителе")
+        out = search(decision_id=str(env.decision.decision_id), correlation_id=str(env.decision.correlation_id), tenant_id=tenant_id,
+                                        business_id=business_id or tenant_id, user_id=str(body["user_id"]), terms=terms, limit=limit)
+        if not out.get("ok"):
+            raise LookupError(_SEARCH_REFUSALS.get(out.get("reason"), "ВКонтакте сейчас не отвечает"))
+        return [f"{' '.join(x['name'].replace('|', ' ').split())} | {', '.join([*x['terms'], 'vk'])} | | public | {x['url']}" for x in out["items"]]
+
+    try:
+        found = pt.run_campaign([*facts, started], started["campaign_id"], discover, goal_terms=[w.strip() for w in words.split(",") if w.strip()],
+                                activity=profile.activity, offerings=offerings, business=profile.activity or "наш проект", min_fit=30.0)
+    except LookupError as exc:
+        return send(f"🤝 Кампания «{started['name']}» (цель {started['target_count']}) сохранена. {exc}. Кандидатов можно добавить вручную: /partner_add", started)
+    fresh = {f["partner_id"]: f for f in found if f["step"] == "partner_added" and f["partner_id"] not in known}
+    packs = {f["partner_id"] for f in facts if f.get("step") == "partner_pack_prepared"}
+    for fact in (started, *fresh.values(), *(f for f in found if f["step"] == "partner_pack_prepared" and f["partner_id"] not in packs)):
+        saved = effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id, user_id=str(body["user_id"]),
+                                    event_type="partners@v1", payload={**fact, "tenant_id": tenant_id, "user_id": str(body["user_id"]), "business_id": business_id})
+        if not (saved or {}).get("ok"):
+            return send("⚠️ Не все найденные партнёры сохранены. Повторите команду: сохранённые не задвоятся.", None)
+    rows = "\n".join(f"• {f['name']} [{pid}] {f['contact']}" for pid, f in list(fresh.items())[:15])
+    return send(f"🤝 Кампания «{started['name']}»: новых кандидатов — {len(fresh)}.\n{rows or 'Новых подходящих сообществ нет.'}\n\n"
+                "Для каждого подготовлено предложение: /partner_pitch ID. Никому ничего не отправлено.", None)
 
 
 def partner_ai_draft(arg, known, settings, body, effects, env, *, send):
@@ -373,8 +412,14 @@ def handle_partners(payload, effects, env, *, event_store, send_tracked, flow_se
                 event_payload=change, reply_markup=markup,
             ),
         )
-    if op in {"campaign", "ref_result"}:
-        if scope and op == "ref_result":
+    if op == "campaign":
+        try:
+            return _partner_campaign(arg, facts, known, body, effects, env, event_store=event_store, tenant_id=tenant_id, business_id=scope or "",
+                                     send=partial(flow_send, "partners@v1", body, effects, env))
+        except ValueError as exc:
+            return send_tracked(body, effects, env, text=f"🤝 Не получилось: {exc}", event_type=None, event_payload=None)
+    if op == "ref_result":
+        if scope:
             return send_tracked(body, effects, env, text="Результат считается только по фактически подтверждённой записи.", event_type=None, event_payload=None, ok=False)
         text, ch = _partner_growth(pt, op, arg, tenant_id, known, facts)
         return send_tracked(body, effects, env, text=text, event_type="partners@v1" if ch else None, event_payload=ch)

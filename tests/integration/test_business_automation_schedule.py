@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from application.business_flows import (
-    event_consent,  # noqa: F401 - binds the real active_businesses before the fixture replaces it
+    event_consent,  # binds the real active_businesses before the fixture replaces it
 )
 from application.business_flows.projection import flow_payloads
 from contracts.action_budget import AUTOMATION_POLICY_ID
@@ -103,6 +103,31 @@ def test_booking_reminder_goes_out_once_without_messages_to_the_owner(world):
     assert world.tick() == 1 and world.tick(1) == 0
     assert [to for to, _ in world.fx.sent] == ["555"]
     assert world.decided == [("bookings@v1", "dispatch", "b")]
+
+
+def test_public_event_reminder_goes_out_once_and_refused_one_is_retried(world, monkeypatch):
+    from datetime import UTC, datetime
+
+    from application.business_flows import event_channels as ec
+    from application.business_flows import public_events as pe
+
+    monkeypatch.setattr(event_consent, "active_businesses", lambda _store, *, tenant_id: {"b": "Студия"})
+    now = datetime.fromtimestamp(NOW / 1000, UTC)
+    created = pe.create_event(title="Урок", starts_at=datetime.fromtimestamp((NOW + 2 * HOUR) / 1000, UTC), timezone_name="UTC", business_id="b", now=now)
+    published = pe.publish(pe.replay([created]), created["event_id"], now=now)
+    reg, _ = pe.register(pe.replay([created, published]), slug=created["slug"], name="Анна", email="a@example.org", consent=True, now=now)
+    linked = {"step": "pub_registration_customer", "registration_id": reg["registration_id"], "customer_id": "c1"}
+    tokens, issued = ec.issue_for_registration(pe.replay([created, published, reg, linked]), reg["registration_id"], now_ms=NOW)
+    verified = ec.consume([issued], {}, token=tokens["telegram"], platform="telegram", external_subject="555", now_ms=NOW,
+                          registrations=pe.replay([created, published, reg, linked]).registrations)
+    for fact in (created, published, reg, linked, issued, verified):
+        world.store.add("event_series@v1", fact)
+    world.fx.fail = True
+    assert world.tick() == 0
+    world.fx.fail = False
+    assert [world.tick(2), world.tick(2)] == [1, 0]
+    assert set(world.decided) == {("event_series@v1", "pub_notices", "b")} and [to for to, _ in world.fx.sent] == ["555", "555"]
+    assert [p["state"] for p in flow_payloads(world.store, tenant_id="t", event_type="event_series@v1") if p["step"] == "event_notice"] == ["sent"]
 
 
 def test_off_by_default_and_silent_without_an_owner(world, monkeypatch):

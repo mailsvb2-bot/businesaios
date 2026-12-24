@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from core.growth.ads.creative.prompting import render_pack_idempotency_key, scene_from_text, scene_key_elements
@@ -15,7 +16,7 @@ from runtime._internal.effects_domains.visual_creative_gateway import (
 )
 from runtime._internal.effects_tenant import assert_event_log_tenant
 from runtime.observability.error_handling import swallow
-from runtime.platform.config.env_flags import env_bool, env_int
+from runtime.platform.config.env_flags import env_bool, env_int, env_str
 from runtime.security.runtime_asserts import assert_called_from_executor
 
 
@@ -31,6 +32,7 @@ def _visual_identity(*, decision_id: str, correlation_id: str, user_id: str) -> 
     return values  # type: ignore[return-value]
 
 
+PARTNER_DISCOVERY_ENV = "BAI_PARTNER_DISCOVERY_ENABLED"  # search of public VK communities: off by default
 EMAIL_ENV = "BAI_EMAIL_EFFECTS_ENABLED"  # business mailbox: off by default
 VIDEO_ENV = "BAI_VIDEO_GENERATION_ENABLED"  # video generation: off by default (dry run, no provider call)
 VIDEO_PROVIDER_ALLOW = frozenset({"", "yandexart_motion"})  # Russian providers only; foreign ones are refused
@@ -80,6 +82,53 @@ class MarketingEffectsMixin:
         self._visual_tenant(tenant_id, "discover_visual_brand")
         _visual_identity(decision_id=decision_id, correlation_id=correlation_id, user_id=user_id)
         return brand_page(url, business_id=business_id, current=current)
+
+    def discover_partners(self, *, tenant_id, business_id, user_id, decision_id, correlation_id, terms, limit):
+        """Read-only search of public VK communities with the business's own key. Nobody is contacted."""
+        from runtime._internal.http_transport import form_urlencode, sync_request
+        from security.secret_contract import SecretRef
+        from security.secret_vault import build_default_secret_vault
+
+        assert_called_from_executor()
+        tenant = self._visual_tenant(tenant_id, "discover_partners")
+        decision, correlation, user = _visual_identity(decision_id=decision_id, correlation_id=correlation_id, user_id=user_id)
+        words, limit = [str(t).strip()[:80] for t in terms if str(t).strip()][:8], int(limit)
+        if not words or not str(business_id) or not 1 <= limit <= 500:
+            raise ValueError("partner_discovery_query_invalid")
+
+        def finish(ok, reason="", items=()):
+            self.event_log.emit(event_type="partner_discovery", source="runtime_effects", user_id=user, decision_id=decision, correlation_id=correlation,
+                                payload={"tenant_id": tenant, "business_id": str(business_id), "ok": ok, "reason": reason, "found": len(items)})
+            return {"ok": ok, "reason": reason, "items": list(items)}
+
+        if not env_bool(PARTNER_DISCOVERY_ENV, False):
+            return finish(False, "disabled")
+        token = env_str("BAI_VK_SEARCH_ACCESS_TOKEN", "").strip()
+        if not token:
+            try:
+                token = build_default_secret_vault().get(SecretRef(tenant_id=tenant, connector_id="vk_messaging", scope=str(business_id),
+                    secret_name="vk_messaging.access_token")).decode("utf-8").strip()
+            except (KeyError, ValueError, OSError):
+                token = ""
+        if not token:
+            return finish(False, "credential_missing")
+        found: dict[str, dict[str, Any]] = {}
+        for term in words:
+            out = sync_request(method="POST", url="https://api.vk.com/method/groups.search", timeout_s=10.0,
+                               headers={"Content-Type": "application/x-www-form-urlencoded"},
+                               body=form_urlencode({"q": term, "count": min(100, limit // len(words) + 1), "access_token": token, "v": "5.199"}))
+            try:
+                answer = json.loads(out.text) if out.status == 200 else {}
+                if error := answer.get("error"):
+                    return finish(False, f"vk_{int(error['error_code'])}")
+                rows = answer["response"]["items"]
+            except (AttributeError, KeyError, TypeError, ValueError):
+                return finish(False, "provider_unavailable")
+            for row in rows:
+                name, slug = " ".join(str(row.get("name") or "").split()), str(row.get("screen_name") or "") or f"club{row.get('id')}"
+                if name and slug != "clubNone":
+                    found.setdefault(slug, {"name": name[:120], "url": f"https://vk.com/{slug}", "terms": []})["terms"].append(term)
+        return finish(True, items=list(found.values())[:limit])
 
     def generate_visual_creative(self, *, decision_id: str, correlation_id: str, tenant_id: str, user_id: str, kind: str, prompt: str, country_code: str = "", preferred_provider: str = "", aspect_ratio: str = "1:1", duration_seconds: int = 5, negative_prompt: str = "", reference_url: str = "", brand_context: str = "", wait_seconds: int = 0, visual_direction: dict[str, Any] | None = None, seed: int | None = None, variants: int = 1, overlay: dict[str, Any] | None = None, frozen_prompt: bool = False) -> dict[str, Any]:
         assert_called_from_executor()

@@ -31,7 +31,7 @@ from contracts.action_budget import AUTOMATION_POLICY_ID
 from core.admin import roles_read_model as rr
 from runtime.execution.context import current_execution_business_id
 from runtime.handler_impl.core.payloads import require_mapping, required_str
-from runtime.handler_impl.domains import admin_ops, partner_ops, public_event_ops
+from runtime.handler_impl.domains import admin_ops, partner_ops, public_event_ops, user_ops
 from runtime.handler_impl.domains import business_catalog_ops as catalog_ops
 from runtime.handler_impl.domains.ad_spend_ops import _ads
 from runtime.handler_impl.domains.admin_ops import member_businesses, render_admin_analytics
@@ -470,8 +470,8 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
     tenant_id = required_str(body, "tenant_id")
     op, arg = str(body.get("op") or "summary"), str(body.get("arg") or "").strip()
     if op == "account_review":
-        text, ok = admin_ops.native_account_review(event_store, tenant_id=tenant_id, actor_id=required_str(body, "user_id"), arg=arg,
-                                               bound_business_id=current_execution_business_id(), merge=partial(admin_ops.merge_accounts, effects=effects, env=env,
+        text, ok = user_ops.native_account_review(event_store, tenant_id=tenant_id, actor_id=required_str(body, "user_id"), arg=arg,
+                                               bound_business_id=current_execution_business_id(), merge=partial(user_ops.merge_accounts, effects=effects, env=env,
                                                event_store=event_store, tenant_id=tenant_id, operator_id=str(body["user_id"])))
         return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None, ok=ok, reason="" if ok else "account_review_unavailable")
     admin_facts = flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")

@@ -578,7 +578,8 @@ def partner_card(known, op, arg, tenant_id, facts, business_id="", bookings=()):
             text = f"🤝 {partner.name}: {STATUSES[change['status']]}"
         elif op == "pitch":
             business, _, offer = rest.partition("|")
-            pack = pitch(partner, business=business.strip() or "наш проект", offer=offer.strip())
+            prepared = next((f["pack"] for f in reversed(facts) if f.get("step") == "partner_pack_prepared" and f["partner_id"] == partner.partner_id), None)
+            pack = prepared if prepared and not rest.strip() else pitch(partner, business=business.strip() or "наш проект", offer=offer.strip())
             text = f"✉️ {pack['subject']}\n\n{pack['outreach']}\n\n{pack['cta']}\n\nНапоминание: {pack['followup']}\n(Отправляете вы сами.)"
         else:
             token = referral_token(tenant_id, partner.partner_id, business_id)

@@ -133,16 +133,24 @@ def configure_sessions(payloads: list[dict[str, Any]], event_id: str, sessions: 
     return {**fact, "base_revision": ev.schedule_revision, "reschedule_notifications": bool(reschedule_notifications)}
 
 
+def _notice_hint() -> str:
+    from config.env_flags import env_bool
+    if env_bool("BAI_BUSINESS_AUTOMATION_ENABLED", False):
+        return "Участники, подключившие напоминания, получат новое время автоматически."
+    return "Плановые отправки выключены. Разослать новое время вручную — /event_notices"
+
+
 def schedule_editor(history, ev, op, arg, *, now):
     """Owner edits the whole published schedule through the existing session fact."""
     rows = sessions_of(history, ev.event_id) or [dict(starts_at=ev.starts_at, ends_at=None,
                                                     join_url=ev.join_url, provider_key=ev.provider_key)]
+    original = sorted(rows, key=lambda row: pe._dt(row["starts_at"]))
     if op == "pub_schedule":
         hint = (f"Ревизия расписания: {ev.schedule_revision}\n"
                 f"/event_session_set {ev.slug} | {ev.schedule_revision} | номер | ГГГГ-ММ-ДД ЧЧ:ММ | минуты | https://комната или -\n"
                 "Чтобы добавить встречу, укажите следующий номер. "
                 f"Удалить встречу: /event_session_remove {ev.slug} | {ev.schedule_revision} | номер.\n"
-                "Участники увидят обновлённое расписание; автоматические уведомления не настроены.")
+                "Участники увидят обновлённое расписание. " + _notice_hint())
         return live_text(live_snapshot(history, ev.slug)) + "\n" + hint, None
     parts = [x.strip() for x in arg.split("|")]
     if len(parts) != (2 if op == "pub_session_remove" else 5) or parts[0] != str(ev.schedule_revision):
@@ -177,9 +185,10 @@ def schedule_editor(history, ev, op, arg, *, now):
         if end > pe._dt(following["starts_at"]):
             raise ValueError("Встречи пересекаются.")
     change = configure_sessions(history, ev.event_id, [SessionSpec(pe._dt(row["starts_at"]),
-        pe._dt(row["ends_at"]) if row.get("ends_at") else None, row.get("join_url"), row.get("provider_key")) for row in ordered], now=now)
+        pe._dt(row["ends_at"]) if row.get("ends_at") else None, row.get("join_url"), row.get("provider_key")) for row in ordered], now=now,
+        reschedule_notifications=[r["starts_at"] for r in ordered] != [r["starts_at"] for r in original])
     return (f"Расписание сохранено (ревизия {ev.schedule_revision + 1}). "
-            "Регистрации сохранены. Автоматические уведомления не настроены.", change)
+            "Регистрации сохранены. " + (_notice_hint() if change["reschedule_notifications"] else ""), change)
 
 
 def warmup_window(sessions: list[dict[str, Any]], *, timezone_name: str, now: datetime) -> int:

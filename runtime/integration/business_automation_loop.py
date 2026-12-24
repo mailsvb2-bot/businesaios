@@ -16,6 +16,7 @@ from application.business_flows import ad_spend_guard as sg
 from application.business_flows import admin as ad
 from application.business_flows import automation_policy as ap
 from application.business_flows import bookings as bk
+from application.business_flows import event_notifications as en
 from application.business_flows import event_series as es
 from application.business_flows import sales as sl
 from application.business_flows import sales_ai as sa
@@ -52,6 +53,9 @@ def due_jobs(event_store: Any, *, tenant_id: str, business_id: str, now_ms: int)
         yield {"action": "event_series@v1", "op": "spend_guard"}
     elif sg.due_operation(sg.ops_replay(series), datetime.fromtimestamp(now_ms / 1000, tz=UTC)):
         yield {"action": "event_series@v1", "op": "spend_process"}
+    if notices := en.due_event_notices(series, business_id=business_id,
+                                       now=datetime.fromtimestamp(now_ms / 1000, tz=UTC)):
+        yield {"action": "event_series@v1", "op": "pub_notices", "key": stable_id("due", *[n["key"] for n in notices])}
     if scoped:
         booked = bookings_facts(facts("bookings@v1", None), business_id=business_id)
         slots = bk.replay(booked)

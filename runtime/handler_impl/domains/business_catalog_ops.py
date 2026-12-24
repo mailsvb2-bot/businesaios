@@ -7,15 +7,19 @@ from application.business_flows import ad_media as _ad_media
 from application.business_flows import admin as ad
 from application.business_flows import bookings as bk
 from application.business_flows import catalog as cg
+from application.business_flows import creative_winner as cw
 from application.business_flows import event_channels as ec
+from application.business_flows import event_landing as el
 from application.business_flows import event_notifications as en
 from application.business_flows import event_schedule_edit as ese
+from application.business_flows import event_series as es
 from application.business_flows import native_channels as nc
 from application.business_flows import owner_panels as op_
 from application.business_flows import projection
 from application.business_flows import promotions as pm
 from application.business_flows import sales as sl
 from application.business_flows import sales_ai as sa
+from application.business_flows import visual_creatives as vc
 from application.organization.registry import OrganizationRegistry, active_businesses, business_organization
 from runtime.messaging_policy_alert_subscriptions.settings_key import SETTING_KEY
 from runtime.messaging_policy_alert_subscriptions.settings_value_builder import canonical_alert_subscriptions_value
@@ -156,7 +160,6 @@ def _program_lesson_complete(body, env, *, event_store, idempotency_path, arg):
 
 def _creatives_text(arg):
     """/ad_creatives [bookings|won] ; variant:job:bps:leads:bookings:won ; ... -> one bounded advisory step."""
-    from application.business_flows import creative_winner as cw
     parts = [p.strip() for p in arg.split(";") if p.strip()]
     metric = parts.pop(0) if parts and parts[0] in cw.CREATIVE_METRICS else "bookings"
     keys = ("variant_id", "publication_job_id", "allocation_bps", "leads", "bookings", "won")
@@ -373,7 +376,6 @@ PANEL_OPS = frozenset({"announce", "event_promo", "attention", "ad_channels", "a
 
 
 def _owner_journey(bk, slots, *, tenant_id, event_store, business_id="", now):
-    from application.business_flows import event_series as es
     from application.business_flows.retention import confirmed_return_customers
 
     def rows(t):
@@ -603,7 +605,6 @@ def _trials(op, arg, facts, flows=None):
     import time
 
     from application.business_flows import creative_trials as ct
-    from application.business_flows import creative_winner as cw
     from application.business_flows import promotion_attribution as pa
 
     trials, now = ct.replay(facts), int(time.time() * 1000)
@@ -664,8 +665,6 @@ def _revenue_text(op, arg, now, timed):
 
 def _visual(body, effects, env, facts, arg, done, *, now_ms: int = 0, event_store=None):
     """/visual Название [| стиль [| формат]] or /visual Название | style x: YandexART via executor."""
-    from application.business_flows import event_landing as el
-    from application.business_flows import visual_creatives as vc
 
     title, cmd, val = vc.parse_command(arg)
     st = vc.replay(facts("event_series@v1"))
@@ -728,8 +727,6 @@ _ad_media.register_media_provider("yandexart", _yandexart_media_adapter)
 
 def _visual_publish(body, facts, arg, done):
     """Separate explicit owner confirmation, never a side effect of generation."""
-    from application.business_flows import event_series as es
-    from application.business_flows import visual_creatives as vc
 
     if not _ad_media.media_gen_enabled(_ad_media.media_gen_operator_env(env_str)):
         return done("🔒 Публикация сгенерированных изображений выключена оператором.")
@@ -909,7 +906,6 @@ def notification_preferences(*, settings_gateway, tenant_id: str, user_id: str, 
 
 def _landing(body, effects, env, facts, slots, arg, done, *, tz):
     """/landing Название [| раздел | текст | theme x | publish | reset | ai] over event_series@v1 facts."""
-    from application.business_flows import event_landing as el
 
     parts = [x.strip() for x in arg.split("|")]
     title, cmd = parts[0], (parts[1].casefold() if len(parts) > 1 else "")
