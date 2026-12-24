@@ -10,6 +10,29 @@ from runtime.handler_impl.core.payloads import (
 from runtime.handlers.delivery_contract import delivery_kwargs
 
 
+class _OwnerChat:
+    """Text model of the executor for owner drafts. Its answer is only a draft: the owner reads and confirms it."""
+
+    def __init__(self, body, effects, env):
+        self._body, self._effects, self._env = body, effects, env
+
+    def chat(self, messages, *, temperature: float = 0.0, max_tokens: int = 0) -> str | None:
+        by_role = {m["role"]: m["content"] for m in messages}
+        out = self._effects.marketing_llm_complete(
+            decision_id=str(self._env.decision.decision_id), correlation_id=str(self._env.decision.correlation_id),
+            admin_id=str(self._body.get("user_id") or "owner"), system=by_role["system"], user=by_role["user"])
+        return str(out.get("text") or "") if isinstance(out, dict) and out.get("ok") else None
+
+
+def owner_chat(body, effects, env) -> _OwnerChat | None:
+    """Only the Russian providers receive owner texts; without one the deterministic draft is used."""
+    from application.business_flows.sales_ai import RUSSIAN_PROVIDERS
+    from config.env_flags import env_str
+
+    provider = env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
+    return _OwnerChat(body, effects, env) if provider in RUSSIAN_PROVIDERS and hasattr(effects, "marketing_llm_complete") else None
+
+
 def handle_answer_callback(payload, effects, env):
     payload = require_mapping(payload or {})
     user_id = required_str(

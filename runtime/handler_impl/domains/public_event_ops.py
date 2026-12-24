@@ -13,12 +13,13 @@ from types import SimpleNamespace
 from typing import Any
 
 from application.business_flows import ad_media as am
+from application.business_flows import admin as ad
 from application.business_flows import event_series as es
 from application.business_flows import visual_creatives as vc
 
 LOGGER = logging.getLogger(__name__)
 
-OWNER_EVENTS = frozenset({"pub_set_offer", "pub_limits", "pub_message", "pub_send", "pub_notices", "pub_create", "pub_list", "pub_live", "pub_target", "pub_schedule", "pub_session_set", "pub_session_remove", "pub_cancel", "pub_cancel_yes"})
+OWNER_EVENTS = frozenset({"pub_set_offer", "pub_paid", "pub_limits", "pub_message", "pub_send", "pub_notices", "pub_create", "pub_list", "pub_live", "pub_target", "pub_schedule", "pub_session_set", "pub_session_remove", "pub_cancel", "pub_cancel_yes"})
 PUB_OPS = OWNER_EVENTS | {"pub_offer", "pub_offers", "pub_allow", "pub_revoke", "pub_register", "pub_links", "pub_verify", "pub_room", "pub_leave", "pub_leave_yes"}
 # Real ad spend, business retirement and video: every op is owner-only (route flag) and OFF by default (dry run + event).
 SPEND_OPS = frozenset({"spend_sync", "spend_prepare", "spend_consent", "spend_launch", "spend_stop", "spend_status", "spend_process", "spend_guard",
@@ -202,6 +203,9 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
         if op == "pub_set_offer":
             change = pe.set_offer(ev, target)
             return done("Ссылка на предложение обновлена." if change["offer_url"] else "Предложение убрано.", change)
+        if op == "pub_paid":  # slug | payment reference from /pay
+            text, fs = consent.event_payment(payloads, ev, ad.replay(facts("business_admin@v1")).payments, target, now=now)
+            return done(text, {"step": "batch", "facts": fs} if fs else None)
         if op in {"pub_message", "pub_send"}:
             return _campaign(ev, op, target.strip(), payloads, now_ms, effects, env, tenant_id, facts, done, authorized)
         if op == "pub_target":
@@ -211,6 +215,7 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
         if op == "pub_live":
             from application.public_site.event_landing_registry import web_funnel
             text, rows = eo.owner_screen(payloads, ev, consent.funnel(payloads, ev.event_id))
+            text += consent.sources_text(payloads, ev.event_id, business_id=business)
             web = web_funnel(event_store, tenant_id, business, ev.event_id, webinar_only=True)
             if web["active"] or web["cancelled"]:
                 text += (f"\nЗаявки с сайта — {web['active']}, отменено — {web['cancelled']}. "
@@ -821,7 +826,9 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
                 if not arg.partition(" ")[2].strip():
                     raise ValueError("Добавьте уточнение после номера заявки")
                 arg = "@note " + arg
-            return put(*vc.studio_screen(payloads, member, business, arg, now_ms))
+            from runtime.handler_impl.domains.user_ops import owner_chat
+
+            return put(*vc.studio_screen(payloads, member, business, arg, now_ms, owner_chat(body, effects, env)))
         if op == "brand":
             def discover_site(**kwargs):
                 return effects.discover_visual_brand(**_ids(body, env), user_id=member, business_id=business, **kwargs)

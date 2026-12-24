@@ -9,15 +9,16 @@ executor drops not-started commercial dispatches. This module sends nothing.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from application.business_flows import admin as ad
 from application.business_flows import public_events as pe
 from application.business_flows.event_channels import PLATFORMS
 from application.business_flows.event_series import expand
-from application.business_flows.projection import flow_payloads
+from application.business_flows.projection import flow_payloads, stable_id
 from application.organization.registry import active_businesses
 from core.admin import roles_read_model as rr
 from core.users.roles import permissions_for
@@ -454,6 +455,45 @@ class Roas:
     @property
     def profit_after_ad_spend_minor(self) -> int:
         return self.revenue_minor - self.spend_minor
+
+
+def sources_text(payloads: list[dict[str, Any]], event_id: str, *, business_id: str) -> str:
+    """Where participants came from; return on ads only against spend the cabinet confirmed for that very campaign."""
+    from application.business_flows import ad_spend_guard as sg
+
+    payloads, lines = expand(payloads), []
+    for acq in acquisition_breakdown(payloads, event_id)[:5]:
+        f = acq.funnel
+        line = f"• {acq.source}{f' / {acq.campaign_ref}' if acq.campaign_ref else ''}: регистраций {f.registered}, оплат {f.paid}"
+        if acq.campaign_ref:
+            spend = sg.confirmed_spend([p for p in payloads if p.get("step") != sg.SPEND_OBSERVED
+                                        or str(p["external_campaign_id"]) == acq.campaign_ref], business_id=business_id)
+            totals = spend.get("totals_minor") or {}
+            if spend["status"] == "confirmed" and len(totals) == 1:
+                (currency, minor), = totals.items()
+                roas = event_roas(acq, spend_minor=minor, currency=currency)
+                line += f", расход {ad.money(minor, currency)}, выручка {ad.money(roas.revenue_minor, currency)}" + (
+                    f", возврат {roas.roas:.2f}" if roas.roas is not None else "")
+        lines.append(line)
+    return "\nОткуда пришли\n" + "\n".join(lines) if lines else ""
+
+
+def event_payment(payloads: list[dict[str, Any]], ev: Any, payments: Mapping[str, Any], reference: str, *,
+                  now: datetime) -> tuple[str, list[dict[str, Any]]]:
+    """Attribute a payment the owner already recorded (/pay) to its customer's registration; offers to them stop."""
+    payloads, ref = expand(payloads), str(reference or "").strip()
+    pay = payments.get(stable_id("pay", ref.casefold()))
+    if pay is None or not pay.customer_id or not pay.remaining_minor:
+        return "Сначала запишите оплату с клиентом: /pay Предложение | 1500 RUB | номер платежа | id клиента", []
+    regs = [r for r in pe.replay(payloads).registrations.values()
+            if r.event_id == ev.event_id and r.status == "registered" and r.customer_id == pay.customer_id]
+    if len(regs) != 1:
+        return "У этого клиента нет активной регистрации на событие.", []
+    facts = link_verified_payment(payloads, event_id=ev.event_id, registration_id=regs[0].registration_id,
+                                  payment_ref=pay.payment_id, amount_minor=pay.remaining_minor, currency=pay.currency, occurred_at=now)
+    if not any(f["step"] == "event_payment_linked" for f in facts):
+        return "ℹ️ Эта оплата уже учтена.", []
+    return "✅ Оплата учтена. Предложения этому участнику больше не отправляются.", facts
 
 
 def event_roas(acq: AcquisitionSlice, *, spend_minor: int, currency: str) -> Roas:

@@ -409,7 +409,7 @@ def _panels(done, *a, **kw):
         return done(f"📊 Не получилось: {exc}", None)
 
 
-def _panel(done, bk, op, arg, now, slots, facts, *, tenant_id, event_store, business_id="", tz):
+def _panel(done, bk, op, arg, now, slots, facts, *, tenant_id, event_store, business_id="", tz, chat=None):
     from runtime.ads.connector_wiring import ad_connections_enabled, yandex_direct_configured
 
     ready = ad_connections_enabled() and yandex_direct_configured()
@@ -430,7 +430,9 @@ def _panel(done, bk, op, arg, now, slots, facts, *, tenant_id, event_store, busi
         raise ValueError("укажите номер из /schedule")
     slot, camps = live[int(n) - 1], pm.replay(facts)
     if op == "announce":
-        return done(op_.announcement(slot, slots, camps, description=rest, tz=tz), None)
+        ai, _, about = rest.partition(" ")
+        wanted = ai.casefold() in {"ии", "ai"}
+        return done(op_.announcement(slot, slots, camps, description=about if wanted else rest, tz=tz, client=chat() if wanted and chat else None), None)
     return done(op_.promotion_text(op_.promotion_snapshot(slot, slots, camps)), None)
 
 

@@ -719,3 +719,72 @@ def test_registration_does_not_confirm_when_store_returns_ok_without_readback(fl
                             arg=f'{slug} | Анна | anna@example.org')
     assert not result['ok'] and 'не сохранена' in text and not calls
     assert not _facts(flow, 'pub_registration')
+
+
+def test_recorded_payment_counts_for_the_event_once_and_sources_are_shown(flow) -> None:
+    from runtime.handler_impl.domains.business_flow_ops import handle_business_admin
+
+    flow.effects.ensure_customer_identity = lambda **kw: {"ok": True, "customer_id": "cus_1"}
+    _run(flow, "pub_create", "Вебинар | 2027-02-01 19:00 | Europe/Moscow")
+    slug = _slug(flow)
+    _run(flow, "pub_register", f"{slug} | Анна | anna@example.com")
+    assert "Сначала запишите оплату" in _run(flow, "pub_paid", f"{slug} | P-1")
+    flow.run(handle_business_admin, op="pay", arg="Курс | 1500 RUB | P-1 | cus_1")
+    flow.run(handle_business_admin, op="pay", arg="Курс | 900 RUB | P-2 | cus_other")
+    assert "нет активной регистрации" in _run(flow, "pub_paid", f"{slug} | P-2")
+    assert "Оплата учтена" in _run(flow, "pub_paid", f"{slug} | P-1")
+    assert "уже учтена" in _run(flow, "pub_paid", f"{slug} | P-1")
+    screen = _run(flow, "pub_live", slug)
+    assert "Оплат — 1." in screen and "Откуда пришли" in screen and "регистраций 1, оплат 1" in screen
+
+
+class _Llm:
+    def __init__(self, answer):
+        self.answer, self.calls = answer, []
+
+    def __call__(self, **kw):
+        self.calls.append(kw)
+        return {"ok": True, "text": self.answer}
+
+
+def _studio(flow, monkeypatch):
+    monkeypatch.setattr("runtime.handler_impl.domains.admin_ops.member_businesses", lambda *a, **kw: {"b1": "Студия"})
+    monkeypatch.setattr("application.business_flows.event_consent.organizer_allowed", lambda *a: True)
+
+    def run(op, arg):
+        text = flow.run(partial(handle_event_series, now_ms=NOW), op=op, arg=arg, business_id="b1")[1]
+        return text, [b["callback_data"] for row in flow.effects.sent[-1]["reply_markup"]["inline_keyboard"] for b in row]
+    return run
+
+
+def test_studio_ideas_ask_the_model_once_and_stay_with_the_draft(flow, monkeypatch) -> None:
+    import json
+
+    from application.business_flows import visual_creatives as vc
+    from application.business_flows.event_series import expand
+    from application.business_flows.visual_scene import COMPOSITION_ORDER
+
+    run = _studio(flow, monkeypatch)
+    llm = flow.effects.marketing_llm_complete = _Llm(json.dumps({"variants": [
+        {"title": f"Идея {i}", "description": f"Описание {i}", "direction": f"Warm window light number {i}", "composition": c}
+        for i, c in enumerate(COMPOSITION_ORDER, 1)]}))
+
+    def press(key, buttons):
+        action, _, rid = next(b for b in buttons if b.startswith(f"cps:{key}:"))[4:].partition(":")
+        return run("studio", f"@{action} {rid}")
+
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    _, buttons = run("studio", "Бариста наливает кофе у окна")
+    text, buttons = press("ideas", buttons)
+    assert "ИИ сейчас недоступен" in text and llm.calls == []  # owner texts go to Russian providers only
+    monkeypatch.setenv("LLM_PROVIDER", "yandexgpt")
+    _, buttons = press("edit", buttons)
+    text, buttons = press("ideas", buttons)
+    assert "Идеи предложил ИИ" in text and len(llm.calls) == 1
+    text, buttons = press("v3", buttons)
+    assert "Идея 3" in text
+    _, buttons = press("ideas", buttons)
+    assert len(llm.calls) == 1  # kept with the draft
+    ledger = vc.gen_replay(expand([e["payload"] for e in flow.store.events if e["event_type"] == "event_series@v1"]))
+    prompt = json.loads(vc.gen_active(ledger, "u1").provider_payload_json)["brief"]["prompt"]
+    assert "Warm window light number 3" in prompt and prompt.startswith("Бариста наливает кофе у окна")

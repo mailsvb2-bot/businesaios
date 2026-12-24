@@ -163,7 +163,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
                     user_id=customer_id, platform=str(body.get("platform") or channel), tz=tz)
             if op in catalog_ops.PANEL_OPS:
                 return catalog_ops._panels( lambda text, _ch: done(text), bk, op, arg, now, slots, facts, tenant_id=tenant_id, event_store=event_store, business_id=str(body.get("business_id") or ""), tz=tz,
-                )
+                    chat=partial(user_ops.owner_chat, body, effects, env))
             return catalog_ops._events(done, partial(_participant_send, body, effects, env),
                 bk, op, arg, now, slots, tz=tz)
         except ValueError as exc:

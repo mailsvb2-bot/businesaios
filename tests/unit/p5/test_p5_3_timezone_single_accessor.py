@@ -101,6 +101,7 @@ SOURCE_ALLOW = {
     "adapters/api/fastapi/public_site_routes.py": "settings request field, redirected to the owner when canonical",
     "application/business_flows/public_events.py": "an event's OWN timezone (event data, not the business timezone)",
     "application/business_flows/donor_import.py": "an imported event's OWN timezone (event data)",
+    "application/business_flows/event_notifications.py": "an event's OWN timezone (event data)",
     "application/business_flows/event_owner_flow.py": "an event's OWN timezone (event data)",
     "application/public_site/landing_content.py": "an event's OWN timezone (event data)",
     "runtime/messaging_ingress.py": "the inbound message's own timezone field (sender, not business)",
