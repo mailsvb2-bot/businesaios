@@ -80,6 +80,20 @@ def tenant_owner(event_store: Any, *, tenant_id: str, user_id: str) -> bool:
     return is_tenant_owner(event_store, tenant_id=tenant_id, user_id=user_id, is_platform_admin=platform_admin(user_id))
 
 
+def automation_actor(event_store: Any, *, tenant_id: str, business_id: str = "") -> str:
+    """Whose current rights a scheduled job uses: the business owner, then a tenant owner, then the platform admin.
+
+    Deterministic, and empty when nobody holds an owner role: the schedule then does nothing."""
+    from config.env_flags import env_csv
+
+    grants = role_grants(event_store, tenant_id=tenant_id)
+    for role in ("owner", "admin"):
+        for scope in (business_id, "") if business_id else ("",):
+            if holders := sorted(user for user, held in grants.items() if held.get((role, scope))):
+                return holders[0]
+    return next(iter([*env_csv("ADMIN_USER_IDS"), *env_csv("ADMIN_IDS")]), "")
+
+
 def allowed_businesses(event_store: Any, *, tenant_id: str, user_id: str, is_platform_admin: bool,
                        active: dict[str, str]) -> dict[str, str]:
     """P5-5 membership over the one RBAC source (admin_role_set), no second registry.

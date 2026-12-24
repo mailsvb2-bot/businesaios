@@ -11,8 +11,8 @@ from application.business_flows import ad_spend_guard as sg
 from core.policies.telegram.routes.business_flow_routes import BUSINESS_FLOW_COMMANDS
 from interfaces.ads.yandex_direct_spend_control import DirectSpendError, parse_daily_spend
 from reliability.idempotency_store import InMemoryIdempotencyStore
+from runtime.handler_impl.domains.ad_spend_ops import _ExecutorAdProvider
 from runtime.handler_impl.domains.admin_ops import _direct_ad_op
-from runtime.handler_impl.domains.public_event_ops import _ExecutorAdProvider
 from tests.unit.p4.test_p4_1b_direct_executor_chain import BODY, ENV, Effects, ListingTokens
 
 DAY = "2026-12-24"

@@ -27,6 +27,7 @@ from application.business_flows import sales as sl
 from application.business_flows import sales_ai as sa
 from application.organization.registry import active_businesses
 from core.admin import roles_read_model as rr
+from core.policies.offer_outcome_emit_policy import AUTOMATION_POLICY_ID
 from runtime.execution.context import current_execution_business_id
 from runtime.handler_impl.core.payloads import require_mapping, required_str
 from runtime.handler_impl.domains import admin_ops, partner_ops, public_event_ops
@@ -44,6 +45,9 @@ def send_tracked(body, effects, env, *, text: str, event_type: str | None, event
     tenant_id = required_str(body, "tenant_id")
     user_id = to_user_id or required_str(body, "user_id")
     tracked = dict(event_payload or {}) if event_type else None
+    scheduled = getattr(env.decision, "policy_id", "") == AUTOMATION_POLICY_ID
+    if scheduled and to_user_id is None and not (body.get("op") == "spend_guard" and tracked):
+        return admin_ops.quiet_outcome(body, effects, env, event_type, tracked, ok=ok, reason=reason)
     # Answer the button callback once, on the first message of this handler run.
     cbq = body.pop("callback_query_id", None) if isinstance(body, dict) else None
     if tracked is not None:
@@ -82,7 +86,10 @@ def send_tracked(body, effects, env, *, text: str, event_type: str | None, event
         **({"callback_query_id": str(cbq)} if cbq else {}),
         **delivery_kwargs(body),
     )
-    return admin_ops._card_outcome(delivery=delivery, ok=ok, reason=reason)
+    outcome = admin_ops._card_outcome(delivery=delivery, ok=ok, reason=reason)
+    if scheduled:
+        body.setdefault("_scheduled_deliveries", []).append(outcome)
+    return outcome
 
 
 def _flow_send(kind, body, effects, env, text, change=None, markup=None):
@@ -207,6 +214,7 @@ def _participant_send(body, effects, env, text, customer_id, *, event_type=None,
     if not route and customer_id.startswith(("vk:", "max:", "cp:")):
         return {"ok": False, "reason": "booking_recipient_unverified"}
     body = {**body, "callback_query_id": None, "channel_policy": None, "_booking_notice": notice,
+        "_scheduled_deliveries": body.setdefault("_scheduled_deliveries", []),
         **({"channel": route[0], "provider_account_id": route[1], "_booking_native": True} if route else {})}
     return send_tracked(body, effects, env, text=text, event_type=event_type, event_payload=event_payload, to_user_id=route[2] if route else customer_id)
 
@@ -854,40 +862,7 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
     from config.env_flags import env_bool
 
     if op == "legacy_attribute":
-        from application.business_flows.projection import (
-            LEGACY_ATTRIBUTED,
-            legacy_attribution,
-            legacy_quarantine,
-            legacy_quarantine_enabled,
-        )
-        from application.business_flows.projection import flow_payloads as sales_payloads
-        from core.admin.roles_read_model import tenant_owner
-
-        if not legacy_quarantine_enabled() or not business_id:
-            return send_tracked(body, effects, env, text="Миграция лидов отключена или бизнес не выбран.",
-                                event_type=None, event_payload=None)
-        if not tenant_owner(event_store, tenant_id=tenant_id, user_id=str(body.get("user_id") or "")):  # P5-6
-            return send_tracked(body, effects, env, text="Миграцию лидов выполняет только владелец аккаунта.", event_type=None, event_payload=None)
-        if business_id not in active_businesses(event_store, tenant_id=tenant_id):
-            return send_tracked(body, effects, env, text="Недоступный бизнес.",
-                                event_type=None, event_payload=None)
-        lead = arg.removeprefix("claim:") if arg.startswith("claim:") else ""
-        raw = sales_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1")
-        attributions = legacy_attribution(raw)
-        if lead in attributions:
-            return send_tracked(body, effects, env,
-                                text="Лид уже привязан к бизнесу; повторная миграция не выполняется.",
-                                event_type=None, event_payload=None)
-        candidates = {row["lead_id"] for row in legacy_quarantine(raw)}
-        if not lead or lead not in candidates:
-            return send_tracked(body, effects, env, text="Нет такого непривязанного лида.",
-                                event_type=None, event_payload=None)
-        # Existing signed decision/executor event is the migration authority.
-        # Never rewrite or duplicate old events.
-        fact = {"step": LEGACY_ATTRIBUTED, "lead_id": lead, "business_id": business_id,
-                "actor_id": str(body.get("user_id") or "")}
-        return send_tracked(body, effects, env, text="✅ Лид привязан к выбранному бизнесу.",
-                            event_type="sales_pipeline@v1", event_payload=fact)
+        return admin_ops.attribute_legacy_lead(body, event_store, tenant_id, business_id, arg, partial(send_tracked, body, effects, env))
 
     if env_bool("BAI_SALES_BUSINESS_SCOPE_REQUIRED", False):
         choices = active_businesses(event_store, tenant_id=tenant_id) if op == "inbound" else member_businesses(event_store, tenant_id=tenant_id, actor=str(body.get("user_id") or ""))  # P5-5

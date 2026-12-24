@@ -47,7 +47,7 @@ def test_confirmed_spend_uses_only_cabinet_readouts():
 
 
 def test_spend_sync_executor_op_records_readouts_and_is_off_by_default(monkeypatch):
-    from runtime.handler_impl.domains import public_event_ops as ops
+    from runtime.handler_impl.domains import ad_spend_ops as ops
 
     monkeypatch.setenv(g.REPORT_TZ_ENV, "Europe/Moscow")
     monkeypatch.setattr(g, "authorizations_replay", lambda payloads: {"a1": auth()})
@@ -152,7 +152,7 @@ def test_confirmed_spend_separates_accounts_preserves_history_and_never_treats_f
 @pytest.mark.parametrize("bad", [{"spent_today_minor": None}, {"spent_today_minor": True}, {"spent_today_minor": 1.5},
                                   {"report_date": "2026-10-22"}, {"external_account_id": "wrong"}])
 def test_spend_sync_bad_provider_receipt_is_persisted_as_unavailable(monkeypatch, bad):
-    from runtime.handler_impl.domains import public_event_ops as ops
+    from runtime.handler_impl.domains import ad_spend_ops as ops
     monkeypatch.setenv(g.REPORT_TZ_ENV, "Europe/Moscow")
     monkeypatch.setenv("BAI_CONFIRMED_AD_SPEND_ENABLED", "1")
     monkeypatch.setattr(g, "authorizations_replay", lambda payloads: {"a1": auth()})

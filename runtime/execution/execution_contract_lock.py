@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from application.evidence.evidence_verifier import EvidenceVerifier
+from core.policies.offer_outcome_emit_policy import AUTOMATION_POLICY_ID, SCHEDULED_INTERNAL_ONLY
 from runtime.boot.actions_registry import get_spec
 from runtime.execution.dispatcher import offline_effect_noop
 from runtime.execution.evidence_trust import (
@@ -149,6 +150,8 @@ def _build_action_payload(*, env: Any, output: Mapping[str, Any] | None = None) 
     action_name = str(getattr(decision, "action", "") or "")
     decision_id = str(getattr(decision, "decision_id", "") or "")
     category, confirmation_mode = _action_verification_contract(action_name, payload, output)
+    if str(getattr(decision, "policy_id", "") or "") == AUTOMATION_POLICY_ID and _safe_dict(output).get("status") == SCHEDULED_INTERNAL_ONLY:
+        confirmation_mode = "not_required"  # nobody was messaged: external_outcome_verified stays False
     return {
         **payload,
         "action_type": action_name,

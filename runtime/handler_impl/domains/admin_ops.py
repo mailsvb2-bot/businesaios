@@ -5,6 +5,7 @@ from typing import Any
 
 from contracts.action_budget import ADMIN_ANALYTICS_ROUTES
 from core.admin import read_model
+from core.policies.offer_outcome_emit_policy import SCHEDULED_INTERNAL_ONLY
 from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
 from runtime.handler_impl.core.payloads import optional_dict, optional_str, require_mapping, required_str
 from runtime.handlers.delivery_contract import delivery_kwargs
@@ -431,6 +432,57 @@ def _pick_business(send, allowed: dict[str, str], text: str, reason: str):
     rows = [[{"text": f"🏢 {name}"[:60], "callback_data": f"sales:biz:{bid}"[:64]}] for bid, name in list(allowed.items())[:20]]
     return send(text=text if rows else "Нет подключённых бизнесов: создайте бизнес в веб-кабинете.", ok=False,
                 reason=reason if rows else "no_active_business", reply_markup={"inline_keyboard": rows} if rows else None)
+
+
+def quiet_outcome(body, effects, env, event_type, fact, *, ok, reason):
+    """A scheduled run reports through facts; the owner is not messaged every minute (a spend stop is).
+
+    The customer deliveries of the run are its external evidence; without any, the outcome claims nothing external."""
+    if event_type:
+        saved = effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+            user_id=body["user_id"], event_type=event_type, payload={**fact, "tenant_id": body["tenant_id"], "user_id": body["user_id"],
+                                                                     "business_id": str(body.get("business_id") or "")})
+        ok = ok and bool((saved or {}).get("ok"))
+    if attempts := body.get("_scheduled_deliveries"):
+        proven = [x for x in attempts if x.get("ok")]
+        return proven[0] if proven and ok else {"ok": False, "status": "failed", "reason": reason or "scheduled_delivery_unconfirmed"}
+    return {"ok": ok, "status": SCHEDULED_INTERNAL_ONLY if ok else "failed", "reason": reason}
+
+
+def attribute_legacy_lead(body, event_store, tenant_id, business_id, arg, send):
+    """Explicit tenant-owner migration of one unscoped legacy lead into the selected business."""
+    from application.business_flows.projection import (
+        LEGACY_ATTRIBUTED,
+        legacy_attribution,
+        legacy_quarantine,
+        legacy_quarantine_enabled,
+    )
+    from application.business_flows.projection import flow_payloads as sales_payloads
+    from application.organization.registry import active_businesses
+    from core.admin.roles_read_model import tenant_owner
+
+    def say(text):
+        return send(text=text, event_type=None, event_payload=None)
+
+    if not legacy_quarantine_enabled() or not business_id:
+        return say("Миграция лидов отключена или бизнес не выбран.")
+    if not tenant_owner(event_store, tenant_id=tenant_id, user_id=str(body.get("user_id") or "")):  # P5-6
+        return say("Миграцию лидов выполняет только владелец аккаунта.")
+    if business_id not in active_businesses(event_store, tenant_id=tenant_id):
+        return say("Недоступный бизнес.")
+    lead = arg.removeprefix("claim:") if arg.startswith("claim:") else ""
+    raw = sales_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1")
+    attributions = legacy_attribution(raw)
+    if lead in attributions:
+        return say("Лид уже привязан к бизнесу; повторная миграция не выполняется.")
+    candidates = {row["lead_id"] for row in legacy_quarantine(raw)}
+    if not lead or lead not in candidates:
+        return say("Нет такого непривязанного лида.")
+    # Existing signed decision/executor event is the migration authority.
+    # Never rewrite or duplicate old events.
+    fact = {"step": LEGACY_ATTRIBUTED, "lead_id": lead, "business_id": business_id,
+            "actor_id": str(body.get("user_id") or "")}
+    return send(text="✅ Лид привязан к выбранному бизнесу.", event_type="sales_pipeline@v1", event_payload=fact)
 
 
 def _bookings_business_gate(body, effects, env, *, event_store, op, send):

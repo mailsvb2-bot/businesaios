@@ -321,6 +321,7 @@ def _run_longpoll(
     event_log: Any,
     customer_gateway: Any = None,
     read_store: Any = None,
+    automation: Any = None,
 ) -> None:
     _validate_startup(token)
     _start_health_if_enabled(event_log)
@@ -414,6 +415,8 @@ def _run_longpoll(
                     _LOG.exception("customer bot gateway tick failed")
                 if (elapsed_ms := int((time.monotonic() - customer_started) * 1000)) >= 1500:
                     _LOG.warning("telegram customer gateway slow tick_ms=%s", elapsed_ms)
+            if automation is not None:
+                automation.tick()
             if not updates and idle_sleep_s > 0:
                 time.sleep(idle_sleep_s)
         except KeyboardInterrupt:
@@ -482,6 +485,7 @@ def _run_webhook(
     executor: Any,
     event_log: Any,
     read_store: Any = None,
+    automation: Any = None,
 ) -> None:
     from runtime.effects import start_telegram_webhook_server_in_thread
     from runtime.health.server import HealthSnapshot
@@ -539,7 +543,9 @@ def _run_webhook(
     )
     _LOG.info("telegram webhook receiver started")
     while True:
-        time.sleep(max(1, env_int("TELEGRAM_WEBHOOK_IDLE_SLEEP_S", 3600)))
+        if automation is not None:
+            automation.tick()
+        time.sleep(max(1, min(env_int("TELEGRAM_WEBHOOK_IDLE_SLEEP_S", 3600), 15 if automation is not None else 3600)))
 
 def runtime_bootstrap() -> None:
     mark_telegram_token_source()
@@ -570,6 +576,11 @@ def run_telegram(
             "telegram_token_missing_for_longpoll"
         )
 
+    from runtime.integration.business_automation_loop import AUTOMATION_ENV, BusinessAutomationLoop
+    automation = BusinessAutomationLoop(
+        tenant_id=_configured_telegram_tenant_id(), event_store=event_store,
+        run=lambda state: execute_runtime_decision(issuer=core, executor=executor, state=state),
+    ) if event_store is not None and env_bool(AUTOMATION_ENV, False) else None
     if env_bool("TELEGRAM_USE_WEBHOOK", False) or env_bool(
         "TELEGRAM_WEBHOOK_ENABLED",
         False,
@@ -580,6 +591,7 @@ def run_telegram(
             executor=executor,
             event_log=event_log,
             read_store=event_store if event_store is not None else event_log,
+            automation=automation,
         )
         return
     import os
@@ -599,6 +611,7 @@ def run_telegram(
         event_log=event_log,
         customer_gateway=gateway,
         read_store=event_store if event_store is not None else event_log,
+        automation=automation,
     )
 
 

@@ -326,6 +326,8 @@ def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id=""
     if ap.in_quiet_hours(now, tz):
         return done("🌙 Сейчас тихие часы (22:00–08:00), отправка отложена.")
     due, sent, pending = sf.due(st, now_ms=now), 0, 0
+    if arg.startswith("channels="):  # a scheduled run is limited to the channels of the owner's automation policy
+        due = [x for x in due if x.source in arg.removeprefix("channels=").split(",")]
     for x in due:
         result = dispatch(x)
         sent += result == "settled"

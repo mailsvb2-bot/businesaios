@@ -106,7 +106,7 @@ def _register_core_policies(
     admin_ids: tuple[str, ...],
 ) -> None:
     from core.policies.demand_route_policy import DemandRoutePolicyV1
-    from core.policies.offer_outcome_emit_policy import OfferOutcomeEmitPolicyV1
+    from core.policies.offer_outcome_emit_policy import BusinessAutomationPolicyV1, OfferOutcomeEmitPolicyV1
     from core.policies.payments_policies import PaymentsReconcilePolicyV1
     from core.policies.payments_webhook_policy import (
         PaymentsWebhookReconcilePolicyV1,
@@ -140,6 +140,7 @@ def _register_core_policies(
     )
     preg.register(PaymentsWebhookReconcilePolicyV1())
     preg.register(OfferOutcomeEmitPolicyV1())
+    preg.register(BusinessAutomationPolicyV1())
 
 
 def _activate_bootstrap_policy(*, preg: Any, settings: Any) -> None:
