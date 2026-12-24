@@ -22,6 +22,7 @@ from runtime.business_autonomy.provider_pacing import ProviderPacingCoordinator
 from runtime.business_autonomy.provider_runtime_write_guard import (
     GUARDED_MESSAGE_CONTEXT_KEYS,
     ProviderRuntimeWriteGuard,
+    validate_delivery_context,
 )
 from runtime.queue.job_contract import JobClaimExpiryPolicy, JobDispatchRequest, JobResult
 from runtime.queue.job_dispatcher import JobDispatcher
@@ -104,25 +105,9 @@ class ProviderQueueExecutionRuntime:
             return blocked('canonical_media_preparation_unavailable')
         approval_fingerprint = str(dict(guard_decision.metadata.get('approval') or {}).get('subject_fingerprint') or '').strip()
         completion = {k: v for k, v in (approval_completion_context or {}).items() if guarded_message_send and k in GUARDED_MESSAGE_CONTEXT_KEYS}
-        if "program_lesson" in completion:
-            from application.commerce.phase18_program_lesson_delivery import validate_program_lesson_binding
-            try:
-                validate_program_lesson_binding(self.live_runtime.programs, tenant_id, business_id, provider.provider_key,
-                    canonical_payload, completion["program_lesson"], (canonical_payload.get("_approval") or {}).get("decision_id"))
-            except RuntimeError as exc:
-                return blocked("program_lesson_blocked", reason=str(exc))
-        if "program_customer_reply" in completion:
-            from application.commerce.phase18_program_lesson_delivery import validate_program_customer_reply
-            try:
-                validate_program_customer_reply(self.customer_event_store, tenant_id, business_id, provider.provider_key, canonical_payload, completion["program_customer_reply"])
-            except RuntimeError as exc:
-                return blocked("program_customer_reply_blocked", reason=str(exc))
-        if "event_participant_room" in completion:
-            from application.business_flows.event_owner_flow import validate_approved_participant_room
-            try:
-                validate_approved_participant_room(self.customer_event_store, tenant_id, business_id, provider.provider_key, canonical_payload, completion["event_participant_room"])
-            except RuntimeError as exc:
-                return blocked("event_participant_room_blocked", reason=str(exc))
+        if completion and (denied := validate_delivery_context(self.customer_event_store, getattr(self.live_runtime, "programs", None), tenant_id, business_id, provider.provider_key,
+                canonical_payload, completion, ("program_lesson", "program_customer_reply", "event_participant_room"))):
+            return blocked(denied[0], reason=denied[1])
         execution_identity = approval_fingerprint if guarded_message_send and approval_fingerprint else uuid4().hex
         if reminder := completion.get('booking_reminder') or completion.get('booking_notice'):
             # Independent approval attempts for one reminder must converge on one durable job.

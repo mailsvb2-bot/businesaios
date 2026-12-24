@@ -79,6 +79,33 @@ const qualificationValid = (q) => q?.basis === "canonical_lead_verified_capture_
       Number.isFinite(row.historical_capture_rate) && Math.abs(row.historical_capture_rate - row.recent_captures / row.recent_leads) <= 0.000051)));
 
 
+const draftStatus = {draft: "Черновик", active: "Активен", paused: "Приостановлен",
+  evaluated: "Оценён", completed: "Завершён", blocked: "Заблокирован"};
+const reservesOverlap = (row) => ["draft", "active", "paused"].includes(row.status);
+const persistedQualificationValid = (row) => row &&
+  /^[a-f0-9]{64}$/.test(row.historical_cohort_fingerprint || "") &&
+  row.experiment_id === "exp_" + row.historical_cohort_fingerprint.slice(0, 32) &&
+  /^[a-f0-9]{64}$/.test(row.plan_fingerprint || "") && typeof row.name === "string" && row.name &&
+  typeof row.hypothesis === "string" && row.hypothesis && typeof row.audience_key === "string" &&
+  row.subject_key === "lead" && Object.hasOwn(draftStatus, row.status) && typeof row.current_cohort === "boolean" &&
+  [row.assignment_count, row.result_count].every(v => Number.isSafeInteger(v) && v >= 0) &&
+  row.sample_basis === "operational_floor_not_power_calculation" && row.minimum_sample_size === 100 && row.duration_days === 60 &&
+  Array.isArray(row.overlap_keys) && row.overlap_keys.length === 1 && row.overlap_keys[0] === "lead_qualification:" + row.audience_key &&
+  Array.isArray(row.variants) && row.variants.length === 2 && row.variants[0]?.role === "control" && row.variants[1]?.role === "treatment" &&
+  row.variants.every(v => v?.traffic_share === 0.5 && typeof v.name === "string" && typeof v.variant_id === "string") &&
+  new Set(row.variants.map(v => v.variant_id)).size === 2 &&
+  Array.isArray(row.metrics) && row.metrics.length === 1 && row.metrics[0]?.metric_key === "canonical_lead_verified_capture_30d" &&
+  row.metrics[0].direction === "increase" && row.metrics[0].minimum_detectable_effect === 0 && row.metrics[0].guardrail === false;
+const exactSavedDraft = (row, proposal) => {
+  const subject = proposal.payload;
+  return row && row.experiment_id === subject.experiment_id && row.status === "draft" &&
+    row.assignment_count === 0 && row.result_count === 0 && row.name === subject.name &&
+    row.hypothesis === subject.hypothesis && row.audience_key === subject.audience_key &&
+    row.historical_cohort_fingerprint === subject.metadata.historical_cohort_fingerprint &&
+    row.variants.every((v, i) => v.name === subject.variants[i].name &&
+      v.role === subject.variants[i].role && v.traffic_share === subject.variants[i].traffic_share);
+};
+
 /** Only the canonical readback may establish that a historical proposal is saved. */
 function QualificationDrafts({ apiBase, apiKey, tenantId, businessId, qualification, getJson, postJson }) {
   const [records, setRecords] = useState(null);
@@ -93,10 +120,7 @@ function QualificationDrafts({ apiBase, apiKey, tenantId, businessId, qualificat
     const rows = result?.experiments;
     if (result?.tenant_id !== tenantId || result?.business_id !== businessId || !Array.isArray(rows) ||
         new Set(rows.map(row => row?.experiment_id)).size !== rows.length ||
-        rows.some(row => !/^[a-f0-9]{64}$/.test(row?.historical_cohort_fingerprint || "") ||
-          row.experiment_id !== "exp_" + row.historical_cohort_fingerprint.slice(0, 32) ||
-          !/^[a-f0-9]{64}$/.test(row?.plan_fingerprint || "") || typeof row.name !== "string" ||
-          typeof row.audience_key !== "string" || typeof row.status !== "string")) {
+        rows.some(row => !persistedQualificationValid(row))) {
       throw Error("Сервер не подтвердил реестр экспериментов");
     }
     if (epoch === generation.current) setRecords(rows);
@@ -126,7 +150,7 @@ function QualificationDrafts({ apiBase, apiKey, tenantId, businessId, qualificat
       const row = rows.find(item => item.experiment_id === experiment_id);
       if (epoch !== generation.current) return;
       if (result?.status !== "verified" || result?.details?.experiment_id !== experiment_id ||
-          result?.details?.experiment_status !== "draft" || row?.status !== "draft" ||
+          result?.details?.experiment_status !== "draft" || !exactSavedDraft(row, proposal) ||
           row.plan_fingerprint !== result.details.plan_fingerprint) throw Error("Ответ не совпал с реестром");
       setNotice("Черновик сохранён и подтверждён сервером. Не запущен.");
     } catch (reason) {
@@ -135,10 +159,11 @@ function QualificationDrafts({ apiBase, apiKey, tenantId, businessId, qualificat
         const rows = await read(epoch);
         if (epoch !== generation.current) return;
         const row = rows.find(item => item.experiment_id === experiment_id);
-        setNotice(row?.status === "draft"
+        const exact = exactSavedDraft(row, proposal);
+        setNotice(exact
           ? "Черновик найден в реестре. Повторный запуск не нужен."
-          : "Сохранение не подтверждено. Обновите показатели перед новым подтверждением.");
-        if (!row) setRecords(null);
+          : "Сохранение не подтверждено: план или факты исполнения не совпали. Обновите показатели.");
+        if (!exact) setRecords(null);
       } catch {
         if (epoch === generation.current) { setRecords(null); setNotice("Результат неизвестен. Сначала обновите показатели."); }
       }
@@ -149,20 +174,32 @@ function QualificationDrafts({ apiBase, apiKey, tenantId, businessId, qualificat
     {notice ? <p role="status">{notice}</p> : null}
     {records?.map(row => <article key={row.experiment_id} className="timeline-row">
       <strong>{row.name} · {row.audience_key}</strong>
-      <span>{row.status === "draft" ? "Сохранённый черновик (не запущен)" : "Текущий статус: " + row.status}</span>
+      <span>{row.status === "draft" && !row.assignment_count && !row.result_count ? "Сохранённый черновик (не запущен)" : "Текущий статус: " + draftStatus[row.status]}</span>
+      <details>
+        <summary>Проверить сохранённый план</summary>
+        <p>{row.hypothesis}</p>
+        <p>{row.variants.map(v => v.name + " — " + v.traffic_share * 100 + "%").join("; ")}.</p>
+        <p>Показатель: доля обращений с подтверждённой оплатой за 30 дней. Минимум: {row.minimum_sample_size}; длительность: {row.duration_days} дней. Мощность теста не рассчитана.</p>
+        <p>Подтверждённых записей о назначении вариантов: {row.assignment_count}; записей результатов: {row.result_count}. Эти количества не доказывают коммерческий эффект.</p>
+        <p>{row.current_cohort ? "Исторический набор совпал при последней серверной проверке." : "Исторический набор изменился или доказательства недоступны. Этот план нельзя считать готовым к запуску."}</p>
+        {row.status === "draft" && (row.assignment_count > 0 || row.result_count > 0) ? <p role="alert">Черновик содержит факты исполнения: состояние противоречиво. Запуск и повторное сохранение не разрешены.</p> : null}
+      </details>
     </article>)}
     {records && !records.length ? <p>Сохранённых экспериментов нет.</p> : null}
     {qualification.experiment_proposals.map(proposal => {
       const id = proposal.payload.experiment_id;
-      const already = records?.some(row => row.experiment_id === id);
+      const already = records?.find(row => row.experiment_id === id);
+      const competing = records?.find(row => row.experiment_id !== id && row.audience_key === proposal.channel && reservesOverlap(row));
       return <details key={id}>
         <summary>Проект эксперимента: {proposal.channel}</summary>
         <p>{proposal.payload.name}. {proposal.payload.hypothesis}</p>
         <p>{proposal.payload.variants.map(v => v.name + " — " + v.traffic_share * 100 + "%").join("; ")}.</p>
         <p>Показатель: доля обращений с подтверждённой оплатой за 30 дней. Операционный минимум — {proposal.payload.minimum_sample_size} наблюдений, окно эксперимента — {proposal.payload.duration_days} дней; мощность теста не рассчитана.</p>
         <p>Не запущен: требуется проверка назначения вариантов и измерения результата, затем авторизованное решение владельца. Прирост не доказан, рассылки и расходы не выполнялись.</p>
-        {!already && <button type="button" disabled={!records || busy.current} onClick={() => setConfirmed(id)}>Подготовить сохранение черновика</button>}
-        {confirmed === id && !already && <div>
+        {already && !exactSavedDraft(already, proposal) ? <p role="alert">Сохранённый эксперимент отличается от предлагаемого черновика либо имеет факты исполнения. Повторное сохранение не разрешено.</p> : null}
+        {competing && <p role="status">Для этого канала уже есть незавершённый эксперимент, сохраняющий ограничение пересечения. Новый черновик заблокирован до его штатного завершения.</p>}
+        {!already && !competing && <button type="button" disabled={!records || busy.current} onClick={() => setConfirmed(id)}>Подготовить сохранение черновика</button>}
+        {confirmed === id && !already && !competing && <div>
           <p>Сохранить этот проект без запуска и расходов?</p>
           <button type="button" disabled={busy.current} onClick={() => void save(proposal)}>Подтвердить сохранение черновика</button>
           <button type="button" onClick={() => setConfirmed("")}>Отмена</button>

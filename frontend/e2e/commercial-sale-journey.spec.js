@@ -51,7 +51,8 @@ async function exerciseSale(page, info, finalApproval) {
   let approvalStatus = "requested";
   let lookupForeign = false;
   let metricsForeign = true, reviewMalformed = true;
-  let qualificationMalformed = true, proposalMalformed = true;
+  let qualificationMalformed = true, proposalMalformed = true, proposalFingerprint = "a".repeat(64);
+  let forgedDraftReadback = finalApproval === "delivered";
   const draftRows = [], draftKeys = [];
   let advisoryStale = true;
   const json = (route, body, status = 200) => route.fulfill({
@@ -91,8 +92,13 @@ async function exerciseSale(page, info, finalApproval) {
       expect(req.headers()["x-idempotency-key"]).toBe(key);
       draftKeys.push(key);
       expect(draftRows).toHaveLength(0);
-      draftRows.push({experiment_id: expected, status: "draft", name: body.payload.name, audience_key: "telegram",
-        historical_cohort_fingerprint: "a".repeat(64), plan_fingerprint: "b".repeat(64)});
+      draftRows.push({experiment_id: expected, status: "draft", name: body.payload.name, hypothesis: body.payload.hypothesis,
+        subject_key: body.payload.subject_key, audience_key: "telegram", assignment_count: 0, result_count: 0,
+        current_cohort: true, historical_cohort_fingerprint: "a".repeat(64), plan_fingerprint: "b".repeat(64),
+        variants: body.payload.variants.map((v, i) => ({...v, variant_id: "var_" + i})),
+        metrics: [{metric_key: body.payload.primary_metric, direction: "increase", minimum_detectable_effect: 0, guardrail: false}],
+        minimum_sample_size: body.payload.minimum_sample_size, duration_days: body.payload.duration_days,
+        sample_basis: body.payload.metadata.sample_basis, overlap_keys: body.payload.overlap_keys});
       // Ambiguous response after a durable state change must be reconciled, not re-executed.
       if (finalApproval === "delivered") return json(route, {detail: "response_lost"}, 503);
       return json(route, {status:"verified", details:{experiment_id:expected, experiment_status:"draft", plan_fingerprint:"b".repeat(64)}});
@@ -136,7 +142,8 @@ async function exerciseSale(page, info, finalApproval) {
     if (req.headers()["x-api-key"] === owner.owner_session.api_key) capturedAuthorization++;
     const path = new URL(req.url()).pathname;
     if (path.endsWith("/qualification-experiments") && req.method() === "GET")
-      return json(route, {tenant_id: owner.tenant_id, business_id: owner.business_id, experiments: draftRows});
+      return json(route, {tenant_id: owner.tenant_id, business_id: owner.business_id, experiments: forgedDraftReadback ?
+        draftRows.map(row => ({...row, hypothesis: "Другая гипотеза при том же ID"})) : draftRows});
     if (path.endsWith("/funnel-metrics") && req.method() === "GET")
       return json(route, { tenant_id: owner.tenant_id, business_id: metricsForeign ? "foreign" : owner.business_id,
         lead_count: 1, order_count: created.length, externally_verified_order_count: providerSettled ? 1 : 0,
@@ -157,10 +164,10 @@ async function exerciseSale(page, info, finalApproval) {
             unverified_money_leads: 0, historical_capture_rate: null }
         ], experiment_proposals: [{channel: "telegram", status: "blocked_before_execution", action_type: "create_experiment@v1",
           blocking_reasons: ["measurement_assignment_unverified", "owner_decision_authority_required"],
-          payload: {tenant_id: owner.tenant_id, business_id: owner.business_id, experiment_id: "exp_" + "a".repeat(32),
+          payload: {tenant_id: owner.tenant_id, business_id: owner.business_id, experiment_id: "exp_" + proposalFingerprint.slice(0, 32),
             subject_key: proposalMalformed ? "customer" : "lead", overlap_keys: ["lead_qualification:telegram"], audience_key: "telegram", primary_metric: "canonical_lead_verified_capture_30d", minimum_sample_size: 100, duration_days: 60,
             name: "Проверка квалификации обращений", hypothesis: "Уточнение потребности может изменить частоту оплат.",
-            metadata: {historical_cohort_fingerprint: "a".repeat(64), sample_basis: "operational_floor_not_power_calculation"},
+            metadata: {historical_cohort_fingerprint: proposalFingerprint, sample_basis: "operational_floor_not_power_calculation"},
             variants: [{name: "Текущий сценарий", role: "control", traffic_share: 0.5},
               {name: "Уточнение потребности", role: "treatment", traffic_share: 0.5}]}}] } });
     if (path.endsWith("/orders/order-fixture/attribution") && req.method() === "GET")
@@ -294,12 +301,33 @@ async function exerciseSale(page, info, finalApproval) {
   expect(draftKeys).toHaveLength(0);
   await draftPanel.getByRole("button", {name: "Подготовить сохранение черновика"}).click();
   await draftPanel.getByRole("button", {name: "Подтвердить сохранение черновика"}).click();
-  await expect(draftPanel.getByText("Сохранённый черновик (не запущен)")).toBeVisible();
-  await expect(draftPanel.getByRole("status")).toContainText(finalApproval === "delivered" ? "Черновик найден в реестре" : "Черновик сохранён и подтверждён сервером");
+  if (finalApproval === "delivered") {
+    // Same ID and status are not sufficient: after an ambiguous response the
+    // immutable plan must agree with the confirmed proposal, before claiming a saved draft.
+    await expect(draftPanel.getByRole("status")).toContainText("Сохранение не подтверждено");
+    await expect(draftPanel.getByText("Сохранённый черновик (не запущен)")).toHaveCount(0);
+    await expect(draftPanel.getByRole("button", {name: "Подготовить сохранение черновика"})).toBeDisabled();
+    forgedDraftReadback = false;
+  } else {
+    await expect(draftPanel.getByText("Сохранённый черновик (не запущен)")).toBeVisible();
+    await expect(draftPanel.getByRole("status")).toContainText("Черновик сохранён и подтверждён сервером");
+  }
   expect(draftKeys).toHaveLength(1);
   await metrics.getByRole("button", {name: "Проверить показатели"}).click();
   await expect(draftPanel.getByText("Сохранённый черновик (не запущен)")).toBeVisible();
+  await draftPanel.getByText("Проверить сохранённый план").click();
+  await expect(draftPanel.getByText(/Подтверждённых записей о назначении вариантов: 0; записей результатов: 0/)).toBeVisible();
+  await expect(draftPanel.getByText(/Исторический набор совпал/)).toBeVisible();
   await draftPanel.getByText("Проект эксперимента: telegram").click();
+  await expect(draftPanel.getByRole("button", {name: "Подготовить сохранение черновика"})).toHaveCount(0);
+  // A new cohort must not create another overlapping draft or relabel the old evidence.
+  proposalFingerprint = "c".repeat(64);
+  draftRows[0].current_cohort = false;
+  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+  await draftPanel.getByText("Проверить сохранённый план").click();
+  await expect(draftPanel.getByText(/Исторический набор изменился/)).toBeVisible();
+  await draftPanel.getByText("Проект эксперимента: telegram").click();
+  await expect(draftPanel.getByText(/Новый черновик заблокирован до его штатного завершения/)).toBeVisible();
   await expect(draftPanel.getByRole("button", {name: "Подготовить сохранение черновика"})).toHaveCount(0);
   expect(draftKeys).toHaveLength(1);
   await expect(metrics.getByText(/маржа и прибыль не рассчитаны/)).toBeVisible();

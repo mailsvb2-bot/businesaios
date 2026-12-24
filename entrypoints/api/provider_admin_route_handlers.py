@@ -374,7 +374,7 @@ class ProviderAdminRouteHandlers:
         if event_room is not None:
             from application.business_flows.event_owner_flow import validate_approved_participant_room
             validate_approved_participant_room(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload, event_room, decision=decision)
-        for kind, starts in (('booking_reminder', ('⏰ Напоминание',)), ('booking_notice', ('✅ Вы записаны:', '❎ Запись отменена:'))):
+        for kind, starts in (('booking_reminder', ('⏰ Напоминание',)), ('booking_notice', ('✅ Вы записаны:', '❎ Запись отменена:', '🔁 Время изменено:', '✏️ Условия записи изменены.'))):
             binding = completion.get(kind)
             _reject(booking_action and message.startswith(starts) and binding is None, kind+'_approval_context_missing')
             if binding is not None:

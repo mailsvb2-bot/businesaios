@@ -8,7 +8,9 @@ from dataclasses import asdict
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
+from application.business_flows.projection import flow_payloads, legacy_quarantine, legacy_quarantine_enabled
 from application.commerce.phase18_commercial_access import commercial_payment_projection
+from config.env_flags import env_bool
 
 CANON_PHASE18_COMMERCIAL_OWNER_API = True
 
@@ -92,8 +94,6 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     def image_receipts(request):
         from application.business_flows import creative_winner
-        from application.business_flows.projection import flow_payloads
-        from config.env_flags import env_bool
         if not env_bool("BAI_AD_CREATIVE_LIBRARY_ENABLED", False) or event_store is None or visual_asset_reader is None:
             raise HTTPException(status_code=404, detail="ad_creative_library_disabled")
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
@@ -105,8 +105,6 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
     async def ad_creative_library(request: Request):
         """P2-46: read-only library of generated visuals and creative trials (default OFF)."""
         from application.business_flows import creative_winner
-        from application.business_flows.projection import flow_payloads
-        from config.env_flags import env_bool
 
         if not env_bool("BAI_AD_CREATIVE_LIBRARY_ENABLED", False) or event_store is None:
             raise HTTPException(status_code=404, detail="ad_creative_library_disabled")
@@ -145,8 +143,6 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         """P3-38: ad spend only from provider readouts recorded by the executor (never owner-entered numbers)."""
         from application.business_flows import ad_spend_guard as sg
         from application.business_flows import event_series as es
-        from application.business_flows.projection import flow_payloads
-        from config.env_flags import env_bool
 
         if not env_bool("BAI_CONFIRMED_AD_SPEND_ENABLED", False) or event_store is None:  # default OFF
             raise HTTPException(status_code=404, detail="confirmed_ad_spend_disabled")
@@ -159,7 +155,6 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     @router.get("/business-workspace/commercial/leads", tags=["business-workspace"])
     async def list_commercial_leads(request: Request):
-        from config.env_flags import env_bool
 
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         leads = purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
@@ -193,7 +188,6 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
     async def read_ad_cabinet(request: Request):
         from application.business_flows import ad_spend_guard as sg
         from application.business_flows import event_series as es
-        from application.business_flows.projection import flow_payloads
 
         store = getattr(provider_handlers, "customer_event_store", None)
         if not sg.cabinet_refresh_enabled() or store is None:
@@ -208,12 +202,6 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     @router.get("/business-workspace/sales/legacy-quarantine", tags=["business-workspace"])
     async def read_legacy_sales_quarantine(request: Request):
-        from application.business_flows.projection import (
-            flow_payloads,
-            legacy_quarantine,
-            legacy_quarantine_enabled,
-        )
-
         store = getattr(provider_handlers, "customer_event_store", None)
         if not legacy_quarantine_enabled() or store is None:
             raise HTTPException(status_code=404, detail="sales_legacy_quarantine_disabled")
@@ -379,8 +367,11 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
     @router.get("/business-workspace/commercial/qualification-experiments", tags=["business-workspace"])
     async def qualification_experiments(request: Request):
         from application.decisioning.authenticated_command import durable_experiment_owner
+        from core.experiments.projections.experiment_status_projection import ExperimentStatusProjection
         from core.experiments.repositories.event_store_repository import (
+            EventStoreAssignmentRepository,
             EventStoreExperimentRepository,
+            EventStoreResultRepository,
             plan_fingerprint,
         )
 
@@ -388,12 +379,19 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         actor = str(principal.actor_id or principal.subject or "")
         if not durable_experiment_owner(event_store, tenant, business, actor):
             raise HTTPException(403, "experiment_draft_owner_required")
-        plans = EventStoreExperimentRepository(event_store, tenant_id=tenant, business_id=business).list_all()
-        items = [{"experiment_id": plan.experiment_id, "status": plan.status.value, "name": plan.name,
+        scope_args = {"tenant_id": tenant, "business_id": business}
+        plans = [p for p in EventStoreExperimentRepository(event_store, **scope_args).list_all()
+                 if p.subject_key == "lead" and p.metadata.get("historical_cohort_fingerprint")
+                 and p.metrics and p.metrics[0].metric_key == "canonical_lead_verified_capture_30d"]
+        assignments, results = EventStoreAssignmentRepository(event_store, **scope_args), EventStoreResultRepository(event_store, **scope_args)
+        current = {p["payload"]["experiment_id"] for p in qualification_history(purchases, checkout, None, tenant, business)["experiment_proposals"]} if plans else set()
+        items = [{**asdict(ExperimentStatusProjection().project(plan, assignments.list_by_experiment(plan.experiment_id), results.list_by_experiment(plan.experiment_id))),
+                  "name": plan.name, "hypothesis": plan.hypothesis, "subject_key": plan.subject_key,
                   "audience_key": plan.audience_key, "historical_cohort_fingerprint": plan.metadata["historical_cohort_fingerprint"],
-                  "plan_fingerprint": plan_fingerprint(plan)} for plan in plans
-                 if plan.subject_key == "lead" and plan.metadata.get("historical_cohort_fingerprint")
-                 and plan.metrics and plan.metrics[0].metric_key == "canonical_lead_verified_capture_30d"]
+                  "plan_fingerprint": plan_fingerprint(plan), "current_cohort": plan.experiment_id in current,
+                  "sample_basis": plan.metadata.get("sample_basis"), "variants": [asdict(v) for v in plan.variants],
+                  "metrics": [asdict(m) for m in plan.metrics], "overlap_keys": plan.overlap_keys,
+                  "minimum_sample_size": plan.minimum_sample_size, "duration_days": plan.duration_days} for plan in plans]
         return {"tenant_id": tenant, "business_id": business, "experiments": items}
 
     @router.post("/business-workspace/commercial/leads/{lead_id}/engagement-review", tags=["business-workspace"])
@@ -508,7 +506,6 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
     async def commercial_reconciliation(request: Request):
         """P3-49: business invoices vs PSP-confirmed facts through the canonical billing reconciler."""
         from billing.reconciliation_service import BillingReconciliationService
-        from config.env_flags import env_bool
 
         if not env_bool("BAI_COMMERCIAL_RECONCILIATION_ENABLED", False):  # default OFF
             raise HTTPException(status_code=404, detail="commercial_reconciliation_disabled")
@@ -607,7 +604,6 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_
         raise RuntimeError("commercial_invoice_provenance_invalid")
     opened, verified, current_eligible, readiness_reason, observed_at_ms = commercial_payment_projection(
         invoices=purchases.invoices, checkouts=checkout, paid_access=paid_access, order=order, invoice=invoice)
-    from config.env_flags import env_bool
     story = {}
     if env_bool("BAI_ORDER_PAYMENT_STORY_ENABLED", False):
         story = {"story": _order_story(order_status=order.lifecycle_status.value, invoice_status=invoice.status.value,

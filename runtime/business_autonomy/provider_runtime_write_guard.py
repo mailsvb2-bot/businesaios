@@ -15,6 +15,31 @@ from runtime.execution.governance_runtime_support import build_default_approval_
 CANON_PROVIDER_RUNTIME_WRITE_GUARD = True
 PROVIDER_WRITE_BLOCK_STATUS = "rejected_provider_write_guard"
 GUARDED_MESSAGE_CONTEXT_KEYS = ("sales_followup", "event_campaign", "booking_reminder", "booking_notice", "program_lesson", "program_customer_reply", "event_participant_room")
+def validate_delivery_context(store, programs, tenant, business, provider, payload, completion, kinds):
+    """Revalidate the same domain owners at admission and again before provider I/O."""
+    from application.business_flows.bookings import validate_approved_reminder
+    from application.business_flows.event_consent import validate_approved_campaign
+    from application.business_flows.event_owner_flow import validate_approved_participant_room
+    from application.commerce.phase18_program_lesson_delivery import (
+        validate_program_customer_reply,
+        validate_program_lesson_binding,
+    )
+
+    validators = {"event_campaign": validate_approved_campaign, "booking_reminder": validate_approved_reminder,
+                  "booking_notice": validate_approved_reminder, "event_participant_room": validate_approved_participant_room,
+                  "program_customer_reply": validate_program_customer_reply}
+    for kind in kinds:
+        if kind not in completion:
+            continue
+        try:
+            if kind == "program_lesson":
+                validate_program_lesson_binding(programs, tenant, business, provider, payload, completion[kind], (payload.get("_approval") or {}).get("decision_id"))
+            else:
+                validators[kind](store, tenant, business, provider, payload, completion[kind], **({"notice": kind == "booking_notice"} if kind.startswith("booking_") else {}))
+        except RuntimeError as exc:
+            return kind + "_blocked", str(exc)
+    return None
+
 @dataclass(frozen=True)
 class ProviderRuntimeWriteGuardDecision:
     provider_key: str

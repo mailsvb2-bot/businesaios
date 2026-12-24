@@ -492,9 +492,17 @@ def booking_reply(send, body, effects, env, event_store, text, change=None, mark
                 return send("📅 Расписание изменилось. Откройте актуальный список; уведомления не отправлены.")
             blocked = bk.inactive_imported_booking_routes(latest_facts, event_store, tenant, business)
             recipients = [(old, new) for old, new in moved if old.status == "booked" and old.customer_id]
-            accepted = sum(bool((push(en.schedule_change_text(old, new, tz), old.customer_id,
-                notice=dict(step="slot_rescheduled" if old.starts_at_ms != new.starts_at_ms else "slot_edited", slot_id=new.slot_id, customer_id=old.customer_id, revision=new.revision)) or {}).get("ok")) for old, new in recipients if old.slot_id not in blocked)
-            text += f"\nУведомления подтверждены провайдером: {accepted} из {len(recipients)}." if recipients else ""
+            accepted, attempted = 0, len(recipients)
+            for old, new in recipients:
+                if old.slot_id in blocked:
+                    continue
+                text_notice = en.schedule_change_text(old, new, tz)
+                notice = dict(step="slot_rescheduled" if old.starts_at_ms != new.starts_at_ms else "slot_edited", slot_id=new.slot_id, customer_id=old.customer_id, revision=new.revision)
+                accepted += bool((push(text_notice, old.customer_id, notice=notice) or {}).get("ok"))
+                copies = channel_booking_copies(effects, env, body, latest_facts, new, text_notice, notice, kind="notice")
+                accepted += sum(copies)
+                attempted += len(copies)
+            text += f"\nУведомления подтверждены провайдером: {accepted} из {attempted}." if recipients else ""
         change = None
     return send(text, change, markup)
 
@@ -540,41 +548,38 @@ def dispatch_booking_reminders(participant_send, send, body, effects, env, bk, s
     due = bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts))
     delivered = 0
     for slot, minutes, label in due:
-        rtext = channel_reminder_copies(effects, env, body, facts, bk, slot, minutes, label, tz)
-        out = participant_send(rtext, slot.customer_id, event_type="bookings@v1", event_payload={
-            "step": "reminder_sent", "slot_id": slot.slot_id, "customer_id": slot.customer_id, "minutes": minutes, "revision": slot.revision, "push": True})
+        rtext = f"⏰ Напоминание ({label}): {bk.fmt(slot, tz)}\n" + en.reminder_text(slot, minutes, tz=tz)
+        context = {"slot_id": slot.slot_id, "customer_id": slot.customer_id, "minutes": minutes, "revision": slot.revision}
+        channel_booking_copies(effects, env, body, facts, slot, rtext, context, kind="reminder")
+        out = participant_send(rtext, slot.customer_id, event_type="bookings@v1", event_payload={"step": "reminder_sent", **context, "push": True})
         delivered += bool((out or {}).get("ok", False))
     text = f"⏰ Напоминаний отправлено: {delivered} из {len(due)}."
     return send(text=text, event_type=None, event_payload=None)
 
 
-def channel_reminder_copies(effects, env, body, facts, bk, slot, minutes, label, tz) -> str:
-    """Mirror a due reminder to the participant's verified VK/MAX identities via the existing
-    native provider queue; returns the reminder text (channel vk/max -> _NativeProviderQueueAdapter; MAX paced by ProviderPacingCoordinator)."""
+def channel_booking_copies(effects, env, body, facts, slot, text, context, *, kind):
+    """Shared delivery path for verified VK/MAX booking reminders and schedule changes."""
     import hashlib
 
-    text = f"⏰ Напоминание ({label}): {bk.fmt(slot, tz)}\n" + en.reminder_text(slot, minutes, tz=tz)
     tenant_id = str(body.get("tenant_id") or "")
     business_id = str(body.get("business_id") or tenant_id)
-    for (sid, cid, plat), subject in sorted(ec.channels(facts).items()):
-        if sid != slot.slot_id or cid != slot.customer_id or plat not in ("vk", "max") or subject == slot.customer_id or (bk.booking_native_route(cid) and not projection.bookings_business_scope_required()):
+    scoped = bool(body.get("business_id") and projection.bookings_business_scope_required())
+    results = []
+    for plat, account, subject in bk.linked_delivery_routes(facts, slot, scoped=scoped):
+        if kind == "notice" and not account:  # no new notice to a legacy account without provider binding
             continue
-        route = bk.booking_native_route(subject)
-        if (route and (route[0] != plat or not (body.get("business_id") and projection.bookings_business_scope_required()))) or (not route and subject.count(":") >= 2):
-            continue
-        subject = route[2] if route else (subject.split(":", 1)[1] if subject.startswith(plat + ":") else subject)
         native = {"provider_key": f"{plat}_messaging", "business_id": business_id,
-                  **({"provider_account_id": route[1]} if route else {}), **({"chat_id": ""} if plat == "max" else {})}
+                  **({"provider_account_id": account} if account else {}), **({"chat_id": ""} if plat == "max" else {})}
         if plat == "vk":
-            seed = f"{tenant_id}:{business_id}:{slot.slot_id}:{slot.revision}:{minutes}:{native.get('provider_account_id','')}:{subject}".encode()
+            seed = f"{tenant_id}:{business_id}:{slot.slot_id}:{slot.revision}:{context.get('minutes', context.get('step'))}:{account}:{subject}".encode()
             native.update(peer_id=subject, random_id=(int(hashlib.sha256(seed).hexdigest()[:8], 16) & 0x7fffffff) or 1)
-        effects.send_message(
+        result = effects.send_message(
             decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id, tenant_id=tenant_id,
-            business_id=business_id, user_id=subject, text=text, channel=plat,
-            track_payload={"_provider_native": native, "_provider_booking_reminder": {"slot_id": slot.slot_id, "customer_id": slot.customer_id, "minutes": minutes, "revision": slot.revision}},
-        )  # fmt: skip
-    return text
-
+            business_id=business_id, user_id=subject, text=text, channel=plat, channel_policy=None,
+            track_payload={"_provider_native": native, "_provider_booking_" + kind: context},
+        )
+        results.append(bool((result or {}).get("ok")))
+    return results
 
 def _trials(op, arg, facts):
     """Creative A/B trials (donor /experiments): owner-entered metrics, CAS winner apply; never touches ads."""

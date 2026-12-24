@@ -830,13 +830,14 @@
       "evidence": [
         "bookings@v1",
         "tests/unit/business_flows/test_bookings_flow.py",
-        "tests/unit/business_flows/test_customer_bot_policy_context.py"
+        "tests/unit/business_flows/test_customer_bot_policy_context.py",
+        "tests/integration/api/test_phase18_linked_booking_schedule_notice.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": null,
       "pr472_claimed_runtime_dependency_removed": null,
       "integration_missing_evidence": [
-        "push reminder dispatch via provider queue worker (pull reminders on next participant reply today)",
+        "Live provider receipt and deployed worker acceptance remain unverified; isolated authenticated VK/MAX booking link, owner time/terms update, approval, durable queue, stale/revoked route rejection and synthetic provider response proved",
         "paid slots linked to orders"
       ]
     },

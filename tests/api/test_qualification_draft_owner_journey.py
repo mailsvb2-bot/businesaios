@@ -123,6 +123,16 @@ def _run():
         repo=EventStoreExperimentRepository(store,**scope)
         plan=repo.get(payload["experiment_id"])
         assert saved["plan_fingerprint"]==details["plan_fingerprint"]==plan_fingerprint(plan)
+        assert saved["current_cohort"] is True
+        assert saved["name"]==payload["name"] and saved["hypothesis"]==payload["hypothesis"]
+        assert saved["subject_key"]==payload["subject_key"] and saved["audience_key"]==payload["audience_key"]
+        assert saved["minimum_sample_size"]==100 and saved["duration_days"]==60
+        assert saved["sample_basis"]=="operational_floor_not_power_calculation"
+        assert saved["overlap_keys"]==payload["overlap_keys"]
+        assert [{k:v[k] for k in ("name","role","traffic_share")} for v in saved["variants"]]==payload["variants"]
+        assert saved["metrics"]==[{"metric_key":payload["primary_metric"],"direction":"increase",
+                                  "minimum_detectable_effect":0.0,"guardrail":False}]
+        assert saved["assignment_count"]==saved["result_count"]==0
         assert plan.owner==actor and plan.subject_key=="lead" and plan.audience_key=="telegram" and plan.status.value=="draft"
         assert [x.name for x in plan.variants]==[x["name"] for x in payload["variants"]]
         assert client.get(base+"/qualification-experiments",headers=foreign).json()["experiments"]==[]
@@ -136,7 +146,8 @@ def _run():
         assert review["payment_unverified"]["verified_minor_by_currency"]=={}
         assert client.get(base+"/funnel-metrics",headers=foreign).json()["order_review_by_blocker"]=={}
         assert client.post("/actions/execute",json=body,headers=auth).status_code==409
-        assert client.get(base+"/qualification-experiments",headers=session("business-a")).json()["experiments"]==[saved]
+        assert client.get(base+"/qualification-experiments",headers=session("business-a")).json()["experiments"]==[
+            {**saved,"current_cohort":False}]
         # The canonical priced_offer defines XTR as a whole unit, unlike RUB.
         from core.offers.offer_types import OfferSummary
         stars_catalog=SimpleNamespace(resolve=lambda *,key: SimpleNamespace(id="catalog@v1",list_offers=lambda: [

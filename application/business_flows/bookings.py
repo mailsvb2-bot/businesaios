@@ -389,9 +389,22 @@ def inactive_imported_booking_routes(facts, store, tenant, business, now_ms=0):
                 external_subject=route[2]))}
 
 
+def linked_delivery_routes(facts, slot, *, scoped):
+    """Existing verification links are the only alternate reminder coordinates."""
+    from application.business_flows import event_channels
+
+    for (sid, owner, channel), subject in sorted(event_channels.channels(facts).items()):
+        if (sid, owner) != (slot.slot_id, slot.customer_id) or channel not in {"vk", "max"} or subject == owner or owner.startswith("cp:") or (booking_native_route(owner) and not scoped):
+            continue
+        if (route := booking_native_route(subject)) and route[0] == channel and scoped:
+            yield route
+        elif not route and subject.count(":") < 2:
+            yield channel, "", subject.removeprefix(channel + ":")
+
+
+
 def validate_approved_reminder(store, tenant_id, business_id, provider, payload, context, *, notice=False):
     """Recheck the current booking and verified recipient immediately before external delivery."""
-    from application.business_flows import event_channels
     kind = "booking_notice" if notice else "booking_reminder"
     try:
         facts = projection.bookings_facts(projection.flow_payloads(store, tenant_id=tenant_id, event_type="bookings@v1"), business_id=business_id)
@@ -402,17 +415,16 @@ def validate_approved_reminder(store, tenant_id, business_id, provider, payload,
         now = int(time.time()*1000)
         if slot.slot_id in inactive_imported_booking_routes(facts, store, tenant_id, business_id, now) or slot.revision != revision or payload.get(coordinate) != recipient or payload.get("chat_id") or not business_id or (route[1] and not projection.bookings_business_scope_required()):
             raise ValueError("stale booking message")
+        linked = route in linked_delivery_routes(facts, slot, scoped=projection.bookings_business_scope_required())
+        primary = booking_native_route(owner) == route
         if notice:
             states = {"booked": ("booked", owner), "booking_cancelled": ("open", ""), "slot_rescheduled": ("booked", owner), "slot_edited": ("booked", owner)}
-            if now < slot.starts_at_ms and states[context["step"]] == (slot.status, slot.customer_id) and booking_native_route(owner) == route:
+            if now < slot.starts_at_ms and states[context["step"]] == (slot.status, slot.customer_id) and (primary or route[1] and linked and context["step"] in {"slot_rescheduled", "slot_edited"}):
                 return
         elif slot.status == "booked" and slot.customer_id == owner:
             minutes = context["minutes"]
-            if minutes in REMINDER_KIND and slot.starts_at_ms-minutes*60_000 <= now < slot.starts_at_ms:
-                subject = event_channels.channels(facts).get((slot.slot_id, owner, channel), "")
-                if booking_native_route(owner) == route or booking_native_route(subject) == route or (
-                        subject in {recipient, f"{channel}:{recipient}"} and not route[1]):
-                    return
+            if minutes in REMINDER_KIND and slot.starts_at_ms-minutes*60_000 <= now < slot.starts_at_ms and (primary or linked):
+                return
     except (AttributeError, KeyError, TypeError, ValueError, OSError):
         pass
     raise RuntimeError(kind+"_no_longer_eligible")
