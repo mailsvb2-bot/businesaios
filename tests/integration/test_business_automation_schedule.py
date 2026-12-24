@@ -32,7 +32,16 @@ ENV = {"BAI_BUSINESS_AUTOMATION_ENABLED": "1", "BAI_BOOKINGS_BUSINESS_SCOPE_REQU
 
 class Store:
     def __init__(self):
-        self.events = []
+        self.events, self.settings = [], {}
+
+    def get_setting(self, *, tenant_id, key):
+        return self.settings.get(key)
+
+    def compare_and_set_setting(self, *, tenant_id, key, expected, value):
+        if self.settings.get(key) != expected:
+            return False
+        self.settings[key] = dict(value)
+        return True
 
     def add(self, kind, payload, business="b"):
         self.events.append({"tenant_id": "t", "user_id": "100", "event_type": kind, "timestamp_ms": NOW - 9 * HOUR + len(self.events),

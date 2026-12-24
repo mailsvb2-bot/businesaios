@@ -5,7 +5,7 @@ from typing import Any
 from uuid import uuid4
 from urllib.parse import urlsplit
 
-from runtime._internal.http_transport import form_urlencode as encode_oauth_form, sync_post_json, sync_request
+from runtime._internal.http_transport import form_body as encode_oauth_form, sync_post_json, sync_request
 from runtime.observability.error_handling import swallow
 from runtime.platform.config.env_flags import env_str
 

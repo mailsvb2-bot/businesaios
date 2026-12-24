@@ -13,10 +13,13 @@ import json
 import math
 import os
 import re
-from collections.abc import Callable, Iterable, Mapping
+import time
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from shared.env_access import env_bool
@@ -344,7 +347,7 @@ CEILING_ENV = "BAI_AD_SPEND_CEILING_MINOR"
 GOAL_MAX_ENV, GOAL_DAILY_ENV = "BAI_GOAL_MAX_SPEND_MINOR", "BAI_GOAL_DAILY_SPEND_MINOR"
 CONNECTIONS_ENV = "BUSINESAIOS_AD_CONNECTIONS"
 DEFAULT_MAX_SPEND_MINOR, MICROS_PER_MINOR = 10_000, 10_000
-MAX_ATTEMPTS, LEASE_SECONDS = 8, 60
+MAX_ATTEMPTS, LEASE_SECONDS, PROVIDER_LEASE_SECONDS = 8, 60, 300
 _REF = re.compile(r"^(env|vault):[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 @dataclass(frozen=True)
@@ -899,6 +902,33 @@ def process_one_operation(payloads: list[dict[str, Any]], provider: AdProviderPo
                               extra={"outcome_unknown": op.kind == "launch"})
     except (SpendInvariantViolation, ValueError, KeyError) as exc:
         return facts + _fail(op, type(exc).__name__.lower() + ":" + str(exc)[:120], retryable=False, now=t)
+
+
+@contextmanager
+def provider_lease(store: Any, *, tenant_id: str, business_id: str, holder: str, wait_seconds: int = 0) -> Iterator[bool]:
+    """One process at a time changes the spend of a business. A dead holder is replaced when its lease expires."""
+    if not callable(getattr(store, "compare_and_set_setting", None)):
+        raise SpendInvariantViolation("нет атомарного хранилища, провайдер не вызывался")
+    key, mine = f"ad_spend:lease:v1:{business_id}", {}
+
+    def acquire() -> bool:
+        current, now_s = store.get_setting(tenant_id=tenant_id, key=key), int(time.time())
+        if current and int(current["until"]) > now_s:
+            return False
+        mine.update(holder=f"{holder}:{uuid4().hex}", until=now_s + PROVIDER_LEASE_SECONDS)
+        return bool(store.compare_and_set_setting(tenant_id=tenant_id, key=key, expected=current, value=mine))
+
+    held = acquire()
+    for _ in range(wait_seconds):
+        if held:
+            break
+        time.sleep(1)
+        held = acquire()
+    try:
+        yield held
+    finally:
+        if held:
+            store.compare_and_set_setting(tenant_id=tenant_id, key=key, expected=mine, value={"holder": "", "until": 0})
 
 
 # -- owner messages (donor _ad_spend_launch_message / _event_promotion_yandex_message)

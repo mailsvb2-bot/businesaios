@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import urllib.error
+import urllib.request
 
 import pytest
 
@@ -20,12 +21,14 @@ def cloud(monkeypatch):
     seen = []
 
     def set_answer(value):
-        def urlopen(request, timeout):
+        def urlopen(request, timeout, context):
             seen.append((request.full_url, request.get_header("Authorization")))
             if isinstance(value, Exception):
                 raise value
-            return io.BytesIO(value if isinstance(value, bytes) else json.dumps(value).encode())
-        monkeypatch.setattr(yb.urllib.request, "urlopen", urlopen)
+            answer = io.BytesIO(value if isinstance(value, bytes) else json.dumps(value).encode())
+            answer.headers = {}
+            return answer
+        monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     return set_answer, seen
 
 
@@ -38,7 +41,7 @@ def test_balance_is_read_without_exposing_the_token(cloud):
 
 @pytest.mark.parametrize(("answer", "code"), [
     (urllib.error.HTTPError("u", 403, "no", {}, None), "yandex_billing_http_403"),
-    (urllib.error.URLError(TimeoutError()), "yandex_billing_transport_TimeoutError"),
+    (urllib.error.URLError(TimeoutError()), "yandex_billing_URLError"),
     ({"active": True}, "yandex_billing_invalid_response"),
     ({"balance": "NaN"}, "yandex_billing_invalid_response"),
     (b"[]", "yandex_billing_invalid_response"),

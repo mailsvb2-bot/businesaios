@@ -13,7 +13,7 @@ import time
 from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote
 
 CANON_MEDIA_LIBRARY_OWNER = True
 MAX_BYTES = 20_000_000  # a bot may download at most 20 MB from Telegram; a longer video goes by an external link
@@ -162,7 +162,7 @@ def lesson_link(*, tenant_id: str, business_id: str, enrollment_id: str, positio
     if not base:
         raise RuntimeError("program_lesson_media_delivery_not_connected")
     sig = _signature(secret, tenant_id, business_id, enrollment_id, position, index)
-    return f"{base}/program-files/{enrollment_id}/{position}/{index}?" + urlencode({"t": tenant_id, "b": business_id, "s": sig})
+    return f"{base}/program-files/{enrollment_id}/{position}/{index}?t={quote(tenant_id, safe='')}&b={quote(business_id, safe='')}&s={sig}"
 
 
 def lesson_link_valid(signature: str, *, tenant_id: str, business_id: str, enrollment_id: str, position: int, index: int) -> bool:

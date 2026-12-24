@@ -829,7 +829,8 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
         if op in SPEND_OPS:
             from runtime.handler_impl.domains.ad_spend_ops import spend_op
 
-            return spend_op(op, arg, body=body, effects=effects, env=env, payloads=payloads, put=put, now_ms=now_ms, facts=facts)
+            return spend_op(op, arg, body=body, effects=effects, env=env, payloads=payloads, put=put, now_ms=now_ms, facts=facts,
+                            event_store=event_store, reread=lambda: es.expand(facts("event_series@v1")))
         if op in {"asset_set", "asset_show", "asset_send"}:  # ev | stage | slot [| kind | media_reference]
             p = _parts(arg, 3)
             ev, stage, slot = p[:3]

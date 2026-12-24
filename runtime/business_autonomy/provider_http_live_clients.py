@@ -150,7 +150,7 @@ class VendorHttpLiveTransport:
                 response['_response_ok'] = bool(response.pop('_response_ok', not response.get('error_kind') and bool(parsed.get('ok')) and not parsed.get('error_code')))
                 return response
         body, form = prepared.get('json_body'), prepared.get('form_body')
-        raw = import_internal_attr('runtime._internal.http_transport', 'form_urlencode')(dict(form)) if isinstance(form, Mapping) else (None if body is None else json.dumps(body, sort_keys=True).encode('utf-8'))
+        raw = import_internal_attr('runtime._internal.http_transport', 'form_body')(dict(form)) if isinstance(form, Mapping) else (None if body is None else json.dumps(body, sort_keys=True).encode('utf-8'))
         result = _sync_request(
             method=str(prepared.get('method') or 'POST'),
             url=str(prepared['url']),

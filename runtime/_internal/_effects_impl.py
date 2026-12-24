@@ -46,7 +46,7 @@ from .http_transport import (
     HttpTransport,
     build_http_transport,
 )
-from .http_transport import form_urlencode as _form_body_encoder
+from .http_transport import form_body as _form_body_encoder
 from .http_transport import runtime_network_mode as _runtime_network_mode
 from .http_transport import sync_get as _sync_get
 from .http_transport import sync_post_json as _sync_post_json

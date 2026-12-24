@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 from application.business_flows import ad_spend_guard as sg
@@ -73,33 +74,45 @@ class _ExecutorAdProvider:
         return self._mutate("suspend_ad", {"campaign_id": campaign_id, "ad_ids": self._ad_ids(campaign_id)}, idempotency_key)
 
 
-def _spend_process(payloads, provider, tz, now, put, text, pre=(), save=None):
+def _spend_process(provider, tz, now, put, text, *, pre, save, reread, lease):
     """Run due queue operations (at most 4 per call); every provider mutation is gated by executor flags.
 
     ``pre`` (consent, revocation, queued work) is durable before the provider is touched: a failed or interrupted
-    call leaves the operation in the queue, so the next ``spend_process``/``spend_guard`` run retries it."""
+    call leaves the operation in the queue, so the next ``spend_process``/``spend_guard`` run retries it. The bot and
+    the web API may act at once, so the queue is read and the outcome recorded under one lease per business."""
 
-    if pre and save is not None:
+    if pre:
         save(list(pre))
-        payloads, pre = [*payloads, *pre], ()
-    recorded: list[dict[str, Any]] = list(pre)
-    for _ in range(4):
-        fs = sg.process_one_operation([*payloads, *recorded], provider, {"access_token": "executor"}, tz=tz, now=now)
-        if not fs:
-            break
-        recorded += fs
-    done_ops = [f for f in recorded if f["step"] == "ad_spend_op_completed"]
-    failed = [f for f in recorded if f["step"] == "ad_spend_op_failed"]
-    note = ("⏳ Очередь пуста." if not (recorded[len(pre):]) else
-            ("🔒 Провайдер в пробном режиме (флаги выключены): ничего не отправлено и не потрачено."
-             if any((f.get("evidence") or {}).get("dry_run") for f in done_ops) else
-             f"✅ Выполнено операций: {len(done_ops)}." if done_ops and not failed else
-             "⚠️ Операция не выполнена: " + ", ".join(sorted({str(f.get("code")) for f in failed})) + ". Ничего не потрачено сверх проверенных лимитов."))
-    return put((text + "\n" if text else "") + note, recorded)
+
+    def step(recorded):
+        return sg.process_one_operation([*reread(), *recorded], provider, {"access_token": "executor"}, tz=tz, now=now)
+
+    with lease() as held:
+        if not held:
+            return put((text + "\n" if text else "") + "⏳ Предыдущая операция с рекламой ещё выполняется. Запрос в очереди.", [])
+        recorded: list[dict[str, Any]] = []
+        for _ in range(4):
+            fs = step(recorded)
+            if not fs:
+                break
+            recorded += fs
+        done_ops = [f for f in recorded if f["step"] == "ad_spend_op_completed"]
+        failed = [f for f in recorded if f["step"] == "ad_spend_op_failed"]
+        note = ("⏳ Очередь пуста." if not recorded else
+                ("🔒 Провайдер в пробном режиме (флаги выключены): ничего не отправлено и не потрачено."
+                 if any((f.get("evidence") or {}).get("dry_run") for f in done_ops) else
+                 f"✅ Выполнено операций: {len(done_ops)}." if done_ops and not failed else
+                 "⚠️ Операция не выполнена: " + ", ".join(sorted({str(f.get("code")) for f in failed})) + ". Ничего не потрачено сверх проверенных лимитов."))
+        out = put((text + "\n" if text else "") + note, recorded)
+        for _ in range(4):  # a stop queued while the launch was running is carried out before anyone else may act
+            if not recorded or not (late := step(())):
+                break
+            save(late)
+        return out
 
 
 def spend_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any, payloads: list[dict[str, Any]], put: Any,
-             now_ms: int, facts: Any = None) -> Any:
+             now_ms: int, facts: Any = None, event_store: Any = None, reread: Any = None) -> Any:
     """Owner-only spend / retire / video ops. All OFF by default; DecisionCore decides, only the executor acts."""
     import uuid
 
@@ -128,6 +141,16 @@ def spend_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
                                                                              "user_id": body["user_id"], "business_id": scope})
         if not (receipt or {}).get("ok"):
             raise sg.SpendInvariantViolation("решение не записано, провайдер не вызывался")
+
+    def queue() -> list[dict[str, Any]]:
+        """The queue of this business only: its provider account must never touch another business's campaign."""
+        rows = reread()
+        own = sg.authorizations_replay([p for p in rows if p.get("business_id") == business_id])
+        return [p for p in rows if not p.get("authorization_id") or str(p["authorization_id"]) in own]
+
+    process = partial(_spend_process, provider, save=save, reread=queue, lease=lambda: sg.provider_lease(
+        event_store, tenant_id=str(body["tenant_id"]), business_id=business_id, holder=str(env.decision.decision_id),
+        wait_seconds=3 if op == "spend_stop" else 0))
 
     def refuse_if_archived() -> None:
         if archived:
@@ -217,15 +240,15 @@ def spend_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
         fact = sg.launch_or_dry_run(payloads, auth, now=now)
         if fact["step"] == "ad_spend_launch_dry_run":
             return put(sg.launch_message("dry_run"), [fact])
-        return _spend_process(payloads, provider, sg.report_timezone(), now, put,
-                              sg.launch_message("queued", sg.op_id(auth.authorization_id, "launch")), pre=[fact], save=save)
+        return process(sg.report_timezone(), now, put,
+                              sg.launch_message("queued", sg.op_id(auth.authorization_id, "launch")), pre=[fact])
     if op == "spend_stop":  # always allowed, also when archived
         auth = auth_of(arg)
         fs = [] if auth.status in {"stopped", "failed"} else sg.revoke_consent(
             payloads, auth, actor_member_id=str(body["user_id"]), now=now)
         if not fs:
             return put("ℹ️ Разрешение уже отозвано.", [])
-        return _spend_process(payloads, provider, sg.report_timezone(), now, put, "🛑 Разрешение отозвано.", pre=fs, save=save) \
+        return process(sg.report_timezone(), now, put, "🛑 Разрешение отозвано.", pre=fs) \
             if any(f["step"] == "ad_spend_stop_queued" for f in fs) else put("🛑 Разрешение отозвано.", fs)
     if op in {"spend_process", "spend_guard"}:
         tz, stopped = sg.report_timezone(), []
@@ -235,8 +258,8 @@ def spend_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
                 return sg.snapshot_of(provider.read_budget("executor", campaign_id=a.external_campaign_id, report_date=day, now=now),
                                       connection_id=a.connection_id, captured_at=now)
             stopped = sg.sweep([sg.with_status(payloads, a) for a in auths.values()], snapshot, tz=tz, now=now).facts
-        return _spend_process(payloads, provider, tz, now, put, f"🛡 Остановлено проверкой лимитов: {len(stopped)}." if stopped else "",
-                              pre=stopped, save=save)
+        return process(tz, now, put, f"🛡 Остановлено проверкой лимитов: {len(stopped)}." if stopped else "",
+                              pre=stopped)
     if op in {"retire", "retire_confirm", "retire_cancel", "restore"}:
         if op == "retire":
             name = arg.strip() or ad.replay(payloads).settings.get("business_name", "") or business_id
@@ -252,8 +275,8 @@ def spend_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
             stp = stops("business_archived")
             if not stp:
                 return put(text, [fact])
-            return _spend_process(payloads, provider, sg.report_timezone(), now, put,
-                                  text + "\n🛑 Рекламные разрешения отозваны.", pre=[fact, *stp], save=save)
+            return process(sg.report_timezone(), now, put,
+                                  text + "\n🛑 Рекламные разрешения отозваны.", pre=[fact, *stp])
         fact = (ad.retire_cancel if op == "retire_cancel" else ad.business_restore)(payloads, now)
         if fact is None:
             return put("ℹ️ Нечего менять.", [])

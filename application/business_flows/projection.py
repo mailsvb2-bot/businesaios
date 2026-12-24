@@ -68,7 +68,7 @@ def flow_rows(
 
     # Revisioned event changes must follow durable append order, not wall-clock
     # timestamps (PostgreSQL may assign another random ID in the same millisecond).
-    use_append_order = event_type == "event_series@v1" and callable(getattr(event_store, "iter_events", None))
+    use_append_order = event_type in {"event_series@v1", "bookings@v1"} and callable(getattr(event_store, "iter_events", None))
     if use_append_order:
         events = list(event_store.iter_events(tenant_id=tenant_id, event_type=event_type, start_ms=0, user_id=user_id, after_append_seq=0))
     else:

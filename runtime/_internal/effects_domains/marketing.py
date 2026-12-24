@@ -85,7 +85,7 @@ class MarketingEffectsMixin:
 
     def discover_partners(self, *, tenant_id, business_id, user_id, decision_id, correlation_id, terms, limit):
         """Read-only search of public VK communities with the business's own key. Nobody is contacted."""
-        from runtime._internal.http_transport import form_urlencode, sync_request
+        from runtime._internal.http_transport import form_body, sync_request
         from security.secret_contract import SecretRef
         from security.secret_vault import build_default_secret_vault
 
@@ -116,7 +116,7 @@ class MarketingEffectsMixin:
         for term in words:
             out = sync_request(method="POST", url="https://api.vk.com/method/groups.search", timeout_s=10.0,
                                headers={"Content-Type": "application/x-www-form-urlencoded"},
-                               body=form_urlencode({"q": term, "count": min(100, limit // len(words) + 1), "access_token": token, "v": "5.199"}))
+                               body=form_body({"q": term, "count": min(100, limit // len(words) + 1), "access_token": token, "v": "5.199"}))
             try:
                 answer = json.loads(out.text) if out.status == 200 else {}
                 if error := answer.get("error"):

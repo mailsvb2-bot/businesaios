@@ -3,12 +3,11 @@ from __future__ import annotations
 
 import json
 import os
-import urllib.error
-import urllib.parse
-import urllib.request
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from urllib.parse import quote
 
+from .providers import ProviderTransportError, _request
 from .yandex_iam_token import get_yandex_billing_iam_token
 
 _URL = "https://billing.api.cloud.yandex.net/billing/v1/billingAccounts/"
@@ -23,17 +22,11 @@ def billing_snapshot() -> dict[str, Any]:
     base = {"configured": True, "available": False, "auth_mode": auth.auth_mode}
     if not auth.available or not auth.token:
         return {**base, "error_code": auth.error_code or "yandex_billing_auth_unavailable"}
-    request = urllib.request.Request(_URL + urllib.parse.quote(account, safe=""), method="GET",
-                                     headers={"Authorization": "Bearer " + auth.token, "Accept": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:  # nosec B310 - fixed Yandex Billing endpoint
-            raw = response.read(_LIMIT + 1)
-    except urllib.error.HTTPError as exc:
-        return {**base, "error_code": f"yandex_billing_http_{int(exc.code)}"}
-    except OSError as exc:  # URLError and TimeoutError included
-        return {**base, "error_code": f"yandex_billing_transport_{type(getattr(exc, 'reason', exc)).__name__}"}
-    if len(raw) > _LIMIT:
-        return {**base, "error_code": "yandex_billing_response_too_large"}
+        _status, _headers, raw = _request("GET", _URL + quote(account, safe=""), timeout=10, max_bytes=_LIMIT,
+                                          headers={"Authorization": "Bearer " + auth.token, "Accept": "application/json"})
+    except ProviderTransportError as exc:
+        return {**base, "error_code": f"yandex_billing_{exc}"}
     try:
         payload = json.loads(raw.decode("utf-8"))
         # A missing balance is an unreadable answer, never "zero money left".
