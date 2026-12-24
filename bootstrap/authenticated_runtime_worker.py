@@ -7,7 +7,7 @@ import sys
 import time
 from contextlib import redirect_stdout
 
-from application.decisioning.authenticated_command import authorize_authenticated_self_setting
+from application.decisioning.authenticated_command import authorize_authenticated_command
 from boot.runtime_service_contracts import execute_authenticated_runtime_action
 from bootstrap.boot_phases import boot_phase_20_keyring
 from kernel.decision_crypto import (
@@ -25,7 +25,6 @@ def main():
     decision = envelope.decision
     keyring = boot_phase_20_keyring(resolve_storage_config().env)
     if (decision.payload.get("tenant_id") != os.environ.get("TENANT_ID")
-            or not authorize_authenticated_self_setting(decision)
             or not decision.issued_at_ms <= int(time.time()*1000) <= decision.expires_at_ms
             or not verify_signed_material(decision=decision, payload_hash_value=envelope.payload_hash,
                                           signature=envelope.signature, kid=envelope.kid,
@@ -38,7 +37,7 @@ def main():
             try:
                 if execution_store is not store:
                     raise RuntimeError("canonical tenant event store mismatch")
-                result = execute_authenticated_runtime_action(envelope, executor=executor, authority=authorize_authenticated_self_setting)
+                result = execute_authenticated_runtime_action(envelope, executor=executor, authority=lambda candidate: authorize_authenticated_command(candidate, event_store=store))
             finally:
                 stack.close()
         finally:

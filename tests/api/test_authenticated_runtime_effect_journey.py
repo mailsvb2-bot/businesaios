@@ -172,6 +172,58 @@ def _run_full_boot():
             assert blocked.json()["reason"] == "idempotency_authenticated_request_mismatch", blocked.text
             assert user_settings(store, tenant_id="tenant-a", user_id=actor) == {"timezone":"Europe/Moscow"}
             assert user_settings(store, tenant_id="tenant-b", user_id=actor) == {"timezone":"Europe/Paris"}
+            from application.organization.registry import OrganizationRegistry
+            from core.experiments.repositories.event_store_repository import EventStoreExperimentRepository
+            from entrypoints.api.api_key_policy import ApiKeyPolicy
+            from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
+            from runtime.experiments import build_experiments_service
+            claims = SQLiteIdempotencyStore(Path(os.environ["DATA_DIR"]) / "draft-claims.sqlite")
+            org = OrganizationRegistry(event_store=store, idempotency_store=claims)
+            for scoped_tenant, business in (("tenant-a", "draft-biz"), ("tenant-b", "draft-biz")):
+                org.create(tenant_id=scoped_tenant,business_id=business,organization_id=business,idempotency_key=business)
+            grant = {"target_user_id": actor, "role": "owner", "business_id": "draft-biz", "enabled": True}
+            store.append_event({"tenant_id":"tenant-a","event_type":"admin_role_set","user_id":"admin","payload":grant})
+            owner_keys = ApiKeyPolicy(store=keys)
+            owner_token = owner_keys.issue_owner_session(tenant_id="tenant-a", business_id="draft-biz", subject=actor)[1]
+            headers = {"x-api-key": owner_token, "x-tenant-id":"tenant-a", "x-action-id":"draft-exp", "x-idempotency-key":"draft-exp"}
+            body = {"action_type":"create_experiment@v1","payload":{"business_id":"draft-biz","draft_only":True,"name":"First draft","hypothesis":"Test qualified demand","primary_metric":"qualified_lead"}}
+            created = await client.post("/actions/execute",json=body,headers=headers)
+            assert created.status_code == 200 and created.json()["status"] == "verified", created.text
+            details = created.json()["details"]
+            assert details["experiment_status"] == "draft"
+            repository = EventStoreExperimentRepository(store,tenant_id="tenant-a",business_id="draft-biz")
+            plan = repository.get(details["experiment_id"])
+            assert plan.status.value == "draft" and plan.owner == actor and plan.hypothesis == body["payload"]["hypothesis"]
+            assert (await client.post("/actions/execute",json=body,headers=headers)).json() == created.json()
+            body["payload"]["hypothesis"] = "Changed"
+            assert (await client.post("/actions/execute",json=body,headers=headers)).json()["reason"] == "idempotency_authenticated_request_mismatch"
+            body["payload"]["hypothesis"] = plan.hypothesis
+            foreign = owner_keys.issue_owner_session(tenant_id="tenant-b",business_id="draft-biz",subject=actor)[1]
+            assert (await client.post("/actions/execute",json=body,headers={**headers,"x-api-key":foreign,"x-tenant-id":"tenant-b"})).status_code == 403
+            assert (await client.post("/actions/execute",json={**body,"payload":{**body["payload"],"business_id":"foreign-biz"}},headers=headers)).status_code == 403
+            forged = await client.post("/actions/execute",json={**body,"payload":{**body["payload"],"owner":"foreign-owner"}},headers={**headers,"x-action-id":"forged-draft","x-idempotency-key":"forged-draft"})
+            assert forged.json()["status"] == "blocked"
+            body["payload"]["draft_only"] = False
+            assert (await client.post("/actions/execute",json=body,headers=headers)).status_code == 403
+            body["payload"]["draft_only"] = True
+            import pytest
+
+            from core.experiments.errors import InvalidExperimentStateError
+            from core.experiments.repositories.event_store_repository import plan_fingerprint
+            assert plan_fingerprint(plan) == details["plan_fingerprint"]
+            service = build_experiments_service(event_store=store,tenant_id="tenant-a",business_id="draft-biz")
+            with pytest.raises(InvalidExperimentStateError):
+                service.assign_subject(plan.experiment_id,"lead","draft-correlation","2026-01-01T00:00:00Z")
+            assert len(list(store.iter_events(tenant_id="tenant-a",event_type="experiment.state_changed@v1"))) == 1
+            assert not list(store.iter_events(tenant_id="tenant-a",event_type="experiment.assignment_recorded@v1"))
+            from dataclasses import replace
+
+            from core.experiments.enums import ExperimentStatus
+            repository.save(replace(plan, status=ExperimentStatus.BLOCKED))  # synthetic lifecycle drift, not activation
+            stale = await client.post("/actions/execute",json=body,headers=headers)
+            assert stale.json()["reason"] == "experiment_draft_readback_mismatch" and stale.json()["status"] == "unverified"
+            store.append_event({"tenant_id":"tenant-a","event_type":"admin_role_set","user_id":"admin","payload":{**grant,"enabled":False}})
+            assert (await client.post("/actions/execute",json=body,headers=headers)).status_code == 403
             assert os.environ["TENANT_ID"] == "parent-tenant"
     asyncio.run(journey())
     assert action_owner.execute(object())["reason"] == "runtime_effect_executor_not_bound"

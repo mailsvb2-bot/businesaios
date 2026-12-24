@@ -11,6 +11,7 @@ pending reminders. This module itself sends nothing. Join URLs reuse
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import secrets
 from dataclasses import dataclass, field, replace
@@ -91,6 +92,9 @@ def _dt(v: str | datetime) -> datetime:
 def _h(v: str) -> str:
     return hashlib.sha256(v.encode()).hexdigest()
 
+
+def verified_registration_subject(platform: str, business: str, account: str, user: str) -> str:
+    return f"{platform}:verified:" + _h(json.dumps([business, account, user], separators=(",", ":"), ensure_ascii=False))
 
 def provider_key(value: object | None, *, join_url: str | None) -> str:
     raw = str(value or "").strip().lower()
@@ -387,7 +391,7 @@ def registration_email_matches(reg: Registration, email: str) -> bool:
 
 
 def attach_registration_to_customer(registry: Any, b: Board, registration_id: str, *, tenant_id: str, business_id: str,
-                                    email: str, actor: dict[str, Any] | None, phone: str | None = None,
+                                    email: str, actor: dict[str, Any] | None, phone: str | None = None, verified_customer_id: str | None = None,
                                     ) -> tuple[str | None, list[dict[str, Any]]]:
     """Project a registration into crm.CustomerRegistry (email identity = idempotency key).
 
@@ -401,11 +405,15 @@ def attach_registration_to_customer(registry: Any, b: Board, registration_id: st
     mail = str(email or "").strip().lower()
     if not registration_email_matches(reg, mail):
         raise PermissionError("registration_email_mismatch")
-    rec = registry.ensure_customer_identity(tenant_id=tenant_id, business_id=business_id, channel="email",
-                                            external_subject=mail, display_name=reg.name or None)
-    cid = rec.customer.customer_id
+    if verified_customer_id:
+        # Private ingress already proved the current CRM owner; typed email is not identity proof.
+        cid = verified_customer_id
+    else:
+        rec = registry.ensure_customer_identity(tenant_id=tenant_id, business_id=business_id, channel="email",
+                                                external_subject=mail, display_name=reg.name or None)
+        cid = rec.customer.customer_id
     phone_linked = False
-    if phone:
+    if phone and not verified_customer_id:
         try:
             registry.attach_identity(tenant_id=tenant_id, business_id=business_id, customer_id=cid, channel="phone",
                                      external_subject=phone, display_name=reg.name or None)

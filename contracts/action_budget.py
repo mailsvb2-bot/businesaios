@@ -14,3 +14,6 @@ class ActionBudget:
 ADMIN_ANALYTICS_ROUTES = frozenset({
     "admin:segments", "admin:ab", "admin:giftshare", "admin:funnel2", "admin:kpi",
 })
+
+EXPERIMENT_DRAFT_FIELDS = frozenset({"tenant_id", "business_id", "actor_id", "action_id", "meta", "idempotency_key",
+    "draft_only", "name", "hypothesis", "primary_metric", "minimum_sample_size", "duration_days", "overlap_keys"})

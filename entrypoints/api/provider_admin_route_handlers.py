@@ -363,6 +363,17 @@ class ProviderAdminRouteHandlers:
             from application.commerce.phase18_program_lesson_delivery import validate_program_customer_reply
             validate_program_customer_reply(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload, customer_reply)
         message = str(provider_payload.get('message') or provider_payload.get('text') or '')
+        event_room = completion.get('event_participant_room')
+        from application.business_autonomy.provider_messaging_binding import (
+            PRIVATE_PROGRAM_RECIPIENTS,
+            line_text_message,
+        )
+        _reject(getattr(decision, 'action', '') == 'event_series@v1' and archived_payload.get('op') == 'pub_room'
+                and archived_payload.get('channel') in PRIVATE_PROGRAM_RECIPIENTS and (line_text_message(provider_payload) if provider_key == 'line_messaging' else message).startswith('🔴') and event_room is None,
+                'event_participant_room_approval_context_missing')
+        if event_room is not None:
+            from application.business_flows.event_owner_flow import validate_approved_participant_room
+            validate_approved_participant_room(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload, event_room, decision=decision)
         for kind, starts in (('booking_reminder', ('⏰ Напоминание',)), ('booking_notice', ('✅ Вы записаны:', '❎ Запись отменена:'))):
             binding = completion.get(kind)
             _reject(booking_action and message.startswith(starts) and binding is None, kind+'_approval_context_missing')

@@ -62,7 +62,7 @@ class ExperimentsService:
         self._result_evaluator = result_evaluator or ExperimentResultEvaluator()
         self._policy = policy or DEFAULT_EXPERIMENTS_SERVICE_POLICY
 
-    def register_experiment(self, plan: ExperimentPlan) -> ExperimentPlan:
+    def register_experiment(self, plan: ExperimentPlan, *, activate: bool = True) -> ExperimentPlan:
         self._plan_guard.validate_for_registration(plan)
         atomic_register = getattr(
             self._experiment_repository,
@@ -70,7 +70,9 @@ class ExperimentsService:
             None,
         )
         if callable(atomic_register):
-            return atomic_register(plan, self._guard.overlap_guard)
+            return atomic_register(plan, self._guard.overlap_guard) if activate else atomic_register(plan, self._guard.overlap_guard, activate=False)
+        if not activate:
+            raise RuntimeError("DRAFT_ATOMIC_REGISTRATION_REQUIRED")
         self._guard.overlap_guard.ensure_no_overlap(
             candidate_plan=plan,
             existing_plans=self._experiment_repository.list_all(),

@@ -380,3 +380,240 @@ def test_signed_meta_native_batch_replays_per_message_not_http_request(channel, 
     repeated = ingest()
     assert repeated.status == "replayed" and service.transport_ack_safe(repeated)
     assert len(seen) == 2
+
+
+@pytest.mark.parametrize("channel", sorted(PRIVATE_PROGRAM_RECIPIENTS))
+def test_private_event_registration_room_withdrawal_signed_http(channel, tmp_path, monkeypatch):
+    from application.business_flows import public_events as pe
+    from application.business_flows.projection import flow_payloads
+    from core.actions.catalog import build_schema_registry
+    from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
+    from runtime.handler_impl.domains.business_flow_ops import handle_event_series
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+    from tests.integration.api.test_phase18_webinar_participant_journey import (
+        create_webinar,
+        owner_access,
+        owner_commands,
+    )
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", "1")
+    monkeypatch.setenv("ADMIN_USER_IDS", "")
+    monkeypatch.setenv("ADMIN_IDS", "")
+    claims, vault = SQLiteIdempotencyStore(tmp_path / "claims.db"), InMemorySecretVault()
+    provider = provider_map()[channel + "_messaging"]
+    signing_field, account_field, configured = {
+        "line": ("channel_secret", "bot_user_id", "LINEBOT"),
+        "viber": ("auth_token", "auth_token", "vendor-signature-test"),
+        "instagram": ("app_secret", "ig_user_id", "900"),
+        "messenger": ("app_secret", "page_id", "900"),
+    }[channel]
+    secret = "vendor-signature-test"
+
+    def seed(name, value, business="b1"):
+        vault.seed_plaintext(ref=SecretRef(tenant_id="t", connector_id=provider.connector_id,
+            scope=business, secret_name=f"{provider.connector_id}.{name}"), plaintext=value)
+
+    for business in ("b1", "b2"):
+        seed(signing_field, secret, business)
+        seed(account_field, configured, business)
+        seed("webhook_secret", "bridge-key", business)
+        for extra in ("access_token", "channel_access_token", "verify_token", "sender_name"):
+            seed(extra, "test-configured", business)
+    path = str(tmp_path / "events.db")
+    with SqliteEventStore(path) as store:
+        route = owner_commands(store, claims, "t", "b1")
+        owner_access(store, "t", "b1", True)
+        from application.organization.registry import OrganizationRegistry
+        OrganizationRegistry(event_store=store, idempotency_store=claims).create(tenant_id="t", business_id="b2", organization_id="b2", name="Foreign", idempotency_key="other-school")
+        event = create_webinar(route, store, "t", "b1")
+    with SqliteEventStore(path) as store:
+        customers = CustomerRegistry(event_store=store, idempotency_store=claims, pii_vault=vault)
+        sent, actions, archived = [], [], {}
+        fail_projection = True
+
+        class Effects:
+            def track_event(self, **kw):
+                nonlocal fail_projection
+                if fail_projection and kw["payload"].get("step") == "pub_registration_customer":
+                    fail_projection = False
+                    return {"ok": False}
+                store.append_event({"tenant_id": "t", **kw})
+                return {"ok": True}
+
+            def send_message(self, **kw):
+                sent.append(kw)
+                if kw.get("track_event_type"):
+                    self.track_event(user_id=kw["user_id"], event_type=kw["track_event_type"], payload=kw["track_payload"],
+                                     decision_id=kw["decision_id"], correlation_id=kw["correlation_id"])
+                return {"ok": True, "router_evidence": {"source": channel, "message_id": len(sent)}}
+
+        class Core:
+            def issue(self, state):
+                action = UnifiedTelegramPolicyV3(admin_user_ids=("100",)).propose(state)
+                actions.append(action)
+                envelope = SimpleNamespace(decision=SimpleNamespace(decision_id="dec-" + state.transport_message_id,
+                    correlation_id=state.correlation_id or "test", action=action.action, payload=action.payload))
+                archived[envelope.decision.decision_id] = envelope
+                return envelope
+
+        class Executor:
+            def execute(self, envelope):
+                decision = envelope.decision
+                assert decision.action == "event_series@v1"
+                body = {"tenant_id": "t", **decision.payload}
+                build_schema_registry().validate(decision.action, body)
+                return handle_event_series(body, Effects(), envelope, event_store=store)
+
+        ingress = ProviderInboundWebhookService(webhook_runtime=ProviderWebhookRuntime(vault),
+            replay_guard=ProviderWebhookReplayGuard(claims), customer_registry=customers,
+            inbound_processor=ProviderWebhookInboundProcessor(decision_core=Core(), executor=Executor()))
+
+        class Handler:
+            def ingest_provider_webhook(self, *, payload):
+                result = ingress.ingest(provider=provider, tenant_id=payload["tenant_id"], business_id=payload["business_id"],
+                    body=payload["body"] if isinstance(payload["body"], bytes) else payload["body"].encode(),
+                    headers=payload["headers"], event_key=payload["event_key"], owner_id=payload["owner_id"], topic=payload["topic"])
+                return {"status": result.status, "accepted": result.accepted, "transport_ack_safe": ingress.transport_ack_safe(result)}
+
+        app, router = FastAPI(), APIRouter()
+        register_provider_webhook_routes(router=router, provider_admin_handlers=Handler())
+        app.include_router(router)
+        seq = 0
+
+        def board():
+            return pe.replay(flow_payloads(store, tenant_id="t", event_type="event_series@v1"))
+
+        with TestClient(app, base_url="https://testserver", raise_server_exceptions=False) as client:
+            def post(command, *, who="100", business="b1", wrong=False, bridge=False, rotate=False, repeat=None):
+                nonlocal seq
+                seq += 1
+                raw = _request(channel, who, command, repeat or seq, wrong=wrong)
+                if rotate and channel == "line":
+                    raw["destination"] = "ROTATED-BOT"
+                elif rotate and channel in {"instagram", "messenger"}:
+                    raw["entry"][0]["id"] = raw["entry"][0]["messaging"][0]["recipient"]["id"] = "901"
+                body = json.dumps(raw, sort_keys=True).encode()
+                hs = _signature(channel, body, "rotated-secret" if rotate and channel == "viber" else secret)
+                if bridge:
+                    hs = {"X-BusinessAIOS-Webhook-Secret": "bridge-key"}
+                return client.post(f"/providers/webhook/t/{business}/{provider.provider_key}", content=body, headers=hs)
+
+            signup = f"/event_register {event.slug} | Anna | anna@example.test"
+            assert post(signup, bridge=True, who="bridge").status_code >= 400
+            assert post(signup, wrong=True, who="group").status_code >= 400
+            assert not board().registrations and not sent
+            first = post(signup)
+            assert "Привязка клиента не сохранена" in sent[-1]["text"], (first.status_code, first.text, sent)
+            reg, = board().registrations.values()
+            assert reg.customer_id is None
+            assert post(signup).status_code == 200 and "Клиент привязан" in sent[-1]["text"]
+            reg, = board().registrations.values()
+            account = private_program_account(channel, configured)
+            assert actions[-1].payload["provider_account_id"] == account
+            customer = CustomerRegistry.active_identity_owner(store, **SCOPE, channel=channel, external_subject="100", provider_account_id=account)
+            assert reg.customer_id == customer
+            assert CustomerRegistry.active_identity_owner(store, **SCOPE, channel="email", external_subject="anna@example.test") is None
+            assert reg.registered_by == pe.verified_registration_subject(channel, "b1", account, "100")
+            assert post(signup).status_code == 200
+            assert len(board().registrations) == 1
+            room = f"pev:room:{event.slug}"
+            for kwargs in ({"who": "101"}, {"business": "b2"}):
+                assert post(room, **kwargs).status_code == 200
+                assert "https://example.org/room" not in sent[-1]["text"]
+            assert post(room).status_code == 200
+            msg = sent[-1]
+            assert "https://example.org/room" in msg["text"]
+            out = OutboundMessage(**{k: msg[k] for k in ("decision_id", "correlation_id", "tenant_id", "business_id", "user_id", "channel", "text", "track_payload")})
+            native = _bind_native_provider_context(out).track_payload["_provider_native"]
+            assert native[PRIVATE_PROGRAM_RECIPIENTS[channel]] == "100"
+            assert native["business_id"] == "b1" and native["provider_account_id"] == account
+            captured, wire_calls = {}, []
+            approvals = PersistentApprovalStore(tmp_path / "approvals.json")
+            workflow = ApprovalWorkflow(store=approvals)
+            guard = ProviderRuntimeWriteGuard(approval_gate=ApprovalExecutionGate(
+                approval_policy_engine=ApprovalPolicyEngine(change_control_policy=ChangeControlPolicy()), approval_workflow=workflow),
+                approval_store=approvals)
+
+            class Wire:
+                def execute(self, **kw):
+                    wire_calls.append(kw)
+                    return {"parsed_response": {"ok": True, "resource_id": "synthetic-room-receipt"}}
+
+            runtime = ProviderLiveSyncRuntime(vault, transports={provider.provider_key: Wire()}, write_guard=guard, customer_event_store=store)
+            queue = ProviderQueueExecutionRuntime(vault, runtime, store=SqliteJobStore(tmp_path / "jobs.db"),
+                write_guard=guard, customer_event_store=store)
+
+            class Service:
+                provider_registry = provider_map()
+
+                def execute_queued_provider_sync(self, *, provider_key, worker_id, **kw):
+                    captured.update(provider_key=provider_key, **kw)
+                    dispatch = queue.enqueue_sync(provider=self.provider_registry[provider_key], **kw)
+                    return {"dispatch": vars(dispatch)}
+
+            result = _NativeProviderQueueAdapter(channel, service_factory=Service).send(_bind_native_provider_context(out))
+            assert not result.ok and result.mode == "approval_required"
+            assert captured["business_id"] == "b1" and captured["provider_key"] == provider.provider_key
+            payload = captured["payload"]
+            assert payload["provider_account_id"] == account and payload[PRIVATE_PROGRAM_RECIPIENTS[channel]] == "100"
+            transport = build_live_http_transports(vault, bind_live_network=False)[provider.provider_key]
+            prepared = transport.execute(provider=provider, operation="message_send", **SCOPE, payload=payload)
+            assert prepared["_prepared_only"] and prepared["request"]["json_body"]
+            completion = captured["approval_completion_context"]
+            assert completion == {"event_participant_room": {"account": account, "customer_id": customer,
+                "registration_id": reg.registration_id, "recipient": "100"}}
+            approval_id = result.detail["approval_id"]
+            workflow.evaluate(ApprovalDecision(approval_id=approval_id, tenant_id="t", actor_id="owner", role_id=RoleId.OWNER,
+                outcome=ApprovalOutcome.APPROVE, rationale="synthetic room send"))
+            payload["_approval"]["approval_id"] = approval_id
+            assert guard.evaluate(provider=provider, operation="message_send", mode="live", **SCOPE,
+                payload=payload, approval_completion_context=completion).allowed
+            assert not guard.evaluate(provider=provider, operation="message_send", mode="live", **SCOPE,
+                payload=payload, approval_completion_context={}).allowed
+
+            def dispatch(q):
+                return q.enqueue_sync(provider=provider, operation="message_send", mode="live", **SCOPE,
+                    payload=payload, approval_completion_context=completion)
+
+            job = dispatch(queue)
+            assert job.queued, job
+            queue.tick(provider_registry=provider_map(), tenant_id="t", job_id=job.job_id)
+            assert len(wire_calls) == 1
+            resume = ProviderAdminRouteHandlers(service_factory=lambda **_: Service(),
+                approval_store_factory=lambda: approvals, decision_loader=lambda **kw: archived[kw["decision_id"]], customer_event_store=store)
+            assert resume.resume_approved_message(tenant_id="t", approval_id=approval_id)["business_id"] == "b1"
+            delayed = ProviderQueueExecutionRuntime(vault, runtime, store=SqliteJobStore(tmp_path / "delayed.db"),
+                write_guard=guard, customer_event_store=store)
+            delayed_job = dispatch(delayed)
+            assert delayed_job.queued
+            assert post(f"/event_links {event.slug}").status_code == 200
+            assert "пока недоступны" in sent[-1]["text"]
+            seed(account_field, {"line": "ROTATED-BOT", "viber": "rotated-secret", "instagram": "901", "messenger": "901"}[channel])
+            assert post(room, rotate=True).status_code == 200 and "https://example.org/room" not in sent[-1]["text"]
+            assert transport.execute(provider=provider, operation="message_send", **SCOPE, payload=payload)["reason"] == "provider_account_mismatch"
+            seed(account_field, configured)
+            assert post(f"pev:leave:{event.slug}").status_code == 200
+            assert f"pev:leave_yes:{event.slug}" in sent[-1]["text"] and sent[-1]["reply_markup"] is None
+            assert post(f"pev:leave_yes:{event.slug}", who="101").status_code == 200
+            assert board().registrations[reg.registration_id].status == "registered"
+            if channel == "line":
+                assert post(f"pev:leave_yes:{event.slug}").status_code == 200
+                assert board().registrations[reg.registration_id].status == "cancelled"
+            elif channel == "viber":
+                customers.archive_customer(**SCOPE, customer_id=customer)
+            else:
+                owner_route = owner_commands(store, claims, "t", "b1")
+                if channel == "instagram":
+                    owner_route(f"/event_room_set {event.slug} | https://example.org/new-room")
+                else:
+                    owner_route(f"pev:cancel_yes:{event.slug}")
+            assert dispatch(queue).status == "event_participant_room_blocked"
+            with pytest.raises(RuntimeError, match="event_participant_room_no_longer_eligible"):
+                resume.resume_approved_message(tenant_id="t", approval_id=approval_id)
+            delayed.tick(provider_registry=provider_map(), tenant_id="t", job_id=delayed_job.job_id)
+            assert len(wire_calls) == 1
+            if channel != "viber":  # archived identity may fail ingress before the handler
+                assert post(room).status_code == 200 and "https://example.org/room" not in sent[-1]["text"]
+                if channel == "instagram":
+                    assert "https://example.org/new-room" in sent[-1]["text"]

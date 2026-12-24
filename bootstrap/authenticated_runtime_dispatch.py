@@ -18,7 +18,8 @@ from typing import Any
 
 from application.decisioning.authenticated_command import (
     AuthenticatedDecisionCommandBinding,
-    authorize_authenticated_self_setting,
+    authorize_authenticated_command,
+    verify_experiment_draft,
 )
 from bootstrap.boot_phases import boot_phase_10_resolve_storage_and_paths, boot_phase_20_keyring
 from core.users.read_model import user_settings
@@ -64,7 +65,7 @@ class AuthenticatedTenantRuntimeDispatch:
         decision = envelope.decision
         base = {"action_type": decision.action, "details": {
             "decision_id": decision.decision_id, "correlation_id": decision.correlation_id}}
-        if not authorize_authenticated_self_setting(decision):
+        if not authorize_authenticated_command(decision, event_store=self.event_store):
             return {**base, "status": "blocked", "reason": "authenticated_action_operation_not_authorized"}
         tenant = _tenant(decision.payload.get("tenant_id"))
         try:
@@ -84,7 +85,11 @@ class AuthenticatedTenantRuntimeDispatch:
         if any(details.get(key) != value for key, value in base["details"].items()):
             return {**base, "status": "unverified", "reason": "runtime_tenant_worker_identity_mismatch"}
         if result.get("status") == "verified":
-            settings = user_settings(self.event_store, tenant_id=tenant, user_id=decision.payload["actor_id"])
-            if settings.get("timezone") != decision.payload["value"]:
+            if decision.action == "create_experiment@v1":
+                verified = verify_experiment_draft(self.event_store, tenant, decision.payload["business_id"],
+                    decision.payload["actor_id"], decision.payload, details)
+            else:
+                verified = user_settings(self.event_store, tenant_id=tenant, user_id=decision.payload["actor_id"]).get("timezone") == decision.payload["value"]
+            if not verified:
                 return {**base, "status": "unverified", "reason": "runtime_tenant_worker_readback_mismatch"}
         return result

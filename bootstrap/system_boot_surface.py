@@ -104,7 +104,7 @@ def build_system_boot_surface(
         # The sovereign registry is process-wide; each HTTP app owns its own
         # store handle. Carry that app's binding only through the existing port.
         application = app_boot_surface.result.decision_application
-        port = replace(application.decision_execution_port, execution_scope=execution_scope)
+        port = application.decision_execution_port.scoped(execution_scope)
         result = replace(app_boot_surface.result, decision_application=replace(application, decision_execution_port=port))
         app_boot_surface = replace(app_boot_surface, result=result)
     if resolved_shared.get("marketing_llm") is None:

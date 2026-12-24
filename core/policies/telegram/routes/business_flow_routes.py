@@ -152,6 +152,10 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     ack = {"callback_query_id": cbq} if cbq else {}  # stop the Telegram button spinner
     native = {"channel": session["channel"]} if session.get("channel") in {"vk", "max"} else {}
     ack.update(native)
+    # Participant actions carry the inbound channel even when it cannot yet support this journey.
+    event_route = {"channel": str(session["channel"])} if session.get("channel") not in (None, "", "telegram") else {}
+    if event_route and session.get("chat_id") == user_id and session.get("verified_provider_account_id"):
+        event_route["provider_account_id"] = str(session["verified_provider_account_id"])
     booking_route = {"channel": str(session["channel"]), "provider_account_id": str(session.get("verified_provider_account_id") or "")} if session.get("channel") not in (None, "", "telegram") else {}
     if data.startswith("bk:"):
         return booking_callback(ctx, user_id, data, booking_route, ack)
@@ -163,7 +167,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
         owner = verb in {"live", "limits", "send", "cancel", "cancel_yes"}
         if owner and not has_permission(ctx, "business_manage"):
             return None
-        return propose("event_series@v1", {"user_id": user_id, "op": "pub_" + verb, "arg": slug, **trusted_sales_business_scope(ctx, owner=owner), **ack})
+        return propose("event_series@v1", {"user_id": user_id, "op": "pub_" + verb, "arg": slug, **trusted_sales_business_scope(ctx, owner=owner), **ack, **(event_route if not owner else {})})
     if re.fullmatch(r"eap:p:[a-f0-9-]{36}:[0-9]{1,9}:(square|feed|story|landscape)", data) and has_permission(ctx, "business_manage"):
         return propose("event_series@v1", {"user_id": user_id, "op": "adproject", "arg": "preview " + data[6:].replace(":", " | "),
                                            **trusted_sales_business_scope(ctx), **ack})
@@ -255,7 +259,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if action == "event_series@v1" or op in {"setting", "ai_draft"}:
         scope = trusted_sales_business_scope(ctx, owner=owner_only)
     if action in {"event_series@v1", "business_admin@v1"}:
-        scope.update(native)
+        scope.update(event_route if action == "event_series@v1" and op.startswith("pub_") and not owner_only else native)
     if len(args) > cap and (owner_only or op.startswith("pub_")):
         return propose("send_message@v1", {"user_id": user_id, "text": f"Сократите сообщение до {cap} символов."})
     partner_source = ({"channel": str(session.get("channel") or "telegram"),

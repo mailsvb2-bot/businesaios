@@ -170,6 +170,7 @@ def register_public_api_routes(
         governance_advanced_handlers=governance_advanced_handlers,
         enforce_public_security=enforce_public_security,
         owner_action_draft_projector=owner_action_draft_projector, auth_bundle=auth_bundle,
+        owner_event_store=dependency_container.canonical_business_event_store() if dependency_container is not None else None,
     )
     if dependency_container is not None:
         @router.get('/providers/webhook/{tenant_id}/{business_id}/{provider_key}', tags=['provider-runtime'])

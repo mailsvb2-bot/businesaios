@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-from contracts.action_budget import ADMIN_ANALYTICS_ROUTES
+from contracts.action_budget import ADMIN_ANALYTICS_ROUTES, EXPERIMENT_DRAFT_FIELDS
 from contracts.messaging_channels import ALL_CHANNELS
 from core.safety.controls.key_registry import SafetyKeyRegistry
 
@@ -223,6 +223,8 @@ def is_budget_free_read_projection(action: str, payload: Mapping[str, Any]) -> b
     return _free_management(action, payload, local_write=False)
 
 def is_budget_free_local_management(action: str, payload: Mapping[str, Any]) -> bool:
+    if action == "create_experiment@v1" and payload.get("draft_only") is True:
+        return not set(payload) - EXPERIMENT_DRAFT_FIELDS and _zero_cost(payload)
     return _free_management(action, payload, local_write=True)
 
 def _free_management(action: str, payload: Mapping[str, Any], *, local_write: bool) -> bool:

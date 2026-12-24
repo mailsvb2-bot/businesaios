@@ -30,3 +30,10 @@ def test_install_public_api_alias_keeps_existing_package_alias() -> None:
         sys.modules.pop("runtime_test_pkg.public_api.public_api", None)
         sys.modules.pop(public_api.__name__, None)
         sys.modules.pop(package.__name__, None)
+
+
+def test_canon_and_runtime_aliases_share_exact_owner() -> None:
+    from canon.public_api_alias import install_public_api_alias as core_alias
+    from shared.alias_modules import install_public_api_alias as owner
+
+    assert install_public_api_alias is core_alias is owner

@@ -93,6 +93,11 @@ def preflight_and_verify(*, executor: Any, env: Any, timescale: TimeScale) -> No
                     payload={"snapshot_id": env.decision.snapshot_id, "state_hash": env.decision.state_hash})
     enforce_safe_mode(action=str(env.decision.action))
     executor._constitution.assert_decision_envelope(env)
+    if env.decision.action == "create_experiment@v1":
+        from application.decisioning.authenticated_command import authorize_authenticated_command
+
+        if not authorize_authenticated_command(env.decision, event_store=getattr(getattr(executor, "_runtime_infra", None), "event_store", None)):
+            raise PermissionError("EXPERIMENT_DRAFT_OWNER_REQUIRED")
     assert_timescale_allowed(action=str(env.decision.action), timescale=timescale)
     _review_economic_layer(executor=executor, env=env)
     _review_product_capability(executor=executor, env=env)

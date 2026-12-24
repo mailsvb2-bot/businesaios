@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from runtime.application.decision_transition_lock import (
@@ -56,7 +56,7 @@ class DecisionExecutionPort:
     """
 
     decision_core: object
-    execution_scope: Callable[[], AbstractContextManager] | None = None
+    _execution_scope: Callable[[], AbstractContextManager] | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         validate_no_raw_decision_helpers(self.decision_core)
@@ -70,8 +70,16 @@ class DecisionExecutionPort:
     def execution_owner(self) -> object:
         return self.decision_core
 
+    def scoped(self, execution_scope: Callable[[], AbstractContextManager]) -> DecisionExecutionPort:
+        """Return an app-owned scope of this same envelope-only execution owner."""
+        if self._execution_scope is not None or not callable(execution_scope):
+            raise RuntimeError("decision_execution_scope_invalid")
+        port = replace(self)
+        object.__setattr__(port, "_execution_scope", execution_scope)
+        return port
+
     def execute(self, envelope: object) -> Any:
-        with self.execution_scope() if self.execution_scope is not None else nullcontext():
+        with self._execution_scope() if self._execution_scope is not None else nullcontext():
             return execute_locked_application_action(
                 owner=self.execution_owner,
                 action=envelope,

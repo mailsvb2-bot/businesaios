@@ -117,6 +117,12 @@ class ProviderQueueExecutionRuntime:
                 validate_program_customer_reply(self.customer_event_store, tenant_id, business_id, provider.provider_key, canonical_payload, completion["program_customer_reply"])
             except RuntimeError as exc:
                 return blocked("program_customer_reply_blocked", reason=str(exc))
+        if "event_participant_room" in completion:
+            from application.business_flows.event_owner_flow import validate_approved_participant_room
+            try:
+                validate_approved_participant_room(self.customer_event_store, tenant_id, business_id, provider.provider_key, canonical_payload, completion["event_participant_room"])
+            except RuntimeError as exc:
+                return blocked("event_participant_room_blocked", reason=str(exc))
         execution_identity = approval_fingerprint if guarded_message_send and approval_fingerprint else uuid4().hex
         if reminder := completion.get('booking_reminder') or completion.get('booking_notice'):
             # Independent approval attempts for one reminder must converge on one durable job.

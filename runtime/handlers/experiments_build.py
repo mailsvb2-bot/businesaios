@@ -32,7 +32,7 @@ def _experiment_id(*, payload: Mapping[str, object], tenant_id: str, business_id
     supplied = str(payload.get("experiment_id") or "").strip()
     if supplied:
         return validate_prefixed_id(supplied, "exp")
-    digest = hashlib.sha256(f"{tenant_id}:{business_id}:{decision_id}".encode("utf-8")).hexdigest()[:32]
+    digest = hashlib.sha256(f"{tenant_id}:{business_id}:{decision_id}".encode()).hexdigest()[:32]
     return f"exp_{digest}"
 
 
@@ -84,6 +84,12 @@ def handle_create_experiment(payload: dict, effects, env, *, event_store):
     body = dict(payload or {})
     tenant_id = _required(body, "tenant_id")
     business_id = _required(body, "business_id")
+    draft_only = body.get("draft_only") is True
+    if draft_only or getattr(decision, "policy_id", "") == "authenticated-api-command@v1":
+        from application.decisioning.authenticated_command import authorize_authenticated_command
+
+        if not draft_only or body != decision.payload or not authorize_authenticated_command(decision, event_store=event_store):
+            raise PermissionError("EXPERIMENT_DRAFT_OWNER_REQUIRED")
     contract_value = getattr(decision, "contract_v2", None)
     contract = dict(contract_value) if isinstance(contract_value, Mapping) else {}
     contract_business_id = str(contract.get("business_id") or "").strip()
@@ -108,7 +114,7 @@ def handle_create_experiment(payload: dict, effects, env, *, event_store):
         hypothesis=_required(body, "hypothesis"),
         subject_key=str(body["subject_key"]).strip() if "subject_key" in body else "customer",
         audience_key=str(body["audience_key"]).strip() if "audience_key" in body else "all",
-        owner=str(body["owner"]).strip()
+        owner=str(body["actor_id"]) if draft_only else str(body["owner"]).strip()
         if "owner" in body
         else str(getattr(decision, "issuer_id", "") or "system").strip(),
         variant_definitions=_variants(body),
@@ -121,9 +127,12 @@ def handle_create_experiment(payload: dict, effects, env, *, event_store):
     service = build_experiments_service(
         event_store=event_store, tenant_id=tenant_id, business_id=business_id
     )
-    active = service.register_experiment(plan)
+    active = service.register_experiment(plan, activate=not draft_only)
+    from core.experiments.repositories.event_store_repository import plan_fingerprint
+
     return {
         "ok": True,
+        **({"plan_fingerprint": plan_fingerprint(active)} if draft_only else {}),
         "status": "verified",
         "experiment_id": active.experiment_id,
         "experiment_status": active.status.value,

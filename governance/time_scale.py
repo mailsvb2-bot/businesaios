@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from enum import Enum, auto
 from dataclasses import dataclass
+from enum import Enum, auto
 
 
 class TimeScale(Enum):
@@ -106,7 +106,7 @@ _RUNTIME_ACTIONS_EXTRA = {
     "reconcile_payments@v1",
     "reconcile_payment@v1",
     "grant_access@v1",
-    "set_user_setting@v1",
+    "set_user_setting@v1", "create_experiment@v1",
     "apply_offer_patch@v1",
     "suggest_offer_patch@v1",
     "log_mood@v1",

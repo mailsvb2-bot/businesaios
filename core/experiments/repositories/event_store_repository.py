@@ -125,6 +125,9 @@ class _ScopedEventRepository:
                 yield payload
 
 
+def plan_fingerprint(plan: ExperimentPlan) -> str:
+    return payload_hash(_plan_dict(plan))
+
 def _plan_dict(plan: ExperimentPlan) -> dict:
     return {
         "experiment_id": plan.experiment_id,
@@ -265,8 +268,10 @@ class EventStoreExperimentRepository(_ScopedEventRepository):
                 return
         raise RuntimeError("EXPERIMENT_OVERLAP_REGISTRY_CONTENTION")
 
-    def register_with_overlap_guard(self, plan: ExperimentPlan, overlap_guard) -> ExperimentPlan:
-        active = replace(plan, status=ExperimentStatus.ACTIVE)
+    def register_with_overlap_guard(self, plan: ExperimentPlan, overlap_guard, *, activate: bool = True) -> ExperimentPlan:
+        if not activate and plan.status != ExperimentStatus.DRAFT:
+            raise ValueError("draft registration requires draft plan")
+        active = replace(plan, status=ExperimentStatus.ACTIVE) if activate else plan
         if not active.overlap_keys:
             with _EXPERIMENT_REPOSITORY_LOCK:
                 overlap_guard.ensure_no_overlap(
@@ -352,7 +357,7 @@ class EventStoreExperimentRepository(_ScopedEventRepository):
                 revision, existing = current
                 if existing == plan:
                     return plan
-                if replace(plan, status=existing.status) != existing:
+                if plan.status == ExperimentStatus.DRAFT or replace(plan, status=existing.status) != existing:
                     raise ValueError("experiment plan identity collision")
                 next_revision = revision + 1
             else:

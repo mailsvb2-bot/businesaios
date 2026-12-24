@@ -17,6 +17,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from application.decisioning.decision_command import DecisionCommand
+from contracts.action_budget import EXPERIMENT_DRAFT_FIELDS
 from entrypoints.api.request_context import RequestContext
 from kernel.decisioning.route_contract import EXPECTED_ISSUER_ID, DecisionRouteViolation
 from kernel.world_state import WorldStateV1
@@ -160,6 +161,45 @@ def authorize_authenticated_self_setting(decision: Any) -> bool:
     except (ZoneInfoNotFoundError, TypeError, ValueError, KeyError):
         return False
     return True
+
+
+def durable_experiment_owner(store, tenant, business, actor):
+    from application.organization.registry import active_businesses
+    from core.admin.roles_read_model import role_bindings
+
+    if not (store and tenant and business and actor and business in active_businesses(store, tenant_id=tenant)):
+        return False
+    grants = role_bindings(store, tenant_id=tenant, user_id=actor)
+    return "owner" in grants.get(business, set()) | grants.get("", set())
+
+
+def authorize_authenticated_command(decision, *, event_store=None):
+    if authorize_authenticated_self_setting(decision):
+        return True
+    body = decision.payload
+    meta = body.get("meta") or {}
+    proof = meta.get("authenticated_command") or {}
+    actor, business = body.get("actor_id"), body.get("business_id")
+    return (decision.action == "create_experiment@v1" and decision.policy_id == "authenticated-api-command@v1"
+            and body.get("draft_only") is True and not set(body) - EXPERIMENT_DRAFT_FIELDS
+            and actor == meta.get("actor_id") == proof.get("subject") and proof.get("source") == "authenticated_api"
+            and business == proof.get("business_id") and "owner" in meta.get("role_ids", [])
+            and durable_experiment_owner(event_store, body.get("tenant_id"), business, actor))
+
+
+def verify_experiment_draft(store, tenant, business, actor, body, details):
+    from core.experiments.repositories.event_store_repository import EventStoreExperimentRepository, plan_fingerprint
+
+    plan = EventStoreExperimentRepository(store, tenant_id=tenant, business_id=business).get(details.get("experiment_id", ""))
+    return (plan is not None and plan.status.value == details.get("experiment_status") == "draft"
+            and plan.metadata.get("decision_id") == details.get("decision_id")
+            and plan.metadata.get("correlation_id") == details.get("correlation_id")
+            and plan.name == body["name"].strip() and plan.hypothesis == body["hypothesis"].strip()
+            and plan.owner == actor and plan_fingerprint(plan) == details.get("plan_fingerprint")
+            and plan.metrics[0].metric_key == body["primary_metric"].strip()
+            and plan.minimum_sample_size == body.get("minimum_sample_size", 100)
+            and plan.duration_days == body.get("duration_days", 14)
+            and plan.overlap_keys == [str(key).strip() for key in body.get("overlap_keys", [])])
 
 
 __all__ = [

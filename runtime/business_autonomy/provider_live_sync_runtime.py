@@ -168,6 +168,12 @@ class ProviderLiveSyncRuntime:
                 validate_program_customer_reply(self.customer_event_store, tenant_id, business_id, provider.provider_key, caller_payload, _approval_completion_context["program_customer_reply"])
             except RuntimeError:
                 return finish("program_customer_reply_blocked", metadata={"parsed_response": {"delivery_state": "not_attempted"}, **guard})
+        if "event_participant_room" in (_approval_completion_context or {}):
+            from application.business_flows.event_owner_flow import validate_approved_participant_room
+            try:
+                validate_approved_participant_room(self.customer_event_store, tenant_id, business_id, provider.provider_key, caller_payload, _approval_completion_context["event_participant_room"])
+            except RuntimeError:
+                return finish("event_participant_room_blocked", metadata={"parsed_response": {"delivery_state": "not_attempted"}, **guard})
         transport_started = perf_counter()
         try:
             transport_payload = {**caller_payload, '_allow_network': True, '_provider_write_approved': bool(write_guard_decision.allowed and write_guard_decision.is_write_operation), **({'_provider_queue_job_id': queue_job_id} if queue_job_id else {})}

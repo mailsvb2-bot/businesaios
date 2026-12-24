@@ -71,6 +71,20 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     payloads = facts("event_series@v1")
     b = pe.replay(payloads)
     business, subject = str(body.get("business_id") or ""), f"{platform}:{user_id}"
+    verified_customer_id = None
+    if platform not in ec.PLATFORMS:
+        from application.business_autonomy.provider_messaging_binding import PRIVATE_PROGRAM_RECIPIENTS
+        from crm.customer_registry import CustomerRegistry
+        account = str(body.get("provider_account_id") or "")
+        if op in OWNER_EVENTS or platform not in PRIVATE_PROGRAM_RECIPIENTS or not business or not account:
+            return {"ok": False, "status": "blocked", "reason": "event_private_channel_unverified_or_unsupported"}
+        verified_customer_id = CustomerRegistry.active_identity_owner(event_store, tenant_id=tenant_id, business_id=business,
+            channel=platform, external_subject=user_id, provider_account_id=account)
+        if not verified_customer_id:
+            return done("Не удалось подтвердить Ваш аккаунт в этом бизнесе. Обратитесь к владельцу.")
+        subject = pe.verified_registration_subject(platform, business, account, user_id)
+        if op == "pub_verify":
+            return done("Подключение автоматических напоминаний в этом канале пока недоступно.")
 
     def authorized(actor, scope):
         return consent.organizer_allowed(event_store, tenant_id, actor, scope)
@@ -118,6 +132,8 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
             reg = prior[0]
             if not pe.registration_email_matches(reg, email):
                 return done("Вы уже зарегистрированы. Для восстановления введите тот же email.")
+            if verified_customer_id and reg.customer_id not in {None, verified_customer_id}:
+                return done("Регистрация изменилась. Обратитесь к организатору.")
             if reg.customer_id:
                 return done("ℹ️ Вы уже зарегистрированы.", rows=[[('Напоминания', f"pev:links:{slug}"), ('Войти', f"pev:room:{slug}")]])
             registration_id = reg.registration_id
@@ -136,7 +152,8 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
         reg = b.registrations.get(registration_id)
         current = b.events.get(event.event_id)
         if not (reg and current and current.status == "published" and reg.status == "registered" and
-                reg.event_id == current.event_id and reg.registered_by == subject and pe.registration_email_matches(reg, email)):
+                reg.event_id == current.event_id and current.business_id == event.business_id and reg.registered_by == subject and pe.registration_email_matches(reg, email)
+                and (not verified_customer_id or reg.customer_id in {None, verified_customer_id})):
             return done("Регистрация изменилась. Обратитесь к организатору.")
         if reg.customer_id:
             return done("ℹ️ Вы уже зарегистрированы.", rows=[[('Напоминания', f"pev:links:{slug}"), ('Войти', f"pev:room:{slug}")]])
@@ -145,16 +162,19 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
         try:
             cid, cf = pe.attach_registration_to_customer(_ExecutorCrm(effects, env), b, registration_id,
                                                          tenant_id=tenant_id, business_id=business_id,
-                                                         email=email, actor=actor)
+                                                         email=email, actor=actor, verified_customer_id=verified_customer_id)
         except LookupError as exc:
             return done(f"ℹ️ Карточка клиента не создана ({exc}); регистрация действует. Повторите /event_register с тем же email.")
         if not cid:
             return done("ℹ️ Карточка клиента не создана: нет активного сотрудника; регистрация действует.")
         latest = pe.replay(facts("event_series@v1"))
         checked, current_event = latest.registrations.get(registration_id), latest.events.get(current.event_id)
+        if verified_customer_id and CustomerRegistry.active_identity_owner(event_store, tenant_id=tenant_id, business_id=business, channel=platform, external_subject=user_id, provider_account_id=account) != verified_customer_id:
+            return done("Регистрация изменилась. Обратитесь к организатору.")
         if not checked or not current_event or checked.status != "registered" or checked.registered_by != subject or current_event.status != "published" or checked.customer_id not in {None, cid}:
             return done("Регистрация изменилась. Обратитесь к организатору.")
-        return done("👤 Клиент привязан к регистрации. Напоминания в мессенджер: /event_links " + slug, cf[0] if not checked.customer_id else None,
+        detail = f"Вход: /event_room {slug}. Автоматические напоминания пока недоступны." if verified_customer_id else "Напоминания в мессенджер: /event_links " + slug
+        return done("👤 Клиент привязан к регистрации. " + detail, cf[0] if not checked.customer_id else None,
                     [[("Напоминания", f"pev:links:{slug}"), ("Предложения", f"pev:offers:{slug}")]])
     if op == "pub_verify":
         active = {k: r for k, r in b.registrations.items() if (e := b.events.get(r.event_id)) and e.status == "published"
@@ -195,9 +215,11 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
         return done(f"Отменить событие «{ev.title}» для всех?", rows=[[("Да, отменить", f"pev:cancel_yes:{ev.slug}"), ("Назад", f"pev:live:{ev.slug}")]])
     regs = [r for r in b.registrations.values() if r.event_id == ev.event_id and r.status == "registered"
             and r.registered_by == subject]
-    if len(regs) != 1:
+    if len(regs) != 1 or verified_customer_id and regs[0].customer_id != verified_customer_id:
         return done(f"На событие нет вашей привязанной регистрации. /event_register {ev.slug} | имя | email")
     reg, = regs
+    if verified_customer_id and op in {"pub_links", "pub_offers", "pub_allow", "pub_offer", "pub_revoke"}:
+        return done(f"Автоматические напоминания и предложения в этом канале пока недоступны. Вход: /event_room {ev.slug}")
     if op == "pub_offer":
         if not ev.offer_url or target.strip() != ev.offer_stamp:
             return done("Предложение недоступно или изменилось.")
@@ -211,6 +233,8 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     if op == "pub_room":
         if not eo.join_ready(payloads, ev.event_id) or pe.is_managed(ev):
             return done("Ссылка для входа пока недоступна.")
+        if verified_customer_id:
+            body["_event_participant_room"] = {"account": account, "customer_id": verified_customer_id, "registration_id": reg.registration_id}
         return done(eo.live_text(eo.live_snapshot(payloads, ev.slug)), consent.mark(reg.registration_id, "join_clicked"))
     if op == "pub_links":
         if not reg.customer_id:

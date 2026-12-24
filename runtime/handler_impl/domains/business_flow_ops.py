@@ -53,11 +53,15 @@ def send_tracked(body, effects, env, *, text: str, event_type: str | None, event
             tracked["business_id"] = str(body["business_id"]).strip()
     public_event = str(body.get("op") or "") in public_event_ops.PUB_OPS
     native_booking = bool(body.get("_booking_native"))
+    if public_event and body.get("provider_account_id") and body.get("channel") not in {"telegram", "vk", "max"}:
+        tracked = {**(tracked or {}), "_provider_native": {"provider_account_id": body["provider_account_id"]}}
+        body["channel_policy"] = None  # never fall back to another channel for a private event response
     if native_booking or public_event and body.get("channel") == "max":
         tracked = {**(tracked or {}), "_provider_native": ({"provider_account_id": body["provider_account_id"],
             **({"chat_id": ""} if body["channel"] == "max" else {"peer_id": user_id} if body["channel"] == "vk" else {})} if native_booking else {"chat_id": ""})}
-    if body.get("_program_customer_reply"):
-        tracked = {**(tracked or {}), "_program_customer_reply": body["_program_customer_reply"]}
+    for kind in ("_program_customer_reply", "_event_participant_room"):
+        if body.get(kind):
+            tracked = {**(tracked or {}), kind: body[kind]}
     if native_booking and body.get("_booking_notice"):
         tracked["_provider_booking_notice"] = body["_booking_notice"]
     if tracked and tracked.get("step") == "reminder_sent" and body.get("channel") in {"vk", "max"}:
@@ -706,6 +710,13 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
                     return send_tracked(body, effects, env, text=message, event_type=None, event_payload=None, ok=False, reason="event_change_not_recorded")
                 return {"ok": False, "reason": "event_change_not_recorded"}
             recorded, change = True, None
+        if rows and body.get("provider_account_id") and body.get("channel") in {"line", "viber", "instagram", "messenger"}:
+            rows = [[(label, command) for label, command in row if not command.startswith(("pev:links:", "pev:offers:"))] for row in rows]
+            if op == "pub_register" and not any(rows):
+                slug = arg.split("|")[0].strip()
+                rows = [[("Войти", f"pev:room:{slug}"), ("Отменить регистрацию", f"pev:leave:{slug}")]]
+            text += "\n\nОтправьте код нужного действия отдельным сообщением:\n" + "\n".join(f"{label}: {command}" for row in rows for label, command in row)
+            rows = None
         result = send_tracked(body, effects, env, text=text, event_type="event_series@v1" if change else None,
                               event_payload=change, reply_markup=_markup(rows) if rows else None)
         if recorded:
