@@ -9,7 +9,8 @@ from fastapi import APIRouter, HTTPException, Request, Response
 
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
 from application.business_flows.projection import flow_payloads, legacy_quarantine, legacy_quarantine_enabled
-from application.commerce.phase18_commercial_access import bound_order_invoice, commercial_payment_projection
+from application.commerce.phase18_commercial_access import commercial_payment_projection
+from application.commerce.phase18_commercial_order import bound_order_invoice
 from config.env_flags import env_bool
 
 CANON_PHASE18_COMMERCIAL_OWNER_API = True
@@ -535,13 +536,17 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         except LookupError as exc:
             raise HTTPException(status_code=404, detail="commercial_order_not_found") from exc
 
+    def order_attribution(tenant, business, order_id):
+        return paid_access.outcome_attribution(tenant_id=tenant, business_id=business, order_id=order_id,
+            origin_reader=context_reader.inquiry_origin if context_reader is not None else None)
+
     @router.get("/business-workspace/commercial/orders/{order_id}/attribution", tags=["business-workspace"])
     async def read_order_attribution(order_id: str, request: Request):
         tenant, business = scope(request)
         if paid_access is None:
             raise HTTPException(status_code=503, detail="commercial_attribution_authority_unconfigured")
         try:
-            return paid_access.outcome_attribution(tenant_id=tenant, business_id=business, order_id=order_id)
+            return order_attribution(tenant, business, order_id)
         except LookupError as exc:
             raise HTTPException(status_code=404, detail="commercial_order_not_found") from exc
 
@@ -573,8 +578,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             )
             response = asdict(receipt)
             if paid_access is not None:
-                response["outcome_attribution"] = paid_access.outcome_attribution(
-                    tenant_id=tenant, business_id=business, order_id=order_id)
+                response["outcome_attribution"] = order_attribution(tenant, business, order_id)
             if receipt.provider_verified and receipt.evidence_id:
                 from attribution.catalog import AttributionEngine
 

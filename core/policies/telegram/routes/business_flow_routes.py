@@ -52,7 +52,7 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
         series="preview", series_text="text", series_reset="reset", send_series="dispatch",
         new_event="wizard_start", event_place="place", event_create="pub_create", event_live="pub_live", events="pub_list",
         event_message="pub_message", event_send="pub_send", event_limits="pub_limits", event_offer_set="pub_set_offer",
-        event_room_set="pub_target", event_cancel="pub_cancel",
+        event_room_set="pub_target", event_schedule_view="pub_schedule", event_session_set="pub_session_set", event_session_remove="pub_session_remove", event_cancel="pub_cancel",
         event_asset="asset_set", event_asset_show="asset_show", event_asset_send="asset_send",
         event_visual_prep="stage_visual", event_content="content_mode", ad_spend_prepare="spend_prepare",
         ad_spend_consent="spend_consent", ad_spend_launch="spend_launch", ad_spend_stop="spend_stop",
@@ -156,18 +156,18 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     # Participant actions carry the inbound channel even when it cannot yet support this journey.
     event_route = {"channel": str(session["channel"])} if session.get("channel") not in (None, "", "telegram") else {}
     from contracts.messaging_channels import private_event_recipient
-    if event_route and session.get("verified_provider_account_id") and session.get("chat_id") == private_event_recipient(
-            session.get("channel"), user_id, session["verified_provider_account_id"]):
-        event_route["provider_account_id"] = str(session["verified_provider_account_id"])
+    account, inbound_channel = session.get("verified_provider_account_id"), session.get("channel")
+    if account and (inbound_channel == "max" or session.get("chat_id") == private_event_recipient(inbound_channel, user_id, account)):
+        event_route = {"channel": inbound_channel, "provider_account_id": str(account)}
     booking_route = {"channel": str(session["channel"]), "provider_account_id": str(session.get("verified_provider_account_id") or "")} if session.get("channel") not in (None, "", "telegram") else {}
     if data.startswith("bk:"):
         return booking_callback(ctx, user_id, data, booking_route, ack)
-    if re.fullmatch(r"pev:(?:(live|room|links|offers|revoke|leave|cancel|leave_yes|cancel_yes):[a-zA-Z0-9_-]{32}|"
+    if re.fullmatch(r"pev:(?:(live|schedule|room|links|offers|revoke|leave|cancel|leave_yes|cancel_yes):[a-zA-Z0-9_-]{32}|"
                     r"limits:[a-zA-Z0-9_-]{32}(?::(?:all|[1-4]|telegram|vk|max):[0-9]{1,9})?|"
                     r"send:[a-zA-Z0-9_-]{32}:[a-f0-9]{20}|(?:allow|offer):[a-zA-Z0-9_-]{32}:[a-f0-9]{16})", data):
         _, verb, slug = data.split(":", 2)
         slug = slug.replace(":", "|")
-        owner = verb in {"live", "limits", "send", "cancel", "cancel_yes"}
+        owner = verb in {"live", "schedule", "limits", "send", "cancel", "cancel_yes"}
         if owner and not has_permission(ctx, "business_manage"):
             return None
         return propose("event_series@v1", {"user_id": user_id, "op": "pub_" + verb, "arg": slug, **trusted_sales_business_scope(ctx, owner=owner), **ack, **(event_route if not owner else {})})
@@ -244,7 +244,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if owner_only and not has_permission(ctx, "business_manage"):
         return None
     cap = 2400 if op in {"message_in", "send"} else (1200 if op in {"event_schedule", "quote", "ai_draft"} else 200)
-    if op in {"adproject", "asset_set", "pub_message", "pub_set_offer", "pub_target", "pub_create", "post_add", "profile_details", "profile_set", "ad_draft", "ad_edit", "ad_trial", "direction_add",
+    if op in {"adproject", "asset_set", "pub_message", "pub_set_offer", "pub_target", "pub_create", "pub_session_set", "post_add", "profile_details", "profile_set", "ad_draft", "ad_edit", "ad_trial", "direction_add",
               "direction_edit", "offering_add", "offering_rename", "policy_draft", "text", "ad_stats"}:
         cap = 4096
     if op.startswith("xp_uiii_") and len(args) > cap:

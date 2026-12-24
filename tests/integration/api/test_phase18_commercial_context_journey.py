@@ -29,7 +29,7 @@ class Offers:
         )])
 
 
-def _build(events=None):
+def _build(events=None, *, verified_ingress=False):
     events, claims = (MemoryEventStore() if events is None else events), InMemoryIdempotencyStore()
     scope = dict(tenant_id="tenant-a", business_id="business-a")
     customers = CustomerRegistry(event_store=events, idempotency_store=claims,
@@ -50,11 +50,16 @@ def _build(events=None):
         customer_id=customer.customer_id, conversation_id=conversation.conversation_id,
     )
     leads = LeadRegistry(event_store=events, idempotency_store=claims)
-    lead = leads.create(
-        **scope, lead_id="canonical-lead", idempotency_key="create-lead",
-        customer_id=customer.customer_id, conversation_id=conversation.conversation_id,
-        channel="telegram", source="telegram", status="new",
-    )
+    if verified_ingress:
+        from application.commerce.phase18_commercial_ingress import CommercialIngressCoordinator
+        receipt = CommercialIngressCoordinator(customers=customers, conversations=conversations,
+            messages=messages, leads=leads).ensure_verified_ingress(**scope, customer_id=customer.customer_id,
+                conversation_id=conversation.conversation_id, message_id=first.message_id, channel="telegram")
+        lead = leads.get(**scope, lead_id=receipt.lead_id)
+    else:
+        lead = leads.create(**scope, lead_id="canonical-lead", idempotency_key="create-lead",
+            customer_id=customer.customer_id, conversation_id=conversation.conversation_id,
+            channel="telegram", source="telegram", status="new")
     programs = ProgramPublicationRegistry(event_store=events, idempotency_store=claims,
                                           customer_registry=customers)
     published = programs.publish(
@@ -303,7 +308,7 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
     from billing.payment_provider_contract import PaymentCheckoutSession
     from billing.phase18_commercial_settlement import CommercialSettlementReconciler, ProviderSettlementEvidence
 
-    ctx = _build()
+    ctx = _build(verified_ingress=True)
     scope = ctx["scope"]
     lead_id = ctx["lead"].lead_id
     order = ctx["purchase"].prepare_purchase(
@@ -388,7 +393,7 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
     assert ctx["orders"].get_order_specialization(
         **scope, order_id=order.order_id,
     )["fulfilment_evidence"]["receipt_id"] == enrollment["id"]
-    envelope = access.outcome_attribution(**scope, order_id=order.order_id)
+    envelope = access.outcome_attribution(**scope, order_id=order.order_id, origin_reader=governed.inquiry_origin)
     assert envelope["kind"] == "attribution_result"
     attribution = envelope["payload"]
     assert attribution["chain"]["payment"] == "capture-proof"
@@ -396,7 +401,17 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
     assert attribution["verified"] is True
     assert attribution["causality_level"] == "correlated"
     assert attribution["learning_eligible"] is False
-    assert set(attribution["learning_blockers"]) == {"goal", "decision", "action", "interaction", "canonical_reward_binding_unavailable"}
+    assert set(attribution["learning_blockers"]) == {"goal", "decision", "action", "canonical_reward_binding_unavailable"}
+    assert attribution["chain"]["interaction"] == ctx["first"].message_id
+    assert attribution["first_party_origin"] == {"lead_id": lead_id, "status": "verified_first_party", "channel": "telegram",
+        "interaction_id": ctx["first"].message_id, "observed_at_ms": ctx["first"].created_at_ms}
+    assert attribution["financial_evidence"] == {"currency": order.currency, "verified_capture_minor": order.amount_minor,
+        "current_eligible_minor": order.amount_minor, "readiness_reason": "ready_for_governed_execution",
+        "verified_acquisition_cost_minor": None, "profit_minor": None}
+    assert attribution["conversion_export"]["sent"] is False
+    assert attribution["conversion_export"]["status"] == "blocked"
+    assert set(attribution["conversion_export"]["missing"]) == {
+        "verified_provider_click_identity", "conversion_export_consent", "configured_conversion_export_destination"}
     from fastapi import APIRouter, FastAPI
     from fastapi.testclient import TestClient
 
@@ -412,7 +427,7 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
         security_guard=ApiSecurityOwnerBundle.default(audit_path=tmp_path / "audit.jsonl").api_surface_guard)
     router = APIRouter()
     register_business_workspace_commercial_routes(router=router, auth_bundle=auth, purchases=ctx["purchase"],
-                                                 checkout=checkout, paid_access=access, settlement=settlement)
+                                                 checkout=checkout, paid_access=access, settlement=settlement, context_reader=governed)
     app = FastAPI()
     app.include_router(router)
     http = TestClient(app, base_url="https://testserver")
@@ -450,7 +465,13 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
         assert not access.outcome_attribution(**scope, order_id=order.order_id)["payload"]["chain"]["outcome"]
     reversal["reversed"] = True
     assert access.outcome_attribution(**scope, order_id=order.order_id)["payload"]["verified"] is False
-    assert http.get(url, headers=headers).json()["payload"]["verified"] is False
+    refunded = http.get(url, headers=headers).json()["payload"]
+    assert refunded["verified"] is False
+    assert refunded["first_party_origin"] == attribution["first_party_origin"]
+    assert refunded["financial_evidence"]["verified_capture_minor"] == order.amount_minor
+    assert refunded["financial_evidence"]["current_eligible_minor"] is None
+    assert refunded["financial_evidence"]["profit_minor"] is None
+    assert refunded["conversion_export"]["sent"] is False
     metrics = http.get(base + "/funnel-metrics", headers=headers).json()
     assert metrics["verified_gross_captured_minor_by_currency"] == {order.currency: order.amount_minor}
     assert metrics["current_eligible_minor_by_currency"] == {}
@@ -854,3 +875,31 @@ def test_qualification_http_uses_timed_durable_psp_proof_and_scope(tmp_path, mon
         uncertain = uncertain_result["channels"][0]
         assert uncertain["recent_captures"] == 1 and uncertain["unverified_money_leads"] == 1
         assert uncertain["historical_capture_rate"] is None
+
+
+def test_origin_does_not_infer_old_or_later_interaction_and_rechecks_canonical_binding(monkeypatch):
+    import time
+    from dataclasses import replace
+
+    legacy = _build()
+    def proof(ctx):
+        return ctx["context"].inquiry_origin(**ctx["scope"], lead_id=ctx["lead"].lead_id,
+            customer_id=ctx["customer"].customer_id, order_created_at_ms=time.time_ns() // 1_000_000 + 100)
+    assert proof(legacy)["status"] == "legacy_origin_unbound"
+    assert proof(legacy)["interaction_id"] is None
+    ctx = _build(verified_ingress=True)
+    scope, lead = ctx["scope"], ctx["lead"]
+    later = ctx["messages"].record(identity=MessageIdentity(message_id="later", **scope, channel=lead.channel,
+        direction=MessageDirection.INBOUND), customer_id=lead.customer_id, conversation_id=lead.conversation_id)
+    exact = proof(ctx)
+    assert exact["interaction_id"] == ctx["first"].message_id != later.message_id
+    with monkeypatch.context() as forged:
+        forged.setattr(ctx["messages"], "get", lambda **_: replace(ctx["first"], direction=MessageDirection.OUTBOUND))
+        assert proof(ctx)["status"] == "identity_conflict"
+        assert proof(ctx)["interaction_id"] is None
+    with monkeypatch.context() as forged:
+        forged.setattr(ctx["messages"], "get", lambda **_: replace(ctx["first"], business_id="unrelated"))
+        assert proof(ctx)["status"] == "identity_conflict"
+    ctx["messages"].archive(**scope, message_id=ctx["first"].message_id, idempotency_key="origin-archived")
+    assert proof(ctx)["status"] == "message_unavailable"
+    assert proof(ctx)["interaction_id"] is None

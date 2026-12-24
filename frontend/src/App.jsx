@@ -446,6 +446,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const [capabilities, setCapabilities] = useState([]);
   const [recipientChecklist, setRecipientChecklist] = useState([]);
   const [activeKey, setActiveKey] = useState("");
+  const readSelectionPointer = useRef(null);
   const [externalRef, setExternalRef] = useState("");
   const [secrets, setSecrets] = useState({});
   const [historyByProvider, setHistoryByProvider] = useState({});
@@ -1116,6 +1117,38 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     revealSection(apiKey ? "connection-flow" : "connections-panel");
   };
 
+  // A real catalog/discovery response can move read-only selectors between pointerdown and
+  // pointerup. Preserve a mouse selection's original hit target while the
+  // pointer stays inside its initial rectangle. A physical drag out still
+  // cancels capture, and keyboard and touch keep native button semantics.
+  const outsideSelectionHit = (event, { left, right, top, bottom }) =>
+    event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
+  const beginReadSelection = (event) => {
+    if (!event.isPrimary) return;
+    readSelectionPointer.current = null;
+    if (event.pointerType !== "mouse" || event.button !== 0) return;
+    const row = event.currentTarget;
+    row.setPointerCapture(event.pointerId);
+    readSelectionPointer.current = { id: event.pointerId, row, rect: row.getBoundingClientRect(), cancelled: false };
+  };
+  const trackReadSelection = (event) => {
+    const gesture = readSelectionPointer.current;
+    if (!gesture || gesture.id !== event.pointerId || !outsideSelectionHit(event, gesture.rect)) return;
+    gesture.cancelled = true;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  };
+  const cancelReadSelection = (event) => {
+    if (readSelectionPointer.current?.id === event.pointerId) readSelectionPointer.current.cancelled = true;
+  };
+  const finishReadSelection = (event, select) => {
+    const gesture = readSelectionPointer.current;
+    readSelectionPointer.current = null;
+    // WebKit can dispatch a click to the former capture target even after a
+    // drag releases capture. Reject that click rather than selecting a row.
+    if (event.detail !== 0 && gesture && (gesture.cancelled || gesture.row !== event.currentTarget || outsideSelectionHit(event, gesture.rect))) return;
+    select();
+  };
+
   const loadBusinessIntelligence = useCallback(async () => {
     if (!apiKey) return { analytics: null, memory: null, recentRuns: [], errors: ["session"] };
     const ownerScope = { tenant_id: data.tenant_id, business_id: data.business_id };
@@ -1436,7 +1469,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
 
           <div className="connection-list">
             {providers.length ? providers.map((item) => (
-              <button type="button" className={`connection-row ${activeProvider?.provider_key === item.provider_key ? "selected" : ""}`} aria-current={activeProvider?.provider_key === item.provider_key ? "true" : undefined} onClick={() => openCapabilityProvider(item.provider_key)} key={item.provider_key} disabled={!item.customer_selectable}>
+              <button type="button" className={`connection-row ${activeProvider?.provider_key === item.provider_key ? "selected" : ""}`} aria-current={activeProvider?.provider_key === item.provider_key ? "true" : undefined} onPointerDown={beginReadSelection} onPointerMove={trackReadSelection} onPointerCancel={cancelReadSelection} onClick={(event) => finishReadSelection(event, () => openCapabilityProvider(item.provider_key))} key={item.provider_key} disabled={!item.customer_selectable}>
                 <div className="provider-logo">{providerInitial(item.title)}</div>
                 <div className="connection-copy"><strong>{item.title}</strong><span>{liveEvidenceByProvider.has(item.provider_key) ? "Данные получены" : item.connected ? "Доступ сохранён · данные ещё не получены" : item.customer_selectable ? "Можно подключить" : "Пока не доступно"}</span></div>
                 <span className={`dot ${item.connected ? "green" : item.customer_selectable ? "orange" : "gray"}`} />
@@ -1540,7 +1573,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
                 <strong>{src.title}</strong>
                 <span>{src.read_confirmed ? `Контакты: ${src.contacts ?? "—"} · Сделки: ${src.deals ?? "—"}` : src.connected ? "Подключено, подтверждённых данных пока нет" : "Не подключено"}</span>
                 <em>{src.last_read_at ? `Подтверждено ${new Date(src.last_read_at).toLocaleString("ru-RU")}` : src.last_read_ms ? `Последнее событие ${new Date(src.last_read_ms).toLocaleString("ru-RU")}` : "—"}</em>
-                {salesSources.available.includes(src.key) && src.key !== salesSources.selected_source ? <button type="button" className="ghost small" onClick={() => void refreshSalesSources(src.key)}>Показать этот источник</button> : null}
+                {salesSources.available.includes(src.key) && src.key !== salesSources.selected_source ? <button type="button" className="ghost small" onPointerDown={beginReadSelection} onPointerMove={trackReadSelection} onPointerCancel={cancelReadSelection} onClick={(event) => finishReadSelection(event, () => void refreshSalesSources(src.key))}>Показать этот источник</button> : null}
               </article>)}
             </div>
             {selectedSalesSource?.funnel ? (

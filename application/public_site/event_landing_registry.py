@@ -138,6 +138,11 @@ class EventLandingRegistry:
                 starts = tuple(pe._dt(s["starts_at"]) for s in sessions) or (pe._dt(event.starts_at),)
                 yield webinar_landing_template(event, starts)
 
+    def webinar_schedule(self, tenant_id, business_id, event_id):
+        history, events = self._webinars(tenant_id, business_id)
+        event = events[event_id]
+        return participant_schedule(event, event_owner_flow.live_snapshot(history, event.slug)["sessions"])
+
     def webinar_available(self, tenant_id, business_id, event_id):
         return event_id in self._webinars(tenant_id, business_id)[1]
 
@@ -221,7 +226,7 @@ class EventLandingRegistry:
         self.get(**scope)
         return web_funnel(self._events, **scope)
 
-    def participant(self, *, tenant_id, business_id, event_id, ticket, action, position=None):
+    def participant(self, *, tenant_id, business_id, event_id, ticket, action, position=None, schedule_revision=None):
         """Personal page, private room, offer and cancellation from ClientPlatform public_events."""
         scope = dict(tenant_id=tenant_id, business_id=business_id, event_id=event_id)
         if not isinstance(ticket, str) or not re.fullmatch(r"[a-f0-9]{64}\.[a-f0-9]{64}", ticket):
@@ -270,6 +275,8 @@ class EventLandingRegistry:
         if action == "offer" and ev and ev.offer_url:
             url, mark = ev.offer_url, "offer_clicked"
         elif action == "join" and type(position) is int and 1 <= position <= len(sessions):
+            if schedule_revision is not None and (type(schedule_revision) is not int or schedule_revision != ev.schedule_revision):
+                raise KeyError("event_schedule_changed")
             session = sessions[position - 1]
             if session["provider_key"] == pe.UCR_PROVIDER_KEY or not session["join_ready"]:
                 raise KeyError("room_unavailable")

@@ -94,6 +94,7 @@ def test_two_messages_same_customer_keep_one_canonical_lead_and_no_duplicate_on_
     assert lead.customer_id == first["customer_id"]
     assert lead.conversation_id == first["conversation_id"]
     assert lead.channel == "telegram"
+    assert lead.origin_message_id == first["message_id"] != second["message_id"]
     assert customers.find_by_identity(tenant_id="tenant-a", business_id="business-a",
                                       channel="telegram", external_subject="42").customer.customer_id == lead.customer_id
     assert conversations.get(tenant_id="tenant-a", business_id="business-a",
@@ -102,6 +103,7 @@ def test_two_messages_same_customer_keep_one_canonical_lead_and_no_duplicate_on_
     # No CRM/PII clone: only fact payloads with stable canonical references.
     lead_facts = [event for event in events if (event.get("payload") or {}).get("fact_type") == "lead.created"]
     assert len(lead_facts) == 1
+    assert lead_facts[0]["payload"]["payload"]["origin_message_id"] == first["message_id"]
     assert "I want a product" not in str(lead_facts)
 
 
@@ -410,3 +412,31 @@ def test_distinct_customer_turns_with_reused_provider_local_identifier(monkeypat
     assert receipts[0]['lead_id'] == receipts[2]['lead_id'] != receipts[1]['lead_id']
     assert len({row['message_id'] for row in receipts}) == 3
     assert len(leads.list_for_business(tenant_id='tenant-a', business_id='business-a')) == 2
+
+
+def test_concurrent_verified_inquiries_keep_the_committed_original_message(monkeypatch):
+    from contracts.messaging_event_identity import MessageDirection, MessageIdentity
+
+    _, _, customers, conversations, messages, leads, events, _ = _wired(monkeypatch)
+    scope = dict(tenant_id="t", business_id="b", channel="telegram")
+    customer = customers.ensure_customer_identity(**scope, external_subject="synthetic").customer
+    conv = conversations.ensure_ingress(**scope, customer_id=customer.customer_id, route_ref="chat", contact_id="initial")
+    pair = [messages.record(identity=MessageIdentity(**scope, message_id=str(i), direction=MessageDirection.INBOUND),
+        customer_id=customer.customer_id, conversation_id=conv.conversation_id) for i in range(2)]
+    bridge = CommercialIngressCoordinator(customers=customers, conversations=conversations, messages=messages, leads=leads)
+    def accept(message):
+        return bridge.ensure_verified_ingress(**scope, customer_id=customer.customer_id,
+            conversation_id=conv.conversation_id, message_id=message.message_id)
+    create = leads.create
+    def raced(**kw):
+        monkeypatch.setattr(leads, "create", create)
+        winner = accept(pair[1])
+        assert winner.lead_id == kw["lead_id"]
+        # The formerly absent lead now exists with the other verified origin.
+        return create(**kw)
+    monkeypatch.setattr(leads, "create", raced)
+    receipt = accept(pair[0])
+    stored = leads.get(tenant_id="t", business_id="b", lead_id=receipt.lead_id)
+    assert stored.origin_message_id == pair[1].message_id
+    assert accept(pair[0]).lead_id == accept(pair[1]).lead_id == receipt.lead_id
+    assert len([e for e in events if e["payload"].get("fact_type") == "lead.created"]) == 1

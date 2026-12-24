@@ -58,6 +58,18 @@ def bound_fulfilment_receipt(programs: Any, evidence: object, **binding: str) ->
     return enrollment_id if proof and proof.get("receipt_id") == enrollment_id else None
 
 
+def bound_order_invoice(invoices, order, link, *, error="commercial_invoice_provenance_invalid"):
+    """One exact order/invoice/customer binding for every read surface."""
+    invoice = invoices.get(tenant_id=order.tenant_id, business_id=order.business_id, invoice_id=link["invoice_id"])
+    invoice.validate()
+    if (invoice.tenant_id != order.tenant_id or invoice.business_id != order.business_id
+            or invoice.invoice_id != link["invoice_id"] or invoice.total_minor != link["amount_minor"]
+            or invoice.currency != link["currency"] or dict(invoice.metadata).get("order_id") != order.order_id
+            or any(invoice.metadata.get(k) != link[k] for k in ("customer_id", "lead_id", "program_id", "offer_id", "catalog_id", "offer_fingerprint"))):
+        raise RuntimeError(error)
+    return invoice
+
+
 @dataclass(frozen=True)
 class PricedProgramOffer:
     catalog_id: str
@@ -270,6 +282,9 @@ class CommercialProgramPurchaseService:
             invoice_status=invoice.status.value, paid_minor=invoice.paid_minor,
         )
 
+    def bound_invoice(self, order, link, *, error="commercial_invoice_provenance_invalid"):
+        return bound_order_invoice(self.invoices, order, link, error=error)
+
     def execution_readiness(self, *, tenant_id: str, business_id: str,
                             order_id: str, payment_evidence_reader: Any,
                             reversal_reader: Any) -> CommercialExecutionReadiness:
@@ -278,19 +293,7 @@ class CommercialProgramPurchaseService:
             _required("business_id", business_id), _required("order_id", order_id))
         order, link = self._read(tenant_id=tenant_id, business_id=business_id,
                                   order_id=order_id)
-        invoice = self.invoices.get(
-            tenant_id=tenant_id, business_id=business_id, invoice_id=link["invoice_id"],
-        )
-        meta = dict(invoice.metadata)
-        if (meta.get("order_id") != order_id
-                or any(meta.get(k) != link[k] for k in (
-                    "customer_id", "lead_id", "program_id", "offer_id",
-                    "catalog_id", "offer_fingerprint"))
-                or invoice.tenant_id != tenant_id or invoice.business_id != business_id
-                or invoice.total_minor != link["amount_minor"]
-                or invoice.currency != link["currency"]):
-            raise RuntimeError("commercial_invoice_provenance_invalid")
-        invoice.validate()
+        invoice = self.bound_invoice(order, link)
         paid = (invoice.status is InvoiceLifecycleStatus.PAID
                 and type(invoice.paid_minor) is int and invoice.paid_minor == link["amount_minor"])
         if not callable(payment_evidence_reader) or not callable(reversal_reader):

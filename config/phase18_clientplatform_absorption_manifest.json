@@ -957,7 +957,10 @@
       "source_of_truth": "event_store:event_series@v1",
       "evidence": [
         "event_series@v1",
-        "tests/integration/api/test_phase18_private_program_messenger_journey.py"
+        "tests/integration/api/test_phase18_private_program_messenger_journey.py",
+        "tests/integration/api/test_phase18_public_event_schedule_concurrency.py",
+        "tests/integration/api/test_phase18_webinar_participant_journey.py",
+        "tests/integration/api/test_phase18_native_customer_orders.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": null,
@@ -965,7 +968,8 @@
       "integration_missing_evidence": [
         "paid-customer exclusion (manual payments are not linked to participants)",
         "Private native registration/room/offer/withdrawal/cancellation proven with controlled LINE, Viber, Instagram, Messenger and Slack transport; owner-initiated multi-channel series, live delivery and migrated identities remain unproven",
-        "media in series messages"
+        "media in series messages",
+        "Owner public webinar session revision, date/room edits, registration preservation, stale native approval and browser position rejection proved; automatic organizational notification dispatch after a schedule edit remains unimplemented"
       ]
     },
     {

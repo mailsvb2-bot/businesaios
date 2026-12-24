@@ -38,14 +38,14 @@
       "title": "onboarding creates a read-only OWNER workspace without persisting the API key",
       "file": "onboarding-workspace.spec.js",
       "detail_step_sha256": "8d6789a4b0d9d30fcc28c8577045cdc3731613c1296bae8c59ce437d8db6f8b1",
-      "source_sha256": "3e10803fab762fcd7f2fb13cc9bd28a058e00d15cb5642363cd359e63d2ec326"
+      "source_sha256": "973b4c5a6233ec15ce17f26ec832c43d5487df3756f53f22dd834f0aedf3a160"
     },
     {
       "id": "onboarding_owner_no_provider",
       "title": "owner can create a protected workspace without selecting any integration",
       "file": "onboarding-workspace.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "3e10803fab762fcd7f2fb13cc9bd28a058e00d15cb5642363cd359e63d2ec326"
+      "source_sha256": "973b4c5a6233ec15ce17f26ec832c43d5487df3756f53f22dd834f0aedf3a160"
     },
     {
       "id": "event_landing_owner_publication",
@@ -73,7 +73,7 @@
       "title": "owner can quote, create and recover a canonical sale without inventing payment",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "f4f91cc5545ffa7e85ad3ac10056878665c8bc3a0479936a5ca4f99e01f1ee54"
+      "source_sha256": "fff0f0543a15e9bda88f8b8836d68228de63319931ed0b2cf80219b8a7b40be4"
     },
     {
       "id": "platform_directory_access_review",

@@ -52,6 +52,7 @@ class PubEvent:
     business_id: str = ""
     creator: str = ""
     offer_revision: int = 0
+    schedule_revision: int = 0
 
     @property
     def offer_stamp(self) -> str:
@@ -80,6 +81,7 @@ class Registration:
 class Board:
     events: dict[str, PubEvent] = field(default_factory=dict)
     registrations: dict[str, Registration] = field(default_factory=dict)
+    sessions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
 def _dt(v: str | datetime) -> datetime:
@@ -122,8 +124,19 @@ def replay(payloads: list[dict[str, Any]]) -> Board:
                 business_id=p.get("business_id") or "", creator=p.get("created_by_member_id") or "")
         elif ev and s == "pub_event_status":
             b.events[eid] = replace(ev, status=p["status"])
-        elif ev and s == "pub_event_join":
-            b.events[eid] = replace(ev, join_url=p["join_url"], provider_key=p["provider_key"])
+        elif ev and s in {"pub_event_join", "pub_event_sessions"}:
+            if ev.status == "cancelled" or p.get("business_id", ev.business_id) != ev.business_id or p.get("base_revision", ev.schedule_revision) != ev.schedule_revision:
+                continue
+            if s == "pub_event_sessions":
+                first, *_ = rows = list(p["sessions"])
+                b.sessions[eid] = rows
+                ev = replace(ev, starts_at=first["starts_at"])
+            else:
+                if b.sessions.get(eid):
+                    continue
+                first = p
+            b.events[eid] = replace(ev, join_url=first.get("join_url"), provider_key=first.get("provider_key") or "pending",
+                                    schedule_revision=ev.schedule_revision + 1)
         elif ev and s == "pub_event_offer" and ev.business_id == p.get("business_id"):
             b.events[eid] = replace(ev, offer_url=p["offer_url"], offer_revision=ev.offer_revision + 1)
         elif s == "pub_registration" and p["registration_id"] not in b.registrations:
@@ -182,7 +195,7 @@ def set_join_target(b: Board, event_id: str, join_url: str, provider: str | None
     if join is None:
         raise ValueError("join_url required")
     return {"step": "pub_event_join", "event_id": ev.event_id, "join_url": join,
-        "provider_key": provider_key(provider, join_url=join)}
+        "provider_key": provider_key(provider, join_url=join), "base_revision": ev.schedule_revision}
 
 
 def event_destination(value):

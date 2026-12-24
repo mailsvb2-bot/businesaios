@@ -20,7 +20,7 @@ TITLE = "onboarding creates a read-only OWNER workspace without persisting the A
 SPEC = "onboarding-workspace.spec.js"
 NO_PROVIDER_TITLE = "owner can create a protected workspace without selecting any integration"
 STEP_SHA = "8d6789a4b0d9d30fcc28c8577045cdc3731613c1296bae8c59ce437d8db6f8b1"
-SOURCE_SHA = "3e10803fab762fcd7f2fb13cc9bd28a058e00d15cb5642363cd359e63d2ec326"
+SOURCE_SHA = "973b4c5a6233ec15ce17f26ec832c43d5487df3756f53f22dd834f0aedf3a160"
 EVENT_TITLE = "event landing owner journey: draft stays private, publish becomes public, unpublish revokes access"
 EVENT_SPEC = "event-landing-journey.spec.js"
 EVENT_SOURCE_SHA = "bb97a853f730079803d21bf12fb19db8cd12494759061fc97b9bb4b83be86ba2"
@@ -32,7 +32,7 @@ PROGRAM_SPEC = "program-publication-journey.spec.js"
 PROGRAM_SOURCE_SHA = "945f1101d5f3a14dc573cfe2b510e68e05f34663c907e5f11c15ef2756a93152"
 COMMERCIAL_TITLE = "owner can quote, create and recover a canonical sale without inventing payment"
 COMMERCIAL_SPEC = "commercial-sale-journey.spec.js"
-COMMERCIAL_SOURCE_SHA = "f4f91cc5545ffa7e85ad3ac10056878665c8bc3a0479936a5ca4f99e01f1ee54"
+COMMERCIAL_SOURCE_SHA = "fff0f0543a15e9bda88f8b8836d68228de63319931ed0b2cf80219b8a7b40be4"
 DIRECTORY_TITLE = "platform directory search is scoped, audited and cleared on revocation"
 DIRECTORY_SPEC = "platform-directory-journey.spec.js"
 DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
@@ -157,6 +157,9 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
     assert 'proofMode === "source_locked_execution"' in config
     assert 'canonicalHash.test(sourceSha256)' in config
     assert "browserName: entry.engine" in config and 'trace: "off"' in config
+    assert "globalTimeout: 540_000" in config and "timeout: 90_000" in config
+    assert "fullyParallel: false" in config and "workers: 2" in config and "retries: 0" in config
+    assert "name: entry.name, workers: 1" in config
     assert 'const runtimeMode = process.env.BAIOS_E2E_RUNTIME_MODE || "development"' in config
     assert 'const production = runtimeMode === "production"' in config
     assert '"DATABASE_URL", "DECISION_SIGNING_SECRET", "API_CONTROL_PLANE_API_KEY_PEPPER"' in config

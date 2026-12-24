@@ -12,8 +12,8 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from application.commerce.phase18_commercial_access import bound_order_invoice, commercial_payment_projection
-from application.commerce.phase18_commercial_order import bound_fulfilment_receipt
+from application.commerce.phase18_commercial_access import commercial_payment_projection
+from application.commerce.phase18_commercial_order import bound_fulfilment_receipt, bound_order_invoice
 from contracts.customer import CustomerStatus
 from contracts.lead import LeadLifecycleStatus
 from contracts.messaging_event_identity import MessageDirection
@@ -105,6 +105,40 @@ class CommercialJourneyContextReader:
             elif order.checkout_created and program["status"] == "active" and ctx.lead_active:
                 row["checkout_url"] = self._checkouts._saved(**scope, order_id=order.order_id).checkout_url
             yield row
+
+    def inquiry_origin(self, *, tenant_id, business_id, lead_id, customer_id, order_created_at_ms):
+        """Review the exact immutable ingress message, never infer from a later shared conversation."""
+        scope = dict(tenant_id=tenant_id, business_id=business_id)
+        empty = dict(lead_id=lead_id, channel=None, interaction_id=None, observed_at_ms=None)
+        try:
+            lead = self._leads.get(**scope, lead_id=lead_id)
+        except LookupError:
+            return dict(empty, status="lead_unavailable")
+        if ((lead.tenant_id, lead.business_id, lead.lead_id) != (tenant_id, business_id, lead_id)
+                or lead.customer_id != customer_id or not lead.conversation_id or not lead.channel
+                or lead.source != lead.channel or lead.created_at_ms > order_created_at_ms):
+            return dict(empty, status="identity_conflict")
+        empty["channel"] = lead.channel
+        if not lead.origin_message_id:
+            return dict(empty, status="legacy_origin_unbound")
+        from application.commerce.phase18_commercial_ingress import CommercialIngressCoordinator
+        if lead.lead_id != CommercialIngressCoordinator.lead_identity(**scope, customer_id=customer_id,
+                                                                     conversation_id=lead.conversation_id):
+            return dict(empty, status="identity_conflict")
+        try:
+            conversation = self._conversations.get(**scope, conversation_id=lead.conversation_id)
+            message = self._messages.get(**scope, message_id=lead.origin_message_id)
+        except LookupError:
+            return dict(empty, status="message_unavailable")
+        if (conversation.conversation_id != lead.conversation_id or conversation.customer_id != customer_id or conversation.channel != lead.channel
+                or message.message_id != lead.origin_message_id or message.customer_id != customer_id or message.conversation_id != lead.conversation_id
+                or (message.tenant_id, message.business_id, conversation.tenant_id, conversation.business_id) != (tenant_id, business_id, tenant_id, business_id)
+                or message.channel != lead.channel or message.direction is not MessageDirection.INBOUND
+                or message.created_at_ms > lead.created_at_ms):
+            return dict(empty, status="identity_conflict")
+        if message.lifecycle_status.value != "recorded":
+            return dict(empty, status="message_unavailable")
+        return dict(empty, status="verified_first_party", interaction_id=message.message_id, observed_at_ms=message.created_at_ms)
 
     def read(self, *, tenant_id: str, business_id: str,
              lead_id: str) -> CommercialJourneyContext:

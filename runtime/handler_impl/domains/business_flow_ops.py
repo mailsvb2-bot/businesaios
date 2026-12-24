@@ -59,6 +59,8 @@ def send_tracked(body, effects, env, *, text: str, event_type: str | None, event
         native = {"provider_account_id": body["provider_account_id"]}
         if channel == "slack":
             native["channel_id"] = private_event_recipient("slack", user_id, body["provider_account_id"])
+        elif channel == "telegram":
+            native["chat_id"] = user_id
         elif channel in {"max", "vk"}:
             native.update({"chat_id": ""} if channel == "max" else {"peer_id": user_id})
         tracked = {**(tracked or {}), "_provider_native": native}
@@ -706,17 +708,27 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
                 "business_id": str(body.get("business_id") or "")})
         recorded = False
         # Registration, withdrawal and campaign stops are durable before acknowledgement.
-        if change and op in {"pub_register", "pub_revoke", "pub_cancel_yes", "pub_leave_yes", "pub_limits", "spend_sync"}:
+        if change and op in {"pub_register", "pub_revoke", "pub_cancel_yes", "pub_leave_yes", "pub_limits", "pub_session_set", "pub_session_remove", "pub_target", "spend_sync"}:
             saved = bool((record() or {}).get("ok"))
             if saved and op == "pub_register":
                 from application.business_flows import public_events as pe
                 reg = pe.replay(facts("event_series@v1")).registrations.get(change["registration_id"])
                 fields = ("registered_by", "event_id", "email_hash") if change["step"] == "pub_registration" else ("customer_id",)
                 saved = bool(reg and reg.status == "registered" and all(getattr(reg, key) == change[key] for key in fields))
+            if saved and op in {"pub_session_set", "pub_session_remove", "pub_target"}:
+                from application.business_flows import public_events as pe
+                board = pe.replay(facts("event_series@v1"))
+                current = board.events.get(change["event_id"])
+                saved = bool(current and current.status == "published" and current.schedule_revision == change["base_revision"] + 1
+                    and (board.sessions.get(current.event_id) == change["sessions"] if "sessions" in change else current.join_url == change["join_url"]))
+                if not saved:
+                    return send_tracked(body, effects, env, text="Расписание изменилось. Откройте его заново.", event_type=None, event_payload=None)
             if not saved:
                 if op == "pub_register":
                     message = "Привязка клиента не сохранена; повторите регистрацию с тем же email." if change.get("step") == "pub_registration_customer" else "Регистрация не сохранена; повторите запрос."
                     return send_tracked(body, effects, env, text=message, event_type=None, event_payload=None, ok=False, reason="event_change_not_recorded")
+                if op in {"pub_session_set", "pub_session_remove", "pub_target"}:
+                    return send_tracked(body, effects, env, text="Расписание не сохранено. Повторите запрос.", event_type=None, event_payload=None, ok=False, reason="event_change_not_recorded")
                 return {"ok": False, "reason": "event_change_not_recorded"}
             recorded, change = True, None
         if rows and body.get("provider_account_id") and body.get("channel") in {"line", "viber", "instagram", "messenger", "slack"}:

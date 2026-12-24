@@ -46,7 +46,8 @@ SCOPE = {"tenant_id": "t", "business_id": "b1"}
 
 
 @pytest.mark.parametrize("channel", ["telegram", "vk", "max"])
-def test_customer_native_order_cabinet(channel, tmp_path, monkeypatch):
+@pytest.mark.parametrize("schedule_room", [False, True])
+def test_customer_native_order_cabinet(channel, schedule_room, tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("BUSINESAIOS_SAFETY_SIGNING_SECRET", "test-cabinet-signing")
     monkeypatch.setenv("BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "1")
@@ -62,7 +63,23 @@ def test_customer_native_order_cabinet(channel, tmp_path, monkeypatch):
             vault.seed_plaintext(ref=SecretRef(tenant_id="t", scope=business, connector_id=provider.connector_id,
                 secret_name=f"{provider.connector_id}.{name}"), plaintext=value)
     customers = CustomerRegistry(event_store=store, idempotency_store=claims, pii_vault=vault)
-    fx, archived = Effects(), {}
+    fx, archived = Effects(store if schedule_room else None), {}
+    if schedule_room:
+        from tests.integration.api.test_phase18_webinar_participant_journey import (
+            create_webinar,
+            owner_access,
+            owner_commands,
+        )
+
+        monkeypatch.setenv("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", "1")
+        owner_access(store, "t", "b1", True)
+        owner_route = owner_commands(store, claims, "t", "b1")
+        event = create_webinar(owner_route, store, "t", "b1")
+        def project(**kw):
+            identity = customers.ensure_customer_identity(tenant_id=kw["tenant_id"], business_id=kw["business_id"],
+                channel=kw["channel"], external_subject=kw["external_subject"])
+            return {"ok": True, "customer_id": identity.customer.customer_id}
+        fx.ensure_customer_identity = project
 
     class Core:
         def issue(self, state):
@@ -76,6 +93,10 @@ def test_customer_native_order_cabinet(channel, tmp_path, monkeypatch):
 
     class Executor:
         def execute(self, env):
+            if schedule_room:
+                from runtime.handler_impl.domains.business_flow_ops import handle_event_series
+                assert env.decision.action == "event_series@v1"
+                return handle_event_series({"tenant_id": "t", **env.decision.payload}, fx, env, event_store=store)
             assert env.decision.action == "bookings@v1"
             return handle_bookings({"tenant_id": "t", **env.decision.payload}, fx, env,
                 event_store=store, organization_idempotency_path=tmp_path / "idempotency.jsonl")
@@ -115,32 +136,49 @@ def test_customer_native_order_cabinet(channel, tmp_path, monkeypatch):
             return client.post(f"/providers/webhook/t/{business}/{provider.provider_key}", content=json.dumps(data).encode(),
                 headers={header: "wrong" if invalid else "fixture-secret"})
 
-        assert post("/my_orders", invalid=True).status_code == 403
-        assert not fx.sent
-        result = post("/my_orders")
-        assert result.status_code == 200 and "Заказов пока нет" in fx.sent[-1]["text"], (result.text, fx.sent)
-        customer = CustomerRegistry.active_identity_owner(store, **SCOPE, channel=channel,
-            external_subject=actor, provider_account_id=account)
-        assert customer
-        programs, purchases, _, _, _ = build_canonical_program_commerce(event_store=store, idempotency_store=claims, canonical_customers=customers)
-        program = programs.publish(**SCOPE, actor_id="owner", title="Моя покупка", access_mode="paid",
-            idempotency_key="order-program", lessons=[{"title": "Скрытый материал", "content_kind": "text", "content_ref": "secret text"}])
-        purchases.leads.create(**SCOPE, lead_id="lead-buyer", idempotency_key="lead-buyer", customer_id=customer,
-            conversation_id="own-dialog", channel=channel)
-        order = purchases.prepare_purchase(**SCOPE, lead_id="lead-buyer", customer_id=customer,
-            program_id=program["id"], offer_id="course", idempotency_key="customer-order")
-        assert post("bk:orders:0").status_code == 200
-        card = fx.sent[-1]
-        assert "Моя покупка" in card["text"] and "ожидает оплаты" in card["text"], card
-        assert order.order_id not in card["text"] and "secret text" not in card["text"]
-        for attack in ({"who": "79"}, {"business": "b2"}):
-            assert post("/my_orders", **attack).status_code == 200
-            assert "Моя покупка" not in fx.sent[-1]["text"]
-        if channel == "telegram":
-            return  # Direct authenticated Telegram reply is already bound to the private sender.
-        before = len(fx.sent)
-        assert post("/my_orders", wrong=True).status_code >= 400
-        assert len(fx.sent) == before
+        if schedule_room:
+            from application.business_flows import public_events as pe
+            from application.business_flows.event_owner_flow import validate_approved_participant_room
+            from application.business_flows.projection import flow_payloads
+
+            signup = f"/event_register {event.slug} | Anna | anna@example.test"
+            assert post(signup, invalid=True).status_code == 403
+            assert not fx.sent
+            assert post(signup).status_code == 200 and "Клиент привязан" in fx.sent[-1]["text"]
+            cmd = f"/event_room {event.slug}"
+            assert post(cmd).status_code == 200
+            card = fx.sent[-1]
+            assert "https://example.org/room" in card["text"] and card["track_payload"]["_event_participant_room"]["account"] == account
+            customer = card["track_payload"]["_event_participant_room"]["customer_id"]
+            assert post(cmd, who="79").status_code == post(cmd, business="b2").status_code == 200
+            assert "https://example.org/room" not in fx.sent[-1]["text"]
+        else:
+            assert post("/my_orders", invalid=True).status_code == 403
+            assert not fx.sent
+            result = post("/my_orders")
+            assert result.status_code == 200 and "Заказов пока нет" in fx.sent[-1]["text"], (result.text, fx.sent)
+            customer = CustomerRegistry.active_identity_owner(store, **SCOPE, channel=channel,
+                external_subject=actor, provider_account_id=account)
+            assert customer
+            programs, purchases, _, _, _ = build_canonical_program_commerce(event_store=store, idempotency_store=claims, canonical_customers=customers)
+            program = programs.publish(**SCOPE, actor_id="owner", title="Моя покупка", access_mode="paid",
+                idempotency_key="order-program", lessons=[{"title": "Скрытый материал", "content_kind": "text", "content_ref": "secret text"}])
+            purchases.leads.create(**SCOPE, lead_id="lead-buyer", idempotency_key="lead-buyer", customer_id=customer,
+                conversation_id="own-dialog", channel=channel)
+            order = purchases.prepare_purchase(**SCOPE, lead_id="lead-buyer", customer_id=customer,
+                program_id=program["id"], offer_id="course", idempotency_key="customer-order")
+            assert post("bk:orders:0").status_code == 200
+            card = fx.sent[-1]
+            assert "Моя покупка" in card["text"] and "ожидает оплаты" in card["text"], card
+            assert order.order_id not in card["text"] and "secret text" not in card["text"]
+            for attack in ({"who": "79"}, {"business": "b2"}):
+                assert post("/my_orders", **attack).status_code == 200
+                assert "Моя покупка" not in fx.sent[-1]["text"]
+            if channel == "telegram":
+                return  # Direct authenticated Telegram reply is already bound to the private sender.
+            before = len(fx.sent)
+            assert post("/my_orders", wrong=True).status_code >= 400
+            assert len(fx.sent) == before
 
         approvals = InMemoryApprovalStore()
         workflow = ApprovalWorkflow(store=approvals)
@@ -176,6 +214,28 @@ def test_customer_native_order_cabinet(channel, tmp_path, monkeypatch):
             decision_loader=lambda **kw: archived[kw["decision_id"]], customer_event_store=store)
         result = resume.resume_approved_message(tenant_id="t", approval_id=queued.detail["approval_id"])
         job = result["execution"]["dispatch"]["job_id"]
+        if schedule_room:
+            revision = card["track_payload"]["_event_participant_room"]["schedule_revision"]
+            assert "сохранено" in owner_route(
+                f"/event_session_set {event.slug} | {revision} | 1 | 2090-02-02 20:17 | 75 | https://example.org/rescheduled")
+            queue.tick(provider_registry=provider_map(), tenant_id="t", job_id=job)
+            assert not wire
+            with pytest.raises(RuntimeError, match="event_participant_room_no_longer_eligible"):
+                resume.resume_approved_message(tenant_id="t", approval_id=queued.detail["approval_id"])
+            assert post(cmd).status_code == 200 and "https://example.org/rescheduled" in fx.sent[-1]["text"]
+            fresh = fx.sent[-1]
+            flagged = OutboundMessage(**{k: fresh[k] for k in ("decision_id", "correlation_id", "tenant_id", "business_id", "user_id", "channel", "text", "track_payload", "reply_markup")})
+            approval = _NativeProviderQueueAdapter(channel, service_factory=Service).send(_bind_native_provider_context(flagged))
+            assert approval.mode == "approval_required"
+            workflow.evaluate(ApprovalDecision(approval_id=approval.detail["approval_id"], tenant_id="t", actor_id="owner",
+                role_id=RoleId.OWNER, outcome=ApprovalOutcome.APPROVE, rationale="synthetic updated room"))
+            resumed = resume.resume_approved_message(tenant_id="t", approval_id=approval.detail["approval_id"])
+            validate_approved_participant_room(store, "t", "b1", provider.provider_key, captured["payload"],
+                captured["approval_completion_context"]["event_participant_room"])
+            queue.tick(provider_registry=provider_map(), tenant_id="t", job_id=resumed["execution"]["dispatch"]["job_id"])
+            assert len(wire) == 1 and "https://example.org/rescheduled" in str(wire[-1]["payload"])
+            assert pe.replay(flow_payloads(store, tenant_id="t", event_type="event_series@v1")).events[event.event_id].schedule_revision == revision+1
+            return
         queue.tick(provider_registry=provider_map(), tenant_id="t", job_id=job)
         assert len(wire) == 1
         payload = captured["payload"]

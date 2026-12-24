@@ -17,7 +17,7 @@ from application.business_flows import ad_spend_guard as sg
 from application.business_flows import event_series as es
 from application.business_flows import visual_creatives as vc
 
-OWNER_EVENTS = frozenset({"pub_set_offer", "pub_limits", "pub_message", "pub_send", "pub_create", "pub_list", "pub_live", "pub_target", "pub_cancel", "pub_cancel_yes"})
+OWNER_EVENTS = frozenset({"pub_set_offer", "pub_limits", "pub_message", "pub_send", "pub_create", "pub_list", "pub_live", "pub_target", "pub_schedule", "pub_session_set", "pub_session_remove", "pub_cancel", "pub_cancel_yes"})
 PUB_OPS = OWNER_EVENTS | {"pub_offer", "pub_offers", "pub_allow", "pub_revoke", "pub_register", "pub_links", "pub_verify", "pub_room", "pub_leave", "pub_leave_yes"}
 # Real ad spend, business retirement and video: every op is owner-only (route flag) and OFF by default (dry run + event).
 SPEND_OPS = frozenset({"spend_sync", "spend_prepare", "spend_consent", "spend_launch", "spend_stop", "spend_status", "spend_process",
@@ -192,6 +192,8 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     if op in OWNER_EVENTS:
         if ev.creator != user_id or ev.business_id != business:
             return done("Управление доступно только создателю события.")
+        if op in {"pub_schedule", "pub_session_set", "pub_session_remove"}:
+            return done(*eo.schedule_editor(payloads, ev, op, target.strip(), now=now))
         if op == "pub_limits":
             return done(*consent.campaign_controls(payloads, ev, target.strip()))
         if op == "pub_set_offer":
@@ -221,11 +223,20 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     reg, = regs
     if verified_customer_id and op in {"pub_links", "pub_allow"}:
         return done(f"Автоматические напоминания и предложения в этом канале пока недоступны. Вход: /event_room {ev.slug}")
+    room_customer = verified_customer_id
+    if op in {"pub_room", "pub_offer"} and platform in {"telegram", "vk", "max"} and body.get("provider_account_id"):
+        from crm.customer_registry import CustomerRegistry
+        account = str(body["provider_account_id"])
+        room_customer = CustomerRegistry.active_identity_owner(event_store, tenant_id=tenant_id, business_id=business,
+            channel=platform, external_subject=user_id, provider_account_id=account)
+        if not room_customer or not reg.customer_id:
+            return done("Не удалось подтвердить Ваш аккаунт в этом бизнесе.")
+        body["_booking_native"] = True
     if op == "pub_offer":
         if not ev.offer_url or target.strip() != ev.offer_stamp:
             return done("Предложение недоступно или изменилось.")
-        if verified_customer_id:
-            body["_event_participant_room"] = {"account": account, "customer_id": verified_customer_id,
+        if room_customer:
+            body["_event_participant_room"] = {"account": account, "customer_id": room_customer,
                 "registration_id": reg.registration_id, "offer_stamp": ev.offer_stamp}
         return done(eo.participant_offer_text(ev), consent.mark(reg.registration_id, "offer_clicked"))
     if verified_customer_id and op == "pub_offers":
@@ -242,8 +253,9 @@ def public_event_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, en
     if op == "pub_room":
         if not eo.join_ready(payloads, ev.event_id) or pe.is_managed(ev):
             return done("Ссылка для входа пока недоступна.")
-        if verified_customer_id:
-            body["_event_participant_room"] = {"account": account, "customer_id": verified_customer_id, "registration_id": reg.registration_id}
+        if room_customer:
+            body["_event_participant_room"] = {"account": account, "customer_id": room_customer, "registration_id": reg.registration_id,
+                                               "schedule_revision": ev.schedule_revision}
         return done(eo.live_text(eo.live_snapshot(payloads, ev.slug)), consent.mark(reg.registration_id, "join_clicked"))
     if op == "pub_links":
         if not reg.customer_id:

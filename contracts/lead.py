@@ -37,6 +37,7 @@ class Lead:
     # D1: who works the lead (team member id) and the planned next contact; no PII.
     assignee: str | None = None
     next_contact_at_ms: int | None = None
+    origin_message_id: str | None = None  # immutable, exact canonical inbound message; never a guessed historical touch
 
     def __post_init__(self) -> None:
         for field_name in ("lead_id", "tenant_id", "business_id"):
@@ -49,6 +50,12 @@ class Lead:
             (self.customer_id, self.conversation_id, self.channel)
         ):
             raise ValueError("commercial lead must bind customer, conversation and channel together")
+        object.__setattr__(self, "origin_message_id", _optional(self.origin_message_id, "origin_message_id", 200))
+        if self.origin_message_id is not None:
+            digest = self.origin_message_id.removeprefix("message:")
+            if (not self.conversation_id or not self.origin_message_id.startswith("message:") or len(digest) != 32
+                    or any(ch not in "0123456789abcdef" for ch in digest)):
+                raise ValueError("lead origin requires a canonical commercial message binding")
         object.__setattr__(self, "assignee", _optional(self.assignee, "assignee", 120))
         if self.next_contact_at_ms is not None:
             if int(self.next_contact_at_ms) < 0:

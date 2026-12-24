@@ -52,7 +52,7 @@ const projects = projectMatrix.projects.map((entry) => {
   if (!device) throw new Error(`unknown Playwright device in canonical matrix: ${entry.device}`);
   if (!["chromium", "firefox", "webkit"].includes(entry.engine)) throw new Error(`invalid browser engine: ${entry.engine}`);
   if (!["desktop", "mobile"].includes(entry.surface)) throw new Error(`invalid browser surface: ${entry.surface}`);
-  return { name: entry.name, use: { ...device, browserName: entry.engine } };
+  return { name: entry.name, workers: 1, use: { ...device, browserName: entry.engine } };
 });
 const productionRequired = [
   "DATABASE_URL", "DECISION_SIGNING_SECRET", "API_CONTROL_PLANE_API_KEY_PEPPER",
@@ -69,7 +69,11 @@ export default defineConfig({
   timeout: 90_000,
   expect: { timeout: 10_000 },
   fullyParallel: false,
-  workers: 1,
+  // Run at most one worker per browser project (WebKit's heavy owner journey
+  // exceeds its deadline if two same-project browsers compete); run two
+  // distinct project lanes against the canonical API and PostgreSQL instance.
+  // Retain every original reporter, suite and per-journey deadline.
+  workers: 2,
   retries: 0,
   reporter: [
     ["list"],

@@ -173,6 +173,20 @@ def test_bot_owner_to_landing_to_participant_and_back(tmp_path, monkeypatch, fin
             route(f"/event_offer_set {event.slug} | https://example.org/new-course")
             assert use("join", position=1).json()["url"] == "https://example.org/new-room"
             assert use("offer").json()["url"] == "https://example.org/new-course"
+            before_schedule = use("view").json()["schedule_revision"]
+            assert "сохранено" in route(f"/event_session_set {event.slug} | {before_schedule} | 1 | 2090-02-02 20:17 | 75 | https://example.org/room-new-date")
+            assert "сохранено" in route(f"/event_session_set {event.slug} | {before_schedule+1} | 2 | 2090-02-03 18:45 | 45 | https://example.org/room-day-two")
+            upcoming = use("view").json()
+            assert [s["start"] for s in upcoming["sessions"]] == ["02.02.2090 20:17", "03.02.2090 18:45"]
+            assert upcoming["sessions"][0]["end"] == "02.02.2090 21:32"
+            assert use("join", position=1, schedule_revision=before_schedule).status_code == 404
+            assert use("join", position=1, schedule_revision=upcoming["schedule_revision"]).json()["url"] == "https://example.org/room-new-date"
+            assert use("join", position=2, schedule_revision=upcoming["schedule_revision"]).json()["url"] == "https://example.org/room-day-two"
+            public_schedule = client.get(public).json()["schedule"]
+            assert public_schedule == {k: upcoming[k] for k in ("timezone", "offer", "schedule_revision", "sessions")}
+            assert "example.org" not in str(public_schedule)
+            assert "сохранено" in route(f"/event_session_remove {event.slug} | {upcoming['schedule_revision']} | 2")
+            assert len(use("view").json()["sessions"]) == 1
             summary = edit + "/registrations/summary?include_activity=true"
             current = client.get(summary, headers=owner).json()
             assert current["joins"] == current["offers"] == current["active"] == 1

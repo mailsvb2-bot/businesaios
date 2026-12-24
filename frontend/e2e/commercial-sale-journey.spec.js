@@ -14,6 +14,21 @@ async function exerciseSale(page, info, finalApproval) {
   await page.locator("button.integration-card:not([disabled])").first().click();
   await page.getByRole("button", { name: /Продолжить/ }).click();
   await page.getByRole("button", { name: /Советник/ }).click();
+  // One owner path also verifies a real earlier-panel expansion cannot steal
+  // the source selector's click before the scoped read is sent.
+  let releaseDiscovery = () => {};
+  let discoveryReady;
+  if (finalApproval === "rejected") {
+    const held = new Promise((resolve) => { releaseDiscovery = resolve; });
+    let fetched;
+    discoveryReady = new Promise((resolve) => { fetched = resolve; });
+    await page.route("**/api/business-workspace/discovery", async (route) => {
+      const response = await route.fetch();
+      fetched(response.status());
+      await held;
+      await route.fulfill({ response });
+    });
+  }
   const registration = page.waitForResponse((response) =>
     response.url().includes("/api/public-site/cta/start") &&
     response.request().method() === "POST");
@@ -187,9 +202,15 @@ async function exerciseSale(page, info, finalApproval) {
               {name: "Уточнение потребности", role: "treatment", traffic_share: 0.5}]}}] } });
     if (path.endsWith("/orders/order-fixture/attribution") && req.method() === "GET")
       return json(route, {kind: "attribution_result", payload: {tenant_id: owner.tenant_id, business_id: owner.business_id,
-        chain: {conversion: "order-fixture"}, verified: providerSettled && !providerRefunded,
+        chain: {conversion: "order-fixture", interaction: "message:verified-origin", payment: providerSettled ? "verified-payment" : ""}, verified: providerSettled && !providerRefunded,
         current_payment_eligible: providerSettled && !providerRefunded, causality_level: "correlated",
-        missing_chain: ["goal", "action", "outcome"], learning_blockers: ["goal", "action", "outcome"], learning_eligible: false }});
+        missing_chain: ["goal", "action", "outcome"], learning_blockers: ["goal", "action", "outcome"], learning_eligible: false,
+        first_party_origin: {status: "verified_first_party", lead_id: lead.lead_id, channel: "telegram", interaction_id: "message:verified-origin", observed_at_ms: 100},
+        financial_evidence: {currency: "RUB", verified_capture_minor: providerSettled ? 89000 : null,
+          current_eligible_minor: providerSettled && !providerRefunded ? 89000 : null,
+          readiness_reason: providerRefunded ? "payment_reversed_or_disputed" : "ready_for_governed_execution",
+          verified_acquisition_cost_minor: null, profit_minor: null},
+        conversion_export: {status: "blocked", sent: false, missing: ["verified_provider_click_identity", "conversion_export_consent", "configured_conversion_export_destination"]} }});
     if (path.endsWith("/leads") && req.method() === "GET")
       return json(route, { leads: [lead], work: { endpoint: "/actions/execute", action_type: "sales_pipeline@v1",
         tenant_id: owner.tenant_id, business_id: owner.business_id, actor_id: "owner-fixture",
@@ -277,7 +298,32 @@ async function exerciseSale(page, info, finalApproval) {
   const funnel = page.getByLabel("Воронка продаж");
   await expect(funnel.getByText(/Приоритет проверки:.*3 закрытых отказов/)).toBeVisible();
   await expect(funnel.getByText(/не доказанная причина потери/)).toBeVisible();
-  await page.getByRole("button", { name: "Показать этот источник" }).click();
+  const sourceButton = page.getByRole("button", { name: "Показать этот источник" });
+  if (discoveryReady) {
+    try {
+      expect(await discoveryReady).toBe(200);
+      await expect(page.getByText("Восстанавливаем кабинет и проверяем подключения…")).toHaveCount(0);
+      await expect(page.locator('section[aria-labelledby="owner-start-title"]').getByText("Только подтверждённые факты")).toBeVisible();
+      await page.evaluate(() => { document.documentElement.style.overflowAnchor = "none"; });
+      await sourceButton.scrollIntoViewIfNeeded();
+      const before = await sourceButton.boundingBox();
+      expect(before).toBeTruthy();
+      const x = before.x + before.width / 2, y = before.y + before.height / 2;
+      await page.evaluate(() => { window.__sourceDown = ""; document.addEventListener("pointerdown", (event) => { window.__sourceDown = event.target.closest("button")?.textContent?.trim() || ""; }, { once: true, capture: true }); });
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      expect(await page.evaluate(() => window.__sourceDown)).toBe("Показать этот источник");
+      releaseDiscovery();
+      await expect(page.locator("[data-discovery-field-key]").first()).toBeVisible();
+      const after = await sourceButton.boundingBox();
+      expect(Math.abs(after.y - before.y)).toBeGreaterThan(1);
+      const sourceRead = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/business-workspace/sales-sources") && new URL(response.url()).searchParams.get("source") === "second" && response.request().method() === "GET");
+      await page.mouse.up();
+      expect((await sourceRead).status()).toBe(200);
+    } finally { releaseDiscovery(); }
+  } else {
+    await sourceButton.click();
+  }
   await expect(funnel.getByText("Убедительного ключевого этапа пока нет.")).toBeVisible();
   await expect(funnel.getByText(/Приоритет проверки/)).toHaveCount(0);
   const panel = page.getByRole("region", { name: "Заказы и платежи" });
@@ -459,6 +505,10 @@ async function exerciseSale(page, info, finalApproval) {
   await lineage.getByRole("button", {name: "Проверить атрибуцию"}).click();
   await expect(lineage.getByText(/корреляция, не причинная связь/)).toBeVisible();
   await expect(lineage.getByText(/Обучение не разрешено/)).toBeVisible();
+  await expect(lineage.getByText("Подтверждённое исходное обращение: telegram.")).toBeVisible();
+  await expect(lineage.getByText(/Платёж по связанному заказу: .*890/)).toBeVisible();
+  await expect(lineage.getByText(/Маржа и прибыль не рассчитаны/)).toBeVisible();
+  await expect(lineage.getByText(/Конверсия не отправлена в рекламный кабинет/)).toBeVisible();
   await metrics.getByRole("button", {name: "Проверить показатели"}).click();
   await expect(metrics.getByText(/Заказов с актуальной подтверждённой готовностью: 1/)).toBeVisible();
   providerRefunded = true;
@@ -476,6 +526,9 @@ async function exerciseSale(page, info, finalApproval) {
   await expect(review.getByText(/не доказанная потеря денег/)).toBeVisible();
   await review.getByRole("button", {name: "Проверить заказ № -fixture"}).click();
   await expect(lineage.getByText(/Полный актуальный результат не подтверждён/)).toBeVisible();
+  await expect(lineage.getByText(/Историческая сумма не подтверждает текущую пригодность оплаты/)).toBeVisible();
+  await expect(lineage.getByText("Подтверждённое исходное обращение: telegram.")).toBeVisible();
+  await expect(lineage.getByText(/Конверсия не отправлена в рекламный кабинет/)).toBeVisible();
 
   expect(reconcileAttempts).toBe(3);
   expect(checkoutAttempts).toBe(2);

@@ -8,7 +8,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from application.commerce.phase18_commercial_order import _KIND, _required, bound_fulfilment_receipt
+from application.commerce.phase18_commercial_order import (
+    _KIND,
+    _required,
+    bound_fulfilment_receipt,
+    bound_order_invoice,
+)
 
 CANON_PHASE18_PAID_PROGRAM_ACCESS_PROJECTION = True
 
@@ -23,18 +28,6 @@ def _checkout_payment_proof(invoices, saved, *, tenant_id, business_id, order_id
     return invoices.verified_commercial_payment_proof(
         tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
         provider_name=saved.provider_name, external_reference=saved.external_reference)
-
-
-def bound_order_invoice(invoices, order, link):
-    """One exact order/invoice/customer binding for every read surface."""
-    invoice = invoices.get(tenant_id=order.tenant_id, business_id=order.business_id, invoice_id=link["invoice_id"])
-    invoice.validate()
-    if (invoice.tenant_id != order.tenant_id or invoice.business_id != order.business_id
-            or invoice.invoice_id != link["invoice_id"] or invoice.total_minor != link["amount_minor"]
-            or invoice.currency != link["currency"] or dict(invoice.metadata).get("order_id") != order.order_id
-            or any(invoice.metadata.get(k) != link[k] for k in ("customer_id", "lead_id", "program_id", "offer_id", "catalog_id", "offer_fingerprint"))):
-        raise RuntimeError("commercial_invoice_provenance_invalid")
-    return invoice
 
 
 def customer_order_page(purchases, checkout, paid_access, *, tenant_id, business_id, customer_id, page, size):
@@ -110,7 +103,7 @@ class CanonicalPaidProgramAccess:
             reversal_reader=self._reversal_reader,
         )
 
-    def outcome_attribution(self, *, tenant_id: str, business_id: str, order_id: str) -> dict:
+    def outcome_attribution(self, *, tenant_id: str, business_id: str, order_id: str, origin_reader=None) -> dict:
         from attribution.catalog import AttributionEngine
         scope = dict(tenant_id=tenant_id, business_id=business_id, order_id=order_id)
         order, link = self._purchases._read(**scope)
@@ -125,13 +118,25 @@ class CanonicalPaidProgramAccess:
             self._purchases.programs, receipt, **scope, invoice_id=ready.invoice_id,
             customer_id=link["customer_id"], program_id=link["program_id"],
         ) if order.lifecycle_status.value == "fulfilled" and receipt.get("source") == "program_completion" else None
+        origin = origin_reader(tenant_id=tenant_id, business_id=business_id, lead_id=link["lead_id"],
+            customer_id=link["customer_id"], order_created_at_ms=order.created_at_ms) if origin_reader is not None else {
+            "lead_id": link["lead_id"], "channel": None, "interaction_id": None, "observed_at_ms": None, "status": "authority_unavailable"}
+        if origin["lead_id"] != link["lead_id"]:
+            raise RuntimeError("commercial_origin_scope_mismatch")
+        interaction = origin["interaction_id"] if origin["status"] == "verified_first_party" else None
         result = AttributionEngine().attribute_canonical({
             "tenant_id": tenant_id, "business_id": business_id, "customer_id": link["customer_id"],
-            "conversion_id": order_id, "payment_id": payment, "outcome_id": outcome,
+            "conversion_id": order_id, "payment_id": payment, "outcome_id": outcome, "interaction_id": interaction,
             "verified": bool(payment and outcome and ready.eligible),
-            "evidence_refs": tuple(x for x in (payment, outcome) if x),
+            "evidence_refs": tuple(x for x in (interaction, payment, outcome) if x),
         })
         return {**result, "payload": {**result["payload"], "current_payment_eligible": ready.eligible,
+                "first_party_origin": origin, "financial_evidence": {
+                    "currency": link["currency"], "verified_capture_minor": link["amount_minor"] if payment else None,
+                    "current_eligible_minor": link["amount_minor"] if payment and ready.eligible else None,
+                    "readiness_reason": ready.reason, "verified_acquisition_cost_minor": None, "profit_minor": None},
+                "conversion_export": {"status": "blocked", "sent": False, "missing": [
+                    "verified_provider_click_identity", "conversion_export_consent", "configured_conversion_export_destination"]},
                 "learning_eligible": False, "learning_blockers": [*result["payload"]["missing_chain"], "canonical_reward_binding_unavailable"]}}
 
     def _eligible_orders(self, *, tenant_id: str, business_id: str, program_id: str,

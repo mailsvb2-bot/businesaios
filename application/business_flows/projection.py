@@ -66,15 +66,21 @@ def flow_rows(
     """Tracked flow payloads oldest-first with their recorded ``timestamp_ms``."""
     from contracts.event_store import iter_events_strict
 
-    events = list(iter_events_strict(event_store, tenant_id=tenant_id, event_type=event_type, start_ms=0, user_id=user_id)) if strict else best_effort_iter_events(
-        event_store=event_store,
-        where=f"business_flows.{event_type}",
-        tenant_id=str(tenant_id),
-        event_types=(str(event_type),),
-        start_ms=0,
-        end_ms=None,
-        user_id=user_id,
-    )
+    # Revisioned event changes must follow durable append order, not wall-clock
+    # timestamps (PostgreSQL may assign another random ID in the same millisecond).
+    use_append_order = event_type == "event_series@v1" and callable(getattr(event_store, "iter_events", None))
+    if use_append_order:
+        events = list(event_store.iter_events(tenant_id=tenant_id, event_type=event_type, start_ms=0, user_id=user_id, after_append_seq=0))
+    else:
+        events = list(iter_events_strict(event_store, tenant_id=tenant_id, event_type=event_type, start_ms=0, user_id=user_id)) if strict else best_effort_iter_events(
+            event_store=event_store,
+            where=f"business_flows.{event_type}",
+            tenant_id=str(tenant_id),
+            event_types=(str(event_type),),
+            start_ms=0,
+            end_ms=None,
+            user_id=user_id,
+        )
     is_sales_migration = event_type == "sales_pipeline@v1" and legacy_quarantine_enabled()
     migration = legacy_attribution([dict(ev["payload"]) for ev in events
                                     if isinstance(ev.get("payload"), dict)]) if is_sales_migration else {}
@@ -93,7 +99,8 @@ def flow_rows(
         return bool(is_sales_migration and migration.get(str(fact.get("lead_id") or "")) == wanted)
 
     rows = [ev for ev in events if visible(ev)]
-    rows.sort(key=lambda ev: int(ev.get("timestamp_ms") or 0))
+    if not use_append_order:
+        rows.sort(key=lambda ev: int(ev.get("timestamp_ms") or 0))
     return [(int(ev.get("timestamp_ms") or 0), dict(ev["payload"])) for ev in rows if isinstance(ev.get("payload"), dict)]
 
 

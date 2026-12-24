@@ -456,7 +456,8 @@ def test_signed_meta_native_batch_replays_per_message_not_http_request(channel, 
 
 
 @pytest.mark.parametrize("channel", sorted(PRIVATE_EVENT_RECIPIENTS))
-def test_private_event_registration_room_withdrawal_signed_http(channel, tmp_path, monkeypatch):
+@pytest.mark.parametrize("reschedule", [False, True])
+def test_private_event_registration_room_withdrawal_signed_http(channel, reschedule, tmp_path, monkeypatch):
     from application.business_flows import public_events as pe
     from application.business_flows.projection import flow_payloads
     from core.actions.catalog import build_schema_registry
@@ -650,7 +651,8 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, tmp_pat
                     payload={**payload, "channel": "D02"})["reason"] == "provider_account_mismatch"
             completion = captured["approval_completion_context"]
             assert completion == {"event_participant_room": {"account": account, "customer_id": customer,
-                "registration_id": reg.registration_id, "recipient": actor}}
+                "registration_id": reg.registration_id, "recipient": actor,
+                "schedule_revision": board().events[event.event_id].schedule_revision}}
             approval_id = result.detail["approval_id"]
             workflow.evaluate(ApprovalDecision(approval_id=approval_id, tenant_id="t", actor_id="owner", role_id=RoleId.OWNER,
                 outcome=ApprovalOutcome.APPROVE, rationale="synthetic room send"))
@@ -675,6 +677,33 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, tmp_pat
                 write_guard=guard, customer_event_store=store)
             delayed_job = dispatch(delayed)
             assert delayed_job.queued
+            if reschedule:
+                owner_route = owner_commands(store, claims, "t", "b1")
+                old_revision = board().events[event.event_id].schedule_revision
+                assert "сохранено" in owner_route(
+                    f"/event_session_set {event.slug} | {old_revision} | 1 | 2090-02-02 20:17 | 75 | https://example.org/rescheduled")
+                current = board().events[event.event_id]
+                assert current.schedule_revision == old_revision + 1 and current.local_start_label() == "02.02.2090 20:17"
+                assert board().registrations[reg.registration_id] == reg
+                assert "изменилось" in owner_route(
+                    f"/event_session_set {event.slug} | {old_revision} | 1 | 2090-02-03 20:17 | 75 | https://example.org/stale")
+                assert current == board().events[event.event_id]
+                with pytest.raises(RuntimeError, match="event_participant_room_no_longer_eligible"):
+                    resume.resume_approved_message(tenant_id="t", approval_id=approval_id)
+                delayed.tick(provider_registry=provider_map(), tenant_id="t", job_id=delayed_job.job_id)
+                assert len(wire_calls) == 1
+                assert post(room).status_code == 200 and "02.02.2090 20:17" in sent[-1]["text"]
+                assert "https://example.org/rescheduled" in sent[-1]["text"] and "https://example.org/room" not in sent[-1]["text"]
+                new_msg = sent[-1]
+                new_out = OutboundMessage(**{k: new_msg[k] for k in ("decision_id", "correlation_id", "tenant_id", "business_id", "user_id", "channel", "text", "track_payload")})
+                new_approval = _NativeProviderQueueAdapter(channel, service_factory=Service).send(_bind_native_provider_context(new_out))
+                assert new_approval.mode == "approval_required"
+                workflow.evaluate(ApprovalDecision(approval_id=new_approval.detail["approval_id"], tenant_id="t", actor_id="owner",
+                    role_id=RoleId.OWNER, outcome=ApprovalOutcome.APPROVE, rationale="synthetic updated room"))
+                resumed = resume.resume_approved_message(tenant_id="t", approval_id=new_approval.detail["approval_id"])
+                queue.tick(provider_registry=provider_map(), tenant_id="t", job_id=resumed["execution"]["dispatch"]["job_id"])
+                assert len(wire_calls) == 2 and "https://example.org/rescheduled" in str(wire_calls[-1]["payload"])
+                return
             # A private participant can pull the current offer, not subscribe to a campaign.
             from application.business_flows import event_consent
             owner_route = owner_commands(store, claims, "t", "b1")

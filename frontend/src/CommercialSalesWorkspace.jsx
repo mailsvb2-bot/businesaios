@@ -558,6 +558,24 @@ export function CommercialSalesWorkspace({
     () => orders.find((item) => item.order_id === selectedId) || null,
     [orders, selectedId]
   );
+  const exactOriginAndMoney = (row, order) => {
+    const origin = row.first_party_origin, financial = row.financial_evidence, transfer = row.conversion_export;
+    const verified = origin?.status === "verified_first_party";
+    const capture = Boolean(row.chain?.payment);
+    return order && origin?.lead_id === order.lead_id
+      && ["verified_first_party", "legacy_origin_unbound", "lead_unavailable", "message_unavailable", "identity_conflict", "authority_unavailable"].includes(origin.status)
+      && (verified ? typeof origin.channel === "string" && origin.channel && typeof origin.interaction_id === "string"
+        && origin.interaction_id === row.chain.interaction && Number.isSafeInteger(origin.observed_at_ms) && origin.observed_at_ms >= 0
+        : origin.interaction_id === null && origin.observed_at_ms === null && !row.chain?.interaction)
+      && financial?.currency === order.currency
+      && financial.verified_capture_minor === (capture ? order.amount_minor : null)
+      && financial.current_eligible_minor === (capture && row.current_payment_eligible ? order.amount_minor : null)
+      && typeof financial.readiness_reason === "string" && financial.readiness_reason
+      && financial.verified_acquisition_cost_minor === null && financial.profit_minor === null
+      && transfer?.status === "blocked" && transfer.sent === false
+      && Array.isArray(transfer.missing) && ["verified_provider_click_identity", "conversion_export_consent", "configured_conversion_export_destination"]
+        .every(reason => transfer.missing.includes(reason));
+  };
   const reviewGrowth = async (orderId = null) => {
     const generation = ++reviewGeneration.current;
     setGrowthReview({ orderId, pending: true });
@@ -591,7 +609,8 @@ export function CommercialSalesWorkspace({
         const row = result?.payload;
         if (result?.kind !== "attribution_result" || !exactScope(row) || row.chain?.conversion !== orderId ||
             !Array.isArray(row.missing_chain) || !Array.isArray(row.learning_blockers) || typeof row.verified !== "boolean" ||
-            typeof row.learning_eligible !== "boolean" || typeof row.current_payment_eligible !== "boolean") throw Error("Несовпадение доказательств заказа");
+            typeof row.learning_eligible !== "boolean" || typeof row.current_payment_eligible !== "boolean" ||
+            !exactOriginAndMoney(row, orders.find(order => order.order_id === orderId))) throw Error("Несовпадение доказательств заказа");
         setGrowthReview({ orderId, attribution: row });
       } else {
         if (!exactScope(result) || !Number.isSafeInteger(result.lead_count) || !Number.isSafeInteger(result.order_count) ||
@@ -975,6 +994,17 @@ export function CommercialSalesWorkspace({
                     {growthReview?.orderId === order.order_id && growthReview.error ? <p role="alert">{growthReview.error}</p> : null}
                     {growthReview?.orderId === order.order_id && growthReview.attribution ? <>
                       <p>{growthReview.attribution.verified && growthReview.attribution.current_payment_eligible ? "Оплата и исполнение подтверждены" : "Полный актуальный результат не подтверждён"}.</p>
+                      <p>{growthReview.attribution.first_party_origin.status === "verified_first_party"
+                        ? "Подтверждённое исходное обращение: " + growthReview.attribution.first_party_origin.channel
+                        : "Точное исходное обращение не подтверждено; последующие сообщения не считаются источником."}.</p>
+                      <p>Платёж по связанному заказу: {growthReview.attribution.financial_evidence.verified_capture_minor === null
+                        ? "сумма не подтверждена PSP"
+                        : money(growthReview.attribution.financial_evidence.verified_capture_minor, growthReview.attribution.financial_evidence.currency)}.</p>
+                      {growthReview.attribution.financial_evidence.verified_capture_minor !== null &&
+                        growthReview.attribution.financial_evidence.current_eligible_minor === null
+                        ? <p>Историческая сумма не подтверждает текущую пригодность оплаты; проверка возврата или статуса обязательна.</p> : null}
+                      <p>Расходы по этому обращению не подтверждены. Маржа и прибыль не рассчитаны.</p>
+                      <p>Конверсия не отправлена в рекламный кабинет: нет проверенного рекламного идентификатора, согласия на передачу и настроенного получателя.</p>
                       <p>Уровень доказательства: {growthReview.attribution.causality_level === "correlated" ? "корреляция, не причинная связь" : growthReview.attribution.causality_level}.</p>
                       <p>Недостающие звенья: {growthReview.attribution.missing_chain.join(", ") || "нет"}.</p>
                       <p>{growthReview.attribution.learning_eligible ? "Допустим для обучения по правилам сервера" : "Обучение не разрешено"}; прибыль не подтверждена.</p>
