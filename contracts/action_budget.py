@@ -10,6 +10,10 @@ class ActionBudget:
     daily_cap: float = 0.0
 
 
+# The scheduled-work policy and the outcome of a run that recorded facts without messaging anyone.
+AUTOMATION_POLICY_ID = "business_automation" + "@v1"
+SCHEDULED_INTERNAL_ONLY = "internal_only"  # outcome of a scheduled run that recorded facts or found nothing to do
+
 # Closed read-only routes exempted from action-budget consumption.
 ADMIN_ANALYTICS_ROUTES = frozenset({
     "admin:segments", "admin:ab", "admin:giftshare", "admin:funnel2", "admin:kpi",

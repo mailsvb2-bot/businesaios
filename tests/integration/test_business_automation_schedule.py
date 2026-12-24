@@ -10,8 +10,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from application.business_flows import (
+    event_consent,  # noqa: F401 - binds the real active_businesses before the fixture replaces it
+)
 from application.business_flows.projection import flow_payloads
-from core.policies.offer_outcome_emit_policy import AUTOMATION_JOBS, AUTOMATION_POLICY_ID, BusinessAutomationPolicyV1
+from contracts.action_budget import AUTOMATION_POLICY_ID
+from core.policies.offer_outcome_emit_policy import AUTOMATION_JOBS, BusinessAutomationPolicyV1
 from runtime.handler_impl.domains.business_flow_ops import handle_bookings, handle_event_series, handle_sales_pipeline
 from runtime.integration import business_automation_loop as loop
 

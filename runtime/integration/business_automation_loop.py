@@ -29,7 +29,6 @@ from application.business_flows.projection import (
 )
 from application.organization.registry import active_businesses, business_timezone
 from config.env_flags import env_bool, env_int, env_str
-from core.admin.roles_read_model import automation_actor
 
 _LOG = logging.getLogger(__name__)
 AUTOMATION_ENV = "BAI_BUSINESS_AUTOMATION_ENABLED"  # default OFF: without it nothing is sent on a schedule
@@ -89,7 +88,7 @@ class BusinessAutomationLoop:
 
     def _jobs(self, now_ms: int) -> Iterator[dict[str, str]]:
         for business in active_businesses(self._store, tenant_id=self._tenant):
-            actor = automation_actor(self._store, tenant_id=self._tenant, business_id=business)
+            actor = ap.schedule_actor(self._store, tenant_id=self._tenant, business_id=business)
             if not actor:
                 continue
             try:

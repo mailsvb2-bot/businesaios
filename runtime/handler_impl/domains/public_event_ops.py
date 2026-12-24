@@ -532,8 +532,8 @@ def web_lead(body, effects, env, *, event_store, now_ms: int):
     from application.business_flows import public_business_entry as entry
     from application.business_flows.projection import flow_rows
     from application.organization.registry import active_businesses
+    from contracts.action_budget import SCHEDULED_INTERNAL_ONLY
     from contracts.customer import CustomerIdentityConflict
-    from core.policies.offer_outcome_emit_policy import SCHEDULED_INTERNAL_ONLY
     from crm.customer_registry import CustomerRegistry
 
     tenant_id, business_id = str(body["tenant_id"]), str(body.get("business_id") or "")

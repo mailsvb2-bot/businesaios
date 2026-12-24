@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from application.evidence.evidence_verifier import EvidenceVerifier
-from core.policies.offer_outcome_emit_policy import AUTOMATION_POLICY_ID, SCHEDULED_INTERNAL_ONLY
+from contracts.action_budget import AUTOMATION_POLICY_ID, SCHEDULED_INTERNAL_ONLY
 from runtime.boot.actions_registry import get_spec
 from runtime.execution.dispatcher import offline_effect_noop
 from runtime.execution.evidence_trust import (

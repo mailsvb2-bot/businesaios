@@ -3,10 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from contracts.action_budget import AUTOMATION_POLICY_ID
 from kernel.world_state import WorldStateV1
-
-AUTOMATION_POLICY_ID = "business_automation" + "@v1"
-SCHEDULED_INTERNAL_ONLY = "internal_only"  # outcome of a scheduled run that recorded facts or found nothing to do
 
 
 @dataclass

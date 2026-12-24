@@ -21,7 +21,7 @@ from interfaces.ads.read_service import AdsReadService
 from interfaces.ads.registry import CONNECTORS, AdsConnectorRegistry
 from interfaces.ads.yandex_direct_governed_execution import YandexDirectReadConnector
 from reliability.idempotency_store import InMemoryIdempotencyStore
-from runtime.handler_impl.domains.admin_ops import _direct_ad_op
+from runtime.handler_impl.domains.ad_spend_ops import _direct_ad_op
 from tests.unit.p4.test_p4_1_yandex_direct_per_connection import Tokens
 
 ROOT = Path(__file__).resolve().parents[3]
