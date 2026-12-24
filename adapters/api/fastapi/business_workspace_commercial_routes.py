@@ -300,6 +300,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
     @router.get("/business-workspace/commercial/funnel-metrics", tags=["business-workspace"])
     async def commercial_funnel_metrics(request: Request):
         """Read-only donor sales metrics from canonical Lead/Order/Invoice truth."""
+        from advisory.funnel_intelligence.advisory import buyer_qualification_history
         tenant, business = scope(request)
         leads = purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
         statuses: dict[str, int] = {}
@@ -329,6 +330,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             "business_id": business,
             "lead_count": sum(statuses.values()),
             "stages": statuses, "observed_at_ms": now_ms,
+            "buyer_qualification": buyer_qualification_history(leads, orders, now_ms=now_ms, proof_available=checkout is not None),
             "overdue_followup_by_stage": due, "priority_review_stages": sorted(k for k, v in due.items() if v == max(due.values())),
             "current_eligible_minor_by_currency": eligible,
             "order_count": len(orders),
@@ -545,9 +547,10 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_
     if (invoice.tenant_id != tenant or invoice.business_id != business
             or invoice.total_minor != link["amount_minor"]
             or invoice.currency != link["currency"]
-            or dict(invoice.metadata).get("order_id") != order_id):
+            or dict(invoice.metadata).get("order_id") != order_id
+            or any(invoice.metadata.get(k) != link[k] for k in ("customer_id", "lead_id", "program_id", "offer_id", "catalog_id", "offer_fingerprint"))):
         raise RuntimeError("commercial_invoice_provenance_invalid")
-    opened, verified, current_eligible, readiness_reason = commercial_payment_projection(
+    opened, verified, current_eligible, readiness_reason, observed_at_ms = commercial_payment_projection(
         invoices=purchases.invoices, checkouts=checkout, paid_access=paid_access, order=order, invoice=invoice)
     from config.env_flags import env_bool
     story = {}
@@ -564,7 +567,7 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_
         "currency": invoice.currency, "offer_id": link["offer_id"],
         "lead_id": link["lead_id"], "customer_id": link["customer_id"],
         "program_id": link["program_id"],
-        "provider_verified": verified,
+        "provider_verified": verified, "payment_proof_observed_at_ms": observed_at_ms,
         "current_payment_eligible": current_eligible,
         "payment_readiness_reason": readiness_reason,
     }

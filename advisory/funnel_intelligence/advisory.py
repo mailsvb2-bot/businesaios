@@ -55,6 +55,35 @@ def derive_conversation_stage(evidence: CommercialEvidence) -> DerivedConversati
     return DerivedConversationStage.DISCOVERED
 
 
+def buyer_qualification_history(leads, orders, *, now_ms: int, proof_available: bool) -> dict:
+    """Time-split 30-day lead capture baseline; not an individual propensity or causal result."""
+    horizon = 30 * 86_400_000
+    by_lead = {lead.lead_id: lead for lead in leads if lead.customer_id and lead.conversation_id and lead.channel}
+    paid, unknown = set(), set()
+    for order in orders:
+        lead = by_lead.get(order["lead_id"])
+        if lead is None or order["customer_id"] != lead.customer_id:
+            continue
+        observed = order.get("payment_proof_observed_at_ms")
+        if order["provider_verified"] is True and type(observed) is int and lead.created_at_ms <= observed <= now_ms:
+            if observed <= lead.created_at_ms + horizon:
+                paid.add(lead.lead_id)
+        elif order["paid_minor"] > 0:  # no confirmed timestamp; do not turn manual money into a negative label
+            unknown.add(lead.lead_id)
+    results = []
+    for channel in sorted({lead.channel for lead in by_lead.values()}):
+        groups = [{lead.lead_id for lead in by_lead.values() if lead.channel == channel and lead.created_at_ms > 0
+                   and start <= lead.created_at_ms < end} for start, end in ((now_ms-3*horizon, now_ms-2*horizon), (now_ms-2*horizon, now_ms-horizon))]
+        (train, test) = groups
+        a, b = (len(train & paid), len(test & paid))
+        calibrated = bool(proof_available and len(train) >= 20 and len(test) >= 10 and a and b
+                          and not ((train | test) & (unknown-paid)) and abs(a/len(train)-b/len(test)) <= 0.20)
+        results.append({"channel": channel, "older_leads": len(train), "older_captures": a, "recent_leads": len(test),
+                        "recent_captures": b, "unverified_money_leads": len((train | test) & (unknown-paid)),
+                        "historical_capture_rate": round(b/len(test), 4) if calibrated else None})
+    return {"basis": "canonical_lead_verified_capture_30d", "horizon_days": 30, "proof_available": proof_available, "channels": results}
+
+
 def assess_offer_evidence(
     offer: VerifiedOfferEvidence | None,
     *,

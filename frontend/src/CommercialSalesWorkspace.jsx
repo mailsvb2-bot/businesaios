@@ -41,8 +41,18 @@ const isSafeCheckoutUrl = (url) => {
   }
 };
 
-const STAGE_TITLE = { new: "новый", contacted: "связались", qualified: "квалифицирован", offer_presented: "предложение отправлено",
+const STAGE_TITLE = { new: "новый", discovered: "новый", engaged: "контакт подтверждён", need_known: "потребность зафиксирована", checkout: "переход к оплате", contacted: "связались", qualified: "квалифицирован", offer_presented: "предложение отправлено",
   won: "сделка", lost: "отказ", do_not_contact: "не беспокоить" };
+const qualificationCounts = (row) => [row.older_leads, row.older_captures, row.recent_leads, row.recent_captures, row.unverified_money_leads]
+  .every(v => Number.isSafeInteger(v) && v >= 0) && row.older_captures <= row.older_leads && row.recent_captures <= row.recent_leads;
+const qualificationValid = (q) => q?.basis === "canonical_lead_verified_capture_30d" && q.horizon_days === 30 &&
+  typeof q.proof_available === "boolean" && Array.isArray(q.channels) && new Set(q.channels.map(row => row?.channel)).size === q.channels.length &&
+  q.channels.every(row => row && typeof row.channel === "string" && row.channel && qualificationCounts(row) &&
+    (row.historical_capture_rate === null || (q.proof_available && row.older_leads >= 20 && row.recent_leads >= 10 &&
+      row.older_captures > 0 && row.recent_captures > 0 && row.unverified_money_leads === 0 &&
+      Math.abs(row.older_captures / row.older_leads - row.recent_captures / row.recent_leads) <= 0.2000001 &&
+      Number.isFinite(row.historical_capture_rate) && Math.abs(row.historical_capture_rate - row.recent_captures / row.recent_leads) <= 0.000051)));
+
 
 function workKey() {
   const nonce = new Uint8Array(16);
@@ -223,6 +233,7 @@ export function CommercialSalesWorkspace({
   const [focusedLead, setFocusedLead] = useState("");
   const [leadContext, setLeadContext] = useState(null);
   const [leadContextError, setLeadContextError] = useState("");
+  const contextGeneration = useRef(0);
   // Reuse the same key after an ambiguous network failure. No blind second order.
   const pendingRequest = useRef(null);
   // Concurrent initial load and explicit refresh must not overwrite newer verified server data.
@@ -232,6 +243,8 @@ export function CommercialSalesWorkspace({
     if (!apiKey) return;
     const generation = ++refreshGeneration.current;
     ++reviewGeneration.current;
+    ++contextGeneration.current;
+    setLeadContext(null);
     setGrowthReview(null);
     const isCurrent = () => !signal?.aborted && generation === refreshGeneration.current;
     setBusy(true);
@@ -292,6 +305,7 @@ export function CommercialSalesWorkspace({
       controller.abort();
       ++refreshGeneration.current;
       ++reviewGeneration.current;
+      ++contextGeneration.current;
     };
   }, [apiKey, refresh]);
 
@@ -356,7 +370,7 @@ export function CommercialSalesWorkspace({
             !Number.isSafeInteger(result.externally_verified_order_count) || !Number.isSafeInteger(result.currently_eligible_order_count) ||
             !validAmounts(result.verified_gross_captured_minor_by_currency) || !validAmounts(result.current_eligible_minor_by_currency) ||
             !validAmounts(result.overdue_followup_by_stage) || !Array.isArray(result.priority_review_stages) ||
-            result.net_revenue_not_computed !== true) throw Error("Сервер не подтвердил показатели");
+            result.net_revenue_not_computed !== true || !qualificationValid(result.buyer_qualification)) throw Error("Сервер не подтвердил показатели");
         setGrowthReview({ orderId, metrics: result });
       }
     } catch (reason) {
@@ -378,6 +392,7 @@ export function CommercialSalesWorkspace({
   };
 
   const showLeadContext = async (leadId) => {
+    const generation = ++contextGeneration.current;
     if (leadId === focusedLead) {
       setFocusedLead("");
       setLeadContext(null);
@@ -388,14 +403,18 @@ export function CommercialSalesWorkspace({
     setLeadContext(null);
     setLeadContextError("");
     try {
-      const data = await getJson(endpoint + "/leads/" + encodeURIComponent(leadId) + "/context", auth);
-      if (data?.lead_id !== leadId || !data?.context_fingerprint ||
-          !Array.isArray(data?.orders) || !Number.isSafeInteger(data?.inbound_message_count)) {
-        throw new Error("Сервер не подтвердил контекст обращения");
+      const url = endpoint + "/leads/" + encodeURIComponent(leadId);
+      const [data, advisory] = await Promise.all([getJson(url + "/context", auth), getJson(url + "/funnel-advisory", auth)]);
+      if (generation !== contextGeneration.current) return;
+      const scoped = row => row?.tenant_id === tenantId && row?.business_id === businessId && row?.lead_id === leadId;
+      if (!scoped(data) || !scoped(advisory) || !data.context_fingerprint || advisory.context_fingerprint !== data.context_fingerprint ||
+          !Array.isArray(data.orders) || !Number.isSafeInteger(data.inbound_message_count) || advisory.advisory_only !== true ||
+          !["discovered", "engaged", "need_known", "qualified", "offer_presented", "checkout", "won", "lost"].includes(advisory.derived_stage)) {
+        throw new Error("Сервер не подтвердил единый актуальный контекст обращения. Повторите проверку");
       }
-      setLeadContext(data);
+      setLeadContext({...data, advisory});
     } catch (reason) {
-      setLeadContextError("Контекст недоступен: " + (reason?.message || "ошибка сервера"));
+      if (generation === contextGeneration.current) setLeadContextError("Контекст недоступен: " + (reason?.message || "ошибка сервера"));
     }
   };
 
@@ -561,6 +580,18 @@ export function CommercialSalesWorkspace({
           <p>Приоритет проверки просроченных контактов: {growthReview.metrics.priority_review_stages.map(stage =>
             (STAGE_TITLE[stage] || stage) + " — " + growthReview.metrics.overdue_followup_by_stage[stage]).join("; ") || "нет просроченных назначений"}.</p>
           <small>Это очередь проверки, не доказанная причина потери. Чистая выручка, маржа и прибыль не рассчитаны.</small>
+          <div aria-label="Историческая проверка квалификации">
+            <h4>Исторический ориентир по обращениям</h4>
+            <small>Два непересекающихся периода от 90 до 60 и от 60 до 30 дней назад. Считаем одну полную оплату с подтверждением платёжной системы, зафиксированным по связанному обращению в первые 30 дней; это не вероятность покупки конкретного клиента, не маржа и не оценка качества канала.</small>
+            {!growthReview.metrics.buyer_qualification.proof_available ? <p>Платёжные доказательства недоступны; ориентир не рассчитывается.</p> : null}
+            {growthReview.metrics.buyer_qualification.channels.map(row => <article className="timeline-row" key={row.channel}>
+              <strong>{row.channel}</strong>
+              <span>Ранний период: {row.older_captures} из {row.older_leads}; контрольный: {row.recent_captures} из {row.recent_leads}.</span>
+              <span>{row.historical_capture_rate === null ? "Данных недостаточно или история неустойчива; оценки нет." : `Контрольный исторический ориентир: ${Math.round(row.historical_capture_rate * 100)}%.`}</span>
+              {row.unverified_money_leads > 0 ? <small>Не подтверждено платёжной системой: {row.unverified_money_leads} обращений. Не считаем отказами.</small> : null}
+            </article>)}
+            {!growthReview.metrics.buyer_qualification.channels.length ? <p>Исторических связанных обращений пока нет.</p> : null}
+          </div>
         </> : null}
       </div> : null}
 
@@ -645,6 +676,9 @@ export function CommercialSalesWorkspace({
                 <div className="recovery-box">
                   <p>Сообщений в канонической истории: {leadContext.inbound_message_count}</p>
                   <p>Актуальный этап: {leadContext.sales_stage}</p>
+                  <p>Этап по подтверждённой истории: {STAGE_TITLE[leadContext.advisory.derived_stage]}.</p>
+                  {leadContext.sales_stage === "won" && leadContext.advisory.derived_stage !== "won" ? <p>Отметка стадии не является подтверждением покупки.</p> : null}
+                  <small>Ориентир по каналу выше не меняет этап и не даёт разрешения на контакт. Решение владельца проходит существующие согласования.</small>
                   <p>Связанных заказов: {leadContext.orders.length}</p>
                   <p>{leadContext.lead_active && leadContext.customer_active &&
                       leadContext.conversation_open ?
