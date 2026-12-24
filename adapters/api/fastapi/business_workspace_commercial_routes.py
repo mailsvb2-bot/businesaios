@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from contextlib import contextmanager
 from dataclasses import asdict
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -16,6 +17,35 @@ from config.env_flags import env_bool
 CANON_PHASE18_COMMERCIAL_OWNER_API = True
 
 
+@contextmanager
+def _commercial_scope_errors(not_found, *, conflict=False):
+    """Preserve each route's explicit error vocabulary, one commercial lookup/conflict boundary."""
+    try:
+        yield
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=not_found) from exc
+    except ValueError as exc:
+        if not conflict:
+            raise
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+def _commercial_order_rows(purchases, tenant, business, *, checkout, paid_access):
+    return [_order_status(purchases, tenant, business, order.order_id, checkout=checkout, paid_access=paid_access)
+            for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business)
+            if order.order_kind == "commercial_program"]
+
+
+def _partner_candidate(business, row):
+    from application.partner.growth_advisory import PartnerOpportunity
+
+    allowed = {"partner_id", "name", "topics", "audience_summary", "recent_topic",
+               "followers", "contact_basis", "contact_value", "source_url", "competitor"}
+    if not isinstance(row, dict) or not set(row) <= allowed:
+        raise ValueError("partner_candidate_fields_invalid")
+    return PartnerOpportunity(business_id=business, **{**row, "topics": tuple(row.get("topics") or ())})
+
+
 def qualification_history(purchases, checkout, paid_access, tenant, business, *, now_ms=None, leads=None, orders=None):
     """Same canonical, read-only qualification evidence used by preview and draft admission."""
     from advisory.funnel_intelligence.advisory import buyer_qualification_history
@@ -23,9 +53,7 @@ def qualification_history(purchases, checkout, paid_access, tenant, business, *,
     if leads is None:
         leads = purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
     if orders is None:
-        orders = [_order_status(purchases, tenant, business, order.order_id, checkout=checkout, paid_access=paid_access)
-                  for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business)
-                  if order.order_kind == "commercial_program"]
+        orders = _commercial_order_rows(purchases, tenant, business, checkout=checkout, paid_access=paid_access)
     return buyer_qualification_history(leads, orders, now_ms=now_ms if now_ms is not None else time.time_ns() // 1_000_000,
         proof_available=checkout is not None, scope={"tenant_id": tenant, "business_id": business})
 
@@ -222,7 +250,6 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
     async def prepare_partner_campaign_proposal(request: Request):
         """Generate an owner-reviewable proposal, never dispatch partner outreach."""
         from application.partner.growth_advisory import (
-            PartnerOpportunity,
             prepare_partner_proposal,
         )
 
@@ -234,18 +261,11 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             "candidate", "business_name", "offering", "campaign_topic", "target_url",
         }:
             raise HTTPException(status_code=422, detail="partner_proposal_fields_invalid")
-        row = body["candidate"]
-        allowed = {
-            "partner_id", "name", "topics", "audience_summary", "recent_topic",
-            "followers", "contact_basis", "contact_value", "source_url", "competitor",
-        }
-        if not isinstance(row, dict) or not set(row) <= allowed:
-            raise HTTPException(status_code=422, detail="partner_candidate_fields_invalid")
         try:
-            candidate = PartnerOpportunity(
-                business_id=business,
-                **{**row, "topics": tuple(row.get("topics") or ())},
-            )
+            candidate = _partner_candidate(business, body["candidate"])
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="partner_candidate_fields_invalid" if str(exc) == "partner_candidate_fields_invalid" else "partner_proposal_invalid") from exc
+        try:
             partner = partner_registry.get(
                 tenant_id=tenant, business_id=business,
                 partner_id=candidate.partner_id,
@@ -264,8 +284,6 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
     @router.post("/business-workspace/commercial/partner-opportunities/rank", tags=["business-workspace"])
     async def rank_partner_opportunities(request: Request):
         """Owner-scoped partner shortlist with no outbound or new partner owner."""
-        from application.partner.growth_advisory import PartnerOpportunity
-
         tenant, business = scope(request)
         if partner_registry is None:
             raise HTTPException(status_code=503, detail="canonical_partner_owner_unavailable")
@@ -278,20 +296,8 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 or not isinstance(terms, list) or len(terms) > 48
                 or any(not isinstance(term, str) or len(term) > 100 for term in terms)):
             raise HTTPException(status_code=422, detail="partner_ranking_batch_invalid")
-        allowed = {
-            "partner_id", "name", "topics", "audience_summary", "recent_topic",
-            "followers", "contact_basis", "contact_value", "source_url", "competitor",
-        }
         try:
-            rows = []
-            for row in candidates:
-                if not isinstance(row, dict) or not set(row) <= allowed:
-                    raise ValueError("partner_candidate_fields_invalid")
-                rows.append(PartnerOpportunity(
-                    business_id=business, **{
-                        **row, "topics": tuple(row.get("topics") or ()),
-                    },
-                ))
+            rows = [_partner_candidate(business, row) for row in candidates]
             ranked = partner_registry.assess_growth_opportunities(
                 tenant_id=tenant, business_id=business,
                 candidates=tuple(rows), audience_terms=tuple(terms),
@@ -320,11 +326,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 if (lead.lifecycle_status.value == "active" and stage in {"new", "contacted", "qualified", "offer_presented"}
                         and lead.next_contact_at_ms is not None and lead.next_contact_at_ms <= now_ms):
                     due[stage] = due.get(stage, 0) + 1
-        orders = [
-            _order_status(purchases, tenant, business, order.order_id, checkout=checkout, paid_access=paid_access)
-            for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business)
-            if order.order_kind == "commercial_program"
-        ]
+        orders = _commercial_order_rows(purchases, tenant, business, checkout=checkout, paid_access=paid_access)
         verified = [order for order in orders if order["provider_verified"]]
         gross: dict[str, int] = {}
         eligible: dict[str, int] = {}
@@ -429,29 +431,22 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             raise
 
-    @router.get("/business-workspace/commercial/leads/{lead_id}/context", tags=["business-workspace"])
-    async def read_commercial_context(lead_id: str, request: Request):
+    def lead_read(lead_id, request, *, advisory=False):
         tenant, business = scope(request)
         if context_reader is None:
             raise HTTPException(status_code=503, detail="commercial_context_owner_not_configured")
-        try:
-            return asdict(context_reader.read(
-                tenant_id=tenant, business_id=business, lead_id=lead_id,
-            ))
-        except LookupError as exc:
-            raise HTTPException(status_code=404, detail="commercial_lead_not_found") from exc
+        with _commercial_scope_errors("commercial_lead_not_found"):
+            handler = context_reader.read_funnel_advisory if advisory else context_reader.read
+            result = handler(tenant_id=tenant, business_id=business, lead_id=lead_id)
+            return result if advisory else asdict(result)
+
+    @router.get("/business-workspace/commercial/leads/{lead_id}/context", tags=["business-workspace"])
+    async def read_commercial_context(lead_id: str, request: Request):
+        return lead_read(lead_id, request)
 
     @router.get("/business-workspace/commercial/leads/{lead_id}/funnel-advisory", tags=["business-workspace"])
     async def read_commercial_funnel_advisory(lead_id: str, request: Request):
-        tenant, business = scope(request)
-        if context_reader is None:
-            raise HTTPException(status_code=503, detail="commercial_context_owner_not_configured")
-        try:
-            return context_reader.read_funnel_advisory(
-                tenant_id=tenant, business_id=business, lead_id=lead_id,
-            )
-        except LookupError as exc:
-            raise HTTPException(status_code=404, detail="commercial_lead_not_found") from exc
+        return lead_read(lead_id, request, advisory=True)
 
     @router.get("/business-workspace/commercial/offers/{program_id}", tags=["business-workspace"])
     async def offers(program_id: str, request: Request):
@@ -488,21 +483,13 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 or not all(isinstance(x, str) for x in body.values())
                 or body.get("currency", "RUB") not in {"RUB", "XTR"}):
             raise HTTPException(status_code=422, detail="commercial_order_fields_invalid")
-        try:
+        with _commercial_scope_errors("commercial_order_party_not_found", conflict=True):
             return asdict(purchases.prepare_purchase(tenant_id=tenant, business_id=business, **body))
-        except LookupError as exc:
-            raise HTTPException(status_code=404, detail="commercial_order_party_not_found") from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @router.get("/business-workspace/commercial/orders", tags=["business-workspace"])
     async def list_orders(request: Request):
         tenant, business = scope(request)
-        result = []
-        for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business):
-            if order.order_kind == "commercial_program":
-                result.append(_order_status(purchases, tenant, business, order.order_id, checkout=checkout, paid_access=paid_access))
-        return {"orders": result}
+        return {"orders": _commercial_order_rows(purchases, tenant, business, checkout=checkout, paid_access=paid_access)}
 
     @router.get("/business-workspace/commercial/reconciliation", tags=["business-workspace"])
     async def commercial_reconciliation(request: Request):
@@ -513,10 +500,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             raise HTTPException(status_code=404, detail="commercial_reconciliation_disabled")
         tenant, business = scope(request)
         invoices, verified = [], []
-        for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business):
-            if order.order_kind != "commercial_program":
-                continue
-            row = _order_status(purchases, tenant, business, order.order_id, checkout=checkout, paid_access=paid_access)
+        for row in _commercial_order_rows(purchases, tenant, business, checkout=checkout, paid_access=paid_access):
             invoices.append(purchases.invoices.get(tenant_id=tenant, business_id=business, invoice_id=row["invoice_id"]))
             if row["provider_verified"]:
                 verified.append(row["invoice_id"])
@@ -531,10 +515,8 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
     @router.get("/business-workspace/commercial/orders/{order_id}", tags=["business-workspace"])
     async def get_order(order_id: str, request: Request):
         tenant, business = scope(request)
-        try:
+        with _commercial_scope_errors("commercial_order_not_found"):
             return _order_status(purchases, tenant, business, order_id, checkout=checkout, paid_access=paid_access)
-        except LookupError as exc:
-            raise HTTPException(status_code=404, detail="commercial_order_not_found") from exc
 
     def order_attribution(tenant, business, order_id):
         return paid_access.outcome_attribution(tenant_id=tenant, business_id=business, order_id=order_id,
@@ -545,22 +527,16 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         tenant, business = scope(request)
         if paid_access is None:
             raise HTTPException(status_code=503, detail="commercial_attribution_authority_unconfigured")
-        try:
+        with _commercial_scope_errors("commercial_order_not_found"):
             return order_attribution(tenant, business, order_id)
-        except LookupError as exc:
-            raise HTTPException(status_code=404, detail="commercial_order_not_found") from exc
 
     @router.post("/business-workspace/commercial/orders/{order_id}/checkout", tags=["business-workspace"])
     async def open_checkout(order_id: str, request: Request):
         tenant, business = scope(request)
         if checkout is None:
             raise HTTPException(status_code=503, detail="commercial_psp_unconfigured")
-        try:
+        with _commercial_scope_errors("commercial_order_not_found", conflict=True):
             return asdict(checkout.open_checkout(tenant_id=tenant, business_id=business, order_id=order_id))
-        except LookupError as exc:
-            raise HTTPException(status_code=404, detail="commercial_order_not_found") from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @router.post("/business-workspace/commercial/orders/{order_id}/reconcile", tags=["business-workspace"])
     async def reconcile_verified_payment(order_id: str, request: Request):
@@ -570,7 +546,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         body = await json_body(request)
         if body:
             raise HTTPException(status_code=422, detail="commercial_settlement_accepts_no_claimed_payment_fields")
-        try:
+        with _commercial_scope_errors("commercial_order_not_found", conflict=True):
             # The server-held verifier fetches authoritative PSP evidence;
             # client-supplied status, money or evidence can never create revenue.
             receipt = settlement.reconcile(
@@ -592,10 +568,6 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                     "verified": True, "evidence_refs": (receipt.evidence_id,),
                 })
             return response
-        except LookupError as exc:
-            raise HTTPException(status_code=404, detail="commercial_order_not_found") from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_access=None):

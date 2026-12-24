@@ -38,6 +38,7 @@ class CommercialOrderSummary:
     checkout_created: bool = False
     current_payment_eligible: bool = False
     payment_readiness_reason: str = "payment_authority_unconfigured"
+    order_created_at_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -209,7 +210,7 @@ class CommercialJourneyContextReader:
                 delivery_verified=delivery_verified,
                 checkout_created=opened,
                 current_payment_eligible=eligible,
-                payment_readiness_reason=readiness_reason,
+                payment_readiness_reason=readiness_reason, order_created_at_ms=order.created_at_ms,
             ))
         linked_orders.sort(key=lambda item: item.order_id)
         canonical = {

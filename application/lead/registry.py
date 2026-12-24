@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from application.lead.facts import LEAD_ARCHIVED, LEAD_CREATED, LEAD_UPDATED
@@ -42,30 +43,30 @@ class LeadRegistry:
             created_at_ms=when, updated_at_ms=when,
         )
         payload = {"source": candidate.source, "status": candidate.status}
-        for ref_name in ("customer_id", "conversation_id", "channel", "origin_message_id"):
-            if getattr(candidate, ref_name) is not None:
-                payload[ref_name] = getattr(candidate, ref_name)
+        payload.update({name: value for name in ("customer_id", "conversation_id", "channel", "origin_message_id")
+                        if (value := getattr(candidate, name)) is not None})
         try:
             current = self._projector.get(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
         except LookupError:
             current = None
-        if current is not None:
-            if (current.source != candidate.source or current.status != candidate.status
-                    or any(getattr(current, field) != getattr(candidate, field)
-                           for field in ("customer_id", "conversation_id", "channel", "origin_message_id"))):
-                raise ValueError("lead already exists with different identity metadata")
-            self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=lead_id,
-                operation="create", idempotency_key=idempotency_key, fact_type=LEAD_CREATED, payload=payload,
-                event_metadata=event_metadata,
-            )
+        if current is not None and (current.source != candidate.source or current.status != candidate.status
+                or any(getattr(current, field) != getattr(candidate, field)
+                       for field in ("customer_id", "conversation_id", "channel", "origin_message_id"))):
+            raise ValueError("lead already exists with different identity metadata")
+        return self._persist(candidate, current, "create", LEAD_CREATED, idempotency_key, payload, when, event_metadata,
+                             replay=current is not None)
+
+    def _persist(self, candidate, current, operation, fact_type, key, payload, when, metadata, *, replay=False):
+        scope = dict(tenant_id=candidate.tenant_id, business_id=candidate.business_id, entity_id=candidate.lead_id,
+                     operation=operation, fact_type=fact_type, idempotency_key=key, payload=payload, event_metadata=metadata)
+        if replay:
+            self._writer.repair_existing(**scope)
             return current
-        self._writer.append_once(
-            tenant_id=tenant_id, business_id=business_id, entity_id=lead_id,
-            operation="create", idempotency_key=idempotency_key, fact_type=LEAD_CREATED,
-            payload=payload, occurred_at_ms=when, event_metadata=event_metadata,
-        )
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
+        if current is None:
+            self._writer.append_once(**scope, occurred_at_ms=when)
+        else:
+            self._writer.append_transition_once(**scope, expected_state_token=self._state_token(current), occurred_at_ms=when)
+        return self.get(tenant_id=candidate.tenant_id, business_id=candidate.business_id, lead_id=candidate.lead_id)
 
     def update(
         self, *, tenant_id: str, business_id: str, lead_id: str, idempotency_key: str,
@@ -76,36 +77,13 @@ class LeadRegistry:
         if current.lifecycle_status is LeadLifecycleStatus.ARCHIVED:
             raise ValueError("archived lead cannot be updated")
         when = max(current.updated_at_ms, self._time(occurred_at_ms))
-        candidate = Lead(
-            lead_id=current.lead_id, tenant_id=current.tenant_id, business_id=current.business_id,
-            source=current.source if source is None else source,
-            status=current.status if status is None else status,
-            created_at_ms=current.created_at_ms, updated_at_ms=when,
-        )
+        candidate = replace(current, source=current.source if source is None else source,
+                            status=current.status if status is None else status, updated_at_ms=when)
         if current.source is not None and candidate.source != current.source:
             raise ValueError("lead source cannot be rewritten")
         payload = {"source": candidate.source, "status": candidate.status}
-        if candidate.source == current.source and candidate.status == current.status:
-            self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=lead_id,
-                operation="update", idempotency_key=idempotency_key, fact_type=LEAD_UPDATED, payload=payload,
-                event_metadata=event_metadata,
-            )
-            return current
-        return self._append_update(current, "update", idempotency_key, payload, when, event_metadata)
-
-    def _append_update(
-        self, current: Lead, operation: str, idempotency_key: str, payload: dict[str, object], when: int,
-        event_metadata: dict[str, object] | None,
-    ) -> Lead:
-        """The one lead.updated transition writer shared by update() and record_work()."""
-        self._writer.append_transition_once(
-            tenant_id=current.tenant_id, business_id=current.business_id, entity_id=current.lead_id,
-            expected_state_token=self._state_token(current), operation=operation,
-            idempotency_key=idempotency_key, fact_type=LEAD_UPDATED, payload=payload,
-            occurred_at_ms=when, event_metadata=event_metadata,
-        )
-        return self._projector.get(tenant_id=current.tenant_id, business_id=current.business_id, lead_id=current.lead_id)
+        return self._persist(candidate, current, "update", LEAD_UPDATED, idempotency_key, payload, when, event_metadata,
+                             replay=candidate.source == current.source and candidate.status == current.status)
 
     def record_work(
         self, *, tenant_id: str, business_id: str, lead_id: str, idempotency_key: str, actor_id: str,
@@ -140,7 +118,7 @@ class LeadRegistry:
             raise ValueError("lead work change is empty")
         when = max(current.updated_at_ms + 1, self._time(occurred_at_ms))  # always advances the state token
         meta = {"actor_id": str(actor_id), **dict(event_metadata or {})}
-        return self._append_update(current, "work", idempotency_key, payload, when, meta)
+        return self._persist(current, current, "work", LEAD_UPDATED, idempotency_key, payload, when, meta)
 
     def notes(self, *, tenant_id: str, business_id: str, lead_id: str, limit: int = 20) -> list[dict[str, object]]:
         return self._projector.notes(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id, limit=limit)
@@ -151,21 +129,9 @@ class LeadRegistry:
         event_metadata: dict[str, object] | None = None,
     ) -> Lead:
         current = self._projector.get(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
-        if current.lifecycle_status is LeadLifecycleStatus.ARCHIVED:
-            self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=lead_id,
-                operation="archive", idempotency_key=idempotency_key, fact_type=LEAD_ARCHIVED, payload={},
-                event_metadata=event_metadata,
-            )
-            return current
-        when = max(current.updated_at_ms, self._time(occurred_at_ms))
-        self._writer.append_transition_once(
-            tenant_id=tenant_id, business_id=business_id, entity_id=lead_id,
-            expected_state_token=self._state_token(current), operation="archive",
-            idempotency_key=idempotency_key, fact_type=LEAD_ARCHIVED, payload={}, occurred_at_ms=when,
-            event_metadata=event_metadata,
-        )
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
+        archived = current.lifecycle_status is LeadLifecycleStatus.ARCHIVED
+        return self._persist(current, current, "archive", LEAD_ARCHIVED, idempotency_key, {},
+            current.updated_at_ms if archived else max(current.updated_at_ms, self._time(occurred_at_ms)), event_metadata, replay=archived)
 
     def get(self, *, tenant_id: str, business_id: str, lead_id: str) -> Lead:
         return self._projector.get(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)

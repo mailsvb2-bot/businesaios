@@ -89,9 +89,15 @@ class ServerSettlementVerifier:
         return self.evidence
 
 
-def environment(web=None):
+def environment(web=None, data_dir=None, stack=None):
     scope = dict(tenant_id="tenant-a", business_id="business-a")
-    events, idem = MemoryEventStore(), InMemoryIdempotencyStore()
+    if data_dir is None:
+        events, idem = MemoryEventStore(), InMemoryIdempotencyStore()
+    else:
+        from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
+        from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+        events, idem = stack.enter_context(SqliteEventStore(str(data_dir / "events.sqlite"))), SQLiteIdempotencyStore(data_dir / "claims.sqlite")
+        stack.callback(idem.sqlite_backend.close)
     customers = CustomerRegistry(
         event_store=events, idempotency_store=idem, pii_vault=InMemorySecretVault(),
     )
@@ -333,7 +339,8 @@ def test_authenticated_settlement_route_denies_forged_money_and_reads_canonical_
         assert denied_plan.json()["detail"] == "program_paid_entitlement_not_verified"
 
 
-def test_private_webinar_registration_checkout_and_revocable_lessons(monkeypatch, tmp_path):
+@pytest.mark.parametrize("durable", [False, True])
+def test_private_webinar_registration_checkout_and_revocable_lessons(monkeypatch, tmp_path, durable, request):
     from application.commerce.phase18_commercial_context import CommercialJourneyContextReader
     from application.public_site.event_landing_registry import EventLandingRegistry
     from runtime.messaging.conversation_registry import ConversationRegistry
@@ -350,7 +357,7 @@ def test_private_webinar_registration_checkout_and_revocable_lessons(monkeypatch
     scope = dict(tenant_id="tenant-a", business_id="business-a")
     tickets = []
     def setup(events, idem, purchases):
-        nonlocal registry, event_id, context
+        nonlocal registry, event_id, context, other_id
         owner_access(events, "tenant-a", "business-a", True)
         route = owner_commands(events, idem, "tenant-a", "business-a")
         event_id = create_webinar(route, events, "tenant-a", "business-a").event_id
@@ -370,11 +377,26 @@ def test_private_webinar_registration_checkout_and_revocable_lessons(monkeypatch
             receipt = registry.register(**scope, event_id=event_id, email=char+"@example.org",
                                         participant_key=char*64, consent=True, idempotency_key=char)
             tickets.append(receipt["registration_id"].split(":")[1]+"."+char*64)
+        route("/event_create Другая встреча | 2090-02-02 19:00 | Europe/Moscow")
+        from application.business_flows import public_events
+        from application.business_flows.projection import flow_payloads
+        other, = [v for v in public_events.replay(flow_payloads(events, tenant_id="tenant-a", event_type="event_series@v1")).events.values()
+                  if v.event_id != event_id]
+        other_id = other.event_id
+        registry.create(**scope, event_id=other_id, webinar=True, content=_content("Other"), source="manual",
+                        actor_id="owner-a", idempotency_key="page-other")
+        registry.transition(**scope, event_id=other_id, action="publish", expected_revision=1,
+                            actor_id="owner-a", idempotency_key="publish-other")
+        registry.register(**scope, event_id=other_id, email="a@example.org", participant_key="c"*64,
+                          consent=True, idempotency_key="other-registration")
         return next(r["inquiry"]["lead_id"] for r in registry.registration_links(**scope, event_id=event_id)
                     if r["registration_id"].endswith(tickets[0][:64]))
 
-    registry = event_id = context = None
-    e = environment(setup)
+    registry = event_id = context = other_id = None
+    from contextlib import ExitStack
+    stack = ExitStack()
+    request.addfinalizer(stack.close)
+    e = environment(setup, data_dir=tmp_path if durable else None, stack=stack)
     registry.commercial_context = CommercialJourneyContextReader(**context, checkouts=e.checkout, paid_access=e.paid_access)
     app, owner, alien = commercial_app(tmp_path, e, registry)
     with TestClient(app, base_url="https://testserver") as client:
@@ -386,8 +408,27 @@ def test_private_webinar_registration_checkout_and_revocable_lessons(monkeypatch
         assert "lessons" not in orders()[0]
         headers = {"X-API-Key": owner}
         base = "/business-workspace/commercial/orders/" + e.order.order_id
+        result_path = "/business-workspace/event-landings/" + event_id + "/commercial-results"
+        other_path = "/business-workspace/event-landings/" + other_id + "/commercial-results"
+        def results():
+            r = client.get(result_path, headers=headers)
+            assert r.status_code == 200, r.text
+            return r.json()
+        before = results()
+        assert before["verified_capture_minor_by_currency"] == before["current_eligible_minor_by_currency"] == {}
+        first, = [row for row in before["registrations"] if row["orders"]]
+        assert first["origin_status"] == "verified_event_registration"
+        assert first["orders"][0]["order_id"] == e.order.order_id
+        second = client.get(other_path, headers=headers).json()
+        assert second["registrations"][0]["lead_id"] != first["lead_id"]
+        assert second["registrations"][0]["orders"] == []
+        assert client.get(result_path, headers={"X-API-Key": alien}).status_code == 404
         assert client.post(base + "/reconcile", headers=headers, json={}).json()["provider_verified"]
         assert orders()[0]["status"] == "paid"
+        captured = results()
+        assert captured["verified_capture_minor_by_currency"] == captured["current_eligible_minor_by_currency"] == {"RUB": e.order.amount_minor}
+        assert captured["consent_scope"] == "registration_only" and captured["external_conversion_sent"] is False
+        assert captured["costs_verified"] is False and captured["profit_minor"] is None
         enroll = "/business-workspace/programs/" + e.program["id"] + "/enrollments"
         payload = {"customer_id": e.customer.customer_id, "order_id": e.order.order_id}
         assert client.post(enroll, headers=headers, json={**payload, "order_id":"wrong"}).status_code == 409
@@ -397,6 +438,14 @@ def test_private_webinar_registration_checkout_and_revocable_lessons(monkeypatch
         assert orders(1) == []
         e.reversal["reversed"] = True
         assert "lessons" not in orders()[0] and "checkout_url" not in orders()[0]
+        reversed_result = results()
+        assert reversed_result["verified_capture_minor_by_currency"] == {"RUB": e.order.amount_minor}
+        assert reversed_result["current_eligible_minor_by_currency"] == {}
+        assert client.post(endpoint, json={"ticket": tickets[0], "action": "cancel"}).status_code == 200
+        cancelled = results()
+        assert next(row for row in cancelled["registrations"] if row["orders"])["registration_status"] == "cancelled"
+        assert cancelled["verified_capture_minor_by_currency"] == reversed_result["verified_capture_minor_by_currency"]
+        assert e.psp.calls == 1
 
 
 def commercial_app(tmp_path, e, registry=None):
@@ -424,6 +473,10 @@ def commercial_app(tmp_path, e, registry=None):
         router=router, auth_bundle=auth, programs=e.programs,
     )
     if registry:
+        from adapters.api.fastapi.business_workspace_event_landing_routes import (
+            register_business_workspace_event_landing_routes,
+        )
+        register_business_workspace_event_landing_routes(router=router, auth_bundle=auth, event_landing_registry=registry)
         register_public_site_routes(router=router, enforce_public_security=lambda **kw: None, event_landing_registry=registry)
     app = FastAPI()
     app.include_router(router)

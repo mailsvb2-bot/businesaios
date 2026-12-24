@@ -84,6 +84,41 @@ const REGISTRATION_LINKS_ENABLED = import.meta.env.VITE_BAI_EVENT_REGISTRATION_L
 const REMINDER_REASONS = { contact_not_stored: "Недоступны: контакт не хранится", consent_revoked: "Согласие отозвано, контакт удалён", retention_expired: "Срок хранения истёк, контакт удалён" };
 const ATTENDANCE_LABELS = { attended: "Пришёл", no_show: "Не пришёл", unknown: "Не отмечено" };
 
+function validateCommercialResults(result, tenantId, businessId, eventId) {
+  const fail = () => { throw new Error("Сервер не подтвердил происхождение или суммы."); };
+  if (result.tenant_id !== tenantId || result.business_id !== businessId || result.event_id !== eventId ||
+      result.costs_verified !== false || result.profit_minor !== null || result.consent_scope !== "registration_only" ||
+      result.external_conversion_sent !== false || !Array.isArray(result.registrations)) fail();
+  const ids = new Set(), orders = new Set();
+  const gross = Object.create(null), eligible = Object.create(null);
+  for (const row of result.registrations) {
+    if (typeof row.registration_id !== "string" || ids.has(row.registration_id) || !Array.isArray(row.orders) ||
+        !["not_confirmed", "verified_event_registration"].includes(row.origin_status) ||
+        (row.origin_status === "not_confirmed" && row.orders.length)) fail();
+    ids.add(row.registration_id);
+    for (const order of row.orders) {
+      if (typeof order.order_id !== "string" || orders.has(order.order_id) || !/^[A-Z]{3}$/.test(order.currency) ||
+          [order.verified_capture_minor, order.current_eligible_minor].some(v => v !== null && (!Number.isSafeInteger(v) || v < 0)) ||
+          (order.current_eligible_minor !== null && order.current_eligible_minor !== order.verified_capture_minor)) fail();
+      orders.add(order.order_id);
+      for (const [totals, value] of [[gross, order.verified_capture_minor], [eligible, order.current_eligible_minor]]) {
+        if (value !== null) {
+          totals[order.currency] = (totals[order.currency] || 0) + value;
+          if (!Number.isSafeInteger(totals[order.currency])) fail();
+        }
+      }
+    }
+  }
+  for (const [actual, confirmed] of [[gross, result.verified_capture_minor_by_currency], [eligible, result.current_eligible_minor_by_currency]]) {
+    if (!confirmed || Object.keys(actual).length !== Object.keys(confirmed).length ||
+        Object.keys(actual).some(currency => actual[currency] !== confirmed[currency])) fail();
+  }
+}
+
+function evidenceAmounts(totals) {
+  return Object.entries(totals).map(([currency, amount]) => currency === "XTR" ? amount + " XTR" : new Intl.NumberFormat("ru-RU", {style: "currency", currency}).format(amount / 10 ** new Intl.NumberFormat("ru-RU", {style: "currency", currency}).resolvedOptions().maximumFractionDigits)).join(", ") || "Нет подтверждённых сумм";
+}
+
 export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, getJson, postJson }) {
   const [eventId, setEventId] = useState("");
   const [snapshot, setSnapshot] = useState(null);
@@ -94,6 +129,8 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
   const [notice, setNotice] = useState("");
   const [registrationSummary, setRegistrationSummary] = useState(null);
   const [registrationLinks, setRegistrationLinks] = useState(null);
+  const [commercialResults, setCommercialResults] = useState(null);
+  const commercialGeneration = useRef(0);
   const [pages, setPages] = useState(null);
   const [webinars, setWebinars] = useState(null);
   const [webinar, setWebinar] = useState(false);
@@ -118,6 +155,8 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
     setSnapshot(null);
     setRegistrationSummary(null);
     setRegistrationLinks(null);
+    commercialGeneration.current += 1;
+    setCommercialResults(null);
     setEditor(asEditor());
     setDirty(false);
     setError("");
@@ -138,6 +177,8 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
       setError("Сначала сохраните изменения текущего мероприятия перед переходом.");
       return;
     }
+    commercialGeneration.current += 1;
+    setCommercialResults(null);
     setBusy("load");
     setError("");
     setNotice("");
@@ -269,6 +310,23 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
       }
     } catch (reason) {
       setError("Не удалось загрузить регистрации: " + (reason.message || "ошибка сети"));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const loadCommercialResults = async () => {
+    if (!loaded || !apiKey || busy) return;
+    const generation = ++commercialGeneration.current;
+    setCommercialResults(null);
+    setBusy("commercial-results");
+    setError("");
+    try {
+      const result = await getJson(endpoint + "/commercial-results", headers);
+      validateCommercialResults(result, tenantId, businessId, currentId);
+      if (commercialGeneration.current === generation) setCommercialResults(result);
+    } catch (reason) {
+      if (commercialGeneration.current === generation) setError("Не удалось подтвердить коммерческий результат: " + (reason.message || "ошибка сети"));
     } finally {
       setBusy("");
     }
@@ -434,6 +492,22 @@ export function EventLandingWorkspace({ apiBase, tenantId, businessId, apiKey, g
         <button type="button" className="ghost" onClick={loadRegistrations} disabled={!apiKey || Boolean(busy)}>
           {busy === "registration-summary" ? "Считаем…" : "Показать заявки участников"}
         </button>
+        {REGISTRATION_LINKS_ENABLED && webinar ? <button type="button" className="ghost" onClick={loadCommercialResults} disabled={!apiKey || Boolean(busy)}>
+          {busy === "commercial-results" ? "Проверяем…" : "Проверить коммерческий результат"}
+        </button> : null}
+        {commercialResults ? <section aria-label="Коммерческий результат мероприятия">
+          <p>Подтверждённые ранее оплаты: <strong>{evidenceAmounts(commercialResults.verified_capture_minor_by_currency)}</strong></p>
+          <p>Оплаты с действующим подтверждением: <strong>{evidenceAmounts(commercialResults.current_eligible_minor_by_currency)}</strong></p>
+          <p>Расходы не подтверждены. Прибыль не рассчитана. Согласие только на регистрацию; конверсии рекламным системам не передавались.</p>
+          <div className="event-registration-table"><table className="event-registration-links">
+            <thead><tr><th>Заявка</th><th>Происхождение</th><th>Заказы</th></tr></thead>
+            <tbody>{commercialResults.registrations.map(row => <tr key={row.registration_id}>
+              <td>{row.registration_id.slice(-8)} · {row.registration_status === "cancelled" ? "Отменена" : row.registration_status === "registered" ? "Активна" : row.registration_status}<small>Согласие: {row.consent_version}</small></td>
+              <td>{row.origin_status === "verified_event_registration" ? "Подтверждена регистрация мероприятия" : "Происхождение не подтверждено"}</td>
+              <td>{row.orders.length ? row.orders.map(order => <p key={order.order_id}>№ {order.order_id.slice(-8)}: {order.verified_capture_minor === null ? "Оплата не подтверждена" : evidenceAmounts({[order.currency]: order.verified_capture_minor})}; {order.current_eligible_minor === null ? "Действующая оплата не подтверждена" : "Действующая оплата подтверждена"}</p>) : "Нет подтверждённых заказов"}</td>
+            </tr>)}</tbody>
+          </table></div>
+        </section> : null}
         {registrationSummary ? <div role="status" className="event-attendance-summary">
           <span>Активных заявок <strong>{registrationSummary.registrations}</strong></span>
           <span>Запросили вход <strong>{registrationSummary.joins}</strong></span>
