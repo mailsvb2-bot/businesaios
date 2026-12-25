@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import Mock
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 
@@ -13,7 +14,6 @@ import runtime.ads.connector_wiring as cw
 from application.business_flows.ad_proposals import AdDraft, approval_title, approval_verifier
 from bootstrap.ads_write_gateway import AdsWriteGateway
 from contracts.ad_publication_asset import AdAssetKind, AdAssetSource, AdAssetState, AdPublicationAssetEvidence
-from interfaces.ads.oauth_state import build_state
 from interfaces.ads.registry import CONNECTORS
 from interfaces.ads.yandex_direct_governed_execution import DirectPublicationBinding
 from reliability.idempotency_store import InMemoryIdempotencyStore
@@ -47,25 +47,33 @@ def exchanger(monkeypatch):
 
 
 async def _connect(tokens, business_id="b1"):
+    ost = InMemoryIdempotencyStore()
+    context = (business_id or "", "owner", "owner", "api_key", "key")
+    url = cw.start_yandex_direct_oauth(tenant_id="t1", redirect_uri="https://x/cb", env=ENV,
+                                     context=context, oauth_store=ost)
+    async def own(url, **kwargs):
+        return {"result": {"Clients": [{"Login": "acc", "ClientId": 10}]}}
+
     return await cw.complete_yandex_direct_oauth(
-        tenant_id="t1", state=build_state(tenant_id="t1"), code="c", redirect_uri="https://x/cb", account_id="acc",
-        http=None, vault=SimpleNamespace(get_secret=lambda ref: "secret"), token_store=tokens, env=ENV,
-        business_id=business_id)
+        tenant_id="t1", state=parse_qs(urlparse(url).query)["state"][0], code="c", redirect_uri="https://x/cb", account_id="acc",
+        http=None, account_http=SimpleNamespace(post=own), vault=SimpleNamespace(get_secret=lambda ref: "secret"), token_store=tokens, env=ENV,
+        business_id=business_id, context=context, oauth_store=ost)
 
 
 @pytest.mark.asyncio
-async def test_flag_off_keeps_tenant_keyed_tokens(exchanger, monkeypatch):
+async def test_flag_off_rejects_new_unscoped_tokens(exchanger, monkeypatch):
     monkeypatch.delenv("BAI_ADS_PER_CONNECTION_READINESS_ENABLED", raising=False)
     tokens = Tokens()
-    assert (await _connect(tokens, business_id=None))["connected"] is True
-    assert list(tokens.rows) == [("t1", "yandex_direct", "acc")]
+    with pytest.raises(PermissionError):
+        await _connect(tokens)
+    assert not tokens.rows
 
 
 @pytest.mark.asyncio
 async def test_connection_is_bound_to_tenant_and_business(exchanger, monkeypatch):
     monkeypatch.setenv("BAI_ADS_PER_CONNECTION_READINESS_ENABLED", "1")
     tokens = Tokens()
-    with pytest.raises(PermissionError, match="business_scope_required"):
+    with pytest.raises(PermissionError):
         await _connect(tokens, business_id=None)
     assert (await _connect(tokens))["business_id"] == "b1"
     assert list(tokens.rows) == [("t1", "yandex_direct", "b1::acc")]
@@ -102,7 +110,7 @@ def _provider(*, grant="YES", campaign_state="ON", group_campaign=7, ad_status="
     async def read(*, account_id, request, service="ads"):
         calls.append((service, request["method"]))
         if service == "clients":
-            return {"result": {"Clients": [{"Login": "l", "Grants": [{"Privilege": "EDIT_CAMPAIGNS", "Value": grant}]}]}}
+            return {"result": {"Clients": [{"Login": account_id, "Grants": [{"Privilege": "EDIT_CAMPAIGNS", "Value": grant}]}]}}
         if service == "campaigns":
             return {"result": {"Campaigns": [{"Id": 7, "State": campaign_state, "Status": "ACCEPTED"}]}}
         if service == "adgroups":

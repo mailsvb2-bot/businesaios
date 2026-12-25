@@ -232,6 +232,8 @@ class GoogleAdsConnector(AdsConnector):
         account_id: str,
         access_token: str,
         scope: str,
+        expires_in: int | None = None,
+        refresh_token: str | None = None,
     ) -> None:
         await tokens_put_compat(
             tokens=self._tokens,
@@ -241,6 +243,7 @@ class GoogleAdsConnector(AdsConnector):
             access_token=access_token,
             scope=scope,
             connector_name="GoogleAdsConnector",
+            expires_in=expires_in, refresh_token=refresh_token,
         )
 
     async def _tokens_get_access_token(self, *, tenant_id: str, account_id: str) -> str:
@@ -315,6 +318,7 @@ class GoogleAdsConnector(AdsConnector):
             scope=self._oauth_scope(tenant_id=tenant_id),
             display_name="Google Ads",
             tokens_put=self._tokens_put,
+            expires_in=raw.get("expires_in"), refresh_token=raw.get("refresh_token"),
         )
 
     async def disconnect(self, *, tenant_id: str, account_id: str) -> None:

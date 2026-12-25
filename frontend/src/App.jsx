@@ -11,6 +11,7 @@ import { ProgramPublicationWorkspace } from "./ProgramPublicationWorkspace.jsx";
 import { CommercialSalesWorkspace } from "./CommercialSalesWorkspace.jsx";
 import { DiscoverBuildMeasurePanel } from "./DiscoverBuildMeasurePanel.jsx";
 import { openNextStepWorkflow } from "./intelligenceNextSteps.js";
+import { rememberDirectOAuthIntake, readDirectOAuthIntake, forgetDirectOAuthIntake } from "./directOAuthNavigation.js";
 // P5: Yandex returns the owner to the project redirect (default /oauth/yandex-direct/callback) -> open «Реклама».
 const DIRECT_OAUTH_RETURN = typeof window !== "undefined" && /\/oauth\/yandex-direct\/callback\/?$/.test(window.location.pathname);
 
@@ -124,7 +125,7 @@ async function postJson(url, payload, headers = {}) {
 
 function initialIntakeId() {
   try {
-    return new URLSearchParams(window.location.search).get("intake_id") || "";
+    return new URLSearchParams(window.location.search).get("intake_id") || (DIRECT_OAUTH_RETURN ? readDirectOAuthIntake() : "") || "";
   } catch {
     return "";
   }
@@ -1793,7 +1794,11 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         onLaunch={(payload) => postJson(`${acquisitionUrl}/launch`, payload, authHeaders)}
         onExecute={(body, key) => postJson(actionExecuteUrl, body, { ...authHeaders, "X-Idempotency-Key": key, "X-Action-ID": key })}
         direct={{ load: () => getJson(`${baseApi}/business-workspace/ads/yandex-direct`, authHeaders),
-          connect: () => postJson(`${baseApi}/business-workspace/ads/yandex-direct/connect`, {}, authHeaders),
+          connect: async () => {
+            const response = await postJson(`${baseApi}/business-workspace/ads/yandex-direct/connect`, {}, authHeaders);
+            rememberDirectOAuthIntake(data.intake_id);
+            return response;
+          },
           complete: (body) => postJson(`${baseApi}/business-workspace/ads/yandex-direct/connect/complete`, body, authHeaders),
           stage: (body) => postJson(`${baseApi}/business-workspace/ads/yandex-direct/creative`, body, authHeaders) }} />
       </div>
@@ -1872,6 +1877,12 @@ export function App() {
   const openSavedWorkspace = useCallback(async (intakeId) => {
     const payload = await getJson(endpoints.ctaStatus(intakeId));
     if (!payload?.ok) throw new Error("workspace_not_found");
+    if (DIRECT_OAUTH_RETURN && payload.owner_session?.api_key) {
+      const url = new URL(window.location.href);
+      url.searchParams.set("intake_id", intakeId);
+      window.history.replaceState(window.history.state, "", url.toString());
+      forgetDirectOAuthIntake();
+    }
     setResult(payload);
     setOwnerBusinesses(Array.isArray(payload.owner_businesses) ? payload.owner_businesses : []);
     setOwnerAccountChecked(true);
@@ -1905,7 +1916,7 @@ export function App() {
     setError("");
     try {
       await openSavedWorkspace(intakeId);
-      window.history.replaceState(null, "", `?intake_id=${encodeURIComponent(intakeId)}`);
+      if (!DIRECT_OAUTH_RETURN) window.history.replaceState(null, "", `?intake_id=${encodeURIComponent(intakeId)}`);
     } catch {
       setError("Не удалось открыть выбранный бизнес. Проверьте соединение и повторите попытку.");
     } finally {

@@ -6,7 +6,7 @@ import os
 import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from entrypoints.api.auth_contract import AuthMechanism, AuthPrincipal, AuthVerdict, RequestAuthentication
@@ -26,18 +26,19 @@ OWNER_ACCOUNT_RESUME_SCOPE = 'owner_account_resume'
 
 
 def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _derive_secret_hash(*, secret: str, pepper: str = '') -> str:
     if not str(secret or '').strip():
         raise ValueError('secret is required')
-    return hashlib.sha256(f'{pepper}|{secret}'.encode('utf-8')).hexdigest()
+    return hashlib.sha256(f'{pepper}|{secret}'.encode()).hexdigest()
 
 
 def _deny(reason: str, *, mechanism: AuthMechanism | None = AuthMechanism.API_KEY) -> AuthVerdict:
     verdict = AuthVerdict(allowed=False, reason=reason, mechanism=mechanism, challenge='ApiKey')
-    verdict.validate(); return verdict
+    verdict.validate()
+    return verdict
 
 
 @dataclass(frozen=True)
@@ -205,14 +206,19 @@ class ApiKeyPolicy:
         metadata = {'principal_kind': 'user', 'session_kind': 'owner_onboarding_resume', 'business_id': business_id, 'intake_id': intake_id}
         return self._store.issue(tenant_id=tenant_id, subject=subject, actor_id=subject, roles=(), scopes=(OWNER_SESSION_RESUME_SCOPE,), display_name=display_name, ttl_seconds=ttl_seconds, metadata=metadata)
 
-    def issue_owner_account_session(self, *, tenant_id: str, owner_account_id: str, subject: str, display_name: str | None = None, ttl_seconds: int = 86400) -> tuple[ApiKeyRecord, str]:
+    def issue_owner_account_session(self, *, tenant_id: str, owner_account_id: str, subject: str, display_name: str | None = None, ttl_seconds: int = 86400, session_binding: str | None = None) -> tuple[ApiKeyRecord, str]:
         account_id = str(owner_account_id or '').strip()
         if not account_id:
             raise ValueError('owner_account_id is required')
-        metadata = {'principal_kind': 'user', 'session_kind': 'owner_account_resume', 'owner_account_id': account_id}
+        metadata = {'principal_kind': 'user', 'session_kind': 'owner_account_resume', 'owner_account_id': account_id, 'session_binding': session_binding or secrets.token_urlsafe(32)}
         return self._store.issue(tenant_id=tenant_id, subject=subject, actor_id=subject, roles=(), scopes=(OWNER_ACCOUNT_RESUME_SCOPE,), display_name=display_name, ttl_seconds=ttl_seconds, metadata=metadata)
 
     def resolve_owner_account_session(self, *, resume_key: str) -> tuple[str, str] | None:
+        binding = self.resolve_owner_account_session_binding(resume_key=resume_key)
+        return binding[:2] if binding else None
+
+    def resolve_owner_account_session_binding(self, *, resume_key: str) -> tuple[str, str, str] | None:
+        """Verified browser session lineage, preserved only when refreshing this cookie."""
         verdict = self.authenticate(RequestAuthentication(api_key=resume_key))
         principal = verdict.principal
         if not verdict.allowed or principal is None:
@@ -222,7 +228,8 @@ class ApiKeyPolicy:
             return None
         account_id = str(metadata.get('owner_account_id') or '').strip()
         subject = str(principal.subject or '').strip()
-        return (account_id, subject) if account_id and subject else None
+        binding = str(metadata.get("session_binding") or metadata.get("key_id") or "").strip()
+        return (account_id, subject, binding) if account_id and subject and binding else None
 
     def owner_account_session_needs_refresh(self, *, resume_key: str, within_seconds: int = 21600) -> bool:
         verdict = self.authenticate(RequestAuthentication(api_key=resume_key))

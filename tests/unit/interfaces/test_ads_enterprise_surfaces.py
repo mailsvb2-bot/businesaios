@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import UTC
+
 import pytest
 
 from connectors.platform.ads.registry import AdsConnectorRegistry as PlatformAdsRegistry
@@ -44,8 +46,16 @@ def test_platform_ads_registry_exposes_capability_snapshot() -> None:
 
 
 def test_sqlite_token_store_validates_and_round_trips(tmp_path) -> None:
-    store = SqliteAdsTokenStore(tmp_path / 'tokens.db')
-    token = OAuthToken(access_token='abc')
+    from datetime import datetime, timedelta
+
+    from security.key_provider_sqlite import SqliteKeyProvider, SqliteKeyProviderBackend
+    from security.secret_vault import SqliteSecretVault
+    from security.secret_vault_sqlite import SqliteSecretVaultBackend
+
+    vault = SqliteSecretVault(SqliteSecretVaultBackend(tmp_path / 'vault.sqlite3'),
+                              key_provider=SqliteKeyProvider(SqliteKeyProviderBackend(tmp_path / 'keys.sqlite3')))
+    store = SqliteAdsTokenStore(tmp_path / 'tokens.db', vault=vault)
+    token = OAuthToken(access_token='abc', expires_at_iso=(datetime.now(UTC) + timedelta(minutes=5)).isoformat())
     store.put(tenant_id='t1', platform='google_ads', account_id='a1', token=token)
     loaded = store.get(tenant_id='t1', platform='google_ads', account_id='a1')
     assert loaded is not None

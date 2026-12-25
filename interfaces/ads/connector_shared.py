@@ -188,6 +188,8 @@ async def tokens_put_compat(
     access_token: str,
     scope: str,
     connector_name: str,
+    expires_in: int | None = None,
+    refresh_token: str | None = None,
 ) -> None:
     if tokens is None:
         raise AdsConnectorError(f"{connector_name}: token store is not configured")
@@ -207,6 +209,8 @@ async def tokens_put_compat(
             "scope": str(scope),
         },
     }
+    metadata = {k: v for k, v in (("expires_in", expires_in), ("refresh_token", refresh_token)) if v is not None}
+    canonical_payload["token"].update(metadata)
     legacy_positional = (
         str(tenant_id),
         str(platform.value),
@@ -221,7 +225,8 @@ async def tokens_put_compat(
         candidates = []
         if method_name == "put":
             candidates.append(((), canonical_payload))
-        candidates.extend((((), legacy_payload), (legacy_positional, {})))
+        if not metadata:  # Never silently discard provider expiry/refresh material.
+            candidates.extend((((), legacy_payload), (legacy_positional, {})))
         try:
             await _call_async_compat(method, candidates)
             return

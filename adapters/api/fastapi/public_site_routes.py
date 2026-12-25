@@ -186,9 +186,26 @@ def _owner_account_identity(*, request: Request, policy):
 def _refresh_owner_account_cookie_if_needed(*, response: Response, request: Request, policy, raw_key: str, owner_account_id: str, subject: str, tenant_id: str, display_name: str | None) -> None:
     if not raw_key or not policy.owner_account_session_needs_refresh(resume_key=raw_key):
         return
-    _, refreshed = policy.issue_owner_account_session( tenant_id=tenant_id, owner_account_id=owner_account_id, subject=subject,
-        display_name=display_name, ttl_seconds=_OWNER_ACCOUNT_TTL_SECONDS, )
+    binding = policy.resolve_owner_account_session_binding(resume_key=raw_key)
+    if binding is None or binding[:2] != (owner_account_id, subject):
+        return
+    _, refreshed = policy.issue_owner_account_session(tenant_id=tenant_id, owner_account_id=owner_account_id, subject=subject,
+        display_name=display_name, ttl_seconds=_OWNER_ACCOUNT_TTL_SECONDS, session_binding=binding[2])
     _set_owner_account_cookie(response=response, request=request, raw_key=refreshed)
+
+
+def verified_owner_oauth_session(*, request: Request, policy, principal, business_id: str) -> str | None:
+    """Bind the owner to this verified HttpOnly account session, not a rotated short-lived access key."""
+    raw_key = request.cookies.get(_OWNER_ACCOUNT_COOKIE)
+    if not raw_key:
+        return None
+    binding = policy.resolve_owner_account_session_binding(resume_key=raw_key) if policy is not None else None
+    if not binding or binding[1] != principal.subject or principal.actor_id != principal.subject:
+        raise PermissionError("oauth_owner_session_invalid")
+    if not any(row["tenant_id"] == principal.tenant_id and row["business_id"] == business_id
+               for row in CTALandingIntakeService().list_owner_businesses(owner_account_id=binding[0], limit=200)):
+        raise PermissionError("oauth_owner_session_invalid")
+    return f"owner-account:{binding[2]}"
 
 
 def _organization_payload(registry, *, tenant_id: str, business_id: str) -> dict:

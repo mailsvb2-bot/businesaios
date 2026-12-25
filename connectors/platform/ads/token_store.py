@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
-from typing import Any, Optional, Protocol
-
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Protocol
 
 CANON_ADS_TOKEN_STORE_CONTRACT = True
 
@@ -23,8 +22,8 @@ def _parse_iso(value: str | None) -> datetime | None:
         return None
     parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        raise ValueError("ads_token_expiry_unverified")
+    return parsed.astimezone(UTC)
 
 
 @dataclass(frozen=True)
@@ -34,9 +33,10 @@ class TokenStoreKey:
     account_id: str
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, 'tenant_id', _clean(self.tenant_id, field_name='tenant_id'))
-        object.__setattr__(self, 'platform', _clean(self.platform, field_name='platform'))
-        object.__setattr__(self, 'account_id', _clean(self.account_id, field_name='account_id'))
+        for name in ("tenant_id", "platform", "account_id"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value or value != value.strip() or any(ord(c) < 32 for c in value):
+                raise ValueError(f"{name} must be an exact nonempty key")
 
     def as_dict(self) -> dict[str, str]:
         return {
@@ -48,11 +48,11 @@ class TokenStoreKey:
 
 @dataclass(frozen=True)
 class OAuthToken:
-    access_token: str
-    refresh_token: Optional[str] = None
-    expires_at_iso: Optional[str] = None
+    access_token: str = field(repr=False)
+    refresh_token: str | None = field(default=None, repr=False)
+    expires_at_iso: str | None = None
     token_type: str = 'Bearer'
-    scope: Optional[str] = None
+    scope: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, 'access_token', _clean(self.access_token, field_name='access_token'))
@@ -76,7 +76,7 @@ class OAuthToken:
         expires_at = self.expires_at
         if expires_at is None:
             return False
-        now = at or datetime.now(timezone.utc)
+        now = at or datetime.now(UTC)
         return now.timestamp() + max(0, int(skew_seconds)) >= expires_at.timestamp()
 
     def as_dict(self) -> dict[str, Any]:
@@ -94,7 +94,7 @@ class AdsTokenStore(Protocol):
 
     def put(self, *, tenant_id: str, platform: str, account_id: str, token: OAuthToken) -> None: ...
 
-    def get(self, *, tenant_id: str, platform: str, account_id: str) -> Optional[OAuthToken]: ...
+    def get(self, *, tenant_id: str, platform: str, account_id: str) -> OAuthToken | None: ...
 
     def delete(self, *, tenant_id: str, platform: str, account_id: str) -> None: ...
 

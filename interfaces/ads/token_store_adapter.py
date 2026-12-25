@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from connectors.platform.ads.token_store import OAuthToken
@@ -18,10 +19,15 @@ class AsyncTokenStoreAdapter:
         self._sync = sync_store
 
     async def put(self, *, tenant_id: str, platform: Any, account_id: str, token: dict[str, Any]) -> None:
+        expiry, duration = token.get("expires_at_iso"), token.get("expires_in")
+        if duration is not None:
+            if type(duration) is not int or not 0 < duration <= 366 * 86400 or expiry is not None:
+                raise ValueError("ads_token_expiry_unverified")
+            expiry = (datetime.now(UTC) + timedelta(seconds=duration)).isoformat()
         t = OAuthToken(
             access_token=str(token.get("access_token") or ""),
             refresh_token=(str(token.get("refresh_token")) if token.get("refresh_token") else None),
-            expires_at_iso=(str(token.get("expires_at_iso")) if token.get("expires_at_iso") else None),
+            expires_at_iso=expiry,
             token_type=str(token.get("token_type") or "Bearer"),
             scope=(str(token.get("scope")) if token.get("scope") else None),
         )

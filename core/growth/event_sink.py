@@ -20,15 +20,10 @@ class EventLogSink:
     default_event_log: EventLog
 
     def emit(self, *, tenant_id: str, user_id: str | None, event_type: str, payload: dict[str, Any]) -> None:
-        # EventLog is tenant-scoped. If caller provided a different tenant_id,
-        # we enforce by constructing a new scoped EventLog.
         tid = require_tenant_id(tenant_id)
-        try:
-            scoped = self.default_event_log
-            if str(getattr(getattr(self.default_event_log, "_tenant", None), "tenant_id", "")) != tid:
-                scoped = EventLog(self.event_store, tenant=TenantScope(tid))
-        except Exception:
-            scoped = self.default_event_log
+        scoped = self.default_event_log if self.default_event_log.tenant_id == tid else EventLog(self.event_store, tenant=TenantScope(tid))
+        if scoped.tenant_id != tid:
+            raise PermissionError("ads_event_tenant_scope_mismatch")
 
         scoped.emit(
             event_type=str(event_type),

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -29,8 +30,7 @@ from security.secret_contract import (
     SecretState,
     utc_now,
 )
-from security.secret_vault_backend import SecretEnvelope
-
+from security.secret_vault_backend import SecretEnvelope, to_metadata_with_key_binding
 
 CANON_SECRET_VAULT = True
 
@@ -114,7 +114,7 @@ def encrypt_secret_payload(
     if policy.algorithm is EncryptionAlgorithm.SEALED_BOX_V1:
         nonce = secrets.token_bytes(16)
         aad = hashlib.sha256(
-            f"{ref.key()}|{encryption_key_id}".encode("utf-8")
+            f"{ref.key()}|{encryption_key_id}".encode()
         ).digest()
         keystream = _expand_secret_keystream(
             _derive_secret_key(key.secret_bytes, b"enc"),
@@ -156,7 +156,7 @@ def decrypt_secret_payload(
         mac = payload[16:48]
         body = payload[48:]
         aad = hashlib.sha256(
-            f"{ref.key()}|{encryption_key_id}".encode("utf-8")
+            f"{ref.key()}|{encryption_key_id}".encode()
         ).digest()
         expected_mac = hmac.new(
             _derive_secret_key(key.secret_bytes, b"mac"),
@@ -295,9 +295,92 @@ class SecretVault(ABC):
     def delete(self, ref: SecretRef) -> SecretRecord:
         return self.deactivate(ref)
 
+    def persistent_credential_storage(self) -> bool:
+        """Whether durable, tenant-bound encrypted credential storage is supported."""
+        return False
 
-class InMemorySecretVault(SecretVault):
+
+class _EncryptedVault(SecretVault):
+    """Shared sealing and seeding; persistence and lifecycle remain backend-owned."""
+
     _SEALED_BOX_MAGIC = b"SB1:"
+    _policy: EncryptionPolicy
+    _key_provider: KeyProvider
+
+    def persistent_credential_storage(self) -> bool:
+        from security.key_provider_sqlite import SqliteKeyProvider, SqliteKeyProviderBackend
+        from security.secret_vault_sqlite import SqliteSecretVaultBackend
+
+        provider = self._key_provider
+        durable_key = type(provider) is FileKeyProvider or (
+            type(provider) is SqliteKeyProvider and type(provider._backend) is SqliteKeyProviderBackend
+            and str(provider._backend.path) != ":memory:")
+        durable_vault = type(self) is FileSecretVault or (
+            type(self) is SqliteSecretVault and type(self._backend) is SqliteSecretVaultBackend
+            and str(self._backend.path) != ":memory:")
+        return bool(durable_key and durable_vault and self._policy.algorithm is EncryptionAlgorithm.SEALED_BOX_V1
+                    and self._policy.require_encryption_at_rest and self._policy.require_tenant_binding)
+
+    def _get_or_issue_key(self, ref: SecretRef):
+        return _key_provider_for_ref(self._key_provider, ref)
+
+    _resolve_encryption_key = _get_or_issue_key
+
+    def seed_plaintext(
+        self,
+        *,
+        ref: SecretRef,
+        plaintext: str | bytes,
+        source: SecretSource = SecretSource.MEMORY,
+        metadata: dict[str, str] | None = None,
+    ) -> SecretRecord:
+        data = (
+            plaintext.encode("utf-8")
+            if isinstance(plaintext, str)
+            else bytes(plaintext)
+        )
+        placeholder = SecretRecord(
+            ref=ref,
+            ciphertext=b"pending",
+            source=source,
+            metadata=dict(metadata or {}),
+        )
+        return self.put(placeholder, plaintext=data)
+
+    def _encrypt(
+        self,
+        plaintext: bytes,
+        *,
+        ref: SecretRef,
+        encryption_key_id: str,
+    ) -> bytes:
+        return encrypt_secret_payload(
+            plaintext=plaintext,
+            ref=ref,
+            encryption_key_id=encryption_key_id,
+            key_provider=self._key_provider,
+            policy=self._policy,
+            sealed_box_magic=self._SEALED_BOX_MAGIC,
+        )
+
+    def _decrypt(
+        self,
+        ciphertext: bytes,
+        *,
+        ref: SecretRef,
+        encryption_key_id: str,
+    ) -> bytes:
+        return decrypt_secret_payload(
+            ciphertext=ciphertext,
+            ref=ref,
+            encryption_key_id=encryption_key_id,
+            key_provider=self._key_provider,
+            policy=self._policy,
+            sealed_box_magic=self._SEALED_BOX_MAGIC,
+        )
+
+
+class InMemorySecretVault(_EncryptedVault):
 
     def __init__(
         self,
@@ -338,11 +421,7 @@ class InMemorySecretVault(SecretVault):
         )
         version_nonce = prior_nonce or secrets.token_hex(16)
         rotated_at = now if existing is not None else record.rotated_at
-        metadata = {
-            **dict(record.metadata or {}),
-            "encryption_key_id": key.key_id,
-            "version_nonce": version_nonce,
-        }
+        metadata = to_metadata_with_key_binding(record.metadata, encryption_key_id=key.key_id, version_nonce=version_nonce)
         stored = replace(
             record,
             ciphertext=ciphertext,
@@ -384,27 +463,6 @@ class InMemorySecretVault(SecretVault):
     def delete(self, ref: SecretRef) -> SecretRecord:
         return self.deactivate(ref)
 
-    def seed_plaintext(
-        self,
-        *,
-        ref: SecretRef,
-        plaintext: str | bytes,
-        source: SecretSource = SecretSource.MEMORY,
-        metadata: dict[str, str] | None = None,
-    ) -> SecretRecord:
-        data = (
-            plaintext.encode("utf-8")
-            if isinstance(plaintext, str)
-            else bytes(plaintext)
-        )
-        placeholder = SecretRecord(
-            ref=ref,
-            ciphertext=b"pending",
-            source=source,
-            metadata=dict(metadata or {}),
-        )
-        return self.put(placeholder, plaintext=data)
-
     def _encryption_key_id_for_record(
         self,
         record: SecretRecord,
@@ -417,41 +475,6 @@ class InMemorySecretVault(SecretVault):
         if key_id:
             return key_id
         return self._get_or_issue_key(ref).key_id
-
-    def _encrypt(
-        self,
-        plaintext: bytes,
-        *,
-        ref: SecretRef,
-        encryption_key_id: str,
-    ) -> bytes:
-        return encrypt_secret_payload(
-            plaintext=plaintext,
-            ref=ref,
-            encryption_key_id=encryption_key_id,
-            key_provider=self._key_provider,
-            policy=self._policy,
-            sealed_box_magic=self._SEALED_BOX_MAGIC,
-        )
-
-    def _decrypt(
-        self,
-        ciphertext: bytes,
-        *,
-        ref: SecretRef,
-        encryption_key_id: str,
-    ) -> bytes:
-        return decrypt_secret_payload(
-            ciphertext=ciphertext,
-            ref=ref,
-            encryption_key_id=encryption_key_id,
-            key_provider=self._key_provider,
-            policy=self._policy,
-            sealed_box_magic=self._SEALED_BOX_MAGIC,
-        )
-
-    def _get_or_issue_key(self, ref: SecretRef):
-        return _key_provider_for_ref(self._key_provider, ref)
 
     @staticmethod
     def _derive_key(master_key: bytes, label: bytes) -> bytes:
@@ -559,10 +582,8 @@ class FileSecretVault(InMemorySecretVault):
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp, path)
-        try:
+        with contextlib.suppress(OSError):
             os.chmod(path, 0o600)
-        except OSError:
-            pass
         st = path.stat()
         self._disk_signature = (st.st_mtime_ns, st.st_size, st.st_ino)
 
@@ -595,8 +616,7 @@ class FileSecretVault(InMemorySecretVault):
         self._disk_signature = (st.st_mtime_ns, st.st_size, st.st_ino)
 
 
-class SqliteSecretVault(SecretVault):
-    _SEALED_BOX_MAGIC = InMemorySecretVault._SEALED_BOX_MAGIC
+class SqliteSecretVault(_EncryptedVault):
 
     def __init__(
         self,
@@ -640,11 +660,7 @@ class SqliteSecretVault(SecretVault):
             updated_at=now,
             rotated_at=now if existing is not None else record.rotated_at,
             state=SecretState.ACTIVE,
-            metadata={
-                **dict(record.metadata or {}),
-                "encryption_key_id": key.key_id,
-                "version_nonce": version_nonce,
-            },
+            metadata=to_metadata_with_key_binding(record.metadata, encryption_key_id=key.key_id, version_nonce=version_nonce),
         )
         envelope = SecretEnvelope(
             record=stored_record,
@@ -685,61 +701,7 @@ class SqliteSecretVault(SecretVault):
     def delete(self, ref: SecretRef) -> SecretRecord:
         return self._backend.soft_delete(ref).record
 
-    def seed_plaintext(
-        self,
-        *,
-        ref: SecretRef,
-        plaintext: str | bytes,
-        source: SecretSource = SecretSource.MEMORY,
-        metadata: dict[str, str] | None = None,
-    ) -> SecretRecord:
-        data = (
-            plaintext.encode("utf-8")
-            if isinstance(plaintext, str)
-            else bytes(plaintext)
-        )
-        placeholder = SecretRecord(
-            ref=ref,
-            ciphertext=b"pending",
-            source=source,
-            metadata=dict(metadata or {}),
-        )
-        return self.put(placeholder, plaintext=data)
 
-    def _resolve_encryption_key(self, ref: SecretRef):
-        return _key_provider_for_ref(self._key_provider, ref)
-
-    def _encrypt(
-        self,
-        plaintext: bytes,
-        *,
-        ref: SecretRef,
-        encryption_key_id: str,
-    ) -> bytes:
-        return encrypt_secret_payload(
-            plaintext=plaintext,
-            ref=ref,
-            encryption_key_id=encryption_key_id,
-            key_provider=self._key_provider,
-            policy=self._policy,
-            sealed_box_magic=self._SEALED_BOX_MAGIC,
-        )
-
-    def _decrypt(
-        self,
-        ciphertext: bytes,
-        *,
-        ref: SecretRef,
-        encryption_key_id: str,
-    ) -> bytes:
-        return decrypt_secret_payload(
-            ciphertext=ciphertext,
-            ref=ref,
-            encryption_key_id=encryption_key_id,
-            key_provider=self._key_provider,
-            policy=self._policy,
-            sealed_box_magic=self._SEALED_BOX_MAGIC,
-        )
 
 
 def secret_vault_sqlite_path() -> Path:

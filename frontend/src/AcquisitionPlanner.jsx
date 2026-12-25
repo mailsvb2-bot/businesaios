@@ -64,7 +64,16 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
   const [login, setLogin] = useState("");
   const [target, setTarget] = useState({ account_id: "", campaign_id: "", ad_group_id: "" });
   const [creative, setCreative] = useState(null);
-  const pending = oauthReturn();
+  const [pending, setPending] = useState(oauthReturn);
+  const [connecting, setConnecting] = useState(false);
+  useEffect(() => {
+    if (pending) {
+      // Keep OAuth credentials only in this page's memory, not browser history after callback.
+      const url = new URL(window.location.href);
+      url.searchParams.delete("code"); url.searchParams.delete("state");
+      window.history.replaceState(window.history.state, "", url.toString());
+    }
+  }, [pending]);
   const [unavailable, setUnavailable] = useState(false);
   const reload = async () => {
     try { setView(await direct.load()); setUnavailable(false); } catch (reason) {
@@ -90,8 +99,11 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
     try { const out = await direct.connect(); if (out?.authorize_url) window.location.assign(out.authorize_url); } catch { setNote("Подключение не начато: проверьте настройки OAuth."); }
   };
   const complete = async () => {
+    if (connecting || !pending) return;
+    setConnecting(true);
     try { await direct.complete({ ...pending, account_id: login.trim() }); setNote("Кабинет подключён к этому бизнесу."); await reload(); }
-    catch { setNote("Не удалось завершить подключение кабинета."); }
+    catch { setNote("Подключение не подтверждено. Начните новую авторизацию — предыдущий код больше не принимается."); }
+    finally { setPending(null); setConnecting(false); }
   };
   const upload = async (event) => {
     const file = event.target.files?.[0];
@@ -110,9 +122,10 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
       <h4>Кабинет Яндекс Директа этого бизнеса</h4>
       {note ? <p role="status">{note}</p> : null}
       {pending ? <div><label>Логин кабинета<input value={login} onChange={(e) => setLogin(e.target.value)} /></label>
-        <button type="button" className="primary" disabled={!login.trim()} onClick={complete}>Завершить подключение</button></div> : null}
+        <button type="button" className="primary" disabled={!login.trim() || connecting} onClick={complete}>Завершить подключение</button></div> : null}
       {connected.length ? <p>Подключено: {connected.map((row) => row.account_id).join(", ")}. Публикация — только после проверки прав этого подключения.</p>
-        : unavailable ? null : <button type="button" className="ghost" onClick={connect}>Подключить кабинет</button>}
+        : null}
+      {!unavailable && !pending ? <button type="button" className="ghost" onClick={connect}>Подключить кабинет</button> : null}
       {connected.length ? <div>
         <button type="button" className="ghost" onClick={reload}>Обновить данные кабинета</button>
         <button type="button" className="ghost" onClick={() => run("ad_targets", "")}>Загрузить кампании из кабинета</button>
