@@ -17,7 +17,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from contracts.ad_signal import DIRECT_COST_VERIFICATION_CONTRACT
+from contracts.ad_signal import DIRECT_ACCOUNT_READINESS_CONTRACT, DIRECT_COST_VERIFICATION_CONTRACT
 from interfaces.ads.base import AdsPlatform
 from interfaces.ads.oauth.authorize_builder import OAuthAuthorizeParams, build_authorize_url
 from interfaces.ads.oauth_exchange import OAuthClientConfig, YandexOAuthExchanger
@@ -444,6 +444,23 @@ class DirectAdProviderTransport:
             return {"ok": True, "status": "verified", "provider": "yandex_direct", "tenant_id": tenant_id, "business_id": business_id,
                     "account_id": account, "provider_account_id": client["ClientId"], "currency": currency,
                     "observed_at": datetime.now(UTC).isoformat(), "credential_version": version}
+        if action == "read_account_funding_readiness":
+            account = p["account_id"]
+            if not per_connection_readiness_enabled():
+                raise PermissionError("direct_account_readiness_disabled")
+            transport, client, currency, version = await self._account_currency(tenant_id,business_id,account,exact=True)
+            balance = await transport.account_balance(account_id=account,credential_version=version)
+            if balance["currency"] != currency:
+                raise PermissionError("direct_account_currency_mismatch")
+            observed = datetime.now(UTC)
+            end = observed.astimezone(ZoneInfo("Europe/Moscow")).date()-timedelta(days=1)
+            cost = await transport.account_week_cost(account_id=account,end=end,credential_version=version)
+            if version != await self.credential_version(tenant_id,business_id,account):
+                raise PermissionError("direct_account_scope_changed")
+            return {"ok":True,"status":"verified","provider":"yandex_direct","tenant_id":tenant_id,"business_id":business_id,
+                    **balance,"client_id":client["ClientId"],"observed_at":observed.isoformat(),"report_observed_at":datetime.now(UTC).isoformat(),
+                    "period_start":(end-timedelta(days=6)).isoformat(),"period_end":end.isoformat(),"spend_micros":cost,
+                    "credential_version":version,"verification_contract":DIRECT_ACCOUNT_READINESS_CONTRACT}
         if action == "read_campaign_cost":
             account, campaign, day = p["account_id"], p["campaign_id"], p["report_date"]
             if type(campaign) is not int or not 0 < campaign < 2**63 or date.fromisoformat(day).isoformat() != day or date.fromisoformat(day) > datetime.now(ZoneInfo("Europe/Moscow")).date():

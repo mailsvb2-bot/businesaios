@@ -7,18 +7,12 @@ from typing import Any
 from config.decision_safety_policy import DEFAULT_GOAL_DECOMPOSITION_POLICY
 from shared.numbers import legacy_float as _safe_float
 from shared.numbers import legacy_int as _safe_int
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_GOAL_DECOMPOSITION_ENGINE = True
 GOAL_DECOMPOSITION_SCHEMA_VERSION = 1
 _ALLOWED_HORIZONS = frozenset({"day", "week", "month", "quarter"})
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 def _slug(value: object, *, fallback: str) -> str:

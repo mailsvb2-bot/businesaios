@@ -5,6 +5,7 @@ from typing import Any
 
 from application.effects.effect_outcome_vocabulary import normalize_outcome_status
 from application.governance.canonical_governance_evidence import canonical_governance_evidence
+from shared.types import text_or_empty as _text
 
 CANON_GOVERNANCE_TIMELINE_CONTRACT = True
 
@@ -19,10 +20,6 @@ def _safe_list(value: object) -> list[dict[str, Any]]:
     if isinstance(value, list):
         return [dict(item) for item in value if isinstance(item, Mapping)]
     return []
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 def canonical_baseline_snapshot(

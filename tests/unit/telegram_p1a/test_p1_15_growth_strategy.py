@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
+from contracts.growth_hypothesis import GrowthHypothesisV1
 from core.policies.telegram.router import handle
 from tests.unit.telegram_p1a._support import BUSINESS, TENANT, make_ctx, validate_proposal_binding
 
@@ -55,9 +54,12 @@ def test_backlog_renders_decided_items_without_buttons_and_empty_state():
     from runtime.handlers.growth_strategy_backlog import _render_backlog
 
     def h(i):
-        return SimpleNamespace(hypothesis_id=f"h{i}", title=f"T{i}", stage="s", channel="c", metric="m", horizon_days=7)
+        return GrowthHypothesisV1(hypothesis_id=f"h{i}", tenant_id=TENANT, business_id=BUSINESS, title=f"T{i}",
+                                  stage="acquisition", channel="organic", metric="m", horizon_days=7,
+                                  action_hints={"channel_selection_required":True} if i == 1 else {})
     text, markup = _render_backlog([(h(1), None, "new"), (h(2), None, "accepted")])
     cbs = _callbacks(markup)
+    assert "[acquisition/канал не выбран]" in text and "[acquisition/organic]" in text
     assert "growth:accept:h1" in cbs and "growth:accept:h2" not in cbs
     text, markup = _render_backlog([])
     assert "Гипотез пока нет" in text and _callbacks(markup) == ["growth:menu"]

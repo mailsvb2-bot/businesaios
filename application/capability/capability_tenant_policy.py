@@ -6,16 +6,10 @@ from typing import Any
 
 from application.autonomy.autonomy_tiers import autonomy_tier_rank, normalize_autonomy_tier
 from application.capability.capability_matrix import CapabilityRecord
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_CAPABILITY_TENANT_POLICY = True
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _safe_str_set(values: object) -> set[str]:

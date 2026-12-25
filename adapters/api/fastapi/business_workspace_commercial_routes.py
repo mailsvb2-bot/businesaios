@@ -13,7 +13,12 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
 from application.business_flows.projection import flow_payloads, legacy_quarantine, legacy_quarantine_enabled
 from application.commerce.phase18_commercial_access import commercial_payment_projection
-from application.commerce.phase18_commercial_order import bound_order_invoice
+from application.commerce.phase18_commercial_order import (
+    COMMERCIAL_ORDER_KINDS,
+    OFFERING_ORDER_KIND,
+    bound_order_invoice,
+    priced_business_offering,
+)
 from config.env_flags import env_bool
 
 CANON_PHASE18_COMMERCIAL_OWNER_API = True
@@ -35,7 +40,7 @@ def _commercial_scope_errors(not_found, *, conflict=False):
 def _commercial_order_rows(purchases, tenant, business, *, checkout, paid_access):
     return [_order_status(purchases, tenant, business, order.order_id, checkout=checkout, paid_access=paid_access)
             for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business)
-            if order.order_kind == "commercial_program"]
+            if order.order_kind in COMMERCIAL_ORDER_KINDS]
 
 
 def _partner_candidate(business, row):
@@ -69,7 +74,8 @@ def qualification_draft_current(purchases, checkout, tenant, business, payload):
 def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, scene_agent=None, event_store=None, paid_access=None, visual_asset_reader=None):
     def scope(request, *, current_owner=False):
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
-        if current_owner and event_store is not None:
+        if (current_owner and event_store is not None) or (purchases is not None and any(
+                order.order_kind == OFFERING_ORDER_KIND for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business))):
             require_current_owner(principal, tenant, business)
         return tenant, business
 
@@ -82,6 +88,31 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         if (event_store is None or business not in active_businesses(event_store, tenant_id=tenant)
                 or "business_manage" not in permissions_for(is_platform_admin=platform_admin(actor), roles=roles_for_user(event_store, tenant_id=tenant, user_id=actor, business_id=business, strict_business=True))):
             raise HTTPException(403, "commercial_scope_access_denied")
+
+    @router.get("/business-workspace/commercial/services", tags=["business-workspace"])
+    def service_operations(request: Request):
+        from application.business_flows import bookings, catalog
+        from application.business_flows.projection import flow_rows
+        from application.organization.registry import business_timezone
+        principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
+        require_current_owner(principal, tenant, business)
+        def facts(kind):
+            return [p for _, p in flow_rows(event_store, tenant_id=tenant, business_id=business, event_type=kind, strict=True)]
+        admin_facts = facts("business_admin@v1")
+        offers = catalog.active_offerings(catalog.replay(admin_facts))
+        rows = []
+        for o in offers[:50]:
+            row = {"id": o.offering_id, "title": o.title, "format": o.fmt, "quote": None}
+            try:
+                row["quote"] = priced_business_offering(admin_facts, tenant_id=tenant, business_id=business, offering_id=o.offering_id)
+            except ValueError as exc:
+                row["quote_unavailable_reason"] = str(exc)
+            rows.append(row)
+        slots = [slot for slot in bookings.upcoming(bookings.replay(facts("bookings@v1")), now_ms=time.time_ns() // 1_000_000) if slot.status in {"open", "booked"}]
+        require_current_owner(principal, tenant, business)
+        return {"tenant_id": tenant, "business_id": business, "booking_time_zone": business_timezone(event_store, tenant_id=tenant, business_id=business),
+                "offers_total": len(offers), "slots_total": len(slots), "booked_total": sum(s.status == "booked" for s in slots),
+                "offerings": rows, "slots": [{"id": s.slot_id, "title": s.title, "starts_at_ms": s.starts_at_ms, "duration_min": s.duration_min, "status": s.status} for s in slots[:50]]}
 
     @router.post("/business-workspace/commercial/advertising/creatives/prepare", tags=["business-workspace"])
     async def prepare_ad_creatives(request: Request):
@@ -353,7 +384,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             require_current_owner(principal, tenant, business)
         leads = purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
         statuses: dict[str, int] = {}
-        due, now_ms = {}, time.time_ns() // 1_000_000
+        due, due_leads, now_ms = {}, [], time.time_ns() // 1_000_000
         for lead in leads:
             if lead.customer_id and lead.conversation_id and lead.channel:
                 stage = str(lead.status or "new")
@@ -361,7 +392,19 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 if (lead.lifecycle_status.value == "active" and stage in {"new", "contacted", "qualified", "offer_presented"}
                         and lead.next_contact_at_ms is not None and lead.next_contact_at_ms <= now_ms):
                     due[stage] = due.get(stage, 0) + 1
+                    due_leads.append(lead)
         orders = _commercial_order_rows(purchases, tenant, business, checkout=checkout, paid_access=paid_access)
+        priority = sorted(due_leads, key=lambda lead: (-due[lead.status or "new"], lead.next_contact_at_ms, lead.lead_id))
+        lead_reviews = []
+        for lead in priority[:20]:
+            origin_reader = getattr(context_reader, "inquiry_origin", None)
+            origin = origin_reader(tenant_id=tenant, business_id=business, lead_id=lead.lead_id,
+                customer_id=lead.customer_id, order_created_at_ms=now_ms) if callable(origin_reader) else {}
+            products = sorted({(kind, order[key]) for order in orders if order["lead_id"] == lead.lead_id and order["customer_id"] == lead.customer_id
+                for kind, key in (("program", "program_id"), ("offering", "offering_id")) if isinstance(order.get(key), str) and order[key]})
+            lead_reviews.append({"lead_id": lead.lead_id, "stage": lead.status or "new", "channel": lead.channel,
+                "due_at_ms": lead.next_contact_at_ms, "origin_status": origin.get("status", "unavailable"),
+                "product_refs_from_orders": [{"kind":kind,"id":identifier} for kind,identifier in products], "review_only": True, "outreach_authorized": False})
         verified = {order["invoice_id"]: order for order in orders if order["provider_verified"]}.values()
         gross, legacy, eligible, legacy_eligible = {}, {}, {}, {}
         review: dict[str, dict] = {}
@@ -408,6 +451,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             "lead_count": sum(statuses.values()),
             "stages": statuses, "observed_at_ms": now_ms,
             "buyer_qualification": qualification_history(purchases, checkout, paid_access, tenant, business, now_ms=now_ms, leads=leads, orders=orders),
+            "overdue_lead_review": lead_reviews, "overdue_lead_review_limited": len(priority) > len(lead_reviews),
             "overdue_followup_by_stage": due, "priority_review_stages": sorted(k for k, v in due.items() if v == max(due.values())),
             "current_eligible_minor_by_currency": eligible, "current_legacy_eligible_minor_by_currency": legacy_eligible,
             "order_review_by_blocker": review,
@@ -490,12 +534,13 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             raise
 
     def lead_read(lead_id, request, *, advisory=False):
-        tenant, business = scope(request)
+        tenant, business = scope(request, current_owner=True)
         if context_reader is None:
             raise HTTPException(status_code=503, detail="commercial_context_owner_not_configured")
         with _commercial_scope_errors("commercial_lead_not_found"):
             handler = context_reader.read_funnel_advisory if advisory else context_reader.read
             result = handler(tenant_id=tenant, business_id=business, lead_id=lead_id)
+            scope(request, current_owner=True)
             return result if advisory else asdict(result)
 
     @router.get("/business-workspace/commercial/leads/{lead_id}/context", tags=["business-workspace"])
@@ -534,13 +579,17 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     @router.post("/business-workspace/commercial/orders", tags=["business-workspace"])
     async def create_order(request: Request):
-        tenant, business = scope(request)
+        principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         body = await json_body(request)
-        required = {"lead_id", "customer_id", "program_id", "offer_id", "idempotency_key"}
+        offering = "offering_id" in body
+        required = {"lead_id", "customer_id", "idempotency_key", *( ("offering_id", "offer_fingerprint") if offering else ("program_id", "offer_id") )}
         if (not required <= set(body) or set(body) - required - {"currency"}
                 or not all(isinstance(x, str) for x in body.values())
                 or body.get("currency", "RUB") not in {"RUB", "XTR"}):
             raise HTTPException(status_code=422, detail="commercial_order_fields_invalid")
+        scope(request, current_owner=offering)
+        if offering and event_store is None:
+            require_current_owner(principal, tenant, business)
         with _commercial_scope_errors("commercial_order_party_not_found", conflict=True):
             return asdict(purchases.prepare_purchase(tenant_id=tenant, business_id=business, **body))
 
@@ -652,7 +701,9 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_
         "amount_minor": invoice.total_minor, "paid_minor": invoice.paid_minor,
         "currency": invoice.currency, "offer_id": link["offer_id"],
         "lead_id": link["lead_id"], "customer_id": link["customer_id"],
-        "program_id": link["program_id"],
+        "program_id": link.get("program_id"),
+        **({"offering_id": link["offering_id"], "offering_title": link["offering_title"], "checkout_supported": False, "fulfilment_supported": False}
+           if order.order_kind == OFFERING_ORDER_KIND else {}),
         "provider_verified": verified, "strict_capture_verified": strict_capture, "payment_proof_observed_at_ms": observed_at_ms,
         "current_payment_eligible": current_eligible,
         "payment_readiness_reason": readiness_reason,

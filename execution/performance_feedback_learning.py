@@ -15,6 +15,7 @@ from execution.runtime_keys import ACTION_BUDGET_KEY
 from runtime.service_names import RuntimeServiceName
 from shared.numbers import legacy_float as _safe_float
 from shared.numbers import legacy_int as _safe_int
+from shared.types import text_or_empty as _text
 
 CANON_PERFORMANCE_FEEDBACK_LEARNING = True
 PERFORMANCE_FEEDBACK_SCHEMA_VERSION = 1
@@ -49,10 +50,6 @@ def _safe_bool(value: object) -> bool:
     if isinstance(value, bool):
         return value
     return _text(value).lower() in {"1", "true", "yes", "y", "on"}
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 def _safe_key(value: object, *, fallback: str) -> str:

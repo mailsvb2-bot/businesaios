@@ -353,6 +353,11 @@ def funding_view(event_store, scope, actor, versions):
         p = proofs.get(account)
         if _current_funding_proof(p, version, actor, now) and _valid_funding_receipt(receipts,p):
             accounts[account] = {k:p[k] for k in ("currency","provider_account_id","observed_at","receipt_id")}
+    assessments = {}
+    for account, version in versions.items():
+        p = state.get("funding_assessments",{}).get(account)
+        if _current_funding_proof(p,version,actor,now) and _valid_funding_receipt(receipts,p) and p["period_end"] == _readiness_period_end(now) and (account not in accounts or (p["client_id"],p["currency"]) == (accounts[account]["provider_account_id"],accounts[account]["currency"])):
+            assessments[account] = {k:(str(v) if type(v) is int else v) for k,v in p.items() if k != "credential_version"}
     for intent in state.get("funding_intents", {}).values():
         if intent["actor"] != actor or not _valid_funding_receipt(receipts,intent):
             continue
@@ -369,7 +374,7 @@ def funding_view(event_store, scope, actor, versions):
     c = catalog.replay([p for _,p in projection.flow_rows(event_store,tenant_id=scope.tenant_id,business_id=scope.business_id,event_type="business_admin@v1",strict=True)])
     directions = {d.direction_id:d.title for d in catalog.active_directions(c)}
     offerings = [o for o in catalog.active_offerings(c) if not o.direction_id or o.direction_id in directions]
-    return {"funding_accounts":{k:{**v,"provider_account_id":str(v["provider_account_id"])} for k,v in accounts.items()},"funding_history":history,"funding_scopes":[["BUSINESS:","Весь бизнес"],
+    return {"funding_accounts":{k:{**v,"provider_account_id":str(v["provider_account_id"])} for k,v in accounts.items()},"funding_history":history,"funding_assessments":assessments,"funding_scopes":[["BUSINESS:","Весь бизнес"],
         *[["DIRECTION:"+key,title] for key,title in directions.items() if 0 < sum(o.direction_id==key for o in offerings) <= 12],
         *[["OFFERING:"+o.offering_id,o.title] for o in offerings]]}
 
@@ -432,3 +437,53 @@ def record_funding_intent(event_store, scope, actor, selection, args, version, d
         raise ValueError("funding_request_conflict_or_expired")
     fact = {k:v for k,v in saved.items() if k != "credential_version"}
     return _funding_receipt(event_store,scope,actor,fact,saved["decision_id"],saved["correlation_id"])
+
+
+
+def _readiness_period_end(now):
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+    return (now.astimezone(ZoneInfo("Europe/Moscow")).date()-timedelta(days=1)).isoformat()
+
+
+def validate_funding_target(params):
+    from interfaces.ads.registry import funding_capabilities
+    if not isinstance(params,dict) or set(params)!={"account_id","currency","target_minor"} or not isinstance(params["account_id"],str) or not 0<len(params["account_id"])<=160 or params["account_id"].strip()!=params["account_id"] or params["currency"] not in funding_capabilities("yandex_direct")["supported_account_currencies"] or params["target_minor"] is not None and (type(params["target_minor"]) is not int or not 0<params["target_minor"]<=10**12):
+        raise ValueError("funding_target_invalid")
+
+
+def record_funding_assessment(event_store, scope, actor, args, report, version, decision_id, correlation_id):
+    """Current same-cabinet observations, plus optional owner-target arithmetic, never a forecast or payment."""
+    from datetime import date, timedelta
+
+    from application.business_flows import automation_policy as policy
+    from contracts.ad_signal import DIRECT_ACCOUNT_READINESS_CONTRACT
+    from core.utils.canonical import payload_hash
+
+    validate_funding_target(args)
+    if (report.get("status"),report.get("provider"),report.get("tenant_id"),report.get("business_id"),report.get("account_id"),report.get("currency"),report.get("credential_version"),report.get("verification_contract")) != ("verified","yandex_direct",scope.tenant_id,scope.business_id,args["account_id"],args["currency"],version,DIRECT_ACCOUNT_READINESS_CONTRACT) or not version or scope.scope_type != "BUSINESS":
+        raise ValueError("funding_assessment_scope_invalid")
+    now, observed, report_at = policy.ts(),policy.ts(report["observed_at"]),policy.ts(report["report_observed_at"])
+    balance, cost = report["balance_minor"],report["spend_micros"]
+    if not 0 <= (now-observed).total_seconds() <= 300 or not observed <= report_at <= now or (report_at-observed).total_seconds()>60 or report["period_end"] != _readiness_period_end(now) or report["period_start"] != (date.fromisoformat(report["period_end"])-timedelta(days=6)).isoformat() or type(balance) is not int or not -2**63<balance<2**63 or type(cost) is not int or not 0<=cost<7*10**18 or any(type(report[k]) is not int or not 0<report[k]<2**63 for k in ("provider_account_id","client_id")):
+        raise ValueError("funding_assessment_evidence_invalid")
+    target = args["target_minor"]
+    shortfall = max(0,target-balance) if target is not None else None
+    fact = {"business_id":scope.business_id,"actor":actor,"decision_id":decision_id,"correlation_id":correlation_id,"step":"ad_funding_assessment",
+            "receipt_id":"adfund-assess:"+payload_hash([scope.tenant_id,scope.business_id,actor,decision_id]),**args,
+            **{k:report[k] for k in ("provider_account_id","client_id","balance_minor","spend_micros","period_start","period_end","observed_at","report_observed_at","verification_contract")},
+            "recommended_minor":shortfall if shortfall is not None and shortfall<=10**12 else None,
+            "readiness":("below_owner_target" if balance<target else "target_covered") if target is not None else ("nonpositive_observed" if balance<=0 else "target_unspecified"),
+            "depletion_days":None,"depletion_reason":"balance_and_spend_basis_not_verified_and_future_spend_unknown"}
+    def change(state):
+        observations = state.setdefault("funding_assessments",{})
+        previous = observations.get(args["account_id"])
+        currency_proof = state.get("funding_proofs",{}).get(args["account_id"])
+        if (not previous and len(observations)>=5000) or (currency_proof and (currency_proof["provider_account_id"],currency_proof["currency"]) != (fact["client_id"],fact["currency"])):
+            raise ValueError("funding_assessment_account_conflict_or_limit")
+        if previous and ((previous["provider_account_id"],previous["client_id"],previous["currency"]) != (fact["provider_account_id"],fact["client_id"],fact["currency"]) or policy.ts(previous["report_observed_at"]) > report_at):
+            raise ValueError("funding_assessment_identity_conflict")
+        observations[args["account_id"]] = {**fact,"credential_version":version}
+        return {}
+    policy.update_budget(event_store,scope,policy.budget_state(event_store,scope.tenant_id,scope.business_id)[2]["revision"],change)
+    return _funding_receipt(event_store,scope,actor,fact,decision_id,correlation_id)

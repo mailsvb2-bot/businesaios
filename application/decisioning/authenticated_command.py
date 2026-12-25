@@ -21,6 +21,7 @@ from contracts.action_budget import (
     allowed_ad_funding_command,
     allowed_experiment_command,
     allowed_market_growth_command,
+    crm_next_coordinates,
     program_completion_coordinates,
     qualification_draft_requested,
 )
@@ -188,11 +189,24 @@ def authorize_authenticated_command(decision, *, event_store=None):
     proof = meta.get("authenticated_command") or {}
     actor, business = body.get("actor_id"), body.get("business_id")
     return (decision.policy_id == "authenticated-api-command@v1"
-            and (allowed_experiment_command(decision.action, body) or allowed_market_growth_command(decision.action, body) or allowed_ad_funding_command(decision.action, body) or (program_completion_coordinates(decision.action, body) is not None and body.get("user_id") == actor))
+            and (allowed_experiment_command(decision.action, body) or allowed_market_growth_command(decision.action, body) or allowed_ad_funding_command(decision.action, body) or crm_next_coordinates(decision.action, body) is not None or (program_completion_coordinates(decision.action, body) is not None and body.get("user_id") == actor))
             and actor == meta.get("actor_id") == proof.get("subject") and proof.get("source") == "authenticated_api"
             and business == proof.get("business_id") and "owner" in meta.get("role_ids", [])
             and durable_experiment_owner(event_store, body.get("tenant_id"), business, actor))
 
+
+def verify_crm_next(store, tenant, business, actor, body, details):
+    from application.lead.projector import LeadProjector
+    coordinates = crm_next_coordinates("sales_pipeline@v1", body)
+    if coordinates is None or not durable_experiment_owner(store, tenant, business, actor):
+        return False
+    try:
+        lead = LeadProjector(store).get(tenant_id=tenant, business_id=business, lead_id=coordinates["lead_id"])
+        return lead.next_contact_at_ms == coordinates["next_contact_at_ms"] and details.get("lead") == {
+            "lead_id":lead.lead_id, "sales_stage":lead.status, "assignee":lead.assignee,
+            "next_contact_at_ms":lead.next_contact_at_ms, "updated_at_ms":lead.updated_at_ms}
+    except (LookupError, ValueError, RuntimeError):
+        return False
 
 def verify_program_completion(store, tenant, business, actor, body, details):
     from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry

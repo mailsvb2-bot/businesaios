@@ -12,12 +12,9 @@ from execution.approval_gate_fingerprint import _impact_summary
 from execution.approval_policy_engine import ApprovalPolicyDecision
 from execution.canonical_operator_handoff import canonical_operator_handoff
 from governance.approval_contract import ApprovalRecord, ApprovalRequest
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_APPROVAL_GATE_SUPPORT = True
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 def _text(value: object, *, default: str = '') -> str:
     text = str(value or '').strip()
     return text or default

@@ -3,17 +3,14 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
-from collections.abc import Mapping
 
+from shared.types import text_or_empty as _text
 
 CANON_STRATEGY_SIGNAL_STORE = True
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 def _safe_key(value: object, *, fallback: str) -> str:

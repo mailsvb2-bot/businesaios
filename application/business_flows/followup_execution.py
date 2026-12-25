@@ -131,6 +131,7 @@ def declined_approval(lead, tenant_id, business_id, approvals):
 
 def crm_followup_target(event_store, *, scope, lead_id, leads):
     """Match the CRM lead to a single verified inbound route in the existing sales ledger."""
+    from application.commerce.phase18_commercial_order import COMMERCIAL_ORDER_KINDS
     from application.lead.projector import LeadProjector
     from contracts.lead import LeadLifecycleStatus
     from contracts.messaging_event_identity import MessageDirection
@@ -151,7 +152,7 @@ def crm_followup_target(event_store, *, scope, lead_id, leads):
     if conversation.lifecycle_status is not ConversationLifecycleStatus.OPEN or conversation.customer_id != lead.customer_id or conversation.channel != lead.channel:
         raise ValueError("crm_followup_conversation_ineligible")
     orders = OrderStore(backend=ClientOutcomePersistenceOwner.default().registry("order"), event_store=event_store)
-    if any(order.order_kind == "commercial_program" and orders.get_order_specialization(
+    if any(order.order_kind in COMMERCIAL_ORDER_KINDS and orders.get_order_specialization(
         **scope, order_id=order.order_id).get("lead_id") == lead_id for order in orders.list_for_business(**scope)):
         raise ValueError("crm_followup_existing_order")
     matches = [

@@ -7,10 +7,9 @@ from typing import Any
 from config.scoring_behavior_policy import DEFAULT_PLANNER_MEMORY_POLICY, PlannerMemoryPolicy
 from shared.numbers import legacy_float as _safe_float
 from shared.numbers import legacy_int as _safe_int
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_PLANNER_MEMORY = True
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 def _safe_tuple(value: object) -> tuple[str, ...]:
     if isinstance(value, (list, tuple)):
         return tuple(str(x) for x in value if str(x).strip())

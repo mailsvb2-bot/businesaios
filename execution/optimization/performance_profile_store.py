@@ -14,6 +14,7 @@ from config.risk_evaluation_policy import DEFAULT_PERFORMANCE_PROFILE_POLICY
 from execution.optimization.noise_guard import NoiseMemory
 from shared.numbers import legacy_float as _safe_float
 from shared.numbers import legacy_int as _safe_int
+from shared.types import text_or_empty as _text
 
 PERFORMANCE_PROFILE_SCHEMA_VERSION = 2
 
@@ -22,10 +23,6 @@ def _safe_dict(value: object) -> dict[str, Any]:
     if isinstance(value, Mapping):
         return dict(value)
     return {}
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 def _safe_key(value: object, *, fallback: str) -> str:

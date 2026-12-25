@@ -1,13 +1,10 @@
 from __future__ import annotations
 
-from typing import Any
 from collections.abc import Mapping
+from typing import Any
 
 from execution.canonical_operator_handoff import canonical_operator_handoff
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
+from shared.types import mapping_or_empty as _safe_dict
 
 
 def build_recovery_summary(*, execution_receipt: Mapping[str, Any], reliability_trace: Mapping[str, Any]) -> dict[str, Any]:

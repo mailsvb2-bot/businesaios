@@ -69,6 +69,7 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
   const [funding, setFunding] = useState({account_id:"",scope:"",amount_minor:""});
   const [fundingAttempt, setFundingAttempt] = useState(null);
   const [fundingBusy, setFundingBusy] = useState(false);
+  const [reserveTarget,setReserveTarget] = useState("");
   const [fundingClock,setFundingClock] = useState(()=>Date.now());
   useEffect(()=>{const timer=setInterval(()=>setFundingClock(Date.now()),1000);return ()=>clearInterval(timer);},[]);
   useEffect(() => {
@@ -128,6 +129,13 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
   const candidateProof = view?.funding_accounts?.[funding.account_id];
   const proof = fresh(candidateProof) ? candidateProof : null;
   const validFunding = proof && funding.scope && /^\d+$/.test(funding.amount_minor) && Number.isSafeInteger(Number(funding.amount_minor)) && Number(funding.amount_minor)>0 && Number(funding.amount_minor)<=1e12;
+  const assessment = view?.funding_assessments?.[funding.account_id];
+  const assess = async () => {
+    if (!proof || fundingBusy || reserveTarget && (!/^\d+$/.test(reserveTarget) || !Number.isSafeInteger(Number(reserveTarget)) || Number(reserveTarget)<=0 || Number(reserveTarget)>1e12)) return;
+    if(!window.confirm("Прочитать остаток и расходы кабинета за семь завершённых дней? Оплата не инициируется.")) return;
+    setFundingBusy(true);try {await run("ad_funding_assess",JSON.stringify({account_id:funding.account_id,currency:proof.currency,target_minor:reserveTarget?Number(reserveTarget):null}));}
+    catch {setNote("Проверка остатка и расходов не завершена. Повторите чтение.");}finally {setFundingBusy(false);}
+  };
   const submitFunding = async () => {
     if (!validFunding || fundingBusy) return;
     if (!window.confirm("Сохранить только локальное намерение пополнения? Счёт не выставляется, оплата не инициируется, деньги остаются у вас.")) return;
@@ -159,13 +167,21 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
           <p>BusinessAIOS не принимает деньги и не выставляет счёт. Способы и валюты платежа определяет площадка. Внутренний бюджет не является балансом рекламного кабинета.</p>
           {view?.funding_scopes ? <section aria-label="Локальный запрос пополнения">
             <h5>Подготовить пополнение в официальном кабинете</h5>
-            <label>Рекламный кабинет<select value={funding.account_id} onChange={e=>setFunding({...funding,account_id:e.target.value})}><option value="">Выберите кабинет</option>{connected.map(r=><option key={r.account_id} value={r.account_id}>{r.account_id}</option>)}</select></label>
+            <label>Рекламный кабинет<select value={funding.account_id} onChange={e=>{setReserveTarget("");setFunding({...funding,account_id:e.target.value});}}><option value="">Выберите кабинет</option>{connected.map(r=><option key={r.account_id} value={r.account_id}>{r.account_id}</option>)}</select></label>
             <button type="button" disabled={!funding.account_id || fundingBusy} onClick={()=>run("ad_funding_check",funding.account_id)}>Проверить аккаунт и валюту</button>
             <p>{proof ? `Подтверждена валюта кабинета: ${proof.currency}. Это не подтверждённая валюта платежа.` : "Сначала проверьте аккаунт и валюту. Платёжные возможности не подтверждены."}</p>
+            <section aria-label="Остаток и расходы выбранного кабинета">
+              <label>Желаемый остаток в минимальных единицах (необязательно)<input value={reserveTarget} inputMode="numeric" onChange={e=>setReserveTarget(e.target.value)}/></label>
+              <button type="button" disabled={!proof || fundingBusy || reserveTarget && (!/^\d+$/.test(reserveTarget) || !Number.isSafeInteger(Number(reserveTarget)) || Number(reserveTarget)<=0 || Number(reserveTarget)>1e12)} onClick={assess}>Проверить остаток и расходы</button>
+              {assessment && fresh(assessment) ? <><p>Общий счёт: {assessment.balance_minor} мин. ед. {assessment.currency}, наблюдение {assessment.observed_at}.</p>
+                <p>Наблюдаемые расходы всего кабинета за {assessment.period_start} — {assessment.period_end}: {assessment.spend_micros} микроед. {assessment.currency} (с НДС).</p>
+                <p>{({below_owner_target:"Остаток ниже вашей цели.",target_covered:"Заданный остаток покрыт на момент наблюдения.",nonpositive_observed:"Наблюдаемый остаток неположительный; возможности овердрафта неизвестны.",target_unspecified:"Порог остатка не задан."})[assessment.readiness]} {assessment.target_minor!==null?`Заданный вами остаток: ${assessment.target_minor} мин. ед. ${assessment.currency}.`:"Целевой остаток не указан."} {assessment.recommended_minor!==null?`Разница до цели: ${assessment.recommended_minor} мин. ед. ${assessment.currency}.`:"Сумма пополнения не рекомендована."}</p>
+                <p>Это расчёт разницы до вашей цели, не прогноз расхода, счёт или подтверждённая сумма платежа. Срок исчерпания средств неизвестен.</p></> : <p>Текущая проверка баланса и расходов отсутствует, остаток до цели и срок исчерпания неизвестны.</p>}
+            </section>
             <label>Назначение запроса<select value={funding.scope} onChange={e=>setFunding({...funding,scope:e.target.value})}><option value="">Выберите бизнес, направление или продукт</option>{view.funding_scopes.map(([k,title])=><option value={k} key={k}>{title}</option>)}</select></label>
             <label>Желаемая сумма в минимальных денежных единицах<input inputMode="numeric" value={funding.amount_minor} onChange={e=>setFunding({...funding,amount_minor:e.target.value})}/></label>
             <button type="button" className="primary" disabled={!validFunding || fundingBusy} onClick={submitFunding}>Подготовить запрос пополнения</button>
-            <button type="button" className="ghost" disabled={fundingBusy} onClick={()=>{setFundingAttempt(null);setFunding({account_id:"",scope:"",amount_minor:""});}}>Новый запрос</button>
+            <button type="button" className="ghost" disabled={fundingBusy} onClick={()=>{setFundingAttempt(null);setReserveTarget("");setFunding({account_id:"",scope:"",amount_minor:""});}}>Новый запрос</button>
             <p>Назначение не создаёт отдельного счёта продукта. Пополнение подтверждается только площадкой.</p>
             {(view.funding_history||[]).map(r=><div key={r.receipt_id}><p>{r.account_id} · {r.amount_minor} мин. ед. {r.currency} · {r.selection} · {r.status} · до {r.expires_at}</p>
               {r.manual_cabinet_url==="https://direct.yandex.ru/" && fundingClock<Date.parse(r.expires_at) && fresh(view.funding_accounts?.[r.account_id]) ? <><a href={r.manual_cabinet_url} target="_blank" rel="noopener noreferrer">Открыть официальный кабинет Директа</a><p>Войдите именно в указанный логин. Сумма не передана, счёт не выставлен, зачисление не проверено. Платёж выполните непосредственно у провайдера.</p></> : <p>Переход по этому запросу недоступен: проверьте право, аккаунт, назначение или срок.</p>}</div>)}

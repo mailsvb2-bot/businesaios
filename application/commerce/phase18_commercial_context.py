@@ -13,7 +13,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from application.commerce.phase18_commercial_access import commercial_payment_projection
-from application.commerce.phase18_commercial_order import bound_fulfilment_receipt, bound_order_invoice
+from application.commerce.phase18_commercial_order import (
+    COMMERCIAL_ORDER_KINDS,
+    bound_fulfilment_receipt,
+    bound_order_invoice,
+)
 from contracts.customer import CustomerStatus
 from contracts.lead import LeadLifecycleStatus
 from contracts.messaging_event_identity import MessageDirection
@@ -26,7 +30,7 @@ CANON_PHASE18_COMMERCIAL_CONTEXT_PROJECTION = True
 class CommercialOrderSummary:
     order_id: str
     invoice_id: str
-    program_id: str
+    program_id: str | None
     offer_id: str
     amount_minor: int
     paid_minor: int
@@ -39,6 +43,8 @@ class CommercialOrderSummary:
     current_payment_eligible: bool = False
     payment_readiness_reason: str = "payment_authority_unconfigured"
     order_created_at_ms: int = 0
+    offering_id: str | None = None
+    offering_title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -90,6 +96,9 @@ class CommercialJourneyContextReader:
         if ctx.channel != "event_registration" or not ctx.customer_active:
             return
         for order in ctx.orders:
+            if order.offering_id:
+                yield dict(title=order.offering_title, amount_minor=order.amount_minor, currency=order.currency, status="unavailable")
+                continue
             parent = dict(**scope, program_id=order.program_id)
             program = self._programs.get(**parent)
             row = dict(title=program["title"], amount_minor=order.amount_minor, currency=order.currency, status="pending")
@@ -179,7 +188,7 @@ class CommercialJourneyContextReader:
         for order in self._orders.list_for_business(
             tenant_id=tenant_id, business_id=business_id,
         ):
-            if order.order_kind != "commercial_program":
+            if order.order_kind not in COMMERCIAL_ORDER_KINDS:
                 continue
             ref = self._orders.get_order_specialization(
                 order_id=order.order_id, tenant_id=tenant_id, business_id=business_id,
@@ -191,7 +200,7 @@ class CommercialJourneyContextReader:
             invoice = bound_order_invoice(self._invoices, order, ref)
             opened, verified, eligible, readiness_reason, _ = commercial_payment_projection(
                 invoices=self._invoices, checkouts=self._checkouts, paid_access=self._paid_access, order=order, invoice=invoice)
-            delivery_verified = order.lifecycle_status.value == "fulfilled" and bound_fulfilment_receipt(
+            delivery_verified = bool(ref.get("program_id")) and order.lifecycle_status.value == "fulfilled" and bound_fulfilment_receipt(
                 self._programs, ref.get("fulfilment_evidence"), tenant_id=tenant_id, business_id=business_id,
                 order_id=order.order_id, invoice_id=invoice.invoice_id, customer_id=lead.customer_id,
                 program_id=ref["program_id"],
@@ -199,7 +208,7 @@ class CommercialJourneyContextReader:
             linked_orders.append(CommercialOrderSummary(
                 order_id=order.order_id,
                 invoice_id=invoice.invoice_id,
-                program_id=str(ref["program_id"]),
+                program_id=ref.get("program_id"), offering_id=ref.get("offering_id"), offering_title=ref.get("offering_title"),
                 offer_id=str(ref["offer_id"]),
                 amount_minor=invoice.total_minor,
                 paid_minor=invoice.paid_minor,

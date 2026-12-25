@@ -5,12 +5,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from runtime.platform.business_memory.second_brain_boundary import sanitize_business_memory_payload
+from shared.types import text_or_empty as _text
 
 CANON_BUSINESS_MEMORY_POLICY = True
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 def _safe_int(value: object, *, default: int) -> int:

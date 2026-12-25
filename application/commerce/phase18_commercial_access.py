@@ -10,6 +10,8 @@ from typing import Any
 
 from application.commerce.phase18_commercial_order import (
     _KIND,
+    COMMERCIAL_ORDER_KINDS,
+    OFFERING_ORDER_KIND,
     _required,
     bound_fulfilment_receipt,
     bound_order_invoice,
@@ -35,7 +37,7 @@ def customer_order_page(purchases, checkout, paid_access, *, tenant_id, business
     scope = dict(tenant_id=tenant_id, business_id=business_id)
     matches = []
     for order in purchases.orders.list_for_business(**scope):
-        if order.order_kind != _KIND:
+        if order.order_kind not in COMMERCIAL_ORDER_KINDS:
             continue
         order, link = purchases._read(**scope, order_id=order.order_id)
         if link["customer_id"] == customer_id:
@@ -49,14 +51,17 @@ def customer_order_page(purchases, checkout, paid_access, *, tenant_id, business
         invoice = bound_order_invoice(purchases.invoices, order, link)
         _, verified, eligible, _, _ = commercial_payment_projection(
             invoices=purchases.invoices, checkouts=checkout, paid_access=paid_access, order=order, invoice=invoice)
-        program = purchases.programs.get(**scope, program_id=link["program_id"])
-        result.append(dict(title=program["title"], amount_minor=invoice.total_minor, currency=invoice.currency,
+        title = link["offering_title"] if order.order_kind == OFFERING_ORDER_KIND else purchases.programs.get(**scope, program_id=link["program_id"])["title"]
+        result.append(dict(title=title, amount_minor=invoice.total_minor, currency=invoice.currency,
                            invoice_status=invoice.status.value, order_status=order.lifecycle_status.value,
-                           verified=verified, eligible=eligible))
+                           verified=verified, eligible=eligible,
+                           **({"checkout_supported": False} if order.order_kind == OFFERING_ORDER_KIND else {})))
     return result, pages
 
 
 def commercial_payment_projection(*, invoices, checkouts, paid_access, order, invoice):
+    if order.order_kind == OFFERING_ORDER_KIND:
+        return False, False, False, "offering_payment_and_fulfilment_authority_unconfigured", None
     scope = dict(tenant_id=order.tenant_id, business_id=order.business_id, order_id=order.order_id)
     saved = checkouts._saved(**scope) if checkouts is not None else None
     proof = _checkout_payment_proof(invoices, saved, **scope, invoice_id=invoice.invoice_id,
@@ -168,7 +173,7 @@ class CanonicalPaidProgramAccess:
         _, link = self._purchases._read(
             tenant_id=tenant_id, business_id=business_id, order_id=order_id,
         )
-        if link["program_id"] != program_id or link["customer_id"] != customer_id:
+        if link.get("program_id") != program_id or link["customer_id"] != customer_id:
             return False
         return self.order_readiness(
             tenant_id=tenant_id, business_id=business_id, order_id=order_id,
@@ -189,7 +194,7 @@ class CanonicalPaidProgramAccess:
             return False
         order_scope = dict(scope, order_id=order_id)
         order, link = self._purchases._read(**order_scope)
-        if (link["program_id"] != program_id or link["customer_id"] != enrollment["customer_id"]):
+        if (link.get("program_id") != program_id or link["customer_id"] != enrollment["customer_id"]):
             raise RuntimeError("commercial_completion_order_binding_invalid")
         if not self.order_readiness(**order_scope).eligible:
             return False

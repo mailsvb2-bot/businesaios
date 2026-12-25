@@ -1,16 +1,11 @@
 from __future__ import annotations
 
-from typing import Any
 from collections.abc import Mapping
+from typing import Any
 
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_AUTONOMY_SAFETY_DECISION = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _text(value: object, *, default: str = '') -> str:

@@ -35,7 +35,7 @@ VIDEO_PROVIDER_ALLOW = frozenset({"", "yandexart_motion"})  # Russian providers 
 AD_PROVIDER_ENV = "BAI_AD_SPEND_PROVIDER_ENABLED"  # provider reads (budget snapshot): off by default
 AD_MUTATIONS_ENV = "BAI_AD_SPEND_MUTATIONS_ENABLED"  # launch / suspend / budget changes: off by default
 AD_CEILING_ENV = "BAI_AD_SPEND_CEILING_MINOR"  # absolute per-authorization ceiling; unset = no spend (fail closed)
-AD_READ_ACTIONS = frozenset({"read_account_currency", "read_account_balance", "read_campaign_cost", "read_budget", "minimum_weekly", "list_campaigns", "list_ad_groups", "ad_status"})  # P4-1/2: read-only
+AD_READ_ACTIONS = frozenset({"read_account_currency", "read_account_balance", "read_account_funding_readiness", "read_campaign_cost", "read_budget", "minimum_weekly", "list_campaigns", "list_ad_groups", "ad_status"})  # P4-1/2: read-only
 AD_MUTATING_ACTIONS = frozenset({"configure_budget", "moderate_ad", "suspend_ad", "upload_image", "publish_ad"})  # P4-1: image upload, governed publish
 
 

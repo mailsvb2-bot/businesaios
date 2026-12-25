@@ -9,14 +9,9 @@ from execution.action_catalog import classify_action_type, normalize_action_type
 from execution.autonomy_tiers import normalize_autonomy_tier
 from shared.numbers import legacy_float as _safe_float
 from shared.numbers import legacy_int as _safe_int
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_BOUNDED_AUTONOMY = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _text(value: object, *, default: str = "") -> str:

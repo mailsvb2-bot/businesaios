@@ -140,6 +140,8 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
                 if row["connected"]:
                     with suppress(PermissionError,RuntimeError,ValueError):
                         versions[row["account_id"]] = await direct.credential_version(tenant_id,business_id,row["account_id"])
+            if business_id not in dict(active_businesses(event_store,tenant_id=tenant_id)) or "owner" not in roles_for_user(event_store,tenant_id=tenant_id,user_id=str(principal.actor_id or principal.subject or ""),business_id=business_id,strict_business=True):
+                raise HTTPException(status_code=403,detail="business_owner_revoked")
             from core.llm.budget import has_durable_budget_store
             if has_durable_budget_store(event_store):
                 view.update(funding_view(event_store,CommercialScope(tenant_id,business_id,"BUSINESS"),str(principal.actor_id or principal.subject or ""),versions))

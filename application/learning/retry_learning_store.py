@@ -8,18 +8,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from shared.numbers import legacy_int as _safe_int
+from shared.types import text_or_empty as _text
+
 CANON_RETRY_LEARNING_STORE = True
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
 
 
 def _safe_key(value: object, *, fallback: str) -> str:

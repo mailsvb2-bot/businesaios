@@ -7,16 +7,10 @@ from typing import Any
 from application.capability.capability_fallback_contract import CapabilityFallbackDecision
 from application.capability.capability_matrix import CapabilityRecord
 from config.risk_evaluation_policy import DEFAULT_CAPABILITY_DIAGNOSTICS_POLICY
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_CAPABILITY_DIAGNOSTICS = True
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 @dataclass(frozen=True)

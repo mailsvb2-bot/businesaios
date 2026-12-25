@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from application.commerce.phase18_commercial_access import CanonicalPaidProgramAccess
+from application.commerce.phase18_commercial_order import OFFERING_ORDER_KIND
 from application.ontology import EventFactLifecycleWriter
 from billing.commercial_cycle_contract import InvoiceLifecycleStatus
 from billing.payment_provider_contract import PaymentCheckoutRequest
@@ -91,6 +92,8 @@ class CommercialCheckoutCoordinator:
         order, link = self._purchases._read(
             tenant_id=tenant_id, business_id=business_id, order_id=order_id,
         )
+        if order.order_kind == OFFERING_ORDER_KIND:
+            raise ValueError("offering_checkout_authority_unconfigured")
         if order.lifecycle_status is not OrderLifecycleStatus.ACTIVE:
             raise ValueError("commercial_checkout_order_not_active")
         invoice = self._purchases.bound_invoice(order, link, error="commercial_checkout_invoice_binding_invalid")

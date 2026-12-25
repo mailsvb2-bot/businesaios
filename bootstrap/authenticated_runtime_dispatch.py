@@ -14,6 +14,7 @@ from typing import Any
 from application.decisioning.authenticated_command import (
     AuthenticatedDecisionCommandBinding,
     authorize_authenticated_command,
+    verify_crm_next,
     verify_experiment_draft,
     verify_program_completion,
 )
@@ -76,6 +77,8 @@ class AuthenticatedTenantRuntimeDispatch:
             if decision.action in EXPERIMENT_DRAFT_ACTIONS:
                 verified = verify_experiment_draft(self.event_store, tenant, decision.payload["business_id"],
                     decision.payload["actor_id"], decision.payload, details, action=decision.action)
+            elif decision.action == "sales_pipeline@v1":
+                verified = verify_crm_next(self.event_store, tenant, decision.payload["business_id"], decision.payload["actor_id"], decision.payload, details)
             elif decision.action == "business_admin@v1":
                 verified = verify_program_completion(self.event_store, tenant, decision.payload["business_id"], decision.payload["actor_id"], decision.payload, details)
             else:

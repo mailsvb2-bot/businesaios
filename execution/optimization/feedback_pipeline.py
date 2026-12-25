@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 from typing import Any
-from collections.abc import Iterable, Mapping
 
 from execution.optimization.adaptation_metrics import clamp, safe_float
-
+from shared.types import text_or_empty as _text
 
 FEEDBACK_PIPELINE_SCHEMA_VERSION = 2
 
@@ -16,10 +16,6 @@ def _safe_dict(value: object) -> dict[str, Any]:
     if isinstance(value, Mapping):
         return dict(value)
     return {}
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 def _bool(value: object) -> bool:

@@ -6,6 +6,7 @@ from typing import Any
 from application.effects.effect_outcome_vocabulary import normalize_outcome_status
 from execution.business_operating_memory import project_business_memory_governance_summary
 from execution.canonical_persistence_vocabulary import canonical_run_persistence_vocabulary
+from shared.types import text_or_empty as _text
 
 CANON_GOVERNANCE_EVIDENCE_CONTRACT = True
 
@@ -21,10 +22,6 @@ def _safe_list(value: object) -> list[str]:
         return [str(item).strip() for item in value if str(item).strip()]
     text = str(value or '').strip()
     return [text] if text else []
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 def _memory_summary(summary: Mapping[str, Any] | None) -> dict[str, Any]:

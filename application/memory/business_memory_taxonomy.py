@@ -3,10 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-CANON_BUSINESS_MEMORY_TAXONOMY = True
+from shared.types import text_or_empty as _text
 
-def _text(value: object) -> str:
-    return str(value or "").strip()
+CANON_BUSINESS_MEMORY_TAXONOMY = True
 
 def _norm(value: object) -> str:
     return _text(value).casefold().replace("-", "_").replace(" ", "_")

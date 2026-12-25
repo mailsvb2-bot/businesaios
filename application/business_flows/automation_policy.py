@@ -272,7 +272,7 @@ def budget_state(event_store, tenant_id, business_id):
     raw = event_store.get_setting(tenant_id=tenant_id, key=key)
     state = json.loads(json.dumps(raw)) if raw is not None else {"revision": 0, "policies": {}, "reservations": {}}
     if not isinstance(state, dict) or type(state.get("revision")) is not int or any(
-            not isinstance(state.get(k), dict) for k in ("policies", "reservations")) or any(not isinstance(state.get(k, {}), dict) for k in ("provider_costs", "funding_proofs", "funding_intents")):
+            not isinstance(state.get(k), dict) for k in ("policies", "reservations")) or any(not isinstance(state.get(k, {}), dict) for k in ("provider_costs", "funding_proofs", "funding_intents", "funding_assessments")):
         raise SpendInvariantViolation("advertising_budget_state_invalid")
     return key, raw, state
 

@@ -365,9 +365,12 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFol
         await checkFollowup(accepted);
         return;
       }
-      const ok = resultStatus === "ok" || outcome?.ok === true;
+      const receipt = outcome?.details?.lead;
+      const verifiedNext = op === "crm_next" && resultStatus === "verified" && receipt?.lead_id === lead.lead_id &&
+        receipt.next_contact_at_ms === data.next_contact_at_ms && Number.isSafeInteger(receipt.updated_at_ms);
+      const ok = verifiedNext || op !== "crm_next" && (resultStatus === "ok" || outcome?.ok === true);
       setStatus(ok ? "Сохранено." : `Не сохранено: ${outcome?.reason || outcome?.status || "отказ"}`);
-      slot.current = null;
+      if (op !== "crm_next" || ok) slot.current = null;
       if (ok) onDone();
     } catch (reason) {
       if (!mounted.current) return;
@@ -473,6 +476,8 @@ export function CommercialSalesWorkspace({
   const [leads, setLeads] = useState([]);
   const [leadWork, setLeadWork] = useState(null);
   const [programs, setPrograms] = useState([]);
+  const [offerings, setOfferings] = useState([]);
+  const [offeringsUnavailable, setOfferingsUnavailable] = useState(false);
   const [selectedLead, setSelectedLead] = useState("");
   const [selectedProgram, setSelectedProgram] = useState("");
   const [selectedOffer, setSelectedOffer] = useState("");
@@ -504,10 +509,11 @@ export function CommercialSalesWorkspace({
     setBusy(true);
     setError("");
     try {
-      const [data, leadResponse, programResponse] = await Promise.all([
+      const [data, leadResponse, programResponse, serviceResponse] = await Promise.all([
         getJson(endpoint + "/orders", auth),
         getJson(endpoint + "/leads", auth),
-        getJson(apiBase.replace(/\/$/, "") + "/business-workspace/programs", auth),
+        getJson(apiBase.replace(/\/$/, "") + "/business-workspace/programs", auth).catch(() => null),
+        getJson(endpoint + "/services", auth).catch(() => null),
       ]);
       if (!isCurrent()) return;
       if (!Array.isArray(data?.orders) || !data.orders.every(receiptIsOrder)) {
@@ -518,13 +524,16 @@ export function CommercialSalesWorkspace({
             !lead.conversation_id || !lead.channel)) {
         throw new Error("Некорректная история обращений");
       }
-      if (!Array.isArray(programResponse?.programs)) {
-        throw new Error("Каталог программ недоступен");
-      }
+      const serviceReady = serviceResponse?.tenant_id === tenantId && serviceResponse?.business_id === businessId && Array.isArray(serviceResponse.offerings);
+      if (!Array.isArray(programResponse?.programs) && !serviceReady) throw new Error("Каталог предложений недоступен");
+      setOfferingsUnavailable(!serviceReady);
+      setOfferings(serviceReady ? serviceResponse.offerings.filter(o => o?.id && o.quote?.offering_id === o.id &&
+        o.quote.offer_id === o.id && Number.isSafeInteger(o.quote.amount_minor) && o.quote.amount_minor > 0 &&
+        o.quote.currency === "RUB" && /^[a-f0-9]{64}$/.test(o.quote.fingerprint)) : []);
       setOrders(data.orders);
       setLeads(leadResponse.leads);
       setLeadWork(leadResponse.work && Array.isArray(leadResponse.work.stages) ? leadResponse.work : null);
-      setPrograms(programResponse.programs.filter((item) =>
+      setPrograms((programResponse?.programs || []).filter((item) =>
         item?.id && item.status === "active" && item.access_mode === "paid"));
       setLoaded(true);
     } catch (reason) {
@@ -536,7 +545,7 @@ export function CommercialSalesWorkspace({
     } finally {
       if (isCurrent()) setBusy(false);
     }
-  }, [apiBase, apiKey, auth, endpoint, getJson]);
+  }, [apiBase, apiKey, auth, endpoint, getJson, tenantId, businessId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -546,6 +555,7 @@ export function CommercialSalesWorkspace({
     setOrders([]);
     setLeads([]);
     setPrograms([]);
+    setOfferings([]); setOfferingsUnavailable(false);
     setSelectedLead("");
     setSelectedProgram("");
     setSelectedOffer("");
@@ -572,6 +582,12 @@ export function CommercialSalesWorkspace({
     setOffers([]);
     setSelectedOffer("");
     if (!selectedProgram || !apiKey) return () => { active = false; };
+    if (selectedProgram.startsWith("offering:")) {
+      const owned = offerings.find(item => "offering:" + item.id === selectedProgram);
+      setQuoteBusy(false);
+      if (owned) setOffers([owned.quote]);
+      return () => { active = false; };
+    }
     setQuoteBusy(true);
     getJson(endpoint + "/offers/" + encodeURIComponent(selectedProgram), auth)
       .then((result) => {
@@ -590,7 +606,7 @@ export function CommercialSalesWorkspace({
       })
       .finally(() => { if (active) setQuoteBusy(false); });
     return () => { active = false; };
-  }, [apiKey, auth, endpoint, getJson, selectedProgram]);
+  }, [apiKey, auth, endpoint, getJson, selectedProgram, offerings]);
 
   const liveLead = leads.find((lead) =>
     lead.lead_id === selectedLead && lead.lifecycle_status === "active");
@@ -598,7 +614,7 @@ export function CommercialSalesWorkspace({
   const existingOpenSale = Boolean(liveLead && quote && orders.some((order) =>
     order.lead_id === liveLead.lead_id &&
     order.customer_id === liveLead.customer_id &&
-    order.program_id === selectedProgram && order.offer_id === quote.offer_id &&
+    (quote.offering_id ? order.offering_id === quote.offering_id : order.program_id === selectedProgram) && order.offer_id === quote.offer_id &&
     order.status === "active" &&
     ["issued", "partially_paid", "paid"].includes(order.invoice_status)));
   const money = (minor, currency) => !Number.isSafeInteger(minor) ? "Сумма не подтверждена" :
@@ -653,6 +669,21 @@ export function CommercialSalesWorkspace({
           (Object.hasOwn(gross, currency) ? gross[currency] : 0) ===
           (Object.hasOwn(eligible, currency) ? eligible[currency] : 0) + (totals[currency] || 0));
     };
+    const validLeadReview = result => {
+      const rows = result.overdue_lead_review;
+      const total = Object.values(result.overdue_followup_by_stage).reduce((a,b) => a+b, 0);
+      return Array.isArray(rows) && rows.length === Math.min(total,20) &&
+        result.overdue_lead_review_limited === (total > 20) &&
+        new Set(rows.map(row => row.lead_id)).size === rows.length &&
+        rows.every(row => typeof row.lead_id === "string" && row.lead_id &&
+          ["new","contacted","qualified","offer_presented"].includes(row.stage) &&
+          Object.hasOwn(result.overdue_followup_by_stage,row.stage) &&
+          typeof row.channel === "string" && row.channel && Number.isSafeInteger(row.due_at_ms) &&
+          row.due_at_ms >= 0 && row.due_at_ms <= result.observed_at_ms &&
+          ["verified_first_party","legacy_origin_unbound","identity_conflict","lead_unavailable","message_unavailable","unavailable"].includes(row.origin_status) &&
+          Array.isArray(row.product_refs_from_orders) && row.product_refs_from_orders.every(ref => ["program","offering"].includes(ref?.kind) && typeof ref.id === "string" && ref.id) &&
+          row.review_only === true && row.outreach_authorized === false);
+    };
     try {
       const result = await getJson(endpoint + (orderId ? "/orders/" + encodeURIComponent(orderId) + "/attribution" : "/funnel-metrics"), auth);
       if (generation !== reviewGeneration.current) return;
@@ -668,7 +699,7 @@ export function CommercialSalesWorkspace({
             !Number.isSafeInteger(result.externally_verified_order_count) || !Number.isSafeInteger(result.currently_eligible_order_count) ||
             !validAmounts(result.verified_gross_captured_minor_by_currency) || !validAmounts(result.current_eligible_minor_by_currency) ||
             !Number.isSafeInteger(result.legacy_payment_provenance_unknown_order_count) || !validAmounts(result.legacy_payment_provenance_unknown_minor_by_currency) || !validAmounts(result.current_legacy_eligible_minor_by_currency) ||
-            !validAmounts(result.overdue_followup_by_stage) || !Array.isArray(result.priority_review_stages) || !validReview(result) ||
+            !validAmounts(result.overdue_followup_by_stage) || !Array.isArray(result.priority_review_stages) || !validReview(result) || !validLeadReview(result) ||
             result.net_revenue_not_computed !== true || !qualificationValid(result.buyer_qualification) ||
             !qualificationProposalsValid(result.buyer_qualification, result.tenant_id, result.business_id)) throw Error("Сервер не подтвердил показатели");
         setGrowthReview({ orderId, metrics: result });
@@ -737,11 +768,11 @@ export function CommercialSalesWorkspace({
     try {
       const response = await postJson(endpoint + "/orders", {
         lead_id: liveLead.lead_id, customer_id: liveLead.customer_id,
-        program_id: selectedProgram, offer_id: quote.offer_id,
+        ...(quote.offering_id ? {offering_id: quote.offering_id, offer_fingerprint: quote.fingerprint} : {program_id: selectedProgram, offer_id: quote.offer_id}),
         idempotency_key: pendingRequest.current.key,
       }, auth);
       if (!receiptIsOrder(response) || response.amount_minor !== quote.amount_minor ||
-          response.currency !== quote.currency || response.program_id !== selectedProgram ||
+          response.currency !== quote.currency || (quote.offering_id ? response.offering_id !== quote.offering_id || response.program_id !== null || response.paid_minor !== 0 : response.program_id !== selectedProgram) ||
           response.lead_id !== liveLead.lead_id ||
           response.customer_id !== liveLead.customer_id ||
           response.offer_id !== quote.offer_id) {
@@ -751,7 +782,7 @@ export function CommercialSalesWorkspace({
         encodeURIComponent(response.order_id), auth);
       if (!receiptIsOrder(persisted) || persisted.invoice_id !== response.invoice_id ||
           persisted.amount_minor !== response.amount_minor ||
-          persisted.currency !== response.currency) {
+          persisted.currency !== response.currency || (quote.offering_id && (persisted.offering_id !== quote.offering_id || persisted.program_id !== null || persisted.checkout_supported !== false || persisted.fulfilment_supported !== false))) {
         throw new Error("Запись счёта не подтверждена повторным чтением");
       }
       pendingRequest.current = null;
@@ -767,7 +798,7 @@ export function CommercialSalesWorkspace({
   };
 
   const startCheckout = async (order) => {
-    if (!apiKey || busy || !receiptIsOrder(order) || order.status !== "active" ||
+    if (!apiKey || busy || !receiptIsOrder(order) || order.checkout_supported === false || order.status !== "active" ||
         order.invoice_status !== "issued" || order.paid_minor !== 0) return;
     setBusy(true);
     setError("");
@@ -793,7 +824,7 @@ export function CommercialSalesWorkspace({
   };
 
   const enrollBuyer = async (order) => {
-    if (busy || !order.current_payment_eligible || !order.provider_verified) return;
+    if (busy || !order.program_id || !order.current_payment_eligible || !order.provider_verified) return;
     setBusy(true);
     setNotice("");
     setError("");
@@ -905,6 +936,17 @@ export function CommercialSalesWorkspace({
           <p>Приоритет проверки просроченных контактов: {growthReview.metrics.priority_review_stages.map(stage =>
             (STAGE_TITLE[stage] || stage) + " — " + growthReview.metrics.overdue_followup_by_stage[stage]).join("; ") || "нет просроченных назначений"}.</p>
           <small>Это очередь проверки, не доказанная причина потери. Чистая выручка, маржа и прибыль не рассчитаны.</small>
+          <div aria-label="Очередь проверки обращений">
+            <h4>Просроченные действия владельца</h4>
+            <small>Приоритет по наблюдаемому числу просрочек этапа, затем сроку. Это не прогноз покупки, не доказанная причина потери и не разрешение на сообщение.</small>
+            {growthReview.metrics.overdue_lead_review_limited && <p>Показаны первые 20 обращений.</p>}
+            {growthReview.metrics.overdue_lead_review.map(row => <article key={row.lead_id} className="timeline-row">
+              <strong>{STAGE_TITLE[row.stage]} · {row.channel}</strong>
+              <span>{row.origin_status === "verified_first_party" ? "Исходное обращение подтверждено" : "Исходное обращение не подтверждено"}; {row.product_refs_from_orders.length ? "Есть связанный заказ" : "Товар или услуга не установлены"}.</span>
+              <button type="button" className="ghost" disabled={!leads.some(lead=>lead.lead_id===row.lead_id)}
+                onClick={() => { if (focusedLead!==row.lead_id) void showLeadContext(row.lead_id); }}>Открыть обращение № {row.lead_id.slice(-8)}</button>
+            </article>)}
+          </div>
           <div aria-label="Причины блокировки коммерческого результата">
             <h4>Заказы, требующие проверки</h4>
             <small>Это наблюдаемые препятствия, а не доказанная потеря денег. Суммы — только оплаты с доступным подтверждением PSP; нет прогноза прибыли или суммы возврата.</small>
@@ -952,12 +994,13 @@ export function CommercialSalesWorkspace({
               ))}
             </select>
           </label>
-          <label>Опубликованная платная программа
+          <label>Товар, услуга или опубликованная платная программа
             <select value={selectedProgram} onChange={(event) => {
               setSelectedProgram(event.target.value);
               pendingRequest.current = null;
             }}>
-              <option value="">Выберите программу</option>
+              <option value="">Выберите предложение</option>
+              {offerings.map(item => <option key={"offering:" + item.id} value={"offering:" + item.id}>{item.title}</option>)}
               {programs.map((program) => (
                 <option key={program.id} value={program.id}>{program.title}</option>
               ))}
@@ -980,10 +1023,11 @@ export function CommercialSalesWorkspace({
           {quote ? <p>Цена в каталоге: <strong>{money(quote.amount_minor, quote.currency)}</strong></p> : null}
           {!leads.some((lead) => lead.lifecycle_status === "active") ?
             <p className="muted-text">Нет действующих обращений: сначала нужен настоящий входящий диалог.</p> : null}
-          {!programs.length ?
-            <p className="muted-text">Нет опубликованных платных программ.</p> : null}
+          {!programs.length && !offerings.length ?
+            <p className="muted-text">Нет предложений с подтверждённой стоимостью.</p> : null}
+          {offeringsUnavailable ? <p className="muted-text">Каталог товаров и услуг не подтверждён; подготовка таких заказов недоступна.</p> : null}
           {selectedProgram && !quoteBusy && !offers.length ?
-            <p className="muted-text">Для программы не найдено ни одного разрешённого предложения.</p> : null}
+            <p className="muted-text">Для выбранного товара, услуги или программы не найдено разрешённой цены.</p> : null}
           {existingOpenSale ? <p className="muted-text">Для этого клиента и предложения уже есть
             активный заказ. Откройте существующий счёт вместо создания дубликата.</p> : null}
           <button type="submit" disabled={busy || quoteBusy || !liveLead || !quote || existingOpenSale}>
@@ -1042,7 +1086,7 @@ export function CommercialSalesWorkspace({
               <small> Клиент: {lead.customer_id} · Диалог: {lead.conversation_id}</small>
               {leadWork && lead.lifecycle_status === "active" && focusedLead === lead.lead_id ? (
                 <LeadWorkControls lead={lead} work={leadWork} apiBase={apiBase} auth={auth} postJson={postJson}
-                  onDone={() => void refresh()} findFollowupApproval={findFollowupApproval} />
+                  onDone={() => { ++reviewGeneration.current; setGrowthReview(null); void refresh(); }} findFollowupApproval={findFollowupApproval} />
               ) : null}
               {focusedLead === lead.lead_id && leadContextError ? (
                 <div className="error-box inline-error" role="alert">{leadContextError}</div>
@@ -1098,7 +1142,7 @@ export function CommercialSalesWorkspace({
                 <div className="recovery-box">
                   <p><strong>Заказ:</strong> {order.order_id}</p>
                   <p><strong>Счёт:</strong> {order.invoice_id}</p>
-                  <p><strong>Предложение:</strong> {order.offer_id}</p>
+                  <p><strong>Предложение:</strong> {order.offering_title || order.offer_id}</p>
                   <p><strong>Учтено в Billing:</strong> {money(order.paid_minor, order.currency)}</p>
                   <div aria-label="Доказательства коммерческого результата">
                     <button type="button" className="ghost" disabled={busy || growthReview?.pending} onClick={() => void reviewGrowth(order.order_id)}>Проверить атрибуцию</button>
@@ -1131,7 +1175,8 @@ export function CommercialSalesWorkspace({
                       {order.story.counts_as_revenue ? null : <small>Актуальное поступление не подтверждено. Чистая выручка и прибыль здесь не рассчитаны.</small>}
                     </div>
                   ) : null}
-                  {order.status === "active" && order.invoice_status === "issued" && order.paid_minor === 0 ? (
+                  {order.checkout_supported === false ? <p className="muted-text">Оплата и исполнение пока не подключены для этого предложения. Счёт не означает подтверждённую продажу.</p> : null}
+                  {order.checkout_supported !== false && order.status === "active" && order.invoice_status === "issued" && order.paid_minor === 0 ? (
                     <button type="button" className="ghost" disabled={busy}
                       onClick={() => void startCheckout(order)}>Получить ссылку PSP</button>
                   ) : null}
@@ -1148,7 +1193,7 @@ export function CommercialSalesWorkspace({
                     <button type="button" className="ghost" disabled={busy}
                       onClick={() => void reconcilePayment(order)}>Сверить платёж с PSP</button>
                   ) : null}
-                  {order.provider_verified && order.current_payment_eligible && order.status === "active" &&
+                  {order.program_id && order.provider_verified && order.current_payment_eligible && order.status === "active" &&
                     leads.some(l => l.lead_id === order.lead_id && l.channel === "event_registration") ?
                     <button className="primary" type="button" disabled={busy} onClick={() => enrollBuyer(order)}>
                       Открыть участнику уроки

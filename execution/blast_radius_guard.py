@@ -9,14 +9,9 @@ from execution.action_capability_matrix import get_action_capability
 from execution.autonomy_tiers import normalize_autonomy_tier
 from shared.numbers import legacy_float as _safe_float
 from shared.numbers import legacy_int as _safe_int
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_HEADLESS_BLAST_RADIUS_GUARD = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _safe_list(value: object) -> list[Any]:

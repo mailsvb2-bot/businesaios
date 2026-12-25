@@ -1,27 +1,19 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
-from collections.abc import Iterable, Mapping
 
-from execution.error_family_classifier import ErrorFamilyClassifier
 from application.learning.failure_pattern_detector import FailureEvent
-from execution.retry_adaptation_policy import RetryAdaptationPolicy
 from application.learning.retry_learning_engine import RetryLearningEngine
 from application.learning.retry_learning_store import RetryLearningSnapshot, RetryLearningStore
-
+from execution.error_family_classifier import ErrorFamilyClassifier
+from execution.retry_adaptation_policy import RetryAdaptationPolicy
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_SELF_HEALING_RETRY = True
 _MAX_RECENT_RETRY_EVENTS = 64
 _ALLOWED_RETRY_KINDS = frozenset({"success", "recoverable", "operator_required", "non_recoverable"})
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
 
 
 def _normalize_retry_kind(value: object) -> str:

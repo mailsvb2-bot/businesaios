@@ -172,7 +172,7 @@ def build_canonical_program_commerce(*, event_store, idempotency_store, canonica
             backend=ClientOutcomePersistenceOwner.default().registry("order"),
             event_store=event_store, require_event_spine=True,
         ),
-        invoices=InvoiceRegistry(event_store=event_store, idempotency_store=idempotency_store),
+        invoices=InvoiceRegistry(event_store=event_store, idempotency_store=idempotency_store), event_store=event_store,
     )
     # Configure the *existing* checkout and Billing owners only when
     # all external money and reversal authorities are explicitly supplied

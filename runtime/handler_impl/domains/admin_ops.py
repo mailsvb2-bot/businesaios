@@ -272,7 +272,7 @@ def _bind_publication_business(body, event_store, tenant_id, *, explicit=False, 
     return True
 
 
-AD_BUDGET_OPS = frozenset({"ad_funding_check", "ad_funding_handoff", "ad_balance", "ad_budget_status", "ad_budget_set", "ad_budget_hold", "ad_budget_release", "ad_budget_sync"})
+AD_BUDGET_OPS = frozenset({"ad_funding_check", "ad_funding_handoff", "ad_funding_assess", "ad_balance", "ad_budget_status", "ad_budget_set", "ad_budget_hold", "ad_budget_release", "ad_budget_sync"})
 
 def advertising_budget_op(body, effects, env, event_store, tenant_id, op, arg, done):
     import json
@@ -311,6 +311,16 @@ def advertising_budget_op(body, effects, env, event_store, tenant_id, op, arg, d
                 if not owner() or not version:
                     raise ValueError("funding_connection_required")
                 return ad_proposals.record_funding_intent(event_store,scope,actor,selection,params,version,env.decision.decision_id,env.decision.correlation_id)
+            if op == "ad_funding_assess":
+                params = json.loads(arg)
+                ad_proposals.validate_funding_target(params)
+                out = effects.ad_provider_action(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+                    tenant_id=tenant_id,user_id=actor,action="read_account_funding_readiness",params={"business_id":business,"account_id":params["account_id"]})
+                direct = registered_ad_provider_transport(tenant_id)
+                version = _run(direct.credential_version(tenant_id,business,params["account_id"])) if direct else None
+                if not out.get("ok") or out.get("status") != "verified" or not owner() or not version:
+                    raise ValueError("funding_readiness_unverified")
+                return ad_proposals.record_funding_assessment(event_store,sg.budget_scope(event_store,tenant_id,business,"BUSINESS:"),actor,params,out["result"],version,env.decision.decision_id,env.decision.correlation_id)
             if len(arg) > 160:
                 raise ValueError("advertising_account_invalid")
             out = effects.ad_provider_action(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
@@ -355,7 +365,7 @@ def advertising_budget_op(body, effects, env, event_store, tenant_id, op, arg, d
             return {"ok": True, "status": "verified", "budget_result": result, "financial_write_authorized": False}
         return done("Локальная политика/резерв или отчёт сохранены, деньги не списаны: " + json.dumps(result, ensure_ascii=False))
     except (ValueError, KeyError, TypeError, RuntimeError, PermissionError, OSError) as exc:
-        if op in {"ad_balance","ad_funding_check","ad_funding_handoff"}:
+        if op in AD_FUNDING_READBACK_OPS:
             return {"ok":False,"status":"blocked","reason":"direct_balance_unverified" if op=="ad_balance" else "funding_handoff_blocked"}
         return {**({} if web else done(f"Бюджет не изменён: {exc}")), "ok": False, "reason": "advertising_budget_rejected"}
 
@@ -391,6 +401,11 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
         return result(False, "lead_work_disabled")
     if not business_id or not lead_idempotency_path:
         return result(False, "business_scope_required")
+    if getattr(env.decision, "policy_id", "") == "authenticated-api-command@v1":
+        from application.decisioning.authenticated_command import durable_experiment_owner
+        from contracts.action_budget import crm_next_coordinates
+        if crm_next_coordinates("sales_pipeline@v1", body) is None or not durable_experiment_owner(event_store, tenant_id, business_id, actor):
+            return result(False, "crm_next_owner_required")
     members = set(rr.team_roles_snapshot(event_store, tenant_id=tenant_id)) | {actor}
     try:
         lead_id, change = parse_lead_work(op, arg, actor=actor, members=members)

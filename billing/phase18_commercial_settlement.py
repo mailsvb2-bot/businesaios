@@ -91,6 +91,8 @@ class CommercialSettlementReconciler:
         order, link = self._purchases._read(
             tenant_id=tenant_id, business_id=business_id, order_id=order_id,
         )
+        if order.order_kind == "commercial_offering":
+            raise ValueError("offering_payment_authority_unconfigured")
         session = self._checkouts._saved(
             tenant_id=tenant_id, business_id=business_id, order_id=order_id,
         )

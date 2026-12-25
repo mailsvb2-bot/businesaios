@@ -94,7 +94,8 @@ def test_revoke_token_while_provider_reply_in_flight(direct,monkeypatch):
     assert not request(transport)["ok"]
 
 
-def test_signed_owner_http_executor_sqlite_and_revocation(tmp_path,monkeypatch,direct):
+@pytest.mark.parametrize("scenario",("funding","assessment"))
+def test_signed_owner_http_executor_sqlite_and_revocation(tmp_path,monkeypatch,direct,scenario):
     from adapters.api.fastapi.dependencies import FastAPIBootResult, FastAPIDependencyContainer
     from adapters.api.fastapi.router_adapter import create_api_router
     from application.decisioning.authenticated_command import AuthenticatedDecisionCommandBinding
@@ -119,6 +120,7 @@ def test_signed_owner_http_executor_sqlite_and_revocation(tmp_path,monkeypatch,d
     from tenancy.tenant_quota_guard import TenantQuotaGuard
     from tenancy.tenant_registry import InMemoryTenantRegistry
     monkeypatch.setenv("BUSINESAIOS_API_IDEMPOTENCY_PATH",str(tmp_path/"api-idem.sqlite3"))
+    monkeypatch.setenv("BUSINESAIOS_OPERATIONAL_BUDGET_LEDGER",str(tmp_path/"operational-budget.json"))
     monkeypatch.setenv("BAI_BUSINESS_ROLE_BINDINGS_ENABLED","1")
     transport, token_store, calls, body = direct
     path=str(tmp_path/"events.sqlite")
@@ -188,6 +190,9 @@ def test_signed_owner_http_executor_sqlite_and_revocation(tmp_path,monkeypatch,d
         def submit(id, *, h=headers, cmd=command):
             return client.post("/actions/execute",headers={**h,"X-Action-ID":id,"X-Idempotency-Key":id},json=cmd)
         import json
+        if scenario == "assessment":
+            _assert_signed_assessment(client,submit,payload,headers,foreign,monkeypatch,transport,store,path,body,grant)
+            return
         budget_url = "/business-workspace/ads/budget"
         def budget_cmd(op, args):
             return {"action_type": "business_admin@v1", "payload": {**payload, "op": op, "arg": json.dumps(args)}}
@@ -311,6 +316,83 @@ def test_signed_owner_http_executor_sqlite_and_revocation(tmp_path,monkeypatch,d
         assert result["acc"]["balance_minor"]==90170
         assert direct_balance_view(restarted,tenant_id="t2",business_id="b1",accounts=["acc"])["acc"]["state"]=="not_observed"
 
+def _assert_signed_assessment(client,submit,payload,headers,foreign,monkeypatch,transport,store,path,body,grant):
+    import json
+    def funding_command(op, arg):
+        return {"action_type":"business_admin@v1","payload":{**payload,"op":op,"arg":arg}}
+    # Strict account-wide readiness is independent of partial campaign/day costs.
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+    end=datetime.now(ZoneInfo("Europe/Moscow")).date()-timedelta(days=1)
+    days=[(end-timedelta(days=i)).isoformat() for i in range(6,-1,-1)]
+    week_text="Date\tCost\n"+"\n".join(day+"\t1000000" for day in days)+"\n"
+    assess_calls=[]
+    def assessment_reply(**kw):
+        assess_calls.append(kw)
+        if kw["url"].endswith("/clients"):
+            return SimpleNamespace(status=200,json=None,text='{"result":{"Clients":[{"Login":"acc","ClientId":42,"Currency":"RUB"}]}}')
+        if kw["url"].endswith("/reports"):
+            return SimpleNamespace(status=200,json=None,text=week_text)
+        return SimpleNamespace(status=200,json=None,text=body[0])
+    def assess(id, **changes):
+        args={"account_id":"acc","currency":"RUB","target_minor":100000,**changes}
+        return submit(id,cmd=funding_command("ad_funding_assess",json.dumps(args)))
+    with monkeypatch.context() as m:
+        m.setattr("interfaces.ads.effects_http_client.http_post",assessment_reply)
+        assert not client.get(BASE,headers=headers).json()["funding_assessments"]
+        assert assess("forged-assessment",balance_minor=0).json()["status"]=="blocked" and not assess_calls
+        full=week_text
+        week_text="Date\tCost\n"+"\n".join(day+"\t1000000" for day in days[:-1])+"\n"
+        assert assess("partial-week").json()["status"]=="blocked" and len(assess_calls)==3
+        assert not client.get(BASE,headers=headers).json()["funding_assessments"]
+        assess_calls.clear()
+        week_text=full
+        receipt=assess("full-week")
+        assert receipt.json()["status"]=="verified",receipt.text
+        assert len(assess_calls)==3 and all(c["exact_response"] for c in assess_calls)
+        request=assess_calls[-1]["data"]["params"]
+        assert request["ReportType"]=="ACCOUNT_PERFORMANCE_REPORT" and request["SelectionCriteria"]=={"DateFrom":days[0],"DateTo":days[-1]} and request["IncludeVAT"]=="YES"
+        assessment=client.get(BASE,headers=headers).json()["funding_assessments"]["acc"]
+        assert assessment["balance_minor"]=="90170" and assessment["spend_micros"]=="7000000" and assessment["target_minor"]=="100000" and assessment["recommended_minor"]=="9830"
+        assert assessment["depletion_days"] is None and assessment["readiness"]=="below_owner_target" and "credential_version" not in repr(assessment)
+        assert assess("full-week").json()==receipt.json() and len(assess_calls)==3
+        assert not client.get(BASE,headers=foreign).json().get("funding_assessments")
+        assert submit("foreign-assess",h=foreign,cmd=funding_command("ad_funding_assess",json.dumps({"account_id":"acc","currency":"RUB","target_minor":100000}))).status_code==403
+        assert assess("covered-target",target_minor=80000).json()["status"]=="verified"
+        assert client.get(BASE,headers=headers).json()["funding_assessments"]["acc"]["recommended_minor"]=="0"
+        assert assess("no-target",target_minor=None).json()["status"]=="verified"
+        assert client.get(BASE,headers=headers).json()["funding_assessments"]["acc"]["recommended_minor"] is None
+        assert assess("wrong-assessment-currency",currency="USD").json()["status"]=="blocked"
+        final_assessment=assess("final-assessment")
+        assert final_assessment.json()["status"]=="verified",final_assessment.text
+
+    from application.business_flows import automation_policy
+    from application.business_flows.ad_proposals import funding_view
+    from contracts.product_contract import CommercialScope
+    real_ts=automation_policy.ts
+    with monkeypatch.context() as m:
+        now=real_ts()+timedelta(seconds=301)
+        m.setattr(automation_policy,"ts",lambda value=None:now if value is None else real_ts(value))
+        assert not client.get(BASE,headers=headers).json()["funding_assessments"]
+    with SqliteEventStore(path) as second:
+        version=asyncio.run(transport.credential_version("t1","b1","acc"))
+        scope=CommercialScope("t1","b1","BUSINESS")
+        assert funding_view(second,scope,"owner",{"acc":version})["funding_assessments"]==client.get(BASE,headers=headers).json()["funding_assessments"]
+        assert not funding_view(second,scope,"other",{"acc":version})["funding_assessments"]
+    asyncio.run(transport.tokens.put(**KEY,token={"access_token":"replacement","expires_in":600}))
+    assert not client.get(BASE,headers=headers).json()["funding_assessments"]
+    def revoke_during_read(**kw):
+        if kw["url"].endswith("/reports"):
+            grant(False)
+        return assessment_reply(**kw)
+    with monkeypatch.context() as m:
+        m.setattr("interfaces.ads.effects_http_client.http_post",revoke_during_read)
+        before=len(assess_calls)
+        assert assess("assessment-revocation-race").json()["status"]=="blocked"
+        assert len(assess_calls)==before+3
+        assert "funding_assessments" not in client.get(BASE,headers=headers).json()
+
+
 def test_exact_response_blocks_all_redirects_and_limits_payload(monkeypatch):
     from runtime._internal import http_transport as http
 
@@ -382,3 +464,54 @@ def test_funding_concurrent_same_key_has_one_immutable_receipt(tmp_path):
     with SqliteEventStore(path) as restarted:
         history=funding_view(restarted,scope,"owner",{"acc":version})["funding_history"]
         assert len(history)==1 and history[0]["receipt_id"]==first[0] and history[0]["credited_amount_minor"] is None
+
+
+def _account_readiness_fixture(direct, monkeypatch, *, status=200, mode="exact", client_currency="RUB", rotate=False):
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    transport,store,calls,body=direct
+    end=datetime.now(ZoneInfo("Europe/Moscow")).date()-timedelta(days=1)
+    days=[(end-timedelta(days=i)).isoformat() for i in range(6,-1,-1)]
+    rows=[day+"\t1000000" for day in days]
+    if mode=="missing":
+        rows=rows[:-1]
+    elif mode=="duplicate":
+        rows[-1]=rows[0]
+    elif mode=="future":
+        rows[-1]=(end+timedelta(days=1)).isoformat()+"\t0"
+    elif mode=="negative":
+        rows[-1]=days[-1]+"\t-1"
+    elif mode=="no-rows":
+        rows=[]
+    def post(**kw):
+        calls.append(kw)
+        if kw["url"].endswith("/clients"):
+            return SimpleNamespace(status=200,json=None,text='{"result":{"Clients":[{"Login":"acc","ClientId":77,"Currency":"'+client_currency+'"}]}}')
+        if kw["url"].endswith("/reports"):
+            if rotate:
+                store.delete(**KEY)
+            return SimpleNamespace(status=status,json=None,text="Date\tCost\n"+"\n".join(rows)+"\n")
+        return SimpleNamespace(status=200,json=None,text=body[0])
+    monkeypatch.setattr("interfaces.ads.effects_http_client.http_post",post)
+    return transport, calls
+
+
+def test_exact_account_week_shared_account_identity_is_distinct_from_client(direct, monkeypatch):
+    transport,calls=_account_readiness_fixture(direct,monkeypatch)
+    out=transport(action="read_account_funding_readiness",params={"business_id":"b1","account_id":"acc"},tenant_id="t1",idempotency_key="")
+    assert out["status"]=="verified" and out["client_id"]==77 and out["provider_account_id"]==42
+    assert out["balance_minor"]==90170 and out["spend_micros"]==7000000 and len(calls)==3
+    assert all(c["exact_response"] for c in calls)
+    assert not calls[-1]["data"]["params"]["SelectionCriteria"].get("Filter")
+    assert "synthetic-balance-secret" not in repr(out)
+
+
+@pytest.mark.parametrize("status,mode,currency,rotate",[(202,"exact","RUB",False),(302,"exact","RUB",False),(500,"exact","RUB",False),
+    (200,"missing","RUB",False),(200,"duplicate","RUB",False),(200,"future","RUB",False),(200,"negative","RUB",False),(200,"no-rows","RUB",False),
+    (200,"exact","USD",False),(200,"exact","RUB",True)])
+def test_account_week_readiness_fails_closed(direct,monkeypatch,status,mode,currency,rotate):
+    transport,calls=_account_readiness_fixture(direct,monkeypatch,status=status,mode=mode,client_currency=currency,rotate=rotate)
+    out=transport(action="read_account_funding_readiness",params={"business_id":"b1","account_id":"acc"},tenant_id="t1",idempotency_key="")
+    assert not out["ok"] and "spend_micros" not in out and "balance_minor" not in out
+    assert len(calls)==(2 if currency=="USD" else 3)

@@ -1,17 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from collections.abc import Mapping
+
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_ACTION_VERIFICATION_POLICY = True
 _MODES = {"auto", "required", "not_required"}
 _NOT_REQUIRED = {"advisory", "read_only", "read-only", "readonly", "no_op", "no-op", "noop", "internal_bookkeeping", "internal-bookkeeping", "bookkeeping", "internal_execution"}
 
-
-def _text(value: object) -> str: return str(value or "").strip()
-
-def _safe_dict(value: object) -> dict[str, Any]: return dict(value) if isinstance(value, Mapping) else {}
 
 def _normalize_mode(value: object, *, default: str = "required") -> str:
     text = _text(value)

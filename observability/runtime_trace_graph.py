@@ -19,6 +19,7 @@ from observability.execution_trace_contract import (
     RuntimeEffectTraceEvent,
     TraceStage,
 )
+from shared.types import mapping_or_empty as _safe_dict
 from shared.types import utc_now as _utc_now
 
 CANON_RUNTIME_TRACE_GRAPH = True
@@ -29,10 +30,6 @@ def _norm_text(value: object | None) -> str | None:
         return None
     text = str(value).strip()
     return text or None
-
-
-def _safe_dict(value: object | None) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 @dataclass(frozen=True)

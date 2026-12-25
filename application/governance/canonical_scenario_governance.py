@@ -3,15 +3,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
+
 CANON_SCENARIO_GOVERNANCE_CONTRACT = True
-
-
-def _text(value: Any) -> str:
-    return str(value or '').strip()
-
-
-def _safe_dict(value: Any) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _safe_list(value: Any) -> list[Any]:

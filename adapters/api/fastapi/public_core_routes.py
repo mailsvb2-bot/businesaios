@@ -97,6 +97,14 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
             _, _, business = business_owner_scope(request=http_request, auth_bundle=auth_bundle, required_scope="provider_control_plane")
             if request.payload.get("channel") != "web" or request.payload.get("business_id") != business:
                 raise HTTPException(status_code=403, detail="crm_followup_business_scope_required")
+        if request.action_type == "sales_pipeline@v1" and request.payload.get("op") == "crm_next":
+            from adapters.api.fastapi.router_support import business_owner_scope
+            from application.decisioning.authenticated_command import durable_experiment_owner
+            _, tenant, business = business_owner_scope(request=http_request, auth_bundle=auth_bundle)
+            if (not durable_experiment_owner(owner_event_store, tenant, business, request_context.actor_id)
+                    or request.payload.get("user_id") != request_context.actor_id or request.payload.get("business_id") != business
+                    or request.payload.get("channel") != "web"):
+                raise HTTPException(403, "crm_next_owner_required")
         # Stand finding: a business-bound owner key could submit another business's business_id within the tenant.
         principal_business = str(request_context.metadata.get('authenticated_business_id') or '').strip()
         claimed_business = str((request.payload or {}).get('business_id') or '').strip()

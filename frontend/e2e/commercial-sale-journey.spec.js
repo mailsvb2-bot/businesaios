@@ -175,6 +175,9 @@ async function exerciseSale(page, info, finalApproval) {
     const req = route.request();
     if (req.headers()["x-api-key"] === owner.owner_session.api_key) capturedAuthorization++;
     const path = new URL(req.url()).pathname;
+    if (path.endsWith("/services") && req.method() === "GET")
+      return json(route, {tenant_id: owner.tenant_id, business_id: owner.business_id, booking_time_zone: "Europe/Moscow", offers_total: 1, slots_total: 0, booked_total: 0, slots: [],
+        offerings: [{id: "fixture-offering", title: "Универсальное предложение", format: "individual", quote: {offering_id: "fixture-offering", offer_id: "fixture-offering", catalog_id: "business_admin@v1", title: "Универсальное предложение", amount_minor: 150000, currency: "RUB", fingerprint: "a".repeat(64)}}]});
     if (path.endsWith("/qualification-experiments") && req.method() === "GET")
       return json(route, {tenant_id: owner.tenant_id, business_id: owner.business_id, experiments: forgedDraftReadback ?
         draftRows.map(row => ({...row, hypothesis: "Другая гипотеза при том же ID"})) : draftRows});
@@ -188,6 +191,9 @@ async function exerciseSale(page, info, finalApproval) {
         currently_eligible_order_count: providerSettled && !providerRefunded ? 1 : 0,
         verified_gross_captured_minor_by_currency: providerSettled && created[0]?.strict_capture_verified !== false ? {RUB: offer.amount_minor} : {},
         current_eligible_minor_by_currency: providerSettled && !providerRefunded ? {RUB: offer.amount_minor} : {},
+        observed_at_ms: 1000, overdue_lead_review_limited: false,
+        overdue_lead_review: [{lead_id: lead.lead_id, stage:"new", channel:"telegram", due_at_ms:500,
+          origin_status:"verified_first_party", product_refs_from_orders:[], review_only:true, outreach_authorized:false}],
         overdue_followup_by_stage: {new: 1}, priority_review_stages: ["new"], net_revenue_not_computed: true,
         order_review_by_blocker: reviewMalformed ? {payment_pending: {order_ids: ["impossible-order"], verified_minor_by_currency: {}}}
           : created.length && (!providerSettled || providerRefunded) ? {
@@ -236,6 +242,17 @@ async function exerciseSale(page, info, finalApproval) {
     if (path.endsWith("/orders") && req.method() === "POST") {
       const body = req.postDataJSON();
       seenKeys.push(body.idempotency_key);
+      if (body.offering_id) {
+        expect(Object.keys(body).sort()).toEqual(["customer_id", "idempotency_key", "lead_id", "offering_id", "offer_fingerprint"].sort());
+        expect(body).toMatchObject({customer_id: lead.customer_id, lead_id: lead.lead_id, offering_id: "fixture-offering", offer_fingerprint: "a".repeat(64)});
+        const saved = {order_id: "offering-order-fixture", invoice_id: "offering-invoice-fixture", customer_id: lead.customer_id,
+          lead_id: lead.lead_id, program_id: null, offering_id: body.offering_id, offering_title: "Универсальное предложение", offer_id: body.offering_id,
+          currency: "RUB", amount_minor: 150000, paid_minor: 0, invoice_status: "issued", status: "active", provider_verified: false,
+          strict_capture_verified: false, current_payment_eligible: false, checkout_supported: false, fulfilment_supported: false,
+          payment_readiness_reason: "offering_payment_and_fulfilment_authority_unconfigured"};
+        if (created.length === 1) created.push(saved);
+        return json(route, created[1]);
+      }
       expect(Object.keys(body).sort()).toEqual(
         ["customer_id", "idempotency_key", "lead_id", "offer_id", "program_id"].sort());
       expect(body.lead_id).toBe(lead.lead_id);
@@ -259,6 +276,8 @@ async function exerciseSale(page, info, finalApproval) {
       }
       return json(route, created[0]);
     }
+    if (path.endsWith("/orders/offering-order-fixture") && req.method() === "GET")
+      return json(route, created[1]);
     if (path.endsWith("/orders/order-fixture") && req.method() === "GET")
       return json(route, created[0]);
     if (path.endsWith("/orders/order-fixture/checkout") && req.method() === "POST") {
@@ -316,6 +335,7 @@ async function exerciseSale(page, info, finalApproval) {
   expect(actualBody.business_id).toBe(actualOwner.business_id);
   expect(actualBody.buyer_qualification).toMatchObject({basis: "canonical_lead_verified_capture_30d", horizon_days: 30, channels: []});
   expect(actualBody.order_review_by_blocker).toEqual({});
+  expect(actualBody.overdue_lead_review).toEqual([]);
   const salesLink = page.getByRole("link", { name: "Продажи", exact: true });
   if (await salesLink.isVisible()) await salesLink.click();
   const funnel = page.getByLabel("Воронка продаж");
@@ -436,7 +456,7 @@ async function exerciseSale(page, info, finalApproval) {
   expect(discardKeys).toHaveLength(1);
   await expect(metrics.getByText(/маржа и прибыль не рассчитаны/)).toBeVisible();
   const leadButton = panel.getByRole("button", { name: /telegram · new/ });
-  await leadButton.click();
+  await metrics.getByRole("button", {name: /Открыть обращение №/}).click();
   await expect(panel.getByRole("alert")).toContainText("единый актуальный контекст");
   await leadButton.click();
   advisoryStale = false;
@@ -489,7 +509,7 @@ async function exerciseSale(page, info, finalApproval) {
   const submit = panel.getByRole("button", { name: "Создать заказ и счёт" });
   await expect(submit).toBeDisabled();
   await panel.getByLabel("Обращение клиента").selectOption(lead.lead_id);
-  await panel.getByLabel("Опубликованная платная программа").selectOption(program.id);
+  await panel.getByLabel("Товар, услуга или опубликованная платная программа").selectOption(program.id);
   await expect(panel.getByLabel("Предложение с проверенной серверной ценой"))
     .toContainText("890");
   await panel.getByLabel("Предложение с проверенной серверной ценой")
@@ -581,6 +601,16 @@ async function exerciseSale(page, info, finalApproval) {
   await expect(panel.getByText(/Исторически получено:/)).toBeVisible();
   await expect(panel.getByText(/Режим исторической оплаты не установлен:/)).toHaveCount(0);
   expect(checkoutAttempts).toBe(2);
+  await expect(page.getByRole("heading", {name: "Предложения и записи"})).toBeVisible();
+  await panel.getByLabel("Товар, услуга или опубликованная платная программа").selectOption("offering:fixture-offering");
+  await panel.getByLabel("Предложение с проверенной серверной ценой").selectOption("fixture-offering");
+  await submit.click();
+  await expect(panel.getByRole("status")).toContainText("Заказ и счёт сохранены");
+  await expect(panel.getByText("Оплата и исполнение пока не подключены для этого предложения. Счёт не означает подтверждённую продажу.")).toBeVisible();
+  expect(created).toHaveLength(2);
+  expect(created[1].paid_minor).toBe(0);
+  expect(checkoutAttempts).toBe(2);
+  expect(reconcileAttempts).toBe(5);
   expect(capturedAuthorization).toBeGreaterThan(0);
   const leaked = await page.evaluate(() =>
     [...Object.entries(localStorage), ...Object.entries(sessionStorage)]

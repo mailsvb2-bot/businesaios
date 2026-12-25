@@ -16,26 +16,12 @@ from execution.routing.capability_quarantine import CapabilityQuarantine
 from execution.routing.capability_registry import CapabilityRegistry, CapabilityRoute
 from execution.routing.capability_router import CapabilityRouter as LowLevelCapabilityRouter
 from execution.strategy_support_policy import StrategySupportPolicy
+from shared.numbers import legacy_float as _safe_float
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_EXECUTION_CAPABILITY_ROUTER = True
 
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
-
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
 
 
 @dataclass(frozen=True)

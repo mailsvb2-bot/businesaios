@@ -167,13 +167,31 @@ def test_customer_native_order_cabinet(channel, schedule_room, tmp_path, monkeyp
                 conversation_id="own-dialog", channel=channel)
             order = purchases.prepare_purchase(**SCOPE, lead_id="lead-buyer", customer_id=customer,
                 program_id=program["id"], offer_id="course", idempotency_key="customer-order")
+            from application.business_flows import catalog
+            from application.commerce.phase18_commercial_order import priced_business_offering
+            from runtime.messaging.conversation_registry import ConversationRegistry
+
+            facts = [catalog.create_offering(catalog.replay([]), "individual | Моя услуга | Условия"),
+                     dict(step="price_set", offering="Моя услуга", amount_minor=170000, currency="RUB")]
+            for fact in facts:
+                store.append(dict(tenant_id="t", event_type="business_admin@v1", type="business_admin@v1",
+                                  user_id="owner", payload={**fact, **SCOPE}))
+            quote = priced_business_offering(facts, **SCOPE, offering_id=facts[0]["offering_id"])
+            conversation = ConversationRegistry(event_store=store, idempotency_store=claims, customer_registry=customers).ensure_ingress(
+                **SCOPE, customer_id=customer, channel=channel, route_ref="fixture-owned-dialog", contact_id=actor)
+            purchases.leads.create(**SCOPE, lead_id="lead-service", idempotency_key="lead-service", customer_id=customer,
+                conversation_id=conversation.conversation_id, channel=channel)
+            service = purchases.prepare_purchase(**SCOPE, lead_id="lead-service", customer_id=customer,
+                offering_id=quote["offering_id"], offer_fingerprint=quote["fingerprint"], idempotency_key="service-order")
             assert post("bk:orders:0").status_code == 200
             card = fx.sent[-1]
             assert "Моя покупка" in card["text"] and "ожидает оплаты" in card["text"], card
+            assert "Моя услуга" in card["text"] and "оплата недоступна" in card["text"] and "1700,00" in card["text"]
+            assert service.order_id not in card["text"]
             assert order.order_id not in card["text"] and "secret text" not in card["text"]
             for attack in ({"who": "79"}, {"business": "b2"}):
                 assert post("/my_orders", **attack).status_code == 200
-                assert "Моя покупка" not in fx.sent[-1]["text"]
+                assert "Моя покупка" not in fx.sent[-1]["text"] and "Моя услуга" not in fx.sent[-1]["text"]
             if channel == "telegram":
                 return  # Direct authenticated Telegram reply is already bound to the private sender.
             before = len(fx.sent)
