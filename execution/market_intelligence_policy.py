@@ -1,29 +1,17 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Mapping
 
 from contracts.platforms.market_intelligence_contract import SOURCE_FAMILIES, normalize_source_family
+from contracts.platforms.market_intelligence_provider_catalog import (
+    MARKET_INTELLIGENCE_ACTION_TO_FAMILY as _ALLOWED_ACTIONS,
+)
 from execution.market_intelligence_models import MarketIntelligenceIngestionRequest
-
 
 CANON_MARKET_INTELLIGENCE_POLICY = True
 
-_ALLOWED_ACTIONS: dict[str, str] = {
-    'sync_marketplace_catalog': 'marketplace',
-    'sync_ads_library': 'ads_library',
-    'sync_competitor_analytics': 'competitor_analytics',
-    'sync_search_intelligence': 'search_intelligence',
-    'sync_professional_discussions': 'professional_network',
-    'sync_content_publications': 'content_platform',
-    'sync_app_store_intelligence': 'app_store',
-    'sync_review_intelligence': 'review_platform',
-    'crawl_competitor_landing': 'landing_intelligence',
-    'sync_video_platform': 'video_platform',
-    'sync_ads_spy_intelligence': 'ads_spy',
-    'sync_newsletter_intelligence': 'newsletter_intelligence',
-}
 
 _ALLOWED_PROVIDERS: dict[str, tuple[str, ...]] = {
     'marketplace': ('amazon', 'ebay', 'etsy', 'aliexpress', 'wildberries', 'ozon', 'shopify_store', 'woocommerce_store'),
@@ -66,7 +54,21 @@ class MarketIntelligencePolicy:
         records = list(payload.get('records') or []) if isinstance(payload, Mapping) else []
         prices = [float(item.get('price')) for item in records if isinstance(item, Mapping) and item.get('price') is not None]
         ratings = [float(item.get('rating')) for item in records if isinstance(item, Mapping) and item.get('rating') is not None]
+        observation: dict[str, Any] = {}
+        if payload.get('provider') == 'github_open_products':
+            metadata = payload.get('metadata') if isinstance(payload.get('metadata'), Mapping) else {}
+            pages = metadata.get('page_metadata') or []
+            page = pages[0] if isinstance(pages, list) and pages and isinstance(pages[0], Mapping) else {}
+            observation = {
+                'evidence_kind': 'public_repository_activity',
+                'observation_replayed': metadata.get('observation_replayed') is True,
+                'observed_at': page.get('observed_at'),
+                'sample_limited': page.get('sample_limited'),
+                'matching_public_repositories': page.get('matching_public_repositories'),
+                'interpretation': 'developer activity, not buyers, sales or market size',
+            }
         return {
+            **observation,
             'records_count': len(records),
             'avg_price': (sum(prices) / len(prices)) if prices else None,
             'avg_rating': (sum(ratings) / len(ratings)) if ratings else None,

@@ -1,26 +1,21 @@
 from __future__ import annotations
 
+import os
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-import os
-import uuid
 from threading import RLock
 from typing import Any
 
+from contracts.platforms.market_intelligence_contract import market_text as _text
 from governance.persistence_codec import atomic_write_json, read_json_or_default
-
 
 CANON_MARKET_INTELLIGENCE_SCHEDULE_LEASE = True
 
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
-
-
-def _text(value: object, *, default: str = "") -> str:
-    text = str(value or "").strip()
-    return text or default
 
 
 def _store_path() -> Path:

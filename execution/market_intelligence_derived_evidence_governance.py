@@ -5,12 +5,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from contracts.platforms.market_intelligence_contract import market_text as _text
+
 CANON_MARKET_INTELLIGENCE_DERIVED_EVIDENCE_GOVERNANCE = True
-
-
-def _text(value: object, *, default: str = '') -> str:
-    text = str(value or '').strip()
-    return text or default
 
 
 @dataclass(frozen=True)

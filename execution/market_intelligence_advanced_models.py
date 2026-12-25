@@ -1,21 +1,17 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
-from collections.abc import Mapping
 
+from contracts.platforms.market_intelligence_contract import market_text as _text
 
 CANON_MARKET_INTELLIGENCE_ADVANCED_MODELS = True
 
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
-
-
-def _text(value: object, *, default: str = '') -> str:
-    text = str(value or '').strip()
-    return text or default
 
 
 def _safe_dict(value: Mapping[str, Any] | None) -> dict[str, Any]:

@@ -9,6 +9,7 @@ from contracts.platforms.market_intelligence_contract import (
     MarketIntelligenceRecord,
     MarketIntelligenceTarget,
 )
+from contracts.platforms.market_intelligence_provider_catalog import FAMILY_OPERATIONS as _OPERATION_MAP
 from interfaces.common.auth_session import AuthSession
 from interfaces.common.base_connector import BaseConnector
 from interfaces.common.connector_capabilities import ConnectorCapabilities
@@ -23,20 +24,6 @@ from interfaces.common.connector_support import (
 
 CANON_MARKET_INTELLIGENCE_BASE = True
 
-_OPERATION_MAP = {
-    "marketplace": ["sync_catalog", "fetch_listing", "fetch_reviews", "fetch_pricing", "fetch_images"],
-    "ads_library": ["sync_ads", "fetch_creative", "fetch_landing_url", "fetch_engagement"],
-    "competitor_analytics": ["sync_analytics", "fetch_keywords", "fetch_top_pages", "fetch_backlinks", "fetch_ads"],
-    "search_intelligence": ["sync_search_results", "fetch_keywords", "fetch_trends", "fetch_related_queries"],
-    "professional_network": ["sync_discussions", "fetch_posts", "fetch_questions", "fetch_objections"],
-    "content_platform": ["sync_publications", "fetch_articles", "fetch_docs", "fetch_repos"],
-    "app_store": ["sync_apps", "fetch_reviews", "fetch_features", "fetch_pricing"],
-    "review_platform": ["sync_reviews", "fetch_ratings", "fetch_objections", "fetch_use_cases"],
-    "landing_intelligence": ["crawl_landing_pages", "fetch_pricing", "fetch_offers", "fetch_cta_structure"],
-    "video_platform": ["sync_videos", "fetch_transcript", "fetch_metadata", "fetch_comments"],
-    "ads_spy": ["sync_ads_spy", "fetch_creatives", "fetch_cta", "fetch_landing_url"],
-    "newsletter_intelligence": ["sync_newsletters", "fetch_editions", "fetch_offers", "fetch_cta"],
-}
 
 _EVIDENCE_FIELDS = (
     'source_family',
@@ -100,7 +87,7 @@ def _normalize_tags(value: object, *, defaults: tuple[str, ...]) -> tuple[str, .
     if isinstance(value, str):
         text = value.strip()
         return (text,) if text else defaults
-    if not isinstance(value, (list, tuple, set, frozenset)):
+    if not isinstance(value, list | tuple | set | frozenset):
         raise ValueError('record tags must be a string or sequence')
     normalized = tuple(str(item).strip() for item in value if str(item).strip())
     return normalized or defaults
@@ -295,9 +282,9 @@ class MarketIntelConnectorBase(BaseConnector):
                 payload={'provider_status': provider_status},
             )
         raw_records = normalized_raw.get('records')
-        if raw_records is not None and not isinstance(raw_records, (list, tuple)):
+        if raw_records is not None and not isinstance(raw_records, list | tuple):
             return ConnectorResult(ok=False, code='provider_contract_error', message='provider records must be a list or tuple')
-        if isinstance(raw_records, (list, tuple)) and any(not isinstance(item, Mapping) for item in raw_records):
+        if isinstance(raw_records, list | tuple) and any(not isinstance(item, Mapping) for item in raw_records):
             return ConnectorResult(ok=False, code='provider_contract_error', message='provider records must contain mappings')
         try:
             envelope = self._build_envelope_from_provider(operation=operation, target=target, payload=normalized_payload, raw=normalized_raw)
@@ -331,7 +318,7 @@ class MarketIntelConnectorBase(BaseConnector):
         if str(normalized_result.get('operation') or '').strip() != str(operation).strip():
             return ConnectorResult(ok=False, code='verification_operation_mismatch', message='operation mismatch')
         raw_records = normalized_result.get('records')
-        if not isinstance(raw_records, (list, tuple)):
+        if not isinstance(raw_records, list | tuple):
             return ConnectorResult(ok=False, code='verification_records_invalid', message='records must be a list or tuple')
         if any(not isinstance(item, Mapping) for item in raw_records):
             return ConnectorResult(ok=False, code='verification_records_invalid', message='records must contain mappings')
@@ -430,11 +417,12 @@ class MarketIntelConnectorBase(BaseConnector):
                     rating=item.get('rating'),
                     currency=_safe_text(item.get('currency')),
                     evidence=_safe_dict(item.get('evidence')),
-                    metadata={**_safe_dict(item.get('metadata')), 'source_payload': dict(item)},
+                    metadata={**_safe_dict(item.get('metadata')),
+                              **({'source_payload': dict(item)} if self.provider_key != 'github_open_products' else {})},
                     tags=_normalize_tags(item.get('tags'), defaults=(self.source_family, self.provider_key)),
                 )
             )
-        if not records:
+        if not records and self.provider_key != 'github_open_products':
             records.append(
                 MarketIntelligenceRecord(
                     source_family=self.source_family,
@@ -455,7 +443,9 @@ class MarketIntelConnectorBase(BaseConnector):
             records=tuple(records),
             cursor=_safe_text(normalized_raw.get('cursor')),
             summary={'records_count': len(records), 'provider_status': str(normalized_raw.get('status') or 'ok'), 'requested_limit': target.limit},
-            metadata={'source_payload_keys': sorted(str(key) for key in payload), 'provider_metadata': _safe_dict(normalized_raw.get('metadata'))},
+            metadata={'source_payload_keys': sorted(str(key) for key in payload), 'provider_metadata': _safe_dict(normalized_raw.get('metadata')),
+                      **({'observation_replayed': normalized_raw.get('code') == 'replay_hit',
+                          'page_metadata': _safe_list(normalized_raw.get('page_metadata'))} if self.provider_key == 'github_open_products' else {})},
         )
 
     def _to_result(

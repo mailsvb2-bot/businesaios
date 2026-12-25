@@ -1,17 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from collections.abc import Mapping
 
+from contracts.platforms.market_intelligence_contract import market_mapping as _safe_dict
 from execution.market_intelligence_models import MarketIntelligenceDatasetRow
 
-
 CANON_MARKET_INTELLIGENCE_DATASET_BUILDER = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 @dataclass(frozen=True)
@@ -39,6 +35,8 @@ class MarketIntelligenceDatasetBuilder:
                         'price': record.get('price'),
                         'rating': record.get('rating'),
                         'tags': list(record.get('tags') or []),
+                        **({'public_repository_activity': _safe_dict(record.get('evidence'))}
+                           if record.get('provider') == 'github_open_products' else {}),
                     },
                 )
             )

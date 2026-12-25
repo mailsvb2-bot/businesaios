@@ -348,7 +348,7 @@ class EvidenceStore(Protocol):
     def get(self, *, tenant_id: str, evidence_id: str) -> EvidenceRecord | None: ...
 
     def list_for_tenant(
-        self, *, tenant_id: str, run_id: str | None = None, limit: int = 100
+        self, *, tenant_id: str, run_id: str | None = None, limit: int = 100, business_id: str | None = None, source_type: str | None = None
     ) -> tuple[EvidenceRecord, ...]: ...
 
     def delete_expired(self, *, now: datetime | None = None) -> int: ...
@@ -378,7 +378,7 @@ class InMemoryEvidenceStore:
                 return None
             return item
 
-    def list_for_tenant(self, *, tenant_id: str, run_id: str | None = None, limit: int = 100) -> tuple[EvidenceRecord, ...]:
+    def list_for_tenant(self, *, tenant_id: str, run_id: str | None = None, limit: int = 100, business_id: str | None = None, source_type: str | None = None) -> tuple[EvidenceRecord, ...]:
         normalized_tenant = _require_evidence_tenant_id(tenant_id)
         normalized_run_id = None if run_id is None else str(run_id).strip()
         with self._lock:
@@ -386,6 +386,7 @@ class InMemoryEvidenceStore:
                 item
                 for item in self._items.values()
                 if item.tenant_id == normalized_tenant and (normalized_run_id is None or item.run_id == normalized_run_id)
+                and (business_id is None or item.business_id == business_id) and (source_type is None or item.source_type == source_type)
             ]
         items.sort(key=lambda item: (item.created_at, item.evidence_id), reverse=True)
         return tuple(items[: max(1, int(limit))])
@@ -455,13 +456,14 @@ class SqliteEvidenceStore:
             )
         return None if row is None else EvidenceRecord.from_row(dict(row))
 
-    def list_for_tenant(self, *, tenant_id: str, run_id: str | None = None, limit: int = 100) -> tuple[EvidenceRecord, ...]:
+    def list_for_tenant(self, *, tenant_id: str, run_id: str | None = None, limit: int = 100, business_id: str | None = None, source_type: str | None = None) -> tuple[EvidenceRecord, ...]:
         tenant = _require_evidence_tenant_id(tenant_id)
         params: list[object] = [tenant]
         sql = "SELECT * FROM storage_evidence_log WHERE tenant_id = ?"
-        if run_id is not None:
-            sql += " AND run_id = ?"
-            params.append(str(run_id).strip())
+        for column, value in (("run_id", run_id), ("business_id", business_id), ("source_type", source_type)):
+            if value is not None:
+                sql += f" AND {column} = ?"
+                params.append(str(value).strip())
         sql += " ORDER BY created_at DESC, evidence_id DESC LIMIT ?"
         params.append(max(1, int(limit)))
         with self._session_factory.open() as session:
@@ -531,13 +533,14 @@ class PostgresEvidenceStore:
             )
         return None if row is None else EvidenceRecord.from_row(row)
 
-    def list_for_tenant(self, *, tenant_id: str, run_id: str | None = None, limit: int = 100) -> tuple[EvidenceRecord, ...]:
+    def list_for_tenant(self, *, tenant_id: str, run_id: str | None = None, limit: int = 100, business_id: str | None = None, source_type: str | None = None) -> tuple[EvidenceRecord, ...]:
         tenant = _require_evidence_tenant_id(tenant_id)
         params: list[object] = [tenant]
         sql = "SELECT * FROM storage_evidence_log WHERE tenant_id = %s"
-        if run_id is not None:
-            sql += " AND run_id = %s"
-            params.append(str(run_id).strip())
+        for column, value in (("run_id", run_id), ("business_id", business_id), ("source_type", source_type)):
+            if value is not None:
+                sql += f" AND {column} = %s"
+                params.append(str(value).strip())
         sql += " ORDER BY created_at DESC, evidence_id DESC LIMIT %s"
         params.append(max(1, int(limit)))
         with self._session_factory.open() as session:

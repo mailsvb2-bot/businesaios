@@ -25,8 +25,8 @@ ALLOWED = {
     ('execution/closed_loop_orchestrator.py', 468): 'fail_closed_cycle_audit_reraise',
     ('execution/inference_dispatch_orchestrator.py', 159): 'provider_breaker_record_then_reraise',
     ('execution/inference_dispatch_orchestrator.py', 207): 'bounded_provider_failover',
-    ('execution/market_intelligence_loop.py', 250): 'bounded_provider_retry_and_terminal_failure',
-    ('execution/market_intelligence_loop.py', 294): 'fail_closed_evidence_persistence_translation',
+    ('execution/market_intelligence_loop.py', 258): 'bounded_provider_retry_and_terminal_failure',
+    ('execution/market_intelligence_loop.py', 302): 'fail_closed_evidence_persistence_translation',
 }
 
 

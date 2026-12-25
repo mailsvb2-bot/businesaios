@@ -5,12 +5,9 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from contracts.platforms.market_intelligence_contract import market_text as _text
+
 CANON_MARKET_INTELLIGENCE_PROVIDER_CONTRACTS = True
-
-
-def _text(value: object, *, default: str = '') -> str:
-    text = str(value or '').strip()
-    return text or default
 
 
 def _tuple_text(value: object) -> tuple[str, ...]:

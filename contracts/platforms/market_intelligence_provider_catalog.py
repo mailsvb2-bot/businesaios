@@ -41,6 +41,21 @@ class ProviderCatalogEntry:
     metadata: Mapping[str, Any] | None = None
 
 
+MARKET_INTELLIGENCE_ACTION_TO_FAMILY: dict[str, str] = {
+    'sync_marketplace_catalog': 'marketplace',
+    'sync_ads_library': 'ads_library',
+    'sync_competitor_analytics': 'competitor_analytics',
+    'sync_search_intelligence': 'search_intelligence',
+    'sync_professional_discussions': 'professional_network',
+    'sync_content_publications': 'content_platform',
+    'sync_app_store_intelligence': 'app_store',
+    'sync_review_intelligence': 'review_platform',
+    'crawl_competitor_landing': 'landing_intelligence',
+    'sync_video_platform': 'video_platform',
+    'sync_ads_spy_intelligence': 'ads_spy',
+    'sync_newsletter_intelligence': 'newsletter_intelligence',
+}
+
 FAMILY_OPERATIONS: dict[str, tuple[str, ...]] = {
     "marketplace": ("sync_catalog", "fetch_listing", "fetch_reviews", "fetch_pricing", "fetch_images"),
     "ads_library": ("sync_ads", "fetch_creative", "fetch_landing_url", "fetch_engagement"),
@@ -60,6 +75,7 @@ FAMILY_OPERATIONS: dict[str, tuple[str, ...]] = {
 PROVIDER_ALIASES: dict[str, str] = {
     "meta": "facebook_ad_library",
     "google": "google_search",
+    "github": "github_open_products",
     "apple": "apple_app_store",
     "web": "public_landing_pages",
     "substack": "substack_newsletters",
@@ -100,7 +116,7 @@ PROVIDER_CATALOG: dict[str, ProviderCatalogEntry] = {
     "medium": ProviderCatalogEntry("medium", "content_platform", "sync_publications", "MI_MEDIUM_BASE_URL", "https://api.medium.example.invalid", ProviderAuthKind.NONE, compliance_classification="public_content"),
     "substack_publications": ProviderCatalogEntry("substack_publications", "content_platform", "sync_publications", "MI_SUBSTACK_PUBLICATIONS_BASE_URL", "https://api.substack-publications.example.invalid", ProviderAuthKind.NONE, compliance_classification="public_content", terms_sensitive=True),
     "notion_public_docs": ProviderCatalogEntry("notion_public_docs", "content_platform", "sync_publications", "MI_NOTION_PUBLIC_DOCS_BASE_URL", "https://api.notion-public-docs.example.invalid", ProviderAuthKind.NONE, compliance_classification="public_content"),
-    "github_open_products": ProviderCatalogEntry("github_open_products", "content_platform", "sync_publications", "MI_GITHUB_OPEN_PRODUCTS_BASE_URL", "https://api.github-open-products.example.invalid", ProviderAuthKind.BEARER_TOKEN, "GITHUB_OPEN_PRODUCTS_TOKEN", compliance_classification="public_content"),
+    "github_open_products": ProviderCatalogEntry("github_open_products", "content_platform", "sync_publications", "MI_GITHUB_OPEN_PRODUCTS_BASE_URL", "https://api.github.com", compliance_classification="public_content", metadata={"evidence_kind": "public_repository_activity", "paid": False, "public_only": True, "operations": ("sync_publications", "fetch_repos")}),
     "google_play": ProviderCatalogEntry("google_play", "app_store", "sync_apps", "MI_GOOGLE_PLAY_BASE_URL", "https://api.google-play.example.invalid", ProviderAuthKind.NONE, compliance_classification="app_store_public"),
     "app_store": ProviderCatalogEntry("app_store", "app_store", "sync_apps", "MI_APP_STORE_BASE_URL", "https://api.app-store.example.invalid", ProviderAuthKind.NONE, compliance_classification="app_store_public"),
     "apple_app_store": ProviderCatalogEntry("apple_app_store", "app_store", "sync_apps", "MI_APPLE_APP_STORE_BASE_URL", "https://api.apple-app-store.example.invalid", ProviderAuthKind.NONE, compliance_classification="app_store_public"),
@@ -142,6 +158,7 @@ def operations_for_family(source_family: str) -> tuple[str, ...]:
 __all__ = [
     "CANON_MARKET_INTELLIGENCE_PROVIDER_CATALOG",
     "FAMILY_OPERATIONS",
+    "MARKET_INTELLIGENCE_ACTION_TO_FAMILY",
     "PROVIDER_ALIASES",
     "PROVIDER_CATALOG",
     "PROVIDER_FAMILY_MAP",
