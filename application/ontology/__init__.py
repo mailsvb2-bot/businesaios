@@ -3,6 +3,7 @@ from application.ontology.event_fact_lifecycle import (
     EventFactLifecycleWriter,
     assert_canonical_event_metadata,
     canonical_event_metadata,
+    read_event_fact_rows,
 )
 
 __all__ = [
@@ -10,4 +11,5 @@ __all__ = [
     "EventFactLifecycleWriter",
     "assert_canonical_event_metadata",
     "canonical_event_metadata",
+    "read_event_fact_rows",
 ]

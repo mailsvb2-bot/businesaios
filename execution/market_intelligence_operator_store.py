@@ -299,8 +299,8 @@ class PersistentMarketIntelligenceOperatorStore:
         self._state = {
             "reviews": reviews,
             "audit_log": [dict(item) for item in audit_raw if isinstance(item, Mapping)],
-            "banlist": [list(item) for item in banlist_raw if isinstance(item, (list, tuple))],
-            "allowlist": [list(item) for item in allowlist_raw if isinstance(item, (list, tuple))],
+            "banlist": [list(item) for item in banlist_raw if isinstance(item, list | tuple)],
+            "allowlist": [list(item) for item in allowlist_raw if isinstance(item, list | tuple)],
             "next_review_seq": _positive_int(raw.get("next_review_seq", 1)),
         }
 

@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter
-from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
+from application.ontology import EventFactLifecycleWriter, read_event_fact_rows
 from contracts.opportunity import Opportunity, OpportunityLifecycleStatus, OpportunityNotFound
 from reliability.idempotency_contract import IdempotencyStore
 
@@ -26,28 +25,9 @@ class OpportunityProjector:
         self._events = event_store
 
     def _facts(self, *, tenant_id: str, business_id: str, opportunity_id: str | None = None) -> list[dict[str, object]]:
-        rows: list[dict[str, object]] = []
-        for append_order, event in enumerate(
-            self._events.iter_events(tenant_id=str(tenant_id), start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
-        ):
-            envelope = dict(event.get("payload") or {})
-            if str(envelope.get("business_id") or "") != str(business_id):
-                continue
-            fact_type = str(envelope.get("fact_type") or "")
-            entity_id = str(envelope.get("entity_id") or "")
-            if fact_type not in OPPORTUNITY_FACT_TYPES or (opportunity_id is not None and entity_id != str(opportunity_id)):
-                continue
-            rows.append({
-                "fact_id": str(event.get("event_id") or ""),
-                "fact_type": fact_type,
-                "entity_id": entity_id,
-                "event_time_ms": int(envelope.get("event_time_ms") or event.get("timestamp_ms") or 0),
-                "observed_at_ms": int(envelope.get("observed_at_ms") or event.get("timestamp_ms") or 0),
-                "append_order": append_order,
-                "payload": dict(envelope.get("payload") or {}),
-            })
-        rows.sort(key=lambda row: (row["event_time_ms"], row["observed_at_ms"], row["append_order"], row["fact_id"]))
-        return rows
+        return read_event_fact_rows(self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=OPPORTUNITY_FACT_TYPES, entity_id=opportunity_id,
+        )
 
     def get(self, *, tenant_id: str, business_id: str, opportunity_id: str) -> Opportunity:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
@@ -220,6 +200,23 @@ class OpportunityRegistry:
 
     def list_for_business(self, *, tenant_id: str, business_id: str) -> tuple[Opportunity, ...]:
         return self._projector.list_for_business(tenant_id=tenant_id, business_id=business_id)
+
+    def public_market_candidates(self, *, tenant_id: str, business_id: str) -> list[dict[str, Any]]:
+        # Research candidates are deliberately not pipeline leads or monetized forecasts.
+        rows = read_event_fact_rows(self._projector._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=frozenset({OPPORTUNITY_CREATED}), include_provenance=True,
+            source_contract=("opportunity_registry", OpportunityHistoryInvariantViolation, "opportunity source invalid"))
+        result = []
+        for row in rows:
+            provenance = row["provenance"]
+            if provenance.get("ingress") != "public_market_owner_qualification" or provenance.get("owner_confirmed") is not True:
+                continue
+            opportunity = self.get(tenant_id=tenant_id, business_id=business_id, opportunity_id=row["entity_id"])
+            if opportunity.source_kind != "public_repository_activity":
+                raise OpportunityHistoryInvariantViolation("public market opportunity source invalid")
+            result.append({"opportunity": asdict(opportunity), "source": provenance})
+        return result
+
 
 
 

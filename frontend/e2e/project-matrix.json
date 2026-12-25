@@ -73,7 +73,7 @@
       "title": "owner can quote, create and recover a canonical sale without inventing payment",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "1c918f1747abf734f124765475bb8724ff9c38d731edf152e5b7b15de18a565c"
+      "source_sha256": "5aadbe8a5f0790aff4377021412257d3537d24fd186c6240c53df504cc9a3355"
     },
     {
       "id": "platform_directory_access_review",
@@ -95,6 +95,20 @@
       "file": "customer-imported-history.spec.js",
       "proof_mode": "source_locked_execution",
       "source_sha256": "eedb8941737750d834b22c3d2acf057c0ec07afeed44ad516311334caa701167"
+    },
+    {
+      "id": "public_market_owner_observation",
+      "title": "owner reads scoped public market evidence without inventing buyer demand",
+      "file": "public-market-observation.spec.js",
+      "proof_mode": "source_locked_execution",
+      "source_sha256": "b60b0ad721efbe9dfa04fa55b0442405bb5d186dbb8bc19c1659e56bddf6889f"
+    },
+    {
+      "id": "confirmed_ad_spend_refresh_owner",
+      "title": "owner sees partial cabinet spend, rereads without spending and recovers",
+      "file": "confirmed-ad-spend-journey.spec.js",
+      "proof_mode": "source_locked_execution",
+      "source_sha256": "b5e0f4319c2ecf4ef9e3d0abf1d6f6664b94d3b95bc96e6a6125990c82cb43e9"
     }
   ]
 }

@@ -32,7 +32,7 @@ PROGRAM_SPEC = "program-publication-journey.spec.js"
 PROGRAM_SOURCE_SHA = "2ec004e092be79d1545e5fbcb6fe14267e11392604d17b014f342dd8b919cfa7"
 COMMERCIAL_TITLE = "owner can quote, create and recover a canonical sale without inventing payment"
 COMMERCIAL_SPEC = "commercial-sale-journey.spec.js"
-COMMERCIAL_SOURCE_SHA = "1c918f1747abf734f124765475bb8724ff9c38d731edf152e5b7b15de18a565c"
+COMMERCIAL_SOURCE_SHA = "5aadbe8a5f0790aff4377021412257d3537d24fd186c6240c53df504cc9a3355"
 DIRECTORY_TITLE = "platform directory search is scoped, audited and cleared on revocation"
 DIRECTORY_SPEC = "platform-directory-journey.spec.js"
 DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
@@ -42,10 +42,17 @@ RECOVERY_SOURCE_SHA = "6219759081f764609219a0b5126ac36568690cf8d1c612f8210f70936
 CUSTOMER_HISTORY_TITLE = "owner sees imported history only for the selected customer without overwriting current work"
 CUSTOMER_HISTORY_SPEC = "customer-imported-history.spec.js"
 CUSTOMER_HISTORY_SOURCE_SHA = "eedb8941737750d834b22c3d2acf057c0ec07afeed44ad516311334caa701167"
+PUBLIC_MARKET_TITLE = "owner reads scoped public market evidence without inventing buyer demand"
+PUBLIC_MARKET_SPEC = "public-market-observation.spec.js"
+PUBLIC_MARKET_SOURCE_SHA = "b60b0ad721efbe9dfa04fa55b0442405bb5d186dbb8bc19c1659e56bddf6889f"
+SPEND_TITLE = "owner sees partial cabinet spend, rereads without spending and recovers"
+SPEND_SPEC = "confirmed-ad-spend-journey.spec.js"
+SPEND_SOURCE_SHA = "b5e0f4319c2ecf4ef9e3d0abf1d6f6664b94d3b95bc96e6a6125990c82cb43e9"
 BROWSER_SCENARIOS = (
     (TITLE, SPEC), (NO_PROVIDER_TITLE, SPEC), (EVENT_TITLE, EVENT_SPEC), (SUPPORT_TITLE, SUPPORT_SPEC),
     (PROGRAM_TITLE, PROGRAM_SPEC), (COMMERCIAL_TITLE, COMMERCIAL_SPEC), (DIRECTORY_TITLE, DIRECTORY_SPEC),
     (RECOVERY_TITLE, RECOVERY_SPEC), (CUSTOMER_HISTORY_TITLE, CUSTOMER_HISTORY_SPEC),
+    (PUBLIC_MARKET_TITLE, PUBLIC_MARKET_SPEC), (SPEND_TITLE, SPEND_SPEC),
 )
 STEP_SHAPE = json.loads(Path("tests/fixtures/playwright/onboarding-step-shape.json").read_text(encoding="utf-8"))
 MATRIX = [
@@ -89,6 +96,12 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
         }, {
             "id": "customer_imported_history_selection", "title": CUSTOMER_HISTORY_TITLE, "file": CUSTOMER_HISTORY_SPEC,
             "proof_mode": "source_locked_execution", "source_sha256": CUSTOMER_HISTORY_SOURCE_SHA,
+        }, {
+            "id": "public_market_owner_observation", "title": PUBLIC_MARKET_TITLE, "file": PUBLIC_MARKET_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": PUBLIC_MARKET_SOURCE_SHA,
+        }, {
+            "id": "confirmed_ad_spend_refresh_owner", "title": SPEND_TITLE, "file": SPEND_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": SPEND_SOURCE_SHA,
         }],
     }
     assert browser_evidence.browser_project_names() == tuple(item["name"] for item in MATRIX)
@@ -112,6 +125,12 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
     customer_history_spec = Path("frontend/e2e") / CUSTOMER_HISTORY_SPEC
     assert hashlib.sha256(customer_history_spec.read_bytes()).hexdigest() == CUSTOMER_HISTORY_SOURCE_SHA
     assert f'test("{CUSTOMER_HISTORY_TITLE}"' in customer_history_spec.read_text(encoding="utf-8")
+    public_market_spec = Path("frontend/e2e") / PUBLIC_MARKET_SPEC
+    assert hashlib.sha256(public_market_spec.read_bytes()).hexdigest() == PUBLIC_MARKET_SOURCE_SHA
+    assert f'test("{PUBLIC_MARKET_TITLE}"' in public_market_spec.read_text(encoding="utf-8")
+    spend_spec = Path("frontend/e2e") / SPEND_SPEC
+    assert hashlib.sha256(spend_spec.read_bytes()).hexdigest() == SPEND_SOURCE_SHA
+    assert f'test("{SPEND_TITLE}"' in spend_spec.read_text(encoding="utf-8")
     assert 'test("support console rejects owner credentials' in operator_spec.read_text(encoding="utf-8")
     assert 'await page.getByRole("button", { name: "Взять в работу" }).click()' in operator_spec.read_text(encoding="utf-8")
     assert 'test("event landing owner journey: draft stays private' in Path("frontend/e2e/event-landing-journey.spec.js").read_text(encoding="utf-8")

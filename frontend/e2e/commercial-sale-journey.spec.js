@@ -50,6 +50,9 @@ async function exerciseSale(page, info, finalApproval) {
   const followupKeys = [];
   let approvalStatus = "requested";
   let lookupForeign = false;
+  let metricsForeign = true;
+  let qualificationMalformed = true, proposalMalformed = true;
+  let advisoryStale = true;
   const json = (route, body, status = 200) => route.fulfill({
     status, contentType: "application/json", body: JSON.stringify(body)
   });
@@ -115,12 +118,41 @@ async function exerciseSale(page, info, finalApproval) {
     const req = route.request();
     if (req.headers()["x-api-key"] === owner.owner_session.api_key) capturedAuthorization++;
     const path = new URL(req.url()).pathname;
+    if (path.endsWith("/funnel-metrics") && req.method() === "GET")
+      return json(route, { tenant_id: owner.tenant_id, business_id: metricsForeign ? "foreign" : owner.business_id,
+        lead_count: 1, order_count: created.length, externally_verified_order_count: providerSettled ? 1 : 0,
+        currently_eligible_order_count: providerSettled && !providerRefunded ? 1 : 0,
+        verified_gross_captured_minor_by_currency: providerSettled ? {RUB: offer.amount_minor} : {},
+        current_eligible_minor_by_currency: providerSettled && !providerRefunded ? {RUB: offer.amount_minor} : {},
+        overdue_followup_by_stage: {new: 1}, priority_review_stages: ["new"], net_revenue_not_computed: true,
+        buyer_qualification: { basis: "canonical_lead_verified_capture_30d", horizon_days: 30, proof_available: true, channels: [
+          { channel: "telegram", older_leads: 20, older_captures: 2, recent_leads: 10, recent_captures: 1,
+            unverified_money_leads: 0, historical_capture_rate: qualificationMalformed ? 0.9 : 0.1 },
+          { channel: "vk", older_leads: 2, older_captures: 1, recent_leads: 0, recent_captures: 0,
+            unverified_money_leads: 0, historical_capture_rate: null }
+        ], experiment_proposals: [{channel: "telegram", status: "blocked_before_execution", action_type: "create_experiment@v1",
+          blocking_reasons: ["measurement_assignment_unverified", "owner_decision_authority_required"],
+          payload: {tenant_id: owner.tenant_id, business_id: owner.business_id, experiment_id: "exp_" + "a".repeat(32),
+            subject_key: proposalMalformed ? "customer" : "lead", overlap_keys: ["lead_qualification:telegram"], audience_key: "telegram", primary_metric: "canonical_lead_verified_capture_30d", minimum_sample_size: 100, duration_days: 60,
+            name: "Проверка квалификации обращений", hypothesis: "Уточнение потребности может изменить частоту оплат.",
+            metadata: {historical_cohort_fingerprint: "a".repeat(64), sample_basis: "operational_floor_not_power_calculation"},
+            variants: [{name: "Текущий сценарий", role: "control", traffic_share: 0.5},
+              {name: "Уточнение потребности", role: "treatment", traffic_share: 0.5}]}}] } });
+    if (path.endsWith("/orders/order-fixture/attribution") && req.method() === "GET")
+      return json(route, {kind: "attribution_result", payload: {tenant_id: owner.tenant_id, business_id: owner.business_id,
+        chain: {conversion: "order-fixture"}, verified: providerSettled && !providerRefunded,
+        current_payment_eligible: providerSettled && !providerRefunded, causality_level: "correlated",
+        missing_chain: ["goal", "action", "outcome"], learning_blockers: ["goal", "action", "outcome"], learning_eligible: false }});
     if (path.endsWith("/leads") && req.method() === "GET")
       return json(route, { leads: [lead], work: { endpoint: "/actions/execute", action_type: "sales_pipeline@v1",
         tenant_id: owner.tenant_id, business_id: owner.business_id, actor_id: "owner-fixture",
         ops: ["crm_followup"], stages: [] } });
     if (path.endsWith("/leads/" + lead.lead_id + "/context"))
-      return json(route, { lead_id: lead.lead_id, context_fingerprint: "fixture", orders: [], inbound_message_count: 1 });
+      return json(route, { tenant_id: owner.tenant_id, business_id: owner.business_id, lead_id: lead.lead_id,
+        context_fingerprint: "fixture", orders: [], inbound_message_count: 1, sales_stage: "new" });
+    if (path.endsWith("/leads/" + lead.lead_id + "/funnel-advisory"))
+      return json(route, { tenant_id: owner.tenant_id, business_id: owner.business_id, lead_id: lead.lead_id,
+        context_fingerprint: advisoryStale ? "another-revision" : "fixture", advisory_only: true, derived_stage: "engaged" });
     if (path.endsWith("/offers/" + program.id) && req.method() === "GET")
       return json(route, { program_id: program.id, offers: [offer] });
     if (path.endsWith("/orders") && req.method() === "GET")
@@ -182,7 +214,16 @@ async function exerciseSale(page, info, finalApproval) {
     return json(route, { detail: "fixture_unhandled_route" }, 404);
   });
   await page.getByRole("button", { name: /Создать мой ClientPlatform/ }).click();
-  await ownerReady;
+  const actualOwner = await ownerReady;
+  // Playwright APIRequestContext bypasses the page's provider fixture routes.
+  const actual = await page.request.get("/api/business-workspace/commercial/funnel-metrics", {
+    headers: {"X-API-Key": actualOwner.owner_session.api_key}
+  });
+  expect(actual.status()).toBe(200);
+  const actualBody = await actual.json();
+  expect(actualBody.tenant_id).toBe(actualOwner.tenant_id);
+  expect(actualBody.business_id).toBe(actualOwner.business_id);
+  expect(actualBody.buyer_qualification).toMatchObject({basis: "canonical_lead_verified_capture_30d", horizon_days: 30, channels: []});
   const salesLink = page.getByRole("link", { name: "Продажи", exact: true });
   if (await salesLink.isVisible()) await salesLink.click();
   const funnel = page.getByLabel("Воронка продаж");
@@ -194,8 +235,35 @@ async function exerciseSale(page, info, finalApproval) {
   const panel = page.getByRole("region", { name: "Заказы и платежи" });
   await expect(panel.getByLabel("Обращение клиента").locator("option", { hasText: lead.customer_id })).toHaveCount(1);
   await panel.getByRole("button", { name: "Обновить" }).click();
+  const metrics = panel.getByLabel("Подтверждённые коммерческие показатели");
+  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+  await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
+  metricsForeign = false;
+  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+  await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
+  qualificationMalformed = false;
+  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+  await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
+  proposalMalformed = false;
+  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+  await expect(metrics.getByText("Приоритет проверки просроченных контактов: новый — 1.")).toBeVisible();
+  const qualification = metrics.getByLabel("Историческая проверка квалификации");
+  await expect(qualification.getByText("Контрольный исторический ориентир: 10%.")).toBeVisible();
+  await expect(qualification.getByText(/Данных недостаточно или история неустойчива/)).toBeVisible();
+  await expect(qualification.getByText(/не вероятность покупки конкретного клиента/)).toBeVisible();
+  await qualification.getByText("Проект эксперимента: telegram").click();
+  await expect(qualification.getByText(/Не запущен: требуется проверка назначения вариантов/)).toBeVisible();
+  await expect(qualification.getByText(/Текущий сценарий — 50%/)).toBeVisible();
+  await expect(qualification.getByText("Проект эксперимента: vk")).toHaveCount(0);
+  expect(followupKeys).toHaveLength(0);
+  await expect(metrics.getByText(/маржа и прибыль не рассчитаны/)).toBeVisible();
   const leadButton = panel.getByRole("button", { name: /telegram · new/ });
   await leadButton.click();
+  await expect(panel.getByRole("alert")).toContainText("единый актуальный контекст");
+  await leadButton.click();
+  advisoryStale = false;
+  await leadButton.click();
+  await expect(panel.getByText("Этап по подтверждённой истории: контакт подтверждён.")).toBeVisible();
   const work = panel.getByLabel("Работа с лидом");
   await work.getByLabel("Сообщение в исходный диалог").fill("Уточнить удобное время");
   const approve = work.getByRole("button", { name: "Запросить согласование" });
@@ -278,12 +346,24 @@ async function exerciseSale(page, info, finalApproval) {
   await expect(submit).toBeDisabled();
   await panel.getByRole("button", { name: "Обновить" }).click();
   await expect(panel.getByText("Оплата подтверждена, возврат не обнаружен")).toBeVisible();
+  const lineage = panel.getByLabel("Доказательства коммерческого результата");
+  await lineage.getByRole("button", {name: "Проверить атрибуцию"}).click();
+  await expect(lineage.getByText(/корреляция, не причинная связь/)).toBeVisible();
+  await expect(lineage.getByText(/Обучение не разрешено/)).toBeVisible();
+  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+  await expect(metrics.getByText(/Заказов с актуальной подтверждённой готовностью: 1/)).toBeVisible();
   providerRefunded = true;
   created[0].status = "fulfilled";
   await panel.getByRole("button", { name: "Сверить платёж с PSP" }).click();
   await expect(panel.getByRole("status")).toContainText("PSP подтвердил возврат");
   await expect(panel.getByText("Отмечен исполненным · Платёж возвращён или оспорен")).toBeVisible();
   await expect(panel.getByText("Оплата подтверждена, возврат не обнаружен")).toHaveCount(0);
+  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+  await expect(metrics.getByText(/Исторически подтверждённых оплат: 1/)).toBeVisible();
+  await expect(metrics.getByText(/Заказов с актуальной подтверждённой готовностью: 0/)).toBeVisible();
+  await lineage.getByRole("button", {name: "Проверить атрибуцию"}).click();
+  await expect(lineage.getByText(/Полный актуальный результат не подтверждён/)).toBeVisible();
+
   expect(reconcileAttempts).toBe(3);
   expect(checkoutAttempts).toBe(2);
   expect(capturedAuthorization).toBeGreaterThan(0);

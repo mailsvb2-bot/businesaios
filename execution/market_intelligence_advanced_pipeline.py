@@ -71,7 +71,8 @@ class MarketIntelligenceAdvancedPipeline:
         entity_kind: str = 'unknown',
         signal_kind: str | None = None,
     ) -> dict[str, Any]:
-        payload = {'tenant_id': tenant_id, 'provider': provider, 'source_family': source_family, 'limit': len(tuple(records)) if not isinstance(records, (list, tuple)) else len(records)}
+        records = tuple(records)
+        payload = {'tenant_id': tenant_id, 'provider': provider, 'source_family': source_family, 'limit': len(records)}
         if tenant_scope is not None:
             payload = self.tenant_guard.enforce(payload, tenant_scope)
         source_rows = tuple(dict(item) for item in records if isinstance(item, Mapping))
@@ -180,7 +181,7 @@ class MarketIntelligenceAdvancedPipeline:
                     strength=self._score_strength(payload),
                     freshness=0.0,
                     frequency=self._score_frequency(payload),
-                    tags=tuple(str(item).strip() for item in payload.get('tags', ()) if str(item).strip()) if isinstance(payload.get('tags'), (list, tuple, set)) else (),
+                    tags=tuple(str(item).strip() for item in payload.get('tags', ()) if str(item).strip()) if isinstance(payload.get('tags'), list | tuple | set) else (),
                     payload=payload,
                 )
             )

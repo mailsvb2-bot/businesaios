@@ -58,7 +58,7 @@ def _normalize_tags(value: object, *, provider: str, operation: str) -> tuple[st
         candidates: Iterable[object] = ()
     elif isinstance(value, str):
         candidates = (value,)
-    elif isinstance(value, Iterable) and not isinstance(value, (bytes, bytearray, Mapping)):
+    elif isinstance(value, Iterable) and not isinstance(value, bytes | bytearray | Mapping):
         candidates = value
     else:
         raise ProviderRuntimeError(

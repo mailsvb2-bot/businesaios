@@ -65,7 +65,12 @@ class MarketIntelligenceGovernance:
             raise ValueError('query exceeds governance max length')
         if scoped_request.subject_url and len(scoped_request.subject_url) > int(self.max_subject_url_length):
             raise ValueError('subject_url exceeds governance max length')
-        self._validate_metadata(scoped_request.metadata)
+        metadata = dict(scoped_request.metadata or {})
+        if 'business_id' in metadata:
+            if tenancy_scope is None or not tenancy_scope.business_id or metadata['business_id'] != tenancy_scope.business_id:
+                raise ValueError('verified business scope required')
+            metadata.pop('business_id')
+        self._validate_metadata(metadata)
         risk = self.risk_policy.assess(scoped_request)
         self.approval_gate.ensure_allowed(tenant_id=scoped_request.tenant_id, risk=risk)
         return scoped_request, risk

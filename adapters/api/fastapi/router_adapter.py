@@ -14,7 +14,9 @@ from adapters.api.fastapi.router_support import (
     build_auth_bundle,
     build_webhook_verifier,
     resolve_metrics,
-    tenant_registry_has_records,
+)
+from adapters.api.fastapi.router_support import (
+    tenant_registry_has_records as tenant_registry_has_records,
 )
 from application.business_constraint import BusinessConstraintRegistry
 from application.business_discovery.ingress import (
@@ -260,6 +262,7 @@ def create_api_router(*, application_service: object, dependency_container: Fast
             canonical_business_event_store is not None
             and dependency_container.api_idempotency_store is not None
         ):
+            from application.opportunity import OpportunityRegistry
             from runtime.state.state_snapshot_store import build_canonical_state_synthesis_engine
 
             discovery_state_engine = build_canonical_state_synthesis_engine()
@@ -270,9 +273,21 @@ def create_api_router(*, application_service: object, dependency_container: Fast
                 state_engine=discovery_state_engine,
                 idempotency_store=dependency_container.api_idempotency_store,
             )
+            from functools import lru_cache
+
+            from runtime.boot.market_intelligence_boot import build_public_market_read_loop
+
+            @lru_cache(maxsize=1)
+            def public_market_loop():
+                return build_public_market_read_loop(evidence_store=discovery_evidence_store)
+
             business_discovery_workspace = BusinessDiscoveryWorkspace(
                 ingress=discovery_owner_ingress,
                 state_engine=discovery_state_engine,
+                public_market_loop_factory=public_market_loop,
+                public_market_idempotency_store=dependency_container.api_idempotency_store,
+                opportunity_registry=OpportunityRegistry(event_store=canonical_business_event_store,
+                    idempotency_store=dependency_container.api_idempotency_store),
                 goal_registry=BusinessGoalRegistry(
                     event_store=canonical_business_event_store,
                     idempotency_store=dependency_container.api_idempotency_store,
