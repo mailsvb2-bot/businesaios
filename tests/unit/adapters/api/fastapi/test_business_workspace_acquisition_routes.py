@@ -121,3 +121,20 @@ def test_p2_promotion_launch_is_opt_in_and_apply_is_always_blocked(monkeypatch) 
     assert blocked.status_code == 409 and blocked.json()['detail']['error'] == 'promotion_apply_blocked'
     assert client.post('/business-workspace/acquisition-plan/launch',
                        json={'plan_input': payload, 'mode': 'unknown'}).status_code == 422
+
+
+
+def test_funding_capability_and_currency_projections_do_not_confuse_funding_with_currency():
+    from interfaces.ads.registry import funding_capabilities
+    assert funding_capabilities("yandex_direct") == {
+        "supported_funding_currencies": [], "supported_account_currencies": ["RUB", "BYN", "CHF", "EUR", "KZT", "TRY", "UAH", "USD"],
+        "supported_payment_methods": [], "balance_read_supported": False, "funding_api_supported": False,
+        "funding_redirect_supported": False, "funding_verification_supported": False, "billing_model": None,
+        "account_currency_read_supported": True,
+    }
+    assert not funding_capabilities("google_ads")["account_currency_read_supported"]
+    view = acquisition_routes.direct_cabinet_view([
+        {"business_id": "a", "step": "ad_cabinet_campaigns", "account_currencies": {"acc": "RUB"}, "currency_observed_at": "t1"},
+        {"business_id": "b", "step": "ad_cabinet_campaigns", "account_currencies": {"acc": "USD"}, "currency_observed_at": "t2"},
+    ], business_id="a")
+    assert view["account_currencies"] == {"acc": "RUB"} and view["currency_observed_at"] == "t1"

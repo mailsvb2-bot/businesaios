@@ -345,10 +345,12 @@ def _direct_ad_op(body, effects, env, drafts, approvals, op, arg):
         if op == "ad_targets":  # "" -> campaigns ; "account | campaign_id" -> its ad groups
             parts = [x.strip() for x in arg.split("|")] if arg.strip() else []
             if not parts:
-                rows = read("list_campaigns", {})["campaigns"]
+                out = read("list_campaigns", {})
+                rows, currencies = out["campaigns"], out.get("account_currencies", {})
                 return ("🗂 Кампании кабинета:\n" + "\n".join(f"• {r['account_id']} | {r['campaign_id']} — {r['name']} ({r['state']}/{r['status']})"
-                                                         for r in rows) + "\nГруппы: /ad_targets логин | ID кампании",
-                        {"step": "ad_cabinet_campaigns", "business_id": business, "campaigns": rows})
+                                                         for r in rows) + "\nВалюты кабинетов: " + ", ".join(f"{acc}: {cur or 'не подтверждена'}" for acc, cur in currencies.items()) + "\nГруппы: /ad_targets логин | ID кампании",
+                        {"step": "ad_cabinet_campaigns", "business_id": business, "campaigns": rows,
+                         "account_currencies": currencies, "currency_observed_at": out.get("currency_observed_at")})
             if len(parts) != 2 or not parts[1].isdecimal():
                 raise ValueError("формат: /ad_targets логин | ID кампании")
             groups = read("list_ad_groups", {"account_id": parts[0], "campaign_id": parts[1]})["ad_groups"]

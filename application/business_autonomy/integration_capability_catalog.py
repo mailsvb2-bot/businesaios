@@ -423,6 +423,21 @@ def _bridge_messaging_interaction_capabilities() -> tuple[IntegrationCapability,
 
 
 CAPABILITIES: tuple[IntegrationCapability, ...] = (
+    IntegrationCapability('acquisition.ad_account_currency_read', 'Валюта рекламного кабинета',
+        surface=CapabilitySurface.ACQUISITION, group='Paid ads billing', status=CapabilityStatus.IMPLEMENTED,
+        read_supported=True, verify_supported=True, requires_credentials=True,
+        registry_sources=('interfaces.ads.registry', 'runtime.ads.connector_wiring'),
+        owner_text='Валюта конкретного кабинета Yandex Direct подтверждается через Clients.get; пополнение этим не разрешается.',
+        next_required_step='Проверить живой кабинет с разрешённым доступом; подключить другие провайдеры.'),
+    *(IntegrationCapability(f'acquisition.ad_account_{key}', title,
+        surface=CapabilitySurface.ACQUISITION, group='Paid ads billing', status=CapabilityStatus.NOT_IMPLEMENTED,
+        requires_credentials=True, requires_budget_guard=True, risk_level='high',
+        registry_sources=('interfaces.ads.registry',),
+        owner_text='Подтверждённого финансового маршрута провайдера нет; действие недоступно.',
+        next_required_step='Подтвердить отдельное официальное API, права и финансовую политику.')
+      for key, title in (('balance_read', 'Баланс рекламного кабинета'), ('funding_quote', 'Расчёт пополнения'),
+                         ('funding_request', 'Запрос пополнения'), ('funding_verify', 'Сверка пополнения'),
+                         ('invoice_read', 'Рекламные счета'), ('billing_status', 'Статус расчётов'))),
     IntegrationCapability('acquisition.website', 'Сайт / лендинг',
         surface=CapabilitySurface.ACQUISITION, group='Owned media', status=CapabilityStatus.PARTIAL,
         provider_keys=('generic_website',),

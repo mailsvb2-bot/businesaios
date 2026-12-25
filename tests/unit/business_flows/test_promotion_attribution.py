@@ -86,3 +86,26 @@ def test_exact_scope_offering_unknown_direction_ambiguity_and_source_token():
     # Even though 'other' is outside requested report campaigns, its competing touch remains ambiguity.
     assert "ambig" not in result.won["exact"]
     assert "dup1" not in result.bookings
+
+
+def test_nested_canonical_promotion_scope_and_group_do_not_infer_membership():
+    base = {"tenant_id": "t", "business_id": "b"}
+    for kind, selection, accepted in (
+        ("BUSINESS", {}, ("one", "two", "three")),
+        ("DIRECTION", {"direction_id": "d"}, ("one", "two")),
+        ("OFFERING", {"direction_id": "d", "offering_id": "one"}, ("one",)),
+        ("OFFERING_GROUP", {"direction_id": "d", "offering_ids": ["one", "two"]}, ("one", "two")),
+    ):
+        scoped = {**base, "scope_type": kind, **selection}
+        saved = {**base, "step": "promotion_saved", "promotion_id": "campaign", "slot_id": "slot",
+                 "channel": "telegram", "source_token": "exact", "offering_id": "one", "direction_id": "d",
+                 "scope_type": kind, "commercial_scope": scoped}
+        opened = {**base, "step": "promotion_opened", "promotion_id": "campaign", "slot_id": "slot",
+                  "customer_id": "customer", "source_token": "exact", "commercial_scope": scoped}
+        touches = pa.touches([(1, saved), (2, opened)], **base)
+        assert len(touches) == 1
+        for off, direction in (("one", "d"), ("two", "d"), ("three", "other")):
+            assert pa.matching_product(touches[0], {"offering_id": off, "direction_id": direction}) == (off in accepted)
+        assert not pa.touches([(1, saved), (2, {**opened, "source_token": "forged"})], **base)
+        assert not pa.touches([(1, {**saved, "commercial_scope": {**scoped, "business_id": "foreign"}}), (2, opened)], **base)
+        assert not pa.touches([(1, saved), (2, {**opened, "commercial_scope": {**scoped, "tenant_id": "foreign"}})], **base)

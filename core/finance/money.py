@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import TypeAlias
 
 CANON_BILLING_DECIMAL_MONEY = True
@@ -12,6 +12,21 @@ RATE_QUANTUM = Decimal("0.000001")
 QUANTITY_QUANTUM = Decimal("0.000001")
 MINOR_FACTOR = Decimal("100")
 MINOR_QUANTUM = Decimal("1")
+
+# ISO 4217 List One, SIX Maintenance Agency, published 2026-09-17. N.A. units excluded.
+_CURRENCY_EXPONENTS = {code: exp for exp, codes in (
+    (0, "BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF"),
+    (2, "AED AFN ALL AMD AOA ARS AUD AWG AZN BAM BBD BDT BMD BND BOB BOV BRL BSD BTN BWP BYN BZD CAD CDF CHE CHF CHW CNY COP COU CRC CUP CVE CZK DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GTQ GYD HKD HNL HTG HUF IDR ILS INR IRR JMD KES KGS KHR KPW KYD KZT LAK LBP LKR LRD LSL MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MXV MYR MZN NAD NGN NIO NOK NPR NZD PAB PEN PGK PHP PKR PLN QAR RON RSD RUB SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TOP TRY TTD TWD TZS UAH USD USN UYU UZS VED VES WST XAD XCD XCG YER ZAR ZMW ZWG"),  # noqa: E501
+    (3, "BHD IQD JOD KWD LYD OMR TND"), (4, "CLF UYW"),
+) for code in codes.split()}
+
+
+def minor_unit_exponent(currency: str) -> int:
+    """Known current ISO minor units; this is not payment-provider acceptance."""
+    c = str(currency or "").strip().upper()
+    if c not in _CURRENCY_EXPONENTS:
+        raise ValueError("currency must be a known ISO 4217 code with minor units")
+    return _CURRENCY_EXPONENTS[c]
 
 
 def _decimal(
@@ -186,6 +201,7 @@ __all__ = [
     "from_minor_units",
     "legacy_float",
     "money_decimal",
+    "minor_unit_exponent",
     "quantity_decimal",
     "quantity_times_minor_units",
     "rate_decimal",

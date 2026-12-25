@@ -43,7 +43,7 @@ class Http:
         if service == "clients":
             if headers.get("Client-Login") is None:
                 return {"result": {"Clients": [{"Login": "acc2", "ClientId": 10}]}}
-            return {"result": {"Clients": [{"Login": "acc", "Grants": [{"Privilege": "EDIT_CAMPAIGNS", "Value": "YES"}]}]}}
+            return {"result": {"Clients": [{"Login": "acc", "ClientId": 10, "Currency": "RUB", "Grants": [{"Privilege": "EDIT_CAMPAIGNS", "Value": "YES"}]}]}}
         if service == "campaigns":
             ids = (data["params"]["SelectionCriteria"] or {}).get("Ids")
             return {"result": {"Campaigns": [{"Id": 7, "Name": "Весна", "State": "ON", "Status": "ACCEPTED"}]}} if ids in (None, [7]) else {"result": {"Campaigns": []}}
@@ -114,6 +114,7 @@ def test_full_chain_targets_creative_publish_readback(direct):
     fx = Effects()
     text, fact = _op(facts, approvals, "ad_targets", "", fx)
     assert fact["step"] == "ad_cabinet_campaigns" and fact["campaigns"][0]["campaign_id"] == "7" and "Весна" in text
+    assert fact["account_currencies"] == {"acc": "RUB"} and fact["currency_observed_at"] and "acc: RUB" in text
     _, fact = _op(facts, approvals, "ad_targets", "acc | 7", fx)
     assert fact["ad_groups"][0]["ad_group_id"] == "11"
     _, fact = _op(facts, approvals, "ad_target", "1 | acc | 7 | 11", fx)
@@ -290,3 +291,44 @@ def test_unconfirmed_provider_receipt_never_claims_publication_or_no_spend():
                                                     "provider_object_id": "109"}})
     assert record["status"] == "pending" and record["provider_object_id"] == "109"
     assert "/ad_status" in text
+
+
+
+def test_signed_owner_currency_readback_from_durable_canonical_facts(direct, tmp_path):
+    from adapters.api.fastapi.auth_dependencies import AuthDependencyBundle, CompositeAuthPolicy
+    from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
+    from entrypoints.api.security_owner_bundle import ApiSecurityOwnerBundle
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    policy = ApiKeyPolicy(store=PersistentApiKeyStore(path=tmp_path / "key.json", pepper="test-billing"))
+    def key(business, tenant="t1"):
+        return policy.issue_owner_session(tenant_id=tenant, business_id=business, subject="owner")[1]
+    auth = AuthDependencyBundle(auth_policy=CompositeAuthPolicy(api_key_policy=policy),
+        security_guard=ApiSecurityOwnerBundle.default(audit_path=tmp_path / "audit.jsonl").api_surface_guard)
+    _, fact = _op([], {}, "ad_targets", "", Effects())
+    assert fact["account_currencies"] == {"acc": "RUB"}
+    path = str(tmp_path / "facts.sqlite")
+    with SqliteEventStore(path) as store:
+        store.append_event({"tenant_id": "t1", "user_id": "owner", "source": "test-effect",
+                            "event_type": "business_admin@v1", "timestamp_ms": 1, "payload": fact})
+        store.append_event({"tenant_id": "t1", "user_id": "owner", "source": "test-effect",
+                            "event_type": "business_admin@v1", "timestamp_ms": 2, "payload": {
+                                **fact, "business_id": "b2", "account_currencies": {"acc": "USD"}}})
+    with SqliteEventStore(path) as store:
+        router, app = APIRouter(), FastAPI()
+        routes.register_business_workspace_acquisition_routes(router=router, auth_bundle=auth, event_store=store)
+        app.include_router(router)
+        client = TestClient(app, base_url="https://owner.example")
+        url = "/business-workspace/ads/yandex-direct"
+        owner, foreign = {"X-API-Key": key("b1")}, {"X-API-Key": key("b2")}
+        assert client.get(url).status_code == 401
+        before = len(direct.http.calls)
+        result = client.get(url, headers=owner).json()
+        assert result["account_currencies"] == {"acc": "RUB"}
+        assert result["currency_observed_at"] == fact["currency_observed_at"]
+        assert result["funding_capabilities"]["funding_api_supported"] is False
+        assert result["funding_capabilities"]["supported_funding_currencies"] == []
+        assert client.get(url, headers=foreign).json()["account_currencies"] == {}
+        assert len(direct.http.calls) == before  # owner GET reads receipts only, never provider
+        direct.tokens.rows.pop(("t1", "yandex_direct", "b1::acc"))
+        assert client.get(url, headers=owner).json()["account_currencies"] == {}

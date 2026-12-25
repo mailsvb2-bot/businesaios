@@ -31,6 +31,16 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         _, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         return tenant, business
 
+    def require_current_owner(principal, tenant, business):
+        from application.organization.registry import active_businesses
+        from core.admin.roles_read_model import platform_admin, roles_for_user
+        from core.users.roles import permissions_for
+
+        actor = str(getattr(principal, "actor_id", "") or getattr(principal, "subject", "") or "")
+        if (event_store is None or business not in active_businesses(event_store, tenant_id=tenant)
+                or "business_manage" not in permissions_for(is_platform_admin=platform_admin(actor), roles=roles_for_user(event_store, tenant_id=tenant, user_id=actor, business_id=business, strict_business=True))):
+            raise HTTPException(403, "commercial_scope_access_denied")
+
     @router.post("/business-workspace/commercial/advertising/creatives/prepare", tags=["business-workspace"])
     async def prepare_ad_creatives(request: Request):
         """Authenticated image/video creative variants; never generate or spend."""
@@ -63,16 +73,11 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         try:
             if "commercial_scope" in body:
                 from application.business_flows import catalog, projection
-                from application.organization.registry import active_businesses
                 from contracts.product_contract import CommercialScope
-                from core.admin.roles_read_model import platform_admin, roles_for_user
-                from core.users.roles import permissions_for
 
                 selection = CommercialScope.from_mapping(body["commercial_scope"])
-                actor = str(getattr(principal, "actor_id", "") or getattr(principal, "subject", "") or "")
-                if (event_store is None or (selection.tenant_id, selection.business_id) != (tenant, business)
-                        or business not in active_businesses(event_store, tenant_id=tenant)
-                        or "business_manage" not in permissions_for(is_platform_admin=platform_admin(actor), roles=roles_for_user(event_store, tenant_id=tenant, user_id=actor, business_id=business, strict_business=True))):
+                require_current_owner(principal, tenant, business)
+                if (selection.tenant_id, selection.business_id) != (tenant, business):
                     raise HTTPException(403, "commercial_scope_access_denied")
                 if use_ai:
                     raise ValueError("scoped_promotion_ai_not_configured")
@@ -310,7 +315,9 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
     @router.get("/business-workspace/commercial/funnel-metrics", tags=["business-workspace"])
     async def commercial_funnel_metrics(request: Request):
         """Read-only donor sales metrics from canonical Lead/Order/Invoice truth."""
-        tenant, business = scope(request)
+        principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
+        if event_store is not None:
+            require_current_owner(principal, tenant, business)
         leads = purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
         statuses: dict[str, int] = {}
         for lead in leads:
@@ -322,12 +329,21 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business)
             if order.order_kind == "commercial_program"
         ]
-        verified = [order for order in orders if order["provider_verified"]]
+        verified = {order["invoice_id"]: order for order in orders if order["provider_verified"]}.values()
         gross: dict[str, int] = {}
         for order in verified:
             currency = order["currency"]
-            gross[currency] = gross.get(currency, 0) + order["paid_minor"]
+            gross[currency] = gross.get(currency, 0) + order["amount_minor"]
+        first_party = None
+        if event_store is not None:
+            from application.business_flows import projection, promotions
+            facts = lambda event_type: projection.flow_rows(event_store, tenant_id=tenant, business_id=business, event_type=event_type, strict=True)  # noqa: E731
+            first_party = promotions.first_party_sales_report(facts("business_admin@v1"), facts("bookings@v1"), tenant_id=tenant, business_id=business)
+            require_current_owner(principal, tenant, business)
         return {
+            "first_party_attribution": first_party,
+            "provider_capture_attribution": "unassigned_without_verified_offering_and_source_binding",
+            "profit_minor": None, "roas": None,
             "tenant_id": tenant,
             "business_id": business,
             "lead_count": sum(statuses.values()),

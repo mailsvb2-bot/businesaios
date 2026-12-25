@@ -204,6 +204,23 @@ export function CommercialSalesWorkspace({
   const auth = useMemo(() => headersFor(apiKey), [apiKey]);
   const [orders, setOrders] = useState([]);
   const [reconciliation, setReconciliation] = useState(null);
+  const [report, setReport] = useState(null);
+  const [reportFilter, setReportFilter] = useState("");
+  const reportGeneration = useRef(0);
+  const loadReport = async () => {
+    const generation = ++reportGeneration.current;
+    setReport(null);
+    try {
+      const result = await getJson(endpoint + "/funnel-metrics", auth);
+      if (generation !== reportGeneration.current) return;
+      if (result?.tenant_id !== tenantId || result?.business_id !== businessId || !result.first_party_attribution?.owner_recorded_only) {
+        throw new Error("нет подтверждённого отчёта");
+      }
+      setReport(result);
+    } catch (reason) {
+      if (generation === reportGeneration.current) setReport({error: reason.message || "ошибка чтения"});
+    }
+  };
   const [leads, setLeads] = useState([]);
   const [leadWork, setLeadWork] = useState(null);
   const [programs, setPrograms] = useState([]);
@@ -269,6 +286,9 @@ export function CommercialSalesWorkspace({
 
   useEffect(() => {
     const controller = new AbortController();
+    reportGeneration.current++;
+    setReport(null);
+    setReportFilter("");
     setOrders([]);
     setLeads([]);
     setPrograms([]);
@@ -285,6 +305,7 @@ export function CommercialSalesWorkspace({
     pendingRequest.current = null;
     if (apiKey) void refresh(controller.signal);
     return () => {
+      reportGeneration.current++;
       controller.abort();
       ++refreshGeneration.current;
     };
@@ -572,6 +593,34 @@ export function CommercialSalesWorkspace({
           </button>
         </form>
       ) : null}
+      <section aria-label="Атрибуция продаж">
+        <h3>Источники продаж и потери</h3>
+        <button type="button" className="ghost" onClick={() => void loadReport()}>Проверить атрибуцию и экономику</button>
+        {report?.error ? <p role="alert">Отчёт недоступен: {report.error}</p> : report ? <>
+          <p>Платёжная система подтвердила историческое получение средств по {report.externally_verified_order_count} заказам.
+            Привязка этих оплат к рекламируемому продукту не доказана. Не считаем их прибыльными продажами.</p>
+          <p>Внутренние записи владельца, все наблюдаемые события. Они не являются подтверждением платёжной системы или рекламной конверсией.</p>
+          <label>Продукт
+            <select value={reportFilter} onChange={(e) => setReportFilter(e.target.value)}>
+              <option value="">Все учтённые продукты</option>
+              {[...new Set(report.first_party_attribution.money.map(r => r.offering_id).filter(Boolean))].map(id =>
+                <option key={id} value={id}>{id}</option>)}
+            </select>
+          </label>
+          <ul>{report.first_party_attribution.money.filter(r => !reportFilter || r.offering_id === reportFilter).map((r, i) =>
+            <li key={i}>{r.offering_id || "Продукт не определён"} · {r.direction_id || "Направление не определено"} ·
+              {{attributed: "Прямая атрибуция", cross_sell: "Перекрёстная продажа", ambiguous: "Неоднозначный источник", unattributed: "Источник не установлен"}[r.status] || r.status}
+              {r.source_campaign_id ? " · Кампания " + r.source_campaign_id : ""}
+              {r.advertised_offering_id ? " · Рекламировался " + r.advertised_offering_id : ""}
+              · Учтено {money(r.captured_minor, r.currency)} · Возвраты {money(r.refunded_minor, r.currency)}
+              · Чистая сумма учёта {money(r.net_recorded_minor, r.currency)}</li>)}</ul>
+          <ul>{report.first_party_attribution.funnels.map(r => <li key={r.promotion_id}>
+            Кампания {r.promotion_id}: открыли {r.opened}, записались {r.booked}, открыли без записи {r.opened_not_booked},
+            записались без зафиксированной оплаты {r.booked_without_recorded_payment}.
+          </li>)}</ul>
+          <p>Прибыль и ROAS: недостаточно подтверждённых данных о расходах, себестоимости, налогах и комиссиях.</p>
+        </> : null}
+      </section>
       {loaded && !leads.length ? (
         <p className="empty-state">Связанных с реальными диалогами лидов пока нет.</p>
       ) : null}

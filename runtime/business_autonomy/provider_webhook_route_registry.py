@@ -90,6 +90,8 @@ class ProviderWebhookRouteRegistry:
                         if kind == 'statuses' or echo or not message:
                             route['messaging_ingress'] = {}  # receipt/echo is never a customer message
                             native_id = digest
+                        elif whatsapp or (event.get('recipient') and str(event['recipient'].get('id') or '') == account):
+                            route['sales_account'] = account  # authenticated recipient, not a generic webhook ID
                         route.update(event_key=f'meta:{account}:{kind}:{native_id}', payload_digest=digest, topic=f'meta_{kind}')
                         routes.append(route)
         return tuple(routes)
@@ -119,6 +121,14 @@ class ProviderWebhookRouteRegistry:
             recipient = msg.get('recipient') if isinstance(msg, Mapping) else None
             if isinstance(recipient, Mapping) and recipient.get('chat_type') == 'dialog':
                 sales_account = str(recipient.get('user_id') or '')
+        elif provider.provider_key == 'line_messaging':
+            event = next(iter(raw_payload.get('events') or []), {})
+            if isinstance(event, Mapping) and isinstance(event.get('source'), Mapping) and event['source'].get('type') == 'user':
+                sales_account = str(raw_payload.get('destination') or '')
+        elif provider.provider_key == 'slack_messaging':
+            event = raw_payload.get('event')
+            if isinstance(event, Mapping) and event.get('channel_type') == 'im' and event.get('type') == 'message' and not (event.get('bot_id') or event.get('subtype')):
+                sales_account = f"{raw_payload.get('team_id')}:{raw_payload.get('api_app_id')}"
         # HTTP request IDs can change with each provider retry. For native
         # Telegram and Kakao requests use the verified event/turn identity.
         native_event_key = ''

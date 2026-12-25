@@ -43,6 +43,15 @@ CONNECTORS = {
 }
 
 
+def funding_capabilities(platform: str) -> dict[str, object]:
+    """Provider contract, not account eligibility. Direct API v5 has no funding or balance operation."""
+    return {"supported_funding_currencies": [], "supported_account_currencies": (
+        "RUB BYN CHF EUR KZT TRY UAH USD".split() if platform == "yandex_direct" else []),
+        "supported_payment_methods": [], "balance_read_supported": False, "funding_api_supported": False,
+        "funding_redirect_supported": False, "funding_verification_supported": False, "billing_model": None,
+        "account_currency_read_supported": platform == "yandex_direct"}
+
+
 def normalize_ads_platform(platform: AdsPlatform | str) -> AdsPlatform:
     if isinstance(platform, AdsPlatform):
         return platform
@@ -94,4 +103,4 @@ class AdsConnectorRegistry(Generic[TConnector]):
         return tuple(rows)
 
 
-__all__ = ['AdsConnectorRegistry', 'CONNECTORS', 'normalize_ads_platform']
+__all__ = ['AdsConnectorRegistry', 'CONNECTORS', 'funding_capabilities', 'normalize_ads_platform']

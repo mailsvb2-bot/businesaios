@@ -3,12 +3,13 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from application.business_flows.customer_timeline_sources import parse_timestamp
+from contracts.product_contract import CommercialScope
 
 CANON_PROMOTION_ATTRIBUTION = True
 Row = tuple[int | str, dict[str, Any]]
@@ -61,7 +62,18 @@ def touches(rows, *, business_id=None, tenant_id=None):
             off, direction = p.get("offering_id") or known[0], p.get("direction_id") or known[1]
             if known[0] and off != known[0] or known[1] and direction != known[1]:
                 off, direction = None, None
-            _bind(campaigns, cid, (sid, p.get("channel"), p.get("source_token"), off, direction, p.get("scope_type")))
+            selection = None
+            if "commercial_scope" in p:
+                try:
+                    selection = CommercialScope.from_mapping(p["commercial_scope"])
+                    if (selection.tenant_id, selection.business_id) != (tenant_id, business_id) or selection.scope_type != p.get("scope_type"):
+                        raise ValueError("scope mismatch")
+                    if selection.scope_type == "OFFERING" and (off, direction) != (selection.offering_id, selection.direction_id):
+                        raise ValueError("slot scope mismatch")
+                except (TypeError, ValueError):
+                    _bind(campaigns, cid, None)
+                    continue
+            _bind(campaigns, cid, (sid, p.get("channel"), p.get("source_token"), off, direction, p.get("scope_type"), selection))
         elif cid in campaigns and step in ("promotion_opened", "booked") and p.get("customer_id"):
             candidates.append((at, p))
     token_counts = Counter(binding[2] for binding in campaigns.values() if binding)
@@ -71,20 +83,38 @@ def touches(rows, *, business_id=None, tenant_id=None):
         binding = campaigns.get(cid)
         if not binding:
             continue
-        sid, channel, token, off, direction, scope = binding
+        sid, channel, token, off, direction, scope, selection = binding
         if not sid or sid != p.get("slot_id") or (sid in slots and slots[sid] is None) or not token or token_counts[token] != 1 or p.get("source_token", token) != token:
             continue
+        if selection:
+            try:
+                if p.get("source_token") != token or ("commercial_scope" in p and CommercialScope.from_mapping(p["commercial_scope"]) != selection):
+                    continue
+            except (TypeError, ValueError):
+                continue
         if p.get("offering_id") and p["offering_id"] != off or p.get("direction_id") and p["direction_id"] != direction:
             continue
         out.append(dict(customer_id=str(p["customer_id"]), campaign_id=cid, channel=channel, slot_id=sid,
                         kind="booked" if p["step"] == "booked" else "opened", at_ms=at, source_token=token,
-                        offering_id=off, direction_id=direction, scope_type=scope, business_id=business_id))
+                        offering_id=off, direction_id=direction, scope_type=scope, business_id=business_id,
+                        commercial_scope=asdict(selection) if selection else None))
     return out
 
 
 def matching_product(touch, outcome):
     if not touch.get("business_id"):
         return False
+    selection = touch.get("commercial_scope")
+    if selection:
+        selection = CommercialScope.from_mapping(selection)
+        off, direction = outcome.get("offering_id"), outcome.get("direction_id")
+        if selection.scope_type == "BUSINESS":
+            return True
+        if selection.scope_type == "DIRECTION":
+            return bool(off) and direction == selection.direction_id
+        if selection.scope_type == "OFFERING_GROUP":
+            return off in selection.offering_ids and (not selection.direction_id or direction == selection.direction_id)
+        return off == selection.offering_id and direction == selection.direction_id
     if touch.get("scope_type") == "BUSINESS" and not touch.get("offering_id") and not touch.get("direction_id"):
         return True
     return (bool(touch.get("offering_id")) and touch["offering_id"] == outcome.get("offering_id")

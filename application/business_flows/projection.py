@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from core.events.read_call import call_iter_events
 from core.events.read_model_support import best_effort_iter_events
 
 CANON_BUSINESS_FLOW_PROJECTION = True
@@ -61,17 +62,12 @@ def flow_rows(
     event_type: str,
     user_id: str | None = None,
     business_id: str | None = None,
+    strict: bool = False,
 ) -> list[tuple[int, dict[str, Any]]]:
-    """Tracked flow payloads oldest-first with their recorded ``timestamp_ms``."""
-    events = best_effort_iter_events(
-        event_store=event_store,
-        where=f"business_flows.{event_type}",
-        tenant_id=str(tenant_id),
-        event_types=(str(event_type),),
-        start_ms=0,
-        end_ms=None,
-        user_id=user_id,
-    )
+    """Tracked flow payloads oldest-first with original timestamp; strict reports cannot hide read failures."""
+    inputs = dict(tenant_id=str(tenant_id), event_types=(str(event_type),), start_ms=0, end_ms=None, user_id=user_id)
+    events = list(call_iter_events(iter_fn=event_store.iter_events, limit=None, allow_zero_arg_fallback=False, **inputs)) if strict else best_effort_iter_events(
+        event_store=event_store, where=f"business_flows.{event_type}", **inputs)
     is_sales_migration = event_type == "sales_pipeline@v1" and legacy_quarantine_enabled()
     migration = legacy_attribution([dict(ev["payload"]) for ev in events
                                     if isinstance(ev.get("payload"), dict)]) if is_sales_migration else {}

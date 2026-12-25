@@ -19,7 +19,7 @@ from typing import Any
 from interfaces.ads.base import AdsPlatform
 from interfaces.ads.oauth.authorize_builder import OAuthAuthorizeParams, build_authorize_url
 from interfaces.ads.oauth_exchange import OAuthClientConfig, YandexOAuthExchanger
-from interfaces.ads.registry import CONNECTORS
+from interfaces.ads.registry import CONNECTORS, funding_capabilities
 from reliability.idempotency_contract import IdempotencyKey, IdempotencyResolution
 from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
 
@@ -86,7 +86,7 @@ def prepare_direct_rights_requests(*, campaign_id: int, ad_group_id: int):
         if type(identifier) is not int or not 0 < identifier < 2**63:
             raise ValueError(f"direct_{label}_invalid")
     return (
-        ("clients", {"method": "get", "params": {"FieldNames": ["Login", "Grants"]}}),
+        ("clients", {"method": "get", "params": {"FieldNames": ["Login", "Grants", "Currency", "ClientId"]}}),
         ("campaigns", {"method": "get", "params": {"SelectionCriteria": {"Ids": [campaign_id]},
                                                   "FieldNames": ["Id", "State", "Status"]}}),
         ("adgroups", {"method": "get", "params": {"SelectionCriteria": {"Ids": [ad_group_id]},
@@ -104,9 +104,15 @@ def _required_direct_row(response: object, key: str):
     return rows[0]
 
 
+def _verified_currency(client: Mapping[str, Any], account_id: str) -> str | None:
+    currency, client_id = client.get("Currency"), client.get("ClientId")
+    return currency if (client.get("Login") == account_id and type(client_id) is int and client_id > 0
+                        and currency in funding_capabilities("yandex_direct")["supported_account_currencies"]) else None
+
+
 async def direct_connection_readiness(
     *, tenant_id: str, business_id: str, account_id: str,
-    campaign_id: int, ad_group_id: int, token_store: Any, read: Any, writes_enabled: bool,
+    campaign_id: int, ad_group_id: int, token_store: Any, read: Any, writes_enabled: bool, expected_currency: str | None = None,
 ) -> dict[str, Any]:
     """Prove one scoped connection, grants and campaign ownership via sealed reads."""
     key = direct_connection_key(business_id=business_id, account_id=account_id)
@@ -123,6 +129,8 @@ async def direct_connection_readiness(
                 received[endpoint] = await read(account_id=account_id, service=endpoint, request=request)
             client = _required_direct_row(received["clients"], "Clients")
             checks.append(("provider_account_matches", client.get("Login") == account_id))
+            if expected_currency is not None:
+                checks.append(("account_currency_matches", _verified_currency(client, account_id) == expected_currency))
             rights = client.get("Grants")
             checks.append(("edit_campaigns_grant", isinstance(rights, list) and any(
                 isinstance(item, Mapping) and item.get("Privilege") == "EDIT_CAMPAIGNS"
@@ -256,7 +264,7 @@ async def list_ad_connections(*, tenant_id: str, account_ids: list[str], token_s
 
 # --- P4-1b: executor publication over main's per-connection readiness (820a8584) ---------------------
 async def execute_direct_publication(*, gateway: Any, binding: Any, asset: Any, verify_approval: Any,
-                                     idempotency_store: Any, token_store: Any, send: Any, read: Any) -> dict[str, Any]:
+                                     idempotency_store: Any, token_store: Any, send: Any, read: Any, expected_currency: str) -> dict[str, Any]:
     """Executor step after DecisionCore + owner approval: readiness -> AdsWriteGateway -> Ads.add -> Ads.get.
 
     The same canonical gateway (guardrails, breaker, audit) performs the write through a connector bound to
@@ -272,7 +280,7 @@ async def execute_direct_publication(*, gateway: Any, binding: Any, asset: Any, 
         return await direct_connection_readiness(
             tenant_id=tenant_id, business_id=business_id, account_id=account_id, campaign_id=binding.campaign_id,
             ad_group_id=binding.ad_group_id, token_store=token_store, read=read,
-            writes_enabled=bool(getattr(gateway, "writes_enabled", False)))
+            writes_enabled=bool(getattr(gateway, "writes_enabled", False)), expected_currency=expected_currency or "")
 
     def reserve(*, tenant_id, business_id, publication_job_id, execution_reference):
         key = build_idempotency_key(tenant_id=tenant_id, namespace="ads_publication", operation="yandex_direct_ad_add",
@@ -397,13 +405,21 @@ class DirectAdProviderTransport:
             accounts = [str(p["account_id"])] if p.get("account_id") else await self.business_accounts(tenant_id=tenant_id, business_id=business_id)
             if not accounts:
                 raise PermissionError("direct_connection_missing")
-            rows = []
+            rows, currencies = [], {}
+            t = self.transport_for(tenant_id=tenant_id, business_id=business_id)
             for acc in accounts:
+                try:
+                    client = _required_direct_row(await t.read(account_id=acc, service="clients", request={
+                        "method": "get", "params": {"FieldNames": ["Login", "ClientId", "Currency"]}}), "Clients")
+                    currencies[acc] = _verified_currency(client, acc)
+                except (ValueError, PermissionError, RuntimeError, OSError):
+                    currencies[acc] = None
                 for c in await self.read.list_campaigns(tenant_id=tenant_id, platform=AdsPlatform.YANDEX_DIRECT,
                                                         account_id=direct_connection_key(business_id=business_id, account_id=acc)):
                     rows.append({"campaign_id": c.ref.object_id, "name": c.name, "state": str(c.raw.get("State") or ""),
                                  "status": str(c.raw.get("Status") or ""), "account_id": acc})
-            return {"ok": True, "status": "done", "campaigns": rows}
+            return {"ok": True, "status": "done", "campaigns": rows, "account_currencies": currencies,
+                    "currency_observed_at": datetime.now(UTC).isoformat()}
         if action == "list_ad_groups":
             groups = await self.read.list_ad_groups(tenant_id=tenant_id, platform=AdsPlatform.YANDEX_DIRECT, campaign_id=int(p["campaign_id"]),
                                                     account_id=direct_connection_key(business_id=business_id, account_id=str(p["account_id"])))
@@ -440,6 +456,6 @@ class DirectAdProviderTransport:
                             approval_id=binding.approval_reference, weekly_cap_minor=int(d_["weekly_cap_minor"]), currency=str(d_["currency"]))
             verify = approval_verifier({binding.approval_reference: SimpleNamespace(**ap_)}, draft)
             out = await execute_direct_publication(gateway=self.gateway, binding=binding, asset=asset, verify_approval=verify,
-                                                   idempotency_store=self.idempotency_store, token_store=self.tokens, send=t.send, read=t.read)
+                                                   idempotency_store=self.idempotency_store, token_store=self.tokens, send=t.send, read=t.read, expected_currency=draft.currency)
             return {**out, "ok": out.get("status") == "verified"}
         raise ValueError("direct_action_unsupported")

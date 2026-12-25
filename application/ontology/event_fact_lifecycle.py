@@ -41,6 +41,33 @@ def unique_initial_creation(facts, fact_type, *, violation, missing=None, requir
     return created[0]
 
 
+def project_owned_fact_rows(
+    event_store: Any, *, tenant_id: str, business_id: str, entity_id: str | None,
+    fact_types: frozenset[str], source: str, violation: RuntimeError,
+) -> list[dict[str, object]]:
+    """One deterministic read projection for canonical lifecycle owners."""
+    rows: list[dict[str, object]] = []
+    for append_order, event in enumerate(event_store.iter_events(
+        tenant_id=str(tenant_id), start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE,
+    )):
+        envelope = dict(event.get("payload") or {})
+        if str(envelope.get("business_id") or "") != str(business_id):
+            continue
+        kind, identifier = str(envelope.get("fact_type") or ""), str(envelope.get("entity_id") or "")
+        if kind not in fact_types or (entity_id is not None and identifier != str(entity_id)):
+            continue
+        if str(event.get("source") or "") != source:
+            raise violation
+        rows.append({
+            "fact_id": str(event.get("event_id") or ""), "fact_type": kind, "entity_id": identifier,
+            "event_time_ms": int(envelope.get("event_time_ms") or event.get("timestamp_ms") or 0),
+            "observed_at_ms": int(envelope.get("observed_at_ms") or event.get("timestamp_ms") or 0),
+            "append_order": append_order, "payload": dict(envelope.get("payload") or {}),
+        })
+    rows.sort(key=lambda row: (row["event_time_ms"], row["observed_at_ms"], row["append_order"], row["fact_id"]))
+    return rows
+
+
 def canonical_event_metadata(value: dict[str, object] | None) -> dict[str, Any]:
     return _event_metadata(value)
 

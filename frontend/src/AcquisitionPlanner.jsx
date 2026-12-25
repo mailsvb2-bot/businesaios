@@ -129,6 +129,14 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
         : null}
       {!unavailable && !pending ? <button type="button" className="ghost" onClick={connect}>Подключить кабинет</button> : null}
       {connected.length ? <div>
+        <section aria-label="Валюта и пополнение рекламного кабинета">
+          <h5>Валюта кабинета, бюджет и пополнение</h5>
+          {connected.map((row) => <p key={row.account_id}>{row.account_id}: {view?.account_currencies?.[row.account_id]
+            ? `валюта последней проверки — ${view.account_currencies[row.account_id]}`
+            : "валюта не подтверждена. Загрузите кампании из кабинета."}</p>)}
+          {view?.currency_observed_at ? <small>Проверено: {view.currency_observed_at}</small> : null}
+          <p>Баланс, доступные валюты и способы пополнения не подтверждены. Пополнение и автопополнение через BusinessAIOS недоступны; внутренний бюджет не является балансом рекламного кабинета.</p>
+        </section>
         <button type="button" className="ghost" onClick={reload}>Обновить данные кабинета</button>
         <button type="button" className="ghost" onClick={() => run("ad_targets", "")}>Загрузить кампании из кабинета</button>
         <select value={`${target.account_id}|${target.campaign_id}`} onChange={(e) => { const [account_id, campaign_id] = e.target.value.split("|"); pick({ account_id, campaign_id, ad_group_id: "" }); }}>

@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 
 from acquisition import evaluate_acquisition_payload
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
-from interfaces.ads.registry import CONNECTORS
+from interfaces.ads.registry import CONNECTORS, funding_capabilities
 from presentation import build_acquisition_view_model
 
 CANON_BUSINESS_WORKSPACE_ACQUISITION_ROUTES = True
@@ -65,15 +65,16 @@ def direct_cabinet_view(payloads: list[dict[str, Any]], *, business_id: str) -> 
     """Latest cabinet read-back of this business (recorded by the executor) + per-draft target/creative/status."""
     from application.business_flows import ad_proposals as ap
 
-    campaigns, groups = [], {}
+    campaigns, groups, currencies, observed_at = [], {}, {}, None
     for p in payloads:
         if p.get('business_id') == business_id and p.get('step') == 'ad_cabinet_campaigns':
             campaigns = list(p.get('campaigns') or [])
+            currencies, observed_at = p.get('account_currencies') or {}, p.get('currency_observed_at')
         elif p.get('business_id') == business_id and p.get('step') == 'ad_cabinet_groups':
             groups[f"{p['account_id']}|{p['campaign_id']}"] = list(p.get('ad_groups') or [])
     drafts = [{'draft_id': d.draft_id, 'title': d.title, 'status': d.status, 'target': d.target, 'creative': d.creative,
                'publication': d.publication} for d in ap.replay(payloads, business_id=business_id).values()]
-    return {'campaigns': campaigns, 'ad_groups': groups, 'drafts': drafts}
+    return {'campaigns': campaigns, 'ad_groups': groups, 'drafts': drafts, 'account_currencies': currencies, 'currency_observed_at': observed_at}
 
 
 def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bundle, event_store=None, evidence_store=None) -> None:
@@ -100,9 +101,11 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
         accounts = await direct.business_accounts(tenant_id=tenant_id, business_id=business_id)
         connections = await list_ad_connections(tenant_id=tenant_id, account_ids=accounts, token_store=direct.tokens, business_id=business_id)
         payloads = flow_payloads(event_store, tenant_id=tenant_id, event_type='business_admin@v1') if event_store is not None else []
-        return {'tenant_id': tenant_id, 'business_id': business_id, 'connections': connections,
+        view = direct_cabinet_view(payloads, business_id=business_id)
+        view['account_currencies'] = {row['account_id']: view['account_currencies'].get(row['account_id']) for row in connections if row['connected']}
+        return {'tenant_id': tenant_id, 'business_id': business_id, 'connections': connections, 'funding_capabilities': funding_capabilities('yandex_direct'),
                 'global_production_ready': bool(CONNECTORS['yandex_direct']['production_ready']),
-                **direct_cabinet_view(payloads, business_id=business_id),
+                **view,
                 'action': {'endpoint': '/actions/execute', 'action_type': 'business_admin@v1', 'tenant_id': tenant_id, 'business_id': business_id,
                            'actor_id': str(getattr(principal, 'actor_id', '') or getattr(principal, 'subject', '') or '')}}
 

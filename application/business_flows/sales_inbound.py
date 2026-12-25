@@ -10,7 +10,7 @@ from application.business_flows.projection import stable_id
 
 CANON_SALES_INBOUND = True
 MAX_CHARS = 12_000
-CHANNELS = ("telegram", "vk", "max")
+CHANNELS = ("telegram", "vk", "max", "whatsapp", "instagram", "messenger", "line", "slack")
 
 
 def normalize_text(value: object) -> str | None:
@@ -60,7 +60,7 @@ def record_message(
 ) -> dict[str, Any] | None:
     """Create or refresh one lead; duplicate receipts yield None."""
     if channel not in CHANNELS:
-        raise ValueError("sales ingress supports only Telegram, VK or MAX")
+        raise ValueError("sales ingress channel not connected to the commercial owner")
     subj = printable(subject, field_name="external_subject", maximum=512)
     src = printable(source_ref, field_name="source_ref", maximum=200)
     eid = printable(event_id, field_name="provider_event_id", maximum=160)
