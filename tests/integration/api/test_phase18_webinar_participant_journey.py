@@ -173,6 +173,20 @@ def test_bot_owner_to_landing_to_participant_and_back(tmp_path, monkeypatch, fin
             route(f"/event_offer_set {event.slug} | https://example.org/new-course")
             assert use("join", position=1).json()["url"] == "https://example.org/new-room"
             assert use("offer").json()["url"] == "https://example.org/new-course"
+            before_schedule = use("view").json()["schedule_revision"]
+            assert "сохранено" in route(f"/event_session_set {event.slug} | {before_schedule} | 1 | 2090-02-02 20:17 | 75 | https://example.org/room-new-date")
+            assert "сохранено" in route(f"/event_session_set {event.slug} | {before_schedule+1} | 2 | 2090-02-03 18:45 | 45 | https://example.org/room-day-two")
+            upcoming = use("view").json()
+            assert [s["start"] for s in upcoming["sessions"]] == ["02.02.2090 20:17", "03.02.2090 18:45"]
+            assert upcoming["sessions"][0]["end"] == "02.02.2090 21:32"
+            assert use("join", position=1, schedule_revision=before_schedule).status_code == 404
+            assert use("join", position=1, schedule_revision=upcoming["schedule_revision"]).json()["url"] == "https://example.org/room-new-date"
+            assert use("join", position=2, schedule_revision=upcoming["schedule_revision"]).json()["url"] == "https://example.org/room-day-two"
+            public_schedule = client.get(public).json()["schedule"]
+            assert public_schedule == {k: upcoming[k] for k in ("timezone", "offer", "schedule_revision", "sessions")}
+            assert "example.org" not in str(public_schedule)
+            assert "сохранено" in route(f"/event_session_remove {event.slug} | {upcoming['schedule_revision']} | 2")
+            assert len(use("view").json()["sessions"]) == 1
             summary = edit + "/registrations/summary?include_activity=true"
             current = client.get(summary, headers=owner).json()
             assert current["joins"] == current["offers"] == current["active"] == 1
@@ -210,3 +224,85 @@ def test_bot_owner_to_landing_to_participant_and_back(tmp_path, monkeypatch, fin
                 registry.reminder_plan(tenant_id=tenant, business_id=business, event_id=event.event_id, registration_id=rid)
             evidence = str(list(store.iter_events(tenant_id=tenant, start_ms=0))) + str(audit)
             assert secret not in evidence and "anna@example.test" not in evidence
+
+
+@pytest.mark.parametrize('channel', ['telegram', 'vk', 'max'])
+def test_messenger_webinar_signup_recovers_crm_and_projection_after_restart(tmp_path, monkeypatch, channel):
+    from crm.customer_registry import CustomerRegistry
+    from runtime.messaging.inbound_message import InboundMessage
+    from runtime.messaging.inbound_to_world_state import map_inbound_to_world_state
+
+    monkeypatch.setenv('ADMIN_USER_IDS', '')
+    monkeypatch.setenv('ADMIN_IDS', '')
+    monkeypatch.setenv('BAI_BUSINESS_ROLE_BINDINGS_ENABLED', '1')
+    tenant, business = 'tenant-a', 'business-a'
+    claims = SQLiteIdempotencyStore(tmp_path / 'retry-claims.db')
+    vault = InMemorySecretVault()
+    db_path = str(tmp_path / 'retry-events.db')
+    with SqliteEventStore(db_path) as store:
+        owner = owner_commands(store, claims, tenant, business)
+        owner_access(store, tenant, business, True)
+        event = create_webinar(owner, store, tenant, business)
+
+    calls, replies = [], []
+    mail = 'recovery@example.test'
+    def run(store, user, text, *, fail_crm=False, fail_projection=False):
+        inbound = map_inbound_to_world_state(InboundMessage(tenant_id=tenant, channel=channel, user_id=user,
+            text=text, verified_business_id=business, transport_message_id=uuid4().hex))
+        session = inbound.session
+        ctx = make_ctx(user_id=user, tenant=tenant, roles=[], product=inbound.product, session=session,
+                       cmd=session['command'], args=session['args'], text=text, callback_data=session['callback_data'])
+        action, payload = validate_proposal_binding(handle(ctx, default_price_rub=990), ctx)
+        assert action == 'event_series@v1' and payload['business_id'] == business
+        reg = CustomerRegistry(event_store=store, idempotency_store=claims, pii_vault=vault)
+        def crm(**kw):
+            calls.append(kw)
+            if fail_crm:
+                return {'ok': False, 'reason': 'crm_unavailable'}
+            kwargs = {k: kw[k] for k in ('tenant_id', 'business_id', 'channel', 'external_subject', 'display_name', 'correlation_id')}
+            customer = reg.ensure_customer_identity(**kwargs).customer
+            return {'ok': True, 'customer_id': customer.customer_id}
+        def track_event(**kw):
+            if fail_projection and kw['payload']['step'] == 'pub_registration_customer':
+                return {'ok': False}
+            store.append_event({'tenant_id': tenant, **kw})
+            return {'ok': True}
+        def send(**kw):
+            replies.append(kw)
+            if kw.get('track_event_type'):
+                track_event(user_id=kw['user_id'], event_type=kw['track_event_type'], payload=kw['track_payload'],
+                            decision_id=kw['decision_id'], correlation_id=kw['correlation_id'])
+            return {'ok': True, 'router_evidence': {'source': channel, 'message_id': len(replies)}}
+        decision = SimpleNamespace(action=action, decision_id=uuid4().hex, correlation_id=uuid4().hex, payload=payload)
+        result = handle_event_series(payload, SimpleNamespace(send_message=send, track_event=track_event, ensure_customer_identity=crm),
+                                     SimpleNamespace(decision=decision), event_store=store)
+        return result, replies[-1]['text']
+
+    register = f'/event_register {event.slug} | Анна | {mail}'
+    with SqliteEventStore(db_path) as store:
+        assert 'crm_unavailable' in run(store, '77', register, fail_crm=True)[1]
+        run(store, '88', register)
+        run(store, '77', register.replace(mail, 'other@example.test'))
+        assert len(calls) == 1
+    with SqliteEventStore(db_path) as store:
+        assert 'Привязка клиента не сохранена' in run(store, '77', register, fail_projection=True)[1]
+        assert len(calls) == 2
+        customer = CustomerRegistry(event_store=store, idempotency_store=claims, pii_vault=vault)
+        rows = customer.list_customers(tenant_id=tenant, business_id=business)
+        assert len(rows) == 1
+        cid = rows[0].customer_id
+    with SqliteEventStore(db_path) as store:
+        assert 'Клиент привязан' in run(store, '77', register)[1]
+        assert 'уже зарегистрированы' in run(store, '77', register)[1]
+        assert len(calls) == 3
+        board = public_events.replay(flow_payloads(store, tenant_id=tenant, event_type='event_series@v1'))
+        reg, = board.registrations.values()
+        assert reg.customer_id == cid and reg.registered_by == f'{channel}:77'
+        links = run(store, '77', f'/event_links {event.slug}')[1]
+        assert '/event_verify ecv_' in links
+        token = links.split(channel + ': /event_verify ')[1].split()[0]
+        assert 'придут сюда' in run(store, '77', '/event_verify ' + token)[1]
+        history = flow_payloads(store, tenant_id=tenant, event_type='event_series@v1')
+        assert sum(p['step'] == 'pub_registration' for p in history) == 1
+        assert sum(p['step'] == 'pub_registration_customer' for p in history) == 1
+        assert mail not in str(history) and token not in str(history)

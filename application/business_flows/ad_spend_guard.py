@@ -8,18 +8,30 @@ behind ``ad_proposals.publish_decision`` (production_ready=False -> blocked).
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from application.business_flows import automation_policy
 from shared.env_access import env_bool
+
+# Compatibility exports: local policy is implemented only in the existing automation-policy owner.
+SpendInvariantViolation = automation_policy.SpendInvariantViolation
+_sha = automation_policy._sha
+budget_scope = automation_policy.budget_scope
+budget_state = automation_policy.budget_state
+budget_view = automation_policy.budget_view
+hold_budget = automation_policy.hold_budget
+set_budget_policy = automation_policy.set_budget_policy
+transition_budget_hold = automation_policy.transition_budget_hold
+ts = automation_policy.ts
+update_budget = automation_policy.update_budget
 
 REPORT_TZ_ENV = "YANDEX_DIRECT_REPORT_TIMEZONE"
 SNAPSHOT_VALIDITY = timedelta(seconds=30)
@@ -29,10 +41,6 @@ AUTH_ERRORS = frozenset(
      "provider_invalid_token", "provider_unauthorized", "oauth_refresh_token_missing"}
 )
 LIVE_STATUSES = frozenset({"authorized", "launching", "active"})
-
-
-class SpendInvariantViolation(RuntimeError):
-    pass
 
 
 class ProviderReadError(RuntimeError):
@@ -81,15 +89,6 @@ class SweepResult:
     stops_queued: int = 0
     failed_closed: int = 0
     facts: list[dict[str, Any]] = field(default_factory=list)
-
-
-def ts(value: datetime | str | None = None) -> datetime:
-    if value is None:
-        return datetime.now(UTC)
-    parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ValueError("now must be timezone-aware")
-    return parsed.astimezone(UTC)
 
 
 def report_timezone(env: dict[str, str] | None = None) -> ZoneInfo:
@@ -232,125 +231,6 @@ def sweep(
     return out
 
 
-# A single CAS record per tenant/business; these are authorization limits, never bank balances.
-_BUDGET_LIMITS = ("daily", "weekly", "monthly", "total")
-
-
-def _budget_keys(scope):
-    return ("BUSINESS:", *((f"DIRECTION:{scope.direction_id}",) if scope.direction_id else ()),
-            *((f"OFFERING:{scope.offering_id}",) if scope.offering_id else ()))
-
-
-def budget_scope(event_store, tenant_id, business_id, selection):
-    from application.business_flows import catalog, projection
-    from contracts.product_contract import CommercialScope
-
-    kind, _, identity = str(selection).partition(":")
-    if kind not in {"BUSINESS", "DIRECTION", "OFFERING"} or (kind == "BUSINESS") != (not identity):
-        raise ValueError("advertising_budget_scope_required")
-    scope = CommercialScope(tenant_id, business_id, kind, direction_id=identity if kind == "DIRECTION" else None,
-                            offering_id=identity if kind == "OFFERING" else None)
-    return catalog.resolve_commercial_scope(catalog.replay(projection.flow_payloads(event_store, tenant_id=tenant_id,
-        event_type="business_admin@v1", business_id=business_id)), scope)[0]
-
-
-def budget_state(event_store, tenant_id, business_id):
-    from core.llm.budget import has_durable_budget_store
-
-    if not business_id or not has_durable_budget_store(event_store):
-        raise SpendInvariantViolation("advertising_budget_durable_store_required")
-    key = "advertising_budget:v1:" + _sha([business_id])
-    raw = event_store.get_setting(tenant_id=tenant_id, key=key)
-    state = json.loads(json.dumps(raw)) if raw is not None else {"revision": 0, "policies": {}, "reservations": {}}
-    if not isinstance(state, dict) or type(state.get("revision")) is not int or any(
-            not isinstance(state.get(k), dict) for k in ("policies", "reservations")):
-        raise SpendInvariantViolation("advertising_budget_state_invalid")
-    return key, raw, state
-
-
-def update_budget(event_store, scope, revision, change):
-    key, raw, state = budget_state(event_store, scope.tenant_id, scope.business_id)
-    if type(revision) is not int or revision != state["revision"]:
-        raise SpendInvariantViolation("advertising_budget_revision_changed")
-    result = change(state)
-    state["revision"] += 1
-    if not event_store.compare_and_set_setting(tenant_id=scope.tenant_id, key=key, expected=raw, value=state):
-        raise SpendInvariantViolation("advertising_budget_revision_changed")
-    return {"revision": state["revision"], **result}
-
-
-def set_budget_policy(event_store, scope, *, revision, currency, limits, timezone, emergency_stop):
-    from core.finance.money import minor_unit_exponent
-
-    minor_unit_exponent(currency)
-    ZoneInfo(timezone)
-    if currency != currency.upper() or set(limits) != set(_BUDGET_LIMITS) or not any(v is not None for v in limits.values()) or any(
-            v is not None and (type(v) is not int or not 0 <= v <= 10**12) for v in limits.values()) or type(emergency_stop) is not bool:
-        raise ValueError("advertising_budget_limits_invalid")
-    def change(state):
-        policies, key = state["policies"], _budget_keys(scope)[-1]
-        if key != "BUSINESS:" and "BUSINESS:" not in policies:
-            raise SpendInvariantViolation("advertising_business_budget_required")
-        if any((p["currency"], p["timezone"]) != (currency, timezone) for p in policies.values()):
-            raise SpendInvariantViolation("advertising_budget_currency_or_timezone_mismatch")
-        old = policies.get(key)
-        new = policies[key] = {"currency": currency, "limits": limits, "timezone": timezone, "emergency_stop": emergency_stop,
-                               "version": (old or {}).get("version", 0) + 1}
-        return {"old": old, "new": new}
-    return update_budget(event_store, scope, revision, change)
-
-
-def _held(state, key):
-    return sum(r["amount_minor"] for r in state["reservations"].values() if key in r["keys"] and r["status"] != "released")
-
-
-def _check_budget(state, keys, currency, additional):
-    if "BUSINESS:" not in state["policies"]:
-        raise SpendInvariantViolation("advertising_business_budget_required")
-    for key in keys:
-        if key in state["policies"]:
-            p = state["policies"][key]
-            if p["emergency_stop"] or p["currency"] != currency or any(
-                    cap is not None and _held(state, key) + additional > cap for cap in p["limits"].values()):
-                raise SpendInvariantViolation("advertising_budget_exceeded_or_stopped")
-
-
-def budget_view(event_store, tenant_id, business_id):
-    _, _, state = budget_state(event_store, tenant_id, business_id)
-    return {**state, "policies": {k: {**v, "held_minor": _held(state, k)} for k, v in state["policies"].items()},
-            "confirmed_expenses_minor": None, "available_minor": None, "provider_spending_enabled": False}
-
-
-def hold_budget(event_store, scope, *, revision, reservation_id, amount_minor, currency, now):
-    """Atomic internal admission on every ancestor; unresolved holds carry across period boundaries."""
-    if type(amount_minor) is not int or amount_minor <= 0 or not isinstance(reservation_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", reservation_id):
-        raise ValueError("advertising_budget_reservation_invalid")
-    def change(state):
-        reservations, keys = state["reservations"], _budget_keys(scope)
-        if len(reservations) >= 5000 or reservation_id in reservations:
-            raise SpendInvariantViolation("advertising_budget_reservation_exists")
-        _check_budget(state, keys, currency, amount_minor)
-        receipt = reservations[reservation_id] = {"keys": list(keys), "currency": currency, "amount_minor": amount_minor,
-                                                  "at": ts(now).isoformat(), "status": "held"}
-        return {"reservation": receipt}
-    return update_budget(event_store, scope, revision, change)
-
-
-def transition_budget_hold(event_store, scope, *, revision, reservation_id, status):
-    """Only unattempted holds may release; marking unknown is the pre-effect one-shot claim."""
-    if status not in {"unknown", "released"}:
-        raise ValueError("advertising_budget_transition_invalid")
-    def change(state):
-        receipt = state["reservations"].get(reservation_id)
-        if not receipt or receipt["status"] != "held" or (receipt["keys"] != list(_budget_keys(scope)) and not (status == "released" and scope.scope_type == "BUSINESS")):
-            raise SpendInvariantViolation("advertising_budget_reservation_not_releasable")
-        if status == "unknown":
-            _check_budget(state, receipt["keys"], receipt["currency"], 0)
-        receipt["status"] = status
-        return {"reservation": receipt}
-    return update_budget(event_store, scope, revision, change)
-
-
 # --- owner consent lifecycle + operation queue (port of ad_spend_consent / ad_spend_control /
 # ad_spend_operations). Fact replay, no DB, no provider mutation: launch is gated behind
 # MUTATIONS_ENV (default off) and every stop is a dry-run fact recorded by the executor.
@@ -358,10 +238,6 @@ MUTATIONS_ENV = "BAI_AD_SPEND_MUTATIONS_ENABLED"
 _CONSENT_STEPS = {"ad_spend_consent_requested": "pending_consent", "ad_spend_consent_granted": "authorized",
                   "ad_spend_consent_revoked": "revoked", "ad_spend_launch_queued": "launching", "ad_spend_launched": "active",
                   "ad_spend_stop_queued": "stopping", "ad_spend_stopped": "stopped", "ad_spend_launch_failed": "failed"}
-
-
-def _sha(obj: object) -> str:
-    return hashlib.sha256(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def snapshot_hash(snap: Snapshot) -> str:
@@ -799,33 +675,56 @@ SPEND_OBSERVED = "ad_spend_observed"  # P3-38: provider-read spend; the only con
 OBSERVABLE = frozenset({"launching", "active", "stopping", "stopped"})
 
 
-def observe_spend(auth: Authorization, readout: BudgetReadout, *, decision_id: str, now: datetime | str | None = None) -> dict[str, Any]:
-    """Executor-side: today's spend read from the ad cabinet for an owner-consented campaign."""
-    if (readout.external_campaign_id != auth.external_campaign_id or readout.currency != auth.currency
-            or readout.external_account_id != auth.consent.external_account_id):
+def observe_spend(auth: Authorization, readout: BudgetReadout | None, *, decision_id: str,
+                  report_date: str | None = None, now: datetime | str | None = None) -> dict[str, Any]:
+    """Record a scoped readout or an explicitly unavailable campaign/day."""
+    day = report_date or (readout.report_date if readout else "")
+    if readout is not None and (readout.external_campaign_id, readout.currency, readout.external_account_id, readout.report_date) != (
+            auth.external_campaign_id, auth.currency, auth.consent.external_account_id, day):
         raise SpendInvariantViolation("provider_readout_scope_mismatch")
-    if type(readout.spent_today_minor) is not int or readout.spent_today_minor < 0 or not readout.report_date:
+    if not day or (readout is not None and (type(readout.spent_today_minor) is not int or readout.spent_today_minor < 0)):
         raise ProviderReadError("provider_readout_invalid")
     return {"step": SPEND_OBSERVED, "source": "provider_read_budget", "authorization_id": auth.authorization_id,
             "business_id": auth.business_id, "external_campaign_id": auth.external_campaign_id,
-            "report_date": readout.report_date, "spent_minor": readout.spent_today_minor, "currency": auth.currency,
+            "external_account_id": auth.consent.external_account_id, "report_date": day,
+            "spent_minor": readout.spent_today_minor if readout is not None else None, "currency": auth.currency,
             "decision_id": str(decision_id), "at": ts(now).isoformat()}
 
 
 def confirmed_spend(payloads: Iterable[dict[str, Any]], *, business_id: str) -> dict[str, Any]:
-    """Latest provider reading per campaign and report day. Owner-entered /ad_stats is never counted."""
-    last: dict[tuple[str, str], dict[str, Any]] = {}
-    for p in payloads:
-        if p.get("step") == SPEND_OBSERVED and p.get("business_id") == business_id:
-            last[(str(p["external_campaign_id"]), str(p["report_date"]))] = p
-    if not last:
+    """Latest scoped provider snapshot; failed refreshes do not silently become zero."""
+    rows = [p for p in payloads if p.get("business_id") == business_id]
+    auths = authorizations_replay(rows)
+    last, known, unbound = {}, {}, False
+    for p in rows:
+        if p.get("step") != SPEND_OBSERVED or p.get("source") != "provider_read_budget":
+            continue
+        auth = auths.get(p.get("authorization_id"))
+        account = p.get("external_account_id") or (auth.consent.external_account_id if auth else None)
+        if not auth or not account or (account, p["external_campaign_id"], p["currency"]) != (
+                auth.consent.external_account_id, auth.external_campaign_id, auth.currency):
+            unbound = True
+            continue
+        key = (account, p["external_campaign_id"], p["report_date"])
+        if key in last and last[key]["currency"] != p["currency"]:
+            unbound = True
+            continue
+        valid = type(p.get("spent_minor")) is int and p["spent_minor"] >= 0
+        if key not in last or ts(p["at"]) > ts(last[key]["at"]) or (ts(p["at"]) == ts(last[key]["at"]) and valid):
+            last[key] = p
+        if valid and (key not in known or ts(p["at"]) >= ts(known[key]["at"])):
+            known[key] = p
+    if not last and not unbound:
         return {"status": "no_confirmed_source"}
     totals: dict[str, int] = {}
-    for p in last.values():
-        totals[p["currency"]] = totals.get(p["currency"], 0) + int(p["spent_minor"])
-    days = sorted(day for _, day in last)
-    return {"status": "confirmed", "source": "provider_read_budget", "totals_minor": totals, "date_from": days[0],
-            "date_to": days[-1], "campaigns": len({c for c, _ in last}), "observed_at": max(str(p["at"]) for p in last.values())}
+    for p in known.values():
+        totals[p["currency"]] = totals.get(p["currency"], 0) + p["spent_minor"]
+    days = sorted(key[2] for key in last)
+    incomplete = unbound or any(last.get(key) != known.get(key) for key in last)
+    return {"status": "incomplete" if incomplete else "confirmed", "source": "provider_read_budget",
+            "totals_minor": totals, "date_from": days[0] if days else None, "date_to": days[-1] if days else None,
+            "campaigns": len({key[:2] for key in last}), "observed_at": max((str(p["at"]) for p in known.values()), default=None),
+            "unavailable_campaign_days": sum(last[key] != known.get(key) for key in last), "unbound_history": unbound}
 
 
 def authorizations_replay(payloads: Iterable[dict[str, Any]]) -> dict[str, Authorization]:

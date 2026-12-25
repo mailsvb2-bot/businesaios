@@ -101,8 +101,26 @@ test("owner creates and publishes a multi-lesson program through the canonical c
   await panel.getByLabel("Название урока").fill("Первый сохранённый урок");
   await panel.getByLabel("Ссылка HTTPS или идентификатор сохранённого материала")
     .fill("https://example.org/saved-lesson");
+  // A real persisted save with a damaged response must not be announced as
+  // success. Repeating the operation must recover that very same revision.
+  const saveKeys = [];
+  await page.route("**/api/business-workspace/program-drafts/*", async route => {
+    const data = route.request().postDataJSON();
+    if (data?.action !== "save") return route.continue();
+    saveKeys.push(data.idempotency_key);
+    if (saveKeys.length !== 1) return route.continue();
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    const saved = await response.json();
+    saved.lessons[0].content_ref = "https://example.org/wrong-material";
+    await route.fulfill({ response, json: saved });
+  });
+  await panel.getByRole("button", { name: "Сохранить черновик" }).click();
+  await expect(panel.getByText(/Черновик не подтверждён: Сервер не подтвердил сохранение черновика/)).toBeVisible();
   await panel.getByRole("button", { name: "Сохранить черновик" }).click();
   await expect(panel.getByText(/Черновик сохранён в ClientPlatform/)).toBeVisible();
+  expect(saveKeys).toEqual([saveKeys[0], saveKeys[0]]);
+  await page.unroute("**/api/business-workspace/program-drafts/*");
   await panel.getByRole("button", { name: "Опубликовать черновик" }).click();
   await expect(panel.getByText(/Программа сохранена и опубликована/)).toBeVisible();
   const finalReceipt = await page.request.get(apiPath, {

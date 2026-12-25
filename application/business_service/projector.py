@@ -9,7 +9,7 @@ from application.business_service.facts import (
     BUSINESS_SERVICE_FACT_TYPES,
     BUSINESS_SERVICE_UPDATED,
 )
-from application.ontology.event_fact_lifecycle import project_owned_fact_rows
+from application.ontology import read_event_fact_rows
 from contracts.business_service import BusinessService, BusinessServiceNotFound, BusinessServiceStatus
 
 CANON_BUSINESS_SERVICE_PROJECTOR = True
@@ -20,9 +20,8 @@ class BusinessServiceProjector:
         self._events = event_store
 
     def _facts(self, *, tenant_id: str, business_id: str, service_id: str | None = None) -> list[dict[str, object]]:
-        return project_owned_fact_rows(
-            self._events, tenant_id=tenant_id, business_id=business_id, entity_id=service_id,
-            fact_types=BUSINESS_SERVICE_FACT_TYPES,
+        return read_event_fact_rows(self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=BUSINESS_SERVICE_FACT_TYPES, entity_id=service_id,
         )
 
     def get(self, *, tenant_id: str, business_id: str, service_id: str) -> BusinessService:

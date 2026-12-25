@@ -1,18 +1,17 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Mapping
+from typing import Any
 
 from registry.base_registry import BaseRegistry, RegistryBackend
-
 
 CANON_CLIENT_OUTCOME_COMMERCIAL_STATE_STORE = True
 
 
-class ClientOutcomeCommercialStateStore(BaseRegistry):
-    def __init__(self, *, backend: RegistryBackend | None = None) -> None:
-        super().__init__(kind='client_outcome_commercial_state', backend=backend)
+class _OrderLeadStateStore(BaseRegistry):
+    """Shared order/lead state update contract; each owner keeps its registry kind."""
 
     @staticmethod
     def make_key(*, order_id: str, lead_id: str) -> str:
@@ -25,22 +24,6 @@ class ClientOutcomeCommercialStateStore(BaseRegistry):
         except KeyError:
             return None
         return dict(row) if isinstance(row, Mapping) else None
-
-    def get_latest_order_state(self, *, order_id: str) -> dict[str, Any] | None:
-        order_prefix = f'{str(order_id).strip()}::'
-        latest: dict[str, Any] | None = None
-        latest_updated_at = ''
-        for key, row in self.items():
-            if not str(key).startswith(order_prefix):
-                continue
-            payload = dict(row) if isinstance(row, Mapping) else None
-            if not payload:
-                continue
-            updated_at = str(payload.get('updated_at') or '')
-            if latest is None or updated_at > latest_updated_at:
-                latest = payload
-                latest_updated_at = updated_at
-        return latest
 
     def upsert_state(
         self,
@@ -65,6 +48,26 @@ class ClientOutcomeCommercialStateStore(BaseRegistry):
         self.register(key, current)
         return current
 
+
+class ClientOutcomeCommercialStateStore(_OrderLeadStateStore):
+    def __init__(self, *, backend: RegistryBackend | None = None) -> None:
+        super().__init__(kind='client_outcome_commercial_state', backend=backend)
+
+    def get_latest_order_state(self, *, order_id: str) -> dict[str, Any] | None:
+        order_prefix = f'{str(order_id).strip()}::'
+        latest: dict[str, Any] | None = None
+        latest_updated_at = ''
+        for key, row in self.items():
+            if not str(key).startswith(order_prefix):
+                continue
+            payload = dict(row) if isinstance(row, Mapping) else None
+            if not payload:
+                continue
+            updated_at = str(payload.get('updated_at') or '')
+            if latest is None or updated_at > latest_updated_at:
+                latest = payload
+                latest_updated_at = updated_at
+        return latest
 
 @dataclass(frozen=True, slots=True)
 class ClientOutcomeCommercialStateService:

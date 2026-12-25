@@ -152,6 +152,25 @@ class PostgresOutbox:
         )
         self._port.commit()
 
+    def get(self, decision_id: str) -> dict[str, Any] | None:
+        assert self._port is not None
+        row = self._port.fetchone(
+            "SELECT decision_id, correlation_id, action, payload_json, created_at_ms, status, "
+            "retry_count, next_attempt_at_ms, claimed_at_ms, delivered_at_ms FROM outbox "
+            "WHERE decision_id=%s LIMIT 1;",
+            (str(decision_id),),
+        )
+        if row is None:
+            return None
+        return {
+            "decision_id": row[0], "correlation_id": row[1], "action": row[2],
+            "payload_json": row[3], "created_at_ms": int(row[4]), "status": row[5],
+            "retry_count": int(row[6] or 0),
+            "next_attempt_at_ms": None if row[7] is None else int(row[7]),
+            "claimed_at_ms": None if row[8] is None else int(row[8]),
+            "delivered_at_ms": None if row[9] is None else int(row[9]),
+        }
+
     def status(self, decision_id: str) -> str | None:
         assert self._port is not None
         row = self._port.fetchone("SELECT status FROM outbox WHERE decision_id=%s LIMIT 1;", (str(decision_id),))

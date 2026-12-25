@@ -89,8 +89,8 @@ def test_main_bot_unchanged():
 def test_customer_bot_booking_buttons_enter_same_policy_and_never_owner_route():
     policy = UnifiedTelegramPolicyV3(admin_user_ids=("42",))
     menu = policy.propose(_state("/start")).payload["reply_markup"]
-    assert {b["callback_data"] for row in menu["inline_keyboard"] for b in row} == {"bk:list:0", "bk:mine:0", "bk:programs:0", "bk:home"}
-    for data, op in (("bk:list:0", "list"), ("bk:cancel:" + "a"*20, "cancel"), ("bk:confirm:" + "a"*20, "cancel")):
+    assert {b["callback_data"] for row in menu["inline_keyboard"] for b in row} == {"bk:list:0", "bk:mine:0", "bk:programs:0", "bk:orders:0", "bk:home"}
+    for data, op in (("bk:list:0", "list"), ("bk:orders:0", "orders_list"), ("bk:cancel:" + "a"*20, "cancel"), ("bk:confirm:" + "a"*20, "cancel")):
         update = {"update_id": 2, "callback_query": {"id": "click", "from": {"id": 42}, "data": data,
                   "message": {"chat": {"id": 42}, "message_id": 8, "text": "Расписание"}}}
         state = _world_state_from_update(update, transport="customer_bot", customer_route=ROUTE)

@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
+from interfaces.market_intelligence.base import market_connector_type
 from interfaces.market_intelligence.marketplace_family import MarketplaceFamilyConnector
 
+EtsyConnector = market_connector_type("EtsyConnector", "etsy", MarketplaceFamilyConnector, module=__name__)
 
-@dataclass
-class EtsyConnector(MarketplaceFamilyConnector):
-    connector_name: str = 'etsy'
-    connector_id: str = 'etsy'
-    provider_key: str = 'etsy'
-    version: str = 'v1'
-
-
-__all__ = ['EtsyConnector']
+__all__ = ["EtsyConnector"]

@@ -28,8 +28,11 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
   const outcomes = [];
   let providerAccepted = false, writes = 0;
   const checks = [];
-  const lessonBinding = { program_id: program.id, enrollment_id: enrollment.id, lesson_position: 2, channel: "telegram" };
-  const freshPlan = { ...lessonBinding, provider_key: "telegram_bot", recipient: "1001", text: "Защищённый материал · код урока", status: "requires_owner_review_and_approval", action_type: "send_message@v1", execution_allowed: false };
+  const secondChannel = info.project.name.includes("Chrome") ? "viber" : info.project.name === "chromium" ? "line" : "telegram";
+  const secondProvider = { telegram: "telegram_bot", line: "line_messaging", viber: "viber_messaging" }[secondChannel];
+  const secondCoordinate = { telegram: "chat_id", line: "to", viber: "receiver" }[secondChannel];
+  const lessonBinding = { program_id: program.id, enrollment_id: enrollment.id, lesson_position: 2, channel: secondChannel };
+  const freshPlan = { ...lessonBinding, provider_key: secondProvider, recipient: secondChannel === "telegram" ? "1001" : "1003", text: "Защищённый материал · код урока", status: "requires_owner_review_and_approval", action_type: "send_message@v1", execution_allowed: false };
   let submitted;
   let queueMode = "empty";
   const recoveredApprovalId = "approval-protected-lesson-2";
@@ -37,7 +40,7 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
     if (route.request().method() !== "GET") throw Error("unexpected provider write");
     const response = await route.fetch();
     const data = await response.json();
-    data.providers = data.providers.map(row => ["telegram_bot", "vk_messaging"].includes(row.provider_key)
+    data.providers = data.providers.map(row => ["telegram_bot", "vk_messaging", secondProvider].includes(row.provider_key)
       ? { ...row, connected: true, write_supported: true, approval_required: true,
           bound_secret_fields: row.transport_binding?.live_required_secrets || [] } : row);
     return reply(route, data);
@@ -46,8 +49,8 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
     const owner=await ownerReady;
     if(!submitted||queueMode==="empty")return reply(route,{records:[],resume_candidates:[]});
     const row={approval_id:recoveredApprovalId,tenant_id:owner.tenant_id,status:"requested",metadata:{
-      action_name:"provider.telegram_bot.message_send",decision_id:`api-command:${owner.tenant_id}:${submitted.actionId}`,
-      approval_resume_context:{business_id:owner.business_id,provider_key:"telegram_bot",operation:"message_send",payload:{chat_id:freshPlan.recipient,text:freshPlan.text}},
+      action_name:`provider.${secondProvider}.message_send`,decision_id:`api-command:${owner.tenant_id}:${submitted.actionId}`,
+      approval_resume_context:{business_id:owner.business_id,provider_key:secondProvider,operation:"message_send",payload:{[secondCoordinate]:freshPlan.recipient,text:freshPlan.text}},
       approval_completion_context:{program_lesson:{...lessonBinding,recipient:freshPlan.recipient,
         ...(queueMode==="wrong-binding"?{enrollment_id:"different-enrollment"}:{})}}
     }};
@@ -56,7 +59,7 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
   await page.route("**/api/business-workspace/customers**", route => reply(route, { customers: [{
     customer_id: enrollment.customer_id, display_name: "Тестовый ученик", status: "active",
     identities: [{ channel: "telegram", status: "active", external_subject: "1001" },
-      { channel: "vk", status: "active", external_subject: "1002" }]
+      { channel: "vk", status: "active", external_subject: "1002" }, ...secondChannel === "telegram" ? [] : [{ channel: secondChannel, status: "active", external_subject: "1003" }]]
   }] }));
   await page.route("**/api/business-workspace/programs", async route => {
     if (route.request().method() !== "GET") throw Error("unexpected program mutation");
@@ -70,7 +73,7 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
     if (path.endsWith("/reconcile")) {
       const body = route.request().postDataJSON();
       if(path.includes("/lessons/2/")){
-        expect(body).toEqual({channel:"telegram",approval_id:recoveredApprovalId});
+        expect(body).toEqual({channel:secondChannel,approval_id:recoveredApprovalId});
         return reply(route,{status:"awaiting_owner_approval",provider_accepted:false});
       }
       expect(body).toEqual({ channel: body.channel }); // no lost browser ID or fabricated receipt
@@ -124,8 +127,10 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
   // but carries the enrolled recipient/material binding instead of a generic draft.
   if (usesSimple) {
     await simple.getByLabel("2. Урок").selectOption("2");
+    await simple.getByRole("combobox", {name: "Канал", exact:true}).selectOption(secondChannel);
     await simple.getByRole("button", { name: "3. Отправить на подтверждение", exact: true }).click();
   } else {
+    await panel.getByRole("combobox", {name: "Канал урока 2", exact:true}).selectOption(secondChannel);
     await panel.getByRole("button", { name: "Подготовить урок 2 к отправке", exact: true }).click();
   }
   await expect(page.getByText("Защищённый черновик урока", { exact: true })).toBeVisible();
@@ -136,6 +141,8 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
   expect(submitted.actionId).toBe("program-" + enrollment.id + "-2");
   expect(submitted.body.payload.track_payload._program_lesson).toEqual(lessonBinding);
   expect(submitted.body.payload.text).toBe(freshPlan.text);
+  expect(submitted.body.payload.provider_key).toBe(secondProvider);
+  expect(submitted.body.payload[secondCoordinate]).toBe(freshPlan.recipient);
   const refreshQueue=page.getByRole("button",{name:"Обновить очередь",exact:true});
   await expect(refreshQueue).toBeVisible();
   for(const mode of ["ambiguous","wrong-binding"]){

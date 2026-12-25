@@ -4,8 +4,8 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 
 from adapters.api.fastapi.router_support import authorize_request, business_owner_scope, json_body
-from application.business_autonomy.support_case_registry import SupportCaseRegistry
 from application.business_autonomy.support_case_access import SupportCaseDiagnosticAccess
+from application.business_autonomy.support_case_registry import SupportCaseRegistry
 from governance.rbac_contract import RoleId
 
 
@@ -170,6 +170,21 @@ def register_business_workspace_support_case_routes(
             if case["claimed_by_operator_user_id"] != actor:
                 raise HTTPException(status_code=403, detail="support_access_not_assigned_to_operator")
             return diagnostic_access.state(tenant_id=tenant, business_id=business, case_id=case_id)
+        except (ValueError, TypeError, RuntimeError, KeyError) as exc:
+            fail(exc)
+
+    @router.post("/platform-support/cases/{case_id}/revoke-access", tags=["platform-support"])
+    async def operator_revoke_diagnostics(case_id: str, request: Request):
+        tenant, business, actor = operator(request)
+        body = await json_body(request)
+        if set(body) != {"grant_id", "idempotency_key"}:
+            raise HTTPException(status_code=422, detail="support_access_revoke_fields_invalid")
+        try:
+            return diagnostic_access.revoke(
+                tenant_id=tenant, business_id=business, case_id=case_id,
+                operator_id=actor, grant_id=body["grant_id"],
+                idempotency_key=body["idempotency_key"],
+            )
         except (ValueError, TypeError, RuntimeError, KeyError) as exc:
             fail(exc)
 

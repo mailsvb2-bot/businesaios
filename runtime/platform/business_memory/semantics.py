@@ -12,6 +12,20 @@ EXECUTED_STATUSES = frozenset({'executed', 'verified', 'goal_reached'})
 ATTEMPTED_STATUSES = frozenset({'attempted', 'executed', 'verified', 'goal_reached'})
 
 
+def bounded_unique_strings(items: list[str], *, limit: int = 25) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in items:
+        token = str(item or '').strip()
+        if not token or token in seen:
+            continue
+        seen.add(token)
+        result.append(token)
+        if len(result) >= limit:
+            break
+    return result
+
+
 def infer_memory_status(feedback: dict[str, Any] | None) -> str:
     payload = dict(feedback or {})
     status = str(
@@ -54,4 +68,5 @@ __all__ = [
     'counts_as_operator_handoff',
     'counts_as_success',
     'infer_memory_status',
+    'bounded_unique_strings',
 ]

@@ -84,11 +84,18 @@ class ProviderInboundWebhookService:
             return self._reject(provider, tenant_id, business_id, effective_event_key, effective_topic,
                                 'recipient_missing', 'webhook_recipient', 'inbound message has no verified reply recipient',
                                 {'reason': str(exc)})
+        if any(route.get('program_private_account') or (provider.messaging_channel in {'line', 'slack', 'viber', 'instagram', 'messenger'} and route.get('sales_account')) for route in routes):
+            observed, account = self.webhook_runtime.native_program_account(provider=provider, tenant_id=tenant_id, business_id=business_id, headers=headers, body=body)
+            for route in routes:
+                route['program_private_account'] = account if observed and route.get('program_private_account') == observed else ""
+                if not observed:
+                    route['sales_account'] = ''
         first_route = routes[0]
         route_event_key = str(first_route['event_key'])
         effective_event_key = (
-            route_event_key if provider.provider_key in {'line_messaging', 'viber_messaging'} or route_event_key.startswith('meta:')
-            else requested_event_key or route_event_key
+            route_event_key if provider.provider_key in {'line_messaging', 'viber_messaging'} or route_event_key.startswith('meta:') or first_route.get('program_private_account')
+            else requested_event_key if requested_event_key and requested_event_key != 'payload-digest-fallback'
+            else route_event_key
         )
         effective_topic = str(first_route.get('topic') or '') if route_event_key.startswith('meta:') else str(topic or '').strip() or str(first_route.get('topic') or '')
         if len(routes) == 1:
@@ -134,8 +141,9 @@ class ProviderInboundWebhookService:
         export_refs = self.export_bridge.export_runtime_event(tenant_id=str(tenant_id), business_id=str(business_id), provider_key=provider.provider_key, event_kind='webhook', payload={'status': status, 'accepted': decision.accepted, 'topic': topic})
         self.observability.record_webhook(tenant_id=str(tenant_id), provider_key=provider.provider_key, status=status, accepted=decision.accepted, topic=topic)
         incident = None if decision.accepted else self.incident_registry.append({'tenant_id': str(tenant_id), 'business_id': str(business_id), 'provider_key': provider.provider_key, 'kind': 'webhook', 'status': status, 'severity': 'minor', 'category': 'webhook_replay', 'message': 'replayed webhook ignored', 'metadata': {'topic': topic, 'scope_hash': decision.metadata.get('scope_hash')}})
-        account = str(route.get('sales_account') or '')  # verified against provider credentials above
         incoming = route.get('messaging_ingress') or {}
+        private_command = provider.messaging_channel in {'line', 'slack', 'viber', 'instagram', 'messenger'} and str(incoming.get('text') or '').lstrip().startswith('/')
+        account = str(route.get('program_private_account') or ('' if private_command else route.get('sales_account')) or '')
         if provider.provider_key == 'telegram_bot' and incoming.get('chat_id') == incoming.get('user_id'):
             token = self.webhook_runtime._read_secret(tenant_id=tenant_id, connector_id=provider.connector_id, business_id=business_id, secret_name=f'{provider.connector_id}.bot_token') or ''
             bot_id, sep, secret = token.partition(':')
@@ -149,6 +157,7 @@ class ProviderInboundWebhookService:
                 tenant_id=str(tenant_id), business_id=str(business_id), channel=str(inbound.get('channel') or ''),
                 external_subject=str(inbound.get('external_user_ref') or inbound.get('user_id') or ''),
                 occurred_at_ms=None, correlation_id=str(inbound.get('correlation_id') or '') or None,
+                **({'provider_account_id': account} if account else {}),
             )
             customer_id = customer.customer.customer_id
             customer = self.customer_registry.record_contact(
@@ -286,6 +295,8 @@ class ProviderInboundWebhookService:
         if result.status == 'recipient_missing':
             return False
         metadata = dict(result.metadata or {})
+        if 'batch_transport_ack_safe' in metadata:
+            return metadata['batch_transport_ack_safe'] is True
         if result.status == 'replayed' and dict(metadata.get('decision') or {}).get('resolution') != 'replay_completed':
             return False
         provider_ack = dict(metadata.get('provider_ack') or {})

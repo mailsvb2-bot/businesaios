@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 from core.tenancy.normalization import require_tenant_id
 from runtime.queue.job_contract import JobClaimExpiryPolicy, JobLease, JobRecord, JobState, normalize_now
-from runtime.queue.job_fencing import validate_fencing_token
+from runtime.queue.job_fencing import validate_claim_guard, validate_fencing_token
 
 CANON_RUNTIME_QUEUE_INMEMORY_JOB_STORE_OPS = True
 
@@ -18,17 +18,6 @@ TERMINAL_REPLACEABLE_DEDUPE_STATES = {
 JobMap = dict[tuple[str, str], JobRecord]
 DedupeMap = dict[tuple[str, str], str]
 ClaimTokenMap = dict[tuple[str, str], int]
-
-def validate_claim_guard(current: JobRecord, owner_id: str | None, fencing_token: int | None) -> None:
-    if owner_id is None and fencing_token is None:
-        return
-    if current.state is not JobState.CLAIMED or current.lease is None:
-        raise ValueError("claim-scoped transition requires claimed job")
-    if owner_id is not None and current.lease.owner_id != str(owner_id).strip():
-        raise ValueError("claim-scoped transition rejected: lease owner mismatch")
-    token = validate_fencing_token(fencing_token=fencing_token)
-    if token is not None and current.lease.fencing_token != token:
-        raise ValueError("claim-scoped transition rejected: fencing token mismatch")
 
 def put_job(*, jobs: JobMap, by_dedupe: DedupeMap, claim_tokens: ClaimTokenMap, job: JobRecord) -> JobRecord:
     job.validate()

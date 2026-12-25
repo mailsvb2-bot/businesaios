@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from typing import Any
 
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE, BusinessFactV1
@@ -39,35 +40,6 @@ def unique_initial_creation(facts, fact_type, *, violation, missing=None, requir
     if len(created) != 1 or (require_first and facts[0] is not created[0]):
         raise violation
     return created[0]
-
-
-def project_owned_fact_rows(
-    event_store: Any, *, tenant_id: str, business_id: str, entity_id: str | None,
-    fact_types: frozenset[str], source: str | None = None, violation: RuntimeError | None = None,
-) -> list[dict[str, object]]:
-    """Preserve each lifecycle owner’s existing source policy and deterministic ordering."""
-    if (source is None) != (violation is None):
-        raise ValueError("source and violation must be supplied together")
-    rows: list[dict[str, object]] = []
-    for append_order, event in enumerate(event_store.iter_events(
-        tenant_id=str(tenant_id), start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE,
-    )):
-        envelope = dict(event.get("payload") or {})
-        if str(envelope.get("business_id") or "") != str(business_id):
-            continue
-        kind, identifier = str(envelope.get("fact_type") or ""), str(envelope.get("entity_id") or "")
-        if kind not in fact_types or (entity_id is not None and identifier != str(entity_id)):
-            continue
-        if violation is not None and str(event.get("source") or "") != source:
-            raise violation
-        rows.append({
-            "fact_id": str(event.get("event_id") or ""), "fact_type": kind, "entity_id": identifier,
-            "event_time_ms": int(envelope.get("event_time_ms") or event.get("timestamp_ms") or 0),
-            "observed_at_ms": int(envelope.get("observed_at_ms") or event.get("timestamp_ms") or 0),
-            "append_order": append_order, "payload": dict(envelope.get("payload") or {}),
-        })
-    rows.sort(key=lambda row: (row["event_time_ms"], row["observed_at_ms"], row["append_order"], row["fact_id"]))
-    return rows
 
 
 def canonical_event_metadata(value: dict[str, object] | None) -> dict[str, Any]:
@@ -132,13 +104,100 @@ def business_fact_from_event(event: dict[str, Any]) -> BusinessFactV1:
     )
 
 
+def clamp_event_fact_time_ms(value: int | None = None) -> int:
+    """Existing clamping semantics for registry-supplied event timestamps."""
+    return int(time.time() * 1000) if value is None else max(0, int(value))
+
+
+def nonnegative_event_fact_time_ms(value: object, field: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be a non-negative integer")
+    try:
+        normalized = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} must be a non-negative integer") from exc
+    if normalized < 0:
+        raise ValueError(f"{field} must be a non-negative integer")
+    return normalized
+
+
+def require_event_fact_time_ms(value: int | None, *, error_message: str) -> int:
+    """Strict registries retain their own negative-time rejection vocabulary."""
+    when = int(time.time() * 1000) if value is None else int(value)
+    if when < 0:
+        raise ValueError(error_message)
+    return when
+
+
+def read_event_fact_rows(
+    event_store: Any, *, tenant_id: str, business_id: str,
+    fact_types: frozenset[str] | None, entity_id: str | None = None,
+    source_contract: tuple[str, type[Exception], str] | None = None,
+    include_provenance: bool = False, include_evidence: bool = False,
+    order_by_append: bool = False, validate_source_across_entities: bool = False,
+    include_payload: bool = True, include_correlation_id: bool = False,
+    fact_type_prefix: str | None = None, normalize_tenant_scope: bool = True,
+) -> list[dict[str, Any]]:
+    """Shared, read-only durable fact chronology; domain projectors own meaning and vocabulary.
+
+    Append-order projectors deliberately do not interpret observation timestamps.
+    Some strict registries reject a noncanonical source anywhere in their business
+    scope before entity selection. Preserve those existing history invariants.
+    """
+    if (fact_types is None) == (fact_type_prefix is None) or fact_type_prefix == "":
+        raise ValueError("exactly one event fact type selector is required")
+    rows: list[dict[str, Any]] = []
+    for append_order, event in enumerate(event_store.iter_events(
+        tenant_id=str(tenant_id) if normalize_tenant_scope else tenant_id,
+        start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE,
+    )):
+        envelope = dict(event.get("payload") or {})
+        if str(envelope.get("business_id") or "") != str(business_id):
+            continue
+        fact_type = str(envelope.get("fact_type") or "")
+        if fact_type_prefix is not None and not fact_type.startswith(fact_type_prefix):
+            continue
+        actual_id = str(envelope.get("entity_id") or "")
+        if fact_type_prefix is None and fact_type not in (fact_types or ()):
+            continue
+        if not validate_source_across_entities and entity_id is not None and actual_id != str(entity_id):
+            continue
+        if source_contract is not None and str(event.get("source") or "") != source_contract[0]:
+            raise source_contract[1](source_contract[2])
+        if validate_source_across_entities and entity_id is not None and actual_id != str(entity_id):
+            continue
+        rows.append({
+            "fact_id": str(event.get("event_id") or ""), "fact_type": fact_type, "entity_id": actual_id,
+            "event_time_ms": int(envelope.get("event_time_ms") or event.get("timestamp_ms") or 0),
+            **({} if order_by_append else {"observed_at_ms": int(envelope.get("observed_at_ms") or event.get("timestamp_ms") or 0)}),
+            "append_order": append_order,
+            **({"payload": dict(envelope.get("payload") or {})} if include_payload else {}),
+            **({"provenance": dict(envelope.get("provenance") or {})} if include_provenance else {}),
+            **({"source": str(event.get("source") or ""), "evidence_ids": tuple(envelope.get("evidence_ids") or ())} if include_evidence else {}),
+            **({"correlation_id": event.get("correlation_id")} if include_correlation_id else {}),
+        })
+    if order_by_append:
+        rows.sort(key=lambda row: (row["append_order"], row["fact_id"]))
+    else:
+        rows.sort(key=lambda row: (row["event_time_ms"], row["observed_at_ms"], row["append_order"], row["fact_id"]))
+    return rows
+
+
 class EventFactLifecycleWriter:
     """Shared durable mutation primitive for canonical ontology entities.
 
     It owns no entity semantics and no storage. It only guarantees that one
     semantic mutation maps to one BusinessFactV1 plus one idempotency claim.
     """
-    def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore, namespace: str, source: str, id_prefix: str) -> None:
+    def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore,
+                 namespace: str = "", source: str = "", id_prefix: str = "", registry_entity: str = "") -> None:
+        # Regular ontology registries share the historical identity convention.
+        # Exceptional owners must continue to declare their exact coordinates.
+        if registry_entity:
+            if namespace or source or id_prefix or not registry_entity.replace("-", "").isalpha():
+                raise ValueError("ambiguous ontology mutation identity")
+            base = registry_entity.replace("-", "_")
+            namespace, source, id_prefix = f"{base}_fact", f"{base}_registry", registry_entity
         self._events = event_store
         self._claims = idempotency_store
         self._namespace = str(namespace).strip()
@@ -146,6 +205,21 @@ class EventFactLifecycleWriter:
         self._id_prefix = str(id_prefix).strip()
         if not all((self._namespace, self._source, self._id_prefix)):
             raise ValueError("ontology mutation identity is required")
+
+    @staticmethod
+    def plan_event(*, fact_id: str, tenant_id: str, business_id: str, entity_id: str, fact_type: str,
+                   source: str, payload: dict[str, object], occurred_at_ms: int,
+                   observed_at_ms: int | None = None, event_metadata: dict[str, object] | None = None) -> dict[str, Any]:
+        """Construct the canonical fact without I/O, including historical import drafts.
+
+        Explicit historical IDs preserve already imported event identity. The offline
+        importer retains its existing atomic batch reservation and durable readback;
+        ordinary writes still use append_once and its canonical idempotency claim.
+        """
+        observed = int(occurred_at_ms if observed_at_ms is None else observed_at_ms)
+        return BusinessFactV1(fact_id=fact_id, tenant_id=str(tenant_id), business_id=str(business_id),
+            fact_type=str(fact_type), entity_id=str(entity_id), event_time_ms=int(occurred_at_ms),
+            observed_at_ms=observed, source=source, payload=dict(payload), **_event_metadata(event_metadata)).as_event()
 
     def _scope(self, *, tenant_id: str, business_id: str, entity_id: str, operation: str, idempotency_key: str, payload: dict[str, object]):
         key = str(idempotency_key or "").strip()
@@ -309,6 +383,16 @@ class EventFactLifecycleWriter:
         self._claims.mark_completed(key=guard, owner_id=owner_id, result_ref=fact_id, result_digest=str(guard.scope_hash))
         return fact_id
 
+    def append_initial_or_repair(self, *, existing: bool, occurred_at_ms: int,
+                                 missing_repair_error: ValueError | None = None, **scope: Any) -> None:
+        """Initial lifecycle writes never create another fact for an existing entity."""
+        if existing:
+            repaired = self.repair_existing(**scope)
+            if not repaired and missing_repair_error is not None:
+                raise missing_repair_error
+        else:
+            self.append_once(**scope, occurred_at_ms=occurred_at_ms)
+
     def append_once(self, *, tenant_id: str, business_id: str, entity_id: str, operation: str, idempotency_key: str, fact_type: str, payload: dict[str, object], occurred_at_ms: int, observed_at_ms: int | None = None, event_metadata: dict[str, object] | None = None) -> str:
         metadata = _event_metadata(event_metadata)
         _, scope, fact_id = self._scope(tenant_id=tenant_id, business_id=business_id, entity_id=entity_id, operation=operation, idempotency_key=idempotency_key, payload=payload)
@@ -320,8 +404,9 @@ class EventFactLifecycleWriter:
             raise RuntimeError("ontology idempotency claim completed without durable fact")
         if decision.resolution is not IdempotencyResolution.ACCEPTED:
             raise RuntimeError(f"ontology mutation rejected: {decision.resolution.value}")
-        observed = int(occurred_at_ms if observed_at_ms is None else observed_at_ms)
-        event = BusinessFactV1(fact_id=fact_id, tenant_id=str(tenant_id), business_id=str(business_id), fact_type=str(fact_type), entity_id=str(entity_id), event_time_ms=int(occurred_at_ms), observed_at_ms=observed, source=self._source, payload=dict(payload), **metadata).as_event()
+        event = self.plan_event(fact_id=fact_id, tenant_id=tenant_id, business_id=business_id, entity_id=entity_id,
+            fact_type=fact_type, source=self._source, payload=payload, occurred_at_ms=occurred_at_ms,
+            observed_at_ms=observed_at_ms, event_metadata=metadata)
         try:
             self._events.append_event(event)
         except Exception:

@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from application.ontology.event_fact_lifecycle import project_owned_fact_rows
+from application.ontology import read_event_fact_rows
 from application.organization.facts import (
     ORGANIZATION_ARCHIVED,
     ORGANIZATION_CREATED,
@@ -23,9 +23,8 @@ class OrganizationProjector:
         self._events = event_store
 
     def _facts(self, *, tenant_id: str, business_id: str, organization_id: str | None = None) -> list[dict[str, Any]]:
-        return project_owned_fact_rows(
-            self._events, tenant_id=tenant_id, business_id=business_id, entity_id=organization_id,
-            fact_types=ORGANIZATION_FACT_TYPES,
+        return read_event_fact_rows(self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=ORGANIZATION_FACT_TYPES, entity_id=organization_id,
         )
 
     def get(self, *, tenant_id: str, business_id: str, organization_id: str) -> Organization:

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from config.scoring_behavior_policy import DEFAULT_BID_OPTIMIZATION_POLICY
+from core.ads.autopilot.contract import metric_int
 
 Json = dict[str, Any]
 
@@ -29,8 +30,8 @@ class BidOptimizer:
         if t <= 0:
             return BidDecision({}, notes="no_target")
 
-        spend_minor = int(_get_int(metrics, ["spend_minor", "spend"], default=0))
-        conv = int(_get_int(metrics, ["conversions", "leads"], default=0))
+        spend_minor = int(metric_int(metrics, ["spend_minor", "spend"], default=0))
+        conv = int(metric_int(metrics, ["conversions", "leads"], default=0))
         cpa = (float(spend_minor) / float(conv)) if conv > 0 else float(spend_minor)
 
         policy = DEFAULT_BID_OPTIMIZATION_POLICY
@@ -52,15 +53,3 @@ class BidOptimizer:
             deltas[aid] = base
 
         return BidDecision(deltas, notes="ok")
-
-
-def _get_int(d: Json, keys: list[str], *, default: int = 0) -> int:
-    for k in keys:
-        v = d.get(k)
-        if v is None:
-            continue
-        try:
-            return int(v)
-        except Exception:
-            continue
-    return int(default)

@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
 from interfaces.market_intelligence.ads_library_family import AdsLibraryFamilyConnector
+from interfaces.market_intelligence.base import market_connector_type
 
+PinterestAdsLibraryConnector = market_connector_type("PinterestAdsLibraryConnector", "pinterest_ads_library", AdsLibraryFamilyConnector, module=__name__, provider_key="pinterest")
 
-@dataclass
-class PinterestAdsLibraryConnector(AdsLibraryFamilyConnector):
-    connector_name: str = 'pinterest_ads_library'
-    connector_id: str = 'pinterest_ads_library'
-    provider_key: str = 'pinterest'
-    version: str = 'v1'
-
-
-__all__ = ['PinterestAdsLibraryConnector']
+__all__ = ["PinterestAdsLibraryConnector"]

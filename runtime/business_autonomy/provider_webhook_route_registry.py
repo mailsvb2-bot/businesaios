@@ -26,6 +26,53 @@ _PROVIDER_HEADERS: Mapping[str, Mapping[str, tuple[str, ...]]] = {
 }
 
 
+def _obj(value):
+    return value if isinstance(value, Mapping) else {}
+
+
+def _private_program_coordinate(key, raw, ingress):
+    """Only native, private, customer-originated text with an event ID may authorize program UX."""
+    subject, chat = ingress.get('user_id'), ingress.get('chat_id')
+    text = ingress.get('text')
+    if key == 'slack_messaging':
+        from contracts.messaging_channels import slack_event_account
+        event = _obj(raw.get('event'))
+        if (raw.get('type') == 'event_callback' and raw.get('event_id') and event.get('type') == 'message'
+                and event.get('channel_type') == 'im' and not any(k in event for k in ('subtype', 'bot_id', 'bot_profile'))
+                and subject and subject.startswith(('U', 'W')) and event.get('user') == subject and event.get('channel') == chat
+                and isinstance(event.get('text'), str) and event['text'].strip() == text):
+            return slack_event_account(raw.get('team_id'), raw.get('api_app_id'), chat), str(raw['event_id'])
+        return "", ""
+    if not subject or chat != subject:
+        return "", ""
+    if key == 'line_messaging':
+        events = raw.get('events')
+        event = events[0] if isinstance(events, list) and events and isinstance(events[0], Mapping) else {}
+        source, message = _obj(event.get('source')), _obj(event.get('message'))
+        if source.get('type') == 'user' and not (source.get('groupId') or source.get('roomId')) and source.get('userId') == subject and event.get('type') == 'message' and event.get('mode') != 'standby' and message.get('type') == 'text' and isinstance(message.get('text'), str) and message['text'].strip() == text and message.get('id') and event.get('webhookEventId'):
+            return str(raw.get('destination') or ''), ""
+    elif key == 'viber_messaging':
+        message = _obj(raw.get('message'))
+        if raw.get('event') == 'message' and str(_obj(raw.get('sender')).get('id') or '') == subject and message.get('type') == 'text' and isinstance(message.get('text'), str) and message['text'].strip() == text and raw.get('message_token'):
+            return 'native-viber', ""
+    elif key in {'instagram_messaging', 'messenger_messaging'}:
+        if raw.get('object') != ('instagram' if key == 'instagram_messaging' else 'page'):
+            return "", ""
+        entries = raw.get('entry')
+        if not (isinstance(entries, list) and len(entries) == 1 and isinstance(entries[0], Mapping)):
+            return "", ""
+        events = entries[0].get('messaging')
+        if not (isinstance(events, list) and len(events) == 1 and isinstance(events[0], Mapping)):
+            return "", ""
+        event, account = events[0], str(entries[0].get('id') or '')
+        message = _obj(event.get('message'))
+        if (account and str(_obj(event.get('recipient')).get('id') or '') == account
+                and str(_obj(event.get('sender')).get('id') or '') == subject != account
+                and isinstance(message.get('text'), str) and message['text'].strip() == text and message.get('mid') and not message.get('is_echo')):
+            return account, str(message['mid'])
+    return "", ""
+
+
 @dataclass(frozen=True)
 class ProviderWebhookRouteRegistry:
     normalizers: ProviderPayloadNormalizers = field(default_factory=ProviderPayloadNormalizers)
@@ -84,7 +131,12 @@ class ProviderWebhookRouteRegistry:
                         if not isinstance(message, Mapping):
                             raise ValueError('PROVIDER_INBOUND_RECIPIENT_MISSING')
                         native_id = str(message.get('id' if whatsapp else 'mid') or digest)
-                        echo = not whatsapp and (message.get('is_echo') or str((event.get('sender') or {}).get('id') or '') == account)
+                        sender = str((event.get('sender') or {}).get('id') or '') if not whatsapp else ''
+                        # A real outgoing Meta echo belongs to the configured account. A customer
+                        # message marked as an echo is contradictory, not a deliverable message.
+                        if not whatsapp and message.get('is_echo') and sender != account:
+                            raise ValueError('PROVIDER_INBOUND_RECIPIENT_MISSING')
+                        echo = not whatsapp and sender == account
                         if not whatsapp and message and not echo and event.get('recipient') and str(event['recipient'].get('id') or '') != account:
                             raise ValueError('PROVIDER_INBOUND_RECIPIENT_MISSING')
                         if kind == 'statuses' or echo or not message:
@@ -123,7 +175,7 @@ class ProviderWebhookRouteRegistry:
                 sales_account = str((msg.get('sender') or {}).get('user_id') or '') if raw_payload.get('update_type') == 'message_callback' else str(recipient.get('user_id') or '')
         elif provider.provider_key == 'line_messaging':
             event = next(iter(raw_payload.get('events') or []), {})
-            if isinstance(event, Mapping) and isinstance(event.get('source'), Mapping) and event['source'].get('type') == 'user':
+            if isinstance(event, Mapping) and isinstance(event.get('source'), Mapping) and event['source'].get('type') == 'user' and not (event['source'].get('groupId') or event['source'].get('roomId')) and event.get('mode') != 'standby':
                 sales_account = str(raw_payload.get('destination') or '')
         elif provider.provider_key == 'slack_messaging':
             event = raw_payload.get('event')
@@ -138,8 +190,11 @@ class ProviderWebhookRouteRegistry:
                 native_event_key = str(update)
         elif provider.provider_key in {'vk_messaging', 'max_messaging'} or (provider.provider_key == 'kakaotalk_messaging' and isinstance(raw_payload.get('userRequest'), Mapping)):
             native_event_key = str((coordinate.get('resource_id') if provider.provider_key in {'vk_messaging', 'max_messaging'} else ingress.get('transport_message_id')) or '')
+        program_account, program_event = _private_program_coordinate(provider.provider_key, raw_payload, ingress)
         return {
             **coordinate,
+            'event_key': program_event or coordinate['event_key'],
+            'program_private_account': program_account,
             'native_event_key': native_event_key,
             'messaging_ingress': ingress,
             'sales_account': sales_account,

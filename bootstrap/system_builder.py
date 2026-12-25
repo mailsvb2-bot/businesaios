@@ -1,14 +1,8 @@
 from __future__ import annotations
 
-
-CANON_SYSTEM_BUILDER_FINAL_OWNER = True
-CANON_BOOT_WIRING_ONLY = True
-
-
 from contextlib import ExitStack
 
-from runtime.boot.boot_context import BootConfigError, BootPhase, BootContext  # noqa: F401
-from bootstrap.boot_helpers import _env, _env_float, _env_int, _env_bool, _env_csv_tuple, _mask  # noqa: F401
+from bootstrap.boot_helpers import _env, _env_bool, _env_csv_tuple, _env_float, _env_int, _mask  # noqa: F401
 from bootstrap.boot_phases import (  # noqa: F401
     boot_phase_00_build_registries,
     boot_phase_10_resolve_storage_and_paths,
@@ -22,27 +16,29 @@ from bootstrap.boot_phases import (  # noqa: F401
     boot_phase_70_policy_registry,
 )
 from bootstrap.handlers_wiring import wire_handlers  # noqa: F401
-from runtime.boot.system_builder_parts.phase_context import initialize_boot_context
-from runtime.boot.system_builder_parts.runtime_services import build_runtime_services
-from bootstrap.system_builder_steps import run_product_preflight_if_any
-from runtime.boot.builders.ads_stack import wire_ads_stack  # lock import for split-helper invariant
 
 # NOTE: Product-contract boot lives in a dedicated module.
 from bootstrap.product_system_builder import ProductContractSystem, SystemBuilder  # noqa: F401
-
+from bootstrap.system_builder_steps import run_product_preflight_if_any
 from runtime.boot import PolicySelector
+from runtime.boot.boot_context import BootConfigError, BootContext, BootPhase  # noqa: F401
+from runtime.boot.system_builder_parts.phase_context import initialize_boot_context
+from runtime.boot.system_builder_parts.runtime_services import build_runtime_services
+
+CANON_SYSTEM_BUILDER_FINAL_OWNER = True
+CANON_BOOT_WIRING_ONLY = True
 
 
 # ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
 
-def build_system():
+def build_system(*, event_store=None, explicit_command_only: bool = False):
     """Wire the system end-to-end (strict boot phases)."""
+    from bootstrap.finalize_runtime_args import FinalizeRuntimeArgs
     from bootstrap.self_check import boot_self_check
     from runtime.boot.storage_self_check import storage_self_check
     from runtime.boot.system_builder_finalize import finalize_runtime_system
-    from bootstrap.finalize_runtime_args import FinalizeRuntimeArgs
 
     boot_self_check()
     storage_self_check()
@@ -61,6 +57,8 @@ def build_system():
             storage=ctx.get_value("storage"),
             repo_root=ctx.get_value("repo_root"),
             model_registry_ctx=model_registry_ctx,
+            event_store=event_store,
+            explicit_command_only=explicit_command_only,
         )
         event_store = services.event_store
         composer = services.composer
@@ -89,6 +87,7 @@ def build_system():
                 event_store=event_store,
                 base=ctx.get_value("base"),
                 runtime_infra=services.runtime_infra,
+                explicit_command_only=explicit_command_only,
             )
         )
         return core, executor, services.event_log, event_store, payment_outbox, stack, learning_job

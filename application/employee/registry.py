@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import time
 from typing import Any
 
 from application.employee.projector import EMPLOYEE_ARCHIVED, EMPLOYEE_CREATED, EmployeeProjector
-from application.ontology import EventFactLifecycleWriter
+from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms
 from application.organization.projector import OrganizationProjector
 from application.person.projector import PersonProjector
 from contracts.employee import Employee, EmployeeStatus
@@ -22,14 +21,9 @@ class EmployeeRegistry:
         self._projector = EmployeeProjector(event_store)
         self._people = PersonProjector(event_store)
         self._organizations = OrganizationProjector(event_store)
-        self._writer = EventFactLifecycleWriter(
-            event_store=event_store, idempotency_store=idempotency_store,
-            namespace="employee_fact", source="employee_registry", id_prefix="employee",
-        )
+        self._writer = EventFactLifecycleWriter(event_store=event_store, idempotency_store=idempotency_store, registry_entity="employee")
 
-    @staticmethod
-    def _time(value: int | None) -> int:
-        return int(time.time() * 1000) if value is None else max(0, int(value))
+    _time = staticmethod(clamp_event_fact_time_ms)
 
     def create(
         self, *, tenant_id: str, business_id: str, employee_id: str, person_id: str,
@@ -53,20 +47,16 @@ class EmployeeRegistry:
             current = self._projector.get(tenant_id=tenant_id, business_id=business_id, employee_id=employee_id)
         except LookupError:
             current = None
-        if current is not None:
-            if current.person_id != candidate.person_id or current.organization_id != candidate.organization_id:
-                raise ValueError("employee already exists with different relationship identity")
-            self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=employee_id,
-                operation="create", idempotency_key=idempotency_key, fact_type=EMPLOYEE_CREATED, payload=payload,
-                event_metadata=event_metadata,
-            )
-            return current
-        self._writer.append_once(
+        if current is not None and (current.person_id != candidate.person_id or current.organization_id != candidate.organization_id):
+            raise ValueError("employee already exists with different relationship identity")
+        self._writer.append_initial_or_repair(
+            existing=current is not None,
             tenant_id=tenant_id, business_id=business_id, entity_id=employee_id,
             operation="create", idempotency_key=idempotency_key, fact_type=EMPLOYEE_CREATED,
             payload=payload, occurred_at_ms=when, event_metadata=event_metadata,
         )
+        if current is not None:
+            return current
         return self._projector.get(tenant_id=tenant_id, business_id=business_id, employee_id=employee_id)
 
     def archive(self, *, tenant_id: str, business_id: str, employee_id: str, idempotency_key: str, occurred_at_ms: int | None = None, event_metadata: dict[str, object] | None = None) -> Employee:

@@ -4,7 +4,7 @@ from dataclasses import replace
 from typing import Any
 
 from application.lead.facts import LEAD_ARCHIVED, LEAD_CREATED, LEAD_FACT_TYPES, LEAD_UPDATED
-from application.ontology.event_fact_lifecycle import project_owned_fact_rows, unique_initial_creation
+from application.ontology import read_event_fact_rows, unique_initial_creation
 from contracts.lead import Lead, LeadLifecycleStatus, LeadNotFound
 
 CANON_LEAD_PROJECTOR = True
@@ -19,9 +19,9 @@ class LeadProjector:
         self._events = event_store
 
     def _facts(self, *, tenant_id: str, business_id: str, lead_id: str | None = None) -> list[dict[str, object]]:
-        return project_owned_fact_rows(
-            self._events, tenant_id=tenant_id, business_id=business_id, entity_id=lead_id,
-            fact_types=LEAD_FACT_TYPES,
+        return read_event_fact_rows(self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=LEAD_FACT_TYPES, entity_id=lead_id,
+            source_contract=("lead_registry", LeadHistoryInvariantViolation, "lead fact has noncanonical source"),
         )
 
     def get(self, *, tenant_id: str, business_id: str, lead_id: str) -> Lead:
@@ -34,7 +34,7 @@ class LeadProjector:
             lead_id=str(lead_id), tenant_id=str(tenant_id), business_id=str(business_id),
             source=payload.get("source"), status=payload.get("status"),
             customer_id=payload.get("customer_id"),
-            conversation_id=payload.get("conversation_id"),
+            conversation_id=payload.get("conversation_id"), origin_message_id=payload.get("origin_message_id"),
             channel=payload.get("channel"),
             created_at_ms=int(created["event_time_ms"]), updated_at_ms=int(created["event_time_ms"]),
         )
@@ -48,7 +48,7 @@ class LeadProjector:
                 if lead.source is not None and next_source != lead.source:
                     raise LeadHistoryInvariantViolation("lead source cannot be rewritten")
                 if any(name in update and update[name] != getattr(lead, name)
-                       for name in ("customer_id", "conversation_id", "channel")):
+                       for name in ("customer_id", "conversation_id", "channel", "origin_message_id")):
                     raise LeadHistoryInvariantViolation("commercial lead binding cannot be rewritten")
                 lead = replace(
                     lead, source=next_source, status=update.get("status", lead.status),

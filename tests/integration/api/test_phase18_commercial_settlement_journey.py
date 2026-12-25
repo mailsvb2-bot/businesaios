@@ -11,6 +11,7 @@ from application.commerce.phase18_commercial_order import CommercialProgramPurch
 from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
 from application.lead.registry import LeadRegistry
 from billing.invoice_registry import InvoiceRegistry
+from billing.payment_provider_contract import PaymentCheckoutSession
 from billing.phase18_commercial_settlement import (
     CommercialSettlementReconciler,
     ProviderSettlementEvidence,
@@ -20,7 +21,6 @@ from core.offers.offer_types import OfferSummary
 from lead_outcomes.client_outcome_order_store import OrderStore
 from reliability.idempotency_store import InMemoryIdempotencyStore
 from runtime.platform.event_store.memory_event_store import MemoryEventStore
-from billing.payment_provider_contract import PaymentCheckoutSession
 
 
 class Customers:
@@ -332,3 +332,13 @@ def test_reconciliation_rejects_capture_bound_to_another_checkout(provider_statu
     assert env["invoices"].get(**scope, invoice_id=order.invoice_id).paid_minor == order.amount_minor
     assert len([event for event in env["events"]
                 if (event.get("payload") or {}).get("fact_type") == "invoice.payment_recorded"]) == 1
+
+
+def test_settlement_uses_full_bound_invoice_metadata_before_any_psp_read(monkeypatch):
+    env = build()
+    scope, order, invoices = env["scope"], env["order"], env["invoices"]
+    actual = invoices.get(**scope, invoice_id=order.invoice_id)
+    monkeypatch.setattr(invoices, "get", lambda **_: replace(actual, metadata={**actual.metadata, "program_id": "unrelated"}))
+    with pytest.raises(RuntimeError, match="commercial_settlement_checkout_invoice_provenance_invalid"):
+        env["reconciler"].reconcile(**scope, order_id=order.order_id)
+    assert env["authority"].calls == 0

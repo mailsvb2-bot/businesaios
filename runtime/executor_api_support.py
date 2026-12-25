@@ -189,25 +189,13 @@ def build_canonical_program_commerce(*, event_store, idempotency_store, canonica
         raise RuntimeError("commercial_payment_authorities_incomplete")
     commercial_checkout = commercial_settlement = commercial_paid_access = None
     if all(injected):
-        from application.commerce.phase18_commercial_access import CanonicalPaidProgramAccess
-        from application.commerce.phase18_commercial_checkout import CommercialCheckoutCoordinator
-        from billing.phase18_commercial_settlement import CommercialSettlementReconciler
+        from application.commerce.phase18_commercial_checkout import compose_commercial_merchant_bundle
 
-        commercial_checkout = CommercialCheckoutCoordinator(
-            purchase_service=commercial_purchases,
-            payment_adapter=commercial_payment_adapter,
-            event_store=event_store,
-            idempotency_store=idempotency_store,
-        )
-        commercial_settlement = CommercialSettlementReconciler(
-            purchases=commercial_purchases, checkouts=commercial_checkout,
-            payment_verifier=commercial_payment_verifier,
-            configured_merchant_id=commercial_merchant_id,
-        )
-        commercial_paid_access = CanonicalPaidProgramAccess(
-            purchases=commercial_purchases, checkouts=commercial_checkout,
-            reversal_reader=commercial_reversal_reader,
-        )
+        bundle = compose_commercial_merchant_bundle(purchases=commercial_purchases, event_store=event_store,
+            idempotency_store=idempotency_store, payment_adapter=commercial_payment_adapter,
+            payment_verifier=commercial_payment_verifier, reversal_reader=commercial_reversal_reader,
+            configured_merchant_id=commercial_merchant_id)
+        commercial_checkout, commercial_settlement, commercial_paid_access = bundle.checkout, bundle.settlement, bundle.paid_access
         canonical_programs.bind_paid_access_authority(commercial_paid_access)
     if commercial_stars_opt_in:
         from contracts.customer import CustomerIdentityStatus, CustomerStatus

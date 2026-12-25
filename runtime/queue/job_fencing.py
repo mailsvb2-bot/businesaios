@@ -16,6 +16,8 @@ import threading
 import time
 from dataclasses import dataclass
 
+from runtime.queue.job_contract import JobRecord, JobState
+
 CANON_RUNTIME_QUEUE_JOB_FENCING = True
 
 _PROCESS_NONCE = f"{time.time_ns()}-{threading.get_ident()}"
@@ -52,9 +54,22 @@ def validate_fencing_token(*, fencing_token: int | None, required: bool = False)
     return token
 
 
+def validate_claim_guard(current: JobRecord, owner_id: str | None, fencing_token: int | None) -> None:
+    if owner_id is None and fencing_token is None:
+        return
+    if current.state is not JobState.CLAIMED or current.lease is None:
+        raise ValueError("claim-scoped transition requires claimed job")
+    if owner_id is not None and current.lease.owner_id != str(owner_id).strip():
+        raise ValueError("claim-scoped transition rejected: lease owner mismatch")
+    token = validate_fencing_token(fencing_token=fencing_token)
+    if token is not None and current.lease.fencing_token != token:
+        raise ValueError("claim-scoped transition rejected: fencing token mismatch")
+
+
 __all__ = [
     "CANON_RUNTIME_QUEUE_JOB_FENCING",
     "FencingExpectation",
     "build_process_scoped_worker_id",
     "validate_fencing_token",
+    "validate_claim_guard",
 ]

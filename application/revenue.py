@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import time
 from dataclasses import replace
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter
-from application.ontology.event_fact_lifecycle import project_owned_fact_rows
+from application.ontology import EventFactLifecycleWriter, read_event_fact_rows, unique_initial_creation
+from application.ontology import nonnegative_event_fact_time_ms as _nonnegative_ms
 from core.finance.enums import RevenueLifecycleStatus
+from core.finance.money import fact_currency, positive_fact_decimal
 from core.finance.types import Revenue
 from reliability.idempotency_contract import IdempotencyStore
 
@@ -27,35 +28,6 @@ class RevenueHistoryInvariantViolation(RuntimeError):
     pass
 
 
-def _amount(value: Decimal | str | int | float) -> Decimal:
-    try:
-        amount = Decimal(str(value))
-    except (InvalidOperation, ValueError) as exc:
-        raise ValueError("revenue amount is invalid") from exc
-    if not amount.is_finite() or amount <= 0:
-        raise ValueError("revenue amount must be positive and finite")
-    return amount.normalize()
-
-
-def _nonnegative_ms(value: object, field: str) -> int:
-    if isinstance(value, bool):
-        raise ValueError(f"{field} must be a non-negative integer")
-    try:
-        normalized = int(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{field} must be a non-negative integer") from exc
-    if normalized < 0:
-        raise ValueError(f"{field} must be a non-negative integer")
-    return normalized
-
-
-def _currency(value: str) -> str:
-    currency = str(value or "").strip().upper()
-    if len(currency) != 3 or not currency.isalpha():
-        raise ValueError("revenue currency must be a three-letter code")
-    return currency
-
-
 def _token(value: object, field: str, *, limit: int = 200) -> str:
     text = str(value or "").strip()
     if not text or len(text) > limit or any(ord(ch) < 32 for ch in text):
@@ -72,11 +44,16 @@ class RevenueProjector:
     def __init__(self, event_store: Any) -> None:
         self._events = event_store
 
-    def _facts(self, *, tenant_id: str, business_id: str, revenue_id: str | None = None) -> list[dict[str, object]]:
-        return project_owned_fact_rows(
-            self._events, tenant_id=tenant_id, business_id=business_id, entity_id=revenue_id,
-            fact_types=REVENUE_FACT_TYPES, source="revenue_registry",
-            violation=RevenueHistoryInvariantViolation("revenue fact has a non-canonical source"),
+    def _facts(
+        self,
+        *,
+        tenant_id: str,
+        business_id: str,
+        revenue_id: str | None = None,
+    ) -> list[dict[str, object]]:
+        return read_event_fact_rows(self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=REVENUE_FACT_TYPES, entity_id=revenue_id,
+            source_contract=("revenue_registry", RevenueHistoryInvariantViolation, "revenue fact has a non-canonical source"),
         )
 
     def get(self, *, tenant_id: str, business_id: str, revenue_id: str) -> Revenue:
@@ -87,17 +64,12 @@ class RevenueProjector:
         )
         if not facts:
             raise RevenueNotFound(f"revenue not found: {revenue_id}")
-        recognized_rows = [row for row in facts if row["fact_type"] == REVENUE_RECOGNIZED]
-        if len(recognized_rows) != 1 or facts[0] is not recognized_rows[0]:
-            raise RevenueHistoryInvariantViolation(
-                "revenue history must begin with exactly one recognized fact"
-            )
-        recognized = recognized_rows[0]
+        recognized = unique_initial_creation(facts, REVENUE_RECOGNIZED, violation=RevenueHistoryInvariantViolation("revenue history must begin with exactly one recognized fact"))
         payload = dict(recognized["payload"])
         _schema(payload)
         try:
-            amount = _amount(payload.get("amount", ""))
-            currency = _currency(str(payload.get("currency") or ""))
+            amount = positive_fact_decimal(payload.get("amount", ""), fact="revenue")
+            currency = fact_currency(str(payload.get("currency") or ""), fact="revenue")
             source_kind = _token(payload.get("source_kind"), "source_kind")
             source_id = _token(payload.get("source_id"), "source_id")
             recognized_at_ms = _nonnegative_ms(
@@ -225,8 +197,8 @@ class RevenueRegistry:
             revenue_id=revenue_id,
             tenant_id=tenant_id,
             business_id=business_id,
-            amount=_amount(amount),
-            currency=_currency(currency),
+            amount=positive_fact_decimal(amount, fact="revenue"),
+            currency=fact_currency(currency, fact="revenue"),
             source_kind=_token(source_kind, "source_kind"),
             source_id=_token(source_id, "source_id"),
             recognized_at_ms=_nonnegative_ms(recognized_at_ms, "recognized_at_ms"),
@@ -242,23 +214,12 @@ class RevenueRegistry:
             )
         except RevenueNotFound:
             current = None
-        if current is not None:
-            if self._payload(current) != payload:
-                raise ValueError(
-                    "revenue already exists with different immutable recognition data"
-                )
-            self._writer.repair_existing(
-                tenant_id=tenant_id,
-                business_id=business_id,
-                entity_id=revenue_id,
-                operation="recognize",
-                idempotency_key=idempotency_key,
-                fact_type=REVENUE_RECOGNIZED,
-                payload=payload,
-                event_metadata=event_metadata,
+        if current is not None and self._payload(current) != payload:
+            raise ValueError(
+                "revenue already exists with different immutable recognition data"
             )
-            return current
-        self._writer.append_once(
+        self._writer.append_initial_or_repair(
+            existing=current is not None,
             tenant_id=tenant_id,
             business_id=business_id,
             entity_id=revenue_id,
@@ -269,6 +230,8 @@ class RevenueRegistry:
             occurred_at_ms=when,
             event_metadata=event_metadata,
         )
+        if current is not None:
+            return current
         return self.get(tenant_id=tenant_id, business_id=business_id, revenue_id=revenue_id)
 
     def reverse(

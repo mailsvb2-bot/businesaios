@@ -14,6 +14,7 @@ from application.organization.registry import OrganizationRegistry
 from core.growth.strategy.service import GrowthStrategyService
 from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
 from entrypoints.api.security_owner_bundle import ApiSecurityOwnerBundle
+from execution.market_intelligence_tenancy_scope import MarketIntelligenceTenancyScope
 from reliability.idempotency_store import InMemoryIdempotencyStore
 from runtime.handler_impl.growth_strategy_generate import handle_growth_strategy_generate
 from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
@@ -35,7 +36,8 @@ def setup(tmp_path, monkeypatch, store):
     evidence_store = build_canonical_evidence_store()
     provider = FreshProviderFixture(raw(repository()))
     first = loop_for(build_client(tmp_path, provider), evidence_store).run(
-        request(metadata={"business_id": "business-a", "schedule_occurrence": "fresh"}))
+        request(metadata={"business_id": "business-a", "schedule_occurrence": "fresh"}),
+        tenancy_scope=MarketIntelligenceTenancyScope(tenant_id="market-test-a", business_id="business-a"))
     tenant = "market-test-a"
     business = "business-a"
     owner = "owner-a"
@@ -81,10 +83,13 @@ def test_signed_preview_durable_executor_receipt_and_replay(tmp_path, monkeypatc
             assert hints["buyer_demand_verified"] is False and hints["budget_minor"] == 0
             assert opportunity["saved_hypothesis_ids"] == []
             body = {"tenant_id": "market-test-a", "business_id": "business-a", "user_id": "owner-a",
-                    "channel": "web", "actor_id": "owner-a", "command_source": "authenticated_api", "goal": {"market_evidence_id": evidence_id, "constraints": [hints["review_key"]]}}
+                    "channel": "web", "actor_id": "owner-a", "meta": {"actor_id": "owner-a", "role_ids": ["owner"], "authenticated_command": {"source": "authenticated_api", "subject": "owner-a", "business_id": "business-a"}}, "goal": {"market_evidence_id": evidence_id, "constraints": [hints["review_key"]]}}
             env = SimpleNamespace(decision=SimpleNamespace(decision_id="sealed-1", correlation_id="corr-1"))
-            with pytest.raises(ValueError):
+            with pytest.raises(PermissionError):
                 handle_growth_strategy_generate({**body, "goal": {**body["goal"], "constraints": ["fake"]}},
+                                                NoExternal(), env, event_store=store, llm=NoExternal())
+            with pytest.raises(ValueError):
+                handle_growth_strategy_generate({**body, "goal": {**body["goal"], "constraints": ["market:fake"]}},
                                                 NoExternal(), env, event_store=store, llm=NoExternal())
             assert not GrowthStrategyService(event_store=store).backlog(tenant_id=body["tenant_id"], business_id=body["business_id"])
             first = handle_growth_strategy_generate(body, NoExternal(), env, event_store=store, llm=NoExternal())
@@ -123,18 +128,22 @@ def test_insufficient_and_stale_market_evidence_block(tmp_path, monkeypatch):
             assert market_funnel_hypothesis(empty, row, **scope) is None
 
 
-def signed_executor_app(tmp_path, store, evidence_store, auth, ledger):
+def signed_executor_app(tmp_path, store, evidence_store, auth, ledger, snapshots, archive):
     """Actual HTTP perimeter/command signing + RuntimeGuard/RuntimeExecutor + ledger.
     Only the boot composition and output adapter are isolated test wiring.
     """
     from adapters.api.fastapi.dependencies import FastAPIBootResult, FastAPIDependencyContainer
     from adapters.api.fastapi.router_adapter import create_api_router
     from application.decisioning.authenticated_command import AuthenticatedDecisionCommandBinding
+    from bootstrap.governance_execution_boot import build_default_governance_execution_guard
     from core.actions.catalog import build_schema_registry
     from core.ai.policy_registry import PolicyRegistry
     from core.events.log import EventLog
+    from core.safety.operational.runtime_bootstrap import resolve_operational_safety_runtime
     from core.security.keyring import Keyring
+    from kernel.world_state import WorldStateV1
     from observability.metrics import InMemoryMetrics
+    from runtime.execution.executor_state import RuntimeExecutorInfra
     from runtime.executor import RuntimeExecutor
     from runtime.guard import RuntimeGuard
     from runtime.handlers import ActionHandlerRegistry
@@ -142,20 +151,29 @@ def signed_executor_app(tmp_path, store, evidence_store, auth, ledger):
     from tenancy.tenant_quota_guard import TenantQuotaGuard
     from tenancy.tenant_registry import InMemoryTenantRegistry
     keyring = Keyring({"fixture": {"secret": b"synthetic-market-proof-signing-key"}}, "fixture")
-    binding = AuthenticatedDecisionCommandBinding(keyring=keyring)
+    def world(context, payload):
+        return WorldStateV1(schema_version=1, user={"id": context.actor_id}, session={"source": "authenticated_api"},
+                            product={}, economy={}, timestamp_ms=int(datetime.now(UTC).timestamp()*1000),
+                            tenant_id=context.tenant_id, user_id=context.actor_id, meta={"business_id": payload.get("business_id", "")})
+
+    binding = AuthenticatedDecisionCommandBinding(keyring=keyring, world_state_provider=world, snapshot_store=snapshots)
     events = EventLog(store, tenant="market-test-a")
     guard = RuntimeGuard(keyring, ledger, build_schema_registry(), event_log=events)
     handlers = ActionHandlerRegistry()
     handlers.register("growth_strategy_generate@v1", lambda payload, effects, env:
                       handle_growth_strategy_generate(payload, NoExternal(), env, event_store=store, llm=NoExternal()))
-    executor = RuntimeExecutor(guard, handlers, events, policy_registry=PolicyRegistry())
+    executor = RuntimeExecutor(guard, handlers, events, policy_registry=PolicyRegistry(), snapshot_store=snapshots,
+                               decision_archive=archive, operational_budget_service=resolve_operational_safety_runtime(default_root=tmp_path / "operational").service, runtime_infra=RuntimeExecutorInfra(event_store=store, snapshot_store=snapshots,
+                                   decision_archive=archive, ledger=ledger, reliability_base_dir=str(tmp_path / "executor-reliability")))
+
+    executor._governance_execution_guard = build_default_governance_execution_guard()
 
     class Service:
         def execute_action(self, action, **kwargs):
             result = executor.execute(action)
             proof = result.output.get("verification") or {}
             return {"status": "verified" if result.ok and proof.get("verified") else "blocked",
-                    "action_type": action.decision.action, "details": {"decision_id": result.decision_id,
+                    "action_type": action.decision.action, "reason": result.error, "details": {"decision_id": result.decision_id,
                       "verified": bool(proof.get("verified")), "external_refs": proof.get("external_refs", [])}}
 
         def startup_audit_events(self):
@@ -174,11 +192,28 @@ def signed_executor_app(tmp_path, store, evidence_store, auth, ledger):
 
 def test_actual_signed_http_runtime_executor_and_restricted_time_scale(tmp_path, monkeypatch):
     from governance.time_scale import TimeScale, assert_action_allowed
+    from observability.platform.decision_archive.sqlite_decision_archive import SqliteDecisionArchive
+    from observability.platform.snapshot_store.sqlite_snapshot_store import SqliteSnapshotStore
     from runtime.platform.ledger.sqlite_ledger import SqliteLedger
     monkeypatch.setenv("BUSINESAIOS_API_IDEMPOTENCY_PATH", str(tmp_path / "api-idem.sqlite3"))
+    class DiskOwner:
+        """Open an actual SQLite owner on the API worker thread per operation."""
+        def __init__(self, factory, path):
+            self.factory, self.path = factory, path
+
+        def put(self, *args):
+            with self.factory(str(self.path), tenant_id="market-test-a") as owner:
+                return owner.put(*args)
+
+        def get(self, *args):
+            with self.factory(str(self.path), tenant_id="market-test-a") as owner:
+                return owner.get(*args)
+
+    snapshots = DiskOwner(SqliteSnapshotStore, tmp_path / "snapshots.sqlite")
+    archive = DiskOwner(SqliteDecisionArchive, tmp_path / "archive.sqlite")
     with SqliteEventStore(str(tmp_path / "events.sqlite")) as store, SqliteLedger(str(tmp_path / "ledger.sqlite")) as ledger:
         evidence, auth, headers, eid, _, provider = setup(tmp_path, monkeypatch, store)
-        with TestClient(signed_executor_app(tmp_path, store, evidence, auth, ledger), base_url="https://testserver") as client:
+        with TestClient(signed_executor_app(tmp_path, store, evidence, auth, ledger, snapshots, archive), base_url="https://testserver") as client:
             url = "/business-workspace/acquisition/market-observations"
             hint = client.get(url, headers=headers).json()["opportunity"]["action_hints"]
             payload = {"tenant_id": "market-test-a", "business_id": "business-a", "user_id": "owner-a",

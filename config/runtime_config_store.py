@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -14,10 +13,17 @@ from config.versioned_config_store import (
     PersistentVersionedConfigStore,
     canonical_config_snapshot,
     canonical_labels,
+    config_storage_path,
+    parse_snapshot_version,
     require_text,
     require_timezone_aware,
 )
-from core.tenancy.normalization import normalize_tenant_id
+from config.versioned_config_store import (
+    normalize_optional_snapshot_tenant as _normalized_optional_tenant_id,
+)
+from config.versioned_config_store import (
+    parse_snapshot_updated_at as _parse_datetime,
+)
 
 CANON_COMPAT_SHIM = True
 CANON_RUNTIME_CONFIG_STORE = True
@@ -25,30 +31,10 @@ CANON_RUNTIME_CONFIG_STORE = True
 _RUNTIME_NAMESPACE = "runtime_config"
 
 
-def _normalized_optional_tenant_id(value: object) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValueError("tenant_id must be a string or None")
-    normalized = normalize_tenant_id(value)
-    return normalized or None
-
-
 def _normalized_environment(value: object) -> str:
     if not isinstance(value, str):
         raise ValueError("environment must be a string")
     return require_text("environment", normalize_environment_name(value))
-
-
-def _parse_datetime(value: object) -> datetime:
-    if value is None or value == "":
-        return utc_now()
-    if not isinstance(value, str):
-        raise ValueError("updated_at must be an ISO-8601 string")
-    parsed = datetime.fromisoformat(value.strip())
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed
 
 
 @dataclass(frozen=True)
@@ -106,10 +92,7 @@ class RuntimeConfigSnapshot:
         if not isinstance(payload, Mapping):
             raise ValueError("runtime config payload must be a mapping")
         item = dict(payload)
-        raw_version = item.get("version")
-        if raw_version is not None and not isinstance(raw_version, Mapping):
-            raise ValueError("version must be a mapping or None")
-        version = None if raw_version is None else ConfigVersion.from_dict(raw_version)
+        version = parse_snapshot_version(item.get("version"))
         snapshot = cls(
             profile_name=item.get("profile_name"),
             environment=item.get("environment"),
@@ -228,19 +211,11 @@ class PersistentRuntimeConfigStore(_RuntimeConfigStoreApi, PersistentVersionedCo
 
 
 def runtime_config_store_path() -> Path:
-    explicit = os.getenv("BUSINESAIOS_RUNTIME_CONFIG_STORE_PATH", "").strip()
-    if explicit:
-        return Path(explicit)
-    data_dir = os.getenv("DATA_DIR", "data").strip() or "data"
-    return Path(data_dir) / "config" / "runtime_config_store.json"
+    return config_storage_path("BUSINESAIOS_RUNTIME_CONFIG_STORE_PATH", "runtime_config_store.json")
 
 
 def runtime_config_audit_log_path() -> Path:
-    explicit = os.getenv("BUSINESAIOS_RUNTIME_CONFIG_AUDIT_LOG_PATH", "").strip()
-    if explicit:
-        return Path(explicit)
-    data_dir = os.getenv("DATA_DIR", "data").strip() or "data"
-    return Path(data_dir) / "config" / "runtime_config_audit.jsonl"
+    return config_storage_path("BUSINESAIOS_RUNTIME_CONFIG_AUDIT_LOG_PATH", "runtime_config_audit.jsonl")
 
 
 __all__ = [

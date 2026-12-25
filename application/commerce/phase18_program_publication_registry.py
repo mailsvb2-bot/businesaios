@@ -13,6 +13,8 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, UUID, uuid5
 
+from application.business_autonomy.provider_catalog import MESSAGING_CHANNEL_PROVIDER_KEYS
+from application.business_autonomy.provider_messaging_binding import PRIVATE_PROGRAM_RECIPIENTS
 from application.ontology import EventFactLifecycleWriter
 from contracts.customer import CustomerIdentityStatus, CustomerNotFound, CustomerStatus
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
@@ -32,7 +34,7 @@ _PROVIDER_ACCEPTED = "program.lesson_provider_accepted"
 _ENROLLED = "program.enrollment_created"
 _COMPLETION_SOURCE = "phase18_program_lesson_completion"
 _COMPLETED = "program.lesson_completed"  # P3-44: the one canonical "lesson completed" fact
-_LESSON_MESSAGE_CHANNELS = {"telegram": "telegram_bot", "vk": "vk_messaging", "max": "max_messaging", "email": "email_connector", "whatsapp": "whatsapp_cloud"}
+_LESSON_MESSAGE_CHANNELS = {channel: MESSAGING_CHANNEL_PROVIDER_KEYS[channel] for channel in ("telegram", "vk", "max", "email", "whatsapp", "line", "viber", "instagram", "messenger")}
 _KEY = re.compile(r"^[A-Za-z0-9:_-]{1,128}$")
 _CONTENT_KINDS = frozenset({
     "audio", "video", "text", "document", "image", "link", "task", "mixed",
@@ -48,6 +50,10 @@ def _required(value: object, field: str, *, maximum: int = 200) -> str:
     return result
 
 
+def _actor_scope(tenant, business, actor):
+    return _required(tenant, "tenant_id"), _required(business, "business_id"), _required(actor, "actor_id")
+
+
 def _materials_enabled() -> bool:
     from config.env_flags import env_bool
 
@@ -58,7 +64,9 @@ def _content(kind_value: object, ref_value: object, *, allow_audio: bool = True)
     kind = _required(kind_value, "content_kind", maximum=16).lower()
     if kind not in _CONTENT_KINDS or (kind == "audio" and not allow_audio):
         raise ValueError("program_content_kind_invalid")
-    ref = _required(ref_value, "content_ref", maximum=2048)
+    ref = ref_value.strip() if isinstance(ref_value, str) else ""
+    if not ref or len(ref) > 2048 or any(ord(char) < 32 for char in ref):
+        raise ValueError("program_content_ref_invalid")
     if kind == "link":
         parsed = urlsplit(ref)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
@@ -245,9 +253,7 @@ class ProgramPublicationRegistry:
                      title: str, lessons: object, idempotency_key: str, access_mode: str = "free") -> dict[str, object]:
         if access_mode not in ("free", "paid"):
             raise ValueError("program_access_mode_invalid")
-        tenant_id, business_id, actor_id = (_required(tenant_id, "tenant_id"),
-                                             _required(business_id, "business_id"),
-                                             _required(actor_id, "actor_id"))
+        tenant_id, business_id, actor_id = _actor_scope(tenant_id, business_id, actor_id)
         title = _required(title, "title")
         lessons = _lessons(lessons, allow_empty=True, allow_materials=_materials_enabled())
         if not isinstance(idempotency_key, str) or not _KEY.fullmatch(idempotency_key):
@@ -291,28 +297,14 @@ class ProgramPublicationRegistry:
             "created_by_actor_id": actor_id, "created_at_ms": when,
             "updated_at_ms": when, "revision": 1, "published_at_ms": None,
         }
-        try:
-            # Reserve absent -> created before emitting the timestamped fact.
-            # A stale parallel creator cannot mint a second immutable origin.
-            self._writer.append_transition_once(
-                tenant_id=tenant_id, business_id=business_id, entity_id=draft_id,
-                expected_state_token="absent", operation="draft_create",
-                idempotency_key=key, fact_type=_DRAFT_CREATED, payload=row,
-                occurred_at_ms=when, event_metadata={"actor_id": actor_id},
-            )
-        except RuntimeError as exc:
-            if str(exc).startswith("ontology transition rejected: "):
-                raise RuntimeError("program_creation_in_progress") from exc
-            raise
+        self._create_origin(tenant_id, business_id, draft_id, actor_id, key, "draft_create", _DRAFT_CREATED, row, when)
         return self.get(tenant_id=tenant_id, business_id=business_id, program_id=draft_id)
 
     def change_draft(self, *, tenant_id: str, business_id: str, actor_id: str,
                      program_id: str, action: str, expected_revision: int,
                      idempotency_key: str, title: str | None = None,
                      lessons: object = None) -> dict[str, object]:
-        tenant_id, business_id, actor_id = (_required(tenant_id, "tenant_id"),
-                                             _required(business_id, "business_id"),
-                                             _required(actor_id, "actor_id"))
+        tenant_id, business_id, actor_id = _actor_scope(tenant_id, business_id, actor_id)
         if action not in {"save", "publish", "archive"}:
             raise ValueError("program_draft_action_invalid")
         if type(expected_revision) is not int or expected_revision < 1:
@@ -347,6 +339,8 @@ class ProgramPublicationRegistry:
             raise RuntimeError("program_draft_not_editable")
         if row["revision"] != expected_revision:
             raise RuntimeError("program_revision_conflict")
+        if action == "save" and not _materials_enabled() and any(item.get("materials") for item in row["lessons"]):
+            raise RuntimeError("program_materials_editor_disabled")
         if action == "publish" and not row["lessons"]:
             raise ValueError("program_lessons_count_invalid")
         self._writer.append_transition_once(
@@ -365,9 +359,7 @@ class ProgramPublicationRegistry:
     ) -> dict[str, object]:
         if access_mode not in {"free", "paid"}:
             raise ValueError("program_access_mode_invalid")
-        tenant_id = _required(tenant_id, "tenant_id")
-        business_id = _required(business_id, "business_id")
-        actor_id = _required(actor_id, "actor_id")
+        tenant_id, business_id, actor_id = _actor_scope(tenant_id, business_id, actor_id)
         title = _required(title, "title")
         if not isinstance(idempotency_key, str) or not _KEY.fullmatch(idempotency_key):
             raise ValueError("program_idempotency_key_invalid")
@@ -403,22 +395,20 @@ class ProgramPublicationRegistry:
             "access_mode": access_mode,
             "created_by_actor_id": actor_id, "published_at_ms": when,
         }
+        self._create_origin(tenant_id, business_id, program_id, actor_id, key, "publish", _PUBLISHED, row, when)
+        return self.get(tenant_id=tenant_id, business_id=business_id, program_id=program_id)
+
+
+    def _create_origin(self, tenant_id, business_id, program_id, actor_id, key, operation, kind, row, when):
+        # One absent-state reservation prevents two timestamped origins under concurrent retries.
         try:
-            # The shared, payload-independent absent-state guard owns creation.
-            # Two same-key requests may generate different timestamps, but
-            # only one program origin can reach the canonical Event Spine.
-            self._writer.append_transition_once(
-                tenant_id=tenant_id, business_id=business_id, entity_id=program_id,
-                expected_state_token="absent", operation="publish",
-                idempotency_key=key, fact_type=_PUBLISHED, payload=row,
-                occurred_at_ms=when, event_metadata={"actor_id": actor_id},
-            )
+            self._writer.append_transition_once(tenant_id=tenant_id, business_id=business_id, entity_id=program_id,
+                expected_state_token="absent", operation=operation, idempotency_key=key, fact_type=kind,
+                payload=row, occurred_at_ms=when, event_metadata={"actor_id": actor_id})
         except RuntimeError as exc:
             if str(exc).startswith("ontology transition rejected: "):
                 raise RuntimeError("program_creation_in_progress") from exc
             raise
-        return self.get(tenant_id=tenant_id, business_id=business_id, program_id=program_id)
-
 
     def _enrollments(self, *, tenant_id: str, business_id: str,
                      program_id: str | None = None, customer_id: str | None = None) -> list[dict[str, object]]:
@@ -505,9 +495,7 @@ class ProgramPublicationRegistry:
     ) -> dict[str, object]:
         # No phantom customers or fabricated message delivery. Resolve the
         # customer through the existing canonical customer lifecycle owner.
-        tenant_id = _required(tenant_id, "tenant_id")
-        business_id = _required(business_id, "business_id")
-        actor_id = _required(actor_id, "actor_id")
+        tenant_id, business_id, actor_id = _actor_scope(tenant_id, business_id, actor_id)
         try:
             program_id = str(UUID(_required(program_id, "program_id")))
             customer_id = str(UUID(_required(customer_id, "customer_id")))
@@ -566,7 +554,7 @@ class ProgramPublicationRegistry:
         self, *, tenant_id: str, business_id: str, program_id: str,
         enrollment_id: str,
     ) -> list[dict[str, object]]:
-        self.get_enrollment(
+        enrollment = self.get_enrollment(
             tenant_id=tenant_id, business_id=business_id,
             program_id=program_id, enrollment_id=enrollment_id,
         )
@@ -587,10 +575,7 @@ class ProgramPublicationRegistry:
                 or payload.get("business_id") != business_id
                 or payload.get("program_id") != program_id
                 or payload.get("enrollment_id") != enrollment_id
-                or payload.get("customer_id") != self.get_enrollment(
-                    tenant_id=tenant_id, business_id=business_id,
-                    program_id=program_id, enrollment_id=enrollment_id,
-                )["customer_id"]
+                or payload.get("customer_id") != enrollment["customer_id"]
                 or payload.get("status") != "provider_accepted"
             ):
                 raise RuntimeError("program_delivery_durable_payload_invalid")
@@ -671,15 +656,15 @@ class ProgramPublicationRegistry:
             raise
         return row
 
+    def _completion_facts(self, tenant_id, business_id):
+        return (fact for event in self._events.iter_events(tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
+                if event.get("source") == _COMPLETION_SOURCE and (fact := event.get("payload") or {}).get("fact_type") == _COMPLETED
+                and fact.get("business_id") == business_id)
+
     def list_lesson_completions(self, *, tenant_id: str, business_id: str, program_id: str, enrollment_id: str) -> list[dict[str, object]]:
         self.get_enrollment(tenant_id=tenant_id, business_id=business_id, program_id=program_id, enrollment_id=enrollment_id)
-        rows = []
-        for event in self._events.iter_events(tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE):
-            fact = event.get("payload") or {}
-            if (event.get("source") == _COMPLETION_SOURCE and fact.get("fact_type") == _COMPLETED
-                    and fact.get("business_id") == business_id and fact.get("entity_id") == enrollment_id
-                    and (fact.get("payload") or {}).get("program_id") == program_id):
-                rows.append(dict(fact["payload"]))
+        rows = [dict(fact["payload"]) for fact in self._completion_facts(tenant_id, business_id)
+                if fact.get("entity_id") == enrollment_id and (fact.get("payload") or {}).get("program_id") == program_id]
         return sorted(rows, key=lambda row: int(row["lesson_position"]))
 
     def commercial_completion_evidence(
@@ -720,10 +705,7 @@ class ProgramPublicationRegistry:
                       program_id=program_id, enrollment_id=enrollment_id)
 
     def lesson_completion_summary(self, *, tenant_id: str, business_id: str) -> dict[str, object]:
-        rows = [dict(fact["payload"]) for event in self._events.iter_events(
-                    tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
-                if event.get("source") == _COMPLETION_SOURCE and (fact := event.get("payload") or {}).get("fact_type") == _COMPLETED
-                and fact.get("business_id") == business_id]
+        rows = [dict(fact["payload"]) for fact in self._completion_facts(tenant_id, business_id)]
         return {"lessons_completed": len(rows), "learners": len({row["enrollment_id"] for row in rows}),
                 "last_completed_at_ms": max((int(row["recorded_at_ms"]) for row in rows), default=None)}
 
@@ -735,16 +717,18 @@ class ProgramPublicationRegistry:
         """P3-44: canonical completion. Called only by the executor op after DecisionCore; requires
         a provider-accepted send of that lesson first. One completion per enrollment and lesson."""
         scope = dict(tenant_id=tenant_id, business_id=business_id, program_id=program_id, enrollment_id=enrollment_id)
-        enrollment = self.get_enrollment(**scope)
-        if completion_source == "customer_confirmed":
-            from crm.customer_registry import CustomerRegistry
+        from crm.customer_registry import CustomerRegistry
 
-            if (not CustomerRegistry.is_active_customer(self._events, tenant_id=tenant_id, business_id=business_id, customer_id=attested_by)
-                    or attested_by != enrollment["customer_id"] or enrollment.get("commercial_order_id")
+        enrollment = self.get_enrollment(**scope)
+        if not CustomerRegistry.is_active_customer(self._events, tenant_id=tenant_id, business_id=business_id, customer_id=enrollment["customer_id"]):
+            raise RuntimeError("enrollment_customer_not_active")
+        if completion_source == "customer_confirmed":
+            if (attested_by != enrollment["customer_id"] or enrollment.get("commercial_order_id")
                     or self.get(tenant_id=tenant_id, business_id=business_id, program_id=program_id).get("access_mode", "free") != "free"):
                 raise RuntimeError("program_customer_completion_requires_free_enrollment")
         elif completion_source != "owner_confirmed":
             raise ValueError("program_completion_source_invalid")
+        self._require_program_access(tenant_id=tenant_id, business_id=business_id, program_id=program_id, customer_id=enrollment["customer_id"], enrollment=enrollment)
         if type(lesson_position) is not int or not 1 <= lesson_position <= len(enrollment["progress"]):
             raise ValueError("program_lesson_position_invalid")
         decision_id = _required(decision_id, "decision_id")
@@ -852,7 +836,9 @@ class ProgramPublicationRegistry:
             + "".join(f'{item["title"]}: {item["content_ref"]}\n' for item in materials)
             + f'Код материала: {lesson_marker}'
         )
-        if len(message) > 3072:
+        if channel in PRIVATE_PROGRAM_RECIPIENTS:
+            message += "\nЧтобы открыть свои программы, отправьте /my_programs."
+        if len(message) > 3072 or channel in {"instagram", "messenger"} and len(message.encode("utf-16-le")) // 2 > 1000:
             raise ValueError("program_lesson_message_too_long")
         return {
             "program_id": program["id"], "enrollment_id": enrollment["id"],
@@ -868,12 +854,7 @@ class ProgramPublicationRegistry:
         self, *, tenant_id: str, business_id: str, program_id: str,
         enrollment_id: str,
     ) -> dict[str, object]:
-        # Authorize the parent first, including on the read-only lesson and
-        # outcome routes; an enrollment ID must never bypass program scope.
-        self.get(tenant_id=tenant_id, business_id=business_id, program_id=program_id)
-        rows = [row for row in self._enrollments(
-            tenant_id=tenant_id, business_id=business_id, program_id=program_id,
-        ) if row["id"] == enrollment_id]
+        rows = [row for row in self.list_enrollments(tenant_id=tenant_id, business_id=business_id, program_id=program_id) if row["id"] == enrollment_id]
         if not rows:
             raise KeyError("program_enrollment_not_found")
         if len(rows) != 1:
@@ -890,23 +871,23 @@ class ProgramPublicationRegistry:
         )
 
 
-    def _customer_enrollment_scope(self, *, tenant_id: str, business_id: str, channel: str, external_subject: str):
+    def _customer_enrollment_scope(self, *, tenant_id: str, business_id: str, channel: str, external_subject: str, provider_account_id=None):
         """Use the CRM's active verified binding, never a caller-provided customer ID."""
         from crm.customer_registry import CustomerRegistry
 
         customer = CustomerRegistry.active_identity_owner(self._events, tenant_id=tenant_id, business_id=business_id,
-                                                          channel=channel, external_subject=external_subject)
+                                                          channel=channel, external_subject=external_subject, provider_account_id=provider_account_id)
         if not customer:
             return None, []
         return customer, self._enrollments(tenant_id=tenant_id, business_id=business_id, customer_id=customer)
 
     def customer_program_progress(self, *, tenant_id: str, business_id: str, channel: str, external_subject: str,
-                                  page: int = 0, enrollment_id: str | None = None, page_size: int = 5):
+                                  page: int = 0, enrollment_id: str | None = None, page_size: int = 5, provider_account_id=None):
         """Only an enrollee's own progress metadata; never expose protected materials, receipts or PII."""
         if type(page) is not int or not 0 <= page <= 999999 or not 1 <= page_size <= 6:
             raise ValueError("program_customer_page_invalid")
         customer, rows = self._customer_enrollment_scope(tenant_id=tenant_id, business_id=business_id,
-                                                         channel=channel, external_subject=external_subject)
+                                                         channel=channel, external_subject=external_subject, provider_account_id=provider_account_id)
         selected = rows if enrollment_id is None else [row for row in rows if row["id"] == enrollment_id]
         if enrollment_id is not None and len(selected) != 1:
             raise KeyError("program_customer_enrollment_unavailable")
@@ -949,14 +930,14 @@ class ProgramPublicationRegistry:
         return {"items": items, "page": page, "pages": count, "identity_verified": customer is not None}
 
     def complete_customer_lesson(self, *, tenant_id: str, business_id: str, channel: str, external_subject: str,
-                                 enrollment_id: str, lesson_position: int, decision_id: str, recorded_at_ms: int):
+                                 enrollment_id: str, lesson_position: int, decision_id: str, recorded_at_ms: int, provider_account_id=None):
         """Free-program self-attestation on the same canonical completion owner.
 
         Paid fulfillment retains its owner-confirmed commercial evidence rule;
         customer clicks can never mark a paid order fulfilled.
         """
         customer, rows = self._customer_enrollment_scope(tenant_id=tenant_id, business_id=business_id,
-                                                         channel=channel, external_subject=external_subject)
+                                                         channel=channel, external_subject=external_subject, provider_account_id=provider_account_id)
         selected = [row for row in rows if row["id"] == enrollment_id]
         if not customer or len(selected) != 1:
             raise KeyError("program_customer_enrollment_unavailable")

@@ -5,10 +5,9 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter
+from application.ontology import EventFactLifecycleWriter, read_event_fact_rows
 from billing.commercial_cycle_contract import InvoiceLifecycleStatus
 from billing.invoice_lifecycle import CommercialInvoiceEnvelope, InvoiceLifecycleService
-from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
 from reliability.idempotency_contract import IdempotencyStore
 
 CANON_BILLING_INVOICE_PROJECTOR = True
@@ -127,33 +126,8 @@ class InvoiceProjector:
         self._events = event_store
 
     def _facts(self, *, tenant_id: str, business_id: str, invoice_id: str | None = None) -> list[dict[str, object]]:
-        rows: list[dict[str, object]] = []
-        for append_order, event in enumerate(
-            self._events.iter_events(tenant_id=str(tenant_id), start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
-        ):
-            envelope = dict(event.get("payload") or {})
-            if str(envelope.get("business_id") or "") != str(business_id):
-                continue
-            fact_type = str(envelope.get("fact_type") or "")
-            entity_id = str(envelope.get("entity_id") or "")
-            if fact_type not in INVOICE_FACT_TYPES or (invoice_id is not None and entity_id != str(invoice_id)):
-                continue
-            rows.append(
-                {
-                    "fact_id": str(event.get("event_id") or ""),
-                    "fact_type": fact_type,
-                    "entity_id": entity_id,
-                    "event_time_ms": int(envelope.get("event_time_ms") or event.get("timestamp_ms") or 0),
-                    "observed_at_ms": int(envelope.get("observed_at_ms") or event.get("timestamp_ms") or 0),
-                    "append_order": append_order,
-                    "payload": dict(envelope.get("payload") or {}),
-                    "source": str(event.get("source") or ""),
-                    "evidence_ids": tuple(envelope.get("evidence_ids") or ()),
-                    "provenance": dict(envelope.get("provenance") or {}),
-                }
-            )
-        rows.sort(key=lambda row: (row["event_time_ms"], row["observed_at_ms"], row["append_order"], row["fact_id"]))
-        return rows
+        return read_event_fact_rows(self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=INVOICE_FACT_TYPES, entity_id=invoice_id, include_provenance=True, include_evidence=True)
 
     def get(self, *, tenant_id: str, business_id: str, invoice_id: str) -> CommercialInvoiceEnvelope:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id)
@@ -202,6 +176,12 @@ class InvoiceProjector:
 
     def verified_commercial_payment_id(self, *, tenant_id: str, business_id: str, invoice_id: str,
                                        provider_name: str, external_reference: str) -> str | None:
+        proof = self.verified_commercial_payment_proof(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+            provider_name=provider_name, external_reference=external_reference)
+        return proof[0] if proof else None
+
+    def verified_commercial_payment_proof(self, *, tenant_id: str, business_id: str, invoice_id: str,
+                                          provider_name: str, external_reference: str) -> tuple[str, int] | None:
         """Verify a *whole* commercial invoice from canonical immutable facts.
 
         A manual PAID transition, partial payment mixed with a PSP payment,
@@ -228,7 +208,7 @@ class InvoiceProjector:
         fact = payments[0]
         evidence_ids = fact["evidence_ids"]
         provenance = fact["provenance"]
-        return evidence_ids[0] if (
+        return (evidence_ids[0], int(fact["observed_at_ms"])) if (
             fact["source"] == "invoice_registry"
             and len(evidence_ids) == 1
             and isinstance(evidence_ids[0], str)
@@ -612,6 +592,9 @@ class InvoiceRegistry:
                                        provider_name: str, external_reference: str) -> str | None:
         return self._projector.verified_commercial_payment_id(tenant_id=tenant_id, business_id=business_id,
             invoice_id=invoice_id, provider_name=provider_name, external_reference=external_reference)
+
+    def verified_commercial_payment_proof(self, **scope) -> tuple[str, int] | None:
+        return self._projector.verified_commercial_payment_proof(**scope)
 
     def list_for_business(self, *, tenant_id: str, business_id: str) -> tuple[CommercialInvoiceEnvelope, ...]:
         return self._projector.list_for_business(tenant_id=tenant_id, business_id=business_id)

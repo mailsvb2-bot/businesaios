@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
+from interfaces.market_intelligence.base import market_connector_type
 from interfaces.market_intelligence.marketplace_family import MarketplaceFamilyConnector
 
+AmazonConnector = market_connector_type("AmazonConnector", "amazon", MarketplaceFamilyConnector, module=__name__)
 
-@dataclass
-class AmazonConnector(MarketplaceFamilyConnector):
-    connector_name: str = 'amazon'
-    connector_id: str = 'amazon'
-    provider_key: str = 'amazon'
-    version: str = 'v1'
-
-
-__all__ = ['AmazonConnector']
+__all__ = ["AmazonConnector"]

@@ -3,6 +3,9 @@ from __future__ import annotations
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from core.actions.names import ACTION_CREATE_EXPERIMENT_V1
+from core.utils.canonical import payload_hash
+
 from .contracts import (
     CommercialEvidence,
     DerivedConversationStage,
@@ -53,6 +56,48 @@ def derive_conversation_stage(evidence: CommercialEvidence) -> DerivedConversati
     if evidence.inbound_seen or evidence.contact_seen:
         return DerivedConversationStage.ENGAGED
     return DerivedConversationStage.DISCOVERED
+
+
+def buyer_qualification_history(leads, orders, *, now_ms: int, proof_available: bool, scope: dict | None = None) -> dict:
+    """Time-split 30-day lead capture baseline; not an individual propensity or causal result."""
+    horizon = 30 * 86_400_000
+    by_lead = {lead.lead_id: lead for lead in leads if lead.customer_id and lead.conversation_id and lead.channel}
+    paid, unknown = set(), set()
+    for order in orders:
+        lead = by_lead.get(order["lead_id"])
+        if lead is None or order["customer_id"] != lead.customer_id:
+            continue
+        observed = order.get("payment_proof_observed_at_ms")
+        if order["provider_verified"] is True and type(observed) is int and lead.created_at_ms <= observed <= now_ms:
+            if observed <= lead.created_at_ms + horizon:
+                paid.add(lead.lead_id)
+        elif order["paid_minor"] > 0:  # no confirmed timestamp; do not turn manual money into a negative label
+            unknown.add(lead.lead_id)
+    results, proposals = [], []
+    for channel in sorted({lead.channel for lead in by_lead.values()}):
+        groups = [{lead.lead_id for lead in by_lead.values() if lead.channel == channel and lead.created_at_ms > 0
+                   and start <= lead.created_at_ms < end} for start, end in ((now_ms-3*horizon, now_ms-2*horizon), (now_ms-2*horizon, now_ms-horizon))]
+        (train, test) = groups
+        a, b = (len(train & paid), len(test & paid))
+        calibrated = bool(proof_available and len(train) >= 20 and len(test) >= 10 and a and b
+                          and not ((train | test) & (unknown-paid)) and abs(a/len(train)-b/len(test)) <= 0.20)
+        results.append({"channel": channel, "older_leads": len(train), "older_captures": a, "recent_leads": len(test),
+                        "recent_captures": b, "unverified_money_leads": len((train | test) & (unknown-paid)),
+                        "historical_capture_rate": round(b/len(test), 4) if calibrated else None})
+        if calibrated and scope:
+            evidence = payload_hash({**scope, "channel": channel, "older": sorted(train), "recent": sorted(test),
+                                     "older_paid": sorted(train & paid), "recent_paid": sorted(test & paid)})
+            proposals.append({"channel": channel, "status": "blocked_before_execution", "action_type": ACTION_CREATE_EXPERIMENT_V1,
+                              "blocking_reasons": ["measurement_assignment_unverified", "owner_decision_authority_required"],
+                              "payload": {**scope, "experiment_id": "exp_" + evidence[:32], "name": "Проверка квалификации обращений",
+                                  "hypothesis": "Уточнение потребности в ответ на входящее обращение может изменить частоту подтверждённых оплат.",
+                                  "subject_key": "lead", "audience_key": channel, "primary_metric": "canonical_lead_verified_capture_30d",
+                                  "variants": [{"name": "Текущий сценарий", "role": "control", "traffic_share": 0.5},
+                                               {"name": "Уточнение потребности", "role": "treatment", "traffic_share": 0.5}],
+                                  "minimum_sample_size": 100, "duration_days": 60, "overlap_keys": ["lead_qualification:" + channel],
+                                  "metadata": {"historical_cohort_fingerprint": evidence, "sample_basis": "operational_floor_not_power_calculation"}}})
+    return {"basis": "canonical_lead_verified_capture_30d", "horizon_days": 30, "proof_available": proof_available,
+            "channels": results, "experiment_proposals": proposals}
 
 
 def assess_offer_evidence(

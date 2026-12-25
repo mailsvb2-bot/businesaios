@@ -482,7 +482,7 @@ class ProviderAdminService:
         normalized_headers = {str(k): str(v) for k, v in dict(headers or {}).items()}
         result = ingress.ingest(provider=provider, tenant_id=require_tenant_id(tenant_id), business_id=str(business_id).strip(), headers=normalized_headers, body=bytes(body), event_key=str(event_key).strip(), topic=str(topic).strip(), owner_id=str(owner_id).strip() or 'provider_admin')
         metadata = dict(result.metadata or {})
-        ack_safe = bool(metadata.get('batch_transport_ack_safe')) if 'batch_transport_ack_safe' in metadata else ingress.transport_ack_safe(result)
+        ack_safe = ingress.transport_ack_safe(result)
         route_extract = metadata.get('route') or next((dict(row.get('metadata') or {}).get('route') for row in metadata.get('batch_results', ()) if dict(row.get('metadata') or {}).get('route')), {})
         return {'provider_key': result.provider_key, 'event_key': result.event_key, 'accepted': result.accepted, 'status': result.status, 'transport_ack_safe': ack_safe, 'response_body': ingress.webhook_runtime.response_body(provider=provider, tenant_id=tenant_id, business_id=business_id, body=body) if result.status != 'invalid_signature' and ack_safe else None, 'metadata': {**metadata, 'route_extract': route_extract}}
     def _provider_queue(self, *, idempotency_store=None):

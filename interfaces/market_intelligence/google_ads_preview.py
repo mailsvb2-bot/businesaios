@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
 from interfaces.market_intelligence.ads_library_family import AdsLibraryFamilyConnector
+from interfaces.market_intelligence.base import market_connector_type
 
+GoogleAdsPreviewConnector = market_connector_type("GoogleAdsPreviewConnector", "google_ads_preview", AdsLibraryFamilyConnector, module=__name__, provider_key="google")
 
-@dataclass
-class GoogleAdsPreviewConnector(AdsLibraryFamilyConnector):
-    connector_name: str = 'google_ads_preview'
-    connector_id: str = 'google_ads_preview'
-    provider_key: str = 'google'
-    version: str = 'v1'
-
-
-__all__ = ['GoogleAdsPreviewConnector']
+__all__ = ["GoogleAdsPreviewConnector"]

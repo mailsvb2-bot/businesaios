@@ -6,6 +6,8 @@ import sqlite3
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from runtime.platform.event_store.event_types import normalized_event_type_filter as _normalized_event_types
+
 from .sqlite_helpers import _exclusive_end_ms, _row_to_event
 
 EVENT_COLUMNS = (
@@ -27,22 +29,6 @@ def _sequence_expression(db: sqlite3.Connection) -> str:
 def _literal_like_pattern(value: object) -> str:
     escaped = str(value).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
-
-
-def _normalized_event_types(
-    *, event_type: str | None, event_types: Sequence[str] | None
-) -> tuple[str, ...]:
-    normalized = tuple(
-        dict.fromkeys(
-            str(item).strip()
-            for item in (event_types or ())
-            if str(item).strip()
-        )
-    )
-    if normalized:
-        return normalized
-    singular = str(event_type or "").strip()
-    return (singular,) if singular else ()
 
 
 def _iter_rows(

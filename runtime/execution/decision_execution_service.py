@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from kernel.decision_crypto import decision_envelope_recovery_snapshot
+from runtime.effects import execute_signed_tenant_worker
 from runtime.execution.contracts import RuntimeExecutorPort
 from runtime.execution.execution_path_lock import (
     execute_locked_decision,
@@ -54,6 +56,25 @@ def validate_and_run_decision_command(
     command: Any,
 ) -> Any:
     return service.run(command)
+
+
+def execute_authenticated_tenant_worker(*, tenant_id: str, envelope: Any) -> dict[str, Any] | None:
+    """Transport a signed envelope to the existing isolated execution worker.
+
+    This is not a second decision or effect owner. The worker independently
+    verifies the tenant, signature and authority before invoking RuntimeExecutor.
+    Never retry a timeout or unknown completion.
+    """
+    try:
+        snapshot = decision_envelope_recovery_snapshot(envelope)
+    except ValueError:
+        return None
+    return execute_signed_tenant_worker(tenant_id=tenant_id, snapshot=snapshot)
+
+
+def is_canonical_runtime_executor(executor: object) -> bool:
+    from runtime.executor import RuntimeExecutor
+    return isinstance(executor, RuntimeExecutor)
 
 
 class DecisionExecutionService:

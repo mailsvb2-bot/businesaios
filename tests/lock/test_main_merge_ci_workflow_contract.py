@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
 MANDATORY = (
     ".github/workflows/ci-doctor.yml",
@@ -72,3 +74,29 @@ def test_deep_release_blocks_untrusted_pr_and_keeps_exact_commit_evidence() -> N
     assert "pull_request_target" not in text
     assert "GIT_COMMIT_SHA: ${{ env.BAIOS_CI_TARGET_SHA }}" in text
     assert "deep-release-${{ env.BAIOS_CI_TARGET_SHA }}" in text
+
+
+def test_complete_tree_is_independent_and_proves_exact_unquarantined_source() -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    complete = jobs["complete-tree"]
+    critical = jobs["test"]
+    assert complete["name"] == "complete pytest tree (3.12)"
+    assert complete["runs-on"] == "ubuntu-24.04"
+    assert "needs" not in complete
+    assert SAME_REPO_PR_GUARD in complete["if"]
+    assert critical["strategy"]["matrix"]["python-version"] == ["3.11", "3.12"]
+    assert "python -m scripts.ci.cli --gate business-critical" in [step.get("run") for step in critical["steps"]]
+    assert complete["env"]["BUSINESAIOS_DEEP_TEST_CLEANUP"] == "1"
+    steps = complete["steps"]
+    assert not any("download-artifact" in step.get("uses", "") or "needs." in str(step) for step in steps)
+    assert steps[0]["with"] == {"ref": "${{ env.BAIOS_CI_TARGET_SHA }}", "fetch-depth": 0, "persist-credentials": False}
+    assert steps[1]["run"] == 'test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"'
+    assert steps[1]["env"]["EXPECTED_SHA"] == "${{ env.BAIOS_CI_TARGET_SHA }}"
+    prove = next(step for step in steps if step.get("name") == "Run complete pytest tree without quarantine")
+    assert "pytest -q tests --junitxml=artifacts/ci/complete-tree/junit.xml" in prove["run"]
+    assert 'exit "$status"' in prove["run"]
+    upload = next(step for step in steps if step.get("name") == "Upload complete-tree artifacts")
+    assert upload["if"] == "always()"
+    assert upload["with"]["name"] == "ci-complete-tree-artifacts"
+    assert upload["with"]["path"] == "artifacts/ci/complete-tree"

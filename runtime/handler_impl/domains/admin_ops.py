@@ -318,6 +318,34 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
                               "next_contact_at_ms": lead.next_contact_at_ms, "updated_at_ms": lead.updated_at_ms})
 
 
+AD_BUDGET_OPS = frozenset({"ad_budget_status", "ad_budget_set", "ad_budget_hold", "ad_budget_release"})
+
+
+def handle_ad_budget(body, event_store, tenant_id, op, arg, done):
+    import json
+
+    from application.business_flows import ad_spend_guard as sg
+
+    if not body.get("business_id") or not _bind_publication_business(body, event_store, tenant_id, explicit=True, permission="payments"):
+        return {"ok": False, "reason": "advertising_budget_access_denied"}
+    try:
+        if op == "ad_budget_status":
+            state = sg.budget_view(event_store, tenant_id, body["business_id"])
+            return done("Рекламные лимиты и внутренние резервы (не баланс кабинета, фактические расходы не подтверждены): " + json.dumps(state, ensure_ascii=False))
+        params = json.loads(arg)
+        if not isinstance(params, dict):
+            raise ValueError("advertising_budget_fields_invalid")
+        scope = sg.budget_scope(event_store, tenant_id, body["business_id"], params.pop("scope"))
+        if op == "ad_budget_set":
+            result = sg.set_budget_policy(event_store, scope, **params)
+        elif op == "ad_budget_hold":
+            result = sg.hold_budget(event_store, scope, now=sg.ts(None), **params)
+        else:
+            result = sg.transition_budget_hold(event_store, scope, status="released", **params)
+        return done("Локальная политика/резерв сохранены, деньги не списаны: " + json.dumps(result, ensure_ascii=False))
+    except (ValueError, KeyError, TypeError, RuntimeError) as exc:
+        return {**done(f"Бюджет не изменён: {exc}"), "ok": False, "reason": "advertising_budget_rejected"}
+
 def _direct_ad_op(body, effects, env, drafts, approvals, op, arg):
     """Route cabinet reads and writes through the existing guarded ads runtime."""
     from application.business_flows import ad_proposals as ap
@@ -459,7 +487,7 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None
 
 # --- P5-7: bookings@v1 in one trusted business (same stored selection key as main's sales gate). ---
 SALES_BUSINESS_KEY = "sales:business"  # executor-written selection (main's handle_sales_pipeline uses the same key)
-BOOKING_CUSTOMER_OPS = frozenset({"offers_on", "offers_off", "list", "book", "mine", "cancel", "home", "link_channels", "channel_verify", "promo_open", "promo_book", "programs_list", "program_detail", "program_complete"})
+BOOKING_CUSTOMER_OPS = frozenset({"offers_on", "offers_off", "list", "book", "mine", "cancel", "home", "link_channels", "channel_verify", "promo_open", "promo_book", "programs_list", "program_detail", "program_complete", "orders_list"})
 
 
 def _pick_business(send, allowed: dict[str, str], text: str, reason: str):
@@ -642,8 +670,62 @@ def customer_program_reply(body, op, arg, env, *, event_store, idempotency_path,
         return send(text="Программы пока недоступны. Попробуйте позже.",
                     reply_markup=markup([[("📚 Мои программы", "bk:programs:0"), ("🏠 Кабинет", "bk:home")]]))
     programs = _program_completion_registry(event_store=event_store, idempotency_path=idempotency_path)
-    text, rows = catalog.customer_program_view(programs, op, arg, tenant_id=tenant_id, business_id=scope,
-        channel=str(body.get("channel") or "telegram"), external_subject=str(body["user_id"]),
+    channel = str(body.get("channel") or "telegram")
+    from application.business_autonomy.provider_messaging_binding import PRIVATE_CUSTOMER_REPLY_RECIPIENTS
+    plain = channel in PRIVATE_CUSTOMER_REPLY_RECIPIENTS
+    if plain or op == "orders_list":
+        from crm.customer_registry import CustomerRegistry
+        account = body.get("provider_account_id") if channel != "telegram" else None
+        customer_id = CustomerRegistry.active_identity_owner(event_store, tenant_id=tenant_id, business_id=scope,
+                                                              channel=channel, external_subject=str(body["user_id"]),
+                                                              provider_account_id=account)
+        if not customer_id:
+            return send(text="Не удалось подтвердить Ваш аккаунт в этом бизнесе. Обратитесь к владельцу.")
+        if account:
+            body["_program_customer_reply"] = {"customer_id": customer_id, "account": account}
+    if op == "orders_list":
+        def commerce():
+            _, purchases, checkout, _, access = _program_completion_registry(event_store=event_store, idempotency_path=idempotency_path, commerce=True)
+            return purchases, checkout, access
+        text, rows = catalog.customer_order_view(commerce, arg, tenant_id=tenant_id, business_id=scope,
+            customer_id=customer_id, size=2 if plain else 4)
+    else:
+        text, rows = catalog.customer_program_view(programs, op, arg, tenant_id=tenant_id, business_id=scope,
+        channel=channel, external_subject=str(body["user_id"]),
         completion_enabled=env_bool("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", False),
-        decision_id=str(env.decision.decision_id), recorded_at_ms=int(time.time()*1000))
+        decision_id=str(env.decision.decision_id), recorded_at_ms=int(time.time()*1000),
+        **({"page_size": 2, "title_limit": 45, "provider_account_id": body["provider_account_id"]} if plain else {}))
+    if plain:
+        commands = [f"{label[:30]}:\n{command}" for row in rows for label, command in row if command.startswith(("bk:program", "bk:done:", "bk:orders:"))]
+        return send(text=text + "\n\nОтправьте код нужного действия отдельным сообщением:\n" + "\n".join(commands))
     return send(text=text, reply_markup=markup(rows))
+
+
+def native_account_review(event_store, *, tenant_id: str, actor_id: str, arg: str, bound_business_id: str) -> tuple[str, bool]:
+    from application.organization.account_review import review_account_consolidation
+    from config.env_flags import env_bool
+    from core.admin.roles_read_model import account_review_business
+    from runtime.safety import verified_primary_telegram_actor
+
+    unavailable = "Проверка недоступна для этого аккаунта или устарела."
+    if not env_bool("BAI_WEB_TEAM_ROLES_ENABLED", False) or not verified_primary_telegram_actor(tenant_id, actor_id):
+        return unavailable, False
+    parts = arg.split()
+    if not parts or (len(parts) != 1 and (len(parts) != 3 or parts[1] not in ("confirm", "withdraw"))):
+        return "Введите /accountreview КОД из кабинета владельца.", False
+    try:
+        business_id = account_review_business(event_store, tenant_id=tenant_id, review_id=parts[0])
+        if bound_business_id and bound_business_id != business_id:
+            return unavailable, False
+        action = parts[1] if len(parts) == 3 else "participant_status"
+        plan = review_account_consolidation(event_store, tenant_id=tenant_id, business_id=business_id, actor_id=actor_id,
+            action=action, body={"review_id": parts[0], "preview_fingerprint": parts[2] if len(parts) == 3 else ""})
+    except (KeyError, ValueError):
+        return unavailable, False
+    if not plan["review_valid"]:
+        return ("Подтверждение отозвано.", True) if actor_id in plan["withdrawn_account_ids"] else (unavailable, False)
+    prefix = f"/accountreview {parts[0]}"
+    fingerprint = plan["preview_fingerprint"]
+    status = "Ваш доступ подтверждён." if actor_id in plan["confirmed_account_ids"] else f"Подтвердить только свой доступ:\n{prefix} confirm {fingerprint}"
+    return (f"Проверка доступа: {plan['source_user_id']} → {plan['target_user_id']}\n{status}"
+            f"\nОтказаться или отозвать подтверждение:\n{prefix} withdraw {fingerprint}\nОбъединение и изменение прав не выполняются."), True

@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
+from interfaces.market_intelligence.base import market_connector_type
 from interfaces.market_intelligence.competitor_analytics_family import CompetitorAnalyticsFamilyConnector
 
+SemrushConnector = market_connector_type("SemrushConnector", "semrush", CompetitorAnalyticsFamilyConnector, module=__name__)
 
-@dataclass
-class SemrushConnector(CompetitorAnalyticsFamilyConnector):
-    connector_name: str = 'semrush'
-    connector_id: str = 'semrush'
-    provider_key: str = 'semrush'
-    version: str = 'v1'
-
-
-__all__ = ['SemrushConnector']
+__all__ = ["SemrushConnector"]

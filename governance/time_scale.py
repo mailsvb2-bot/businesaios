@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum, auto
 
+from contracts.action_budget import allowed_market_growth_command
+
 
 class TimeScale(Enum):
     RUNTIME = auto()
@@ -106,7 +108,7 @@ _RUNTIME_ACTIONS_EXTRA = {
     "reconcile_payments@v1",
     "reconcile_payment@v1",
     "grant_access@v1",
-    "set_user_setting@v1",
+    "set_user_setting@v1", "create_experiment@v1", "discard_experiment_draft@v1",
     "apply_offer_patch@v1",
     "suggest_offer_patch@v1",
     "log_mood@v1",
@@ -130,6 +132,5 @@ ACTION_TIME_SCALE_ALLOWLIST = {
 
 def assert_action_allowed(action: str, timescale: TimeScale, *, payload=None) -> None:
     allowed = ACTION_TIME_SCALE_ALLOWLIST.get(timescale, set())
-    p = payload or {}  # Narrow admitted subtype: existing local, no-LLM/no-message evidence-only growth hypothesis.
-    if str(action) not in allowed and not (timescale is TimeScale.RUNTIME and action == "growth_strategy_generate@v1" and p.get("command_source") == "authenticated_api" and p.get("channel") == "web" and p.get("actor_id") == p.get("user_id") and bool(p.get("user_id")) and isinstance(p.get("goal"), dict) and isinstance(p["goal"].get("market_evidence_id"), str) and p["goal"]["market_evidence_id"]):
+    if str(action) not in allowed and not (timescale is TimeScale.RUNTIME and allowed_market_growth_command(action, payload or {})):
         raise RuntimeError(f"ACTION_FORBIDDEN_ON_TIMESCALE:{action}:{timescale}")

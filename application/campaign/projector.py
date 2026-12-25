@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from application.ontology.event_fact_lifecycle import project_owned_fact_rows, unique_initial_creation
+from application.ontology import read_event_fact_rows, unique_initial_creation
 from contracts.campaign import Campaign, CampaignLifecycleStatus, CampaignNotFound
 
 CAMPAIGN_CREATED = "campaign.created"
@@ -22,9 +22,8 @@ class CampaignProjector:
         self._events = event_store
 
     def _facts(self, *, tenant_id: str, business_id: str, campaign_id: str | None = None) -> list[dict[str, object]]:
-        return project_owned_fact_rows(
-            self._events, tenant_id=tenant_id, business_id=business_id, entity_id=campaign_id,
-            fact_types=CAMPAIGN_FACT_TYPES,
+        return read_event_fact_rows(self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=CAMPAIGN_FACT_TYPES, entity_id=campaign_id,
         )
 
     def get(self, *, tenant_id: str, business_id: str, campaign_id: str) -> Campaign:

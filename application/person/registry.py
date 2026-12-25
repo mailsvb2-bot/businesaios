@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import time
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter
+from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms
 from application.person.projector import PERSON_ARCHIVED, PERSON_CREATED, PersonProjector
 from contracts.person import Person, PersonStatus
 from reliability.idempotency_contract import IdempotencyStore
@@ -16,13 +15,9 @@ class PersonRegistry:
 
     def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore) -> None:
         self._projector = PersonProjector(event_store)
-        self._writer = EventFactLifecycleWriter(
-            event_store=event_store, idempotency_store=idempotency_store, namespace="person_fact", source="person_registry", id_prefix="person"
-        )
+        self._writer = EventFactLifecycleWriter(event_store=event_store, idempotency_store=idempotency_store, registry_entity="person")
 
-    @staticmethod
-    def _time(value: int | None) -> int:
-        return int(time.time() * 1000) if value is None else max(0, int(value))
+    _time = staticmethod(clamp_event_fact_time_ms)
 
     def create(self, *, tenant_id: str, business_id: str, person_id: str, idempotency_key: str, occurred_at_ms: int | None = None, event_metadata: dict[str, object] | None = None) -> Person:
         when = self._time(occurred_at_ms)

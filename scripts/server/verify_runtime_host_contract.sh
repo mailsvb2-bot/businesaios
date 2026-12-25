@@ -268,22 +268,22 @@ PY
 mark_pass "$CURRENT_CHECK"
 
 CURRENT_CHECK="synthetic_flow"
-step "unique synthetic production flow through canonical HTTPS ingress"
-SMOKE_JSON="$(SMOKE_BASE_URL="$PUBLIC_BASE_URL" "$PYTHON_BIN" - <<'PY'
-import json
-from scripts.server.smoke_flow import run_smoke_flow
-print(json.dumps(run_smoke_flow(), sort_keys=True))
-PY
-)"
-SMOKE_JSON="$SMOKE_JSON" "$PYTHON_BIN" - <<'PY'
+step "read-only public ingress and independently isolated exact candidate effect"
+SMOKE_JSON="$(cd "$BUSINESAIOS_DEPLOY_ROOT" && SMOKE_BASE_URL="$PUBLIC_BASE_URL" EXPECTED_SHA="$EXPECTED_SHA" "$PYTHON_BIN" -m scripts.server.smoke_flow)"
+SMOKE_JSON="$SMOKE_JSON" EXPECTED_SHA="$EXPECTED_SHA" "$PYTHON_BIN" - <<'PY_SMOKE'
 import json
 import os
 payload = json.loads(os.environ['SMOKE_JSON'])
-for key in ('run_id', 'idempotency_key', 'action_id', 'offer_id', 'tenant_id'):
+for key in ('run_id', 'idempotency_key', 'action_id', 'tenant_id'):
     if not payload.get(key):
         raise SystemExit(f'synthetic flow did not return {key}')
-PY
+if (payload.get('candidate_sha') != os.environ['EXPECTED_SHA'] or
+        payload.get('candidate_mode') != 'isolated_sqlite' or payload.get('public_mode') != 'read_only'):
+    raise SystemExit('synthetic flow evidence is not exact candidate / read-only production')
+PY_SMOKE
 mark_pass "$CURRENT_CHECK"
+mark_pass "isolated_candidate_flow"
+mark_pass "public_read_only"
 
 CURRENT_CHECK="public_api"
 step "public api health"

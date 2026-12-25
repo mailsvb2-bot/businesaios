@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from application.ontology.event_fact_lifecycle import unique_initial_creation
+from application.ontology import read_event_fact_rows, unique_initial_creation
 from application.task.facts import (
     TASK_ARTIFACT_ATTACHED,
     TASK_BLOCKED,
@@ -20,7 +20,6 @@ from application.task.facts import (
     TASK_SUCCEEDED,
     TASK_WAITING,
 )
-from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
 from contracts.task import (
     DurableTask,
     DurableTaskNotFound,
@@ -48,55 +47,12 @@ class DurableTaskProjector:
         business_id: str,
         task_id: str | None = None,
     ) -> list[dict[str, object]]:
-        rows: list[dict[str, object]] = []
-        for append_order, event in enumerate(
-            self._events.iter_events(
-                tenant_id=str(tenant_id),
-                start_ms=0,
-                event_type=BUSINESS_FACT_EVENT_TYPE,
-            )
-        ):
-            envelope = dict(event.get("payload") or {})
-            if str(envelope.get("business_id") or "") != str(business_id):
-                continue
-            fact_type = str(envelope.get("fact_type") or "")
-            entity_id = str(envelope.get("entity_id") or "")
-            if fact_type not in TASK_FACT_TYPES:
-                continue
-            if str(event.get("source") or "") != "durable_task_registry":
-                raise DurableTaskHistoryInvariantViolation(
-                    "task facts must come from canonical durable task registry"
-                )
-            if task_id is not None and entity_id != str(task_id):
-                continue
-            rows.append(
-                {
-                    "fact_id": str(event.get("event_id") or ""),
-                    "fact_type": fact_type,
-                    "entity_id": entity_id,
-                    "event_time_ms": int(
-                        envelope.get("event_time_ms")
-                        or event.get("timestamp_ms")
-                        or 0
-                    ),
-                    "observed_at_ms": int(
-                        envelope.get("observed_at_ms")
-                        or event.get("timestamp_ms")
-                        or 0
-                    ),
-                    "append_order": append_order,
-                    "payload": dict(envelope.get("payload") or {}),
-                }
-            )
-        rows.sort(
-            key=lambda row: (
-                int(row["event_time_ms"]),
-                int(row["observed_at_ms"]),
-                int(row["append_order"]),
-                str(row["fact_id"]),
-            )
+        return read_event_fact_rows(
+            self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=TASK_FACT_TYPES, entity_id=task_id,
+            source_contract=("durable_task_registry", DurableTaskHistoryInvariantViolation, "task facts must come from canonical durable task registry"),
+            validate_source_across_entities=True,
         )
-        return rows
 
     @staticmethod
     def _next(task: DurableTask, *, status: DurableTaskStatus, when: int, **changes: object) -> DurableTask:

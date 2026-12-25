@@ -300,5 +300,9 @@ def _fallback_hypotheses(*, tenant_id: str, business_id: str, decision_id: str, 
 
 
 def _preferred_messaging_channel(signals: GrowthSignalV1) -> Channel:
-    candidates = (str(channel or "").strip().lower() for channel in signals.top_channels or ())
-    return next((channel for channel in candidates if channel in GROWTH_MESSAGING_CHANNELS), "telegram")  # type: ignore[return-value]
+    supported = set(GROWTH_MESSAGING_CHANNELS)
+    for raw_channel in tuple(signals.top_channels or ()):
+        candidate = str(raw_channel or "").strip().lower()
+        if candidate in supported:
+            return candidate  # type: ignore[return-value]
+    return "telegram"

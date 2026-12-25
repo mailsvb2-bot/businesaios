@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass
 from threading import Event, Lock, Thread
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter
+from application.ontology import EventFactLifecycleWriter, require_event_fact_time_ms
 from application.task.facts import (
     TASK_ARTIFACT_ATTACHED,
     TASK_BLOCKED,
@@ -49,10 +48,7 @@ class DurableTaskRegistry:
 
     @staticmethod
     def _time(value: int | None) -> int:
-        when = int(time.time() * 1000) if value is None else int(value)
-        if when < 0:
-            raise ValueError("task timestamp cannot be negative")
-        return when
+        return require_event_fact_time_ms(value, error_message="task timestamp cannot be negative")
 
     @staticmethod
     def _state_token(task: DurableTask) -> str:
@@ -104,32 +100,17 @@ class DurableTaskRegistry:
             )
         except LookupError:
             current = None
-        if current is not None:
-            if (
-                current.goal_id != candidate.goal_id
-                or current.title != candidate.title
-                or current.priority != candidate.priority
-                or current.conflict_keys != candidate.conflict_keys
-                or current.retry_policy != candidate.retry_policy
-                or current.timeout_policy != candidate.timeout_policy
-            ):
-                raise ValueError("task already exists with different identity metadata")
-            repaired = self._writer.repair_existing(
-                tenant_id=tenant_id,
-                business_id=business_id,
-                entity_id=task_id,
-                operation="create",
-                idempotency_key=idempotency_key,
-                fact_type=TASK_CREATED,
-                payload=payload,
-                event_metadata=event_metadata,
-            )
-            if not repaired:
-                raise ValueError(
-                    "task already exists and create idempotency key does not match"
-                )
-            return current
-        self._writer.append_once(
+        if current is not None and (
+            current.goal_id != candidate.goal_id
+            or current.title != candidate.title
+            or current.priority != candidate.priority
+            or current.conflict_keys != candidate.conflict_keys
+            or current.retry_policy != candidate.retry_policy
+            or current.timeout_policy != candidate.timeout_policy
+        ):
+            raise ValueError("task already exists with different identity metadata")
+        self._writer.append_initial_or_repair(
+            existing=current is not None, missing_repair_error=ValueError('task already exists and create idempotency key does not match'),
             tenant_id=tenant_id,
             business_id=business_id,
             entity_id=task_id,
@@ -140,6 +121,8 @@ class DurableTaskRegistry:
             occurred_at_ms=when,
             event_metadata=event_metadata,
         )
+        if current is not None:
+            return current
         return self._projector.get(
             tenant_id=tenant_id,
             business_id=business_id,
@@ -701,7 +684,7 @@ class TaskConflictLeaseHeartbeat:
     def __init__(
         self,
         *,
-        controller: "TaskConflictController",
+        controller: TaskConflictController,
         group: TaskConflictLeaseGroup,
         ttl_seconds: int,
         interval_seconds: float,

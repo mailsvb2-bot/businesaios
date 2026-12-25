@@ -45,4 +45,9 @@ def test_jsonl_telemetry_store_uses_configured_path_and_locking(tmp_path: Path) 
     assert len(rows) == 1
     assert rows[0]['event_type'] == 'event.created'
     lock_files = list(store.path.parent.glob(f'{store.path.name}.lock*'))
-    assert lock_files == []
+    lock_path = store.path.with_suffix(store.path.suffix + '.lock')
+    assert lock_files == [lock_path]
+    inode = lock_path.stat().st_ino
+    store.append(tenant_id='tenant-a', user_id='user-1', event_type='event.updated', payload={'x': 2})
+    assert lock_path.stat().st_ino == inode
+    assert len(list(store.iter_events(tenant_id='tenant-a'))) == 2

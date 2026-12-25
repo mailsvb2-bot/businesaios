@@ -93,6 +93,7 @@ def test_every_business_time_call_passes_the_timezone_explicitly():
 # Files allowed to touch the legacy timezone writers or other (non-business) timezones, with the reason.
 SOURCE_ALLOW = {
     OWNER: "the owner + accessor + one-time migration",
+    "core/users/read_model.py": "canonical personal setting owner, not a business timezone source",
     "contracts/organization.py": "the Organization field itself",
     "application/organization/projector.py": "projects the owner's facts",
     "application/business_flows/catalog.py": "legacy business_admin profile writer (migration input, frozen when canonical)",

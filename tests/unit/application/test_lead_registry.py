@@ -162,6 +162,8 @@ def test_lead_projection_survives_sqlite_event_store_restart(tmp_path) -> None:
         registry.create(
             tenant_id="tenant-real", business_id="business-real", lead_id="lead-real",
             idempotency_key="create-real", source="referral", status="new", occurred_at_ms=123,
+            customer_id="canonical-customer", conversation_id="canonical-conversation", channel="telegram",
+            origin_message_id="message:" + "a" * 32,
         )
         registry.update(
             tenant_id="tenant-real", business_id="business-real", lead_id="lead-real",
@@ -173,5 +175,18 @@ def test_lead_projection_survives_sqlite_event_store_restart(tmp_path) -> None:
         )
     assert restored.source == "referral"
     assert restored.status == "qualified"
+    assert restored.origin_message_id == "message:" + "a" * 32
     assert restored.created_at_ms == 123
     assert restored.updated_at_ms == 234
+
+
+def test_lead_origin_cannot_be_a_raw_provider_contact_or_rewritten():
+    registry, events = _registry()
+    scope = dict(tenant_id="t", business_id="b", lead_id="lead", customer_id="c", conversation_id="conv", channel="telegram")
+    with pytest.raises(ValueError, match="canonical commercial message"):
+        registry.create(**scope, idempotency_key="raw", origin_message_id="external-personal-contact")
+    original = "message:"+"a"*32
+    registry.create(**scope, idempotency_key="valid", origin_message_id=original)
+    with pytest.raises(ValueError, match="different identity"):
+        registry.create(**scope, idempotency_key="rewrite", origin_message_id="message:"+"b"*32)
+    assert len(events.events) == 1

@@ -9,7 +9,7 @@ from adapters.api.fastapi import public_routes
 
 def _silence_unrelated_route_registration(monkeypatch) -> dict[str, object]:
     captured: dict[str, object] = {}
-    monkeypatch.setattr(public_routes, 'register_public_core_routes', lambda **_: None)
+    monkeypatch.setattr(public_routes, 'register_public_core_routes', lambda **kwargs: captured.update(owner_event_store=kwargs['owner_event_store']))
     monkeypatch.setattr(public_routes, 'register_public_client_outcome_routes', lambda **_: None)
     monkeypatch.setattr(public_routes, 'register_business_workspace_provider_routes', lambda **_: None)
     monkeypatch.setattr(public_routes, 'register_public_site_routes', lambda **kwargs: captured.update(kwargs))
@@ -38,6 +38,9 @@ def test_owner_session_routes_reuse_dependency_container_tenant_registry(monkeyp
     registry = object()
     captured = _register(monkeypatch, dependency_container=SimpleNamespace(tenant_registry=registry))
     assert captured['tenant_registry'] is registry
+    assert captured['owner_event_store'] is None
+    from application.decisioning.authenticated_command import durable_experiment_owner
+    assert not durable_experiment_owner(captured['owner_event_store'], 'tenant', 'business', 'actor')
 
 
 def test_explicit_tenant_registry_wins_over_dependency_container(monkeypatch) -> None:
@@ -166,3 +169,9 @@ def test_public_security_does_not_treat_human_principal_as_agent(monkeypatch) ->
     )
     assert 'authenticated_agent_id' not in context.metadata
     assert context.metadata['authenticated_business_id'] == 'business-1'
+
+
+def test_owner_draft_store_uses_existing_canonical_capability(monkeypatch) -> None:
+    store = object()
+    captured = _register(monkeypatch, dependency_container=SimpleNamespace(canonical_business_event_store=lambda: store))
+    assert captured['owner_event_store'] is store

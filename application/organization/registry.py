@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import time
 from dataclasses import replace
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter
+from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms
 from application.organization.facts import ORGANIZATION_ARCHIVED, ORGANIZATION_CREATED, ORGANIZATION_UPDATED
 from application.organization.projector import OrganizationProjector
 from contracts.organization import Organization, OrganizationStatus
@@ -18,17 +17,9 @@ class OrganizationRegistry:
 
     def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore) -> None:
         self._projector = OrganizationProjector(event_store)
-        self._writer = EventFactLifecycleWriter(
-            event_store=event_store,
-            idempotency_store=idempotency_store,
-            namespace="organization_fact",
-            source="organization_registry",
-            id_prefix="organization",
-        )
+        self._writer = EventFactLifecycleWriter(event_store=event_store, idempotency_store=idempotency_store, registry_entity="organization")
 
-    @staticmethod
-    def _time(value: int | None) -> int:
-        return int(time.time() * 1000) if value is None else max(0, int(value))
+    _time = staticmethod(clamp_event_fact_time_ms)
 
     def _persist(
         self, *, tenant_id: str, business_id: str, organization_id: str,

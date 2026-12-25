@@ -17,6 +17,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from runtime.platform.event_store.append_contract import AppendEvent, normalize_append_event
+from runtime.platform.event_store.event_types import normalized_event_type_filter as _normalized_event_types
 from runtime.platform.postgres_port import PostgresPort
 
 CANON_POSTGRES_EVENT_STORE = True
@@ -65,22 +66,6 @@ def _event_payload_from_kwargs(
         if value is not None:
             payload[key] = value
     return payload
-def _normalized_event_types(
-    *,
-    event_type: str | None,
-    event_types: Iterable[str] | None,
-) -> tuple[str, ...]:
-    normalized = tuple(
-        dict.fromkeys(
-            str(item).strip()
-            for item in (event_types or ())
-            if str(item).strip()
-        )
-    )
-    if normalized:
-        return normalized
-    singular = str(event_type or "").strip()
-    return (singular,) if singular else ()
 def _where_clause(
     *,
     tenant_id: str | None,

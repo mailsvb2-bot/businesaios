@@ -54,6 +54,23 @@ def _decimal(
     return normalized
 
 
+def positive_fact_decimal(value: DecimalInput, *, fact: str) -> Decimal:
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f"{fact} amount is invalid") from exc
+    if not amount.is_finite() or amount <= 0:
+        raise ValueError(f"{fact} amount must be positive and finite")
+    return amount.normalize()
+
+
+def fact_currency(value: str, *, fact: str) -> str:
+    currency = str(value or "").strip().upper()
+    if len(currency) != 3 or not currency.isalpha():
+        raise ValueError(f"{fact} currency must be a three-letter code")
+    return currency
+
+
 def money_decimal(
     value: DecimalInput,
     *,

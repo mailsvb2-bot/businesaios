@@ -59,7 +59,22 @@ def test_router_and_factory_consume_final_owner_surfaces() -> None:
         if isinstance(node, ast.ImportFrom) and node.module == "adapters.api.fastapi.router_support"
         for alias in node.names
     }
-    assert {"build_auth_bundle", "build_webhook_verifier", "resolve_metrics", "tenant_registry_has_records"} <= router_support_imports
+    assert {"build_auth_bundle", "build_webhook_verifier", "resolve_metrics"} <= router_support_imports
+    # The former empty-registry probe is no longer an authorization switch.
+    # Lock the current tenant guard owner, object identity, and active requirement.
+    assert "from entrypoints.api.tenant_route_guards import TenantRouteGuard" in router
+    guards = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+              and isinstance(node.func, ast.Name) and node.func.id == "TenantRouteGuard"]
+    assert len(guards) == 1
+    guard_kwargs = {kw.arg: ast.unparse(kw.value) for kw in guards[0].keywords}
+    assert guard_kwargs["tenant_registry"] == "tenant_registry"
+    assert guard_kwargs["require_active_tenant"] == "True"
+    assert guard_kwargs["security_guard"] == "security_bundle.api_surface_guard"
+    registrations = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                     and isinstance(node.func, ast.Name) and node.func.id == "register_control_plane_routes"]
+    assert len(registrations) == 1
+    assert {kw.arg: ast.unparse(kw.value) for kw in registrations[0].keywords}["tenant_guard"] == "tenant_guard"
+    assert not any(isinstance(node, ast.Name) and node.id == "tenant_registry_has_records" for node in ast.walk(tree))
     assert "from entrypoints.api.governance_route_handlers import GovernanceRouteHandlers" in router
     assert "from entrypoints.api.metrics_route_handlers import MetricsRouteHandlers" in router
     assert "from adapters.api.fastapi.dependencies import FastAPIDependencyContainer" in factory

@@ -4,23 +4,10 @@ from typing import Any
 
 from runtime.platform.business_memory.models import BusinessMemoryRecord
 from runtime.platform.business_memory.second_brain_boundary import sanitize_business_memory_payload
+from runtime.platform.business_memory.semantics import bounded_unique_strings as _bounded_unique_strings
 from runtime.platform.business_memory.semantics import infer_memory_status
 
 CANON_BUSINESS_MEMORY_PROJECTIONS = True
-
-
-def _bounded_unique_strings(items: list[str], *, limit: int = 25) -> list[str]:
-    seen: set[str] = set()
-    result: list[str] = []
-    for item in items:
-        token = str(item or '').strip()
-        if not token or token in seen:
-            continue
-        seen.add(token)
-        result.append(token)
-        if len(result) >= limit:
-            break
-    return result
 
 
 def merge_request_profile(*, memory: BusinessMemoryRecord, request_profile: dict[str, Any] | None) -> dict[str, Any]:

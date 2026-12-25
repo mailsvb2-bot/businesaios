@@ -71,6 +71,7 @@ def build_core_assembly(*, args: CoreAssemblyArgs) -> CoreAssembly:
         event_log=args.event_log,
         decision_archive=args.decision_archive,
         issuer_id=args.issuer_id,
+        explicit_command_only=args.explicit_command_only,
     )
     guard = build_guard(
         keyring=args.keyring,
@@ -105,8 +106,10 @@ def build_core_assembly(*, args: CoreAssemblyArgs) -> CoreAssembly:
         decision_archive=args.decision_archive,
         economic_layer=economic_layer,
         runtime_infra=executor_runtime_infra,
+        explicit_command_only=args.explicit_command_only,
     )
-    bind_live_canary_executor(core, executor)
+    if not args.explicit_command_only:
+        bind_live_canary_executor(core, executor)
     return CoreAssembly(
         survival=survival,
         economic_layer=economic_layer,

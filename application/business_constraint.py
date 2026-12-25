@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import time
 from dataclasses import replace
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter
-from application.ontology.event_fact_lifecycle import project_owned_fact_rows, unique_initial_creation
+from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms, read_event_fact_rows
+from application.ontology.event_fact_lifecycle import unique_initial_creation
 from contracts.business_constraints import (
     BUSINESS_CONSTRAINT_SCHEMA_VERSION,
     BusinessConstraint,
@@ -33,9 +32,8 @@ class BusinessConstraintProjector:
         self._events = event_store
 
     def _facts(self, *, tenant_id: str, business_id: str, constraint_id: str | None = None) -> list[dict[str, object]]:
-        return project_owned_fact_rows(
-            self._events, tenant_id=tenant_id, business_id=business_id, entity_id=constraint_id,
-            fact_types=CONSTRAINT_FACT_TYPES,
+        return read_event_fact_rows(self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=CONSTRAINT_FACT_TYPES, entity_id=constraint_id,
         )
 
     @staticmethod
@@ -107,17 +105,9 @@ class BusinessConstraintProjector:
 class BusinessConstraintRegistry:
     def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore) -> None:
         self._projector = BusinessConstraintProjector(event_store)
-        self._writer = EventFactLifecycleWriter(
-            event_store=event_store,
-            idempotency_store=idempotency_store,
-            namespace="business_constraint_fact",
-            source="business_constraint_registry",
-            id_prefix="business-constraint",
-        )
+        self._writer = EventFactLifecycleWriter(event_store=event_store, idempotency_store=idempotency_store, registry_entity="business-constraint")
 
-    @staticmethod
-    def _time(value: int | None) -> int:
-        return int(time.time() * 1000) if value is None else max(0, int(value))
+    _time = staticmethod(clamp_event_fact_time_ms)
 
     @staticmethod
     def _payload(constraint: BusinessConstraint) -> dict[str, object]:
@@ -208,20 +198,16 @@ class BusinessConstraintRegistry:
             current = self._projector.get(tenant_id=tenant_id, business_id=business_id, constraint_id=constraint_id)
         except LookupError:
             current = None
-        if current is not None:
-            if self._payload(current) != payload:
-                raise ValueError("business constraint already exists with different identity metadata")
-            self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=constraint_id,
-                operation="create", idempotency_key=idempotency_key, fact_type=CONSTRAINT_CREATED, payload=payload,
-                event_metadata=event_metadata,
-            )
-            return current
-        self._writer.append_once(
+        if current is not None and self._payload(current) != payload:
+            raise ValueError("business constraint already exists with different identity metadata")
+        self._writer.append_initial_or_repair(
+            existing=current is not None,
             tenant_id=tenant_id, business_id=business_id, entity_id=constraint_id,
             operation="create", idempotency_key=idempotency_key, fact_type=CONSTRAINT_CREATED,
             payload=payload, occurred_at_ms=when, event_metadata=event_metadata,
         )
+        if current is not None:
+            return current
         return self._projector.get(tenant_id=tenant_id, business_id=business_id, constraint_id=constraint_id)
 
     def update(

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 # Canonical vocabulary used by:
 # - runtime telemetry
 # - retention extractor
@@ -61,3 +63,21 @@ def normalize_event_type(event_type: str) -> str:
 
 def is_known(event_type: str) -> bool:
     return normalize_event_type(event_type) in KNOWN_EVENT_TYPES
+
+
+def normalized_event_type_filter(
+    *,
+    event_type: str | None,
+    event_types: Iterable[str] | None,
+) -> tuple[str, ...]:
+    normalized = tuple(
+        dict.fromkeys(
+            str(item).strip()
+            for item in (event_types or ())
+            if str(item).strip()
+        )
+    )
+    if normalized:
+        return normalized
+    singular = str(event_type or "").strip()
+    return (singular,) if singular else ()

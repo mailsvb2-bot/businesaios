@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import time
 from dataclasses import replace
 from typing import Any
 
 from application.business_constraint import BusinessConstraintProjector
-from application.ontology import EventFactLifecycleWriter
-from application.ontology.event_fact_lifecycle import project_owned_fact_rows, unique_initial_creation
+from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms, read_event_fact_rows
+from application.ontology.event_fact_lifecycle import unique_initial_creation
 from contracts.business_constraints import (
     BusinessConstraintNotFound,
     ConstraintComparison,
@@ -90,9 +89,8 @@ class BusinessGoalProjector:
         self._constraints = BusinessConstraintProjector(event_store)
 
     def _facts(self, *, tenant_id: str, business_id: str, goal_id: str | None = None) -> list[dict[str, object]]:
-        return project_owned_fact_rows(
-            self._events, tenant_id=tenant_id, business_id=business_id, entity_id=goal_id,
-            fact_types=GOAL_FACT_TYPES,
+        return read_event_fact_rows(self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=GOAL_FACT_TYPES, entity_id=goal_id,
         )
 
     @staticmethod
@@ -339,17 +337,9 @@ class BusinessGoalRegistry:
     def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore) -> None:
         self._projector = BusinessGoalProjector(event_store)
         self._constraints = BusinessConstraintProjector(event_store)
-        self._writer = EventFactLifecycleWriter(
-            event_store=event_store,
-            idempotency_store=idempotency_store,
-            namespace="business_goal_fact",
-            source="business_goal_registry",
-            id_prefix="business-goal",
-        )
+        self._writer = EventFactLifecycleWriter(event_store=event_store, idempotency_store=idempotency_store, registry_entity="business-goal")
 
-    @staticmethod
-    def _time(value: int | None) -> int:
-        return int(time.time() * 1000) if value is None else max(0, int(value))
+    _time = staticmethod(clamp_event_fact_time_ms)
 
     @staticmethod
     def _payload(goal: BusinessGoal) -> dict[str, object]:

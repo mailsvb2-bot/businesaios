@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from core.events.read_call import call_iter_events
 from core.events.read_model_support import best_effort_iter_events
 
 CANON_BUSINESS_FLOW_PROJECTION = True
@@ -64,10 +63,24 @@ def flow_rows(
     business_id: str | None = None,
     strict: bool = False,
 ) -> list[tuple[int, dict[str, Any]]]:
-    """Tracked flow payloads oldest-first with original timestamp; strict reports cannot hide read failures."""
-    inputs = dict(tenant_id=str(tenant_id), event_types=(str(event_type),), start_ms=0, end_ms=None, user_id=user_id)
-    events = list(call_iter_events(iter_fn=event_store.iter_events, limit=None, allow_zero_arg_fallback=False, **inputs)) if strict else best_effort_iter_events(
-        event_store=event_store, where=f"business_flows.{event_type}", **inputs)
+    """Tracked flow payloads oldest-first with their recorded ``timestamp_ms``."""
+    from contracts.event_store import iter_events_strict
+
+    # Revisioned event changes must follow durable append order, not wall-clock
+    # timestamps (PostgreSQL may assign another random ID in the same millisecond).
+    use_append_order = (event_type == "event_series@v1" or strict and event_type in {"sales_pipeline@v1", "business_admin@v1"}) and callable(getattr(event_store, "iter_events", None))
+    if use_append_order:
+        events = list(event_store.iter_events(tenant_id=tenant_id, event_type=event_type, start_ms=0, user_id=user_id, after_append_seq=0))
+    else:
+        events = list(iter_events_strict(event_store, tenant_id=tenant_id, event_type=event_type, start_ms=0, user_id=user_id)) if strict else best_effort_iter_events(
+            event_store=event_store,
+            where=f"business_flows.{event_type}",
+            tenant_id=str(tenant_id),
+            event_types=(str(event_type),),
+            start_ms=0,
+            end_ms=None,
+            user_id=user_id,
+        )
     is_sales_migration = event_type == "sales_pipeline@v1" and legacy_quarantine_enabled()
     migration = legacy_attribution([dict(ev["payload"]) for ev in events
                                     if isinstance(ev.get("payload"), dict)]) if is_sales_migration else {}
@@ -86,7 +99,8 @@ def flow_rows(
         return bool(is_sales_migration and migration.get(str(fact.get("lead_id") or "")) == wanted)
 
     rows = [ev for ev in events if visible(ev)]
-    rows.sort(key=lambda ev: int(ev.get("timestamp_ms") or 0))
+    if not use_append_order:
+        rows.sort(key=lambda ev: int(ev.get("timestamp_ms") or 0))
     return [(int(ev.get("timestamp_ms") or 0), dict(ev["payload"])) for ev in rows if isinstance(ev.get("payload"), dict)]
 
 
@@ -98,7 +112,7 @@ def bookings_business_scope_required() -> bool:
 
 def scoped_flow_events() -> tuple[str, ...]:
     """Tag new sales and booking facts with a selected business; read gating remains independently controlled."""
-    return ("sales_pipeline@v1", "bookings@v1")
+    return ("sales_pipeline@v1", "bookings@v1", "partners@v1", "offer_ladder@v1")
 
 
 def bookings_facts(payloads: list[dict[str, Any]], *, business_id: str, strict_scope: bool = False) -> list[dict[str, Any]]:

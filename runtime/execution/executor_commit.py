@@ -218,6 +218,9 @@ def get_delivery_info(outbox: Any, *, decision_id: str, tenant_id: str = "defaul
         return None
     if isinstance(row, Mapping):
         info = dict(row)
+        if info.get("delivered_at") is None and info.get("delivered_at_ms") is not None:
+            from datetime import UTC, datetime
+            info["delivered_at"] = datetime.fromtimestamp(int(info["delivered_at_ms"]) / 1000, UTC).isoformat()
         if isinstance(info.get("delivery_metadata"), Mapping):
             info["delivery_metadata"] = dict(info.get("delivery_metadata") or {})
         return info

@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from core.ads.autopilot.contract import metric_int
+
 Json = dict[str, Any]
 
 
@@ -26,9 +28,9 @@ class StopLossGuard:
 
     def evaluate(self, metrics: Json) -> StopLossDecision:
         snap = dict(metrics or {})
-        spend_minor = int(_get_int(snap, ["spend_minor", "spend", "cost_minor"], default=0))
-        conv = int(_get_int(snap, ["conversions", "leads"], default=0))
-        revenue_minor = int(_get_int(snap, ["revenue_minor", "revenue"], default=0))
+        spend_minor = int(metric_int(snap, ["spend_minor", "spend", "cost_minor"], default=0))
+        conv = int(metric_int(snap, ["conversions", "leads"], default=0))
+        revenue_minor = int(metric_int(snap, ["revenue_minor", "revenue"], default=0))
 
         # Spend cap
         if self._max_spend_minor > 0 and spend_minor >= self._max_spend_minor:
@@ -49,15 +51,3 @@ class StopLossGuard:
                 return StopLossDecision(False, "min_roas_not_met", {"spend_minor": spend_minor, "revenue_minor": revenue_minor, "roas_x1000": roas_x1000})
 
         return StopLossDecision(True, "ok", {"spend_minor": spend_minor, "conversions": conv, "revenue_minor": revenue_minor})
-
-
-def _get_int(d: Json, keys: list[str], *, default: int = 0) -> int:
-    for k in keys:
-        v = d.get(k)
-        if v is None:
-            continue
-        try:
-            return int(v)
-        except Exception:
-            continue
-    return int(default)

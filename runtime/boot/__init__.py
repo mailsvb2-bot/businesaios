@@ -9,11 +9,11 @@ we do not need a separate re-export file.
 
 from __future__ import annotations
 
-import sys
 from importlib import import_module
 from typing import Any
 
 from runtime.public_api_alias import install_public_api_alias
+from shared.alias_modules import install_lazy_module_aliases
 
 CANON_RUNTIME_BOOT_PACKAGE_ROOT = True
 CANON_RUNTIME_BOOT_RUNTIME_LOCAL_ONLY = True
@@ -120,38 +120,7 @@ _COMPAT_MODULE_ALIAS_MAP = {
 
 
 def _install_compat_module_aliases() -> None:
-    from types import ModuleType
-
-    package = sys.modules[__name__]
-
-    def _build_alias_module(qualified_name: str, target_module_name: str) -> ModuleType:
-        module = ModuleType(qualified_name)
-        module.__file__ = f"<compat-alias {qualified_name}>"
-        module.__package__ = __name__
-
-        def _load_target() -> ModuleType:
-            target = import_module(target_module_name)
-            sys.modules[qualified_name] = target
-            setattr(package, qualified_name.rsplit(".", 1)[-1], target)
-            return target
-
-        def __getattr__(name: str):
-            return getattr(_load_target(), name)
-
-        def __dir__():
-            return sorted(set(dir(_load_target())))
-
-        module.__getattr__ = __getattr__  # type: ignore[attr-defined]
-        module.__dir__ = __dir__  # type: ignore[attr-defined]
-        return module
-
-    for alias_name, target_module_name in _COMPAT_MODULE_ALIAS_MAP.items():
-        qualified_name = f"{__name__}.{alias_name}"
-        existing = sys.modules.get(qualified_name)
-        if existing is None:
-            existing = _build_alias_module(qualified_name, target_module_name)
-            sys.modules[qualified_name] = existing
-        setattr(package, alias_name, existing)
+    install_lazy_module_aliases(__name__, _COMPAT_MODULE_ALIAS_MAP)
 
 
 def __getattr__(name: str) -> Any:

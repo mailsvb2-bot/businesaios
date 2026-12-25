@@ -75,10 +75,10 @@ def handle_growth_strategy_generate(
     market_mode = isinstance(body.get("goal"), dict) and "market_evidence_id" in body["goal"]
     if market_mode:
         market_id = body["goal"]["market_evidence_id"]
-        from application.organization.registry import active_businesses
-        from core.admin.roles_read_model import roles_for_user
+        from application.decisioning.authenticated_command import durable_experiment_owner
+        from contracts.action_budget import allowed_market_growth_command
         from storage.evidence_wiring import build_canonical_evidence_store
-        if not isinstance(market_id, str) or not market_id or body.get("channel") != "web" or body.get("command_source") != "authenticated_api" or body.get("actor_id") != user_id or business_id not in active_businesses(event_store, tenant_id=tenant_id) or "owner" not in roles_for_user(event_store, tenant_id=tenant_id, user_id=user_id, business_id=business_id, strict_business=True):
+        if not allowed_market_growth_command(ACTION_NAME, body) or not durable_experiment_owner(event_store, tenant_id, business_id, user_id):
             raise PermissionError("market_strategy_owner_required")
         record = build_canonical_evidence_store().get(tenant_id=tenant_id, evidence_id=str(market_id))
         if record is None or record.business_id != business_id:
