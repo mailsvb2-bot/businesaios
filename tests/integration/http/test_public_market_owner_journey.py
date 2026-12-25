@@ -8,6 +8,7 @@ from runtime._internal.market_intelligence.http_transport import CanonicalHttpTr
 
 
 def test_owner_public_market_observation_through_actual_runtime(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # CTA owner stores relative runtime state outside source.
     for name in ("APP_PROFILE", "APP_ENV", "ENV"):
         monkeypatch.setenv(name, "api" if name == "APP_PROFILE" else "dev")
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -62,6 +63,12 @@ def test_owner_public_market_observation_through_actual_runtime(tmp_path, monkey
         assert actual["business_id"] == owner["business_id"]
         assert not actual["commercial_action_executed"] and not actual["ad_spend"]
         assert "telemetry_snapshot" not in actual
+        history_path = "/business-workspace/acquisition/market-observations"
+        history = client.get(history_path, headers=headers)
+        assert history.status_code == 200, history.text
+        assert history.json()["business_id"] == owner["business_id"]
+        assert history.json()["buyer_demand_verified"] is False
+        assert history.json()["observations"][0]["repositories"][0]["title"] == "example/appointments"
         replay = client.post(path, headers=headers, json=body)
         assert replay.status_code == 200 and replay.json()["observation_id"] == actual["observation_id"], replay.text
         assert replay.json()["summary"]["observation_replayed"] is True
@@ -104,11 +111,13 @@ def test_owner_public_market_observation_through_actual_runtime(tmp_path, monkey
         }).json()
         other_headers = {"X-API-Key": other["owner_session"]["api_key"]}
         assert client.get(candidates, headers=other_headers).json()["candidates"] == []
+        assert client.get(history_path, headers=other_headers).json()["observations"] == []
         assert client.post(candidates, headers=other_headers, json=qualification).status_code == 404
         assert len(calls) == 1
 
     # A fresh boot must restore the canonical opportunity, not browser state.
     with TestClient(build_http_boot_surface().http_app, base_url="https://testserver") as restarted:
         assert restarted.get(candidates, headers=headers).json()["candidates"] == [row]
+        assert restarted.get(history_path, headers=headers).json() == history.json()
         assert restarted.post(candidates, headers=headers, json=qualification).json() == row
         assert len(calls) == 1

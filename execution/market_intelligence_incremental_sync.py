@@ -1,14 +1,14 @@
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-import hashlib
 from typing import Any
-from collections.abc import Mapping
 
 from contracts.platforms.market_intelligence_advanced_contract import ProviderCursor
+from contracts.platforms.market_intelligence_contract import market_mapping as _safe_dict
 from execution.market_intelligence_cursor_store import PersistentMarketIntelligenceCursorStore
-
 
 CANON_MARKET_INTELLIGENCE_INCREMENTAL_SYNC = True
 _MAX_HISTORY = 5000
@@ -16,10 +16,6 @@ _MAX_HISTORY = 5000
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _record_identity(row: Mapping[str, Any]) -> str:

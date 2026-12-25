@@ -4,13 +4,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from contracts.platforms.market_intelligence_contract import market_mapping as _safe_dict
 from execution.market_intelligence_models import MarketIntelligenceDatasetRow
 
 CANON_MARKET_INTELLIGENCE_DATASET_BUILDER = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 @dataclass(frozen=True)

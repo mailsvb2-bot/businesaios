@@ -15,6 +15,9 @@ from adapters.api.fastapi.router_support import (
     build_webhook_verifier,
     resolve_metrics,
 )
+from adapters.api.fastapi.router_support import (
+    tenant_registry_has_records as tenant_registry_has_records,
+)
 from application.business_constraint import BusinessConstraintRegistry
 from application.business_discovery.ingress import (
     OwnerBusinessAssertionIngress,

@@ -8,8 +8,8 @@ from pathlib import Path
 from threading import RLock
 from typing import Any
 
+from contracts.platforms.market_intelligence_contract import market_text as _text
 from governance.persistence_codec import atomic_write_json, read_json_or_default
-
 
 CANON_MARKET_INTELLIGENCE_OPERATOR_STORE = True
 
@@ -18,11 +18,6 @@ _REVIEW_STATUSES = frozenset({"open", "in_review", "escalated", "resolved"})
 
 def _utc_now() -> str:
     return datetime.now(UTC).isoformat()
-
-
-def _text(value: object, *, default: str = "") -> str:
-    text = str(value or "").strip()
-    return text or default
 
 
 def _positive_int(value: object, *, default: int = 1) -> int:
@@ -304,8 +299,8 @@ class PersistentMarketIntelligenceOperatorStore:
         self._state = {
             "reviews": reviews,
             "audit_log": [dict(item) for item in audit_raw if isinstance(item, Mapping)],
-            "banlist": [list(item) for item in banlist_raw if isinstance(item, (list, tuple))],
-            "allowlist": [list(item) for item in allowlist_raw if isinstance(item, (list, tuple))],
+            "banlist": [list(item) for item in banlist_raw if isinstance(item, list | tuple)],
+            "allowlist": [list(item) for item in allowlist_raw if isinstance(item, list | tuple)],
             "next_review_seq": _positive_int(raw.get("next_review_seq", 1)),
         }
 

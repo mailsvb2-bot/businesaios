@@ -1790,7 +1790,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       <div className="route-group" data-route="ads" style={routeStyle("ads")}>
       <AdvertisingStudioWorkspace key={`ads:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} postJson={postJson} getJson={getJson} />
 
-      <AcquisitionPlanner enabled={Boolean(apiKey)} key={`acquisition:${data.tenant_id}:${data.business_id}`} onEvaluate={(payload) => postJson(acquisitionUrl, payload, authHeaders)}
+      <AcquisitionPlanner enabled={Boolean(apiKey)} key={`acquisition:${data.tenant_id}:${data.business_id}`} marketObservation={{tenantId:data.tenant_id,businessId:data.business_id,load:()=>getJson(`${baseApi}/business-workspace/acquisition/market-observations`,authHeaders)}} onEvaluate={(payload) => postJson(acquisitionUrl, payload, authHeaders)}
         onLaunch={(payload) => postJson(`${acquisitionUrl}/launch`, payload, authHeaders)}
         onExecute={(body, key) => postJson(actionExecuteUrl, body, { ...authHeaders, "X-Idempotency-Key": key, "X-Action-ID": key })}
         direct={{ load: () => getJson(`${baseApi}/business-workspace/ads/yandex-direct`, authHeaders),

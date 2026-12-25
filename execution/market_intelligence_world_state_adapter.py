@@ -1,17 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
-from collections.abc import Mapping
 
+from contracts.platforms.market_intelligence_contract import market_mapping as _safe_dict
 from kernel.world_state import WorldStateV1
 
-
 CANON_MARKET_INTELLIGENCE_WORLD_STATE_ADAPTER = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 @dataclass(frozen=True)

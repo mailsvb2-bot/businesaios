@@ -1,19 +1,14 @@
 from __future__ import annotations
 
-from pathlib import Path
 import os
+from pathlib import Path
 from threading import RLock
 from typing import Any
 
+from contracts.platforms.market_intelligence_contract import market_text as _text
 from governance.persistence_codec import atomic_write_json, read_json_or_default
 
-
 CANON_MARKET_INTELLIGENCE_SCHEDULE_STORE = True
-
-
-def _text(value: object, *, default: str = "") -> str:
-    text = str(value or "").strip()
-    return text or default
 
 
 def _store_path() -> Path:
