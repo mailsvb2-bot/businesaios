@@ -95,6 +95,20 @@ def test_tenant_route_guard_validates_registry_and_activity() -> None:
     assert tenant_id == 'tenant-a'
 
 
+@pytest.mark.parametrize(("records", "expected"), [
+    ((), (404, "unknown_tenant")),
+    ((TenantRecord(tenant_id="tenant-a", display_name="A", status=TenantStatus.SUSPENDED),), (403, "inactive_tenant")),
+])
+def test_tenant_route_guard_denies_unregistered_or_inactive_tenant(records, expected) -> None:
+    guard = TenantRouteGuard(tenant_registry=InMemoryTenantRegistry(records=records),
+                             require_active_tenant=True, security_guard=_security_guard())
+    with pytest.raises(HTTPException) as exc:
+        guard.enforce(principal=AuthPrincipal(subject="s", tenant_id="tenant-a", actor_id="a", roles=(RoleId.OWNER,)),
+                      request_context=RequestContext(tenant_id="tenant-a", metadata={"transport_encrypted": True}),
+                      body={"tenant_id": "tenant-a"})
+    assert (exc.value.status_code, exc.value.detail) == expected
+
+
 def test_authz_dependency_uses_resource_context() -> None:
     bundle = AuthzDependencyBundle.default()
     bundle.require(

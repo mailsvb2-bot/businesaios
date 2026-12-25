@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import time
 from typing import Any
 
 from application.campaign.projector import CAMPAIGN_ARCHIVED, CAMPAIGN_CREATED, CAMPAIGN_UPDATED, CampaignProjector
-from application.ontology import EventFactLifecycleWriter
+from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms
 from contracts.campaign import Campaign, CampaignLifecycleStatus
 from reliability.idempotency_contract import IdempotencyStore
 
@@ -24,9 +23,7 @@ class CampaignRegistry:
             id_prefix="campaign",
         )
 
-    @staticmethod
-    def _time(value: int | None) -> int:
-        return int(time.time() * 1000) if value is None else max(0, int(value))
+    _time = staticmethod(clamp_event_fact_time_ms)
 
     @staticmethod
     def _payload(campaign: Campaign) -> dict[str, object]:

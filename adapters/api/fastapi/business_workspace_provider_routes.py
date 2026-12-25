@@ -3,9 +3,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 
-from adapters.api.fastapi.router_support import business_owner_scope, json_body
+from adapters.api.fastapi.router_support import authorize_request, business_owner_scope, json_body
 from application.business_autonomy.integration_capability_catalog import (
     CAPABILITY_SCHEMA_VERSION,
     list_integration_capability_payloads,
@@ -63,8 +63,9 @@ def register_business_workspace_provider_routes(*, router: APIRouter, auth_bundl
         unified['webhook_recipient_checklist'] = webhook_recipient_checklist(rows)  # P3: read-only, values never echoed
         return {**payload, **unified, 'providers': rows, 'capabilities': list_integration_capability_payloads(active_provider_keys=tuple(str(raw.get('provider_key') or '').strip() for raw in rows if raw.get('connected'))), 'capabilities_source': 'application.business_autonomy.integration_capability_catalog', 'capabilities_schema_version': CAPABILITY_SCHEMA_VERSION, 'write_actions_enabled': False, 'scope_source': 'authenticated_owner_session'}
     @router.get('/business-workspace/customers', tags=['business-workspace'])
-    async def customer_workspace(request: Request, customer_id: str = '') -> dict[str, Any]:
+    async def customer_workspace(request: Request, response: Response, customer_id: str = '') -> dict[str, Any]:
         _, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
+        response.headers['Cache-Control'] = 'no-store'
         try:
             return handlers.get_business_customers(tenant_id=tenant_id, business_id=business_id, customer_id=str(customer_id or '').strip())
         except KeyError as exc:
@@ -86,10 +87,56 @@ def register_business_workspace_provider_routes(*, router: APIRouter, auth_bundl
     @router.get('/business-workspace/team', tags=['business-workspace'])
     async def team(request: Request) -> dict[str, Any]:
         from config.env_flags import env_bool
-        principal, tenant_id, _ = _workspace_scope(request=request, auth_bundle=auth_bundle)
-        if not env_bool('BAI_WEB_TEAM_ROLES_ENABLED', False):  # default OFF
+        principal, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
+        if not (env_bool('BAI_WEB_TEAM_ROLES_ENABLED', False) and env_bool('BAI_BUSINESS_ROLE_BINDINGS_ENABLED', False)):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='team_roles_disabled')
-        return handlers.get_team(tenant_id=tenant_id, actor_id=str(getattr(principal, 'actor_id', None) or getattr(principal, 'subject', '') or ''))
+        return handlers.get_team(tenant_id=tenant_id, business_id=business_id, actor_id=str(getattr(principal, 'actor_id', None) or getattr(principal, 'subject', '') or ''))
+    @router.get('/business-workspace/team/account-consolidation', tags=['business-workspace'])
+    async def account_consolidation(request: Request, source_user_id: str, target_user_id: str) -> dict[str, Any]:
+        from config.env_flags import env_bool
+        _, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
+        if not env_bool('BAI_WEB_TEAM_ROLES_ENABLED', False):
+            raise HTTPException(status_code=404, detail='team_roles_disabled')
+        try:
+            return handlers.preview_account_consolidation(tenant_id=tenant_id, business_id=business_id,
+                source_user_id=source_user_id, target_user_id=target_user_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail='account_pair_not_found') from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    @router.post('/business-workspace/team/account-consolidation/review', tags=['business-workspace'])
+    async def account_review(request: Request) -> dict[str, Any]:
+        from config.env_flags import env_bool
+        if not (env_bool('BAI_WEB_TEAM_ROLES_ENABLED', False) and env_bool('BAI_BUSINESS_ROLE_BINDINGS_ENABLED', False)):
+            raise HTTPException(status_code=404, detail='team_roles_disabled')
+        body = await json_body(request)
+        action = body.get('action')
+        if action in ('request', 'status'):
+            principal, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
+        elif action in ('participant_status', 'confirm', 'withdraw'):
+            _, principal = authorize_request(request=request, auth_bundle=auth_bundle)
+            tenant_id = str(principal.tenant_id or '')
+            business_id = str(principal.metadata.get('business_id') or '')
+            if 'account_consolidation_consent' not in principal.scopes:
+                raise HTTPException(status_code=403, detail='account_consent_scope_required')
+        else:
+            raise HTTPException(status_code=422, detail='invalid_account_review_action')
+        # Only a self-authenticated user principal, never an owner-entered employee ID
+        # or a generic service credential, can attest control of their own account.
+        actor_id = str(principal.actor_id or '')
+        if not business_id or not actor_id or actor_id != principal.subject or principal.metadata.get('principal_kind') != 'user':
+            raise HTTPException(status_code=403, detail='self_authenticated_user_required')
+        try:
+            result = handlers.account_consolidation_review(tenant_id=tenant_id, business_id=business_id,
+                actor_id=actor_id, action=action, body=body)
+            if action in ("participant_status", "confirm", "withdraw"):
+                return {**{key: result[key] for key in ("source_user_id", "target_user_id", "review_id", "preview_fingerprint", "review_valid", "expires_at_ms", "can_apply")},
+                        "self_confirmed": actor_id in result["confirmed_account_ids"], "self_withdrawn": actor_id in result["withdrawn_account_ids"]}
+            return result
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail='account_review_not_found') from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
     @router.get('/business-workspace/tariff-history', tags=['business-workspace'])
     async def tariff_history(request: Request) -> dict[str, Any]:
         from config.env_flags import env_bool

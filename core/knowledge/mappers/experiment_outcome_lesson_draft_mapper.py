@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
 
+from ..builders.lesson_builder import draft_from_observation
 from ..enums import SourceKind
-from ..types import LessonDraft, TagSet
+from ..types import LessonDraft
 
 
 @dataclass(frozen=True)
@@ -13,27 +13,9 @@ class ExperimentOutcomeLessonDraftMapper:
     created_by: str = "knowledge-ingestion"
 
     def map(self, payload: Mapping[str, object]) -> LessonDraft:
-        experiment_id = str(payload.get("experiment_id") or "unknown-experiment")
-        subject = str(payload.get("subject") or payload.get("primary_metric_key") or experiment_id)
-        observed_at = payload.get("observed_at")
-        if not isinstance(observed_at, datetime):
-            raise ValueError("observed_at datetime is required for experiment outcome ingestion")
-        title = f"Experiment lesson: {experiment_id}"
-        narrative = str(payload.get("summary") or payload.get("notes") or "experiment outcome recorded")
-        tags = TagSet.from_iterable(("experiment", str(payload.get("primary_metric_key") or "metric")))
-        return LessonDraft(
-            subject=subject,
-            title=title,
-            narrative=narrative,
-            source_kind=SourceKind.EXPERIMENT,
-            source_ref=experiment_id,
-            tags=tags,
-            observed_at=observed_at,
-            created_by=self.created_by,
-            evidence_refs=tuple(str(item) for item in payload.get("variant_ids", ()) if str(item).strip()),
-            outcome_refs=tuple(str(item) for item in payload.get("result_ids", ()) if str(item).strip()),
-            metadata={
-                "primary_metric_key": str(payload.get("primary_metric_key") or ""),
-                "rollout_decision": str(payload.get("rollout_decision") or ""),
-            },
+        return draft_from_observation(
+            payload, created_by=self.created_by, kind=SourceKind.EXPERIMENT, source_key="experiment_id",
+            subject_key="primary_metric_key", title_prefix="Experiment", narrative_key="notes",
+            default_narrative="experiment outcome recorded", tag_key="primary_metric_key", default_tag="metric",
+            metadata_keys=("primary_metric_key", "rollout_decision"), ingestion="experiment outcome", evidence_key="variant_ids", outcome_key="result_ids",
         )

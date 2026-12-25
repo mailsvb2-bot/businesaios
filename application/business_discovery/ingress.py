@@ -21,6 +21,7 @@ from contracts.event_store import BUSINESS_FACT_EVENT_TYPE, BusinessFactV1, Even
 from reliability.idempotency_contract import IdempotencyStore
 from runtime.state import StateSynthesisEngine, StateSynthesisRequest
 from runtime.state.state_contract import StateEvidenceRef, StateObservation, StateSynthesizedSnapshot
+from shared.types import require_nonempty_text as _required
 from storage.evidence_store import EvidenceRecord, EvidenceStore
 
 CANON_BUSINESS_DISCOVERY_OWNER_ASSERTION_INGRESS = True
@@ -28,13 +29,6 @@ _OWNER_ASSERTION_SOURCE = "business_discovery.owner_assertion"
 _OWNER_ASSERTION_SOURCE_PRIORITY = 40
 _OWNER_ASSERTION_CONFIDENCE = 0.5
 _OWNER_ASSERTION_MAX_PAYLOAD_BYTES = 65_536
-
-
-def _required(value: object, name: str) -> str:
-    normalized = str(value or "").strip()
-    if not normalized:
-        raise ValueError(f"{name} is required")
-    return normalized
 
 
 def _json_value(value: Any) -> Any:

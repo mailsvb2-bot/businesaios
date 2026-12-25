@@ -14,6 +14,9 @@ class ExperimentWriter:
     def save(self, plan: ExperimentPlan) -> ExperimentPlan:
         return self._repository.save(plan)
 
+    def discard(self, plan: ExperimentPlan, receipt: dict) -> ExperimentPlan:
+        return self._repository.save(replace(plan, status=ExperimentStatus.DISCARDED), discard_receipt=receipt)
+
     def activate(self, plan: ExperimentPlan) -> ExperimentPlan:
         if plan.status != ExperimentStatus.DRAFT:
             raise InvalidExperimentStateError("only draft experiments may be activated")

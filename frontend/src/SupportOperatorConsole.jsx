@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /**
  * Phase-18 bounded support console. The server, not the browser, determines
@@ -18,8 +18,9 @@ function SupportCaseHistory({ history }) {
           <li key={entry.revision}>
             {entry.action === "created" ? "Создано" :
               entry.action === "claimed" ? "Взято в работу" :
-                entry.action === "released" ? "Возвращено в очередь" : "Решено"}
-            {" · "}{entry.occurred_at}
+                entry.action === "released" ? "Возвращено в очередь" :
+                entry.action === "migration_requeued" ? "Возвращено в очередь при переносе" : "Решено"}
+            {" · "}{entry.occurred_at}{entry.source === "clientplatform" ? " · Из истории ClientPlatform" : ""}
           </li>
         ))}
       </ol>
@@ -47,13 +48,14 @@ export function SupportOperatorConsole({ apiBase }) {
   const epoch = useRef(0);
   const base = apiBase.replace(/\/$/, "") + "/platform-support";
 
-  const request = async (key, path, payload) => {
+  const request = async (key, path, payload, signal) => {
     const response = await fetch(base + path, {
       method: payload ? "POST" : "GET",
       headers: { "X-API-Key": key, ...(payload ? { "Content-Type": "application/json" } : {}) },
       ...(payload ? { body: JSON.stringify(payload) } : {}),
       credentials: "omit",
-      cache: "no-store"
+      cache: "no-store",
+      signal
     });
     const text = await response.text();
     let result = {};
@@ -65,6 +67,48 @@ export function SupportOperatorConsole({ apiBase }) {
     }
     return result;
   };
+
+  // An operator never retains a visible receipt after local expiry, and a
+  // remote revocation is discovered even while the console is idle.
+  useEffect(() => {
+    if (!session) return;
+    let cancelled = false;
+    let checking = false;
+    const active = Object.values(diagnosticState).filter((state) => state?.active);
+    if (!active.length) return;
+    const invalidate = (state) => {
+      if (cancelled) return;
+      setDiagnosticState((old) => old[state.case_id] === state
+        ? { ...old, [state.case_id]: null } : old);
+      setDiagnosticReceipt((old) => old[state.case_id]?.grant_id === state.grant_id
+        ? { ...old, [state.case_id]: null } : old);
+    };
+    const recheck = async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        await Promise.all(active.map(async (state) => {
+          if (cancelled) return;
+          if (Date.now() >= state.expires_at_ms) { invalidate(state); return; }
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 3000);
+          try {
+            const fresh = await request(session.key, "/cases/" + encodeURIComponent(state.case_id) + "/access", undefined, controller.signal);
+            if (fresh?.case_id !== state.case_id || fresh.active !== true ||
+                fresh.grant_id !== state.grant_id || fresh.expires_at_ms !== state.expires_at_ms ||
+                Date.now() >= state.expires_at_ms) invalidate(state);
+          } catch { invalidate(state); }
+          finally { clearTimeout(timeout); }
+        }));
+      } finally { checking = false; }
+    };
+    const expires = Math.min(...active.map((state) => state.expires_at_ms));
+    const deadline = setTimeout(() => {
+      for (const state of active) if (Date.now() >= state.expires_at_ms) invalidate(state);
+    }, Math.max(0, expires - Date.now()));
+    const periodic = setInterval(() => void recheck(), 5000);
+    return () => { cancelled = true; clearTimeout(deadline); clearInterval(periodic); };
+  }, [session, diagnosticState]);
 
   const logout = () => {
     epoch.current += 1;
@@ -121,6 +165,8 @@ export function SupportOperatorConsole({ apiBase }) {
     setLookupCase(null);
     setHistoryBusy("");
     setHistoryError(null);
+    setDiagnosticState({});
+    setDiagnosticReceipt({});
     setBusy("refresh");
     setError("");
     try {
@@ -163,7 +209,7 @@ export function SupportOperatorConsole({ apiBase }) {
           !Number.isInteger(result.revision) || result.revision < item.revision ||
           !Number.isInteger(result.total) || result.total < result.entries.length ||
           result.entries.some((entry) => !Number.isInteger(entry.revision) ||
-            !["created", "claimed", "released", "resolved"].includes(entry.action) ||
+            !["created", "claimed", "released", "resolved", "migration_requeued"].includes(entry.action) ||
             typeof entry.occurred_at !== "string")) {
         throw new Error("Сервер вернул некорректную историю обращения.");
       }
@@ -214,7 +260,7 @@ export function SupportOperatorConsole({ apiBase }) {
           !Number.isInteger(trail.revision) || trail.revision !== detail.revision ||
           !Number.isInteger(trail.total) || trail.total < trail.entries.length ||
           trail.entries.some((entry) => !Number.isInteger(entry.revision) ||
-            !["created", "claimed", "released", "resolved"].includes(entry.action) ||
+            !["created", "claimed", "released", "resolved", "migration_requeued"].includes(entry.action) ||
             typeof entry.occurred_at !== "string")) {
         throw new Error("Состояние обращения изменилось или история некорректна. Повторите поиск.");
       }
@@ -242,6 +288,8 @@ export function SupportOperatorConsole({ apiBase }) {
       pending.current = { signature, key: "support-op-" + crypto.randomUUID() };
     }
     setBusy(signature);
+    setDiagnosticState((old) => ({ ...old, [item.id]: null }));
+    setDiagnosticReceipt((old) => ({ ...old, [item.id]: null }));
     setError("");
     setNotice("");
     try {
@@ -290,30 +338,48 @@ export function SupportOperatorConsole({ apiBase }) {
     setError("");
     setNotice("");
     setBusy("diagnostics:" + item.id);
+    setDiagnosticReceipt((old) => ({ ...old, [item.id]: null }));
     try {
       if (action === "status") {
         const state = await request(session.key, "/cases/" + encodeURIComponent(item.id) + "/access");
         if (generation !== epoch.current) return;
-        if (state?.case_id !== item.id || typeof state.active !== "boolean") {
+        if (state?.case_id !== item.id || typeof state.active !== "boolean" ||
+            (state.active && (!state.grant_id || !Number.isSafeInteger(state.expires_at_ms) ||
+              state.expires_at_ms <= Date.now()))) {
           throw new Error("Сервер не подтвердил доступ.");
         }
         setDiagnosticState((old) => ({ ...old, [item.id]: state }));
         setDiagnosticReceipt((old) => ({ ...old, [item.id]: null }));
       } else {
         const state = diagnosticState[item.id];
-        if (!state?.active || !state.grant_id) {
+        if (!state?.active || !state.grant_id || state.expires_at_ms <= Date.now()) {
           throw new Error("Владелец ещё не разрешил диагностику.");
         }
-        const signature = [item.id, item.revision, state.grant_id].join(":");
+        const signature = [item.id, item.revision, state.grant_id, action].join(":");
         if (diagnosticPending.current?.signature !== signature) {
           diagnosticPending.current = { signature, key: "support-diagnostic-" + crypto.randomUUID() };
+        }
+        if (action === "revoke") {
+          const ended = await request(session.key,
+            "/cases/" + encodeURIComponent(item.id) + "/revoke-access",
+            { grant_id: state.grant_id, idempotency_key: diagnosticPending.current.key });
+          if (generation !== epoch.current) return;
+          if (ended?.case_id !== item.id || ended?.grant_id !== state.grant_id ||
+              ended.active !== false || ended.reason !== "revoked") {
+            throw new Error("Прекращение доступа не подтверждено.");
+          }
+          diagnosticPending.current = null;
+          setDiagnosticState((old) => ({ ...old, [item.id]: ended }));
+          setDiagnosticReceipt((old) => ({ ...old, [item.id]: null }));
+          setNotice("Диагностический доступ прекращён. Обращение осталось в работе.");
+          return;
         }
         const receipt = await request(session.key,
           "/cases/" + encodeURIComponent(item.id) + "/diagnostics",
           { idempotency_key: diagnosticPending.current.key });
         if (generation !== epoch.current) return;
         if (receipt?.case_id !== item.id || receipt?.grant_id !== state.grant_id ||
-            receipt?.window_hours !== 24 ||
+            receipt?.window_hours !== 24 || state.expires_at_ms <= Date.now() ||
             !receipt.counts || ["messages", "payments", "programs", "support"]
               .some((key) => !Number.isSafeInteger(receipt.counts[key]) || receipt.counts[key] < 0)) {
           throw new Error("Диагностический результат не подтверждён.");
@@ -324,12 +390,10 @@ export function SupportOperatorConsole({ apiBase }) {
       }
     } catch (reason) {
       if (generation !== epoch.current) return;
-      if (reason.httpStatus === 401 || reason.httpStatus === 403) {
-        if (reason.httpStatus === 401) logout();
-        else {
-          setDiagnosticState((old) => ({ ...old, [item.id]: null }));
-          setDiagnosticReceipt((old) => ({ ...old, [item.id]: null }));
-        }
+      if (reason.httpStatus === 401) logout();
+      else {
+        setDiagnosticState((old) => ({ ...old, [item.id]: null }));
+        setDiagnosticReceipt((old) => ({ ...old, [item.id]: null }));
       }
       setError("Диагностика недоступна: " + reason.message);
     } finally {
@@ -422,12 +486,20 @@ export function SupportOperatorConsole({ apiBase }) {
                         <p>Согласие: {diagnosticState[item.id].active ? "действует" : "отсутствует"}.</p>
                       ) : null}
                       {diagnosticState[item.id]?.active ? (
+                        <>
                         <button type="button" className="ghost" disabled={Boolean(busy)}
                           onClick={() => void diagnostics(item, "view")}>
                           Просмотреть ограниченную диагностику
                         </button>
+                        <button type="button" className="ghost" disabled={Boolean(busy)}
+                          onClick={() => void diagnostics(item, "revoke")}>
+                          Прекратить диагностический доступ
+                        </button>
+                        </>
                       ) : null}
-                      {diagnosticReceipt[item.id] ? (
+                      {diagnosticState[item.id]?.active &&
+                        diagnosticReceipt[item.id]?.grant_id === diagnosticState[item.id]?.grant_id &&
+                        diagnosticReceipt[item.id] ? (
                         <p>За последние 24 часа: сообщения — {diagnosticReceipt[item.id].counts.messages},
                           платежи — {diagnosticReceipt[item.id].counts.payments},
                           программы — {diagnosticReceipt[item.id].counts.programs},

@@ -147,3 +147,71 @@ def test_opportunity_projection_survives_sqlite_restart(tmp_path) -> None:
     assert restored.stage_key == "validated"
     assert restored.expected_value_minor == 11000
     assert restored.currency == "EUR"
+
+
+def test_public_market_review_preserves_provenance_receipts_priority_and_archive_history() -> None:
+    registry, events = _registry()
+    source = {"ingress": "public_market_owner_qualification", "owner_confirmed": True, "observation_id": "observation-1"}
+    scope = {"tenant_id": "t", "business_id": "b"}
+    for identity in ("a", "z"):
+        registry.create(**scope, opportunity_id=identity, idempotency_key=identity,
+                        source_kind="public_repository_activity", stage_key="research_candidate", occurred_at_ms=100,
+                        event_metadata={"actor_id": "owner", "provenance": source})
+    a, z = registry.public_market_candidates(**scope)
+    review = {**scope, "opportunity_id": "z", "actor_id": "owner", "expected_revision": z["revision"], "review_decision": "prioritize"}
+    priority = registry.review_public_market_candidate(**review)
+    assert registry.public_market_candidates(**scope) == [priority, a]
+    assert registry.review_public_market_candidate(**review) == priority
+    assert len(events.events) == 3
+    with pytest.raises(ValueError, match="event metadata"):
+        registry.review_public_market_candidate(**{**review, "actor_id": "other-owner"})
+    with pytest.raises(ValueError, match="revision_conflict"):
+        registry.review_public_market_candidate(**{**review, "review_decision": "archive"})
+    archive = {**review, "review_decision": "archive", "expected_revision": priority["revision"]}
+    archived = registry.review_public_market_candidate(**archive)
+    assert registry.public_market_candidates(**scope) == [a, archived]
+    assert registry.review_public_market_candidate(**archive) == archived
+    with pytest.raises(ValueError, match="revision_conflict"):
+        registry.review_public_market_candidate(**review)
+    assert len(events.events) == 4
+    assert archived["source"] == priority["source"] == source
+    assert archived["opportunity"]["expected_value_minor"] is None
+    facts = [canonical_business_event_contract(event) for event in events.events]
+    assert facts[-2]["actor_id"] == facts[-1]["actor_id"] == "owner"
+    assert events.events[-2]["payload"]["provenance"] == priority["review"]
+    assert events.events[-1]["payload"]["provenance"] == archived["review"]
+
+
+def test_public_market_conflicting_review_from_same_revision_has_one_winner(monkeypatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    registry, events = _registry()
+    scope = {"tenant_id": "t", "business_id": "b"}
+    registry.create(**scope, opportunity_id="candidate", idempotency_key="create", source_kind="public_repository_activity",
+                    stage_key="research_candidate", occurred_at_ms=100,
+                    event_metadata={"actor_id": "owner", "provenance": {"ingress": "public_market_owner_qualification",
+                        "owner_confirmed": True, "observation_id": "source"}})
+    initial = registry.public_market_candidates(**scope)[0]
+    append = registry._writer.append_transition_once
+    barrier = Barrier(2)
+
+    def synchronized(**kwargs):
+        barrier.wait(timeout=5)
+        return append(**kwargs)
+
+    monkeypatch.setattr(registry._writer, "append_transition_once", synchronized)
+
+    def review(decision):
+        try:
+            return registry.review_public_market_candidate(**scope, opportunity_id="candidate", actor_id="owner",
+                expected_revision=initial["revision"], review_decision=decision)
+        except RuntimeError as exc:
+            assert "ontology transition rejected" in str(exc)
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(review, ("prioritize", "archive")))
+    winners = [row for row in results if row is not None]
+    assert len(winners) == 1 and len(events.events) == 2
+    assert registry.public_market_candidates(**scope) == winners

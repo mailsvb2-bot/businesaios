@@ -251,18 +251,28 @@ class GovernanceExecutionBlocked(RuntimeError):
         self.output = dict(output)
 
 
-def review_governance_execution(*, executor: Any, env: Any) -> None:
+def review_governance_execution(*, executor: Any, env: Any, operational_impact: ActionImpact | None = None) -> None:
+    authenticated = getattr(env.decision, "policy_id", "") == "authenticated-api-command@v1"
     guard = getattr(executor, "_governance_execution_guard", None)
     if guard is None:
+        if authenticated:
+            raise GovernanceExecutionBlocked(error="authenticated_governance_unavailable", output={"blocked_by_governance": True})
         return
     payload = env.decision.payload if isinstance(env.decision.payload, dict) else {}
     meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
-    if not _should_enforce(payload=payload, meta=meta):
+    if not authenticated and not _should_enforce(payload=payload, meta=meta):
         return
 
     ctx = build_action_execution_context(env=env)
     actor = _build_actor(payload=payload, meta=meta, tenant_id=ctx.tenant_id)
-    impact = _build_impact(ctx=ctx, payload=payload, meta=meta)
+    if authenticated:
+        if not actor.role_ids or actor.actor_id != payload.get("actor_id"):
+            raise GovernanceExecutionBlocked(error="authenticated_actor_roles_unavailable", output={"blocked_by_governance": True})
+        if operational_impact is None or operational_impact.action_name != ctx.action_name:
+            raise GovernanceExecutionBlocked(error="authenticated_action_impact_unavailable", output={"blocked_by_governance": True})
+        impact = operational_impact
+    else:
+        impact = _build_impact(ctx=ctx, payload=payload, meta=meta)
     approval_id = _extract_approval_id(payload=payload, meta=meta)
     operator_override_id = _extract_operator_override_id(payload=payload, meta=meta)
     operator_override = None
@@ -295,7 +305,7 @@ def review_governance_execution(*, executor: Any, env: Any) -> None:
                 },
             )
     gate_verdict = None
-    if _approval_gate_enabled(payload=payload, meta=meta, impact=impact):
+    if (authenticated and impact.requires_human_approval) or _approval_gate_enabled(payload=payload, meta=meta, impact=impact):
         gate = _execution_approval_gate(executor)
         gate_verdict = gate.evaluate(
             ctx=ctx,

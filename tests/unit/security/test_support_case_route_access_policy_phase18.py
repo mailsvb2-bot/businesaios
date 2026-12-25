@@ -36,6 +36,7 @@ def test_support_key_can_authenticate_only_bounded_support_routes():
         "GET:/platform-support/cases/0c2d6f9e-558a-42ba-aa3e-99135c3be0aa/history",
         "GET:/platform-support/cases/0c2d6f9e-558a-42ba-aa3e-99135c3be0aa/access",
         "POST:/platform-support/cases/0c2d6f9e-558a-42ba-aa3e-99135c3be0aa/diagnostics",
+        "POST:/platform-support/cases/0c2d6f9e-558a-42ba-aa3e-99135c3be0aa/revoke-access",
         "POST:/platform-support/cases/0c2d6f9e-558a-42ba-aa3e-99135c3be0aa/claim",
         "POST:/platform-support/cases/0c2d6f9e-558a-42ba-aa3e-99135c3be0aa/release",
         "POST:/platform-support/cases/0c2d6f9e-558a-42ba-aa3e-99135c3be0aa/resolve",
@@ -51,7 +52,7 @@ def test_support_uuid_case_normalization_agrees_with_authentication_allowlist():
     for suffix in ("", "/history", "/access"):
         response = _route_verdict(f"GET:/platform-support/cases/{uppercase_id}{suffix}")
         assert response.allowed and response.required_permission is Permission.VIEW_SUPPORT_CASE
-    for action in ("claim", "release", "resolve", "diagnostics"):
+    for action in ("claim", "release", "resolve", "diagnostics", "revoke-access"):
         response = _route_verdict(f"POST:/platform-support/cases/{uppercase_id}/{action}")
         assert response.allowed and response.required_permission is Permission.VIEW_SUPPORT_CASE
     assert not _route_verdict("GET:/platform-support/cases/not-uuid").allowed
@@ -97,3 +98,16 @@ def test_support_special_permission_cannot_be_triggered_by_missing_scope_or_wron
         assert not _route_verdict(path, scopes=()).allowed
         assert not _route_verdict(path, role=RoleId.VIEWER).allowed
         assert not _route_verdict(path, kind="business_fact").allowed
+
+
+def test_account_consent_key_authentication_does_not_grant_general_audit_access():
+    good = "POST:/business-workspace/team/account-consolidation/review"
+    scope = ("account_consolidation_consent",)
+    result = _route_verdict(good, role=RoleId.OPERATOR, scopes=scope)
+    assert result.allowed and result.required_permission is Permission.VIEW_POLICY
+    assert Permission.VIEW_AUDIT not in permissions_for_roles(frozenset({RoleId.OPERATOR}))
+    assert not _route_verdict(good, role=RoleId.OPERATOR, scopes=()).allowed
+    assert not _route_verdict(good, role=RoleId.OPERATOR, scopes=scope, kind="business_fact").allowed
+    for route in ("GET:/control-plane/audit", "GET:/business-workspace/team/account-consolidation/review",
+                  "POST:/business-workspace/team/account-consolidation", good + "/apply", "POST:/actions/execute"):
+        assert not _route_verdict(route, role=RoleId.OPERATOR, scopes=scope).allowed

@@ -26,6 +26,8 @@ _REQUIRED_PRODUCTION_CHECKS = (
     "runtime",
     "postgresql",
     "synthetic_flow",
+    "isolated_candidate_flow",
+    "public_read_only",
     "public_api",
     "public_status",
 )

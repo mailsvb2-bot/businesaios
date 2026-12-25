@@ -7,8 +7,8 @@ from typing import Any
 import pytest
 
 from contracts.event_store import canonical_business_event_contract
-from core.events.event_types import ACTION_AMBIGUOUS, ACTION_AUTHORIZED, ACTION_EXECUTED, ACTION_FAILED
 from core.ai.schema_registry import DecisionSchema
+from core.events.event_types import ACTION_AMBIGUOUS, ACTION_AUTHORIZED, ACTION_EXECUTED, ACTION_FAILED
 from runtime.execution.executor_audit import (
     ActionAuthorizationEventProjectionConflict,
     ActionEventProjectionConflict,
@@ -164,7 +164,7 @@ def test_restricted_action_cannot_be_recorded_as_authorized(patch: dict[str, Any
 def test_executor_projects_authorization_after_governance_and_before_execute_once() -> None:
     root = Path(__file__).resolve().parents[2]
     stages = (root / "runtime/execution/executor_stages.py").read_text(encoding="utf-8")
-    governance = stages.index("review_governance_execution(executor=executor, env=env)")
+    governance = stages.index("review_governance_execution(executor=executor, env=env, operational_impact=impact)")
     projection = stages.index("project_action_authorized_event(")
     execute_once = stages.index("executor._guard.execute_once(env)")
     assert governance < projection < execute_once

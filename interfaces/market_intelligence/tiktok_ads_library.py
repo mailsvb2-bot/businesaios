@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
 from interfaces.market_intelligence.ads_library_family import AdsLibraryFamilyConnector
+from interfaces.market_intelligence.base import market_connector_type
 
+TiktokAdsLibraryConnector = market_connector_type("TiktokAdsLibraryConnector", "tiktok_ads_library", AdsLibraryFamilyConnector, module=__name__, provider_key="tiktok")
 
-@dataclass
-class TiktokAdsLibraryConnector(AdsLibraryFamilyConnector):
-    connector_name: str = 'tiktok_ads_library'
-    connector_id: str = 'tiktok_ads_library'
-    provider_key: str = 'tiktok'
-    version: str = 'v1'
-
-
-__all__ = ['TiktokAdsLibraryConnector']
+__all__ = ["TiktokAdsLibraryConnector"]

@@ -12,6 +12,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from application.business_autonomy.provider_messaging_binding import (
+    PRIVATE_CUSTOMER_REPLY_RECIPIENTS,
+    PRIVATE_PROGRAM_RECIPIENTS,
+    line_text_message,
+)
 from billing.commercial_cycle_contract import InvoiceLifecycleStatus
 from billing.invoice_lifecycle import CommercialInvoiceEnvelope
 from execution.approval_gate_support import build_approval_request_fingerprint
@@ -19,24 +24,20 @@ from execution.approval_gate_support import build_approval_request_fingerprint
 CANON_PHASE18_LESSON_DELIVERY_VERIFIER = True
 
 _RECIPIENT_FIELD = {
-    "telegram_bot": ("chat_id",),
-    "vk_messaging": ("peer_id",),
-    "max_messaging": ("user_id",),
-    "email_connector": ("recipient",),
-    "whatsapp_cloud": ("to",),
+    "telegram_bot": "chat_id", "vk_messaging": "peer_id", "max_messaging": "user_id",
+    "email_connector": "recipient", "whatsapp_cloud": "to",
+    **{f"{channel}_messaging": recipient for channel, recipient in PRIVATE_PROGRAM_RECIPIENTS.items()},
 }
 
 
 def _recipient_and_text(*, provider_key: str, payload: Mapping[str, Any]) -> tuple[str, str]:
     if provider_key == "max_messaging" and payload.get("chat_id"):
         raise ValueError("program_delivery_max_requires_user_id")
-    fields = _RECIPIENT_FIELD.get(provider_key, ())
-    recipients = {str(payload[key]).strip() for key in fields if type(payload.get(key)) in (str, int) and str(payload[key]).strip()}
-    if len(recipients) > 1:
-        raise ValueError("program_delivery_recipient_ambiguous")
-    recipient = next(iter(recipients), "")
-    raw = payload.get("text")
-    if isinstance(raw, Mapping):
+    coordinate = payload.get(_RECIPIENT_FIELD.get(provider_key, ""))
+    recipient = str(coordinate).strip() if type(coordinate) in (str, int) else ""
+    if provider_key == "line_messaging":
+        message = line_text_message(payload)
+    elif isinstance(raw := payload.get("text"), Mapping):
         message = str(raw.get("body") or "")
     else:
         message = str(raw or payload.get("message") or payload.get("body") or "")
@@ -314,3 +315,24 @@ def evaluate_sale_evidence(
     )
 
 __all__ = ["CANON_PHASE18_LESSON_DELIVERY_VERIFIER", "reconcile_program_lesson_provider_acceptance", "SaleEvidence", "evaluate_sale_evidence"]
+
+
+def validate_program_customer_reply(event_store, tenant_id, business_id, provider_key, payload, binding):
+    """Do not deliver a saved progress card after the identity/business has been revoked."""
+    from application.organization.registry import active_businesses
+    from crm.customer_registry import CustomerRegistry
+
+    channel = provider_key.removesuffix("_messaging")
+    from contracts.messaging_channels import private_event_recipient
+
+    target = {**PRIVATE_CUSTOMER_REPLY_RECIPIENTS, "vk": "peer_id", "max": "user_id"}.get(channel)
+    if (event_store is None or not target or not isinstance(binding, Mapping)
+            or set(binding) != {"customer_id", "account", "recipient"}
+            or not binding["recipient"] or payload.get(target) != private_event_recipient(channel, binding["recipient"], binding["account"])
+            or channel == "max" and payload.get("chat_id")
+            or not binding["account"] or payload.get("provider_account_id") != binding["account"]
+            or business_id not in dict(active_businesses(event_store, tenant_id=tenant_id))
+            or not binding["customer_id"]
+            or CustomerRegistry.active_identity_owner(event_store, tenant_id=tenant_id, business_id=business_id,
+                channel=channel, external_subject=binding["recipient"], provider_account_id=binding["account"]) != binding["customer_id"]):
+        raise RuntimeError("program_customer_reply_binding_invalid")

@@ -1,15 +1,14 @@
 from __future__ import annotations
 
 import hashlib
-import time
 from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter
-from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
+from application.ontology import EventFactLifecycleWriter, read_event_fact_rows, require_event_fact_time_ms
 from contracts.messaging_event_identity import MESSAGE_SCHEMA_VERSION, MessageDirection, MessageIdentity
 from reliability.idempotency_contract import IdempotencyStore
+from shared.types import require_nonempty_text as _required
 
 MESSAGE_RECORDED = "message.recorded"
 MESSAGE_ARCHIVED = "message.archived"
@@ -28,13 +27,6 @@ class MessageNotFound(LookupError):
 
 class MessageHistoryInvariantViolation(RuntimeError):
     pass
-
-
-def _required(value: object, name: str) -> str:
-    normalized = str(value or "").strip()
-    if not normalized:
-        raise ValueError(f"{name} is required")
-    return normalized
 
 
 def _digest(value: str) -> str:
@@ -76,33 +68,13 @@ class MessageProjector:
         self._events = event_store
 
     def _facts(self, *, tenant_id: str, business_id: str, message_id: str | None = None) -> list[dict[str, object]]:
-        rows: list[dict[str, object]] = []
-        for append_order, event in enumerate(
-            self._events.iter_events(tenant_id=str(tenant_id), start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
-        ):
-            envelope = dict(event.get("payload") or {})
-            if str(envelope.get("business_id") or "") != str(business_id):
-                continue
-            fact_type = str(envelope.get("fact_type") or "")
-            entity_id = str(envelope.get("entity_id") or "")
-            if fact_type not in MESSAGE_FACT_TYPES:
-                continue
-            if str(event.get("source") or "") != "message_registry":
-                raise MessageHistoryInvariantViolation("message fact has noncanonical source")
-            if message_id is not None and entity_id != str(message_id):
-                continue
-            rows.append(
-                {
-                    "fact_id": str(event.get("event_id") or ""),
-                    "fact_type": fact_type,
-                    "entity_id": entity_id,
-                    "event_time_ms": int(envelope.get("event_time_ms") or event.get("timestamp_ms") or 0),
-                    "append_order": append_order,
-                    "payload": dict(envelope.get("payload") or {}),
-                }
-            )
-        rows.sort(key=lambda row: (int(row["append_order"]), str(row["fact_id"])))
-        return rows
+        return read_event_fact_rows(
+            self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=MESSAGE_FACT_TYPES, entity_id=message_id,
+            source_contract=("message_registry", MessageHistoryInvariantViolation, "message fact has noncanonical source"),
+            validate_source_across_entities=True,
+            order_by_append=True,
+        )
 
     @staticmethod
     def _schema(payload: dict[str, object]) -> None:
@@ -168,10 +140,7 @@ class MessageRegistry:
 
     @staticmethod
     def _time(value: int | None) -> int:
-        when = int(time.time() * 1000) if value is None else int(value)
-        if when < 0:
-            raise ValueError("message timestamp cannot be negative")
-        return when
+        return require_event_fact_time_ms(value, error_message="message timestamp cannot be negative")
 
     @staticmethod
     def _payload(*, identity: MessageIdentity, customer_id: str | None, conversation_id: str | None) -> dict[str, object]:

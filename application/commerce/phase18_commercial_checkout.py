@@ -92,16 +92,7 @@ class CommercialCheckoutCoordinator:
         )
         if order.lifecycle_status is not OrderLifecycleStatus.ACTIVE:
             raise ValueError("commercial_checkout_order_not_active")
-        invoice = self._purchases.invoices.get(
-            tenant_id=tenant_id, business_id=business_id,
-            invoice_id=link["invoice_id"],
-        )
-        if (dict(invoice.metadata).get("order_id") != order_id
-                or invoice.tenant_id != tenant_id or invoice.business_id != business_id
-                or invoice.total_minor != link["amount_minor"]
-                or invoice.currency != link["currency"]):
-            raise RuntimeError("commercial_checkout_invoice_binding_invalid")
-        invoice.validate()
+        invoice = self._purchases.bound_invoice(order, link, error="commercial_checkout_invoice_binding_invalid")
         existing = self._saved(
             tenant_id=tenant_id, business_id=business_id, order_id=order_id,
         )
@@ -205,6 +196,17 @@ class CommercialMerchantBundle:
 
 
 
+def compose_commercial_merchant_bundle(*, purchases, event_store, idempotency_store,
+                                       payment_adapter, payment_verifier, reversal_reader, configured_merchant_id):
+    """The one commercial checkout/settlement/access assembly for every authorized provider."""
+    checkout = CommercialCheckoutCoordinator(purchase_service=purchases, payment_adapter=payment_adapter,
+        event_store=event_store, idempotency_store=idempotency_store)
+    settlement = CommercialSettlementReconciler(purchases=purchases, checkouts=checkout,
+        payment_verifier=payment_verifier, configured_merchant_id=configured_merchant_id)
+    access = CanonicalPaidProgramAccess(purchases=purchases, checkouts=checkout, reversal_reader=reversal_reader)
+    return CommercialMerchantBundle(checkout=checkout, settlement=settlement, paid_access=access, merchant_authority=payment_adapter)
+
+
 def _lookup_checkout(purchases, checkout, conflict, *, tenant_id, business_id, order_id=None,
                      invoice_id=None, provider_name=None, external_reference=None):
     scope = dict(tenant_id=tenant_id, business_id=business_id)
@@ -237,7 +239,7 @@ def build_yookassa_commercial_bundle(
     scope. Missing or ambiguous facts fail closed.
     """
     def canonical_checkout_reader(**scope):
-        return _lookup_checkout(purchases, checkout, "commercial_merchant_reference_not_unique", **scope)
+        return _lookup_checkout(purchases, bundle.checkout, "commercial_merchant_reference_not_unique", **scope)
 
     authority = YooKassaCommercialAuthority(
         merchant_id=merchant_id, create_payment=sealed_create_payment,
@@ -245,22 +247,9 @@ def build_yookassa_commercial_bundle(
         fetch_refund=sealed_fetch_refund,
         refund_reference_reader=verified_refund_reference_reader,
     )
-    checkout = CommercialCheckoutCoordinator(
-        purchase_service=purchases, payment_adapter=authority,
-        event_store=event_store, idempotency_store=idempotency_store,
-    )
-    settlement = CommercialSettlementReconciler(
-        purchases=purchases, checkouts=checkout,
-        payment_verifier=authority, configured_merchant_id=merchant_id,
-    )
-    paid_access = CanonicalPaidProgramAccess(
-        purchases=purchases, checkouts=checkout,
-        reversal_reader=authority.reversal_reader,
-    )
-    return CommercialMerchantBundle(
-        checkout=checkout, settlement=settlement,
-        paid_access=paid_access, merchant_authority=authority,
-    )
+    bundle = compose_commercial_merchant_bundle(purchases=purchases, event_store=event_store, idempotency_store=idempotency_store,
+        payment_adapter=authority, payment_verifier=authority, reversal_reader=authority.reversal_reader, configured_merchant_id=merchant_id)
+    return bundle
 
 
 
@@ -279,7 +268,7 @@ def build_telegram_stars_commercial_bundle(
     from billing.telegram_stars_commercial_proof import TelegramStarsCommercialAuthority
 
     def canonical_checkout_reader(**scope):
-        return _lookup_checkout(purchases, checkout, "stars_checkout_reference_not_unique", **scope)
+        return _lookup_checkout(purchases, bundle.checkout, "stars_checkout_reference_not_unique", **scope)
 
     authority = TelegramStarsCommercialAuthority(
         bot_id=bot_id, signing_secret=signing_secret, purchases=purchases,
@@ -287,22 +276,9 @@ def build_telegram_stars_commercial_bundle(
         create_invoice_link=sealed_create_invoice_link,
         read_transactions=sealed_read_transactions,
     )
-    checkout = CommercialCheckoutCoordinator(
-        purchase_service=purchases, payment_adapter=authority,
-        event_store=event_store, idempotency_store=idempotency_store,
-    )
-    settlement = CommercialSettlementReconciler(
-        purchases=purchases, checkouts=checkout, payment_verifier=authority,
-        configured_merchant_id=bot_id,
-    )
-    access = CanonicalPaidProgramAccess(
-        purchases=purchases, checkouts=checkout,
-        reversal_reader=authority.reversal_reader,
-    )
-    return CommercialMerchantBundle(
-        checkout=checkout, settlement=settlement,
-        paid_access=access, merchant_authority=authority,
-    )
+    bundle = compose_commercial_merchant_bundle(purchases=purchases, event_store=event_store, idempotency_store=idempotency_store,
+        payment_adapter=authority, payment_verifier=authority, reversal_reader=authority.reversal_reader, configured_merchant_id=bot_id)
+    return bundle
 
 
 class _CanonicalMerchantPortfolio:
@@ -366,7 +342,7 @@ def build_dual_commercial_merchant_bundle(
     from billing.telegram_stars_commercial_proof import TelegramStarsCommercialAuthority
 
     def canonical_checkout_reader(**scope):
-        return _lookup_checkout(purchases, checkout, "commercial_merchant_reference_not_unique", **scope)
+        return _lookup_checkout(purchases, bundle.checkout, "commercial_merchant_reference_not_unique", **scope)
 
     rub = YooKassaCommercialAuthority(
         merchant_id=merchant_id, create_payment=sealed_create_payment,
@@ -381,22 +357,7 @@ def build_dual_commercial_merchant_bundle(
     portfolio = _CanonicalMerchantPortfolio(
         rub_authority=rub, stars_authority=stars,
     )
-    checkout = CommercialCheckoutCoordinator(
-        purchase_service=purchases, payment_adapter=portfolio,
-        event_store=event_store, idempotency_store=idempotency_store,
-    )
-    portfolio.checkout = checkout
-    settlement = CommercialSettlementReconciler(
-        purchases=purchases, checkouts=checkout, payment_verifier=portfolio,
-        configured_merchant_id={
-            "yookassa": merchant_id, "telegram_stars": bot_id,
-        },
-    )
-    access = CanonicalPaidProgramAccess(
-        purchases=purchases, checkouts=checkout,
-        reversal_reader=portfolio.reversal_reader,
-    )
-    return CommercialMerchantBundle(
-        checkout=checkout, settlement=settlement,
-        paid_access=access, merchant_authority=portfolio,
-    )
+    bundle = compose_commercial_merchant_bundle(purchases=purchases, event_store=event_store, idempotency_store=idempotency_store,
+        payment_adapter=portfolio, payment_verifier=portfolio, reversal_reader=portfolio.reversal_reader, configured_merchant_id={"yookassa": merchant_id, "telegram_stars": bot_id})
+    portfolio.checkout = bundle.checkout
+    return bundle

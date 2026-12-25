@@ -84,6 +84,21 @@ def test_full_cycle_route_returns_corrected_economics() -> None:
     assert body['revenue_after_reversal']['billed_revenue'] == 0.0
     assert body['admin_summary']['reversed_clients'] == 1
 
+    # Owner readback from the same completed journey, not a separately seeded projection.
+    order_id = body['order']['order_id']
+    client_truth = client.get(f'/economic/client-outcome-truth/{order_id}/lead-1')
+    business_truth = client.get(f'/economic/business-truth/{order_id}/lead-1')
+    assert client_truth.status_code == business_truth.status_code == 200
+    own, business = client_truth.json(), business_truth.json()
+    assert own['tenant_id'] == business['tenant_id'] == 'tenant-1'
+    assert own['business_id'] == business['business_id'] == 'biz-1'
+    assert own['scope_id'] == order_id and business['scope_id'] == 'biz-1'
+    assert business['truth']['domains']['client_outcome'] == own['truth']
+    assert 'billing' in business['snapshot']['domains'] and 'billing' not in own['snapshot']['domains']
+    assert [w['widget_id'] for w in business['widgets'] if w['widget_id'] == 'economic_domain_summary'] == ['economic_domain_summary']
+    denied = client.get(f'/economic/business-truth/{order_id}/lead-1', headers={'x-tenant-id': 'tenant-foreign'})
+    assert denied.status_code == 404
+
 
 def test_full_cycle_route_supports_partial_reversal_and_refund_preview() -> None:
     client = _build_client()

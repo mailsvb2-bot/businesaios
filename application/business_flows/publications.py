@@ -34,6 +34,7 @@ class Publication:
     published_ms: int | None = None
     status_ms: int | None = None
     failure_reason: str = ""
+    revision: int = 1
 
     @property
     def effective_ms(self) -> int:
@@ -48,19 +49,36 @@ def replay(payloads: list[dict[str, Any]]) -> dict[str, Publication]:
             out[pid] = Publication(pid, p["channel"], p["title"], p["body"], int(p["at_ms"]))
             continue
         pub = out.get(pid)
-        if pub is None or pub.status == "retired":
+        if pub is None or pub.status == "retired" or p.get("expected_revision", pub.revision) != pub.revision:
             continue
         if step == "pub_scheduled" and pub.status in {"draft", "scheduled"}:
+            if pub.status == "scheduled" and pub.scheduled_ms == int(p["at_ms"]):
+                continue
             pub.status, pub.scheduled_ms = "scheduled", int(p["at_ms"])
         elif step == "pub_unscheduled" and pub.status == "scheduled" and p.get("expected_scheduled_ms", pub.scheduled_ms) == pub.scheduled_ms:
             pub.status, pub.scheduled_ms = "draft", None
+        elif step == "pub_schedule_cancelled" and pub.status == "scheduled":
+            pub.status, pub.status_ms = "cancelled", int(p["at_ms"])
         elif step == "pub_published" and pub.status in TRANSITIONS["publish"][0]:
             pub.status, pub.published_ms, pub.failure_reason = "published", int(p["at_ms"]), ""
         elif step in {"pub_cancelled", "pub_failed"} and pub.status == "draft" and p.get("import_ref"):
             pub.status, pub.status_ms, pub.failure_reason = step.removeprefix("pub_"), int(p["at_ms"]), str(p.get("failure_reason") or "")
         elif step == "pub_retired":
             pub.status = "retired"
+        else:
+            continue
+        pub.revision += 1
     return out
+
+
+def can_manage(store, *, tenant_id: str, business_id: str, actor: str) -> bool:
+    """Exact scope even when legacy aggregate RBAC compatibility is enabled."""
+    from core.admin.roles_read_model import platform_admin, role_bindings
+    from core.users.roles import permissions_for
+
+    grants = role_bindings(store, tenant_id=tenant_id, user_id=actor)
+    roles = grants.get("", set()) | grants.get(business_id, set())
+    return "business_manage" in permissions_for(is_platform_admin=platform_admin(actor), roles=roles)
 
 
 def ordered(pubs: dict[str, Publication]) -> list[Publication]:
@@ -92,23 +110,32 @@ def _pick(pubs: dict[str, Publication], n: str, allowed: set[str]) -> Publicatio
     return pub
 
 
-def schedule(pubs: dict[str, Publication], arg: str, *, now_ms: int, tz: str = "Europe/Moscow") -> dict[str, Any]:
-    """Donor schedule_publication: business-local ``КОД YYYY-MM-DD HH:MM``, future only."""
+def _expect(pub: Publication, version: str) -> None:
+    if version and version != f"v{pub.revision}":
+        raise ValueError("Расписание изменилось. Откройте свежий календарь.")
+
+
+def schedule(pubs: dict[str, Publication], arg: str, *, now_ms: int, tz: str = "Europe/Moscow") -> dict[str, Any] | None:
+    """Business-local time, including the donor's dd.mm.yyyy input; old buttons are never authority."""
     parts = str(arg or "").split()
-    if len(parts) != 3:
-        raise ValueError("post_schedule_format: /post_schedule КОД 2026-11-01 10:00")
+    if len(parts) not in {3, 4}:
+        raise ValueError("post_schedule_format: /post_schedule КОД [vВЕРСИЯ] 2026-11-01 10:00")
     pub = _pick(pubs, parts[0], {"draft", "scheduled"})
+    _expect(pub, parts[1] if len(parts) == 4 else "")
     try:
-        local = datetime.strptime(f"{parts[1]} {parts[2]}", "%Y-%m-%d %H:%M")
+        local = datetime.strptime(" ".join(parts[-2:]), "%d.%m.%Y %H:%M" if "." in parts[-2] else "%Y-%m-%d %H:%M")
     except ValueError as exc:
         raise ValueError("post_datetime_invalid") from exc
     at_ms = int(local_to_utc(local, ZoneInfo(tz)).timestamp() * 1000)
     if at_ms <= now_ms:
         raise ValueError("post_in_past")
-    return {"step": "pub_scheduled", "pub_id": pub.pub_id, "at_ms": at_ms}
+    if pub.status == "scheduled" and pub.scheduled_ms == at_ms:
+        return None
+    return {"step": "pub_scheduled", "pub_id": pub.pub_id, "at_ms": at_ms, "expected_revision": pub.revision}
 
 
 TRANSITIONS = {
+    "cancel": ({"scheduled"}, "pub_schedule_cancelled", "⛔ Публикация отменена. Ничего не отправлено"),
     "unschedule": ({"scheduled"}, "pub_unscheduled", "↩️ Снято с расписания"),
     "publish": ({"draft", "scheduled", "failed"}, "pub_published", "✅ Отмечено владельцем, внешняя публикация не проверена"),
     "retire": (set(STATUS) | {"verified"}, "pub_retired", "🗄 В архиве"),
@@ -119,10 +146,9 @@ def transition(pubs: dict[str, Publication], verb: str, n: str, *, now_ms: int) 
     allowed, step, _ = TRANSITIONS[verb]
     ref, _, expected = n.strip().partition(" ")
     pub = _pick(pubs, ref, allowed)
-    if expected and (verb != "unschedule" or expected != str(pub.scheduled_ms)):
-        raise ValueError("Расписание изменилось. Откройте свежий календарь.")
+    _expect(pub, expected)
     return None if pub.status == "retired" else {"step": step, "pub_id": pub.pub_id, "at_ms": now_ms,
-            **({"expected_scheduled_ms": pub.scheduled_ms} if verb == "unschedule" else {})}
+            "expected_revision": pub.revision, **({"expected_scheduled_ms": pub.scheduled_ms} if verb == "unschedule" else {})}
 
 
 def due(pubs: dict[str, Publication], *, now_ms: int) -> list[Publication]:
@@ -151,13 +177,26 @@ def handle(op, arg, facts, *, business_id, now_ms, tz):
 
     pubs = replay([fact for fact in facts if str(fact.get("business_id") or "").strip() == business_id])
     rows = [[("Календарь публикаций", "cp:section:posts")]]
+    if op in {"post_schedule_help", "post_cancel_confirm"}:
+        ref, _, version = arg.partition(" ")
+        pub = _pick(pubs, ref, {"scheduled"} if op == "post_cancel_confirm" else {"draft", "scheduled"})
+        _expect(pub, version)
+        if op == "post_cancel_confirm":
+            rows.insert(0, [("Подтвердить отмену", f"cpp:cancel:{pub.pub_id}:v{pub.revision}")])
+            return "Отменить публикацию? Это меняет только календарь, отправка не запускается.", None, cockpit.markup(rows)
+        return (f"Часовой пояс бизнеса: {tz}. Пришлите команду:\n/post_schedule {pub.pub_id} v{pub.revision} "
+                "ДД.ММ.ГГГГ ЧЧ:ММ. Прошлое и неоднозначное время не принимаются."), None, cockpit.markup(rows)
     if op == "posts":
         if arg and not arg.startswith("page:"):
             pub = _pick(pubs, arg, set(STATUS))
+            if pub.status in {"draft", "scheduled"}:
+                rows.insert(0, [("Изменить время" if pub.status == "scheduled" else "Запланировать",
+                                 f"cpp:schedule_help:{pub.pub_id}:v{pub.revision}")])
             if pub.status == "scheduled":
-                rows.insert(0, [("Отменить расписание", f"cpp:unschedule:{pub.pub_id}:{pub.scheduled_ms}")])
+                rows.insert(0, [("Отменить расписание", f"cpp:unschedule:{pub.pub_id}:v{pub.revision}"),
+                                ("Отменить публикацию", f"cpp:cancel_confirm:{pub.pub_id}:v{pub.revision}")])
             if pub.status in TRANSITIONS["publish"][0]:
-                rows.insert(0, [("Отметить опубликованной", f"cpp:publish:{pub.pub_id}")])
+                rows.insert(0, [("Отметить опубликованной", f"cpp:publish:{pub.pub_id}:v{pub.revision}")])
             detail = pub.body if pub.status not in {"failed", "cancelled"} else f"{pub.body}\n\n{STATUS[pub.status][1]}: {pub.failure_reason or 'причина не указана'}"
             return detail, None, cockpit.markup(rows)
         overdue = due(pubs, now_ms=now_ms)
@@ -174,7 +213,8 @@ def handle(op, arg, facts, *, business_id, now_ms, tz):
         text = "📝 Черновик сохранён" if change else "📝 Такой черновик уже есть"
     elif op == "post_schedule":
         change = schedule(pubs, arg, now_ms=now_ms, tz=tz)
-        text = f"🗓 Запланировано на {fmt_ts(change['at_ms'], tz)} {zone_label(tz)} (опубликуете вы сами — напомню в /posts)"
+        text = (f"🗓 Запланировано на {fmt_ts(change['at_ms'], tz)} {zone_label(tz)} (опубликуете вы сами — напомню в /posts)"
+                if change else "🗓 Это время уже сохранено.")
     elif (verb := op.removeprefix("post_")) in TRANSITIONS:
         change = transition(pubs, verb, arg, now_ms=now_ms)
         text = TRANSITIONS[verb][2] if change else "🗄 Уже в архиве"

@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Any
 
-from contracts.action_impact_contract import ActionExecutionContext
+from contracts.action_impact_contract import ActionExecutionContext, ActionImpact
 
 CANON_RUNTIME_OPERATIONAL_BUDGET_GATE = True
 
@@ -15,7 +15,7 @@ class OperationalBudgetBlocked(RuntimeError):
         self.output = dict(output)
 
 
-def review_operational_budget(*, executor: Any, env: Any) -> None:
+def review_operational_budget(*, executor: Any, env: Any) -> ActionImpact | None:
     service = getattr(executor, '_operational_budget_service', None)
     if service is None:
         return
@@ -48,6 +48,7 @@ def review_operational_budget(*, executor: Any, env: Any) -> None:
             },
         )
     service.commit(precheck.envelope)
+    return precheck.impact
 
 
 def build_action_execution_context(*, env: Any) -> ActionExecutionContext:

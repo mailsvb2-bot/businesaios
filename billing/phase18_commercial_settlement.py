@@ -85,19 +85,10 @@ class CommercialSettlementReconciler:
         )
         if session is None:
             raise LookupError("commercial_settlement_checkout_missing")
-        invoice = self._purchases.invoices.get(
-            tenant_id=tenant_id, business_id=business_id,
-            invoice_id=link["invoice_id"],
-        )
-        invoice.validate()
+        invoice = self._purchases.bound_invoice(order, link, error="commercial_settlement_checkout_invoice_provenance_invalid")
         if (session.tenant_id != tenant_id or session.business_id != business_id
                 or session.order_id != order_id or session.invoice_id != invoice.invoice_id
-                or session.currency != invoice.currency
-                or session.amount_minor != invoice.total_minor
-                or invoice.tenant_id != tenant_id or invoice.business_id != business_id
-                or dict(invoice.metadata).get("order_id") != order_id
-                or invoice.total_minor != link["amount_minor"]
-                or invoice.currency != link["currency"]):
+                or session.currency != invoice.currency or session.amount_minor != invoice.total_minor):
             raise RuntimeError("commercial_settlement_checkout_invoice_provenance_invalid")
         proof = self._verifier.fetch_settlement_evidence(
             tenant_id=tenant_id, business_id=business_id,

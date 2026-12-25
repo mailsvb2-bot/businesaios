@@ -1,19 +1,20 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from threading import RLock
-from typing import Mapping, Protocol
+from typing import Protocol
 
 from core.tenancy.normalization import require_tenant_id
+from shared.types import require_nonempty_text as normalize_text
 from tenancy.tenant_runtime_lease_fencing import TenantRuntimeLeaseFencingToken
-
 
 CANON_TENANT_RUNTIME_LEASE_STORE = True
 
 
 def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def ensure_aware(value: datetime) -> datetime:
@@ -21,7 +22,7 @@ def ensure_aware(value: datetime) -> datetime:
         raise TypeError('datetime is required')
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError('datetime must be timezone-aware')
-    return value.astimezone(timezone.utc)
+    return value.astimezone(UTC)
 
 
 def normalize_positive_int(value: int, *, field_name: str) -> int:
@@ -29,13 +30,6 @@ def normalize_positive_int(value: int, *, field_name: str) -> int:
     if number <= 0:
         raise ValueError(f'{field_name} must be > 0')
     return number
-
-
-def normalize_text(value: object, *, field_name: str) -> str:
-    text = str(value or '').strip()
-    if not text:
-        raise ValueError(f'{field_name} is required')
-    return text
 
 
 @dataclass(frozen=True)

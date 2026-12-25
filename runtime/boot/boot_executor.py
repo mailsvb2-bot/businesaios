@@ -23,7 +23,7 @@ def build_runtime_infra(*, runtime_infra, delivery_state, telegram_outbound_queu
     )
 
 
-def build_executor(*, guard: RuntimeGuard, handlers: Any, event_log: Any, policy_registry: Any, reward_engine: Any, learning: Any, core: RuntimeDecisionCorePort, decision_archive: Any, economic_layer: EconomicAutonomyLayer, runtime_infra: RuntimeExecutorInfra) -> RuntimeExecutor:
+def build_executor(*, guard: RuntimeGuard, handlers: Any, event_log: Any, policy_registry: Any, reward_engine: Any, learning: Any, core: RuntimeDecisionCorePort, decision_archive: Any, economic_layer: EconomicAutonomyLayer, runtime_infra: RuntimeExecutorInfra, explicit_command_only: bool = False) -> RuntimeExecutor:
     operational_runtime = resolve_operational_safety_runtime(default_root='.runtime')
     executor = RuntimeExecutor(
         guard,
@@ -39,7 +39,8 @@ def build_executor(*, guard: RuntimeGuard, handlers: Any, event_log: Any, policy
         operational_budget_service=operational_runtime.service,
     )
     executor._governance_execution_guard = build_default_governance_execution_guard()
-    recover_pending(executor=executor, outbox=runtime_infra.outbox, archive=decision_archive, limit=100)
+    if not explicit_command_only:
+        recover_pending(executor=executor, outbox=runtime_infra.outbox, archive=decision_archive, limit=100)
     return executor
 
 

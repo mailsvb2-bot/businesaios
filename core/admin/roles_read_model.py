@@ -121,14 +121,108 @@ def team_perms_snapshot(event_store: Any, *, tenant_id: str = "default") -> dict
     return out
 
 
-def team_cards(event_store: Any, *, tenant_id: str) -> dict[str, Any]:
+def team_cards(event_store: Any, *, tenant_id: str, business_id: str = "") -> dict[str, Any]:
     """P1-27: staff cards (roles, extra permissions, effective permissions) for the web, read-only."""
     from core.users.roles import GRANTABLE_ROLES, PERMISSIONS, effective_role, permissions_for
 
-    roles = team_roles_snapshot(event_store, tenant_id=tenant_id) if event_store is not None else {}
-    perms = team_perms_snapshot(event_store, tenant_id=tenant_id) if event_store is not None else {}
+    roles = (team_roles_snapshot(event_store, tenant_id=tenant_id) if not business_id else {
+        uid: sorted({role for (role, scope), on in grants.items() if on and scope == business_id})
+        for uid, grants in role_grants(event_store, tenant_id=tenant_id).items()
+        if any(scope == business_id for _, scope in grants)})
+    perms = {} if business_id else team_perms_snapshot(event_store, tenant_id=tenant_id)
     staff = [{"user_id": uid, "roles": list(roles.get(uid, ())), "extra_permissions": list(perms.get(uid, ())),
               "effective_role": effective_role(is_platform_admin=False, roles=roles.get(uid, ())),
               "permissions": sorted(permissions_for(is_platform_admin=False, roles=roles.get(uid, ())) | set(perms.get(uid, ())))}
              for uid in sorted(set(roles) | set(perms))]
-    return {"staff": staff, "grantable_roles": sorted(GRANTABLE_ROLES - {"marketing"}), "permissions": sorted(PERMISSIONS)}
+    return {"staff": staff, "grantable_roles": sorted(GRANTABLE_ROLES - ({"marketing", "admin"} if business_id else {"marketing"})), "permissions": sorted(PERMISSIONS)}
+
+
+def account_consolidation_preview(event_store: Any, *, tenant_id: str, business_id: str,
+                                  source_user_id: str, target_user_id: str) -> dict[str, Any]:
+    """Read-only scoped IAM impact, never proof of personhood or merge permission."""
+    import json
+    from hashlib import sha256
+
+    source, target = source_user_id, target_user_id
+    if not tenant_id or not business_id or any(
+        not isinstance(uid, str) or not uid.isascii() or not uid.isdecimal()
+        or uid.startswith("0") or len(uid) > 20 for uid in (source, target)
+    ) or source == target:
+        raise ValueError("invalid_account_pair")
+    if event_store is None or not business_role_bindings_enabled():
+        raise ValueError("scoped_identity_authority_unavailable")
+    grants = role_grants(event_store, tenant_id=tenant_id)
+    # No existence oracle about foreign businesses: both accounts must have
+    # a current, explicit grant here. Legacy unscoped owner defaults do not count.
+    local = [{role for (role, scope), on in grants.get(uid, {}).items()
+              if on and scope == business_id} for uid in (source, target)]
+    if not all(local):
+        raise KeyError("account_pair_not_found")
+    blockers = ["ownership_not_verified", "platform_account_merge_authority_missing"]
+    # Extra permissions are tenant-wide in the current IAM. Never imply that
+    # they or any outside-business grants can be carried into this workspace.
+    if any(on and scope != business_id for uid in (source, target)
+           for (_, scope), on in grants.get(uid, {}).items()) or any(
+        perms_for_user(event_store, tenant_id=tenant_id, user_id=uid) or platform_admin(uid)
+        for uid in (source, target)
+    ):
+        blockers.append("nonlocal_access_requires_platform_review")
+    expansion = sorted(local[0] - local[1])
+    if expansion:
+        blockers.append("access_expansion_requires_review")
+    snapshot = {"source_user_id": source, "target_user_id": target,
+                "source_roles": sorted(local[0]), "target_roles": sorted(local[1]),
+                "proposed_role_expansion": expansion, "blockers": blockers,
+                "can_apply": False, "read_only": True}
+    # A revoke/re-grant must not resurrect old consent even if roles match again.
+    revisions = [(kind, ev.get("event_id"), ev.get("payload"))
+                 for kind in ("admin_role_set", "admin_perm_set") for ev in _iter(event_store, tenant_id=tenant_id, event_type=kind)
+                 if str((ev.get("payload") or {}).get("target_user_id") or "") in (source, target)]
+    fingerprint = sha256(json.dumps([tenant_id, business_id, snapshot, revisions],
+                                   sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return {**snapshot, "preview_fingerprint": fingerprint}
+
+def account_review_records(event_store: Any, *, tenant_id: str, business_id: str, review_id: str, now_ms: int, participant_id: str | None = None):
+    from core.events.event_types import ACCOUNT_CONSOLIDATION_REVIEW
+
+    rows = [ev for ev in _iter(event_store, tenant_id=tenant_id, event_type=ACCOUNT_CONSOLIDATION_REVIEW)
+            if ev.get("source") == "account_consolidation_review" and (ev.get("payload") or {}).get("business_id") == business_id
+            and ev["payload"].get("review_id") == review_id]
+    requests = [ev for ev in rows if ev["payload"].get("step") == "requested"]
+    if not requests:
+        raise KeyError("account_review_not_found")
+    requests.sort(key=lambda ev: ev["timestamp_ms"])
+    request = requests[0]["payload"]
+    keys = ("source_user_id", "target_user_id", "preview_fingerprint")
+    if any(ev["user_id"] != requests[0]["user_id"] or any(ev["payload"].get(key) != request[key] for key in keys) for ev in requests):
+        raise ValueError("account_review_conflict")
+    pair = {request["source_user_id"], request["target_user_id"]}
+    if participant_id is not None and participant_id not in pair:
+        raise KeyError("account_review_not_found")
+    try:
+        plan = account_consolidation_preview(event_store, tenant_id=tenant_id, business_id=business_id,
+            source_user_id=request["source_user_id"], target_user_id=request["target_user_id"])
+    except KeyError as exc:
+        raise ValueError("account_review_stale") from exc
+    valid = request["preview_fingerprint"] == plan["preview_fingerprint"] and requests[0]["timestamp_ms"] <= now_ms < request["expires_at_ms"]
+    attestations = [ev for ev in rows if ev["payload"].get("preview_fingerprint") == request["preview_fingerprint"]
+                    and ev.get("user_id") in pair and requests[0]["timestamp_ms"] <= ev["timestamp_ms"] < request["expires_at_ms"]]
+    withdrawn = sorted({ev["user_id"] for ev in attestations if ev["payload"].get("step") == "withdrawn"})
+    valid = valid and not withdrawn
+    confirmed = sorted({ev["user_id"] for ev in attestations if valid and ev["payload"].get("step") == "confirmed"})
+    return {**plan, "review_id": review_id, "expires_at_ms": request["expires_at_ms"], "review_valid": valid, "requested_by": requests[0]["user_id"],
+            "confirmed_account_ids": confirmed, "withdrawn_account_ids": withdrawn, "both_accounts_confirmed": len(confirmed) == 2,
+            # Proof of account control is not proof of one human or authority to merge.
+            "can_apply": False}
+
+
+def account_review_business(event_store, *, tenant_id: str, review_id: str) -> str:
+    """Resolve an opaque code in this tenant only; collisions fail closed."""
+    from core.events.event_types import ACCOUNT_CONSOLIDATION_REVIEW
+
+    scopes = {ev["payload"]["business_id"] for ev in _iter(event_store, tenant_id=tenant_id, event_type=ACCOUNT_CONSOLIDATION_REVIEW)
+              if ev.get("source") == "account_consolidation_review" and (ev.get("payload") or {}).get("step") == "requested"
+              and ev["payload"].get("review_id") == review_id and ev["payload"].get("business_id")}
+    if len(scopes) != 1:
+        raise KeyError("account_review_not_found")
+    return scopes.pop()

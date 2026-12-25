@@ -1,7 +1,9 @@
 /* Keep the owner editor inside the same centered responsive workspace
    bounds as Sales / Customers. A full-width panel with a nowrap badge
    otherwise widens the document on narrow mobile viewports. */
-.event-landing-editor { width: min(1180px, calc(100% - 48px)); margin: 17px auto 0; min-width: 0; }
+.event-landing-launch { width: min(1180px, calc(100% - 48px)); margin: 17px auto 0; min-width: 0; }
+.event-landing-editor { position: fixed; inset: 0; margin: auto; width: min(950px, calc(100% - 48px)); max-width: calc(100% - 24px); max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); overflow-y: auto; overscroll-behavior: contain; color: #17243b; }
+.event-landing-editor::backdrop { background: rgb(18 32 51 / .55); }
 .event-landing-editor .panel-title-row > div { min-width: 0; }
 .event-landing-editor .privacy-badge { flex: 0 1 auto; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .event-landing-id { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; margin: 18px 0; }
@@ -53,7 +55,9 @@
 .event-attendance-summary strong { display: block; font-size: 1.5rem; }
 .event-attendance-summary small { grid-column: 1 / -1; line-height: 1.5; }
 @media (max-width: 700px) {
-  .event-landing-editor { width: min(100% - 24px, 1180px); }
+  .event-landing-launch { width: min(100% - 24px, 1180px); }
+  .event-landing-editor { width: calc(100% - 16px); max-width: none; padding: 16px; }
+  .event-landing-editor :is(input, textarea, select) { font-size: 1rem; }
   .event-landing-editor .panel-title-row { flex-direction: column; align-items: flex-start; gap: 8px; }
   .event-landing-fields, .event-public-grid, .event-faq-editor { grid-template-columns: minmax(0, 1fr); }
   .event-landing-fields label { grid-column: 1 / -1; min-width: 0; }

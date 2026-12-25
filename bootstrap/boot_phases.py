@@ -34,7 +34,7 @@ def boot_phase_00_build_registries():
     return schemas, model_registry_ctx
 
 
-def boot_phase_10_resolve_storage_and_paths():
+def boot_phase_10_resolve_storage_and_paths(*, tenant_id=None):
     """Resolve storage config and compute tenant-scoped DATA_DIR.
 
     Canon: all SQLite/outbox/locks live under one root:
@@ -46,7 +46,7 @@ def boot_phase_10_resolve_storage_and_paths():
 
     storage = resolve_storage_config()
     repo_root = _repository_root()
-    tenant_id = current_tenant_id()
+    tenant_id = tenant_id or current_tenant_id()
 
     configured_root = env_path("DATA_DIR", "")
     if str(configured_root) not in {".", ""}:
@@ -131,10 +131,10 @@ def boot_phase_20_keyring(env: str) -> Keyring:
     return Keyring({kid: {"secret": secret_raw.encode("utf-8"), "revoked": False}}, kid)
 
 
-def boot_phase_30_durable_stores(stack: ExitStack, *, base: str, storage):
+def boot_phase_30_durable_stores(stack: ExitStack, *, base: str, storage, event_store=None):
     from runtime.wiring import build_durable_stores
 
-    return build_durable_stores(stack, base_dir=base, storage=storage)
+    return build_durable_stores(stack, base_dir=base, storage=storage, event_store=event_store)
 
 
 def boot_phase_40_load_settings_and_flags():

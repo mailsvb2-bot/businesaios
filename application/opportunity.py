@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import time
-from dataclasses import replace
+from collections import defaultdict
+from dataclasses import asdict, replace
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter
-from application.ontology.event_fact_lifecycle import unique_initial_creation
-from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
+from application.ontology import EventFactLifecycleWriter, read_event_fact_rows, unique_initial_creation
 from contracts.opportunity import Opportunity, OpportunityLifecycleStatus, OpportunityNotFound
 from reliability.idempotency_contract import IdempotencyStore
 
@@ -27,31 +26,16 @@ class OpportunityProjector:
         self._events = event_store
 
     def _facts(self, *, tenant_id: str, business_id: str, opportunity_id: str | None = None) -> list[dict[str, object]]:
-        rows: list[dict[str, object]] = []
-        for append_order, event in enumerate(
-            self._events.iter_events(tenant_id=str(tenant_id), start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
-        ):
-            envelope = dict(event.get("payload") or {})
-            if str(envelope.get("business_id") or "") != str(business_id):
-                continue
-            fact_type = str(envelope.get("fact_type") or "")
-            entity_id = str(envelope.get("entity_id") or "")
-            if fact_type not in OPPORTUNITY_FACT_TYPES or (opportunity_id is not None and entity_id != str(opportunity_id)):
-                continue
-            rows.append({
-                "fact_id": str(event.get("event_id") or ""),
-                "fact_type": fact_type,
-                "entity_id": entity_id,
-                "event_time_ms": int(envelope.get("event_time_ms") or event.get("timestamp_ms") or 0),
-                "observed_at_ms": int(envelope.get("observed_at_ms") or event.get("timestamp_ms") or 0),
-                "append_order": append_order,
-                "payload": dict(envelope.get("payload") or {}),
-            })
-        rows.sort(key=lambda row: (row["event_time_ms"], row["observed_at_ms"], row["append_order"], row["fact_id"]))
-        return rows
+        return read_event_fact_rows(self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=OPPORTUNITY_FACT_TYPES, entity_id=opportunity_id, include_provenance=True,
+            source_contract=("opportunity_registry", OpportunityHistoryInvariantViolation, "opportunity source invalid"))
 
     def get(self, *, tenant_id: str, business_id: str, opportunity_id: str) -> Opportunity:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
+        return self.project(facts, tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
+
+    @staticmethod
+    def project(facts, *, tenant_id, business_id, opportunity_id) -> Opportunity:
         if not facts:
             raise OpportunityNotFound(f"opportunity not found: {opportunity_id}")
         created = unique_initial_creation(facts, OPPORTUNITY_CREATED, violation=OpportunityHistoryInvariantViolation("opportunity history must begin with exactly one create fact"))
@@ -90,8 +74,14 @@ class OpportunityProjector:
         return opportunity
 
     def list_for_business(self, *, tenant_id: str, business_id: str) -> tuple[Opportunity, ...]:
-        ids = sorted({str(row["entity_id"]) for row in self._facts(tenant_id=tenant_id, business_id=business_id)})
-        return tuple(self.get(tenant_id=tenant_id, business_id=business_id, opportunity_id=value) for value in ids)
+        return tuple(self.project(rows, tenant_id=tenant_id, business_id=business_id, opportunity_id=key)
+                     for key, rows in self.histories(tenant_id=tenant_id, business_id=business_id))
+
+    def histories(self, *, tenant_id, business_id):
+        groups = defaultdict(list)
+        for row in self._facts(tenant_id=tenant_id, business_id=business_id):
+            groups[row["entity_id"]].append(row)
+        return sorted(groups.items())
 
 
 
@@ -140,21 +130,22 @@ class OpportunityRegistry:
             current = self._projector.get(tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
         except LookupError:
             current = None
-        if current is not None:
-            if self._payload(current) != payload:
-                raise ValueError("opportunity already exists with different identity metadata")
-            self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=opportunity_id,
-                operation="create", idempotency_key=idempotency_key, fact_type=OPPORTUNITY_CREATED, payload=payload,
-                event_metadata=event_metadata,
-            )
+        if current is not None and self._payload(current) != payload:
+            raise ValueError("opportunity already exists with different identity metadata")
+        return self._mutate(candidate, current, "create", OPPORTUNITY_CREATED, payload, idempotency_key, event_metadata)
+
+    def _mutate(self, candidate, current, operation, fact_type, payload, idempotency_key, metadata, *, replay=False):
+        scope = dict(tenant_id=candidate.tenant_id, business_id=candidate.business_id, entity_id=candidate.opportunity_id,
+                     operation=operation, fact_type=fact_type, payload=payload, idempotency_key=idempotency_key, event_metadata=metadata)
+        if current is not None and (replay or operation == "create" or candidate == current):
+            self._writer.repair_existing(**scope)
             return current
-        self._writer.append_once(
-            tenant_id=tenant_id, business_id=business_id, entity_id=opportunity_id,
-            operation="create", idempotency_key=idempotency_key, fact_type=OPPORTUNITY_CREATED,
-            payload=payload, occurred_at_ms=when, event_metadata=event_metadata,
-        )
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
+        if current is None:
+            self._writer.append_once(**scope, occurred_at_ms=candidate.created_at_ms)
+        else:
+            self._writer.append_transition_once(**scope, occurred_at_ms=candidate.updated_at_ms,
+                                                expected_state_token=self._state_token(current))
+        return self.get(tenant_id=candidate.tenant_id, business_id=candidate.business_id, opportunity_id=candidate.opportunity_id)
 
     def update(self, *, tenant_id: str, business_id: str, opportunity_id: str, idempotency_key: str,
                source_kind: str | None = None, stage_key: str | None = None,
@@ -165,53 +156,30 @@ class OpportunityRegistry:
         if current.lifecycle_status is OpportunityLifecycleStatus.ARCHIVED:
             raise ValueError("archived opportunity cannot be updated")
         when = max(current.updated_at_ms, self._time(occurred_at_ms))
-        candidate = Opportunity(
-            opportunity_id=current.opportunity_id, tenant_id=current.tenant_id, business_id=current.business_id,
+        candidate = replace(
+            current,
             source_kind=current.source_kind if source_kind is None else source_kind,
             stage_key=current.stage_key if stage_key is None else stage_key,
             expected_value_minor=current.expected_value_minor if expected_value_minor is None else expected_value_minor,
             currency=current.currency if currency is None else currency,
-            created_at_ms=current.created_at_ms, updated_at_ms=when,
+            updated_at_ms=when,
         )
         if current.source_kind is not None and candidate.source_kind != current.source_kind:
             raise ValueError("opportunity source cannot be rewritten")
         if current.currency is not None and candidate.currency != current.currency:
             raise ValueError("opportunity currency cannot be rewritten")
         payload = self._payload(candidate)
-        if payload == self._payload(current):
-            self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=opportunity_id,
-                operation="update", idempotency_key=idempotency_key, fact_type=OPPORTUNITY_UPDATED,
-                payload=payload, event_metadata=event_metadata,
-            )
-            return current
-        self._writer.append_transition_once(
-            tenant_id=tenant_id, business_id=business_id, entity_id=opportunity_id,
-            expected_state_token=self._state_token(current), operation="update", idempotency_key=idempotency_key,
-            fact_type=OPPORTUNITY_UPDATED, payload=payload, occurred_at_ms=when,
-            event_metadata=event_metadata,
-        )
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
+        return self._mutate(candidate, current, "update", OPPORTUNITY_UPDATED, payload, idempotency_key, event_metadata,
+                            replay=payload == self._payload(current))
 
     def archive(self, *, tenant_id: str, business_id: str, opportunity_id: str, idempotency_key: str,
                 occurred_at_ms: int | None = None,
                 event_metadata: dict[str, object] | None = None) -> Opportunity:
-        current = self._projector.get(tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
-        if current.lifecycle_status is OpportunityLifecycleStatus.ARCHIVED:
-            self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=opportunity_id,
-                operation="archive", idempotency_key=idempotency_key, fact_type=OPPORTUNITY_ARCHIVED,
-                payload={}, event_metadata=event_metadata,
-            )
-            return current
+        current = self.get(tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
         when = max(current.updated_at_ms, self._time(occurred_at_ms))
-        self._writer.append_transition_once(
-            tenant_id=tenant_id, business_id=business_id, entity_id=opportunity_id,
-            expected_state_token=self._state_token(current), operation="archive", idempotency_key=idempotency_key,
-            fact_type=OPPORTUNITY_ARCHIVED, payload={}, occurred_at_ms=when,
-            event_metadata=event_metadata,
-        )
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
+        candidate = current if current.lifecycle_status is OpportunityLifecycleStatus.ARCHIVED else replace(
+            current, lifecycle_status=OpportunityLifecycleStatus.ARCHIVED, updated_at_ms=when, archived_at_ms=when)
+        return self._mutate(candidate, current, "archive", OPPORTUNITY_ARCHIVED, {}, idempotency_key, event_metadata)
 
     def get(self, *, tenant_id: str, business_id: str, opportunity_id: str) -> Opportunity:
         return self._projector.get(tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
@@ -219,6 +187,60 @@ class OpportunityRegistry:
     def list_for_business(self, *, tenant_id: str, business_id: str) -> tuple[Opportunity, ...]:
         return self._projector.list_for_business(tenant_id=tenant_id, business_id=business_id)
 
+    def _research_view(self, rows, *, tenant_id, business_id, opportunity_id):
+        source = rows[0]["provenance"] if rows else {}
+        if source.get("ingress") != "public_market_owner_qualification" or source.get("owner_confirmed") is not True:
+            raise OpportunityNotFound("public_market_candidate_not_found")
+        opportunity = self._projector.project(rows, tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
+        if opportunity.source_kind != "public_repository_activity" or opportunity.expected_value_minor is not None or opportunity.currency is not None:
+            raise OpportunityHistoryInvariantViolation("public market opportunity source invalid")
+        latest = rows[-1]
+        review = latest["provenance"] if latest["provenance"].get("ingress") == "public_market_owner_review" else None
+        return opportunity, {"opportunity": asdict(opportunity), "source": source, "revision": latest["fact_id"], "review": review}
+
+    def public_market_candidates(self, *, tenant_id: str, business_id: str) -> list[dict[str, Any]]:
+        # One canonical history scan; never infer commercial demand from research.
+        result = []
+        for identity, rows in self._projector.histories(tenant_id=tenant_id, business_id=business_id):
+            try:
+                _, view = self._research_view(rows, tenant_id=tenant_id, business_id=business_id, opportunity_id=identity)
+            except OpportunityNotFound:
+                continue
+            result.append(view)
+        return sorted(result, key=lambda row: (row["opportunity"]["lifecycle_status"] == "archived",
+            row["opportunity"]["stage_key"] != "research_prioritized", row["opportunity"]["opportunity_id"]))
+
+    def review_public_market_candidate(self, *, tenant_id, business_id, opportunity_id, actor_id, expected_revision, review_decision):
+        scope = dict(tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
+        rows = self._projector._facts(**scope)
+        current, view = self._research_view(rows, **scope)
+        if review_decision not in {"prioritize", "archive"}:
+            raise ValueError("market_review_decision_invalid")
+        receipt = {"ingress": "public_market_owner_review", "expected_revision": expected_revision,
+                   "review_decision": review_decision, "observation_id": view["source"]["observation_id"]}
+        metadata = {"actor_id": actor_id, "provenance": receipt}
+        operation, fact_type = ("archive", OPPORTUNITY_ARCHIVED) if review_decision == "archive" else ("update", OPPORTUNITY_UPDATED)
+        key = f"market-review:{expected_revision}:{review_decision}"
+        if view["review"] == receipt:
+            # This also verifies exact durable actor identity before acknowledging replay.
+            if not self._writer.repair_existing(tenant_id=tenant_id, business_id=business_id, entity_id=opportunity_id,
+                operation=operation, fact_type=fact_type, payload={} if operation == "archive" else self._payload(current),
+                idempotency_key=key, event_metadata=metadata):
+                raise ValueError("market_review_receipt_conflict")
+            return view
+        if view["revision"] != expected_revision or current.lifecycle_status is OpportunityLifecycleStatus.ARCHIVED:
+            raise ValueError("market_candidate_revision_conflict")
+        if current.stage_key not in {"research_candidate", "research_prioritized"} or (operation == "update" and current.stage_key != "research_candidate"):
+            raise ValueError("market_candidate_review_invalid")
+        when = max(current.updated_at_ms + 1, self._time(None))
+        candidate = replace(current, updated_at_ms=when, **(
+            {"lifecycle_status": OpportunityLifecycleStatus.ARCHIVED, "archived_at_ms": when} if operation == "archive" else
+            {"stage_key": "research_prioritized"}))
+        self._mutate(candidate, current, operation, fact_type, {} if operation == "archive" else self._payload(candidate), key, metadata)
+        _, saved = self._research_view(self._projector._facts(**scope), **scope)
+        if saved["review"] != receipt:
+            raise ValueError("market_review_readback_conflict")
+        return saved
 
 
 __all__ = [

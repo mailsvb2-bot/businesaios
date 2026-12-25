@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import time
 from typing import Any
 
 from application.artifact.projector import ArtifactProjector
 from application.document.facts import DOCUMENT_ARCHIVED, DOCUMENT_CREATED, DOCUMENT_REVISED
 from application.document.projector import DocumentProjector
-from application.ontology import EventFactLifecycleWriter
+from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms
 from contracts.artifact import ArtifactStatus
 from contracts.document import Document, DocumentStatus
 from reliability.idempotency_contract import IdempotencyStore
@@ -26,9 +25,7 @@ class DocumentRegistry:
             id_prefix="document",
         )
 
-    @staticmethod
-    def _time(value: int | None) -> int:
-        return int(time.time() * 1000) if value is None else max(0, int(value))
+    _time = staticmethod(clamp_event_fact_time_ms)
 
     def _active_artifact(self, *, tenant_id: str, business_id: str, artifact_id: str) -> str:
         artifact = self._artifacts.get(

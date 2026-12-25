@@ -1,13 +1,5 @@
-from __future__ import annotations
+from interfaces.market_intelligence.base import market_family_connector_type
 
-from dataclasses import dataclass
+AdsSpyFamilyConnector = market_family_connector_type("AdsSpyFamilyConnector", "ads_spy", module=__name__)
 
-from interfaces.market_intelligence.base import MarketIntelConnectorBase
-
-
-@dataclass
-class AdsSpyFamilyConnector(MarketIntelConnectorBase):
-    source_family: str = 'ads_spy'
-
-
-__all__ = ['AdsSpyFamilyConnector']
+__all__ = ["AdsSpyFamilyConnector"]

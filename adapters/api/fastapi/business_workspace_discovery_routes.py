@@ -5,10 +5,11 @@ from collections.abc import Mapping
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, status
+from starlette.concurrency import run_in_threadpool
 
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
 from application.business_discovery.ingress import OwnerBusinessAssertion
-from application.business_discovery.workspace import BusinessDiscoveryWorkspace
+from application.business_discovery.workspace import BusinessDiscoveryWorkspace, PublicMarketReadConflict
 
 CANON_BUSINESS_WORKSPACE_DISCOVERY_ROUTES = True
 _ALLOWED_GOAL_KEYS = frozenset(
@@ -57,6 +58,22 @@ def _idempotency_key(request: Request) -> str:
         or request.headers.get("idempotency-key")
         or ""
     ).strip()
+
+
+def _validated_mutation_key(request, body, allowed, unknown_detail):
+    if set(body).difference(allowed):
+        raise HTTPException(status_code=422, detail=unknown_detail)
+    key = _idempotency_key(request)
+    if not key:
+        raise HTTPException(status_code=422, detail="idempotency_key_required")
+    return key
+
+
+def _confirmed_mutation(body):
+    confirmed = body.get("confirmed")
+    if not isinstance(confirmed, bool):
+        raise HTTPException(status_code=422, detail="confirmed_must_be_boolean")
+    return confirmed
 
 
 def _actor_id(principal: object) -> str:
@@ -141,6 +158,54 @@ def register_business_workspace_discovery_routes(
                 detail=str(exc),
             ) from exc
 
+    @router.post("/business-workspace/discovery/public-market-observations", tags=["business-workspace"])
+    async def read_public_market(request: Request) -> dict[str, Any]:
+        _, tenant_id, business_id = business_owner_scope(
+            request=request, auth_bundle=auth_bundle, required_scope="provider_control_plane",
+        )
+        body = await json_body(request)
+        if set(body) != {"query", "confirmed_public_query"} or body["confirmed_public_query"] is not True or not isinstance(body["query"], str):
+            raise HTTPException(status_code=422, detail="explicit_public_query_required")
+        try:
+            return await run_in_threadpool(workspace.read_public_market, tenant_id=tenant_id, business_id=business_id,
+                query=body["query"], idempotency_key=_idempotency_key(request))
+        except PublicMarketReadConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail="public_market_observation_unavailable") from exc
+
+    @router.get("/business-workspace/discovery/public-market-candidates", tags=["business-workspace"])
+    async def list_market_candidates(request: Request) -> dict[str, Any]:
+        _, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle,
+                                                    required_scope="provider_control_plane")
+        return {"tenant_id": tenant, "business_id": business, "candidates": workspace.list_public_market_candidates(
+            tenant_id=tenant, business_id=business)}
+
+    @router.post("/business-workspace/discovery/public-market-candidates", tags=["business-workspace"])
+    async def qualify_market_candidate(request: Request) -> dict[str, Any]:
+        principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle,
+                                                            required_scope="provider_control_plane")
+        body = await json_body(request)
+        review = "confirmed_review" in body
+        fields = {"opportunity_id", "expected_revision", "review_decision"} if review else {"query", "observation_key", "observation_id", "source_url", "research_focus"}
+        confirmation = "confirmed_review" if review else "confirmed_research_candidate"
+        if set(body) != fields | {confirmation} or body[confirmation] is not True or any(
+                not isinstance(body[name], str) or not 1 <= len(body[name]) <= 2048 for name in fields):
+            raise HTTPException(status_code=422, detail="explicit_market_review_required" if review else "explicit_market_qualification_required")
+        handler = workspace.review_public_market_candidate if review else workspace.qualify_public_market
+        try:
+            return handler(tenant_id=tenant, business_id=business, actor_id=_actor_id(principal), **{name: body[name] for name in fields})
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409 if str(exc) == "market_candidate_revision_conflict" else 422, detail=str(exc)) from exc
+        except PublicMarketReadConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail="market_candidate_unavailable") from exc
+
     @router.get("/business-workspace/discovery/goals", tags=["business-workspace"])
     async def discovery_goals(request: Request) -> dict[str, Any]:
         _, tenant_id, business_id = business_owner_scope(
@@ -162,24 +227,8 @@ def register_business_workspace_discovery_routes(
             required_scope="provider_control_plane",
         )
         body = await json_body(request)
-        extra = set(body).difference(_ALLOWED_GOAL_KEYS)
-        if extra:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="business_discovery_unknown_goal_fields",
-            )
-        key = _idempotency_key(request)
-        if not key:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="idempotency_key_required",
-            )
-        confirmed = body.get("confirmed")
-        if not isinstance(confirmed, bool):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="confirmed_must_be_boolean",
-            )
+        key = _validated_mutation_key(request, body, _ALLOWED_GOAL_KEYS, "business_discovery_unknown_goal_fields")
+        confirmed = _confirmed_mutation(body)
         constraint_ids = body.get("constraint_ids") or ()
         if isinstance(constraint_ids, str) or not isinstance(constraint_ids, list | tuple):
             raise HTTPException(
@@ -236,24 +285,8 @@ def register_business_workspace_discovery_routes(
             required_scope="provider_control_plane",
         )
         body = await json_body(request)
-        extra = set(body).difference(_ALLOWED_CONSTRAINT_KEYS)
-        if extra:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="business_discovery_unknown_constraint_fields",
-            )
-        key = _idempotency_key(request)
-        if not key:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="idempotency_key_required",
-            )
-        confirmed = body.get("confirmed")
-        if not isinstance(confirmed, bool):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="confirmed_must_be_boolean",
-            )
+        key = _validated_mutation_key(request, body, _ALLOWED_CONSTRAINT_KEYS, "business_discovery_unknown_constraint_fields")
+        confirmed = _confirmed_mutation(body)
         try:
             constraint = workspace.create_constraint(
                 tenant_id=tenant_id,
@@ -290,18 +323,7 @@ def register_business_workspace_discovery_routes(
             required_scope="provider_control_plane",
         )
         body = await json_body(request)
-        extra = set(body).difference(_ALLOWED_ASSERTION_KEYS)
-        if extra:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="business_discovery_unknown_request_fields",
-            )
-        key = _idempotency_key(request)
-        if not key:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="idempotency_key_required",
-            )
+        key = _validated_mutation_key(request, body, _ALLOWED_ASSERTION_KEYS, "business_discovery_unknown_request_fields")
         if "unknown" in body and not isinstance(body["unknown"], bool):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

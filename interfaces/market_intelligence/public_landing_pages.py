@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
+from interfaces.market_intelligence.base import market_connector_type
 from interfaces.market_intelligence.landing_intelligence_family import LandingIntelligenceFamilyConnector
 
+PublicLandingPagesConnector = market_connector_type("PublicLandingPagesConnector", "public_landing_pages", LandingIntelligenceFamilyConnector, module=__name__, provider_key="web")
 
-@dataclass
-class PublicLandingPagesConnector(LandingIntelligenceFamilyConnector):
-    connector_name: str = 'public_landing_pages'
-    connector_id: str = 'public_landing_pages'
-    provider_key: str = 'web'
-    version: str = 'v1'
-
-
-__all__ = ['PublicLandingPagesConnector']
+__all__ = ["PublicLandingPagesConnector"]

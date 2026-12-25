@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-CANON_COMPAT_SHIM = True
-
 import logging
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
 
+CANON_COMPAT_SHIM = True
 CANON_STORAGE_COORDINATION = True
 logger = logging.getLogger(__name__)
 
@@ -39,20 +38,13 @@ def advisory_file_lock(target_path: str | Path, *, exclusive: bool) -> Iterator[
     target = Path(target_path)
     lock_path = target.with_suffix(target.suffix + '.lock')
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    handle = open(lock_path, 'a+b')
-    try:
-        _best_effort_flock(handle, exclusive=exclusive)
-        yield lock_path
-    finally:
+    # The inode must remain stable while other writers may be waiting.
+    with lock_path.open('a+b') as handle:
         try:
-            _best_effort_unlock(handle)
-            handle.close()
+            _best_effort_flock(handle, exclusive=exclusive)
+            yield lock_path
         finally:
-            try:
-                if lock_path.exists() and lock_path.stat().st_size == 0:
-                    lock_path.unlink()
-            except OSError:
-                logger.debug('advisory_file_lock: cleanup failed for %s', lock_path, exc_info=True)
+            _best_effort_unlock(handle)
 
 
 __all__ = ['CANON_STORAGE_COORDINATION', 'advisory_file_lock']

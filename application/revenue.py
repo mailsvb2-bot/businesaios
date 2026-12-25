@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import time
 from dataclasses import replace
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter
-from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
+from application.ontology import EventFactLifecycleWriter, read_event_fact_rows, unique_initial_creation
+from application.ontology import nonnegative_event_fact_time_ms as _nonnegative_ms
 from core.finance.enums import RevenueLifecycleStatus
+from core.finance.money import fact_currency, positive_fact_decimal
 from core.finance.types import Revenue
 from reliability.idempotency_contract import IdempotencyStore
 
@@ -25,35 +26,6 @@ class RevenueNotFound(LookupError):
 
 class RevenueHistoryInvariantViolation(RuntimeError):
     pass
-
-
-def _amount(value: Decimal | str | int | float) -> Decimal:
-    try:
-        amount = Decimal(str(value))
-    except (InvalidOperation, ValueError) as exc:
-        raise ValueError("revenue amount is invalid") from exc
-    if not amount.is_finite() or amount <= 0:
-        raise ValueError("revenue amount must be positive and finite")
-    return amount.normalize()
-
-
-def _nonnegative_ms(value: object, field: str) -> int:
-    if isinstance(value, bool):
-        raise ValueError(f"{field} must be a non-negative integer")
-    try:
-        normalized = int(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{field} must be a non-negative integer") from exc
-    if normalized < 0:
-        raise ValueError(f"{field} must be a non-negative integer")
-    return normalized
-
-
-def _currency(value: str) -> str:
-    currency = str(value or "").strip().upper()
-    if len(currency) != 3 or not currency.isalpha():
-        raise ValueError("revenue currency must be a three-letter code")
-    return currency
 
 
 def _token(value: object, field: str, *, limit: int = 200) -> str:
@@ -79,49 +51,10 @@ class RevenueProjector:
         business_id: str,
         revenue_id: str | None = None,
     ) -> list[dict[str, object]]:
-        rows: list[dict[str, object]] = []
-        for append_order, event in enumerate(
-            self._events.iter_events(
-                tenant_id=str(tenant_id),
-                start_ms=0,
-                event_type=BUSINESS_FACT_EVENT_TYPE,
-            )
-        ):
-            envelope = dict(event.get("payload") or {})
-            if str(envelope.get("business_id") or "") != str(business_id):
-                continue
-            fact_type = str(envelope.get("fact_type") or "")
-            entity_id = str(envelope.get("entity_id") or "")
-            if fact_type not in REVENUE_FACT_TYPES:
-                continue
-            if revenue_id is not None and entity_id != str(revenue_id):
-                continue
-            if str(event.get("source") or "") != "revenue_registry":
-                raise RevenueHistoryInvariantViolation("revenue fact has a non-canonical source")
-            rows.append(
-                {
-                    "fact_id": str(event.get("event_id") or ""),
-                    "fact_type": fact_type,
-                    "entity_id": entity_id,
-                    "event_time_ms": int(
-                        envelope.get("event_time_ms") or event.get("timestamp_ms") or 0
-                    ),
-                    "observed_at_ms": int(
-                        envelope.get("observed_at_ms") or event.get("timestamp_ms") or 0
-                    ),
-                    "append_order": append_order,
-                    "payload": dict(envelope.get("payload") or {}),
-                }
-            )
-        rows.sort(
-            key=lambda row: (
-                row["event_time_ms"],
-                row["observed_at_ms"],
-                row["append_order"],
-                row["fact_id"],
-            )
+        return read_event_fact_rows(self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=REVENUE_FACT_TYPES, entity_id=revenue_id,
+            source_contract=("revenue_registry", RevenueHistoryInvariantViolation, "revenue fact has a non-canonical source"),
         )
-        return rows
 
     def get(self, *, tenant_id: str, business_id: str, revenue_id: str) -> Revenue:
         facts = self._facts(
@@ -131,17 +64,12 @@ class RevenueProjector:
         )
         if not facts:
             raise RevenueNotFound(f"revenue not found: {revenue_id}")
-        recognized_rows = [row for row in facts if row["fact_type"] == REVENUE_RECOGNIZED]
-        if len(recognized_rows) != 1 or facts[0] is not recognized_rows[0]:
-            raise RevenueHistoryInvariantViolation(
-                "revenue history must begin with exactly one recognized fact"
-            )
-        recognized = recognized_rows[0]
+        recognized = unique_initial_creation(facts, REVENUE_RECOGNIZED, violation=RevenueHistoryInvariantViolation("revenue history must begin with exactly one recognized fact"))
         payload = dict(recognized["payload"])
         _schema(payload)
         try:
-            amount = _amount(payload.get("amount", ""))
-            currency = _currency(str(payload.get("currency") or ""))
+            amount = positive_fact_decimal(payload.get("amount", ""), fact="revenue")
+            currency = fact_currency(str(payload.get("currency") or ""), fact="revenue")
             source_kind = _token(payload.get("source_kind"), "source_kind")
             source_id = _token(payload.get("source_id"), "source_id")
             recognized_at_ms = _nonnegative_ms(
@@ -269,8 +197,8 @@ class RevenueRegistry:
             revenue_id=revenue_id,
             tenant_id=tenant_id,
             business_id=business_id,
-            amount=_amount(amount),
-            currency=_currency(currency),
+            amount=positive_fact_decimal(amount, fact="revenue"),
+            currency=fact_currency(currency, fact="revenue"),
             source_kind=_token(source_kind, "source_kind"),
             source_id=_token(source_id, "source_id"),
             recognized_at_ms=_nonnegative_ms(recognized_at_ms, "recognized_at_ms"),

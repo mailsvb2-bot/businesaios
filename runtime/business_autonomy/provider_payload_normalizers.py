@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from application.business_autonomy.provider_admin_contract import ProviderDefinition
+from application.business_autonomy.provider_messaging_binding import line_text_message
 
 CANON_PROVIDER_PAYLOAD_NORMALIZERS = True
 
@@ -130,7 +131,7 @@ class ProviderPayloadNormalizers:
                 'body': str(raw.get('body') or raw.get('text') or raw.get('message') or ''),
             }
         if operation in {'communications_write', 'message_send'} and key in {'line_messaging', 'viber_messaging'}:
-            return {'to': str(raw.get('to') or raw.get('user_id') or '{recipient_id}'), 'messages': [{'type': 'text', 'text': str(raw.get('text') or raw.get('message') or '')}]} if key == 'line_messaging' else {'receiver': str(raw.get('receiver') or raw.get('user_id') or '{recipient_id}'), 'type': 'text', 'sender': {'name': str(raw.get('sender_name') or '{sender_name}')}, 'text': str(raw.get('text') or raw.get('message') or '')}
+            return {'to': str(raw.get('to') or raw.get('user_id') or '{recipient_id}'), 'messages': [{'type': 'text', 'text': line_text_message(raw)}]} if key == 'line_messaging' else {'receiver': str(raw.get('receiver') or raw.get('user_id') or '{recipient_id}'), 'type': 'text', 'sender': {'name': str(raw.get('sender_name') or '{sender_name}')}, 'text': str(raw.get('text') or raw.get('message') or '')}
         if operation in {'communications_write', 'message_send'} and key in {'vk_messaging', 'max_messaging', 'slack_messaging', 'discord_messaging', 'instagram_messaging', 'messenger_messaging'}:
             if key in {'instagram_messaging', 'messenger_messaging'}:
                 return {'recipient_id': str(raw.get('recipient_id') or raw.get('psid') or raw.get('ig_scoped_id') or raw.get('user_id') or '{recipient_id}'), 'text': str(raw.get('text') or raw.get('message') or '')}

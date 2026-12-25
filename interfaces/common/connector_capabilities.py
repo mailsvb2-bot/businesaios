@@ -16,6 +16,11 @@ class ConnectorCapabilities:
     evidence_fields: tuple[str, ...] = field(default_factory=tuple)
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    @classmethod
+    def placeholder(cls, *, maturity: str) -> ConnectorCapabilities:
+        return cls(read=False, write=False, verify=False, dry_run=True, idempotent=False,
+                   metadata={"maturity": maturity})
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "read": bool(self.read),

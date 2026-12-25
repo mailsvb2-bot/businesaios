@@ -7,7 +7,11 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from threading import RLock
 
-from core.safety.operational.operational_budget_ledger import OperationalBudgetCounters
+from core.safety.operational.operational_budget_ledger import (
+    OperationalBudgetCounters,
+    execution_identity,
+    merge_counters,
+)
 
 CANON_PERSISTENT_OPERATIONAL_BUDGET_LEDGER = True
 
@@ -163,18 +167,7 @@ class PersistentOperationalBudgetLedger:
         tenant_id, bucket = parsed
         return str(tenant_id), str(bucket)
 
-    @staticmethod
-    def _execution_identity(tenant_id: str, execution_id: str | None) -> str | None:
-        if execution_id is None:
-            return None
-        normalized_execution_id = str(execution_id).strip()
-        if not normalized_execution_id:
-            return None
-        return json.dumps(
-            [str(tenant_id).strip(), normalized_execution_id],
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
+    _execution_identity = staticmethod(execution_identity)
 
     def _prune_execution_ids(self, max_size: int) -> None:
         if len(self._committed_execution_ids) <= int(max_size):
@@ -197,27 +190,7 @@ class PersistentOperationalBudgetLedger:
             rollback_triggers=max(0, int(data.get("rollback_triggers", 0))),
         )
 
-    @staticmethod
-    def _merge(
-        base: OperationalBudgetCounters,
-        *,
-        actions_count: int = 0,
-        budget_minor: int = 0,
-        publications_count: int = 0,
-        outbound_count: int = 0,
-        strategic_changes_without_approval: int = 0,
-        rollback_triggers: int = 0,
-    ) -> OperationalBudgetCounters:
-        return OperationalBudgetCounters(
-            actions_count=int(base.actions_count) + int(actions_count),
-            budget_minor=int(base.budget_minor) + int(budget_minor),
-            publications_count=int(base.publications_count) + int(publications_count),
-            outbound_count=int(base.outbound_count) + int(outbound_count),
-            strategic_changes_without_approval=(
-                int(base.strategic_changes_without_approval) + int(strategic_changes_without_approval)
-            ),
-            rollback_triggers=int(base.rollback_triggers) + int(rollback_triggers),
-        )
+    _merge = staticmethod(merge_counters)
 
 
 __all__ = [

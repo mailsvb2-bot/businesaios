@@ -24,7 +24,7 @@ CUSTOMER_COMMANDS: tuple[str, ...] = tuple(
     c for c, (_a, _o, owner_only) in BUSINESS_FLOW_COMMANDS.items() if not owner_only
 )
 _MENU_HINTS = {"/slots": "свободные слоты", "/book": "записаться", "/my_bookings": "мои записи",
-               "/cancel_booking": "отменить запись", "/my_programs": "мои программы", "/me": "мой профиль",
+               "/cancel_booking": "отменить запись", "/my_programs": "мои программы", "/my_orders": "мои заказы", "/me": "мой профиль",
                "/delete_my_data": "удалить мои данные"}  # fmt: skip
 
 
@@ -64,7 +64,7 @@ def handle_customer_bot(ctx: TelegramCtx, *, user_id: str) -> ProposedAction:
         if action is not None:
             return action
         return pm("Эта кнопка устарела.")
-    if cmd == "/start" and args.startswith(("cpa_", "ecv_")):
+    if cmd == "/start" and args.startswith(("cpa_", "ecv_", "cpg_")):
         return booking_deeplink(ctx, user_id, args, {})
     route = BUSINESS_FLOW_COMMANDS.get(cmd)
     if route is not None:
@@ -81,6 +81,7 @@ def handle_customer_bot(ctx: TelegramCtx, *, user_id: str) -> ProposedAction:
                                    "source_chat_id": str(session.get("messaging_chat_id") or
                                                          session.get("telegram_chat_id") or
                                                          session.get("chat_id") or "")[:120],
+                                   **trusted_sales_business_scope(ctx, owner=False),
                                    "source_message_key": str(session.get("transport_message_id") or
                                                              session.get("telegram_update_id") or "")[:120]})
         # P5-7: the customer bot's verified route pins the business (never stored owner selection)

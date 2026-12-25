@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
+from interfaces.market_intelligence.base import market_connector_type
 from interfaces.market_intelligence.review_platform_family import ReviewPlatformFamilyConnector
 
+G2Connector = market_connector_type("G2Connector", "g2", ReviewPlatformFamilyConnector, module=__name__)
 
-@dataclass
-class G2Connector(ReviewPlatformFamilyConnector):
-    connector_name: str = 'g2'
-    connector_id: str = 'g2'
-    provider_key: str = 'g2'
-    version: str = 'v1'
-
-
-__all__ = ['G2Connector']
+__all__ = ["G2Connector"]

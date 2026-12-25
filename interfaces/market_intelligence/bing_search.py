@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
+from interfaces.market_intelligence.base import market_connector_type
 from interfaces.market_intelligence.search_intelligence_family import SearchIntelligenceFamilyConnector
 
+BingSearchConnector = market_connector_type("BingSearchConnector", "bing_search", SearchIntelligenceFamilyConnector, module=__name__, provider_key="bing")
 
-@dataclass
-class BingSearchConnector(SearchIntelligenceFamilyConnector):
-    connector_name: str = 'bing_search'
-    connector_id: str = 'bing_search'
-    provider_key: str = 'bing'
-    version: str = 'v1'
-
-
-__all__ = ['BingSearchConnector']
+__all__ = ["BingSearchConnector"]

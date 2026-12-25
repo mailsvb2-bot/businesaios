@@ -39,6 +39,7 @@ VARIANT_SHOWN = "variant_shown"
 VARIANT_CHOSEN = "variant_chosen"
 ADMIN_ROLE_SET = "admin_role_set"
 ADMIN_PERM_SET = "admin_perm_set"
+ACCOUNT_CONSOLIDATION_REVIEW = "account_consolidation_review@v1"
 ADMIN_NOTIFICATION_SENT = "admin_notification_sent"
 ADMIN_NOTIFICATION_FAILED = "admin_notification_failed"
 ADMIN_USER_CARD = "admin_user_card@v1"
@@ -223,6 +224,7 @@ KNOWN_EVENT_TYPES: set[str] = {
     VARIANT_CHOSEN,
     ADMIN_ROLE_SET,
     ADMIN_PERM_SET,
+    ACCOUNT_CONSOLIDATION_REVIEW,
     ADMIN_NOTIFICATION_SENT,
     ADMIN_NOTIFICATION_FAILED,
     ADMIN_USER_CARD,

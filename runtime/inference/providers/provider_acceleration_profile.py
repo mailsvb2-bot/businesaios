@@ -1,9 +1,35 @@
 from __future__ import annotations
 
+from typing import NamedTuple
+
 from execution.inference_acceleration_contract import InferenceAccelerationProfile
 from execution.inference_capacity_contract import InferenceCapacityTier
 
 CANON_RUNTIME_INFERENCE_PROVIDER_ACCELERATION_PROFILE = True
+
+class _AccelerationSpec(NamedTuple):
+    execution_mode: str
+    device_class: str
+    supports_batch_execution: bool
+    prefers_local_memory: bool
+    transport_kind: str
+    acceleration_path: str
+
+
+# Ordered, immutable metadata; unknown tiers retain the previous external fallback.
+_TIER_SPECS = (
+    (InferenceCapacityTier.CPU_FALLBACK,
+     _AccelerationSpec('synchronous', 'cpu', False, True, 'in_process', 'cpu_fallback')),
+    (InferenceCapacityTier.LOCAL_GPU,
+     _AccelerationSpec('accelerated', 'local_gpu', True, True, 'pci_local', 'local_gpu')),
+    (InferenceCapacityTier.DEDICATED_GPU,
+     _AccelerationSpec('accelerated', 'dedicated_gpu', True, False, 'dedicated_fabric', 'dedicated_gpu')),
+    (InferenceCapacityTier.PRIVATE_GPU_POOL,
+     _AccelerationSpec('pool_accelerated', 'private_gpu_pool', True, False, 'private_network', 'private_gpu_pool')),
+    (InferenceCapacityTier.DISTRIBUTED_GPU_NETWORK,
+     _AccelerationSpec('distributed_accelerated', 'distributed_gpu_network', True, False, 'distributed_network', 'distributed_gpu_network')),
+)
+_EXTERNAL_SPEC = _AccelerationSpec('external_accelerated', 'external_cloud', True, False, 'external_network', 'external_cloud')
 
 
 class InferenceProviderAccelerationProfileCatalog:
@@ -14,62 +40,16 @@ class InferenceProviderAccelerationProfileCatalog:
     """
 
     def profile_for_tier(self, *, tier: InferenceCapacityTier) -> InferenceAccelerationProfile:
-        if tier == InferenceCapacityTier.CPU_FALLBACK:
-            return InferenceAccelerationProfile(
-                tier=tier,
-                execution_mode='synchronous',
-                device_class='cpu',
-                supports_batch_execution=False,
-                prefers_local_memory=True,
-                transport_kind='in_process',
-                metadata={'acceleration_path': 'cpu_fallback'},
-            )
-        if tier == InferenceCapacityTier.LOCAL_GPU:
-            return InferenceAccelerationProfile(
-                tier=tier,
-                execution_mode='accelerated',
-                device_class='local_gpu',
-                supports_batch_execution=True,
-                prefers_local_memory=True,
-                transport_kind='pci_local',
-                metadata={'acceleration_path': 'local_gpu'},
-            )
-        if tier == InferenceCapacityTier.DEDICATED_GPU:
-            return InferenceAccelerationProfile(
-                tier=tier,
-                execution_mode='accelerated',
-                device_class='dedicated_gpu',
-                supports_batch_execution=True,
-                prefers_local_memory=False,
-                transport_kind='dedicated_fabric',
-                metadata={'acceleration_path': 'dedicated_gpu'},
-            )
-        if tier == InferenceCapacityTier.PRIVATE_GPU_POOL:
-            return InferenceAccelerationProfile(
-                tier=tier,
-                execution_mode='pool_accelerated',
-                device_class='private_gpu_pool',
-                supports_batch_execution=True,
-                prefers_local_memory=False,
-                transport_kind='private_network',
-                metadata={'acceleration_path': 'private_gpu_pool'},
-            )
-        if tier == InferenceCapacityTier.DISTRIBUTED_GPU_NETWORK:
-            return InferenceAccelerationProfile(
-                tier=tier,
-                execution_mode='distributed_accelerated',
-                device_class='distributed_gpu_network',
-                supports_batch_execution=True,
-                prefers_local_memory=False,
-                transport_kind='distributed_network',
-                metadata={'acceleration_path': 'distributed_gpu_network'},
-            )
+        spec = next(
+            (spec for candidate, spec in _TIER_SPECS if tier == candidate),
+            _EXTERNAL_SPEC,
+        )
         return InferenceAccelerationProfile(
             tier=tier,
-            execution_mode='external_accelerated',
-            device_class='external_cloud',
-            supports_batch_execution=True,
-            prefers_local_memory=False,
-            transport_kind='external_network',
-            metadata={'acceleration_path': 'external_cloud'},
+            execution_mode=spec.execution_mode,
+            device_class=spec.device_class,
+            supports_batch_execution=spec.supports_batch_execution,
+            prefers_local_memory=spec.prefers_local_memory,
+            transport_kind=spec.transport_kind,
+            metadata={'acceleration_path': spec.acceleration_path},
         )

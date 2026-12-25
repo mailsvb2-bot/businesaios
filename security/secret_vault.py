@@ -271,60 +271,9 @@ def _deserialize_secret_record(payload: dict[str, object]) -> SecretRecord:
 
 
 class SecretVault(ABC):
-    @abstractmethod
-    def put(
-        self,
-        record: SecretRecord,
-        *,
-        plaintext: bytes,
-    ) -> SecretRecord:
-        raise NotImplementedError
-
-    @abstractmethod
-    def get(self, ref: SecretRef) -> bytes:
-        raise NotImplementedError
-
-    @abstractmethod
-    def get_record(self, ref: SecretRef) -> SecretRecord:
-        raise NotImplementedError
-
-    @abstractmethod
-    def deactivate(self, ref: SecretRef) -> SecretRecord:
-        raise NotImplementedError
-
-    def delete(self, ref: SecretRef) -> SecretRecord:
-        return self.deactivate(ref)
-
-    def persistent_credential_storage(self) -> bool:
-        """Whether durable, tenant-bound encrypted credential storage is supported."""
-        return False
-
-
-class _EncryptedVault(SecretVault):
-    """Shared sealing and seeding; persistence and lifecycle remain backend-owned."""
-
     _SEALED_BOX_MAGIC = b"SB1:"
     _policy: EncryptionPolicy
     _key_provider: KeyProvider
-
-    def persistent_credential_storage(self) -> bool:
-        from security.key_provider_sqlite import SqliteKeyProvider, SqliteKeyProviderBackend
-        from security.secret_vault_sqlite import SqliteSecretVaultBackend
-
-        provider = self._key_provider
-        durable_key = type(provider) is FileKeyProvider or (
-            type(provider) is SqliteKeyProvider and type(provider._backend) is SqliteKeyProviderBackend
-            and str(provider._backend.path) != ":memory:")
-        durable_vault = type(self) is FileSecretVault or (
-            type(self) is SqliteSecretVault and type(self._backend) is SqliteSecretVaultBackend
-            and str(self._backend.path) != ":memory:")
-        return bool(durable_key and durable_vault and self._policy.algorithm is EncryptionAlgorithm.SEALED_BOX_V1
-                    and self._policy.require_encryption_at_rest and self._policy.require_tenant_binding)
-
-    def _get_or_issue_key(self, ref: SecretRef):
-        return _key_provider_for_ref(self._key_provider, ref)
-
-    _resolve_encryption_key = _get_or_issue_key
 
     def seed_plaintext(
         self,
@@ -378,6 +327,57 @@ class _EncryptedVault(SecretVault):
             policy=self._policy,
             sealed_box_magic=self._SEALED_BOX_MAGIC,
         )
+
+    @abstractmethod
+    def put(
+        self,
+        record: SecretRecord,
+        *,
+        plaintext: bytes,
+    ) -> SecretRecord:
+        raise NotImplementedError
+
+    @abstractmethod
+    def get(self, ref: SecretRef) -> bytes:
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_record(self, ref: SecretRef) -> SecretRecord:
+        raise NotImplementedError
+
+    @abstractmethod
+    def deactivate(self, ref: SecretRef) -> SecretRecord:
+        raise NotImplementedError
+
+    def delete(self, ref: SecretRef) -> SecretRecord:
+        return self.deactivate(ref)
+
+    def persistent_credential_storage(self) -> bool:
+        """Whether durable, tenant-bound encrypted credential storage is supported."""
+        return False
+
+
+class _EncryptedVault(SecretVault):
+    """Shared sealing and seeding; persistence and lifecycle remain backend-owned."""
+
+    def persistent_credential_storage(self) -> bool:
+        from security.key_provider_sqlite import SqliteKeyProvider, SqliteKeyProviderBackend
+        from security.secret_vault_sqlite import SqliteSecretVaultBackend
+
+        provider = self._key_provider
+        durable_key = type(provider) is FileKeyProvider or (
+            type(provider) is SqliteKeyProvider and type(provider._backend) is SqliteKeyProviderBackend
+            and str(provider._backend.path) != ":memory:")
+        durable_vault = type(self) is FileSecretVault or (
+            type(self) is SqliteSecretVault and type(self._backend) is SqliteSecretVaultBackend
+            and str(self._backend.path) != ":memory:")
+        return bool(durable_key and durable_vault and self._policy.algorithm is EncryptionAlgorithm.SEALED_BOX_V1
+                    and self._policy.require_encryption_at_rest and self._policy.require_tenant_binding)
+
+    def _get_or_issue_key(self, ref: SecretRef):
+        return _key_provider_for_ref(self._key_provider, ref)
+
+    _resolve_encryption_key = _get_or_issue_key
 
 
 class InMemorySecretVault(_EncryptedVault):
