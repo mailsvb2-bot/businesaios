@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import json
-import sqlite3
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Mapping
 from copy import deepcopy
 from datetime import datetime
 from math import isfinite
@@ -11,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from contracts.tenant_identity import require_tenant_id
+from runtime.platform.billing_sqlite_store import BillingSqliteConnection, ensure_billing_schema_version
 
 CANON_PLATFORM_BILLING_SCHEDULER_JOB_STORE = True
 SCHEMA_VERSION = 1
@@ -25,7 +24,7 @@ def _require_text(name: str, value: Any) -> str:
 def canonical_json_snapshot(value: Any, *, name: str = "metadata") -> Any:
     """Return the one canonical JSON-safe snapshot used by billing job stores."""
 
-    if value is None or isinstance(value, (str, bool)):
+    if value is None or isinstance(value, str | bool):
         return value
     if type(value) is int:
         return value
@@ -41,7 +40,7 @@ def canonical_json_snapshot(value: Any, *, name: str = "metadata") -> Any:
                 raise ValueError(f"duplicate {name} key: {key}")
             result[key] = canonical_json_snapshot(raw_value, name=f"{name}[{key}]")
         return result
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list | tuple):
         return [canonical_json_snapshot(item, name=f"{name} item") for item in value]
     raise ValueError(f"{name} must contain JSON-compatible values")
 
@@ -56,7 +55,9 @@ def _normalized_run(run: Any) -> Any:
     return deepcopy(normalized)
 
 
-class PlatformSqliteBillingJobRunStore:
+class PlatformSqliteBillingJobRunStore(BillingSqliteConnection):
+    _timeout = 30.0
+
     def __init__(self, *, sqlite_path: str, run_cls: type) -> None:
         self._path = str(sqlite_path).strip()
         self._run_cls = run_cls
@@ -67,34 +68,9 @@ class PlatformSqliteBillingJobRunStore:
         Path(self._path).parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self._path, timeout=30.0)
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA journal_mode = WAL")
-        try:
-            yield conn
-            conn.commit()
-        finally:
-            conn.close()
-
     def _init_db(self) -> None:
         with self._connect() as conn:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS billing_schema_version "
-                "(component TEXT PRIMARY KEY, version INTEGER NOT NULL)"
-            )
-            row = conn.execute(
-                "SELECT version FROM billing_schema_version WHERE component = ?",
-                ("job_runs",),
-            ).fetchone()
-            if row is None:
-                conn.execute(
-                    "INSERT INTO billing_schema_version(component, version) VALUES (?, ?)",
-                    ("job_runs", SCHEMA_VERSION),
-                )
-            elif type(row[0]) is not int or row[0] != SCHEMA_VERSION:
-                raise RuntimeError("unsupported job_runs schema version")
+            ensure_billing_schema_version(conn, "job_runs", SCHEMA_VERSION, strict=True)
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS billing_job_runs (

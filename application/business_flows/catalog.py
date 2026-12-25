@@ -8,10 +8,11 @@ Archive never deletes: archived directions/offerings keep history and can be res
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from application.business_flows.projection import stable_id
+from contracts.product_contract import CommercialScope
 
 FORMATS = {
     "individual": "индивидуально",
@@ -199,6 +200,27 @@ def offering_ref(c: Catalog, ref: str, *, archived: bool = False, booking: bool 
     if found is None:
         raise ValueError("архивное предложение не найдено" if archived else "предложение не найдено, см. /offerings")
     return found
+
+
+def resolve_commercial_scope(c: Catalog, scope: CommercialScope) -> tuple[CommercialScope, tuple[Offering, ...]]:
+    """Resolve exact active catalog IDs; caller must load only its authorized business facts."""
+    directions = {d.direction_id for d in active_directions(c)}
+    if scope.direction_id and scope.direction_id not in directions:
+        raise ValueError("commercial_scope_direction_unavailable")
+    if scope.scope_type == "BUSINESS":
+        return scope, ()  # explicit business-level work, not an implicit all-products grant
+    available = {o.offering_id: o for o in active_offerings(c) if not o.direction_id or o.direction_id in directions}
+    ids = (scope.offering_id,) if scope.offering_id else scope.offering_ids
+    if scope.scope_type == "DIRECTION":
+        ids = tuple(sorted(k for k, o in available.items() if o.direction_id == scope.direction_id))
+    if not ids or len(ids) > 12 or any(k not in available for k in ids):
+        raise ValueError("commercial_scope_offering_unavailable")
+    selected = tuple(available[k] for k in ids)
+    if scope.direction_id and any(o.direction_id != scope.direction_id for o in selected):
+        raise ValueError("commercial_scope_direction_mismatch")
+    if scope.scope_type == "OFFERING":
+        scope = replace(scope, direction_id=selected[0].direction_id)
+    return scope, selected
 
 
 def offering_identity(c: Catalog, ref: str) -> dict[str, str | None]:

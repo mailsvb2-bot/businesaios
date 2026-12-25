@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import asdict
+from hashlib import sha256
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
@@ -10,6 +12,18 @@ from adapters.api.fastapi.router_support import business_owner_scope, json_body
 from application.commerce.phase18_commercial_access import commercial_payment_projection
 
 CANON_PHASE18_COMMERCIAL_OWNER_API = True
+
+
+_PARTNER_CANDIDATE_FIELDS = {"partner_id", "name", "topics", "audience_summary", "recent_topic",
+                             "followers", "contact_basis", "contact_value", "source_url", "competitor"}
+
+
+def _partner_candidate(business, row, *, invalid_detail):
+    from application.partner.growth_advisory import PartnerOpportunity
+
+    if not isinstance(row, dict) or not set(row) <= _PARTNER_CANDIDATE_FIELDS:
+        raise HTTPException(422, invalid_detail)
+    return PartnerOpportunity(business_id=business, **{**row, "topics": tuple(row.get("topics") or ())})
 
 
 def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, scene_agent=None, event_store=None, paid_access=None, visual_asset_reader=None):
@@ -25,11 +39,11 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         )
         from core.growth.ads.creative.pipeline import visual_scene_breakdown
         from core.llm.agent import LLMTaskContext
-        tenant, business = scope(request)
+        principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         body = await json_body(request)
         required = {"campaign_id", "headline", "description", "brand_context",
                     "campaign_goal", "kind", "formats"}
-        if not isinstance(body, dict) or not required <= set(body) <= required | {"country_code", "use_ai"}:
+        if not isinstance(body, dict) or not required <= set(body) <= required | {"country_code", "use_ai", "commercial_scope"}:
             raise HTTPException(status_code=422, detail="advertising_brief_fields_invalid")
         if not isinstance(body.get("formats"), list):
             raise HTTPException(status_code=422, detail="advertising_formats_invalid")
@@ -47,7 +61,31 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                       brand_context=body["brand_context"], campaign_goal=body["campaign_goal"],
                       kind=body["kind"], formats=tuple(body["formats"]), country_code=body.get("country_code", ""))
         try:
-            variants = prepare_advertising_creatives(**inputs)
+            if "commercial_scope" in body:
+                from application.business_flows import catalog, projection
+                from application.organization.registry import active_businesses
+                from contracts.product_contract import CommercialScope
+                from core.admin.roles_read_model import platform_admin, roles_for_user
+                from core.users.roles import permissions_for
+
+                selection = CommercialScope.from_mapping(body["commercial_scope"])
+                actor = str(getattr(principal, "actor_id", "") or getattr(principal, "subject", "") or "")
+                if (event_store is None or (selection.tenant_id, selection.business_id) != (tenant, business)
+                        or business not in active_businesses(event_store, tenant_id=tenant)
+                        or "business_manage" not in permissions_for(is_platform_admin=platform_admin(actor), roles=roles_for_user(event_store, tenant_id=tenant, user_id=actor, business_id=business, strict_business=True))):
+                    raise HTTPException(403, "commercial_scope_access_denied")
+                if use_ai:
+                    raise ValueError("scoped_promotion_ai_not_configured")
+                catalogue = catalog.replay(projection.flow_payloads(event_store, tenant_id=tenant, business_id=business, event_type="business_admin@v1"))
+                selection, selected = catalog.resolve_commercial_scope(catalogue, selection)
+                selected_facts = [asdict(o) for o in selected]
+                snapshot = sha256(json.dumps(selected_facts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+                variants = tuple(item for offer in selected_facts or [None] for item in prepare_advertising_creatives(**{
+                    **inputs, **({"headline": offer["title"], "description": offer["description"] or offer["title"]} if offer else {}),
+                    "commercial_selection": {"scope": asdict(selection), "offering": offer, "snapshot_fingerprint": snapshot},
+                }))
+            else:
+                variants = prepare_advertising_creatives(**inputs)
             ai_status = "not_requested"
             if use_ai and scene_agent is None:
                 ai_status = "unavailable"
@@ -211,10 +249,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
     @router.post("/business-workspace/commercial/partner-opportunities/prepare", tags=["business-workspace"])
     async def prepare_partner_campaign_proposal(request: Request):
         """Generate an owner-reviewable proposal, never dispatch partner outreach."""
-        from application.partner.growth_advisory import (
-            PartnerOpportunity,
-            prepare_partner_proposal,
-        )
+        from application.partner.growth_advisory import prepare_partner_proposal
 
         tenant, business = scope(request)
         if partner_registry is None:
@@ -224,18 +259,8 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             "candidate", "business_name", "offering", "campaign_topic", "target_url",
         }:
             raise HTTPException(status_code=422, detail="partner_proposal_fields_invalid")
-        row = body["candidate"]
-        allowed = {
-            "partner_id", "name", "topics", "audience_summary", "recent_topic",
-            "followers", "contact_basis", "contact_value", "source_url", "competitor",
-        }
-        if not isinstance(row, dict) or not set(row) <= allowed:
-            raise HTTPException(status_code=422, detail="partner_candidate_fields_invalid")
         try:
-            candidate = PartnerOpportunity(
-                business_id=business,
-                **{**row, "topics": tuple(row.get("topics") or ())},
-            )
+            candidate = _partner_candidate(business, body["candidate"], invalid_detail="partner_candidate_fields_invalid")
             partner = partner_registry.get(
                 tenant_id=tenant, business_id=business,
                 partner_id=candidate.partner_id,
@@ -254,8 +279,6 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
     @router.post("/business-workspace/commercial/partner-opportunities/rank", tags=["business-workspace"])
     async def rank_partner_opportunities(request: Request):
         """Owner-scoped partner shortlist with no outbound or new partner owner."""
-        from application.partner.growth_advisory import PartnerOpportunity
-
         tenant, business = scope(request)
         if partner_registry is None:
             raise HTTPException(status_code=503, detail="canonical_partner_owner_unavailable")
@@ -268,20 +291,8 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 or not isinstance(terms, list) or len(terms) > 48
                 or any(not isinstance(term, str) or len(term) > 100 for term in terms)):
             raise HTTPException(status_code=422, detail="partner_ranking_batch_invalid")
-        allowed = {
-            "partner_id", "name", "topics", "audience_summary", "recent_topic",
-            "followers", "contact_basis", "contact_value", "source_url", "competitor",
-        }
         try:
-            rows = []
-            for row in candidates:
-                if not isinstance(row, dict) or not set(row) <= allowed:
-                    raise ValueError("partner_candidate_fields_invalid")
-                rows.append(PartnerOpportunity(
-                    business_id=business, **{
-                        **row, "topics": tuple(row.get("topics") or ()),
-                    },
-                ))
+            rows = [_partner_candidate(business, row, invalid_detail="partner_candidate_invalid") for row in candidates]
             ranked = partner_registry.assess_growth_opportunities(
                 tenant_id=tenant, business_id=business,
                 candidates=tuple(rows), audience_terms=tuple(terms),

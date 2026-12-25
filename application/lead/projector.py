@@ -4,6 +4,7 @@ from dataclasses import replace
 from typing import Any
 
 from application.lead.facts import LEAD_ARCHIVED, LEAD_CREATED, LEAD_FACT_TYPES, LEAD_UPDATED
+from application.ontology.event_fact_lifecycle import unique_initial_creation
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
 from contracts.lead import Lead, LeadLifecycleStatus, LeadNotFound
 
@@ -46,12 +47,7 @@ class LeadProjector:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
         if not facts:
             raise LeadNotFound(f"lead not found: {lead_id}")
-        created_rows = [row for row in facts if row["fact_type"] == LEAD_CREATED]
-        if not created_rows:
-            raise LeadNotFound(f"lead not found: {lead_id}")
-        if len(created_rows) != 1 or facts[0] is not created_rows[0]:
-            raise LeadHistoryInvariantViolation("lead history must begin with exactly one create fact")
-        created = created_rows[0]
+        created = unique_initial_creation(facts, LEAD_CREATED, missing=LeadNotFound(f"lead not found: {lead_id}"), violation=LeadHistoryInvariantViolation("lead history must begin with exactly one create fact"))
         payload = dict(created["payload"])
         lead = Lead(
             lead_id=str(lead_id), tenant_id=str(tenant_id), business_id=str(business_id),

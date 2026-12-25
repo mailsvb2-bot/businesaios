@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import Any
 
 from application.ontology import EventFactLifecycleWriter
+from application.ontology.event_fact_lifecycle import unique_initial_creation
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
 from contracts.opportunity import Opportunity, OpportunityLifecycleStatus, OpportunityNotFound
 from reliability.idempotency_contract import IdempotencyStore
@@ -53,10 +54,7 @@ class OpportunityProjector:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
         if not facts:
             raise OpportunityNotFound(f"opportunity not found: {opportunity_id}")
-        created_rows = [row for row in facts if row["fact_type"] == OPPORTUNITY_CREATED]
-        if len(created_rows) != 1 or facts[0] is not created_rows[0]:
-            raise OpportunityHistoryInvariantViolation("opportunity history must begin with exactly one create fact")
-        created = created_rows[0]
+        created = unique_initial_creation(facts, OPPORTUNITY_CREATED, violation=OpportunityHistoryInvariantViolation("opportunity history must begin with exactly one create fact"))
         payload = dict(created["payload"])
         opportunity = Opportunity(
             opportunity_id=str(opportunity_id), tenant_id=str(tenant_id), business_id=str(business_id),

@@ -12,13 +12,15 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from application.business_flows import catalog
 from application.business_flows import messenger_switching as ms
 from application.business_flows.promotion_attribution import matching_product, scoped_rows
 from application.business_flows.promotion_attribution import touches as _touches
+from contracts.product_contract import CommercialScope
 
 CANON_PROMOTIONS = True
 PREFIX = "cpa_"
@@ -246,6 +248,28 @@ class Campaign:
     creative: Creative
     opened: set[str] = field(default_factory=set)
     booked: set[str] = field(default_factory=set)
+    commercial_scope: CommercialScope | None = None
+
+
+def scope_for_slot(catalogue, tenant_id, business_id, offering_id):
+    if business_id:
+        scope, selected = catalog.resolve_commercial_scope(catalogue, CommercialScope(tenant_id, business_id, "OFFERING", offering_id=offering_id))
+        return scope, selected[0]
+    offering = catalogue.offerings.get(str(offering_id or ""))
+    if offering_id and (not offering or offering.archived):
+        raise ValueError("предложение неактивно или не принадлежит бизнесу")
+    return None, offering
+
+
+def validate_campaign_scope(catalogue, campaign, tenant_id, business_id):
+    if campaign.commercial_scope:
+        selected, _ = catalog.resolve_commercial_scope(catalogue, campaign.commercial_scope)
+        if selected != campaign.commercial_scope or (tenant_id, business_id) != (selected.tenant_id, selected.business_id):
+            raise ValueError("promotion_scope_changed")
+
+
+def scope_fact(scope):
+    return {"commercial_scope": asdict(scope), "scope_type": scope.scope_type} if scope else {}
 
 
 def replay(payloads: list[dict[str, Any]]) -> dict[str, Campaign]:
@@ -255,10 +279,13 @@ def replay(payloads: list[dict[str, Any]]) -> dict[str, Campaign]:
         step, cid = p.get("step"), str(p.get("promotion_id") or "")
         if step == "promotion_saved":
             cr = Creative(**p["creative"])
+            scope = CommercialScope.from_mapping(p["commercial_scope"]) if "commercial_scope" in p else None
             if cid in out:
+                if out[cid].commercial_scope != scope:
+                    raise ValueError("promotion_scope_changed")
                 out[cid].creative = cr
             else:
-                out[cid] = Campaign(cid, p["slot_id"], p["channel"], p["source_token"], cr)
+                out[cid] = Campaign(cid, p["slot_id"], p["channel"], p["source_token"], cr, commercial_scope=scope)
         elif cid in out and step == "promotion_opened":
             out[cid].opened.add(str(p.get("customer_id") or ""))
         elif cid in out and step == "booked":  # a promoted booking implies an opened touch (donor records both)
@@ -275,12 +302,14 @@ def by_token(camps: dict[str, Campaign], token: str) -> Campaign:
     raise ValueError("промо-ссылка не найдена")
 
 
-def save(camps: dict[str, Campaign], *, slot_id: str, channel: str, brief: Brief, new_token: str) -> dict[str, Any]:
+def save(camps: dict[str, Campaign], *, slot_id: str, channel: str, brief: Brief, new_token: str, commercial_scope: CommercialScope | None = None) -> dict[str, Any]:
     """Create or refresh the (slot, channel) campaign (donor ``create_or_refresh_campaign``)."""
     ch = str(channel or "telegram").strip().lower()
     if ch not in CHANNELS:
         raise ValueError("канал: " + ", ".join(CHANNELS))
     existing = next((c for c in camps.values() if c.slot_id == slot_id and c.channel == ch), None)
+    if existing and existing.commercial_scope != commercial_scope:
+        raise ValueError("promotion_scope_changed")
     token = existing.token if existing else normalize_token(new_token)
     cid = existing.campaign_id if existing else "pr_" + hashlib.sha256(f"{slot_id}:{ch}".encode()).hexdigest()[:12]
     cr = best_creative(candidates(brief))
@@ -291,6 +320,7 @@ def save(camps: dict[str, Campaign], *, slot_id: str, channel: str, brief: Brief
         "channel": ch,
         "source_token": token,
         "creative": cr.__dict__,
+        **scope_fact(commercial_scope),
     }
 
 
@@ -304,6 +334,7 @@ def opened_fact(c: Campaign, customer_id: str) -> dict[str, Any] | None:
         "slot_id": c.slot_id,
         "customer_id": customer_id,
         "source_token": c.token,
+        **scope_fact(c.commercial_scope),
     }
 
 

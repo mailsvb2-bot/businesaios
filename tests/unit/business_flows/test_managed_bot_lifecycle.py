@@ -66,7 +66,7 @@ def test_managed_onboarding_seals_token_and_finalizes(flow, vault):
     assert final["credential_ref"] == "vault:managed_bot.777"
     assert tg.calls == [{"token": TOKEN, "clear_webhook": True}]
     assert mbc.resolve(final["credential_ref"], tenant_id="t1", vault=vault) == TOKEN
-    assert bp.has_active_bot(bp.replay([e["payload"] for e in flow.store.events]))
+    assert bp.owned(bp.replay([e["payload"] for e in flow.store.events])).status is bp.ProvisioningStatus.COMPLETED
     _no_token_anywhere(flow)
 
 

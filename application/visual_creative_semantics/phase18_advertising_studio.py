@@ -48,12 +48,14 @@ class AdvertisingCreativeBrief:
     generation_status: str = "draft"
     publication_status: str = "not_authorized"
     spend_authorized: bool = False
+    commercial_selection: dict[str, object] | None = None
 
 
 def prepare_advertising_creatives(
     *, tenant_id: str, business_id: str, campaign_id: str, headline: str,
     description: str, brand_context: str, kind: str, formats: tuple[str, ...],
     campaign_goal: str, country_code: str = "", scene: Mapping[str, str] | None = None,
+    commercial_selection: dict[str, object] | None = None,
 ) -> tuple[AdvertisingCreativeBrief, ...]:
     scope = {name: _required(value, name, limit) for name, value, limit in (
         ("tenant_id", tenant_id, 128), ("business_id", business_id, 128),
@@ -63,7 +65,7 @@ def prepare_advertising_creatives(
     )}
     if kind not in {"image", "video"}:
         raise ValueError("advertising_kind_invalid")
-    if not isinstance(formats, (tuple, list)) or not formats or len(formats) > 4:
+    if not isinstance(formats, tuple | list) or not formats or len(formats) > 4:
         raise ValueError("advertising_formats_invalid")
     normalized = tuple(dict.fromkeys(formats))
     if len(normalized) != len(formats) or any(f not in FORMATS for f in normalized):
@@ -82,6 +84,7 @@ def prepare_advertising_creatives(
             "description": scope["description"], "brand_fingerprint": brand_digest,
             "goal": scope["campaign_goal"], "kind": kind,
             "angle": angle, "formats": normalized, "country_code": country, "scene": shot,
+            **({"commercial_selection": commercial_selection} if commercial_selection else {}),
         }
         fingerprint = hashlib.sha256(json.dumps(
             subject, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
@@ -94,7 +97,7 @@ def prepare_advertising_creatives(
             headline=scope["headline"], description=scope["description"],
             formats=normalized, brand_fingerprint=brand_digest,
             brand_context=scope["brand_context"], approval_fingerprint=fingerprint,
-            visual_direction=tuple(shot.items()),
+            visual_direction=tuple(shot.items()), commercial_selection=commercial_selection,
         ))
     return tuple(rows)
 
@@ -131,6 +134,8 @@ def build_approved_generation_action(
     Caller must submit through the canonical DecisionCore/Execution path.
     This function cannot invoke providers, make approvals, or start spending.
     """
+    if brief.commercial_selection is not None:
+        raise PermissionError("commercial_scope_execution_revalidation_required")
     score, issues = preflight(brief.headline, brief.description)
     if score < 70 or "risky_claim" in issues:
         raise ValueError("unsafe_advertising_creative_variant")

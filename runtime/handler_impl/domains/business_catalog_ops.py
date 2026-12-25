@@ -279,12 +279,10 @@ def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, eve
         slot = opens[int(n) - 1]
         oid = next((f.get("offering_id") for f in facts
                     if f.get("step") == "slot_opened" and f.get("slot_id") == slot.slot_id), None)
-        off = c.offerings.get(str(oid or ""))
-        if oid and (not off or off.archived):
-            raise ValueError("предложение неактивно или не принадлежит бизнесу")
+        selection, off = pm.scope_for_slot(c, tenant_id, business_id, oid)
         brief = pm.Brief(c.activity[:80], c.activity, off.title if off else slot.title,
                          off.description if off else "", bk.fmt(slot, tz), slot.duration_min)
-        ch = pm.save(camps, slot_id=slot.slot_id, channel=channel or "telegram", brief=brief, new_token=secrets.token_urlsafe(12))
+        ch = pm.save(camps, slot_id=slot.slot_id, channel=channel or "telegram", brief=brief, new_token=secrets.token_urlsafe(12), commercial_scope=selection)
         if off:
             ch.update(offering_id=off.offering_id, direction_id=off.direction_id)
         camp = pm.replay([ch])[ch["promotion_id"]]
@@ -299,6 +297,7 @@ def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, eve
     token = pm.parse_start_payload(arg) or arg
     camp = pm.by_token(camps, token)
     slot = slots.get(camp.slot_id)
+    pm.validate_campaign_scope(c, camp, tenant_id, business_id)
     if op == "promo_open":
         return done(pm.card(camp, line(camp.slot_id)), pm.opened_fact(camp, user_id))
     if slot is None or slot.status != "open" or slot.starts_at_ms <= now:
@@ -307,6 +306,7 @@ def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, eve
         **bk.book(slots, slot, customer_id=user_id, now_ms=now),
         "promotion_id": camp.campaign_id,
         "source_token": camp.token,
+        **pm.scope_fact(camp.commercial_scope),
     }
     return done(f"✅ Вы записаны: {line(slot.slot_id)}", ch)
 

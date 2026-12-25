@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import Any
 
 from application.ontology import EventFactLifecycleWriter
+from application.ontology.event_fact_lifecycle import unique_initial_creation
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
 from contracts.risk import (
     RISK_SCHEMA_VERSION,
@@ -97,10 +98,7 @@ class RiskProjector:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, risk_id=risk_id)
         if not facts:
             raise RiskNotFound(f"risk not found: {risk_id}")
-        created_rows = [row for row in facts if row["fact_type"] == RISK_CREATED]
-        if len(created_rows) != 1 or facts[0] is not created_rows[0]:
-            raise RiskHistoryInvariantViolation("risk history must begin with exactly one create fact")
-        created = created_rows[0]
+        created = unique_initial_creation(facts, RISK_CREATED, violation=RiskHistoryInvariantViolation("risk history must begin with exactly one create fact"))
         payload = dict(created["payload"])
         self._assert_schema(payload)
         risk = Risk(

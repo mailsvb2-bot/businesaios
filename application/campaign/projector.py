@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+from application.ontology.event_fact_lifecycle import unique_initial_creation
 from contracts.campaign import Campaign, CampaignLifecycleStatus, CampaignNotFound
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
 
@@ -49,10 +50,7 @@ class CampaignProjector:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, campaign_id=campaign_id)
         if not facts:
             raise CampaignNotFound(f"campaign not found: {campaign_id}")
-        created_rows = [row for row in facts if row["fact_type"] == CAMPAIGN_CREATED]
-        if len(created_rows) != 1 or facts[0] is not created_rows[0]:
-            raise CampaignHistoryInvariantViolation("campaign history must begin with exactly one create fact")
-        created = created_rows[0]
+        created = unique_initial_creation(facts, CAMPAIGN_CREATED, violation=CampaignHistoryInvariantViolation("campaign history must begin with exactly one create fact"))
         payload = dict(created["payload"])
         campaign = Campaign(
             campaign_id=str(campaign_id), tenant_id=str(tenant_id), business_id=str(business_id),

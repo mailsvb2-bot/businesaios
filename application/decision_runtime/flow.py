@@ -144,7 +144,7 @@ def build_payload( *, state, out, pinned_world_model_meta: dict, tenant_id: str 
     chat_id = str(session.get("chat_id") or session.get("messaging_chat_id") or session.get("telegram_chat_id") or "")
     # Preserve existing verified reply sealing. For unverified messages never
     # silently fall through to the Telegram transport on a non-Telegram ingress.
-    if (getattr(out, "action", "") == "send_message@v1" and session.get("source") in {"messaging", "customer_bot"} and channel):
+    if (getattr(out, "action", "") == "send_message@v1" and session.get("source") in {"messaging", "customer_bot", "customer_bot_update"} and channel):
         if payload.get("channel") not in (None, "", channel):
             raise RuntimeError("DECISION_CHANNEL_MISMATCH")
         payload["channel"] = channel
@@ -153,7 +153,7 @@ def build_payload( *, state, out, pinned_world_model_meta: dict, tenant_id: str 
             raise RuntimeError("DECISION_CHAT_ID_MISMATCH")
         if chat.lstrip("-").isdigit():
             payload["chat_id"] = int(chat)
-    if (getattr(out, "action", "") == "send_message@v1" and session.get("source") in {"messaging", "customer_bot"}
+    if (getattr(out, "action", "") == "send_message@v1" and session.get("source") in {"messaging", "customer_bot", "customer_bot_update"}
             and state_user is not None and state_tenant is not None):
         proof = issue_verified_reply( tenant_id=str(state_tenant), channel=channel, user_id=str(state_user),
             update_id=event_id, chat_id=chat_id, text=str(payload.get("text") or ""),

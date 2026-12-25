@@ -18,7 +18,34 @@ CANON_PLATFORM_BILLING_SQLITE_STORE = True
 SCHEMA_VERSION = 1
 
 
-class PlatformSqliteCollectionResultStore:
+class BillingSqliteConnection:
+    """Shared SQLite transaction and schema bootstrap for platform billing stores."""
+
+    _path: str
+    _timeout = 5.0
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self._path, timeout=self._timeout)
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA journal_mode = WAL")
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def ensure_billing_schema_version(conn: sqlite3.Connection, component: str, version: int, *, strict: bool = False) -> None:
+    conn.execute("CREATE TABLE IF NOT EXISTS billing_schema_version (component TEXT PRIMARY KEY, version INTEGER NOT NULL)")
+    row = conn.execute("SELECT version FROM billing_schema_version WHERE component = ?", (component,)).fetchone()
+    if row is None:
+        conn.execute("INSERT INTO billing_schema_version(component, version) VALUES (?, ?)", (component, version))
+    elif (type(row[0]) is not int or row[0] != version) if strict else int(row[0]) != version:
+        raise RuntimeError(f"unsupported {component} schema version")
+
+
+class PlatformSqliteCollectionResultStore(BillingSqliteConnection):
     def __init__(self, *, sqlite_path: str) -> None:
         self._path = str(sqlite_path)
         if not self._path.strip():
@@ -26,25 +53,9 @@ class PlatformSqliteCollectionResultStore:
         Path(self._path).parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self._path)
-        conn.execute('PRAGMA foreign_keys = ON')
-        conn.execute('PRAGMA journal_mode = WAL')
-        try:
-            yield conn
-            conn.commit()
-        finally:
-            conn.close()
-
     def _init_db(self) -> None:
         with self._connect() as conn:
-            conn.execute('CREATE TABLE IF NOT EXISTS billing_schema_version (component TEXT PRIMARY KEY, version INTEGER NOT NULL)')
-            row = conn.execute('SELECT version FROM billing_schema_version WHERE component = ?', ('collection_results',)).fetchone()
-            if row is None:
-                conn.execute('INSERT INTO billing_schema_version(component, version) VALUES (?, ?)', ('collection_results', SCHEMA_VERSION))
-            elif int(row[0]) != SCHEMA_VERSION:
-                raise RuntimeError('unsupported collection_results schema version')
+            ensure_billing_schema_version(conn, 'collection_results', SCHEMA_VERSION)
             conn.execute(
                 '''
                 CREATE TABLE IF NOT EXISTS billing_collection_results (
@@ -153,7 +164,7 @@ class PlatformSqliteCollectionResultStore:
         return result
 
 
-class PlatformSqliteLedgerStore(LedgerStoreContract):
+class PlatformSqliteLedgerStore(BillingSqliteConnection, LedgerStoreContract):
     def __init__(self, *, sqlite_path: str) -> None:
         self._path = str(sqlite_path)
         if not self._path.strip():
@@ -161,25 +172,9 @@ class PlatformSqliteLedgerStore(LedgerStoreContract):
         Path(self._path).parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self._path)
-        conn.execute('PRAGMA foreign_keys = ON')
-        conn.execute('PRAGMA journal_mode = WAL')
-        try:
-            yield conn
-            conn.commit()
-        finally:
-            conn.close()
-
     def _init_db(self) -> None:
         with self._connect() as conn:
-            conn.execute('CREATE TABLE IF NOT EXISTS billing_schema_version (component TEXT PRIMARY KEY, version INTEGER NOT NULL)')
-            row = conn.execute('SELECT version FROM billing_schema_version WHERE component = ?', ('ledger_postings',)).fetchone()
-            if row is None:
-                conn.execute('INSERT INTO billing_schema_version(component, version) VALUES (?, ?)', ('ledger_postings', SCHEMA_VERSION))
-            elif int(row[0]) != SCHEMA_VERSION:
-                raise RuntimeError('unsupported ledger_postings schema version')
+            ensure_billing_schema_version(conn, 'ledger_postings', SCHEMA_VERSION)
             conn.execute(
                 '''
                 CREATE TABLE IF NOT EXISTS billing_ledger_postings (

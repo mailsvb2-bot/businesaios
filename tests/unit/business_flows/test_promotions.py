@@ -140,6 +140,7 @@ def test_scoped_promotion_and_customer_token_cannot_cross_business(flow, monkeyp
     saved = flow.store.events[-1]["payload"]
     assert saved["step"] == "promotion_saved" and saved["business_id"] == "b2"
     assert saved["offering_id"] and saved["direction_id"] and "Zebra" in text and "Alpha" not in text
+    assert saved["commercial_scope"] == {"tenant_id": "t1", "business_id": "b2", "scope_type": "OFFERING", "direction_id": saved["direction_id"], "offering_id": saved["offering_id"], "offering_ids": ()}
     token = saved["source_token"]
     before = len(flow.store.events)
     assert "не найдена" in book(op="promo_open", arg=token, business_id="b1", user_id="customer")[1]
@@ -149,6 +150,7 @@ def test_scoped_promotion_and_customer_token_cannot_cross_business(flow, monkeyp
     book(op="promo_book", arg=token, business_id="b2", user_id="customer")
     assert flow.store.events[-1]["payload"]["promotion_id"] == saved["promotion_id"]
     assert flow.store.events[-1]["payload"]["business_id"] == "b2"
+    assert flow.store.events[-1]["payload"]["commercial_scope"] == saved["commercial_scope"]
 
 
 def test_scoped_promotion_manual_payment_reporting_is_not_provider_conversion(flow):

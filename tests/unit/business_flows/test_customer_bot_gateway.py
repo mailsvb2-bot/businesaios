@@ -25,8 +25,8 @@ def _msg(uid, text="hi", user=42):
 
 
 def test_routes_only_completed_with_credential():
-    state = {"a": _item("a", S.COMPLETED), "b": _item("b", S.DISABLED), "c": _item("c", S.REVOKED),
-             "d": _item("d", S.COMPLETED, ref=""), "e": _item("e", S.VERIFYING)}  # fmt: skip
+    state = {"a": _item("a", S.COMPLETED), "b": _item("b", S.DISABLED, bot="778"), "c": _item("c", S.REVOKED, bot="779"),
+             "d": _item("d", S.COMPLETED, ref="", bot="780"), "e": _item("e", S.VERIFYING, bot="781")}  # fmt: skip
     routes = gw.active_routes(state, tenant_id="t1")
     assert [r.request_id for r in routes] == ["a"]
     assert gw.resolve_route(routes, external_bot_id=777).request_id == "a"
@@ -52,7 +52,8 @@ def test_actor_text_and_error_codes():
     assert gw.telegram_actor(_msg(1)) == (42, None, "Ann")
     assert gw.telegram_actor({"callback_query": {"from": {"id": 7, "username": "u"}}}) == (7, "u", None)
     assert gw.telegram_actor({"message": {"from": {"id": True}}}) is None
-    assert gw.message_text(_msg(1, " hey ")) == "hey"
+    from runtime.messaging_ingress import telegram_update_to_messaging_event
+    assert telegram_update_to_messaging_event(_msg(1, " hey "), tenant_id="t1").text.strip() == "hey"
     assert gw.safe_error_code(KeyError("777:SECRET")) == "key_error"
 
 
@@ -234,3 +235,95 @@ def test_customer_shortpoll_network_timeout_is_bounded_even_with_many_routes(mon
     assert tap.poll_telegram_updates_effect(object(), token="777:TOKEN", timeout_s=0)["ok"]
     assert len(calls) == 1 and calls[0][1] == 2
     assert calls[0][0]["timeout"] == 0 and calls[0][0]["limit"] == 50
+
+
+def test_scoped_real_gateway_two_bots_and_callbacks_revocation(tmp_path, monkeypatch):
+    from application.business_flows import bot_provisioning as bp
+    from application.decision_runtime.flow import build_payload
+    from contracts.event_store import BusinessFactV1
+    from core.policies.telegram.unified_policy import UnifiedTelegramPolicyV3
+    from runtime.entrypoints.telegram_longpoll import _world_state_from_update
+    from runtime.integration import managed_bot_credentials as mbc
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    monkeypatch.delenv("ADMIN_USER_IDS", raising=False)
+    monkeypatch.delenv("ADMIN_IDS", raising=False)
+    path = str(tmp_path / "bots.db")
+    seen, token_calls = [], []
+    def append(store, kind, payload, tenant="t1"):
+        store.append_event({"tenant_id": tenant, "user_id": "5001", "source": "test", "event_type": kind,
+                            "timestamp_ms": 100 + len(list(store.iter_events(tenant_id=tenant))), "payload": payload})
+    with SqliteEventStore(path) as store:
+        for business, bot_id, title in (("b1", "777", "First business"), ("b2", "778", "Second business")):
+            store.append_event(BusinessFactV1("org-" + business, "t1", business, "organization.created", business,
+                               1, 1, "test", {"name": business}).as_event())
+            append(store, "admin_role_set", {"target_user_id": "5001", "role": "owner", "business_id": business, "enabled": True})
+            append(store, "business_admin@v1", {"step": "profile_saved", "activity": title, "timezone": "Europe/Moscow", "business_id": business})
+            append(store, "bot_provisioning@v1", {"request_id": business, "step": "requested", "business_id": business,
+                   "user_id": "5001", "username": "shop_" + bot_id + "_bot"})
+            append(store, "bot_provisioning@v1", {"request_id": business, "step": "verified", "status": "completed",
+                   "external_bot_id": bot_id, "business_id": business, "credential_ref": "vault:bot." + bot_id})
+        # Same tenant, unbound legacy bot must not be assigned to any business.
+        append(store, "bot_provisioning@v1", {"request_id": "legacy", "step": "requested", "user_id": "5001", "username": "legacy_bot"})
+        append(store, "bot_provisioning@v1", {"request_id": "legacy", "step": "verified", "status": "completed",
+               "external_bot_id": "779", "credential_ref": "vault:bot.779"})
+    monkeypatch.setattr(mbc, "resolve", lambda ref, **_: ref.rsplit(".", 1)[-1] + ":SYNTHETIC")
+    # Fake only the actual network; runtime route construction, SQLite replay and policy are genuine.
+    def poll(**kwargs):
+        token_calls.append(kwargs["token"])
+        return {"ok": True, "updates": [{"update_id": 1, "callback_query": {"id": "click", "from": {"id": 42},
+                    "data": "bk:list:0", "message": {"chat": {"id": 42}, "message_id": 8, "text": "Schedule"}}}]}
+    monkeypatch.setattr("runtime.effects.poll_customer_bot_updates", poll)
+    with SqliteEventStore(path) as store:
+        def dispatch(update, route):
+            state = _world_state_from_update(update, transport="customer_bot", customer_route=route)
+            proposal = UnifiedTelegramPolicyV3().propose(state)
+            _, payload = build_payload(state=state, out=proposal, pinned_world_model_meta={}, tenant_id="t1",
+                                       product_id=None, domain=None, product_version=None, actor_id="42")
+            seen.append((payload["business_id"], route.external_bot_id, dict(route.business)["activity"],
+                         payload["callback_query_id"], bts.scoped_bot_token()))
+        gate = build_customer_bot_gateway(event_store=store, tenant_id="t1", dispatch=dispatch,
+                    env={"CUSTOMER_BOT_GATEWAY_ENABLED": "1"}, vault=object())
+        assert gate.tick() == gate.tick() == 1
+        assert seen == [("b1", "777", "First business", "click", "777:SYNTHETIC"),
+                        ("b2", "778", "Second business", "click", "778:SYNTHETIC")]
+        append(store, "admin_role_set", {"target_user_id": "5001", "role": "owner", "business_id": "b1", "enabled": False})
+        assert [r.business_id for r in gate._routes()] == ["b2"]
+        append(store, "bot_provisioning@v1", {"request_id": "b2", "step": "revoke", "status": "revoked", "business_id": "b2"})
+        assert gate.tick() == 0 and not gate._routes()
+        assert token_calls == ["777:SYNTHETIC", "778:SYNTHETIC"]
+        assert not bp.permitted(store, tenant_id="other", user_id="5001", business_id="b2")
+
+
+def test_revoked_after_poll_never_dispatches():
+    routes = [ROUTE]
+    calls = []
+    def poll(**_):
+        routes.clear()
+        return {"ok": True, "updates": [_msg(1)]}
+    gateway = CustomerBotGateway(config=ON, routes=lambda: routes, resolve_token=lambda _: "777:TOKEN",
+                    dispatch=lambda *a: calls.append(a), poll=poll, token_scope=bts.customer_bot_token_scope)
+    assert gateway.tick() == 0 and not calls and not gateway._offsets
+
+
+def test_real_customer_gateway_reply_evidence_bound_to_bot_and_update(monkeypatch):
+    from dataclasses import replace
+
+    from application.decision_runtime.flow import build_payload
+    from core.policies.telegram.unified_policy import UnifiedTelegramPolicyV3
+    from runtime.entrypoints.telegram_longpoll import _world_state_from_update
+    from runtime.safety import verified_inbound_reply_scope
+
+    monkeypatch.setenv("BUSINESAIOS_SAFETY_SIGNING_SECRET", "test-only-strong-inbound-signing-secret")
+    route = replace(ROUTE, business_id="b1")
+    state = _world_state_from_update(_msg(81, "/start"), transport="customer_bot", customer_route=route)
+    proposal = UnifiedTelegramPolicyV3().propose(state)
+    def payload():
+        return build_payload(state=state, out=proposal, pinned_world_model_meta={}, tenant_id="t1",
+                             product_id=None, domain=None, product_version=None, actor_id="42")[1]
+    assert not payload().get("meta", {}).get("inbound_user_reply")
+    for bot_id in ("778", "777"):
+        with verified_inbound_reply_scope(tenant_id="t1", channel="telegram", user_id="42",
+                                          update_id=81, chat_id="42", bot_id=bot_id):
+            proof = payload().get("meta", {}).get("inbound_user_reply")
+            assert bool(proof) is (bot_id == "777")

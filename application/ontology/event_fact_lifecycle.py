@@ -31,6 +31,16 @@ def _event_metadata(value: dict[str, object] | None) -> dict[str, Any]:
     return metadata
 
 
+def unique_initial_creation(facts, fact_type, *, violation, missing=None, require_first=True):
+    """Strict ontology owners require a single creation at the first durable fact."""
+    created = [row for row in facts if row["fact_type"] == fact_type]
+    if not created and missing is not None:
+        raise missing
+    if len(created) != 1 or (require_first and facts[0] is not created[0]):
+        raise violation
+    return created[0]
+
+
 def canonical_event_metadata(value: dict[str, object] | None) -> dict[str, Any]:
     return _event_metadata(value)
 

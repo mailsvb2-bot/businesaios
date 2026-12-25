@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import Any
 
 from application.ontology import EventFactLifecycleWriter
+from application.ontology.event_fact_lifecycle import unique_initial_creation
 from contracts.deal import Deal, DealLifecycleStatus, DealNotFound
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
 from reliability.idempotency_contract import IdempotencyStore
@@ -54,10 +55,7 @@ class DealProjector:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, deal_id=deal_id)
         if not facts:
             raise DealNotFound(f"deal not found: {deal_id}")
-        created_rows = [row for row in facts if row["fact_type"] == DEAL_CREATED]
-        if len(created_rows) != 1 or facts[0] is not created_rows[0]:
-            raise DealHistoryInvariantViolation("deal history must begin with exactly one create fact")
-        created = created_rows[0]
+        created = unique_initial_creation(facts, DEAL_CREATED, violation=DealHistoryInvariantViolation("deal history must begin with exactly one create fact"))
         payload = dict(created["payload"])
         deal = Deal(
             deal_id=str(deal_id), tenant_id=str(tenant_id), business_id=str(business_id),

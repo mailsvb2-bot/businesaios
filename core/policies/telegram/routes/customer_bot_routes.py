@@ -43,7 +43,7 @@ def customer_menu_text(bot: dict[str, Any]) -> str:
     if offerings:
         lines.append("Что мы предлагаем: " + ", ".join(offerings))
     lines.append("")
-    lines.extend(f"{cmd} — {hint}" for cmd, hint in _MENU_HINTS.items() if cmd in CUSTOMER_COMMANDS)
+    lines.extend(f"{cmd} — {hint}" for cmd, hint in _MENU_HINTS.items() if cmd in CUSTOMER_COMMANDS and (not bot.get("business_id") or BUSINESS_FLOW_COMMANDS[cmd][0] == "bookings@v1"))
     return "\n".join(lines)
 
 
@@ -71,6 +71,8 @@ def handle_customer_bot(ctx: TelegramCtx, *, user_id: str) -> ProposedAction:
         action, op, owner_only = route
         if owner_only:
             return pm("Эта команда доступна только владельцу в основном боте BusinesAIOS.")
+        if trusted_sales_business_scope(ctx, owner=False) and action != "bookings@v1":
+            return pm("Откройте раздел в основном боте BusinesAIOS: для этого бизнеса функция ещё не подключена.")
         if action == "partners@v1" and op in {"join", "message_in", "stop"}:
             if len(args) > 2000:
                 return pm("Сообщение слишком длинное (максимум 2000 символов). Не сохранено.")

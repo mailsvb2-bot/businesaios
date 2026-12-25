@@ -6,6 +6,7 @@ from typing import Any
 
 from application.asset import AssetProjector
 from application.ontology import EventFactLifecycleWriter
+from application.ontology.event_fact_lifecycle import unique_initial_creation
 from contracts.asset import AssetLifecycleStatus
 from contracts.business_resource import (
     BUSINESS_RESOURCE_SCHEMA_VERSION,
@@ -66,12 +67,7 @@ class BusinessResourceProjector:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, resource_id=resource_id)
         if not facts:
             raise BusinessResourceNotFound(f"business resource not found: {resource_id}")
-        created_rows = [row for row in facts if row["fact_type"] == RESOURCE_CREATED]
-        if len(created_rows) != 1 or facts[0] is not created_rows[0]:
-            raise BusinessResourceHistoryInvariantViolation(
-                "business resource history must begin with exactly one create fact"
-            )
-        created = created_rows[0]
+        created = unique_initial_creation(facts, RESOURCE_CREATED, violation=BusinessResourceHistoryInvariantViolation("business resource history must begin with exactly one create fact"))
         payload = dict(created["payload"])
         self._assert_schema(payload)
         resource = BusinessResource(

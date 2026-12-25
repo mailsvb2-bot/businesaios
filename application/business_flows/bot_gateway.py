@@ -10,10 +10,11 @@ from __future__ import annotations
 import json
 from collections import deque
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any
 
 from application.business_flows import bot_provisioning as botprov
+from shared.env_access import env_bool
 
 SESSION_SOURCE = "customer_bot_update"
 
@@ -24,10 +25,6 @@ def _int(env: Mapping[str, str], name: str, default: int, lo: int, hi: int) -> i
     except (TypeError, ValueError):
         return default
     return value if lo <= value <= hi else default
-
-
-def _bool(env: Mapping[str, str], name: str) -> bool:
-    return str(env.get(name, "")).strip().lower() in {"1", "true", "yes", "on"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,7 +41,7 @@ def gateway_config(env: Mapping[str, str]) -> GatewayConfig:
     """Flag-gated (CUSTOMER_BOT_GATEWAY_ENABLED, default off); bounded like the donor runtime config."""
     p = "CUSTOMER_BOT_GATEWAY_"
     return GatewayConfig(
-        enabled=_bool(env, p + "ENABLED"),
+        enabled=env_bool(p + "ENABLED", environ=env),
         per_minute_limit=_int(env, p + "PER_BOT_PER_MINUTE", 120, 1, 10_000),
         queue_limit=_int(env, p + "PER_BOT_QUEUE_LIMIT", 1000, 1, 100_000),
         max_payload_bytes=_int(env, p + "MAX_PAYLOAD_BYTES", 262_144, 1024, 1_048_576),
@@ -61,6 +58,7 @@ class Route:
     credential_ref: str
     owner_user_id: str = ""
     business: tuple[tuple[str, Any], ...] = ()  # non-secret per-business policy context (see business_context)
+    business_id: str = ""
 
 
 def business_context(catalog: Any, tz: str) -> tuple[tuple[str, Any], ...]:
@@ -72,23 +70,22 @@ def business_context(catalog: Any, tz: str) -> tuple[tuple[str, Any], ...]:
             ("timezone", str(tz)))  # fmt: skip  (P5-3: business_timezone())
 
 
-def with_business(routes: list[Route], context: tuple[tuple[str, Any], ...]) -> list[Route]:
-    return [replace(r, business=context) for r in routes]
-
-
 def active_routes(state: dict[str, botprov.Provisioning], *, tenant_id: str) -> list[Route]:
     """Only COMPLETED bots with a credential reference poll; DISABLED/REVOKED stop immediately."""
+    ids = [i.external_bot_id for i in state.values() if i.external_bot_id]
     return [
-        Route(tenant_id, i.request_id, i.external_bot_id, i.username, i.credential_ref, i.user_id)
+        Route(tenant_id, i.request_id, i.external_bot_id, i.username, i.credential_ref, i.user_id, business_id=i.business_id)
         for i in sorted(state.values(), key=lambda i: i.request_id)
         if i.status is botprov.ProvisioningStatus.COMPLETED and i.credential_ref and i.external_bot_id
+        and ids.count(i.external_bot_id) == 1
     ]
 
 
 def resolve_route(routes: list[Route], *, external_bot_id: int | str) -> Route | None:
     """Current route for a Telegram bot id; None once the bot is no longer COMPLETED."""
     wanted = str(external_bot_id).strip()
-    return next((r for r in routes if r.external_bot_id == wanted), None)
+    matching = [r for r in routes if r.external_bot_id == wanted]
+    return matching[0] if len(matching) == 1 else None
 
 
 @dataclass
@@ -136,16 +133,6 @@ class Admission:
         self._queued[scope] = max(0, self._queued.get(scope, 0) - 1)
 
 
-def message_text(payload: Mapping[str, Any]) -> str | None:
-    for key in ("message", "edited_message"):
-        candidate = payload.get(key)
-        if isinstance(candidate, Mapping):
-            text = str(candidate.get("text") or candidate.get("caption") or "").strip()
-            if text:
-                return text
-    return None
-
-
 def telegram_actor(payload: Mapping[str, Any]) -> tuple[int, str | None, str | None] | None:
     actor: Any = None
     for key in ("message", "edited_message", "channel_post", "edited_channel_post"):
@@ -174,5 +161,5 @@ def safe_error_code(exc: BaseException) -> str:
 
 __all__ = [
     "SESSION_SOURCE", "Admission", "GatewayConfig", "Route", "active_routes", "business_context",
-    "gateway_config", "message_text", "resolve_route", "safe_error_code", "telegram_actor", "with_business",
+    "gateway_config", "resolve_route", "safe_error_code", "telegram_actor",
 ]

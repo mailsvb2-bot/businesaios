@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from typing import Any
 
 from application.business_flows import bot_gateway as gw
@@ -71,6 +72,12 @@ class CustomerBotGateway:
         for payload in res.get("updates") or []:
             if not isinstance(payload, dict):
                 continue
+            try:
+                if route not in self._routes() or self._resolve(route) != token:
+                    break  # revocation or credential change after polling: no dispatch
+            except Exception as exc:  # noqa: BLE001 - security read failure is fail-closed
+                self._error(gw.safe_error_code(exc))
+                break
             verdict = self._admission.admit(route, payload, now_s=self._clock())
             self.stats["polled"] += 1
             if verdict == "duplicate":
@@ -144,17 +151,18 @@ def build_customer_bot_gateway(
         from application.business_flows import catalog as cg
 
         payloads = flow_payloads(event_store, tenant_id=tenant_id, event_type="bot_provisioning@v1")
-        live = gw.active_routes(botprov.replay(payloads), tenant_id=tenant_id)
-        if not live:
-            return live
         from application.organization.registry import business_timezone
+        live = gw.active_routes(botprov.replay(payloads), tenant_id=tenant_id)
 
-        catalog = cg.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
-        tz = business_timezone(event_store, tenant_id=tenant_id, business_id="")  # tenant-level customer bot
-        return gw.with_business(live, gw.business_context(catalog, tz))
+        return [replace(r, business=gw.business_context(
+            cg.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=r.business_id)),
+            business_timezone(event_store, tenant_id=tenant_id, business_id=r.business_id)))
+            for r in live if r.business_id and botprov.permitted(event_store, tenant_id=tenant_id,
+                user_id=r.owner_user_id, business_id=r.business_id)]
 
     def resolve(route: gw.Route) -> str:
-        return str(mbc.resolve(route.credential_ref, tenant_id=route.tenant_id, vault=vault) or "").strip()
+        token = str(mbc.resolve(route.credential_ref, tenant_id=route.tenant_id, vault=vault) or "").strip()
+        return token if token.partition(":")[0] == route.external_bot_id else ""
 
     return CustomerBotGateway(config=config, routes=routes, resolve_token=resolve, dispatch=dispatch,
                               poll=poll_customer_bot_updates, token_scope=customer_bot_token_scope)  # fmt: skip

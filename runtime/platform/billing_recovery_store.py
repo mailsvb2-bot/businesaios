@@ -2,19 +2,18 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from contracts.tenant_identity import require_tenant_id
+from runtime.platform.billing_sqlite_store import BillingSqliteConnection, ensure_billing_schema_version
 
 CANON_PLATFORM_BILLING_RECOVERY_STORE = True
 SCHEMA_VERSION = 1
 
 
-class PlatformSqliteRefundStore:
+class PlatformSqliteRefundStore(BillingSqliteConnection):
     def __init__(self, *, sqlite_path: str, result_cls: type) -> None:
         self._path = str(sqlite_path).strip()
         self._result_cls = result_cls
@@ -23,25 +22,9 @@ class PlatformSqliteRefundStore:
         Path(self._path).parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self._path)
-        conn.execute('PRAGMA foreign_keys = ON')
-        conn.execute('PRAGMA journal_mode = WAL')
-        try:
-            yield conn
-            conn.commit()
-        finally:
-            conn.close()
-
     def _init_db(self) -> None:
         with self._connect() as conn:
-            conn.execute('CREATE TABLE IF NOT EXISTS billing_schema_version (component TEXT PRIMARY KEY, version INTEGER NOT NULL)')
-            row = conn.execute('SELECT version FROM billing_schema_version WHERE component = ?', ('refund_results',)).fetchone()
-            if row is None:
-                conn.execute('INSERT INTO billing_schema_version(component, version) VALUES (?, ?)', ('refund_results', SCHEMA_VERSION))
-            elif int(row[0]) != SCHEMA_VERSION:
-                raise RuntimeError('unsupported refund_results schema version')
+            ensure_billing_schema_version(conn, 'refund_results', SCHEMA_VERSION)
             conn.execute(
                 '''
                 CREATE TABLE IF NOT EXISTS billing_refund_results (
@@ -134,7 +117,7 @@ class PlatformSqliteRefundStore:
         return result
 
 
-class PlatformSqliteChargebackStore:
+class PlatformSqliteChargebackStore(BillingSqliteConnection):
     def __init__(self, *, sqlite_path: str, case_cls: type) -> None:
         self._path = str(sqlite_path).strip()
         self._case_cls = case_cls
@@ -143,25 +126,9 @@ class PlatformSqliteChargebackStore:
         Path(self._path).parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self._path)
-        conn.execute('PRAGMA foreign_keys = ON')
-        conn.execute('PRAGMA journal_mode = WAL')
-        try:
-            yield conn
-            conn.commit()
-        finally:
-            conn.close()
-
     def _init_db(self) -> None:
         with self._connect() as conn:
-            conn.execute('CREATE TABLE IF NOT EXISTS billing_schema_version (component TEXT PRIMARY KEY, version INTEGER NOT NULL)')
-            row = conn.execute('SELECT version FROM billing_schema_version WHERE component = ?', ('chargeback_cases',)).fetchone()
-            if row is None:
-                conn.execute('INSERT INTO billing_schema_version(component, version) VALUES (?, ?)', ('chargeback_cases', SCHEMA_VERSION))
-            elif int(row[0]) != SCHEMA_VERSION:
-                raise RuntimeError('unsupported chargeback_cases schema version')
+            ensure_billing_schema_version(conn, 'chargeback_cases', SCHEMA_VERSION)
             conn.execute(
                 '''
                 CREATE TABLE IF NOT EXISTS billing_chargeback_cases (
