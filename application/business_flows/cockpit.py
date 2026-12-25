@@ -197,7 +197,26 @@ def _screen(parsed: Parsed, s: Snapshot) -> tuple[str, list[list[tuple[str, str]
         body = "\n".join(f"{i}. {x.title}" for i, x in enumerate(s.steps, 1)) or "Ступеней нет. Добавьте: /ladder_add"
         return "🪜 Лестница предложений\n\n" + body, []
     if a in _cs.PARENTS:
-        return _cs.screen(a, parsed.args, s.sales, now_ms=s.now_ms)
+        text, rows = _cs.screen(a, parsed.args, s.sales, now_ms=s.now_ms)
+        if a in ("sales", "sales-lead") and s.sales:
+            from application.business_flows.sales import ordered
+            from application.business_flows.sales_ai import provider_key, triage_status
+            provider = provider_key()
+            leads = [s.sales.leads[parsed.args[0]]] if a == "sales-lead" else ordered(s.sales)
+            facts = [fact for _, fact in s.sales_rows]
+            waiting = []
+            for lead in leads:
+                if status := triage_status(lead, facts, s.external_product_facts, s.business_id or "", provider):
+                    waiting.append((lead, status))
+                    if len(waiting) == PAGE_SIZE:
+                        break
+            if waiting:
+                text += "\n\n🤖 Входящие сообщения для ИИ:\n" + "\n".join(f"• {lead.name}: {status}" for lead, status in waiting)
+                if a == "sales":
+                    shown = {callback for row in rows for _, callback in row}
+                    rows += [[(lead.name[:32], f"cpm:sales-lead:{lead.lead_id}")] for lead, _ in waiting
+                             if f"cpm:sales-lead:{lead.lead_id}" not in shown]
+        return text, rows
     if a in _cb.PARENTS:
         return _cb.screen(a, parsed.args, s.admin, now_ms=s.now_ms, tz=s.timezone_name)
     if a == "growth-now":

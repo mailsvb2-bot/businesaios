@@ -116,3 +116,14 @@ def test_checkout_fails_closed_on_invalid_external_url_and_paid_invoice():
     )
     with pytest.raises(ValueError, match="commercial_checkout_invoice_not_eligible"):
         checkout.open_checkout(**scope, order_id=order.order_id)
+
+
+def test_checkout_uses_full_bound_invoice_metadata_before_any_psp_call(monkeypatch):
+    from dataclasses import replace
+
+    scope, _, _, _, invoices, order, psp, checkout = setup()
+    actual = invoices.get(**scope, invoice_id=order.invoice_id)
+    monkeypatch.setattr(invoices, "get", lambda **_: replace(actual, metadata={**actual.metadata, "lead_id": "unrelated"}))
+    with pytest.raises(RuntimeError, match="commercial_checkout_invoice_binding_invalid"):
+        checkout.open_checkout(**scope, order_id=order.order_id)
+    assert psp.calls == []

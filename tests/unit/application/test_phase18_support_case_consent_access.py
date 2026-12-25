@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from application.business_autonomy.support_case_registry import SupportCaseRegistry
 from application.business_autonomy.support_case_access import SupportCaseDiagnosticAccess
+from application.business_autonomy.support_case_registry import SupportCaseRegistry
 from reliability.idempotency_store import InMemoryIdempotencyStore
 from runtime.platform.event_store.memory_event_store import MemoryEventStore
 
@@ -141,3 +141,79 @@ def test_revoke_wins_concurrent_diagnostic_transition_guard(monkeypatch):
         access.diagnostics(**kw, operator_id="operator-a",
                            idempotency_key="racing", now_ms=1100)
     assert access.audit(**kw)["total"] == 2  # grant and revoke, no disclosed count
+
+
+@pytest.mark.parametrize("stage", ["scan", "append", "replay"])
+def test_elapsed_ttl_blocks_first_or_replayed_receipt(monkeypatch, stage):
+    from types import SimpleNamespace
+
+    import application.business_autonomy.support_case_access as module
+    events, _, _, access, scope, case = prepared()
+    kw = {**scope, "case_id": case["id"]}
+    current = [200_000_000]
+    monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: current[0] / 1000))
+    grant = access.grant(**kw, owner_id="owner-a", expected_case_revision=2,
+                         duration_seconds=60, idempotency_key="grant")
+    current[0] += 1000
+    if stage == "scan":
+        original = events.iter_events
+        def elapsed(**args):
+            yield from original(**args)
+            if args["start_ms"] > 0:
+                current[0] = grant["expires_at_ms"]
+        monkeypatch.setattr(events, "iter_events", elapsed)
+    elif stage == "append":
+        original = access._writer.append_transition_once
+        def elapsed(**args):
+            result = original(**args)
+            current[0] = grant["expires_at_ms"]
+            return result
+        monkeypatch.setattr(access._writer, "append_transition_once", elapsed)
+    else:
+        access.diagnostics(**kw, operator_id="operator-a", idempotency_key="view")
+        original = access._writer.find_existing_for_key
+        def elapsed(**args):
+            result = original(**args)
+            current[0] = grant["expires_at_ms"]
+            return result
+        monkeypatch.setattr(access._writer, "find_existing_for_key", elapsed)
+    with pytest.raises(RuntimeError, match="no_live_consent"):
+        access.diagnostics(**kw, operator_id="operator-a", idempotency_key="view")
+    assert access.state(**kw)["reason"] == "expired"
+    # If the durable disclosure authorization was written before expiry, the
+    # audit remains conservative; expiration cannot erase the event.
+    assert access.audit(**kw)["total"] == (1 if stage == "scan" else 2)
+
+
+@pytest.mark.parametrize("stage", ["append", "replay"])
+def test_replacement_grant_cannot_authorize_old_receipt(monkeypatch, stage):
+    _, _, _, access, scope, case = prepared()
+    kw = {**scope, "case_id": case["id"]}
+    grant = access.grant(**kw, owner_id="owner-a", expected_case_revision=2,
+                         duration_seconds=300, idempotency_key="grant", now_ms=1000)
+    def replace():
+        access.revoke(**kw, owner_id="owner-a", grant_id=grant["grant_id"],
+                      idempotency_key="withdraw", now_ms=3000)
+        access.grant(**kw, owner_id="owner-a", expected_case_revision=2,
+                     duration_seconds=300, idempotency_key="replacement", now_ms=3001)
+    if stage == "append":
+        original = access._writer.append_transition_once
+        def raced(**args):
+            result = original(**args)
+            if args["operation"] == "view_diagnostics":
+                replace()
+            return result
+        monkeypatch.setattr(access._writer, "append_transition_once", raced)
+    else:
+        access.diagnostics(**kw, operator_id="operator-a", idempotency_key="view", now_ms=2000)
+        original = access._writer.find_existing_for_key
+        def raced(**args):
+            result = original(**args)
+            if args["operation"] == "view_diagnostics":
+                replace()
+            return result
+        monkeypatch.setattr(access._writer, "find_existing_for_key", raced)
+    with pytest.raises(RuntimeError, match="no_live_consent"):
+        access.diagnostics(**kw, operator_id="operator-a", idempotency_key="view", now_ms=3002)
+    assert access.state(**kw, now_ms=3002)["active"]
+    assert access.state(**kw, now_ms=3002)["grant_id"] != grant["grant_id"]

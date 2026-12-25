@@ -114,9 +114,13 @@ def test_line_viber_live_send_requires_approval_marker_and_preserves_external_re
         tenant_id="tenant-a",
         business_id="biz-a",
         operation="message_send",
-        payload={recipient_key: recipient, "text": "hello", "_allow_network": True, "_provider_write_approved": True},
+        payload={**build_provider_vendor_transports()[key].execute(provider=provider, tenant_id="tenant-a",
+            business_id="biz-a", operation="message_send", payload={recipient_key: recipient, "text": "hello"})["normalized_payload"],
+            "_allow_network": True, "_provider_write_approved": True},
     )
     assert len(calls) == 1
+    body = json.loads(calls[0]["body"])
+    assert (body["messages"][0]["text"] if channel == "line" else body["text"]) == "hello"
     assert sent["parsed_response"]["resource_id"] == ("line-request-1" if channel == "line" else "987654")
     assert sent["parsed_response"]["delivery_state"] == "accepted"
 
@@ -168,3 +172,17 @@ def test_line_viber_bridge_binds_scoped_recipient_and_queue_uses_canonical_servi
 def test_line_viber_approval_resume_uses_existing_provider_runtime_path(channel, key, _token_name, _token, _recipient_key, _recipient):
     hint = resume_hint({"status": "approved", "action_name": f"provider.{key}.message_send", "approval_id": "ap-1"})
     assert hint["resume_action"] == "/control-plane/provider-runtime/approval-resume"
+
+def test_line_text_approval_and_wire_reject_mixed_or_multiple_messages():
+    from application.commerce.phase18_program_lesson_delivery import _recipient_and_text
+    from runtime.business_autonomy.provider_payload_normalizers import ProviderPayloadNormalizers
+
+    provider = provider_map()["line_messaging"]
+    normalizer = ProviderPayloadNormalizers()
+    valid = {"to": "learner1", "messages": [{"type": "text", "text": "approved"}]}
+    assert normalizer.normalize_outbound(provider=provider, operation="message_send", payload=valid) == valid
+    assert _recipient_and_text(provider_key=provider.provider_key, payload=valid) == ("learner1", "approved")
+    for forged in ({**valid, "text": "different"}, {**valid, "messages": valid["messages"] * 2},
+                   {**valid, "messages": [{"type": "image", "text": "approved"}]}):
+        assert _recipient_and_text(provider_key=provider.provider_key, payload=forged)[1] == ""
+        assert normalizer.normalize_outbound(provider=provider, operation="message_send", payload=forged)["messages"][0]["text"] == ""

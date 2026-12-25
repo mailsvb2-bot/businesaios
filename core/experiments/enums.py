@@ -12,6 +12,7 @@ class ExperimentStatus(str, Enum):
     EVALUATED = "evaluated"
     COMPLETED = "completed"
     BLOCKED = "blocked"
+    DISCARDED = "discarded"
 
 
 class VariantRole(str, Enum):

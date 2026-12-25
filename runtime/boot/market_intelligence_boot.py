@@ -106,6 +106,28 @@ class MarketIntelligenceBoot:
         return runtime
 
 
+def build_public_market_read_loop(*, evidence_store: EvidenceStore) -> MarketIntelligenceLoop:
+    """Use the existing market-intelligence owner for a bounded public read.
+
+    The caller invokes this once per canonical handler registry, not per read.
+    The existing routed effector verifies the provider response; no nested
+    decision or execution owner is created.
+    """
+    from execution.market_intelligence_effector_router import MarketIntelligenceEffectorRouter
+
+    router = MarketIntelligenceEffectorRouter()
+
+    def execute(action: str, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        if action != "sync_content_publications" or payload.get("provider") != "github_open_products":
+            raise ValueError("public_market_source_not_allowed")
+        receipt = router.build(action_type=action).execute({"payload": payload})
+        return {**dict(receipt.payload.get("connector_payload") or {}),
+                "ok": receipt.verified, "executed": receipt.executed,
+                "code": receipt.code, "message": receipt.message}
+
+    return MarketIntelligenceLoop(execute_action=execute, evidence_store=evidence_store)
+
+
 def build_market_intelligence_runtime(*, execute_action: Callable[[str, Mapping[str, Any]], Mapping[str, Any]], schedules: Mapping[str, SyncSchedule] | None = None, distributed_lock: DistributedLock | None = None, distributed_lock_backend_name: str | None = None, runtime_infra: Any | None = None, recovery_support: RuntimeExecutorRecoverySupport | None = None, outbox: Any | None = None, runtime_registry: Any | None = None, runtime_observability: RuntimeObservability | None = None, managed_runtime_plane: ManagedRuntimePlane | None = None, evidence_store: EvidenceStore | None = None) -> MarketIntelligenceRuntime:
     orchestration = MarketIntelligenceOrchestration()
     for name, schedule in dict(schedules or {}).items():

@@ -1,13 +1,5 @@
-from __future__ import annotations
+from interfaces.market_intelligence.base import market_family_connector_type
 
-from dataclasses import dataclass
+ContentPlatformFamilyConnector = market_family_connector_type("ContentPlatformFamilyConnector", "content_platform", module=__name__)
 
-from interfaces.market_intelligence.base import MarketIntelConnectorBase
-
-
-@dataclass
-class ContentPlatformFamilyConnector(MarketIntelConnectorBase):
-    source_family: str = 'content_platform'
-
-
-__all__ = ['ContentPlatformFamilyConnector']
+__all__ = ["ContentPlatformFamilyConnector"]

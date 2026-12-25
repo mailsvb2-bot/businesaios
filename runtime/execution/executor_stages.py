@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from application.decision_runtime.emission import archive_envelope
 from governance.time_scale import TimeScale
 from kernel.decision_crypto import decision_envelope_recovery_snapshot
 from runtime.execution.dispatcher import effect_succeeded
@@ -20,7 +21,12 @@ from runtime.execution.executor_audit import (
     project_action_failed_event,
 )
 from runtime.execution.executor_commit import build_delivery_metadata, enqueue_once
-from runtime.execution.executor_core import assert_timescale_allowed, enforce_safe_mode, load_world
+from runtime.execution.executor_core import (
+    assert_timescale_allowed,
+    enforce_safe_mode,
+    load_world,
+    verify_authenticated_command_world,
+)
 from runtime.execution.governance_runtime import review_governance_execution
 from runtime.execution.operational_budget_runtime import review_operational_budget
 from runtime.execution.world_model_pin_runtime import check_and_emit_world_model_pin
@@ -81,13 +87,28 @@ def preflight_and_verify(*, executor: Any, env: Any, timescale: TimeScale) -> No
     # global safe-mode state can mask payload/signature/TTL/replay failures and
     # the security regression wall stops exercising the intended controls.
     executor._guard.verify(env)
+    verify_authenticated_command_world(getattr(executor, "_snapshot_store", None), env.decision)
+    if getattr(env.decision, "policy_id", "") == "authenticated-api-command@v1":
+        _checkpoint(executor=executor, env=env, stage="world_state",
+                    payload={"snapshot_id": env.decision.snapshot_id, "state_hash": env.decision.state_hash})
     enforce_safe_mode(action=str(env.decision.action))
     executor._constitution.assert_decision_envelope(env)
+    from contracts.action_budget import EXPERIMENT_DRAFT_ACTIONS
+
+    if env.decision.action in EXPERIMENT_DRAFT_ACTIONS or (env.decision.action == "business_admin@v1" and getattr(env.decision, "policy_id", "") == "authenticated-api-command@v1"):
+        from application.decisioning.authenticated_command import authorize_authenticated_command
+
+        if not authorize_authenticated_command(env.decision, event_store=getattr(getattr(executor, "_runtime_infra", None), "event_store", None)):
+            raise PermissionError("EXPERIMENT_DRAFT_OWNER_REQUIRED")
     assert_timescale_allowed(action=str(env.decision.action), timescale=timescale)
     _review_economic_layer(executor=executor, env=env)
     _review_product_capability(executor=executor, env=env)
-    review_operational_budget(executor=executor, env=env)
-    review_governance_execution(executor=executor, env=env)
+    impact = review_operational_budget(executor=executor, env=env)
+    review_governance_execution(executor=executor, env=env, operational_impact=impact)
+    if getattr(env.decision, "policy_id", "") == "authenticated-api-command@v1":
+        archive_envelope(archive=getattr(executor, "_archive", None), events=getattr(executor, "_events", None),
+                         env=env, decision_id=env.decision.decision_id, user_id=env.decision.payload["actor_id"],
+                         correlation_id=env.decision.correlation_id, required=True)
     project_action_authorized_event(
         event_store=getattr(getattr(executor, "_runtime_infra", None), "event_store", None),
         decision=env.decision,
@@ -167,6 +188,7 @@ class PreEffectDispatchError(RuntimeError):
 
 
 def dispatch_effects(*, executor: Any, env: Any, depth: int, enqueue: bool):
+    verify_authenticated_command_world(getattr(executor, "_snapshot_store", None), env.decision)
     # No queue mutation or external effect has occurred at this point.
     # Retrying is safe only if this initial read-only lookup fails.
     try:

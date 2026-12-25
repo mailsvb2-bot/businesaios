@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
+from interfaces.market_intelligence.base import market_connector_type
 from interfaces.market_intelligence.marketplace_family import MarketplaceFamilyConnector
 
+ShopifyStoreConnector = market_connector_type("ShopifyStoreConnector", "shopify_store", MarketplaceFamilyConnector, module=__name__, provider_key="shopify")
 
-@dataclass
-class ShopifyStoreConnector(MarketplaceFamilyConnector):
-    connector_name: str = 'shopify_store'
-    connector_id: str = 'shopify_store'
-    provider_key: str = 'shopify'
-    version: str = 'v1'
-
-
-__all__ = ['ShopifyStoreConnector']
+__all__ = ["ShopifyStoreConnector"]

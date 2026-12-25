@@ -58,6 +58,22 @@ def bound_fulfilment_receipt(programs: Any, evidence: object, **binding: str) ->
     return enrollment_id if proof and proof.get("receipt_id") == enrollment_id else None
 
 
+def _invoice_metadata(order_id, link):
+    return {"order_id": order_id, **{key: link[key] for key in ("customer_id", "lead_id", "program_id", "offer_id", "catalog_id", "offer_fingerprint")}}
+
+
+def bound_order_invoice(invoices, order, link, *, error="commercial_invoice_provenance_invalid"):
+    """One exact order/invoice/customer binding for every read surface."""
+    invoice = invoices.get(tenant_id=order.tenant_id, business_id=order.business_id, invoice_id=link["invoice_id"])
+    invoice.validate()
+    if (invoice.tenant_id != order.tenant_id or invoice.business_id != order.business_id
+            or invoice.invoice_id != link["invoice_id"] or invoice.total_minor != link["amount_minor"]
+            or invoice.currency != link["currency"]
+            or any(invoice.metadata.get(k) != value for k, value in _invoice_metadata(order.order_id, link).items())):
+        raise RuntimeError(error)
+    return invoice
+
+
 @dataclass(frozen=True)
 class PricedProgramOffer:
     catalog_id: str
@@ -104,7 +120,8 @@ class CommercialProgramPurchaseService:
 
     def _parties(self, *, tenant_id: str, business_id: str, lead_id: str,
                  customer_id: str, program_id: str) -> None:
-        lead = self.leads.get(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
+        scope = dict(tenant_id=tenant_id, business_id=business_id)
+        lead = self.leads.get(**scope, lead_id=lead_id)
         if (lead.tenant_id != tenant_id or lead.business_id != business_id
                 or lead.lead_id != lead_id or lead.lifecycle_status is not LeadLifecycleStatus.ACTIVE):
             raise ValueError("commercial_lead_inactive_or_unowned")
@@ -114,16 +131,12 @@ class CommercialProgramPurchaseService:
         if (lead.customer_id != customer_id or not lead.conversation_id
                 or not lead.channel):
             raise ValueError("commercial_lead_customer_conversation_binding_missing")
-        record = self.customers.get_customer(
-            tenant_id=tenant_id, business_id=business_id, customer_id=customer_id,
-        )
+        record = self.customers.get_customer(**scope, customer_id=customer_id)
         customer = record.customer
         if (customer.tenant_id != tenant_id or customer.business_id != business_id
                 or customer.customer_id != customer_id or customer.status is not CustomerStatus.ACTIVE):
             raise ValueError("commercial_customer_inactive_or_unowned")
-        program = self.programs.get(
-            tenant_id=tenant_id, business_id=business_id, program_id=program_id,
-        )
+        program = self.programs.get(**scope, program_id=program_id)
         if (program.get("tenant_id") != tenant_id or program.get("business_id") != business_id
                 or program.get("id") != program_id or program.get("status") != "active"):
             raise ValueError("commercial_program_unpublished_or_unowned")
@@ -235,9 +248,7 @@ class CommercialProgramPurchaseService:
         if order.lifecycle_status is not OrderLifecycleStatus.ACTIVE:
             raise ValueError("commercial_order_not_active")
         # Recovery after a mid-saga crash uses the original price snapshot.
-        metadata = {"order_id": order_id, **requested,
-                    "catalog_id": link["catalog_id"],
-                    "offer_fingerprint": link["offer_fingerprint"]}
+        metadata = _invoice_metadata(order_id, link)
         try:
             invoice = self.invoices.get(
                 tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
@@ -270,6 +281,9 @@ class CommercialProgramPurchaseService:
             invoice_status=invoice.status.value, paid_minor=invoice.paid_minor,
         )
 
+    def bound_invoice(self, order, link, *, error="commercial_invoice_provenance_invalid"):
+        return bound_order_invoice(self.invoices, order, link, error=error)
+
     def execution_readiness(self, *, tenant_id: str, business_id: str,
                             order_id: str, payment_evidence_reader: Any,
                             reversal_reader: Any) -> CommercialExecutionReadiness:
@@ -278,19 +292,7 @@ class CommercialProgramPurchaseService:
             _required("business_id", business_id), _required("order_id", order_id))
         order, link = self._read(tenant_id=tenant_id, business_id=business_id,
                                   order_id=order_id)
-        invoice = self.invoices.get(
-            tenant_id=tenant_id, business_id=business_id, invoice_id=link["invoice_id"],
-        )
-        meta = dict(invoice.metadata)
-        if (meta.get("order_id") != order_id
-                or any(meta.get(k) != link[k] for k in (
-                    "customer_id", "lead_id", "program_id", "offer_id",
-                    "catalog_id", "offer_fingerprint"))
-                or invoice.tenant_id != tenant_id or invoice.business_id != business_id
-                or invoice.total_minor != link["amount_minor"]
-                or invoice.currency != link["currency"]):
-            raise RuntimeError("commercial_invoice_provenance_invalid")
-        invoice.validate()
+        invoice = self.bound_invoice(order, link)
         paid = (invoice.status is InvoiceLifecycleStatus.PAID
                 and type(invoice.paid_minor) is int and invoice.paid_minor == link["amount_minor"])
         if not callable(payment_evidence_reader) or not callable(reversal_reader):

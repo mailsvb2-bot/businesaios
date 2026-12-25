@@ -20,40 +20,54 @@ TITLE = "onboarding creates a read-only OWNER workspace without persisting the A
 SPEC = "onboarding-workspace.spec.js"
 NO_PROVIDER_TITLE = "owner can create a protected workspace without selecting any integration"
 STEP_SHA = "8d6789a4b0d9d30fcc28c8577045cdc3731613c1296bae8c59ce437d8db6f8b1"
-SOURCE_SHA = "3e10803fab762fcd7f2fb13cc9bd28a058e00d15cb5642363cd359e63d2ec326"
+SOURCE_SHA = "973b4c5a6233ec15ce17f26ec832c43d5487df3756f53f22dd834f0aedf3a160"
 EVENT_TITLE = "event landing owner journey: draft stays private, publish becomes public, unpublish revokes access"
 EVENT_SPEC = "event-landing-journey.spec.js"
-EVENT_SOURCE_SHA = "127dd3dd1096dbf39c2ab17a0c0215588a921c548b38c9a0453948f26a61f0b2"
+EVENT_SOURCE_SHA = "bb97a853f730079803d21bf12fb19db8cd12494759061fc97b9bb4b83be86ba2"
 SUPPORT_TITLE = "support console rejects owner credentials and processes bounded cases without key persistence"
 SUPPORT_SPEC = "support-operator-journey.spec.js"
-SUPPORT_SOURCE_SHA = "c4c3e46f2acfc0c2837f3e05374ec8017c45a5a327ace1ef6ad7b178ddb6f318"
+SUPPORT_SOURCE_SHA = "b4a134166583e33787ba3ad2695dfc0bdf3cc851cdd687a69cd13b9591710258"
 PROGRAM_TITLE = "owner creates and publishes a multi-lesson program through the canonical catalog"
 PROGRAM_SPEC = "program-publication-journey.spec.js"
-PROGRAM_SOURCE_SHA = "2ec004e092be79d1545e5fbcb6fe14267e11392604d17b014f342dd8b919cfa7"
-COMMERCIAL_TITLE = "owner can quote, create and recover a canonical sale without inventing payment"
+PROGRAM_SOURCE_SHA = "945f1101d5f3a14dc573cfe2b510e68e05f34663c907e5f11c15ef2756a93152"
+COMMERCIAL_REJECTED_TITLE = "owner can quote, create and recover a canonical sale without inventing payment: rejected follow-up"
+COMMERCIAL_DELIVERED_TITLE = "owner can quote, create and recover a canonical sale without inventing payment: confirmed follow-up delivery"
 COMMERCIAL_SPEC = "commercial-sale-journey.spec.js"
-COMMERCIAL_SOURCE_SHA = "1c918f1747abf734f124765475bb8724ff9c38d731edf152e5b7b15de18a565c"
+COMMERCIAL_SOURCE_SHA = "36148f53a253d84e5ec15d798ac4166e15b0cd3e2afbba46199064daf81c0ac6"
 DIRECTORY_TITLE = "platform directory search is scoped, audited and cleared on revocation"
 DIRECTORY_SPEC = "platform-directory-journey.spec.js"
 DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
 RECOVERY_TITLE = "owner recovers an existing lesson approval without browser-local IDs or a duplicate send"
 RECOVERY_SPEC = "program-lesson-recovery.spec.js"
-RECOVERY_SOURCE_SHA = "6219759081f764609219a0b5126ac36568690cf8d1c612f8210f709361d456f2"
+RECOVERY_SOURCE_SHA = "b0dc235c9b11b119d1855d748f514033b039af862aa17a790d2dd29d3628160f"
+CALENDAR_TITLE = "owner publication calendar distinguishes unprovisioned accounts and manual status"
+CALENDAR_SPEC = "publication-calendar-journey.spec.js"
+CALENDAR_SOURCE_SHA = "77359b2ae3f2af4c4cdbaea4ea93e382616bf2b37307736f8d4f9937be226805"
+ACCOUNT_REVIEW_TITLE = "owner requests and two account holders independently confirm access without merging"
+ACCOUNT_REVIEW_SPEC = "account-review-journey.spec.js"
+ACCOUNT_REVIEW_SOURCE_SHA = "76f782a5e1224e0626740b3f9727b68a463664d3716b04bbc36b7d274435590b"
 CUSTOMER_HISTORY_TITLE = "owner sees imported history only for the selected customer without overwriting current work"
 CUSTOMER_HISTORY_SPEC = "customer-imported-history.spec.js"
 CUSTOMER_HISTORY_SOURCE_SHA = "eedb8941737750d834b22c3d2acf057c0ec07afeed44ad516311334caa701167"
+PUBLIC_MARKET_TITLE = "owner reads scoped public market evidence without inventing buyer demand"
+PUBLIC_MARKET_SPEC = "public-market-observation.spec.js"
+PUBLIC_MARKET_SOURCE_SHA = "d760341b1dce99d02f849a28cc9f7d87b02d13e5870f559877a56dc962d8614d"
+SPEND_TITLE = "owner sees partial cabinet spend, rereads without spending and recovers"
+SPEND_SPEC = "confirmed-ad-spend-journey.spec.js"
+SPEND_SOURCE_SHA = "b5e0f4319c2ecf4ef9e3d0abf1d6f6664b94d3b95bc96e6a6125990c82cb43e9"
 BROWSER_SCENARIOS = (
     (TITLE, SPEC), (NO_PROVIDER_TITLE, SPEC), (EVENT_TITLE, EVENT_SPEC), (SUPPORT_TITLE, SUPPORT_SPEC),
-    (PROGRAM_TITLE, PROGRAM_SPEC), (COMMERCIAL_TITLE, COMMERCIAL_SPEC), (DIRECTORY_TITLE, DIRECTORY_SPEC),
-    (RECOVERY_TITLE, RECOVERY_SPEC), (CUSTOMER_HISTORY_TITLE, CUSTOMER_HISTORY_SPEC),
+    (PROGRAM_TITLE, PROGRAM_SPEC), (COMMERCIAL_REJECTED_TITLE, COMMERCIAL_SPEC), (COMMERCIAL_DELIVERED_TITLE, COMMERCIAL_SPEC), (DIRECTORY_TITLE, DIRECTORY_SPEC),
+    (RECOVERY_TITLE, RECOVERY_SPEC), (CALENDAR_TITLE, CALENDAR_SPEC), (ACCOUNT_REVIEW_TITLE, ACCOUNT_REVIEW_SPEC), (CUSTOMER_HISTORY_TITLE, CUSTOMER_HISTORY_SPEC),
+    (PUBLIC_MARKET_TITLE, PUBLIC_MARKET_SPEC), (SPEND_TITLE, SPEND_SPEC),
 )
 STEP_SHAPE = json.loads(Path("tests/fixtures/playwright/onboarding-step-shape.json").read_text(encoding="utf-8"))
 MATRIX = [
+    {"name": "webkit", "device": "Desktop Safari", "engine": "webkit", "surface": "desktop"},
     {"name": "chromium", "device": "Desktop Chrome", "engine": "chromium", "surface": "desktop"},
     {"name": "firefox", "device": "Desktop Firefox", "engine": "firefox", "surface": "desktop"},
-    {"name": "webkit", "device": "Desktop Safari", "engine": "webkit", "surface": "desktop"},
-    {"name": "Mobile Chrome", "device": "Pixel 5", "engine": "chromium", "surface": "mobile"},
     {"name": "Mobile Safari", "device": "iPhone 12", "engine": "webkit", "surface": "mobile"},
+    {"name": "Mobile Chrome", "device": "Pixel 5", "engine": "chromium", "surface": "mobile"},
 ]
 
 
@@ -78,7 +92,10 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
             "id": "program_publication_owner_journey", "title": PROGRAM_TITLE, "file": PROGRAM_SPEC,
             "proof_mode": "source_locked_execution", "source_sha256": PROGRAM_SOURCE_SHA,
         }, {
-            "id": "commercial_owner_sale_checkout_ui", "title": COMMERCIAL_TITLE, "file": COMMERCIAL_SPEC,
+            "id": "commercial_owner_sale_checkout_rejected", "title": COMMERCIAL_REJECTED_TITLE, "file": COMMERCIAL_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": COMMERCIAL_SOURCE_SHA,
+        }, {
+            "id": "commercial_owner_sale_checkout_delivered", "title": COMMERCIAL_DELIVERED_TITLE, "file": COMMERCIAL_SPEC,
             "proof_mode": "source_locked_execution", "source_sha256": COMMERCIAL_SOURCE_SHA,
         }, {
             "id": "platform_directory_access_review", "title": DIRECTORY_TITLE, "file": DIRECTORY_SPEC,
@@ -87,8 +104,20 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
             "id": "program_lesson_approval_recovery", "title": RECOVERY_TITLE, "file": RECOVERY_SPEC,
             "proof_mode": "source_locked_execution", "source_sha256": RECOVERY_SOURCE_SHA,
         }, {
+            "id": "owner_publication_calendar", "title": CALENDAR_TITLE, "file": CALENDAR_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": CALENDAR_SOURCE_SHA,
+        }, {
+            "id": "account_consolidation_dual_review", "title": ACCOUNT_REVIEW_TITLE, "file": ACCOUNT_REVIEW_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": ACCOUNT_REVIEW_SOURCE_SHA,
+        }, {
             "id": "customer_imported_history_selection", "title": CUSTOMER_HISTORY_TITLE, "file": CUSTOMER_HISTORY_SPEC,
             "proof_mode": "source_locked_execution", "source_sha256": CUSTOMER_HISTORY_SOURCE_SHA,
+        }, {
+            "id": "public_market_owner_observation", "title": PUBLIC_MARKET_TITLE, "file": PUBLIC_MARKET_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": PUBLIC_MARKET_SOURCE_SHA,
+        }, {
+            "id": "confirmed_ad_spend_refresh_owner", "title": SPEND_TITLE, "file": SPEND_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": SPEND_SOURCE_SHA,
         }],
     }
     assert browser_evidence.browser_project_names() == tuple(item["name"] for item in MATRIX)
@@ -102,16 +131,30 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
     assert hashlib.sha256(Path("frontend/e2e/program-publication-journey.spec.js").read_bytes()).hexdigest() == PROGRAM_SOURCE_SHA
     commercial_spec = Path("frontend/e2e") / COMMERCIAL_SPEC
     assert hashlib.sha256(commercial_spec.read_bytes()).hexdigest() == COMMERCIAL_SOURCE_SHA
-    assert f'test("{COMMERCIAL_TITLE}"' in commercial_spec.read_text(encoding="utf-8")
+    commercial_source = commercial_spec.read_text(encoding="utf-8")
+    assert f'test("{COMMERCIAL_REJECTED_TITLE}"' in commercial_source
+    assert f'test("{COMMERCIAL_DELIVERED_TITLE}"' in commercial_source
+    assert commercial_source.count('await exerciseSale(page, info, "rejected");') == 1
+    assert commercial_source.count('await exerciseSale(page, info, "delivered");') == 1
     directory_spec = Path("frontend/e2e") / DIRECTORY_SPEC
     assert hashlib.sha256(directory_spec.read_bytes()).hexdigest() == DIRECTORY_SOURCE_SHA
     assert f'test("{DIRECTORY_TITLE}"' in directory_spec.read_text(encoding="utf-8")
     recovery_spec = Path("frontend/e2e") / RECOVERY_SPEC
     assert hashlib.sha256(recovery_spec.read_bytes()).hexdigest() == RECOVERY_SOURCE_SHA
     assert f'test("{RECOVERY_TITLE}"' in recovery_spec.read_text(encoding="utf-8")
+    calendar_spec = Path("frontend/e2e") / CALENDAR_SPEC
+    assert hashlib.sha256(calendar_spec.read_bytes()).hexdigest() == CALENDAR_SOURCE_SHA
+    assert f'test("{CALENDAR_TITLE}"' in calendar_spec.read_text(encoding="utf-8")
+    assert hashlib.sha256((Path("frontend/e2e") / ACCOUNT_REVIEW_SPEC).read_bytes()).hexdigest() == ACCOUNT_REVIEW_SOURCE_SHA
     customer_history_spec = Path("frontend/e2e") / CUSTOMER_HISTORY_SPEC
     assert hashlib.sha256(customer_history_spec.read_bytes()).hexdigest() == CUSTOMER_HISTORY_SOURCE_SHA
     assert f'test("{CUSTOMER_HISTORY_TITLE}"' in customer_history_spec.read_text(encoding="utf-8")
+    public_market_spec = Path("frontend/e2e") / PUBLIC_MARKET_SPEC
+    assert hashlib.sha256(public_market_spec.read_bytes()).hexdigest() == PUBLIC_MARKET_SOURCE_SHA
+    assert f'test("{PUBLIC_MARKET_TITLE}"' in public_market_spec.read_text(encoding="utf-8")
+    spend_spec = Path("frontend/e2e") / SPEND_SPEC
+    assert hashlib.sha256(spend_spec.read_bytes()).hexdigest() == SPEND_SOURCE_SHA
+    assert f'test("{SPEND_TITLE}"' in spend_spec.read_text(encoding="utf-8")
     assert 'test("support console rejects owner credentials' in operator_spec.read_text(encoding="utf-8")
     assert 'await page.getByRole("button", { name: "Взять в работу" }).click()' in operator_spec.read_text(encoding="utf-8")
     assert 'test("event landing owner journey: draft stays private' in Path("frontend/e2e/event-landing-journey.spec.js").read_text(encoding="utf-8")
@@ -122,6 +165,9 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
     assert 'proofMode === "source_locked_execution"' in config
     assert 'canonicalHash.test(sourceSha256)' in config
     assert "browserName: entry.engine" in config and 'trace: "off"' in config
+    assert "globalTimeout: 540_000" in config and "timeout: 90_000" in config
+    assert "fullyParallel: false" in config and "workers: 2" in config and "retries: 0" in config
+    assert "name: entry.name, workers: 1" in config
     assert 'const runtimeMode = process.env.BAIOS_E2E_RUNTIME_MODE || "development"' in config
     assert 'const production = runtimeMode === "production"' in config
     assert '"DATABASE_URL", "DECISION_SIGNING_SECRET", "API_CONTROL_PLANE_API_KEY_PEPPER"' in config

@@ -49,7 +49,7 @@ from entrypoints.api.request_context import RequestContext
 
 FRONTEND_RELEASE_MANIFEST = Path(__file__).resolve().parents[3] / 'frontend' / 'dist' / 'release-manifest.json'
 
-def register_public_core_routes(*, router, health_handler, handlers, headless_handlers, governance_handlers, business_memory_handlers, governance_advanced_handlers, enforce_public_security, owner_action_draft_projector=None, auth_bundle=None) -> None:
+def register_public_core_routes(*, router, health_handler, handlers, headless_handlers, governance_handlers, business_memory_handlers, governance_advanced_handlers, enforce_public_security, owner_action_draft_projector=None, auth_bundle=None, owner_event_store=None, qualification_draft_guard=None) -> None:
     @router.get('/release-manifest.json', tags=['system'])
     def release_manifest() -> Response:
         if not FRONTEND_RELEASE_MANIFEST.is_file():
@@ -100,16 +100,53 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
         # Stand finding: a business-bound owner key could submit another business's business_id within the tenant.
         principal_business = str(request_context.metadata.get('authenticated_business_id') or '').strip()
         claimed_business = str((request.payload or {}).get('business_id') or '').strip()
-        if principal_business and claimed_business and claimed_business != principal_business:
+        if principal_business and (claimed_business not in ('', principal_business)
+                or request.action_type == 'admin_set_perm@v1'
+                or request.action_type == 'admin_set_role@v1' and (claimed_business != principal_business
+                    or request.payload.get('admin_id') != request_context.actor_id)):
             raise HTTPException(status_code=403, detail='api_business_scope_violation')
+        from contracts.action_budget import (
+            EXPERIMENT_DRAFT_ACTIONS,
+            allowed_experiment_command,
+            program_completion_coordinates,
+            qualification_draft_requested,
+        )
+        program_completion = request.action_type == "business_admin@v1" and request.payload.get("op") == "program_lesson_complete"
+        if program_completion or request.action_type in EXPERIMENT_DRAFT_ACTIONS:
+            from adapters.api.fastapi.router_support import business_owner_scope
+            from application.decisioning.authenticated_command import (
+                durable_experiment_owner,
+                verify_experiment_draft,
+                verify_program_completion,
+            )
+            from config.env_flags import env_bool
+
+            _, tenant, business = business_owner_scope(request=http_request, auth_bundle=auth_bundle, required_scope="provider_control_plane")
+            owner = durable_experiment_owner(owner_event_store, tenant, business, request_context.actor_id)
+            if program_completion:
+                if (not owner or not env_bool("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", False) or program_completion_coordinates(request.action_type, request.payload) is None
+                        or request.payload.get("user_id") != request_context.actor_id or request.payload.get("business_id") != business):
+                    raise HTTPException(403, "program_completion_owner_required")
+            elif (not owner or request.action_type == "create_experiment@v1" and request.payload.get("draft_only") is not True
+                    or request.action_type != "create_experiment@v1" and not allowed_experiment_command(request.action_type, request.payload)):
+                raise HTTPException(403, "experiment_draft_owner_required")
+            if request.action_type == "create_experiment@v1" and qualification_draft_requested(request.payload) and (qualification_draft_guard is None or not qualification_draft_guard(tenant, business, request.payload)):
+                raise HTTPException(409, "qualification_proposal_stale_or_invalid")
         idempotency_key = http_request.headers.get('x-idempotency-key') or http_request.headers.get('idempotency-key')
         action_id = http_request.headers.get('x-action-id') or http_request.headers.get('action-id')
-        return handlers.execute_action(
+        result = handlers.execute_action(
             request,
             request_context=request_context,
             idempotency_key=idempotency_key,
             action_id=action_id,
         )
+        if (request.action_type in EXPERIMENT_DRAFT_ACTIONS and result.status == "verified"
+                and not verify_experiment_draft(owner_event_store, tenant, business, request_context.actor_id, request.payload, result.details, action=request.action_type)):
+            return result.model_copy(update={"status": "unverified", "reason": "experiment_draft_readback_mismatch", "details": {}})
+        if (program_completion and result.status == "verified" and not verify_program_completion(
+                owner_event_store, tenant, business, request_context.actor_id, request.payload, result.details)):
+            return result.model_copy(update={"status": "unverified", "reason": "program_completion_readback_mismatch", "details": {}})
+        return result
 
     @router.post('/goals/execute', response_model=ExecuteGoalResponse)
     def execute_goal(http_request: Request, request: ExecuteGoalRequest) -> ExecuteGoalResponse:

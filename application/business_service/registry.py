@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import time
 from typing import Any
 
 from application.business_service.facts import (
@@ -9,7 +8,7 @@ from application.business_service.facts import (
     BUSINESS_SERVICE_UPDATED,
 )
 from application.business_service.projector import BusinessServiceProjector
-from application.ontology import EventFactLifecycleWriter
+from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms
 from contracts.business_service import BusinessService, BusinessServiceStatus
 from reliability.idempotency_contract import IdempotencyStore
 
@@ -24,9 +23,7 @@ class BusinessServiceRegistry:
             namespace="business_service_fact", source="business_service_registry", id_prefix="business-service",
         )
 
-    @staticmethod
-    def _time(value: int | None) -> int:
-        return int(time.time() * 1000) if value is None else max(0, int(value))
+    _time = staticmethod(clamp_event_fact_time_ms)
 
     def create(self, *, tenant_id: str, business_id: str, service_id: str, idempotency_key: str, name: str | None = None, category: str | None = None, occurred_at_ms: int | None = None, event_metadata: dict[str, object] | None = None) -> BusinessService:
         when = self._time(occurred_at_ms)

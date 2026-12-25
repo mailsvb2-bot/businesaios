@@ -4,10 +4,11 @@ import { AdvertisingStudioWorkspace } from "./AdvertisingStudioWorkspace.jsx";
 import { BusinessIntelligencePanel, OwnerStartDashboard } from "./BusinessIntelligencePanel.jsx";
 import { BusinessDiscoveryPanel } from "./BusinessDiscoveryPanel.jsx";
 import { EventLandingWorkspace } from "./EventLandingWorkspace.jsx";
+import { PublicationCalendarWorkspace } from "./PublicationCalendarWorkspace.jsx";
 import { BusinessSettingsWorkspace } from "./BusinessSettingsWorkspace.jsx";
 import { OwnerControlWorkspace } from "./OwnerControlWorkspace.jsx";
 import { SupportCasesWorkspace } from "./SupportCasesWorkspace.jsx";
-import { ProgramPublicationWorkspace } from "./ProgramPublicationWorkspace.jsx";
+import { ProgramPublicationWorkspace, PROVIDER_FOR_CHANNEL } from "./ProgramPublicationWorkspace.jsx";
 import { CommercialSalesWorkspace } from "./CommercialSalesWorkspace.jsx";
 import { DiscoverBuildMeasurePanel } from "./DiscoverBuildMeasurePanel.jsx";
 import { openNextStepWorkflow } from "./intelligenceNextSteps.js";
@@ -328,16 +329,9 @@ function providerHistoryDisposition(providerKey, row) {
   const parsed = row?.parsed_response || {};
   const errorCategory = String(row?.error?.category || "").trim();
   const acceptedWithReceipt = row?.accepted === true && status === "live_executed" && Boolean(String(parsed.resource_id || "").trim());
-  let delivered = acceptedWithReceipt;
-  let acceptedWithoutDeliveryProof = false;
-  if (String(providerKey || "") === "whatsapp_cloud" && acceptedWithReceipt) {
-    delivered = false;
-    acceptedWithoutDeliveryProof = true;
-  }
-  if (String(providerKey || "") === "email_connector" && acceptedWithReceipt) {
-    delivered = row?.transport_response?.smtp?.delivered === true;
-    acceptedWithoutDeliveryProof = !delivered;
-  }
+  const delivered = acceptedWithReceipt && (parsed.delivery_state === "delivered"
+    || (String(providerKey || "") === "email_connector" && row?.transport_response?.smtp?.delivered === true));
+  const acceptedWithoutDeliveryProof = acceptedWithReceipt && !delivered;
   const ambiguous = acceptedWithoutDeliveryProof || ["", "ambiguous_delivery", "in_progress"].includes(status) || status.startsWith("provider_queue_")
     || (status === "live_execution_failed" && !String(parsed.error_code || "").trim()) || errorCategory === "ambiguous_delivery";
   const terminalNonDelivery = !delivered && !ambiguous && (["rejected_misconfigured", "rejected_provider_write_guard", "rejected_provider_write_requires_queue", "live_transport_unbound", "unsupported_operation"].includes(status)
@@ -452,6 +446,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const [capabilities, setCapabilities] = useState([]);
   const [recipientChecklist, setRecipientChecklist] = useState([]);
   const [activeKey, setActiveKey] = useState("");
+  const readSelectionPointer = useRef(null);
   const [externalRef, setExternalRef] = useState("");
   const [secrets, setSecrets] = useState({});
   const [historyByProvider, setHistoryByProvider] = useState({});
@@ -606,6 +601,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     const current = () => customerScopeRef.current === customerScope && request === customerDetailRequest.current;
     setCustomerDetailBusy(true);
     setCustomerError("");
+    setCustomerSales(null);
     try {
       const payload = await getJson(`${customersUrl}?customer_id=${encodeURIComponent(customerId)}`, authHeaders);
       if (!current()) return [];
@@ -1122,6 +1118,38 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     revealSection(apiKey ? "connection-flow" : "connections-panel");
   };
 
+  // A real catalog/discovery response can move read-only selectors between pointerdown and
+  // pointerup. Preserve a mouse selection's original hit target while the
+  // pointer stays inside its initial rectangle. A physical drag out still
+  // cancels capture, and keyboard and touch keep native button semantics.
+  const outsideSelectionHit = (event, { left, right, top, bottom }) =>
+    event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
+  const beginReadSelection = (event) => {
+    if (!event.isPrimary) return;
+    readSelectionPointer.current = null;
+    if (event.pointerType !== "mouse" || event.button !== 0) return;
+    const row = event.currentTarget;
+    row.setPointerCapture(event.pointerId);
+    readSelectionPointer.current = { id: event.pointerId, row, rect: row.getBoundingClientRect(), cancelled: false };
+  };
+  const trackReadSelection = (event) => {
+    const gesture = readSelectionPointer.current;
+    if (!gesture || gesture.id !== event.pointerId || !outsideSelectionHit(event, gesture.rect)) return;
+    gesture.cancelled = true;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  };
+  const cancelReadSelection = (event) => {
+    if (readSelectionPointer.current?.id === event.pointerId) readSelectionPointer.current.cancelled = true;
+  };
+  const finishReadSelection = (event, select) => {
+    const gesture = readSelectionPointer.current;
+    readSelectionPointer.current = null;
+    // WebKit can dispatch a click to the former capture target even after a
+    // drag releases capture. Reject that click rather than selecting a row.
+    if (event.detail !== 0 && gesture && (gesture.cancelled || gesture.row !== event.currentTarget || outsideSelectionHit(event, gesture.rect))) return;
+    select();
+  };
+
   const loadBusinessIntelligence = useCallback(async () => {
     if (!apiKey) return { analytics: null, memory: null, recentRuns: [], errors: ["session"] };
     const ownerScope = { tenant_id: data.tenant_id, business_id: data.business_id };
@@ -1154,8 +1182,9 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       CONFIRMED_AD_SPEND ? getJson(`${baseApi}/business-workspace/commercial/ad-spend/confirmed`, authHeaders) : Promise.resolve(null),
       LESSON_COMPLETION ? getJson(`${baseApi}/business-workspace/programs/lesson-completions/summary`, authHeaders) : Promise.resolve(null)]);
     const value = (row) => (row.status === "fulfilled" ? row.value : null);
-    return { analytics: value(analytics)?.payload || null, aiBudget: value(aiBudget), adSpend: value(adSpend), lessons: value(lessons) };
-  }, [apiKey, analyticsUrl, authHeaders, baseApi]);
+    const spend = value(adSpend);
+    return { analytics: value(analytics)?.payload || null, aiBudget: value(aiBudget), adSpend: spend?.tenant_id === data.tenant_id && spend?.business_id === data.business_id ? spend : null, lessons: value(lessons) };
+  }, [apiKey, analyticsUrl, authHeaders, baseApi, data.tenant_id, data.business_id]);
   const syncAdSpend = useCallback(async (action) => {
     const key = `ad-spend-sync-${Date.now()}`;
     return postJson(actionExecuteUrl, { action_type: action.action_type, payload: { tenant_id: action.tenant_id, user_id: action.actor_id,
@@ -1257,12 +1286,8 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     if (operationQueueStale || Boolean(operationBusy) || pendingProgramLesson) {
       throw new Error("Сначала завершите, отмените или восстановите текущий защищённый черновик и очередь действий.");
     }
-    const providerKeys = {
-      telegram: "telegram_bot", vk: "vk_messaging", max: "max_messaging",
-      email: "email_connector", whatsapp: "whatsapp_cloud",
-    };
     const provider = readyOperationProviders.find((row) =>
-      row.provider_key === providerKeys[channel]);
+      row.provider_key === PROVIDER_FOR_CHANNEL[channel]);
     if (!provider) throw new Error("Канал не готов к подтверждаемой отправке.");
     const plan = await getJson(
       `${baseApi}/business-workspace/programs/${encodeURIComponent(programId)}/enrollments/${encodeURIComponent(enrollmentId)}/lessons/${encodeURIComponent(lessonPosition)}/send-plan?channel=${encodeURIComponent(channel)}`,
@@ -1445,7 +1470,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
 
           <div className="connection-list">
             {providers.length ? providers.map((item) => (
-              <button type="button" className={`connection-row ${activeProvider?.provider_key === item.provider_key ? "selected" : ""}`} aria-current={activeProvider?.provider_key === item.provider_key ? "true" : undefined} onClick={() => openCapabilityProvider(item.provider_key)} key={item.provider_key} disabled={!item.customer_selectable}>
+              <button type="button" className={`connection-row ${activeProvider?.provider_key === item.provider_key ? "selected" : ""}`} aria-current={activeProvider?.provider_key === item.provider_key ? "true" : undefined} onPointerDown={beginReadSelection} onPointerMove={trackReadSelection} onPointerCancel={cancelReadSelection} onClick={(event) => finishReadSelection(event, () => openCapabilityProvider(item.provider_key))} key={item.provider_key} disabled={!item.customer_selectable}>
                 <div className="provider-logo">{providerInitial(item.title)}</div>
                 <div className="connection-copy"><strong>{item.title}</strong><span>{liveEvidenceByProvider.has(item.provider_key) ? "Данные получены" : item.connected ? "Доступ сохранён · данные ещё не получены" : item.customer_selectable ? "Можно подключить" : "Пока не доступно"}</span></div>
                 <span className={`dot ${item.connected ? "green" : item.customer_selectable ? "orange" : "gray"}`} />
@@ -1549,7 +1574,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
                 <strong>{src.title}</strong>
                 <span>{src.read_confirmed ? `Контакты: ${src.contacts ?? "—"} · Сделки: ${src.deals ?? "—"}` : src.connected ? "Подключено, подтверждённых данных пока нет" : "Не подключено"}</span>
                 <em>{src.last_read_at ? `Подтверждено ${new Date(src.last_read_at).toLocaleString("ru-RU")}` : src.last_read_ms ? `Последнее событие ${new Date(src.last_read_ms).toLocaleString("ru-RU")}` : "—"}</em>
-                {salesSources.available.includes(src.key) && src.key !== salesSources.selected_source ? <button type="button" className="ghost small" onClick={() => void refreshSalesSources(src.key)}>Показать этот источник</button> : null}
+                {salesSources.available.includes(src.key) && src.key !== salesSources.selected_source ? <button type="button" className="ghost small" onPointerDown={beginReadSelection} onPointerMove={trackReadSelection} onPointerCancel={cancelReadSelection} onClick={(event) => finishReadSelection(event, () => void refreshSalesSources(src.key))}>Показать этот источник</button> : null}
               </article>)}
             </div>
             {selectedSalesSource?.funnel ? (
@@ -1637,6 +1662,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
             <div className="customer-detail">
               {selectedCustomer ? <>
                 <h3>{selectedCustomer.display_name || selectedCustomer.identities?.[0]?.display_name || "Клиент"}</h3>
+                <button type="button" className="ghost small" disabled={customerDetailBusy} onClick={() => void loadCustomerTimeline(selectedCustomer.customer_id)}>Обновить карточку</button>
                 <div className="customer-identities">
                   {(selectedCustomer.identities || []).map((identity) => <article className="customer-identity" key={identity.identity_id}>
                     <div><strong>{identity.channel}</strong><span>{identity.display_name || identity.username || identity.external_subject}</span></div>
@@ -1650,6 +1676,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
                       <strong>{lead.name} · {lead.stage_label}</strong>
                       <span>{lead.closed ? (lead.confirmed_result === "paid" ? "Подтверждённый результат: оплата получена" : "Сделка закрыта без покупки") : `Следующий шаг: ${lead.next_action || "не задан"}${lead.overdue ? " (просрочен)" : ""}`}</span>
                       {lead.imported_history ? <small>{lead.imported_history}</small> : null}
+                      {lead.ai_draft ? <small>{lead.ai_draft} (не отправлен клиенту)</small> : null}
                       <small>{lead.channel || "канал не указан"} · {lead.owner ? `ведёт ${lead.owner}` : "ответственный не назначен"}{lead.handoff_open ? " · нужен человек" : ""}{lead.notes?.length ? ` · заметка: ${lead.notes[lead.notes.length - 1]}` : ""}</small>
                     </article>) : <p className="empty-state">Обращений и сделок по этому клиенту пока нет.</p>}
                   </div>
@@ -1741,6 +1768,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         {operationResult ? <details className="technical-inline"><summary>Технические детали последнего действия</summary><pre>{JSON.stringify(operationResult, null, 2)}</pre></details> : null}
       </section>
 
+      <PublicationCalendarWorkspace key={`publication:${data.tenant_id}:${data.business_id}`} baseApi={baseApi} apiKey={apiKey} tenantId={data.tenant_id} businessId={data.business_id} getJson={getJson} />
       <EventLandingWorkspace key={`${data.tenant_id}:${data.business_id}`} apiBase={baseApi} tenantId={data.tenant_id} businessId={data.business_id} apiKey={apiKey} getJson={getJson} postJson={postJson} />
       </div>
 
@@ -1809,8 +1837,12 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       {/* Late analytics must not move forms while a customer is interacting with them. */}
       <div className="route-group" data-route="ai" style={routeStyle("ai")}>
       <BusinessIntelligencePanel
-        key={data.business_id}
+        key={`${data.tenant_id}:${data.business_id}:${data.user_id}`}
         enabled={Boolean(apiKey)}
+        marketObservation={{ tenantId: data.tenant_id, businessId: data.business_id, sessionKey: apiKey,
+          onObserve: (body, key) => postJson(`${discoveryUrl}/public-market-observations`, body, { ...authHeaders, "X-Idempotency-Key": key }),
+          onQualify: body => postJson(`${discoveryUrl}/public-market-candidates`, body, authHeaders),
+          onListCandidates: () => getJson(`${discoveryUrl}/public-market-candidates`, authHeaders) }}
         initialGoal={GOALS.find((goal) => goal.value === profile.goal)?.title || "Улучшить результаты бизнеса"}
         onLoad={loadBusinessIntelligence}
         onRunGoal={runAdvisoryGoal}

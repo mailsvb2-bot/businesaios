@@ -127,38 +127,7 @@ def __dir__() -> list[str]:
 
 
 def _install_compat_aliases() -> None:
-    sys_module = importlib.import_module("sys")
-    module_type = importlib.import_module("types").ModuleType
-    package = sys_module.modules[__name__]
-
-    def _build_alias_module(qualified_name: str, target_module_name: str):
-        module = module_type(qualified_name)
-        module.__file__ = f"<compat-alias {qualified_name}>"
-        module.__package__ = __name__
-
-        def _load_target():
-            target = importlib.import_module(target_module_name)
-            sys_module.modules[qualified_name] = target
-            object.__setattr__(package, qualified_name.rsplit(".", 1)[-1], target)
-            return target
-
-        def __getattr__(name: str) -> Any:
-            return getattr(_load_target(), name)
-
-        def __dir__():
-            return sorted(set(dir(_load_target())))
-
-        module.__getattr__ = __getattr__  # type: ignore[attr-defined]
-        module.__dir__ = __dir__  # type: ignore[attr-defined]
-        return module
-
-    for alias_name, target_module_name in _COMPAT_ALIAS_MAP.items():
-        qualified_name = f"{__name__}.{alias_name}"
-        existing = sys_module.modules.get(qualified_name)
-        if existing is None:
-            existing = _build_alias_module(qualified_name, target_module_name)
-            sys_module.modules[qualified_name] = existing
-        object.__setattr__(package, alias_name, existing)
+    _load_attr("shared.alias_modules", "install_lazy_module_aliases")(__name__, _COMPAT_ALIAS_MAP)
 
 
 _install_compat_aliases()

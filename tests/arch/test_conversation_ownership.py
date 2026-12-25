@@ -50,7 +50,14 @@ def test_conversation_lifecycle_owner_marker_is_unique() -> None:
 def test_conversation_owner_reuses_canonical_event_fact_mutation() -> None:
     source = (ROOT / OWNER).read_text(encoding="utf-8")
     assert "EventFactLifecycleWriter" in source
-    assert "BUSINESS_FACT_EVENT_TYPE" in source
+    assert "read_event_fact_rows(" in source
+    assert 'source_contract=("conversation_registry",' in source
+    assert "validate_source_across_entities=True" in source
+    assert "order_by_append=True" in source
+    import inspect
+
+    from application.ontology import read_event_fact_rows
+    assert "event_type=BUSINESS_FACT_EVENT_TYPE" in inspect.getsource(read_event_fact_rows)
     assert 'source="conversation_registry"' in source
     assert "CONVERSATION_SCHEMA_VERSION = 1" in source
 

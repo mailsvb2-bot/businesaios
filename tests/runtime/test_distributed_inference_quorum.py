@@ -13,3 +13,21 @@ def test_distributed_provider_supports_consensus_mode():
     ))
     assert response.provider_name == 'distributed_gpu_provider'
     assert response.raw_payload['node_id']
+
+
+def test_shared_response_builder_cannot_bypass_distributed_gates(monkeypatch):
+    import pytest
+
+    req = InferenceRequest('q-fail', 'test-model', 'guarded prompt', 64)
+    for owner, method, result, error in (
+        ('_selector', 'select', None, 'has no healthy nodes'),
+        ('_attestation_policy', 'allows', False, 'attestation failed'),
+        ('_verifier', 'verify', False, 'did not pass verification'),
+        ('_consensus', 'agrees', False, 'consensus self-check failed'),
+    ):
+        provider = DistributedGPUProvider()
+        monkeypatch.setattr(getattr(provider, owner), method, lambda *args, **kwargs: result)
+        with pytest.raises(RuntimeError, match=error):
+            provider.infer(req)
+        assert provider._meter.snapshot().requests == 0
+        assert provider._meter.snapshot().estimated_cost_usd == 0.0

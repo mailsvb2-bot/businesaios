@@ -11,6 +11,7 @@ pending reminders. This module itself sends nothing. Join URLs reuse
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import secrets
 from dataclasses import dataclass, field, replace
@@ -51,6 +52,7 @@ class PubEvent:
     business_id: str = ""
     creator: str = ""
     offer_revision: int = 0
+    schedule_revision: int = 0
 
     @property
     def offer_stamp(self) -> str:
@@ -79,6 +81,7 @@ class Registration:
 class Board:
     events: dict[str, PubEvent] = field(default_factory=dict)
     registrations: dict[str, Registration] = field(default_factory=dict)
+    sessions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
 def _dt(v: str | datetime) -> datetime:
@@ -91,6 +94,9 @@ def _dt(v: str | datetime) -> datetime:
 def _h(v: str) -> str:
     return hashlib.sha256(v.encode()).hexdigest()
 
+
+def verified_registration_subject(platform: str, business: str, account: str, user: str) -> str:
+    return f"{platform}:verified:" + _h(json.dumps([business, account, user], separators=(",", ":"), ensure_ascii=False))
 
 def provider_key(value: object | None, *, join_url: str | None) -> str:
     raw = str(value or "").strip().lower()
@@ -118,8 +124,19 @@ def replay(payloads: list[dict[str, Any]]) -> Board:
                 business_id=p.get("business_id") or "", creator=p.get("created_by_member_id") or "")
         elif ev and s == "pub_event_status":
             b.events[eid] = replace(ev, status=p["status"])
-        elif ev and s == "pub_event_join":
-            b.events[eid] = replace(ev, join_url=p["join_url"], provider_key=p["provider_key"])
+        elif ev and s in {"pub_event_join", "pub_event_sessions"}:
+            if ev.status == "cancelled" or p.get("business_id", ev.business_id) != ev.business_id or p.get("base_revision", ev.schedule_revision) != ev.schedule_revision:
+                continue
+            if s == "pub_event_sessions":
+                first, *_ = rows = list(p["sessions"])
+                b.sessions[eid] = rows
+                ev = replace(ev, starts_at=first["starts_at"])
+            else:
+                if b.sessions.get(eid):
+                    continue
+                first = p
+            b.events[eid] = replace(ev, join_url=first.get("join_url"), provider_key=first.get("provider_key") or "pending",
+                                    schedule_revision=ev.schedule_revision + 1)
         elif ev and s == "pub_event_offer" and ev.business_id == p.get("business_id"):
             b.events[eid] = replace(ev, offer_url=p["offer_url"], offer_revision=ev.offer_revision + 1)
         elif s == "pub_registration" and p["registration_id"] not in b.registrations:
@@ -178,7 +195,7 @@ def set_join_target(b: Board, event_id: str, join_url: str, provider: str | None
     if join is None:
         raise ValueError("join_url required")
     return {"step": "pub_event_join", "event_id": ev.event_id, "join_url": join,
-        "provider_key": provider_key(provider, join_url=join)}
+        "provider_key": provider_key(provider, join_url=join), "base_revision": ev.schedule_revision}
 
 
 def event_destination(value):
@@ -382,8 +399,12 @@ def automation_actor(members: list[dict[str, Any]], *, business_active: bool,
     return min(live, key=rank)
 
 
+def registration_email_matches(reg: Registration, email: str) -> bool:
+    return _h(str(email or "").strip().lower()) == reg.email_hash
+
+
 def attach_registration_to_customer(registry: Any, b: Board, registration_id: str, *, tenant_id: str, business_id: str,
-                                    email: str, actor: dict[str, Any] | None, phone: str | None = None,
+                                    email: str, actor: dict[str, Any] | None, phone: str | None = None, verified_customer_id: str | None = None,
                                     ) -> tuple[str | None, list[dict[str, Any]]]:
     """Project a registration into crm.CustomerRegistry (email identity = idempotency key).
 
@@ -395,13 +416,17 @@ def attach_registration_to_customer(registry: Any, b: Board, registration_id: st
     if reg is None or reg.status != "registered" or actor is None:
         return None, []
     mail = str(email or "").strip().lower()
-    if _h(mail) != reg.email_hash:
+    if not registration_email_matches(reg, mail):
         raise PermissionError("registration_email_mismatch")
-    rec = registry.ensure_customer_identity(tenant_id=tenant_id, business_id=business_id, channel="email",
-                                            external_subject=mail, display_name=reg.name or None)
-    cid = rec.customer.customer_id
+    if verified_customer_id:
+        # Private ingress already proved the current CRM owner; typed email is not identity proof.
+        cid = verified_customer_id
+    else:
+        rec = registry.ensure_customer_identity(tenant_id=tenant_id, business_id=business_id, channel="email",
+                                                external_subject=mail, display_name=reg.name or None)
+        cid = rec.customer.customer_id
     phone_linked = False
-    if phone:
+    if phone and not verified_customer_id:
         try:
             registry.attach_identity(tenant_id=tenant_id, business_id=business_id, customer_id=cid, channel="phone",
                                      external_subject=phone, display_name=reg.name or None)

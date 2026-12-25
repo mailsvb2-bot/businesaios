@@ -49,7 +49,7 @@ def test_export_observability_bundle_includes_segment_manifests(tmp_path) -> Non
     assert bundle["stores"]["decision"]["segments"][0]["filename"].startswith("decision_trace.jsonl")
 
 
-def test_file_backed_audit_logs_use_locking_without_leaving_lock_artifacts(tmp_path) -> None:
+def test_file_backed_audit_logs_keep_stable_lock_inode(tmp_path) -> None:
     action_log = FileActionAuditLog(path=tmp_path / "action_audit_log.json")
     decision_log = FileDecisionAuditLog(path=tmp_path / "decision_audit_log.json")
 
@@ -58,8 +58,11 @@ def test_file_backed_audit_logs_use_locking_without_leaving_lock_artifacts(tmp_p
 
     assert action_log.path.exists()
     assert decision_log.path.exists()
-    assert not action_log.path.with_suffix(action_log.path.suffix + ".lock").exists()
-    assert not decision_log.path.with_suffix(decision_log.path.suffix + ".lock").exists()
+    lock = action_log.path.with_suffix(action_log.path.suffix + ".lock")
+    inode = lock.stat().st_ino
+    action_log.record({"tenant_id": "tenant-a", "action_id": "a-2", "action_type": "launch", "status": "ok"})
+    assert lock.stat().st_ino == inode
+    assert decision_log.path.with_suffix(decision_log.path.suffix + ".lock").exists()
 
 
 def test_persistent_incident_signal_store_rotates_and_exports_segments(tmp_path) -> None:
@@ -75,4 +78,4 @@ def test_persistent_incident_signal_store_rotates_and_exports_segments(tmp_path)
 
     assert bundle["stores"]["incidents"]["backend"] == "PersistentIncidentSignalStore"
     assert len(bundle["stores"]["incidents"]["segments"]) >= 2
-    assert not store.path.with_suffix(store.path.suffix + ".lock").exists()
+    assert store.path.with_suffix(store.path.suffix + ".lock").exists()

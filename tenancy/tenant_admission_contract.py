@@ -1,24 +1,18 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Mapping, Protocol
+from datetime import UTC, datetime
+from typing import Protocol
 
 from core.tenancy.normalization import require_tenant_id
-
+from shared.types import require_nonempty_text as normalize_text
 
 CANON_TENANT_ADMISSION_CONTRACT = True
 
 
 def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def normalize_text(value: object, *, field_name: str) -> str:
-    text = str(value or '').strip()
-    if not text:
-        raise ValueError(f'{field_name} is required')
-    return text
+    return datetime.now(UTC)
 
 
 @dataclass(frozen=True)

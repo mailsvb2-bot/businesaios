@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -30,7 +31,6 @@ from security.secret_contract import (
     utc_now,
 )
 from security.secret_vault_backend import SecretEnvelope
-
 
 CANON_SECRET_VAULT = True
 
@@ -114,7 +114,7 @@ def encrypt_secret_payload(
     if policy.algorithm is EncryptionAlgorithm.SEALED_BOX_V1:
         nonce = secrets.token_bytes(16)
         aad = hashlib.sha256(
-            f"{ref.key()}|{encryption_key_id}".encode("utf-8")
+            f"{ref.key()}|{encryption_key_id}".encode()
         ).digest()
         keystream = _expand_secret_keystream(
             _derive_secret_key(key.secret_bytes, b"enc"),
@@ -156,7 +156,7 @@ def decrypt_secret_payload(
         mac = payload[16:48]
         body = payload[48:]
         aad = hashlib.sha256(
-            f"{ref.key()}|{encryption_key_id}".encode("utf-8")
+            f"{ref.key()}|{encryption_key_id}".encode()
         ).digest()
         expected_mac = hmac.new(
             _derive_secret_key(key.secret_bytes, b"mac"),
@@ -271,6 +271,63 @@ def _deserialize_secret_record(payload: dict[str, object]) -> SecretRecord:
 
 
 class SecretVault(ABC):
+    _SEALED_BOX_MAGIC = b"SB1:"
+    _policy: EncryptionPolicy
+    _key_provider: KeyProvider
+
+    def seed_plaintext(
+        self,
+        *,
+        ref: SecretRef,
+        plaintext: str | bytes,
+        source: SecretSource = SecretSource.MEMORY,
+        metadata: dict[str, str] | None = None,
+    ) -> SecretRecord:
+        data = (
+            plaintext.encode("utf-8")
+            if isinstance(plaintext, str)
+            else bytes(plaintext)
+        )
+        placeholder = SecretRecord(
+            ref=ref,
+            ciphertext=b"pending",
+            source=source,
+            metadata=dict(metadata or {}),
+        )
+        return self.put(placeholder, plaintext=data)
+
+    def _encrypt(
+        self,
+        plaintext: bytes,
+        *,
+        ref: SecretRef,
+        encryption_key_id: str,
+    ) -> bytes:
+        return encrypt_secret_payload(
+            plaintext=plaintext,
+            ref=ref,
+            encryption_key_id=encryption_key_id,
+            key_provider=self._key_provider,
+            policy=self._policy,
+            sealed_box_magic=self._SEALED_BOX_MAGIC,
+        )
+
+    def _decrypt(
+        self,
+        ciphertext: bytes,
+        *,
+        ref: SecretRef,
+        encryption_key_id: str,
+    ) -> bytes:
+        return decrypt_secret_payload(
+            ciphertext=ciphertext,
+            ref=ref,
+            encryption_key_id=encryption_key_id,
+            key_provider=self._key_provider,
+            policy=self._policy,
+            sealed_box_magic=self._SEALED_BOX_MAGIC,
+        )
+
     @abstractmethod
     def put(
         self,
@@ -297,7 +354,6 @@ class SecretVault(ABC):
 
 
 class InMemorySecretVault(SecretVault):
-    _SEALED_BOX_MAGIC = b"SB1:"
 
     def __init__(
         self,
@@ -384,27 +440,6 @@ class InMemorySecretVault(SecretVault):
     def delete(self, ref: SecretRef) -> SecretRecord:
         return self.deactivate(ref)
 
-    def seed_plaintext(
-        self,
-        *,
-        ref: SecretRef,
-        plaintext: str | bytes,
-        source: SecretSource = SecretSource.MEMORY,
-        metadata: dict[str, str] | None = None,
-    ) -> SecretRecord:
-        data = (
-            plaintext.encode("utf-8")
-            if isinstance(plaintext, str)
-            else bytes(plaintext)
-        )
-        placeholder = SecretRecord(
-            ref=ref,
-            ciphertext=b"pending",
-            source=source,
-            metadata=dict(metadata or {}),
-        )
-        return self.put(placeholder, plaintext=data)
-
     def _encryption_key_id_for_record(
         self,
         record: SecretRecord,
@@ -417,38 +452,6 @@ class InMemorySecretVault(SecretVault):
         if key_id:
             return key_id
         return self._get_or_issue_key(ref).key_id
-
-    def _encrypt(
-        self,
-        plaintext: bytes,
-        *,
-        ref: SecretRef,
-        encryption_key_id: str,
-    ) -> bytes:
-        return encrypt_secret_payload(
-            plaintext=plaintext,
-            ref=ref,
-            encryption_key_id=encryption_key_id,
-            key_provider=self._key_provider,
-            policy=self._policy,
-            sealed_box_magic=self._SEALED_BOX_MAGIC,
-        )
-
-    def _decrypt(
-        self,
-        ciphertext: bytes,
-        *,
-        ref: SecretRef,
-        encryption_key_id: str,
-    ) -> bytes:
-        return decrypt_secret_payload(
-            ciphertext=ciphertext,
-            ref=ref,
-            encryption_key_id=encryption_key_id,
-            key_provider=self._key_provider,
-            policy=self._policy,
-            sealed_box_magic=self._SEALED_BOX_MAGIC,
-        )
 
     def _get_or_issue_key(self, ref: SecretRef):
         return _key_provider_for_ref(self._key_provider, ref)
@@ -559,10 +562,8 @@ class FileSecretVault(InMemorySecretVault):
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp, path)
-        try:
+        with contextlib.suppress(OSError):
             os.chmod(path, 0o600)
-        except OSError:
-            pass
         st = path.stat()
         self._disk_signature = (st.st_mtime_ns, st.st_size, st.st_ino)
 
@@ -596,7 +597,6 @@ class FileSecretVault(InMemorySecretVault):
 
 
 class SqliteSecretVault(SecretVault):
-    _SEALED_BOX_MAGIC = InMemorySecretVault._SEALED_BOX_MAGIC
 
     def __init__(
         self,
@@ -685,61 +685,8 @@ class SqliteSecretVault(SecretVault):
     def delete(self, ref: SecretRef) -> SecretRecord:
         return self._backend.soft_delete(ref).record
 
-    def seed_plaintext(
-        self,
-        *,
-        ref: SecretRef,
-        plaintext: str | bytes,
-        source: SecretSource = SecretSource.MEMORY,
-        metadata: dict[str, str] | None = None,
-    ) -> SecretRecord:
-        data = (
-            plaintext.encode("utf-8")
-            if isinstance(plaintext, str)
-            else bytes(plaintext)
-        )
-        placeholder = SecretRecord(
-            ref=ref,
-            ciphertext=b"pending",
-            source=source,
-            metadata=dict(metadata or {}),
-        )
-        return self.put(placeholder, plaintext=data)
-
     def _resolve_encryption_key(self, ref: SecretRef):
         return _key_provider_for_ref(self._key_provider, ref)
-
-    def _encrypt(
-        self,
-        plaintext: bytes,
-        *,
-        ref: SecretRef,
-        encryption_key_id: str,
-    ) -> bytes:
-        return encrypt_secret_payload(
-            plaintext=plaintext,
-            ref=ref,
-            encryption_key_id=encryption_key_id,
-            key_provider=self._key_provider,
-            policy=self._policy,
-            sealed_box_magic=self._SEALED_BOX_MAGIC,
-        )
-
-    def _decrypt(
-        self,
-        ciphertext: bytes,
-        *,
-        ref: SecretRef,
-        encryption_key_id: str,
-    ) -> bytes:
-        return decrypt_secret_payload(
-            ciphertext=ciphertext,
-            ref=ref,
-            encryption_key_id=encryption_key_id,
-            key_provider=self._key_provider,
-            policy=self._policy,
-            sealed_box_magic=self._SEALED_BOX_MAGIC,
-        )
 
 
 def secret_vault_sqlite_path() -> Path:

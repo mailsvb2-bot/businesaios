@@ -52,4 +52,5 @@ def test_every_unhealthy_capability_blocks_or_routes_to_an_explicit_fallback(tmp
             assert planning.get("allowed") is False
             assert planning.get("reason")
         cases += 1
-    assert cases == 46
+    assert cases == 47
+    assert "discard_experiment_draft@v1" in known_action_types()

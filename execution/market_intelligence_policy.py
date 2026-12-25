@@ -12,7 +12,6 @@ from execution.market_intelligence_models import MarketIntelligenceIngestionRequ
 
 CANON_MARKET_INTELLIGENCE_POLICY = True
 
-
 _ALLOWED_PROVIDERS: dict[str, tuple[str, ...]] = {
     'marketplace': ('amazon', 'ebay', 'etsy', 'aliexpress', 'wildberries', 'ozon', 'shopify_store', 'woocommerce_store'),
     'ads_library': ('facebook_ad_library', 'tiktok_ads_library', 'google_ads_preview', 'linkedin_ads_library', 'pinterest_ads_library'),

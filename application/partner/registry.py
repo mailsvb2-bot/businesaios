@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import time
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter
+from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms
 from application.organization.projector import OrganizationProjector
 from application.partner.growth_advisory import PartnerFitAssessment, PartnerOpportunity
 from application.partner.projector import PARTNER_ARCHIVED, PARTNER_CREATED, PartnerProjector
@@ -26,9 +25,7 @@ class PartnerRegistry:
             namespace="partner_fact", source="partner_registry", id_prefix="partner",
         )
 
-    @staticmethod
-    def _time(value: int | None) -> int:
-        return int(time.time() * 1000) if value is None else max(0, int(value))
+    _time = staticmethod(clamp_event_fact_time_ms)
 
     def _validate_party(self, *, tenant_id: str, business_id: str, party_kind: PartnerPartyKind, party_id: str) -> str:
         if party_kind is PartnerPartyKind.PERSON:

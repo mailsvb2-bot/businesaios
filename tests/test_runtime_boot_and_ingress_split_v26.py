@@ -4,7 +4,9 @@ from pathlib import Path
 def test_system_builder_uses_split_helpers_v26():
     text = Path("bootstrap/system_builder.py").read_text(encoding="utf-8")
     assert "run_product_preflight" in text
-    assert "wire_ads_stack" in text
+    assert "build_runtime_services(" in text
+    runtime_services = Path("runtime/boot/system_builder_parts/runtime_services.py").read_text(encoding="utf-8")
+    assert "wire_ads_stack_safely(" in runtime_services
 
 
 def test_update_processor_uses_split_helpers_v26():

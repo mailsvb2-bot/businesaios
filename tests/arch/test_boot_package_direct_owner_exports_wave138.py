@@ -34,3 +34,23 @@ def test_sovereign_bootstrap_keeps_owner_imports_internal() -> None:
     assert 'from runtime.bootstrap.process_bootstrap import run_process_bootstrap' in text
     prefix = text.split('def _process_bootstrap_owner():', 1)[0]
     assert 'from runtime.bootstrap.process_bootstrap import run_process_bootstrap' not in prefix
+
+
+def test_fresh_boot_alias_resolves_on_first_access_to_same_owner() -> None:
+    import subprocess
+    import sys
+
+    subprocess.run([sys.executable, '-c', '''
+import importlib
+import sys
+import boot
+assert "bootstrap.runtime_boot_manifest" not in sys.modules
+alias = importlib.import_module("boot.runtime_boot_manifest")
+assert "bootstrap.runtime_boot_manifest" not in sys.modules
+manifest = alias.RUNTIME_BOOT_MANIFEST
+owner = importlib.import_module("bootstrap.runtime_boot_manifest")
+assert manifest is owner.RUNTIME_BOOT_MANIFEST
+assert importlib.import_module("boot.runtime_boot_manifest") is owner
+assert boot.runtime_boot_manifest is owner
+assert importlib.import_module("boot.public_api") is boot
+'''], check=True, timeout=30)

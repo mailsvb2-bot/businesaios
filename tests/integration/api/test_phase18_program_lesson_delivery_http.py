@@ -38,6 +38,10 @@ from security.secret_vault import InMemorySecretVault
     ("telegram", "telegram_bot", "chat_id", "text"),
     ("vk", "vk_messaging", "peer_id", "message"),
     ("max", "max_messaging", "user_id", "text"),
+    ("line", "line_messaging", "to", "text"),
+    ("viber", "viber_messaging", "receiver", "text"),
+    ("instagram", "instagram_messaging", "recipient_id", "text"),
+    ("messenger", "messenger_messaging", "recipient_id", "text"),
 ])
 @pytest.mark.parametrize("kind", ["link", "video", "image", "document", "audio", "task", "mixed"])
 def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
@@ -182,8 +186,10 @@ def test_real_owner_http_program_to_provider_acceptance_is_durable_and_isolated(
         assert client.post(rec_path, headers=owner, json={"channel": channel}).json()["status"] == "approval_lookup_unconfirmed"
         # Obtain the real persisted request shape, not a SimpleNamespace with a
         # non-existent subject_fingerprint property. The guard performs no send.
-        payload = {target: plan["recipient"], message: plan["text"],
-                   "_approval": {"decision_id": decision_id, "execution_id": "program-exec-1"}}
+        from runtime.business_autonomy.provider_payload_normalizers import ProviderPayloadNormalizers
+        payload = ProviderPayloadNormalizers().normalize_outbound(provider=provider_map()[provider],
+            operation="message_send", payload={target: plan["recipient"], message: plan["text"]})
+        payload["_approval"] = {"decision_id": decision_id, "execution_id": "program-exec-1"}
         completion_context = {"program_lesson": {
             "program_id": program["id"], "enrollment_id": enrollment["id"], "lesson_position": 1,
             "channel": channel, "recipient": plan["recipient"],

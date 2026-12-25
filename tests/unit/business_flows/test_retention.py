@@ -159,3 +159,64 @@ def test_registered_business_owner_journey_requires_authorized_scope_even_in_leg
         out, text = run(op=op, business_id="b1", user_id="outsider")
         assert not out["ok"] and "Нет доступа" in text
         assert "Деньги и путь клиента" not in text
+
+
+def test_paid_reactivation_owner_path_uses_scoped_evidence_and_excludes_recent_activity(flow):
+    """A first payer at 30 days is eligible even without any booking; no speculative message."""
+    def put(kind, when, **p):
+        flow.store.events.append({"tenant_id": "t1", "user_id": "u1", "event_type": kind,
+                                  "timestamp_ms": when, "payload": {"business_id": "b1", **p}})
+
+    def pay(cid, pid, days, business="b1"):
+        put("business_admin@v1", NOW - days * DAY, business_id=business, step="payment_recorded",
+            customer_id=cid, payment_id=pid, offering="Курс", amount_minor=1000, currency="RUB", reference=pid)
+
+    pay("first", "p1", 31)
+    pay("repeat", "p2", 100)
+    pay("repeat", "p3", 91)
+    pay("not-yet", "p4", 31)
+    pay("not-yet", "p5", 32)
+    pay("refunded", "p6", 100)
+    put("business_admin@v1", NOW - 99 * DAY, step="payment_refunded", payment_id="p6",
+        refund_id="r6", amount_minor=1000)
+    pay("recent-contact", "p7", 100)
+    put("sales_pipeline@v1", NOW - DAY, step="lead_inbound", lead_id="lc", customer_id="recent-contact",
+        source="telegram", dedupe_key="m1", name="recent")
+    pay("archive", "p8", 100)
+    put("business_admin@v1", NOW - DAY, step="customer_archived", customer_id="archive")
+    pay("other", "p9", 100, business="b2")
+    pay("future", "p10", -1)
+    sales = partial(flow.run, partial(handle_sales_pipeline, now_ms=NOW), business_id="b1")
+    _, screen = sales(op="retention")
+    assert "• first — оплат с ненулевым остатком: 1" in screen
+    assert "• repeat — оплат с ненулевым остатком: 2" in screen
+    assert all(f"• {cid} " not in screen for cid in
+               ("not-yet", "refunded", "recent-contact", "archive", "other", "future"))
+    code = [row for row in screen.splitlines() if row.startswith("• first ")][0].split("/reactivate ")[1]
+    n = len(flow.store.events)
+    _, reply = sales(op="reactivate", arg=code)
+    assert "Сообщение не отправлено" in reply
+    assert len(flow.store.events) == n + 1
+    assert flow.store.events[-1]["payload"]["source"] == "reactivation:one_time_customer"
+    assert flow.store.events[-1]["payload"]["customer_id"] == "first"
+    assert "уже есть" in sales(op="reactivate", arg=code)[1]
+    assert len(flow.store.events) == n + 1
+    # Fresh contact revokes even the previously displayed approval code.
+    put("sales_pipeline@v1", NOW - 1000, step="lead_inbound", lead_id="f1", customer_id="first",
+        source="telegram", dedupe_key="m2", name="first")
+    assert "больше не подходит" in sales(op="reactivate", arg=code)[1]
+
+
+def test_paid_review_code_expires_when_cohort_changes_without_creating_second_cycle():
+    import pytest
+    from application.business_flows.sales import State
+
+    rows = [(NOW - 30 * DAY, {"step": "payment_recorded", "payment_id": "p", "offering": "x",
+                            "amount_minor": 1000, "currency": "RUB", "reference": "p", "customer_id": "c"})]
+    early = rt.commercial_candidates({}, rows, [], now_ms=NOW, inactive_days=45)[0]
+    later = rt.commercial_candidates({}, rows, [], now_ms=NOW + 60 * DAY, inactive_days=45)[0]
+    scope = {"tenant_id": "t1", "business_id": "b1"}
+    assert early.cohort == "one_time_customer" and later.cohort == "inactive_customer"
+    assert rt.lead_id_for(early) == rt.lead_id_for(later)
+    with pytest.raises(ValueError, match="больше не подходит"):
+        rt.prepare(State(), [later], rt.candidate_code(early, **scope), **scope)

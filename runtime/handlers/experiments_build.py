@@ -5,12 +5,14 @@ from collections.abc import Mapping
 
 from runtime.experiments import (
     ACTION_CREATE_EXPERIMENT_V1,
+    ACTION_DISCARD_EXPERIMENT_DRAFT_V1,
     Experiment,
     ExperimentPlanBuilder,
     MetricDirection,
     VariantRole,
     build_experiment,
     build_experiments_service,
+    plan_fingerprint,
     validate_prefixed_id,
 )
 
@@ -32,7 +34,7 @@ def _experiment_id(*, payload: Mapping[str, object], tenant_id: str, business_id
     supplied = str(payload.get("experiment_id") or "").strip()
     if supplied:
         return validate_prefixed_id(supplied, "exp")
-    digest = hashlib.sha256(f"{tenant_id}:{business_id}:{decision_id}".encode("utf-8")).hexdigest()[:32]
+    digest = hashlib.sha256(f"{tenant_id}:{business_id}:{decision_id}".encode()).hexdigest()[:32]
     return f"exp_{digest}"
 
 
@@ -79,11 +81,19 @@ def handle_create_experiment(payload: dict, effects, env, *, event_store):
     if env is None or getattr(env, "decision", None) is None:
         raise RuntimeError("CREATE_EXPERIMENT_DECISION_ENVELOPE_REQUIRED")
     decision = env.decision
-    if str(getattr(decision, "action", "") or "") != ACTION_CREATE_EXPERIMENT_V1:
+    action = str(getattr(decision, "action", "") or "")
+    discard = action == ACTION_DISCARD_EXPERIMENT_DRAFT_V1
+    if action not in {ACTION_CREATE_EXPERIMENT_V1, ACTION_DISCARD_EXPERIMENT_DRAFT_V1}:
         raise RuntimeError("CREATE_EXPERIMENT_ACTION_MISMATCH")
     body = dict(payload or {})
     tenant_id = _required(body, "tenant_id")
     business_id = _required(body, "business_id")
+    draft_only = body.get("draft_only") is True
+    if discard or draft_only or getattr(decision, "policy_id", "") == "authenticated-api-command@v1":
+        from application.decisioning.authenticated_command import authorize_authenticated_command
+
+        if body != decision.payload or not authorize_authenticated_command(decision, event_store=event_store):
+            raise PermissionError("EXPERIMENT_DRAFT_OWNER_REQUIRED")
     contract_value = getattr(decision, "contract_v2", None)
     contract = dict(contract_value) if isinstance(contract_value, Mapping) else {}
     contract_business_id = str(contract.get("business_id") or "").strip()
@@ -93,6 +103,11 @@ def handle_create_experiment(payload: dict, effects, env, *, event_store):
     if not decision_id:
         raise RuntimeError("CREATE_EXPERIMENT_DECISION_ID_REQUIRED")
     correlation_id = str(getattr(decision, "correlation_id", "") or "").strip()
+    service = build_experiments_service(event_store=event_store, tenant_id=tenant_id, business_id=business_id)
+    if discard:
+        active = service.discard_draft(body["experiment_id"], receipt={"actor_id": body["actor_id"],
+            "expected_plan_fingerprint": body["expected_plan_fingerprint"],"decision_id": decision_id,"correlation_id": correlation_id})
+        return _verified_plan(active, decision_id, correlation_id, True)
     metadata = {str(k): str(v) for k, v in dict(body.get("metadata") or {}).items()}
     metadata.update(
         decision_id=decision_id,
@@ -108,7 +123,7 @@ def handle_create_experiment(payload: dict, effects, env, *, event_store):
         hypothesis=_required(body, "hypothesis"),
         subject_key=str(body["subject_key"]).strip() if "subject_key" in body else "customer",
         audience_key=str(body["audience_key"]).strip() if "audience_key" in body else "all",
-        owner=str(body["owner"]).strip()
+        owner=str(body["actor_id"]) if draft_only else str(body["owner"]).strip()
         if "owner" in body
         else str(getattr(decision, "issuer_id", "") or "system").strip(),
         variant_definitions=_variants(body),
@@ -118,12 +133,13 @@ def handle_create_experiment(payload: dict, effects, env, *, event_store):
         overlap_keys=[str(item) for item in body.get("overlap_keys", [])],
         metadata=metadata,
     )
-    service = build_experiments_service(
-        event_store=event_store, tenant_id=tenant_id, business_id=business_id
-    )
-    active = service.register_experiment(plan)
+    return _verified_plan(service.register_experiment(plan, activate=not draft_only), decision_id, correlation_id, draft_only)
+
+
+def _verified_plan(active, decision_id, correlation_id, draft_only):
     return {
         "ok": True,
+        **({"plan_fingerprint": plan_fingerprint(active)} if draft_only else {}),
         "status": "verified",
         "experiment_id": active.experiment_id,
         "experiment_status": active.status.value,

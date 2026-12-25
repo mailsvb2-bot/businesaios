@@ -657,3 +657,65 @@ def test_event_video_owner_preview_replacement_and_scope(flow):
     for value in ("/internal/video", "https://user:pass@example.org/v", "http://example.org", "https://example.org/ bad"):
         _route(flow, "/event_asset e1 | warmup | k1 | video | " + value)
         assert value not in _route(flow, preview)
+
+
+@pytest.mark.parametrize('channel', ['telegram', 'vk', 'max'])
+def test_registration_recovers_crm_after_transient_failure_without_claiming_another_email(flow, channel):
+    calls = []
+    def crm(**kw):
+        calls.append(kw)
+        return {'ok': False, 'reason': 'crm_unavailable'} if len(calls) == 1 else {'ok': True, 'customer_id': 'cus_recovered'}
+    flow.effects.ensure_customer_identity = crm
+    _run(flow, 'pub_create', 'Вебинар | 2027-02-01 19:00 | Europe/Moscow')
+    slug = _slug(flow)
+    def command(uid, email):
+        return flow.run(partial(handle_event_series, now_ms=NOW), user_id=uid, channel=channel,
+                        op='pub_register', arg=f'{slug} | Анна | {email}')[1]
+    assert 'crm_unavailable' in command('guest', 'anna@example.com')
+    assert len(calls) == 1
+    command('guest', 'other@example.com')
+    command('stranger', 'anna@example.com')
+    assert len(calls) == 1
+    assert 'Клиент привязан' in command('guest', 'ANNA@example.com')
+    assert len(_facts(flow, 'pub_registration')) == len(_facts(flow, 'pub_registration_customer')) == 1
+    assert calls[-1]['external_subject'] == 'anna@example.com'
+    assert 'уже зарегистрированы' in command('guest', 'anna@example.com')
+    assert len(calls) == 2
+    text = flow.run(partial(handle_event_series, now_ms=NOW), user_id='guest', channel=channel,
+                    op='pub_links', arg=slug)[1]
+    assert '/event_verify ecv_' in text
+
+
+def test_registration_persists_before_ack_and_recovers_unrecorded_customer_projection(flow):
+    calls = []
+    flow.effects.ensure_customer_identity = lambda **kw: calls.append(kw) or {'ok': True, 'customer_id': 'same_cus'}
+    _run(flow, 'pub_create', 'Вебинар | 2027-02-01 19:00 | Europe/Moscow')
+    slug = _slug(flow)
+    orig_send, orig_record = flow.effects.send_message, flow.effects.track_event
+    def no_ack(**kw):
+        flow.effects.sent.append(kw)
+        return {'ok': False, 'reason': 'transport_unknown'}
+    def fail_projection(**kw):
+        return {'ok': False} if kw['payload']['step'] == 'pub_registration_customer' else orig_record(**kw)
+    flow.effects.send_message, flow.effects.track_event = no_ack, fail_projection
+    result, _ = flow.run(partial(handle_event_series, now_ms=NOW), user_id='guest', op='pub_register',
+                         arg=f'{slug} | Анна | anna@example.org')
+    assert len(_facts(flow, 'pub_registration')) == 1 and not _facts(flow, 'pub_registration_customer')
+    assert not result['ok'] and len(calls) == 1
+    flow.effects.send_message, flow.effects.track_event = orig_send, orig_record
+    assert 'Клиент привязан' in flow.run(partial(handle_event_series, now_ms=NOW), user_id='guest', op='pub_register',
+                                         arg=f'{slug} | Анна | anna@example.org')[1]
+    assert len(_facts(flow, 'pub_registration')) == len(_facts(flow, 'pub_registration_customer')) == 1
+    assert len(calls) == 2 and calls[0]['external_subject'] == calls[1]['external_subject']
+
+
+def test_registration_does_not_confirm_when_store_returns_ok_without_readback(flow):
+    calls = []
+    flow.effects.ensure_customer_identity = lambda **kw: calls.append(kw) or {'ok': True, 'customer_id': 'cus'}
+    _run(flow, 'pub_create', 'Вебинар | 2027-02-01 19:00 | Europe/Moscow')
+    slug = _slug(flow)
+    flow.effects.track_event = lambda **kw: {'ok': True}
+    result, text = flow.run(partial(handle_event_series, now_ms=NOW), user_id='guest', op='pub_register',
+                            arg=f'{slug} | Анна | anna@example.org')
+    assert not result['ok'] and 'не сохранена' in text and not calls
+    assert not _facts(flow, 'pub_registration')

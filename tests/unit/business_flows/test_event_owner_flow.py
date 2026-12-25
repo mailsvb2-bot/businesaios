@@ -60,3 +60,22 @@ def test_sessions_helpers():
         of.select_for_join(ss, position=3, now=NOW)
     f.append(of.set_session_join(f, eid, 2, "https://telemost.yandex.ru/j/2"))
     assert of.sessions_of(f, eid)[1]["provider_key"] == "yandex_telemost"
+
+
+
+def test_owner_schedule_rejects_overlaps_ambiguous_time_and_historical_removal():
+    facts = of.create_and_publish(title="Вебинар", starts_at=NOW+timedelta(days=10), timezone_name="Europe/Berlin",
+        now=NOW, connections=[], notify=False)
+    event = pe.replay(facts).events[facts[0]["event_id"]]
+    with pytest.raises(ValueError, match="Неоднозначное"):
+        of.schedule_editor(facts, event, "pub_session_set", "0 | 1 | 2026-10-25 02:30 | 60 | https://example.org/a", now=NOW)
+    _, edit = of.schedule_editor(facts, event, "pub_session_set", "0 | 1 | 2026-11-02 20:00 | 60 | https://example.org/a", now=NOW)
+    facts.append(edit)
+    event = pe.replay(facts).events[event.event_id]
+    with pytest.raises(ValueError, match="пересекаются"):
+        of.schedule_editor(facts, event, "pub_session_set", "1 | 2 | 2026-11-02 20:30 | 60 | https://example.org/b", now=NOW)
+    _, second = of.schedule_editor(facts, event, "pub_session_set", "1 | 2 | 2026-11-03 20:00 | 60 | https://example.org/b", now=NOW)
+    facts.append(second)
+    event = pe.replay(facts).events[event.event_id]
+    with pytest.raises(ValueError, match="Начавшуюся"):
+        of.schedule_editor(facts, event, "pub_session_remove", "2 | 1", now=datetime(2026, 11, 3, 10, tzinfo=UTC))

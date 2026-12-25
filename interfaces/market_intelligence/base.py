@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, make_dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from contracts.platforms.market_intelligence_contract import (
@@ -10,6 +10,7 @@ from contracts.platforms.market_intelligence_contract import (
     MarketIntelligenceTarget,
 )
 from contracts.platforms.market_intelligence_provider_catalog import FAMILY_OPERATIONS as _OPERATION_MAP
+from contracts.platforms.market_intelligence_provider_catalog import PROVIDER_FAMILY_MAP
 from interfaces.common.auth_session import AuthSession
 from interfaces.common.base_connector import BaseConnector
 from interfaces.common.connector_capabilities import ConnectorCapabilities
@@ -468,3 +469,22 @@ class MarketIntelConnectorBase(BaseConnector):
 
 
 __all__ = ['CANON_MARKET_INTELLIGENCE_BASE', 'MarketIntelConnectorBase', 'ProviderClientProtocol']
+
+def market_family_connector_type(name: str, family: str, *, module: str):
+    """Build the public named dataclass from the single family contract."""
+    if family not in _OPERATION_MAP:
+        raise ValueError(f"unknown market intelligence family: {family}")
+    result = make_dataclass(name, [("source_family", "str", family)], bases=(MarketIntelConnectorBase,))
+    result.__module__ = module
+    return result
+
+
+def market_connector_type(name: str, provider: str, family_type, *, module: str, provider_key: str | None = None):
+    """Keep constructor and import identity while deriving all provider defaults from one key."""
+    if PROVIDER_FAMILY_MAP[provider] != family_type.__dataclass_fields__["source_family"].default:
+        raise ValueError(f"provider/family mismatch: {provider}")
+    fields = [("connector_name", "str", provider), ("connector_id", "str", provider),
+              ("provider_key", "str", provider_key or provider)]
+    result = make_dataclass(name, [*fields, ("version", "str", "v1")], bases=(family_type,))
+    result.__module__ = module
+    return result

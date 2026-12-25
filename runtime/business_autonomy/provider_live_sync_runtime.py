@@ -22,7 +22,7 @@ from runtime.business_autonomy.provider_retry_policy import ProviderRetryPolicy
 from runtime.business_autonomy.provider_runtime_audit import ProviderRuntimeAuditRecorder
 from runtime.business_autonomy.provider_runtime_export_bridge import ProviderRuntimeExportBridge
 from runtime.business_autonomy.provider_runtime_observability import ProviderRuntimeObservability
-from runtime.business_autonomy.provider_runtime_write_guard import ProviderRuntimeWriteGuard
+from runtime.business_autonomy.provider_runtime_write_guard import ProviderRuntimeWriteGuard, validate_delivery_context
 from runtime.business_autonomy.provider_sync_history import ProviderSyncHistory
 from runtime.business_autonomy.provider_sync_runtime import ProviderSyncRuntimePlanner
 from runtime.business_autonomy.provider_transport_bindings import ProviderTransportBindings
@@ -144,24 +144,9 @@ class ProviderLiveSyncRuntime:
                 'retry_after_seconds': quota.retry_after_seconds, 'source': 'connectors.platform.connector_quota_guard'}
             if not quota.allowed:
                 return finish('connector_quota_exceeded', metadata={**base_metadata, 'connector_quota': quota_evidence})
-        for kind in ('event_campaign', 'booking_reminder', 'booking_notice'):
-            if kind not in (_approval_completion_context or {}):
-                continue
-            from application.business_flows.bookings import validate_approved_reminder
-            from application.business_flows.event_consent import validate_approved_campaign
-            try:
-                validator = validate_approved_campaign if kind == 'event_campaign' else validate_approved_reminder
-                validator(self.customer_event_store, tenant_id, business_id, provider.provider_key, caller_payload, _approval_completion_context[kind],
-                    **({'notice': kind == 'booking_notice'} if kind.startswith('booking_') else {}))
-            except RuntimeError:
-                return finish(kind+'_blocked', metadata={'parsed_response': {'delivery_state': 'not_attempted'}, **guard})
-        if "program_lesson" in (_approval_completion_context or {}):
-            from application.commerce.phase18_program_lesson_delivery import validate_program_lesson_binding
-            try:
-                validate_program_lesson_binding(self.programs, tenant_id, business_id, provider.provider_key, caller_payload,
-                    _approval_completion_context["program_lesson"], (caller_payload.get("_approval") or {}).get("decision_id"))
-            except RuntimeError:
-                return finish("program_lesson_blocked", metadata={"parsed_response": {"delivery_state": "not_attempted"}, **guard})
+        if _approval_completion_context and (denied := validate_delivery_context(self.customer_event_store, self.programs, tenant_id, business_id, provider.provider_key,
+                caller_payload, _approval_completion_context, ("sales_followup", "event_campaign", "booking_reminder", "booking_notice", "program_lesson", "program_customer_reply", "event_participant_room"))):
+            return finish(denied[0], metadata={"parsed_response": {"delivery_state": "not_attempted"}, **guard})
         transport_started = perf_counter()
         try:
             transport_payload = {**caller_payload, '_allow_network': True, '_provider_write_approved': bool(write_guard_decision.allowed and write_guard_decision.is_write_operation), **({'_provider_queue_job_id': queue_job_id} if queue_job_id else {})}

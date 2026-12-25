@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
+from interfaces.market_intelligence.base import market_connector_type
 from interfaces.market_intelligence.newsletter_intelligence_family import NewsletterIntelligenceFamilyConnector
 
+MailchimpPublicConnector = market_connector_type("MailchimpPublicConnector", "mailchimp_public", NewsletterIntelligenceFamilyConnector, module=__name__, provider_key="mailchimp")
 
-@dataclass
-class MailchimpPublicConnector(NewsletterIntelligenceFamilyConnector):
-    connector_name: str = 'mailchimp_public'
-    connector_id: str = 'mailchimp_public'
-    provider_key: str = 'mailchimp'
-    version: str = 'v1'
-
-
-__all__ = ['MailchimpPublicConnector']
+__all__ = ["MailchimpPublicConnector"]

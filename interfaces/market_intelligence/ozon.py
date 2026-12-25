@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
+from interfaces.market_intelligence.base import market_connector_type
 from interfaces.market_intelligence.marketplace_family import MarketplaceFamilyConnector
 
+OzonConnector = market_connector_type("OzonConnector", "ozon", MarketplaceFamilyConnector, module=__name__)
 
-@dataclass
-class OzonConnector(MarketplaceFamilyConnector):
-    connector_name: str = 'ozon'
-    connector_id: str = 'ozon'
-    provider_key: str = 'ozon'
-    version: str = 'v1'
-
-
-__all__ = ['OzonConnector']
+__all__ = ["OzonConnector"]

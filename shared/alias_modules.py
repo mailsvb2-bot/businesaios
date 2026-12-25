@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import sys
+from collections.abc import Mapping
 from importlib import import_module
 from types import ModuleType
-from typing import Mapping
-import sys
 
 
 def _ensure_alias_module(*, package_name: str, module_name: str, doc_suffix: str) -> ModuleType:
@@ -67,3 +67,69 @@ def register_alias_modules(*, package_name: str, source_module: str, aliases: Ma
             }
         )
         setattr(package, module_basename, module)
+
+
+def install_lazy_module_aliases(package_name: str, aliases: Mapping[str, str]) -> None:
+    """Install only previously declared package aliases, resolving their canonical module on first access."""
+    package = sys.modules[package_name]
+
+    def build(qualified_name: str, target_name: str) -> ModuleType:
+        module = ModuleType(qualified_name)
+        module.__file__ = f"<compat-alias {qualified_name}>"
+        module.__package__ = package_name
+
+        def load() -> ModuleType:
+            target = import_module(target_name)
+            sys.modules[qualified_name] = target
+            setattr(package, qualified_name.rsplit(".", 1)[-1], target)
+            return target
+
+        def __getattr__(name: str):
+            return getattr(load(), name)
+
+        def __dir__():
+            return sorted(set(dir(load())))
+
+        module.__getattr__ = __getattr__  # type: ignore[attr-defined]
+        module.__dir__ = __dir__  # type: ignore[attr-defined]
+        return module
+
+    for alias, target in aliases.items():
+        qualified_name = f"{package_name}.{alias}"
+        module = sys.modules.get(qualified_name)
+        if module is None:
+            module = build(qualified_name, target)
+            sys.modules[qualified_name] = module
+        setattr(package, alias, module)
+
+
+def install_public_api_alias(module_name: str, *, expose_attribute: bool = True) -> None:
+    cleaned = str(module_name or '').strip()
+    if not cleaned:
+        raise RuntimeError('public api alias collision: empty module name')
+    if any(not part.isidentifier() for part in cleaned.split('.')):
+        raise RuntimeError(f'public api alias collision: invalid module name: {module_name}')
+
+    package = sys.modules.get(cleaned)
+    if not isinstance(package, ModuleType):
+        return
+
+    public_api_name = f'{cleaned}.public_api'
+    alias_target = sys.modules.get(public_api_name)
+    if alias_target is None:
+        alias_target = package
+        sys.modules[public_api_name] = alias_target
+    elif not isinstance(alias_target, ModuleType):
+        raise RuntimeError(f'public api alias collision: {public_api_name}')
+
+    nested_alias = f'{public_api_name}.public_api'
+    existing_nested = sys.modules.get(nested_alias)
+    if existing_nested not in (None, alias_target):
+        raise RuntimeError(f'public api alias collision: {nested_alias}')
+    sys.modules[nested_alias] = alias_target
+
+    if expose_attribute:
+        current = getattr(alias_target, 'public_api', None)
+        if current not in (None, alias_target):
+            raise RuntimeError(f'public api attribute collision: {nested_alias}')
+        alias_target.public_api = alias_target

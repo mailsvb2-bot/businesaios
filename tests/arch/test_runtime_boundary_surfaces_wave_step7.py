@@ -90,3 +90,16 @@ def test_runtime_boundary_public_surfaces_export_expected_symbols() -> None:
     assert extract_pinned_world_model_meta_from_payload({"world_model_meta": {"k": "v"}}) == {"k": "v"}
     state = type("S", (), {"meta": {"world_model": "wm"}, "economy": {}})()
     assert extract_world_model_metadata(state=state)["world_model"] == "wm"
+
+
+def test_public_verified_actor_check_shares_sole_ingress_context() -> None:
+    from core.safety.controls.action_budget.models import verified_primary_telegram_actor as owner
+    from runtime.safety import verified_inbound_reply_scope, verified_primary_telegram_actor
+
+    assert verified_primary_telegram_actor is owner
+    assert not verified_primary_telegram_actor("tenant-a", "42")
+    with verified_inbound_reply_scope(tenant_id="tenant-a", channel="telegram", user_id="42", chat_id="42", update_id=1):
+        assert verified_primary_telegram_actor("tenant-a", "42")
+        assert not verified_primary_telegram_actor("tenant-b", "42")
+        assert not verified_primary_telegram_actor("tenant-a", "43")
+    assert not verified_primary_telegram_actor("tenant-a", "42")

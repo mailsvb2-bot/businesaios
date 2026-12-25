@@ -206,6 +206,17 @@ jobs:
           .venv/bin/python -m pytest -q -s \
             tests/business_critical/test_product_payment_isolation.py::test_live_postgres_payment_lookup_scope_and_latency
 
+      - name: Prove signed authenticated API effects on isolated PostgreSQL
+        run: |
+          set -Eeuo pipefail
+          # The service/container belongs only to this job; create a separate empty database.
+          test "$GITHUB_ACTIONS" = true
+          test -n "$DATABASE_URL"
+          psql "$DATABASE_URL" --set=ON_ERROR_STOP=1 --command='CREATE DATABASE bai_auth_runtime_ci;'
+          export BAI_AUTH_RUNTIME_PG_CI_DSN="${DATABASE_URL%/*}/bai_auth_runtime_ci"
+          .venv/bin/python -m pytest -q -s \
+            tests/api/test_authenticated_runtime_effect_journey.py::test_full_boot_two_tenant_postgres_ci
+
       - name: Install cargo-audit for deep supply-chain proof
         run: |
           set -Eeuo pipefail

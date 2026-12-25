@@ -357,6 +357,10 @@ class MarketIntelligenceProviderClient:
     def _scope_key(self, payload: Mapping[str, Any]) -> str:
         pieces = [_text(payload.get('query')), _text(payload.get('subject_url')), _text(payload.get('account_ref')), _text(payload.get('region')), _text(payload.get('locale'))]
         joined = '|'.join(piece for piece in pieces if piece)
+        metadata = payload.get('metadata')
+        business = _text(metadata.get('business_id')) if isinstance(metadata, Mapping) else ''
+        if business:
+            return 'business:' + hashlib.sha256(repr((business, tuple(pieces))).encode('utf-8')).hexdigest()
         if len(joined) > 180:
             return hashlib.sha256(joined.encode('utf-8', errors='replace')).hexdigest()
         return joined or 'global'

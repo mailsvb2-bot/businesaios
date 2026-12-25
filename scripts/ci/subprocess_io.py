@@ -196,6 +196,13 @@ def stream_command(
     return int(process.wait())
 
 
+def run_exact_checked(command: Sequence[str], *, env: Mapping[str, str], timeout: float,
+                      cwd: Path | None = None, stdout=None):
+    """Run an isolated release proof without inheriting ambient credentials or paths."""
+    return subprocess.run(list(command), env=dict(env), cwd=cwd, timeout=timeout, check=True,
+                          **({"stdout": stdout} if stdout is not None else {"capture_output": True, "text": True}))
+
+
 def run_python(args: Sequence[str], *, timeout: float | None = None) -> CommandOutcome:
     # -S prevents implicit sitecustomize/usercustomize boot during non-test CI subprocesses.
     return run_command([sys.executable, "-S", *args], timeout=timeout)

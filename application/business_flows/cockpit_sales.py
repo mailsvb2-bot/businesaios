@@ -91,7 +91,7 @@ def screen(action: str, args: tuple[str, ...], st: Any, *, now_ms: int) -> tuple
         if lead.stage not in CLOSED:  # «Продажи» input flow (same /lead_note, /lead_next, /lead_assign ops)
             rows.append([("📝 Заметка", f"sales:in:note:{lead.lead_id}"),
                          ("⏰ Следующий контакт", f"sales:in:next:{lead.lead_id}")])
-            rows.append([("👤 Назначить ответственного", f"sales:in:assign:{lead.lead_id}"), ("🤖 ИИ-черновик", f"sales:do:ai:{lead.lead_id}")])
+            rows.append([("👤 Назначить ответственного", f"sales:in:assign:{lead.lead_id}"), *([] if lead.followup_suppressed else [("🤖 ИИ-черновик", f"sales:do:ai:{lead.lead_id}")])])
         if lead.followup_id or lead.followup_pending_id:
             rows.append([("✉️ Статус напоминания", f"sales:do:followup:{lead.lead_id}")])
             if lead.followup_id:
@@ -188,10 +188,7 @@ def mutation(args: tuple[str, ...], st: Any, *, sales_facts=(), consent_facts=()
     """Donor _sales_mutation_message: a stage button -> the same lead_event fact as /lead."""
     if args and args[0].startswith("ai_"):
         from application.business_flows import sales_ai as sa
-        from shared.env_access import env_str
-
-        provider = env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
-        args = sa.review_args(args, list(sales_facts), list(consent_facts), scope, provider)
+        args = sa.review_args(args, list(sales_facts), list(consent_facts), scope, sa.provider_key())
         st = sl.replay(list(sales_facts) if scope else [p for p in sales_facts if not p.get("business_id")])
     if len(args) != 2 or args[1] not in sl.EVENTS:
         raise ValueError("sales mutation")
