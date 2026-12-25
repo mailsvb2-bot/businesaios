@@ -128,6 +128,8 @@ class MarketIntelligenceLoop:
                 result.setdefault('action_type', scoped.action_type)
                 result.setdefault('tenant_id', scoped.tenant_id)
                 result['business_id'] = str(scoped.metadata.get('business_id') or '').strip() or 'unknown'
+                if scoped.provider == 'github_open_products':
+                    result['query'] = scoped.query
 
                 pre_dedup = [self.normalizer.normalize_record(item) for item in list(result.get('records') or []) if isinstance(item, Mapping)]
                 normalized_records = self.deduplicator.deduplicate(pre_dedup)

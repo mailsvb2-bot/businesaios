@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Iterable, Mapping
 
 from contracts.platforms.market_intelligence_advanced_contract import UnifiedSignal
+from contracts.platforms.market_intelligence_contract import market_mapping as _safe_dict
 from execution.market_intelligence_advanced_memory_bridge import AdvancedBusinessMemoryBridge
 from execution.market_intelligence_advanced_models import TrendPoint
 from execution.market_intelligence_advanced_world_state_bridge import AdvancedWorldStateBridge
@@ -18,7 +19,6 @@ from execution.market_intelligence_sampling import AdaptiveSamplingStrategy, Sam
 from execution.market_intelligence_scoring import EvidenceScoringEngine
 from execution.market_intelligence_tenant_isolation import TenantIntelligenceScope, TenantIsolationGuard
 from execution.market_intelligence_trend_engine import TemporalTrendEngine
-
 
 CANON_MARKET_INTELLIGENCE_ADVANCED_PIPELINE = True
 
@@ -37,10 +37,6 @@ _SOURCE_FAMILY_SIGNAL_KIND = {
     'ads_spy': 'competitor',
     'newsletter_intelligence': 'content',
 }
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _safe_text(value: object, *, default: str = '') -> str:

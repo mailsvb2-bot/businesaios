@@ -135,7 +135,53 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
   );
 }
 
-export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, direct }) {
+function MarketObservations({ enabled, load, tenantId, businessId }) {
+  const [snapshot, setSnapshot] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const refresh = async () => {
+    if (!enabled || !load || busy) return;
+    setBusy(true); setSnapshot(null); setError("");
+    try {
+      const result = await load();
+      if (result.tenant_id !== tenantId || result.business_id !== businessId || result.buyer_demand_verified !== false ||
+          result.write_actions_enabled !== false || !Array.isArray(result.observations) ||
+          result.observations.some(row => typeof row.evidence_id !== "string" || typeof row.query !== "string" ||
+            row.summary?.evidence_kind !== "public_repository_activity" || !row.summary.observed_at ||
+            !Number.isSafeInteger(row.summary.matching_public_repositories) || row.summary.matching_public_repositories < 0 ||
+            !Array.isArray(row.repositories) || row.repositories.some(repo => typeof repo.title !== "string" ||
+              !/^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(repo.title) || repo.url !== "https://github.com/" + repo.title ||
+              repo.evidence?.not_customer_count !== true || ["stars", "forks", "open_issues"].some(k => !Number.isSafeInteger(repo.evidence[k]) || repo.evidence[k] < 0)))) {
+        throw new Error("Сервер не подтвердил происхождение данных.");
+      }
+      setSnapshot(result);
+    } catch (reason) {
+      setError("Не удалось прочитать подтверждённые наблюдения: " + (reason.message || "ошибка сети"));
+    } finally { setBusy(false); }
+  };
+  return <section aria-label="Наблюдения открытого рынка" className="panel planner-panel">
+    <h3>Наблюдения открытых продуктов</h3>
+    <p>Открытые репозитории и активность разработчиков помогают выбирать темы для исследования, но не подтверждают спрос, продажи или число покупателей. Реклама не запускается.</p>
+    <button className="ghost" type="button" disabled={!enabled || !load || busy} onClick={refresh}>{busy ? "Читаем…" : "Показать наблюдения"}</button>
+    {error ? <p role="alert">{error}</p> : null}
+    {snapshot ? <>
+      {snapshot.history_limited ? <p>Отображается ограниченная часть истории.</p> : null}
+      {!snapshot.observations.length ? <p>Для этого бизнеса ещё нет подтверждённых наблюдений.</p> : null}
+      {snapshot.observations.map(row => <article key={row.evidence_id}>
+        <h4>{row.query}</h4>
+        <p>Дата наблюдения: {row.summary.observed_at}</p>
+        <p>Совпадений открытых репозиториев: {row.summary.matching_public_repositories}; в выборке {row.repositories.length}{row.summary.sample_limited ? " (ограниченная выборка)" : ""}.</p>
+        <details><summary>Посмотреть источники</summary><ul>{row.repositories.map(repo => <li key={repo.external_id}>
+          <a href={repo.url} target="_blank" rel="noopener noreferrer">{repo.title}</a>: звёзды {repo.evidence.stars}, форки {repo.evidence.forks}, открытые вопросы {repo.evidence.open_issues}
+        </li>)}</ul></details>
+        <p>Следующий шаг исследования: проверить, кто решает аналогичную задачу и есть ли независимые подтверждения потребности клиентов.</p>
+        <small>Доказательство: {row.evidence_id.slice(-12)}</small>
+      </article>)}
+    </> : null}
+  </section>;
+}
+
+export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, direct, marketObservation }) {
   const [directChoice, setDirectChoice] = useState(null);
   const [launch, setLaunch] = useState(null);
   const [adForm, setAdForm] = useState({ title: "", text: "", url: "https://" });
@@ -242,6 +288,7 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, d
   const economics = result?.economics || null;
   return (
     <section className="planner-shell" aria-labelledby="acquisition-planner-title">
+      {marketObservation ? <MarketObservations enabled={enabled} {...marketObservation} /> : null}
       <article className="panel planner-panel">
         <div className="planner-heading">
           <div>

@@ -317,7 +317,8 @@ def register_public_api_routes(
                 router=router, auth_bundle=auth_bundle,
                 event_landing_registry=event_landing_registry,
             )
-        register_business_workspace_acquisition_routes(router=router, auth_bundle=auth_bundle, event_store=event_store)
+        register_business_workspace_acquisition_routes(router=router, auth_bundle=auth_bundle, event_store=event_store,
+            evidence_store=getattr(dependency_container, "canonical_evidence_store", lambda: None)())
         if event_store is not None:
             from adapters.api.fastapi.business_workspace_publication_routes import register_publication_calendar
 

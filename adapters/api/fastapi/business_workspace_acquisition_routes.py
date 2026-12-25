@@ -64,7 +64,19 @@ def direct_cabinet_view(payloads: list[dict[str, Any]], *, business_id: str) -> 
     return {'campaigns': campaigns, 'ad_groups': groups, 'drafts': drafts}
 
 
-def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bundle, event_store=None) -> None:
+def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bundle, event_store=None, evidence_store=None) -> None:
+    @router.get('/business-workspace/acquisition/market-observations', tags=['business-workspace'])
+    async def market_observations(request: Request) -> dict[str, Any]:
+        _, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
+        if evidence_store is None:
+            raise HTTPException(status_code=503, detail='market_observation_evidence_unavailable')
+        records = evidence_store.list_for_tenant(tenant_id=tenant, business_id=business, source_type='market_intelligence_derived', limit=100)
+        observations = [dict(evidence_id=row.evidence_id, **row.payload['payload']) for row in records
+                        if row.tenant_id == tenant and row.business_id == business and row.source == 'github_open_products'
+                        and row.labels.get('derived_kind') == 'public_repository_observation']
+        return {'tenant_id': tenant, 'business_id': business, 'observations': observations[:30],
+                'history_limited': len(records) == 100 or len(observations) > 30, 'buyer_demand_verified': False, 'write_actions_enabled': False}
+
     @router.get('/business-workspace/ads/yandex-direct', tags=['business-workspace'])
     async def direct_cabinet(request: Request) -> dict[str, Any]:
         """P4-1: connection of THIS business, campaigns/ad groups read through the executor, drafts' status."""

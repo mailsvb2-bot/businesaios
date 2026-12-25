@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from contracts.platforms.market_intelligence_advanced_contract import ProviderCursor
+from contracts.platforms.market_intelligence_contract import market_text as _text
 from contracts.platforms.market_intelligence_provider_catalog import PROVIDER_ALIASES
 from runtime._internal.market_intelligence.cursor_store import FileProviderCursorStore
 from runtime._internal.market_intelligence.http_transport import CanonicalHttpTransport, HttpRequest
@@ -17,11 +18,6 @@ from runtime._internal.market_intelligence.state_store import SqliteMarketIntell
 CANON_MARKET_INTELLIGENCE_PROVIDER_CLIENT = True
 _MAX_TOTAL_LIMIT = 5000
 _MAX_PAGE_LIMIT = 500
-
-
-def _text(value: object, *, default: str = '') -> str:
-    text = str(value or '').strip()
-    return text or default
 
 
 @dataclass(frozen=True)
