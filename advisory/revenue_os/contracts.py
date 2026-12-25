@@ -1,16 +1,17 @@
 from __future__ import annotations
 
-from shared.types import require_nonempty_text as _required_text
-
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
-from typing import Any, Mapping
+from datetime import UTC, datetime
+from typing import Any
+
+from shared.types import require_nonempty_text as _required_text
 
 CANON_ADVISORY_REVENUE_OS_CONTRACTS = True
 
 
 def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _utc_datetime(value: datetime, *, field_name: str) -> datetime:
@@ -18,7 +19,7 @@ def _utc_datetime(value: datetime, *, field_name: str) -> datetime:
         raise TypeError(f'{field_name} must be a datetime')
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError(f'{field_name} must be timezone-aware')
-    return value.astimezone(timezone.utc)
+    return value.astimezone(UTC)
 
 
 def _ratio(value: float, *, minimum: float = 0.0, maximum: float = 1.0) -> float:
@@ -41,7 +42,7 @@ class PricePoint:
     source: str = 'catalog'
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
-    def normalized_copy(self) -> 'PricePoint':
+    def normalized_copy(self) -> PricePoint:
         amount = float(self.amount)
         compare_at_amount = None if self.compare_at_amount is None else float(self.compare_at_amount)
         billing_period_days = int(self.billing_period_days)
@@ -76,7 +77,7 @@ class SubscriptionPlan:
     seats_included: int = 1
     recommended: bool = False
 
-    def normalized_copy(self) -> 'SubscriptionPlan':
+    def normalized_copy(self) -> SubscriptionPlan:
         seats_included = int(self.seats_included)
         if seats_included <= 0:
             raise ValueError('seats_included must be > 0')
@@ -101,7 +102,7 @@ class PaywallVariant:
     friction_score: float = 0.5
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
-    def normalized_copy(self) -> 'PaywallVariant':
+    def normalized_copy(self) -> PaywallVariant:
         return replace(
             self,
             variant_id=_required_text(self.variant_id, field_name='variant_id'),
@@ -158,7 +159,7 @@ class RevenueSnapshot:
     def contribution_margin(self) -> float:
         return 0.0 if self.net_revenue <= 0 else max(0.0, (self.net_revenue - self.acquisition_spend) / self.net_revenue)
 
-    def normalized_copy(self) -> 'RevenueSnapshot':
+    def normalized_copy(self) -> RevenueSnapshot:
         visitors = int(self.visitors)
         trials_started = int(self.trials_started)
         conversions = int(self.conversions)
@@ -219,7 +220,7 @@ class RevenueDecisionIntent:
     requires_approval: bool = False
     owner: str = 'advisory.revenue_os'
 
-    def normalized_copy(self) -> 'RevenueDecisionIntent':
+    def normalized_copy(self) -> RevenueDecisionIntent:
         blast_radius = _required_text(self.blast_radius, field_name='blast_radius').lower()
         if blast_radius not in {'low', 'moderate', 'high'}:
             raise ValueError('blast_radius must be low, moderate, or high')
@@ -247,7 +248,7 @@ class RevenueExperimentArm:
     allocation: float
     intent: RevenueDecisionIntent
 
-    def normalized_copy(self) -> 'RevenueExperimentArm':
+    def normalized_copy(self) -> RevenueExperimentArm:
         return replace(
             self,
             arm_id=_required_text(self.arm_id, field_name='arm_id'),
@@ -270,7 +271,7 @@ class RevenueExperiment:
     created_at: datetime = field(default_factory=utc_now)
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
-    def normalized_copy(self) -> 'RevenueExperiment':
+    def normalized_copy(self) -> RevenueExperiment:
         normalized_arms = tuple(arm.normalized_copy() for arm in self.arms)
         if len(normalized_arms) < 2:
             raise ValueError('experiment requires at least two arms')

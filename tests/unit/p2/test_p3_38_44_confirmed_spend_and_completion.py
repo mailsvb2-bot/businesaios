@@ -93,20 +93,31 @@ def test_lesson_completion_via_executor_op(monkeypatch, tmp_path):
 
     events, claims = MemoryEventStore(), InMemoryIdempotencyStore()
     programs, scope = _program(events, claims)
+    from application.organization.registry import OrganizationRegistry
+    OrganizationRegistry(event_store=events, idempotency_store=claims).create(
+        tenant_id="t", business_id="b", organization_id="b", idempotency_key="b")
+    events.append_event({"tenant_id": "t", "event_type": "admin_role_set", "user_id": "admin",
+        "payload": {"target_user_id": "owner", "role": "owner", "business_id": "b", "enabled": True}})
     body = {"tenant_id": "t", "user_id": "owner", "business_id": "b", "channel": "web"}
+    def owner_env(arg):
+        payload = {**body, "actor_id": "owner", "op": "program_lesson_complete", "arg": arg,
+                   "meta": {"actor_id": "owner", "role_ids": ["owner"], "authenticated_command":
+                            {"subject": "owner", "source": "authenticated_api", "business_id": "b"}}}
+        return SimpleNamespace(decision=SimpleNamespace(decision_id="decision-1", correlation_id="corr-1",
+            policy_id="authenticated-api-command@v1", action="business_admin@v1", payload=payload))
     path = str(tmp_path / "organization-idempotency.jsonl")
     import json
     arg = json.dumps({"program_id": scope["program_id"], "enrollment_id": scope["enrollment_id"], "lesson_position": 1})
     monkeypatch.delenv("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", raising=False)
-    assert _program_lesson_complete(body, ENV, event_store=events, idempotency_path=path, arg=arg)["reason"] == "program_lesson_completion_disabled"
+    assert _program_lesson_complete(body, owner_env(arg), event_store=events, idempotency_path=path, arg=arg)["reason"] == "program_lesson_completion_disabled"
     monkeypatch.setenv("BAI_PROGRAM_LESSON_COMPLETION_ENABLED", "1")
-    done = _program_lesson_complete(body, ENV, event_store=events, idempotency_path=path, arg=arg)
+    done = _program_lesson_complete(body, owner_env(arg), event_store=events, idempotency_path=path, arg=arg)
     assert done["ok"] is True and done["completion"]["decision_id"] == "decision-1"
     assert done["completion"]["completion_source"] == "owner_confirmed"
-    again = _program_lesson_complete(body, ENV, event_store=events, idempotency_path=path, arg=arg)
+    again = _program_lesson_complete(body, owner_env(arg), event_store=events, idempotency_path=path, arg=arg)
     assert again["completion"] == done["completion"]  # one canonical fact per lesson
     not_sent = json.dumps({**json.loads(arg), "lesson_position": 2})
-    assert _program_lesson_complete(body, ENV, event_store=events, idempotency_path=path, arg=not_sent)["reason"] == "program_lesson_not_provider_accepted"
+    assert _program_lesson_complete(body, owner_env(not_sent), event_store=events, idempotency_path=path, arg=not_sent)["reason"] == "program_lesson_not_provider_accepted"
     assert [r["lesson_position"] for r in programs.list_lesson_completions(**scope)] == [1]
     assert programs.lesson_completion_summary(tenant_id="t", business_id="b")["lessons_completed"] == 1
 

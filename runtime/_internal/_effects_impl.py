@@ -16,12 +16,11 @@ import hmac as _hmac
 import ipaddress
 import json
 import os
+import socket
 import subprocess
 import sys
-from pathlib import Path
-import socket
-
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from runtime.observability.telemetry import CANON_RUNTIME_TELEMETRY_OWNER as _CANON_RUNTIME_TELEMETRY_OWNER

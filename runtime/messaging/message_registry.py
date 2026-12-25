@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from shared.types import require_nonempty_text as _required
-
 import hashlib
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -10,6 +8,7 @@ from typing import Any
 from application.ontology import EventFactLifecycleWriter, read_event_fact_rows, require_event_fact_time_ms
 from contracts.messaging_event_identity import MESSAGE_SCHEMA_VERSION, MessageDirection, MessageIdentity
 from reliability.idempotency_contract import IdempotencyStore
+from shared.types import require_nonempty_text as _required
 
 MESSAGE_RECORDED = "message.recorded"
 MESSAGE_ARCHIVED = "message.archived"

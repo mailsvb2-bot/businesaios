@@ -615,17 +615,8 @@ def customer_program_reply(body, op, arg, env, *, event_store, idempotency_path,
         if account:
             body["_program_customer_reply"] = {"customer_id": customer_id, "account": account}
     if op == "orders_list":
-        from pathlib import Path
-
-        from reliability.idempotency_store import JsonlIdempotencyStore
-        from runtime.executor_api_support import build_canonical_program_commerce
-        from security.secret_vault import build_default_secret_vault
-
         def commerce():
-            claims = JsonlIdempotencyStore(Path(idempotency_path).with_name("program-completion-idempotency.jsonl"))
-            customers = CustomerRegistry(event_store=event_store, idempotency_store=claims, pii_vault=build_default_secret_vault())
-            _, purchases, checkout, _, access = build_canonical_program_commerce(
-                event_store=event_store, idempotency_store=claims, canonical_customers=customers)
+            _, purchases, checkout, _, access = _program_completion_registry(event_store=event_store, idempotency_path=idempotency_path, commerce=True)
             return purchases, checkout, access
         text, rows = catalog.customer_order_view(commerce, arg, tenant_id=tenant_id, business_id=scope,
             customer_id=customer_id, size=2 if plain else 4)

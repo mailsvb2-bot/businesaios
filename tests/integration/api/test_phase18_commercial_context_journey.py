@@ -508,7 +508,8 @@ def test_program_completion_preserves_canonical_provider_receipt_lineage():
     scope = ctx["scope"]
     programs = ctx["programs"]
     program_id = ctx["published"]["id"]
-    programs.bind_paid_access_authority(SimpleNamespace(require_access=lambda **_: True))
+    eligibility = {"active": True}
+    programs.bind_paid_access_authority(SimpleNamespace(require_access=lambda **_: eligibility["active"]))
     enrollment = programs.enroll_customer(
         **scope, actor_id="owner", program_id=program_id,
         customer_id=ctx["customer"].customer_id,
@@ -526,12 +527,20 @@ def test_program_completion_preserves_canonical_provider_receipt_lineage():
                       recorded_at_ms=acceptance["recorded_at_ms"] + 1)
     with pytest.raises(ValueError, match="program_lesson_completion_timestamp_invalid"):
         programs.record_lesson_completion(**{**completion, "recorded_at_ms": acceptance["recorded_at_ms"] - 1})
+    eligibility["active"] = False
+    with pytest.raises(RuntimeError, match="program_paid_entitlement_not_verified"):
+        programs.record_lesson_completion(**completion)
+    assert programs.list_lesson_completions(**{k: v for k, v in lesson.items() if k != "lesson_position"}) == []
+    eligibility["active"] = True
     completed = programs.record_lesson_completion(**completion)
     assert programs.record_lesson_completion(**completion) == completed
     facts = [event["payload"] for event in ctx["events"]
              if event.get("source") == "phase18_program_lesson_completion"]
     assert len(facts) == 1
     assert facts[0]["evidence_ids"] == ["history-1"]
+    ctx["customers"].archive_customer(**scope, customer_id=ctx["customer"].customer_id)
+    with pytest.raises(RuntimeError, match="enrollment_customer_not_active"):
+        programs.record_lesson_completion(**completion)
 
 
 @pytest.mark.parametrize("channel,route", [("telegram", "123"), ("vk", "123"), ("max", "197")])

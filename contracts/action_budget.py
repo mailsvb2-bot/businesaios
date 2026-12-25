@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 
@@ -48,6 +49,24 @@ def allowed_experiment_draft(payload):
     if not qualification_draft_requested(payload):
         return not set(payload) - EXPERIMENT_DRAFT_FIELDS
     return not set(payload) - EXPERIMENT_DRAFT_FIELDS - QUALIFICATION_DRAFT_FIELDS and qualification_draft_shape(payload)
+
+def program_completion_coordinates(action, payload):
+    if (action != "business_admin@v1" or payload.get("op") != "program_lesson_complete" or payload.get("channel") != "web"
+            or set(payload) - _DRAFT_SCOPE_FIELDS - {"op", "channel", "user_id", "arg"}):
+        return None
+    try:
+        raw = payload["arg"]
+        if not isinstance(raw, str) or len(raw) > 1024:
+            return None
+        data = json.loads(raw)
+        if (set(data) == {"program_id", "enrollment_id", "lesson_position"}
+                and all(isinstance(data[k], str) and 0 < len(data[k]) <= 200 and data[k] == data[k].strip() for k in ("program_id", "enrollment_id"))
+                and type(data["lesson_position"]) is int and 1 <= data["lesson_position"] <= 100):
+            return data
+    except (ValueError, KeyError, TypeError):
+        pass
+    return None
+
 
 def allowed_experiment_command(action, payload):
     if action == "create_experiment@v1":

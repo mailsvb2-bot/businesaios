@@ -142,13 +142,16 @@ class ProviderAdminRouteHandlers:
     def _customer_sales(self, *, tenant_id: str, business_id: str, customer: Mapping[str, Any]) -> dict[str, Any]:
         import time
 
-        from application.business_flows import cockpit_sales, sales
-        from application.business_flows.projection import flow_payloads
+        from application.business_flows import cockpit_sales, sales, sales_ai
         try:
-            st = sales.replay(flow_payloads(self.customer_event_store, tenant_id=tenant_id, business_id=business_id, event_type='sales_pipeline@v1'))
+            facts, consent = sales_ai.read_snapshot(self.customer_event_store, tenant_id, business_id)
+            st = sales.replay(facts)
         except Exception:
             return {'available': False, 'leads': []}
         leads = cockpit_sales.customer_sales_view(st, list(customer.get('identities') or []), now_ms=int(time.time() * 1000))
+        provider = sales_ai.provider_key()
+        for row in leads:
+            row['ai_draft'] = sales_ai.current_review(st.leads[row['lead_id']], facts, consent, business_id, provider).get('text') or None
         return {'available': True, 'leads': leads, 'source': 'sales_pipeline@v1'}
     def get_team(self, *, tenant_id: str, actor_id: str, business_id: str = "") -> dict[str, Any]:
         """P1-27: staff cards from the event-sourced RBAC (admin_role_set / admin_perm_set), read-only."""

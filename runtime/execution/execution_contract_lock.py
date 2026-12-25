@@ -218,6 +218,12 @@ def verify_execution_contract(
     normalized_output = _safe_dict(output)
     verifier = getattr(executor, "_evidence_verifier", None) or EvidenceVerifier()
     action = _build_action_payload(env=env, output=normalized_output)
+    if env.decision.action == "business_admin@v1" and getattr(env.decision, "policy_id", "") == "authenticated-api-command@v1" and action.get("op") == "program_lesson_complete":
+        from application.decisioning.authenticated_command import verify_program_completion
+
+        if not verify_program_completion(getattr(getattr(executor, "_runtime_infra", None), "event_store", None), action.get("tenant_id"), action.get("business_id"), action.get("actor_id"), env.decision.payload, normalized_output):
+            raise ExecutionContractLockError("program_completion_readback_mismatch")
+        action.update(action_category="internal_bookkeeping", external_confirmation_mode="not_required")
     hermetic_noop = offline_effect_noop(normalized_output)
     router_evidence = {} if hermetic_noop else extract_trusted_router_evidence(normalized_output)
     feedback = sanitize_feedback_payload(_extract_feedback_payload(normalized_output))

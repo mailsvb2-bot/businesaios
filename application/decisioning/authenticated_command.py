@@ -17,7 +17,11 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from application.decisioning.decision_command import DecisionCommand
-from contracts.action_budget import allowed_experiment_command, qualification_draft_requested
+from contracts.action_budget import (
+    allowed_experiment_command,
+    program_completion_coordinates,
+    qualification_draft_requested,
+)
 from core.users.read_model import USER_TIMEZONE_SETTING_KEY
 from entrypoints.api.request_context import RequestContext
 from kernel.decisioning.route_contract import EXPECTED_ISSUER_ID, DecisionRouteViolation
@@ -182,10 +186,26 @@ def authorize_authenticated_command(decision, *, event_store=None):
     proof = meta.get("authenticated_command") or {}
     actor, business = body.get("actor_id"), body.get("business_id")
     return (decision.policy_id == "authenticated-api-command@v1"
-            and allowed_experiment_command(decision.action, body)
+            and (allowed_experiment_command(decision.action, body) or (program_completion_coordinates(decision.action, body) is not None and body.get("user_id") == actor))
             and actor == meta.get("actor_id") == proof.get("subject") and proof.get("source") == "authenticated_api"
             and business == proof.get("business_id") and "owner" in meta.get("role_ids", [])
             and durable_experiment_owner(event_store, body.get("tenant_id"), business, actor))
+
+
+def verify_program_completion(store, tenant, business, actor, body, details):
+    from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
+
+    coordinates = program_completion_coordinates("business_admin@v1", body)
+    if coordinates is None or not durable_experiment_owner(store, tenant, business, actor):
+        return False
+    try:
+        position = coordinates.pop("lesson_position")
+        records = ProgramPublicationRegistry(event_store=store, idempotency_store=None).list_lesson_completions(
+            tenant_id=tenant, business_id=business, **coordinates)
+        return any(row.get("lesson_position") == position and row.get("status") == "completed"
+                   and row == details.get("completion") for row in records)
+    except (KeyError, ValueError, RuntimeError):
+        return False
 
 
 def verify_experiment_draft(store, tenant, business, actor, body, details, *, action="create_experiment@v1"):

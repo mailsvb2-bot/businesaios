@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from shared.types import require_nonempty_text as _required
-
 import hashlib
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -9,6 +7,7 @@ from typing import Any
 
 from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms, read_event_fact_rows
 from reliability.idempotency_contract import IdempotencyStore
+from shared.types import require_nonempty_text as _required
 
 CONVERSATION_SCHEMA_VERSION = 1
 CONVERSATION_CREATED = "conversation.created"

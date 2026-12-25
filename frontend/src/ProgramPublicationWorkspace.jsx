@@ -220,7 +220,7 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
           channel: "web", op: completionAction.op,
           arg: JSON.stringify({ program_id: program.id, enrollment_id: enrollment.id, lesson_position: lesson.position }) }
       }, { ...headers, "X-Idempotency-Key": key, "X-Action-ID": key });
-      if (!(outcome?.ok === true || String(outcome?.status || "").toLowerCase() === "ok")) throw new Error(outcome?.reason || "отказ");
+      if (String(outcome?.status || "").toLowerCase() !== "verified") throw new Error(outcome?.reason || "отказ");
       const verified = await getJson(endpoint + "/" + encodeURIComponent(enrollment.id) + "/provider-outcomes", headers);
       applyProgress(enrollment.id, verified);
     } catch (reason) {

@@ -5,6 +5,7 @@ second executor, transport, event store or decision authority is introduced here
 """
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from functools import partial
 
@@ -29,7 +30,6 @@ def partner_contact_scope(body, store, active, op, arg):
     """Public conversation must be uniquely tied to an existing invitation or contact."""
     from hashlib import sha256
 
-    from application.business_flows import partners as pt
     tenant, actor = body["tenant_id"], body["user_id"]
     matches = []
     for scope in _partner_sources(body, active):
@@ -41,20 +41,27 @@ def partner_contact_scope(body, store, active, op, arg):
 
 
 def partner_referral_landing(body, effects, env, store, op, arg, now, *, send, booking_reply):
-    """Verified private Telegram referral -> one CRM visitor -> canonical booking."""
-    import re
-    from functools import partial
-
-    from application.business_flows import partners as pt
+    """Verified private referral -> one CRM visitor -> canonical booking."""
     from application.business_flows.cockpit import markup
     from application.business_flows.owner_booking_journey import connect_storefront_customer
     from application.organization.registry import business_timezone
     from core.admin.roles_read_model import platform_admin, role_bindings
+    from crm.customer_registry import CustomerRegistry
 
     tenant, actor = body["tenant_id"], body["user_id"]
     token, _, ref = arg.partition(":")
-    if body.get("channel", "telegram") != "telegram" or body.get("source_chat_id") != actor or not actor.isascii() or not actor.isdecimal() or not re.fullmatch(r"cpg_[a-f0-9]{12}", token):
-        return {"ok": False, "reason": "referral_private_telegram_required"}
+    channel, account, chat = body.get("channel", "telegram"), body.get("provider_account_id", ""), body.get("source_chat_id")
+    if channel not in {"telegram", "vk", "max"} or not actor.isascii() or not actor.isdecimal() or len(actor) > 19 or int(actor) <= 0 or not re.fullmatch(r"cpg_[a-f0-9]{12}", token) or (channel in {"telegram", "vk"} and chat != actor):
+        return {"ok": False, "reason": "referral_private_identity_required"}
+    try:
+        customer_key = bk.booking_customer_key(actor, channel, account)
+    except ValueError:
+        return {"ok": False, "reason": "referral_private_identity_required"}
+    crm_id = None
+    if channel != "telegram":
+        if not (projection.bookings_business_scope_required() and body.get("business_id") and chat and account and (crm_id := CustomerRegistry.active_identity_owner(store, tenant_id=tenant, business_id=body["business_id"], channel=channel, external_subject=actor, provider_account_id=account))):
+            return {"ok": False, "reason": "referral_private_identity_required"}
+        body.update(_booking_native=True, channel_policy=None)
     active = active_businesses(store, tenant_id=tenant)
     matches = []
     for scope in _partner_sources(body, active):
@@ -68,10 +75,15 @@ def partner_referral_landing(body, effects, env, store, op, arg, now, *, send, b
         return send("Это ссылка Вашего бизнеса. Просмотр сотрудником не считается переходом.")
     body["business_id"] = business
     read = partial(projection.flow_payloads, store, tenant_id=tenant, event_type="bookings@v1", business_id=business)
-    facts = read()
-    visit = next((p for p in facts if p.get("step") == "partner_referral_opened" and p.get("partner_id") == partner_id and p.get("customer_id") == actor and p.get("crm_customer_id")), None)
+    def record(event_type, fact, readback):
+        accepted = effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+            user_id=actor, event_type=event_type, payload=fact)
+        return (accepted or {}).get("ok") and any(all(p.get(k) == v for k, v in fact.items()) for p in readback())
+    visit = next((p for p in read() if p.get("step") == "partner_referral_opened" and p.get("partner_id") == partner_id and p.get("customer_id") == customer_key and p.get("crm_customer_id") and (not crm_id or p["crm_customer_id"] == crm_id)), None)
     if op == "referral_open" and visit is None:
         def ensure(**kw):
+            if crm_id:
+                return crm_id
             ids = effects.ensure_customer_identity(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
                 tenant_id=tenant, business_id=business, **kw)
             if not (ids or {}).get("ok") or not ids.get("customer_id"):
@@ -80,34 +92,32 @@ def partner_referral_landing(body, effects, env, store, op, arg, now, *, send, b
         leads = partial(projection.flow_payloads, store, tenant_id=tenant, event_type="sales_pipeline@v1", business_id=business)
         try:
             link, lead = connect_storefront_customer(leads(), staff_user_ids=(), business_active=True, business_name=active[business],
-                telegram_user_id=int(actor), display_name=None, ensure_customer=ensure)
+                telegram_user_id=int(actor), display_name=None, ensure_customer=ensure, channel=channel, provider_account_id=account)
         except (ValueError, LookupError):
             return {"ok": False, "reason": "referral_customer_unverified"}
         if lead:
             lead.update(business_id=business, tenant_id=tenant, origin="partner_referral", campaign_ref=partner_id)
-            effect = effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
-                user_id=actor, event_type="sales_pipeline@v1", payload=lead)
-            if not (effect or {}).get("ok") or not any(all(p.get(k) == v for k, v in lead.items()) for p in leads()):
+            if not record("sales_pipeline@v1", lead, leads):
                 return {"ok": False, "reason": "referral_lead_not_recorded"}
         visit = dict(step="partner_referral_opened", business_id=business, tenant_id=tenant,
-                     partner_id=partner_id, customer_id=actor, crm_customer_id=link["customer_id"])
-        recorded = effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
-            user_id=actor, event_type="bookings@v1", payload=visit)
-        if not (recorded or {}).get("ok") or not any(all(p.get(k) == v for k, v in visit.items()) for p in read()):
+                     partner_id=partner_id, customer_id=customer_key, crm_customer_id=link["customer_id"])
+        if not record("bookings@v1", visit, read):
             return {"ok": False, "reason": "referral_visit_not_recorded"}
     if visit is None:
         return send("Сначала откройте партнёрскую ссылку.")
     slots = bk.replay(read())
     opens = bk.upcoming(slots, now_ms=now, status="open")
     tz = business_timezone(store, tenant_id=tenant, business_id=business)
-    selection = partial(bk.selection_ref, tenant_id=tenant, business_id=business, customer_id=actor, operation="book")
+    selection = partial(bk.selection_ref, tenant_id=tenant, business_id=business, customer_id=customer_key, operation="book")
     if op == "referral_open":
-        return send(f"{active[business]}\nВы пришли по рекомендации. Сам переход не считается результатом.\n" +
-            ("Выберите время:" if opens else "Свободного времени сейчас нет."),
-            markup=markup([[(bk.fmt(slot, tz)[:54], f"bk:ref:{token[4:]}:{selection(slot)}")] for slot in opens[:12]]))
+        options = [(bk.fmt(slot, tz)[:54], f"bk:ref:{token[4:]}:{selection(slot)}") for slot in opens[:12]]
+        text = f"{active[business]}\nВы пришли по рекомендации. Сам переход не считается результатом.\n" + ("Выберите время:" if opens else "Свободного времени сейчас нет.")
+        if channel != "telegram":  # Signed native text works without a separately verified callback account.
+            return send(text + "".join(f"\n{label} — отправьте {value}" for label, value in options))
+        return send(text, markup=markup([[option] for option in options]))
     chosen = next((slot for slot in opens if selection(slot) == ref), None)
     try:
-        change = {**bk.book(slots, chosen, customer_id=actor, now_ms=now), "partner_id": partner_id}
+        change = {**bk.book(slots, chosen, customer_id=customer_key, now_ms=now), "partner_id": partner_id}
     except ValueError as exc:
         return send("Запись недоступна: " + bk.booking_error(exc))
     return booking_reply(send, body, effects, env, store, "✅ Вы записаны: " + bk.fmt(chosen, tz), change)
@@ -115,14 +125,12 @@ def partner_referral_landing(body, effects, env, store, op, arg, now, *, send, b
 
 
 def partner_referral_link(text):
-    import re
-
     from application.business_flows.bot_provisioning import normalize_username
     try:
         username = normalize_username(env_str("PUBLIC_BOT_USERNAME", "") or env_str("BOT_USERNAME", ""))
     except ValueError:
         return text
-    return re.sub(r"/start (cpg_[a-f0-9]{12})", rf"https://t.me/{username}?start=\1", text, count=1)
+    return re.sub(r"/start (cpg_[a-f0-9]{12})", rf"https://t.me/{username}?start=\1" + (r"\nВ подключённых VK/MAX: /start \1" if projection.bookings_business_scope_required() else ""), text, count=1)
 
 
 
@@ -172,8 +180,8 @@ def partner_ai_draft(arg, known, settings, body, effects, env, *, send):
 
 def partner_quote_flow(op, arg, facts, known, partner_markup, *, tenant_id, event_store, user_id, done, business_id=None):
     if op in {"quote", "quotes", "approve_quote", "reject_quote"}:
-        from application.business_flows import partners as ct
         try:
+            quotes = pt.quote_states(facts)
             if op == "quote":
                 # /partner_quote partner_id | amount_in_kopecks | RUB | deliverables
                 items = [item.strip() for item in arg.split("|", 3)]
@@ -181,27 +189,27 @@ def partner_quote_flow(op, arg, facts, known, partner_markup, *, tenant_id, even
                     raise ValueError("format: /partner_quote ID | копейки | RUB | условия")
                 if items[0] not in known:
                     raise LookupError("partner_not_found")
-                change = ct.create_quote(*items, business_id=business_id or "")
-                if change["quote_id"] in ct.quote_states(facts):
+                change = pt.create_quote(*items, business_id=business_id or "")
+                if change["quote_id"] in quotes:
                     change = None
                     text = "ℹ️ Это предложение уже зарегистрировано. /partner_quotes"
                 else:
                     text = ("🧾 Черновик цены сохранён. Это не договор и не разрешение платежа. "
                             "Для внутреннего одобрения: /partner_approve " + change["quote_id"])
             elif op == "quotes":
-                quotes = ct.quote_states(facts)
                 change = None
                 if arg and (not arg.isascii() or not arg.isdecimal() or len(arg) > 8):
                     raise ValueError("partner_quotes_page_invalid")
                 offset = max(0, int(arg or "1") - 1)
-                rendered = [ct.format_quote(q) for q in reversed(tuple(quotes.values()))]
+                ordered = list(reversed(tuple(quotes.values())))
+                rendered = [pt.format_quote(q) for q in ordered]
                 lines = []
                 for item in rendered[offset:]:
                     if len("\n".join(lines + [item])) > 3400:
                         break
                     lines.append(item)
                 next_page = offset + len(lines) + 1
-                visible_quotes = list(reversed(tuple(quotes.values())))[offset: offset + len(lines)]
+                visible_quotes = ordered[offset: offset + len(lines)]
                 pending_ids = [q["quote_id"] for q in visible_quotes
                                if q["status"] == "pending_owner_approval"][:3]
                 if pending_ids:
@@ -224,15 +232,15 @@ def partner_quote_flow(op, arg, facts, known, partner_markup, *, tenant_id, even
                 # before accepting a new approval.
                 budget_evidence = {}
                 if op == "approve_quote":
-                    current = ct.quote_states(facts).get(arg)
+                    current = quotes.get(arg)
                     if current is None:
                         raise LookupError("partner_quote_not_found")
                     if current["status"] == "pending_owner_approval":
                         from application.business_flows import admin as admin_flows
 
                         settings = admin_flows.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=business_id)).settings
-                        budget_evidence = ct.budget_check(facts, settings, arg)
-                change = ct.decision(facts, arg, approve=op == "approve_quote")
+                        budget_evidence = pt.budget_check(facts, settings, arg)
+                change = pt.decision(facts, arg, approve=op == "approve_quote")
                 if change and budget_evidence:
                     change = {**change, **budget_evidence,
                               "approved_by": user_id,
@@ -277,8 +285,6 @@ def handle_partners(payload, effects, env, *, event_store, send_tracked, flow_se
         import secrets
         import time
 
-        from application.business_flows import partners as dialogue
-
         user_id = required_str(body, "user_id")
         channel = str(body.get("channel") or "telegram").strip()
         reply = partial(flow_send, "partners@v1", body, effects, env)
@@ -292,28 +298,28 @@ def handle_partners(payload, effects, env, *, event_store, send_tracked, flow_se
                 if arg not in known:
                     raise ValueError("partner_not_found")
                 token = secrets.token_urlsafe(32)
-                fact = dialogue.invitation(arg, token, int(time.time()) + 604800)
+                fact = pt.invitation(arg, token, int(time.time()) + 604800)
                 return reply("🔐 Приглашение для партнёра " + escape(known[arg].name) +
                              "\nПередайте адресату лично: /partner_join " + token +
                              "\nТокен одноразовый, действует 7 дней.", fact)
             if op == "join":
-                fact = dialogue.claim_invitation(facts, arg, user_id, now=int(time.time()))
+                fact = pt.claim_invitation(facts, arg, user_id, now=int(time.time()))
                 return reply("✅ Контакт подтверждён. Напишите: /partner_message Ваш текст. Отключить: /partner_stop" if fact
                              else "✅ Контакт уже подтверждён.", fact)
             if op == "stop":
-                fact = dialogue.unsubscribe(facts, user_id)
+                fact = pt.unsubscribe(facts, user_id)
                 return reply("🚫 Переписка отключена. Новые сообщения вам не отправляются." if fact
                              else "ℹ️ Активная переписка не найдена.", fact)
             if op == "message_in":
                 source_key = str(body.get("source_message_key") or
                                  env.decision.correlation_id or env.decision.decision_id)
-                fact = dialogue.inbound_message(facts, user_id, arg, "telegram:" + user_id + ":" + source_key)
+                fact = pt.inbound_message(facts, user_id, arg, "telegram:" + user_id + ":" + source_key)
                 return reply("✅ Сообщение принято. Владелец увидит его в разделе партнёров." if fact
                              else "✅ Сообщение уже учтено.", fact)
             if op == "inbox":
                 if arg and arg not in known:
                     raise ValueError("partner_not_found")
-                contacts = dialogue.bound_contacts(facts)
+                contacts = pt.bound_contacts(facts)
                 messages = [f for f in facts if f.get("step") in {"partner_message_in", "partner_message_out"}
                             and (not arg or f.get("partner_id") == arg)]
                 lines = [f"{'📩' if m['step'].endswith('in') else '📤'} "
@@ -327,10 +333,10 @@ def handle_partners(payload, effects, env, *, event_store, send_tracked, flow_se
             if not separator:
                 raise ValueError("format: /partner_send ID | текст")
             key = str(env.decision.correlation_id or env.decision.decision_id)
-            fact = dialogue.outbound_message(facts, partner_id, content, key)
+            fact = pt.outbound_message(facts, partner_id, content, key)
             if any(f.get("step") == "partner_message_out" and f.get("message_key") == key for f in facts):
                 return reply("ℹ️ Ответ уже отправлялся, повторная отправка заблокирована.")
-            recipient = dialogue.bound_contacts(facts)[partner_id]
+            recipient = pt.bound_contacts(facts)[partner_id]
             # Only the existing canonical messaging effect may perform transport I/O.
             # Recording the fact is coupled to the verified delivery receipt.
             return send_tracked({**body, "channel": "telegram"}, effects, env,

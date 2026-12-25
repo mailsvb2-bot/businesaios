@@ -91,8 +91,9 @@ def test_message_owner_reuses_canonical_event_fact_mutation() -> None:
     assert 'source_contract=("message_registry",' in source
     assert "validate_source_across_entities=True" in source
     assert "order_by_append=True" in source
-    from application.ontology import read_event_fact_rows
     import inspect
+
+    from application.ontology import read_event_fact_rows
     assert "event_type=BUSINESS_FACT_EVENT_TYPE" in inspect.getsource(read_event_fact_rows)
     assert 'source="message_registry"' in source
     assert "MESSAGE_SCHEMA_VERSION" in source

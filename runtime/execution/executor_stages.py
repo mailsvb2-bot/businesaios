@@ -95,7 +95,7 @@ def preflight_and_verify(*, executor: Any, env: Any, timescale: TimeScale) -> No
     executor._constitution.assert_decision_envelope(env)
     from contracts.action_budget import EXPERIMENT_DRAFT_ACTIONS
 
-    if env.decision.action in EXPERIMENT_DRAFT_ACTIONS:
+    if env.decision.action in EXPERIMENT_DRAFT_ACTIONS or (env.decision.action == "business_admin@v1" and getattr(env.decision, "policy_id", "") == "authenticated-api-command@v1"):
         from application.decisioning.authenticated_command import authorize_authenticated_command
 
         if not authorize_authenticated_command(env.decision, event_store=getattr(getattr(executor, "_runtime_infra", None), "event_store", None)):

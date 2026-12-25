@@ -15,6 +15,7 @@ from application.decisioning.authenticated_command import (
     AuthenticatedDecisionCommandBinding,
     authorize_authenticated_command,
     verify_experiment_draft,
+    verify_program_completion,
 )
 from bootstrap.boot_phases import boot_phase_10_resolve_storage_and_paths, boot_phase_20_keyring
 from core.users.read_model import user_settings, user_timezone_preference
@@ -75,6 +76,8 @@ class AuthenticatedTenantRuntimeDispatch:
             if decision.action in EXPERIMENT_DRAFT_ACTIONS:
                 verified = verify_experiment_draft(self.event_store, tenant, decision.payload["business_id"],
                     decision.payload["actor_id"], decision.payload, details, action=decision.action)
+            elif decision.action == "business_admin@v1":
+                verified = verify_program_completion(self.event_store, tenant, decision.payload["business_id"], decision.payload["actor_id"], decision.payload, details)
             else:
                 verified = user_timezone_preference(self.event_store, tenant_id=tenant, user_id=decision.payload["actor_id"]) == decision.payload["value"]
             if not verified:

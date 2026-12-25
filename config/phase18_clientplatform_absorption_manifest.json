@@ -206,7 +206,11 @@
         "config/llm_provider_policy.py",
         "core/llm/redaction.py",
         "runtime/_internal/effects_actions/llm_completion_support.py",
-        "tests/unit/config/test_versioned_config_persistence_wave25.py"
+        "tests/unit/config/test_versioned_config_persistence_wave25.py",
+        "application/business_flows/sales_ai.py",
+        "application/business_flows/sales_ai_execution.py",
+        "tests/unit/business_flows/test_sales_ai.py",
+        "tests/integration/api/test_phase18_sales_ai_freshness_http.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
@@ -222,7 +226,11 @@
       "source_of_truth": "authenticated owner Business Workspace + consent-bound advisory analysis",
       "evidence": [
         "adapters/api/fastapi/business_workspace_provider_routes.py",
-        "tests/unit/adapters/api/fastapi/test_business_workspace_provider_routes.py"
+        "tests/unit/adapters/api/fastapi/test_business_workspace_provider_routes.py",
+        "application/business_flows/sales_ai.py",
+        "application/business_flows/sales_ai_execution.py",
+        "tests/unit/business_flows/test_sales_ai.py",
+        "tests/integration/api/test_phase18_sales_ai_freshness_http.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
@@ -269,13 +277,17 @@
     {
       "id": "sales.ai_freshness_retention",
       "status": "mapped",
-      "canonical_owner": "SalesAIConsentStore + bounded Sales AI analysis runtime",
-      "source_of_truth": "versioned business-scoped consent epoch/target rechecked before and after provider egress; owner-workspace analysis retains no raw customer text or AI projection",
+      "canonical_owner": "application.business_flows.sales_ai + runtime.llm_completion_support",
+      "source_of_truth": "Current business-scoped canonical setting and lead facts; opt-out/current consent checked before retention, egress, cached draft and review; bounded current owner projection, historical append-only evidence retained",
       "evidence": [
         "config/llm_provider_policy.py",
         "runtime/_internal/effects_actions/llm_completion_support.py",
         "adapters/api/fastapi/business_workspace_provider_routes.py",
-        "tests/unit/adapters/api/fastapi/test_business_workspace_provider_routes.py"
+        "tests/unit/adapters/api/fastapi/test_business_workspace_provider_routes.py",
+        "application/business_flows/sales_ai.py",
+        "application/business_flows/sales_ai_execution.py",
+        "tests/unit/business_flows/test_sales_ai.py",
+        "tests/integration/api/test_phase18_sales_ai_freshness_http.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
@@ -339,7 +351,10 @@
         "frontend/src/ProgramPublicationWorkspace.jsx",
         "frontend/e2e/program-publication-journey.spec.js",
         "frontend/src/App.jsx",
-        "tests/integration/api/test_phase18_private_program_messenger_journey.py"
+        "tests/integration/api/test_phase18_private_program_messenger_journey.py",
+        "tests/api/test_authenticated_runtime_effect_journey.py",
+        "tests/integration/api/test_phase18_commercial_context_journey.py",
+        "frontend/scripts/check-program-completion.mjs"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "mapped",
@@ -458,7 +473,7 @@
       "id": "support.audited_access_session",
       "status": "mapped",
       "canonical_owner": "application.business_autonomy.SupportCaseRegistry + SupportCaseDiagnosticAccess (one existing EventFactLifecycleWriter)",
-      "source_of_truth": "Canonical Business Event Spine support_case.access_granted/access_revoked/diagnostics_viewed; tenant/business-scoped case claim and existing API-key/RBAC owner",
+      "source_of_truth": "Canonical Business Event Spine support_case.access_granted/access_revoked/diagnostics_viewed; tenant/business-scoped case claim and existing API-key/RBAC owner; diagnostics readback rechecks same active grant and current expiry before and after the audit, including replay",
       "evidence": [
         "application/business_autonomy/support_case_access.py",
         "adapters/api/fastapi/business_workspace_support_case_routes.py",
@@ -597,7 +612,11 @@
         "application/commerce/phase18_commercial_order.py",
         "application/commerce/phase18_commercial_checkout.py",
         "application/commerce/phase18_program_lesson_delivery.py",
-        "tests/integration/api/test_phase18_private_program_messenger_journey.py"
+        "tests/integration/api/test_phase18_private_program_messenger_journey.py",
+        "application/commerce/phase18_program_publication_registry.py",
+        "tests/api/test_authenticated_runtime_effect_journey.py",
+        "tests/integration/api/test_phase18_commercial_context_journey.py",
+        "frontend/scripts/check-program-completion.mjs"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "inventory",
@@ -737,13 +756,15 @@
         "application/business_flows/retention.py",
         "runtime/handler_impl/domains/business_catalog_ops.py",
         "tests/unit/business_flows/test_retention.py",
-        "tests/integration/api/test_partner_referral_native_journey.py"
+        "tests/integration/api/test_partner_referral_native_journey.py",
+        "application/business_flows/owner_booking_journey.py",
+        "runtime/handler_impl/domains/partner_ops.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "mapped",
       "pr472_claimed_runtime_dependency_removed": false,
       "integration_missing_evidence": [
-        "paid-customer cohort and deduplicated lead journey implemented; isolated Telegram referral opening, CRM lead and accepted booking verified; other native channels and live migrated cohort parity still required"
+        "Paid-customer cohort and deduplicated lead journey implemented; isolated signed Telegram/VK/MAX private referral opening, CRM lead, booking and cancellation verified through native text path; native callback account proof, historical identity cutover, remaining channels and live migrated cohort parity still required"
       ]
     },
     {

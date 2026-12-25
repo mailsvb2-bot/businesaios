@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from shared.types import require_nonempty_text as _required
-
 import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
@@ -23,6 +21,7 @@ from application.opportunity import OpportunityRegistry
 from contracts.event_store import EventStore, supports_event_store
 from runtime.state import StateSynthesisEngine
 from runtime.state.state_contract import StateFieldRecord, StateSynthesizedSnapshot
+from shared.types import require_nonempty_text as _required
 
 CANON_BUSINESS_DISCOVERY_WORKSPACE = True
 _NON_COVERING_VALUE_KINDS = frozenset({"absent", "stale"})

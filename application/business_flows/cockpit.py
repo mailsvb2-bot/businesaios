@@ -200,9 +200,8 @@ def _screen(parsed: Parsed, s: Snapshot) -> tuple[str, list[list[tuple[str, str]
         text, rows = _cs.screen(a, parsed.args, s.sales, now_ms=s.now_ms)
         if a in ("sales", "sales-lead") and s.sales:
             from application.business_flows.sales import ordered
-            from application.business_flows.sales_ai import triage_status
-            from shared.env_access import env_str
-            provider = env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
+            from application.business_flows.sales_ai import provider_key, triage_status
+            provider = provider_key()
             leads = [s.sales.leads[parsed.args[0]]] if a == "sales-lead" else ordered(s.sales)
             facts = [fact for _, fact in s.sales_rows]
             waiting = []

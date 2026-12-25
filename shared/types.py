@@ -1,12 +1,14 @@
 from __future__ import annotations
-from dataclasses import asdict, dataclass, field, is_dataclass
-from datetime import datetime, timezone
-from typing import Any, Dict, Mapping
+
 import uuid
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field, is_dataclass
+from datetime import UTC, datetime
+from typing import Any
 
 
 def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def utc_now_iso() -> str:
@@ -32,13 +34,13 @@ def ensure_jsonable(value: Any) -> Any:
         return ensure_jsonable(asdict(value))
     if isinstance(value, Mapping):
         return {str(key): ensure_jsonable(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple, set, frozenset)):
+    if isinstance(value, list | tuple | set | frozenset):
         return [ensure_jsonable(item) for item in value]
     return value
 
 
-def frozen_dict(mapping: Mapping[str, Any] | None = None, **extra: Any) -> Dict[str, Any]:
-    merged: Dict[str, Any] = {}
+def frozen_dict(mapping: Mapping[str, Any] | None = None, **extra: Any) -> dict[str, Any]:
+    merged: dict[str, Any] = {}
     if mapping:
         merged.update({str(key): ensure_jsonable(value) for key, value in mapping.items()})
     merged.update({str(key): ensure_jsonable(value) for key, value in extra.items()})
@@ -50,6 +52,6 @@ class Record:
     record_id: str = field(default_factory=lambda: new_id('rec'))
     created_at: datetime = field(default_factory=utc_now)
 
-    def as_dict(self) -> Dict[str, Any]:
+    def as_dict(self) -> dict[str, Any]:
         payload = asdict(self)
         return ensure_jsonable(payload)

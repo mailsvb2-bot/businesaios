@@ -25,6 +25,7 @@ from application.business_flows import admin as ad
 from application.business_flows import followup_execution
 from application.business_flows import sales as sl
 from application.business_flows import sales_ai as sa
+from application.business_flows.sales_ai_execution import draft_reply
 from application.organization.registry import active_businesses
 from core.admin import roles_read_model as rr
 from runtime.execution.context import current_execution_business_id
@@ -263,29 +264,29 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
     # projection, which has one canonical owner. Do not introduce ten imports.
     # isort: off
     from application.business_flows import (
-        admin as ad, bookings as bk, catalog as ct, cockpit as cp,
-        cockpit_booking as cb, cockpit_events as ce, cockpit_money as cm,
-        cockpit_sales as cs, event_series as es, partners as pt, sales as sl,
+        catalog as ct, cockpit as cp, cockpit_booking as cb,
+        cockpit_events as ce, cockpit_money as cm, cockpit_sales as cs, event_series as es,
     )
     # isort: on
 
+    admin_facts, sales_facts = facts("business_admin@v1"), facts("sales_pipeline@v1")
     snap = cp.Snapshot( slots=future, partners=list(pt.replay(facts("partners@v1")).values()), steps=steps,
         bots=list(botprov.replay(facts("bot_provisioning@v1")).values()),
         fmt_slot=partial(bk.fmt, tz=tz),
-        admin=ad.replay(facts("business_admin@v1")),
+        admin=ad.replay(admin_facts),
         series=es.replay(facts("event_series@v1")),
         all_slots=sorted(bk.replay(facts("bookings@v1")).values(), key=lambda x: x.starts_at_ms),
         now_ms=now,
         money_text=ad.render_summary,
-        sales=sl.replay(facts("sales_pipeline@v1")),
+        sales=sl.replay(sales_facts),
         sales_rows=timed("sales_pipeline@v1") if timed else [], booking_rows=timed("bookings@v1") if timed else [],
-        external_product_facts=facts("business_admin@v1"),
+        external_product_facts=admin_facts,
         business_id=str(body.get("business_id") or ""),
         team=team or {},
-        catalog=ct.replay(facts("business_admin@v1")),
+        catalog=ct.replay(admin_facts),
         timezone_name=tz,
         viewer_id=_viewer_id(body),
-        connections=nc.messenger_connections(facts("business_admin@v1")),
+        connections=nc.messenger_connections(admin_facts),
     )
     parsed = cp.parse(str(body.get("arg") or "cpm:menu"))
     change = None
@@ -391,7 +392,7 @@ def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: i
         return send_tracked(body, effects, env, text="Выберите доступный бизнес. Доступ к данным запрещён.", event_type=None, event_payload=None, ok=False, reason="forbidden")
     body["business_id"] = selected
     def timed(event_type):
-        return [(at, p) for at, p in flow_rows(event_store, tenant_id=tenant_id, event_type=event_type, business_id=selected or None)
+        return [(at, p) for at, p in flow_rows(event_store, tenant_id=tenant_id, event_type=event_type, business_id=selected or None, strict=event_type in {"sales_pipeline@v1", "business_admin@v1"})
                 if str(p.get("business_id") or "") == selected]
     def facts(event_type: str) -> list[dict]:
         return [p for _, p in timed(event_type)]
@@ -413,14 +414,13 @@ def handle_business_ops_summary(payload, effects, env, *, event_store, now_ms: i
         if selected:
             text += "\nТолько записи выбранного бизнеса; старые записи без привязки не учитываются."
         return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None)
-    deletions = len(facts("privacy_deleted@v1"))
     bots = {p.get("username") for p in facts("bot_provisioning@v1") if p.get("username")}
     text = ( "📊 Операционная сводка\n\n" f"Слоты впереди: {len(future)} (занято {len(booked)}, свободно {len(future) - len(booked)})\n"
         + (f"Ближайшая встреча: {bk.fmt(booked[0], tz)}\n" if booked else "")
         + f"Партнёров в базе: {len(pt.replay(facts('partners@v1')))}\n"
         f"Ступеней лестницы предложений: {len(steps)}\n"
         f"Подключаемых ботов: {len(bots)}\n"
-        f"Удалений ПДн по запросу: {deletions}"
+        f"Удалений ПДн по запросу: {len(facts('privacy_deleted@v1'))}"
     )
     return send_tracked(body, effects, env, text=text, event_type=None, event_payload=None)
 
@@ -910,8 +910,7 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
             return send_tracked(body, effects, env, text=f"✅ Выбран бизнес «{choices[arg]}».",
                                 event_type=None, event_payload=None)
         if not business_id and op != "inbound" and len(choices) == 1:
-            business_id = next(iter(choices))
-            body["business_id"] = business_id
+            body["business_id"] = business_id = next(iter(choices))
         if business_id not in choices:
             return pick("Выберите бизнес для продаж:") if op != "inbound" else send_tracked(
                 body, effects, env, text=str(body.get("reply") or "Спасибо, сообщение получено.")[:1000],
@@ -980,12 +979,9 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
             ch = sl.add_note(st, arg)
             return done("📝 Заметка сохранена", ch)
         if op == "ai":
-            return catalog_ops._sales_ai(done, body, effects, st, arg, decision=env.decision, tenant_id=tenant_id, event_store=event_store, lead_idempotency_path=lead_idempotency_path, authorized=lambda: _sales_ai_scope(body, event_store, tenant_id) == (business_id or "") and _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="sales"))
+            return draft_reply(done, body, effects, st, arg, decision=env.decision, tenant_id=tenant_id, event_store=event_store, idempotency_path=lead_idempotency_path, authorized=lambda: _sales_ai_scope(body, event_store, tenant_id) == (business_id or "") and _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="sales"))
         if op == "card":
-            lead = sl.pick(st, arg)
-            notes = "\n".join(f"• {n}" for n in lead.notes) or "Заметок нет."
-            history = f"\n\n{lead.imported_history}" if lead.imported_history else ""
-            return done( f"👤 {lead.name} ({lead.source or 'источник не указан'})\nСтадия: {sl.LABELS[lead.stage]}\n{notes}{history}" )
+            return done(catalog_ops._sales_card(sl.pick(st, arg), event_store, tenant_id, business_id, _sales_ai_scope(body, event_store, tenant_id) == (business_id or "") and _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission="sales")))
         if op == "due":
             due = sl.due_actions(st, now_ms=now)
             return done( "⏰ Пора сделать\n\n" + ("\n".join(f"• {x.name}: {x.next_action}" for x in due) or "Ничего не просрочено.") )

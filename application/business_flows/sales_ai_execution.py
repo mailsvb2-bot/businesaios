@@ -9,7 +9,6 @@ from application.business_flows import sales_ai as sa
 from reliability.idempotency_contract import IdempotencyResolution
 from reliability.idempotency_scope import build_idempotency_key
 from reliability.idempotency_store import JsonlIdempotencyStore
-from shared.env_access import env_str
 
 
 def reserve_source_draft(path, tenant_id, business_id, lead_id, receipt):
@@ -44,11 +43,8 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
     lead = sl.pick(st, ref)
     scope = str(body.get("business_id") or "") or None
     def read_context():
-        consent = projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
-        facts = projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1", business_id=scope)
-        facts = facts if scope else [fact for fact in facts if not fact.get("business_id")]
-        current = sl.replay(facts).leads.get(lead.lead_id)
-        provider = env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
+        facts, consent = sa.read_snapshot(event_store, tenant_id, scope)
+        current, provider = sl.replay(facts).leads.get(lead.lead_id), sa.provider_key()
         stamp = sa.review_context(current, facts, consent, scope, provider) if current else ""
         return consent, facts, provider, stamp, current
 
@@ -65,7 +61,7 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
     def stale():
         return send("Черновик ИИ устарел. Откройте актуальную карточку лида.") if authorized() else {"ok": False, "reason": "sales_ai_access_revoked"}
 
-    if current is None or not is_current():
+    if current is None or not authorized():
         return stale()
     lead = current
     settings = sa.scoped_settings(consent, scope)
@@ -73,6 +69,10 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
         mode = sa.egress_permit(settings, provider)
     except PermissionError as exc:
         return send(f"🔒 {exc}")
+    if not sa.eligible(lead):
+        return send("ИИ-черновик недоступен: лид закрыт или клиент отказался от контакта.")
+    if not is_current():
+        return stale()
     receipt = ""
     if not sep:
         text, receipt = sa.latest_customer_evidence(facts, lead.lead_id, capture=sa.capture_context(consent, scope, provider))

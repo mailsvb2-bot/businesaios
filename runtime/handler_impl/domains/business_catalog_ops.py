@@ -118,14 +118,21 @@ def program_screen(body, arg, *, event_store, actor, scope, decision_id):
 CUSTOMER_PROGRAM_OPS = frozenset({"programs_list", "program_detail", "program_complete", "orders_list"})
 
 
-def _program_completion_registry(*, event_store, idempotency_path):
+def _program_completion_registry(*, event_store, idempotency_path, commerce=False):
     from pathlib import Path
 
     from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
     from reliability.idempotency_store import JsonlIdempotencyStore
 
-    return ProgramPublicationRegistry(event_store=event_store, idempotency_store=JsonlIdempotencyStore(
-        Path(idempotency_path).with_name("program-completion-idempotency.jsonl")))
+    claims = JsonlIdempotencyStore(Path(idempotency_path).with_name("program-completion-idempotency.jsonl"))
+    if commerce:
+        from crm.customer_registry import CustomerRegistry
+        from runtime.executor_api_support import build_canonical_program_commerce
+        from security.secret_vault import build_default_secret_vault
+
+        customers = CustomerRegistry(event_store=event_store, idempotency_store=claims, pii_vault=build_default_secret_vault())
+        return build_canonical_program_commerce(event_store=event_store, idempotency_store=claims, canonical_customers=customers)
+    return ProgramPublicationRegistry(event_store=event_store, idempotency_store=claims)
 
 
 def _program_lesson_complete(body, env, *, event_store, idempotency_path, arg):
@@ -142,9 +149,18 @@ def _program_lesson_complete(body, env, *, event_store, idempotency_path, arg):
         return {"ok": False, "status": "rejected", "reason": "program_lesson_completion_disabled"}
     if not business_id or not idempotency_path:
         return {"ok": False, "status": "rejected", "reason": "business_scope_required"}
+    from application.decisioning.authenticated_command import authorize_authenticated_command
+
+    decision = env.decision
+    if (not authorize_authenticated_command(decision, event_store=event_store)
+            or any(decision.payload.get(key) != value for key, value in
+                   (("tenant_id", tenant_id), ("business_id", business_id), ("user_id", actor), ("arg", arg)))):
+        return {"ok": False, "status": "rejected", "reason": "program_completion_owner_required"}
     try:
         data = json.loads(arg)
         programs = _program_completion_registry(event_store=event_store, idempotency_path=idempotency_path)
+        if programs.get(tenant_id=tenant_id, business_id=business_id, program_id=data["program_id"]).get("access_mode") == "paid":
+            programs, *_ = _program_completion_registry(event_store=event_store, idempotency_path=idempotency_path, commerce=True)
         row = programs.record_lesson_completion(
             tenant_id=tenant_id, business_id=business_id, program_id=str(data["program_id"]),
             enrollment_id=str(data["enrollment_id"]), lesson_position=data["lesson_position"], attested_by=actor,
@@ -218,16 +234,14 @@ def _sales_inbound(done, body, env, *, tenant_id, event_store, effects):
     from application.business_flows import sales_inbound as si
     reply = str(body.get("reply") or "Спасибо, сообщение получено.")[:1000]
     scope = str(body.get("business_id") or "").strip() or None
-    consent = projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1") if scope or not active_businesses(event_store, tenant_id=tenant_id) else []
+    sales_facts, consent = sa.read_snapshot(event_store, tenant_id, scope)
     account = str(body.get("provider_account_id") or "").strip() if scope else ""
     channel = str(body.get("channel") or "telegram").strip().lower()
     chat = str(body.get("chat_id") or "").strip()
-    provider = env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
-    capture = sa.capture_context(consent, scope, provider)
+    capture = sa.capture_context(consent, scope, sa.provider_key()) if scope or not active_businesses(event_store, tenant_id=tenant_id) else ""
     try:
         fact = si.record_message(
-            projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="sales_pipeline@v1",
-                          business_id=scope),
+            sales_facts,
             channel=channel,
             subject=str(body.get("user_id") or ""),
             conversation_ref=chat or None,
@@ -241,7 +255,10 @@ def _sales_inbound(done, body, env, *, tenant_id, event_store, effects):
     except ValueError:
         fact = None
     if capture and fact:
-        fact["ai_capture_context"] = capture
+        if sl.replay([*sales_facts, {**fact, "business_id": scope or ""}]).leads[fact["lead_id"]].followup_suppressed:
+            fact.pop("note", None)
+        else:
+            fact["ai_capture_context"] = capture
     if channel in {"vk", "max"} and scope:
         if not fact or not account:
             return {"ok": True}
@@ -736,10 +753,15 @@ def _visual_publish(body, facts, arg, done):
     return done(f"✅ Изображение привязано к событию, ревизия {asset['revision']}.", change)
 
 
-def _sales_ai(send, body, effects, st, arg, *, decision, tenant_id, event_store, lead_idempotency_path=None, authorized):
-    from application.business_flows.sales_ai_execution import draft_reply
-    return draft_reply(send, body, effects, st, arg, decision=decision, tenant_id=tenant_id,
-                       event_store=event_store, idempotency_path=lead_idempotency_path, authorized=authorized)
+def _sales_card(lead, store, tenant_id, scope, authorized):
+    draft = ""
+    if authorized:
+        facts, consent = sa.read_snapshot(store, tenant_id, scope)
+        if current := sl.replay(facts).leads.get(lead.lead_id):
+            draft = sa.current_review(current, facts, consent, scope, sa.provider_key()).get("text") or ""
+    notes = "\n".join(f"• {n}" for n in (*lead.notes, *([draft] if draft else []))) or "Заметок нет."
+    history = f"\n\n{lead.imported_history}" if lead.imported_history else ""
+    return f"👤 {lead.name} ({lead.source or 'источник не указан'})\nСтадия: {sl.LABELS[lead.stage]}\n{notes}{history}"
 
 
 def _commerce(done, body, st, op, arg, *, tenant_id, event_store):

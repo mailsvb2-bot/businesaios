@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from shared.types import require_nonempty_text as _required
-
 import json
 import time
 from collections.abc import Mapping
@@ -23,6 +21,7 @@ from contracts.event_store import BUSINESS_FACT_EVENT_TYPE, BusinessFactV1, Even
 from reliability.idempotency_contract import IdempotencyStore
 from runtime.state import StateSynthesisEngine, StateSynthesisRequest
 from runtime.state.state_contract import StateEvidenceRef, StateObservation, StateSynthesizedSnapshot
+from shared.types import require_nonempty_text as _required
 from storage.evidence_store import EvidenceRecord, EvidenceStore
 
 CANON_BUSINESS_DISCOVERY_OWNER_ASSERTION_INGRESS = True

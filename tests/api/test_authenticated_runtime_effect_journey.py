@@ -30,7 +30,15 @@ class _LocalASGIClient:
 
     async def post(self, path, *, json, headers):
         import json as codec
-        payload = codec.dumps(json).encode("utf-8")
+        return await self._request("POST", path, codec.dumps(json).encode("utf-8"), headers)
+
+    async def get(self, path, *, headers):
+        return await self._request("GET", path, b"", headers)
+
+    async def _request(self, method, path, payload, headers):
+        from urllib.parse import urlsplit
+        parsed = urlsplit(path)
+        assert not parsed.scheme and not parsed.netloc
         request_sent = False
         completed = asyncio.Event()
         messages = []
@@ -50,8 +58,8 @@ class _LocalASGIClient:
 
         await self.app({
             "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
-            "http_version": "1.1", "method": "POST", "scheme": "https", "path": path,
-            "raw_path": path.encode("ascii"), "query_string": b"", "root_path": "",
+            "http_version": "1.1", "method": method, "scheme": "https", "path": parsed.path,
+            "raw_path": parsed.path.encode("ascii"), "query_string": parsed.query.encode("ascii"), "root_path": "",
             "server": ("testserver", 443), "client": ("127.0.0.1", 1),
             "headers": [(b"host", b"testserver"), (b"content-type", b"application/json"),
                         (b"content-length", str(len(payload)).encode("ascii"))]
@@ -175,6 +183,7 @@ def test_full_boot_two_tenant_runtime_effects(tmp_path):
 
 def _run_full_boot():
     os.environ["BAI_BUSINESS_TIMEZONE_CANONICAL_ENABLED"] = "1"
+    os.environ["BAI_PROGRAM_LESSON_COMPLETION_ENABLED"] = "1"
 
     from bootstrap.platform_boot_surface import build_platform_boot_surface
     from bootstrap.system_boot_surface import build_system_boot_surface
@@ -247,6 +256,80 @@ def _run_full_boot():
             store.append_event({"tenant_id":"tenant-a","event_type":"admin_role_set","user_id":"admin","payload":grant})
             owner_keys = ApiKeyPolicy(store=keys)
             owner_token = owner_keys.issue_owner_session(tenant_id="tenant-a", business_id="draft-biz", subject=actor)[1]
+            import json
+
+            from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
+            from crm.customer_registry import CustomerRegistry
+
+            scope = {"tenant_id": "tenant-a", "business_id": "draft-biz"}
+            customers = CustomerRegistry(event_store=store, idempotency_store=claims, pii_vault=surface.dependency_container.secret_vault)
+            customer = customers.ensure_customer_identity(**scope, channel="telegram", external_subject="123456789").customer.customer_id
+            programs = ProgramPublicationRegistry(event_store=store, idempotency_store=claims, customer_registry=customers)
+            program = programs.publish(**scope, actor_id=actor, title="Two lessons", idempotency_key="signed-lesson-program", lessons=[
+                {"title": f"Lesson {n}", "content_kind": "link", "content_ref": f"https://example.org/{n}"} for n in (1, 2)])
+            enrolled = programs.enroll_customer(**scope, actor_id=actor, program_id=program["id"], customer_id=customer)
+            enrollment_scope = {**scope, "program_id": program["id"], "enrollment_id": enrolled["id"]}
+            programs.record_provider_acceptance(**enrollment_scope, lesson_position=1, provider_key="telegram_bot", approval_id="synthetic-approval",
+                decision_id="synthetic-decision", provider_message_id="synthetic-message", history_id="synthetic-history", recorded_at_ms=enrolled["enrolled_at_ms"])
+            progress_url = f"/business-workspace/programs/{program['id']}/enrollments/{enrolled['id']}/provider-outcomes"
+            lesson_headers = {"x-api-key": owner_token, "x-tenant-id": "tenant-a", "x-action-id": "complete-lesson", "x-idempotency-key": "complete-lesson"}
+            before = await client.get(progress_url, headers=lesson_headers)
+            assert before.status_code == 200 and before.json()["completions"] == [], before.text
+            lesson_body = {"action_type": "business_admin@v1", "payload": {**scope, "user_id": actor, "channel": "web", "op": "program_lesson_complete",
+                "arg": json.dumps({"program_id": program["id"], "enrollment_id": enrolled["id"], "lesson_position": 1}, separators=(",", ":"))}}
+            if os.environ.get("BAI_TEST_REAL_PROGRAM_BROWSER") == "1":
+                import threading
+
+                import uvicorn
+
+                port = 43751
+                cert_dir = Path(os.environ["DATA_DIR"]) / "local-browser-cert"
+                cert_dir.mkdir(mode=0o700)
+                cert, tls_key = cert_dir / "cert.pem", cert_dir / "key.pem"
+                subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
+                                "-keyout", str(tls_key), "-out", str(cert)], check=True, capture_output=True)
+                server = uvicorn.Server(uvicorn.Config(surface.http_app, host="127.0.0.1", port=port, log_level="warning",
+                    ssl_certfile=str(cert), ssl_keyfile=str(tls_key), lifespan="off"))
+                thread = threading.Thread(target=server.run, daemon=True)
+                thread.start()
+                try:
+                    for _ in range(100):
+                        if server.started:
+                            break
+                        await asyncio.sleep(.05)
+                    assert server.started
+                    browser_env = {**os.environ, "BAI_TEST_PROGRAM_API": f"https://127.0.0.1:{port}", "BAI_TEST_PROGRAM_OWNER_KEY": owner_token,
+                                   "BAI_TEST_PROGRAM_ID": program["id"], "BAI_TEST_PROGRAM_ENROLLMENT": enrolled["id"], "BAI_TEST_PROGRAM_CUSTOMER": customer}
+                    completed = await asyncio.to_thread(subprocess.run, ["node", "frontend/scripts/check-program-completion.mjs"],
+                        env=browser_env, text=True, capture_output=True, timeout=90)
+                    assert completed.returncode == 0, completed.stdout + completed.stderr
+                    print(completed.stdout)
+                    key = f"lesson-complete-{enrolled['id']}-1"
+                    lesson_headers.update({"x-action-id": key, "x-idempotency-key": key})
+                finally:
+                    server.should_exit = True
+                    thread.join(10)
+            result = await client.post("/actions/execute", json=lesson_body, headers=lesson_headers)
+            assert result.status_code == 200 and result.json()["status"] == "verified", result.text
+            assert result.json()["details"]["verification"]["external_outcome_verified"] is False
+            assert (await client.post("/actions/execute", json=lesson_body, headers=lesson_headers)).json() == result.json()
+            readback = await client.get(progress_url, headers=lesson_headers)
+            assert readback.json()["completions"] == [result.json()["details"]["completion"]]
+            assert programs.list_lesson_completions(**enrollment_scope) == readback.json()["completions"]
+            assert readback.json()["continuation"]["lesson_position"] == 2
+            invalid = {**lesson_body, "payload": {**lesson_body["payload"], "arg": json.dumps({"program_id": program["id"], "enrollment_id": enrolled["id"], "lesson_position": 2})}}
+            bad = await client.post("/actions/execute", json=invalid, headers={**lesson_headers, "x-action-id": "unsent-lesson", "x-idempotency-key": "unsent-lesson"})
+            assert bad.json()["status"] != "verified", bad.text
+            assert len(programs.list_lesson_completions(**enrollment_scope)) == 1
+            native = programs.customer_program_progress(**scope, channel="telegram", external_subject="123456789", page=0, enrollment_id=enrolled["id"])
+            assert native["item"]["completed"] == 1 and native["lessons"][0]["status"] == "completed"
+            assert (await client.post("/actions/execute", json=lesson_body, headers={**lesson_headers,"x-api-key":tokens["tenant-a"]})).status_code == 403
+            foreign_program_owner = owner_keys.issue_owner_session(tenant_id="tenant-b", business_id="draft-biz", subject=actor)[1]
+            assert (await client.post("/actions/execute", json=lesson_body, headers={**lesson_headers,"x-api-key":foreign_program_owner,"x-tenant-id":"tenant-b"})).status_code == 403
+            forged_scope = {**lesson_body,"payload":{**lesson_body["payload"],"business_id":"foreign-biz"}}
+            assert (await client.post("/actions/execute",json=forged_scope,headers=lesson_headers)).status_code == 403
+            forged_actor = {**lesson_body,"payload":{**lesson_body["payload"],"user_id":"foreign-actor"}}
+            assert (await client.post("/actions/execute",json=forged_actor,headers=lesson_headers)).status_code == 403
             headers = {"x-api-key": owner_token, "x-tenant-id":"tenant-a", "x-action-id":"draft-exp", "x-idempotency-key":"draft-exp"}
             body = {"action_type":"create_experiment@v1","payload":{"business_id":"draft-biz","draft_only":True,"name":"First draft","hypothesis":"Test qualified demand","primary_metric":"qualified_lead"}}
             created = await client.post("/actions/execute",json=body,headers=headers)
@@ -286,6 +369,7 @@ def _run_full_boot():
             assert stale.json()["reason"] == "experiment_draft_readback_mismatch" and stale.json()["status"] == "unverified"
             store.append_event({"tenant_id":"tenant-a","event_type":"admin_role_set","user_id":"admin","payload":{**grant,"enabled":False}})
             assert (await client.post("/actions/execute",json=body,headers=headers)).status_code == 403
+            assert (await client.post("/actions/execute",json=lesson_body,headers=lesson_headers)).status_code == 403
             assert os.environ["TENANT_ID"] == "parent-tenant"
     asyncio.run(journey())
     assert action_owner.execute(object())["reason"] == "runtime_effect_executor_not_bound"

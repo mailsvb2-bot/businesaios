@@ -1,19 +1,18 @@
 from __future__ import annotations
 
-from shared.types import require_nonempty_text as normalize_text
-
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Mapping, Protocol
+from datetime import UTC, datetime
+from typing import Protocol
 
 from core.tenancy.normalization import require_tenant_id
-
+from shared.types import require_nonempty_text as normalize_text
 
 CANON_TENANT_ADMISSION_CONTRACT = True
 
 
 def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 @dataclass(frozen=True)

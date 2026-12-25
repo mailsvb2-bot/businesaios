@@ -601,6 +601,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     const current = () => customerScopeRef.current === customerScope && request === customerDetailRequest.current;
     setCustomerDetailBusy(true);
     setCustomerError("");
+    setCustomerSales(null);
     try {
       const payload = await getJson(`${customersUrl}?customer_id=${encodeURIComponent(customerId)}`, authHeaders);
       if (!current()) return [];
@@ -1661,6 +1662,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
             <div className="customer-detail">
               {selectedCustomer ? <>
                 <h3>{selectedCustomer.display_name || selectedCustomer.identities?.[0]?.display_name || "Клиент"}</h3>
+                <button type="button" className="ghost small" disabled={customerDetailBusy} onClick={() => void loadCustomerTimeline(selectedCustomer.customer_id)}>Обновить карточку</button>
                 <div className="customer-identities">
                   {(selectedCustomer.identities || []).map((identity) => <article className="customer-identity" key={identity.identity_id}>
                     <div><strong>{identity.channel}</strong><span>{identity.display_name || identity.username || identity.external_subject}</span></div>
@@ -1674,6 +1676,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
                       <strong>{lead.name} · {lead.stage_label}</strong>
                       <span>{lead.closed ? (lead.confirmed_result === "paid" ? "Подтверждённый результат: оплата получена" : "Сделка закрыта без покупки") : `Следующий шаг: ${lead.next_action || "не задан"}${lead.overdue ? " (просрочен)" : ""}`}</span>
                       {lead.imported_history ? <small>{lead.imported_history}</small> : null}
+                      {lead.ai_draft ? <small>{lead.ai_draft} (не отправлен клиенту)</small> : null}
                       <small>{lead.channel || "канал не указан"} · {lead.owner ? `ведёт ${lead.owner}` : "ответственный не назначен"}{lead.handoff_open ? " · нужен человек" : ""}{lead.notes?.length ? ` · заметка: ${lead.notes[lead.notes.length - 1]}` : ""}</small>
                     </article>) : <p className="empty-state">Обращений и сделок по этому клиенту пока нет.</p>}
                   </div>

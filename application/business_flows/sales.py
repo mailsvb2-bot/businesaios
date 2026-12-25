@@ -162,7 +162,7 @@ def replay(payloads: list[dict[str, Any]]) -> State:
             # A reply cancels the queued plan, but never erases a delivery reservation.
             st.leads[lid] = _stop_followup(
                 lead, stage=Stage.ENGAGED if lead.stage == Stage.DISCOVERED else lead.stage,
-                notes=(*lead.notes, p["note"])[-20:] if p.get("note") else lead.notes, source=source,
+                notes=(*lead.notes, p["note"])[-20:] if p.get("note") and not p.get("ai_capture_context") else lead.notes, source=source,
                 customer_id=str(p.get("customer_id") or (lead.customer_id if source == lead.source else "")),
                 conversation_ref=str(p.get("conversation_ref") or ""),
                 provider_account_id=str(p.get("provider_account_id") or ""), crm_followup_lead_id="", crm_followup_inbound="",
@@ -230,7 +230,7 @@ def replay(payloads: list[dict[str, Any]]) -> State:
         elif step == "lead_imported_context":
             if p.get("business_id") and p.get("import_source_business_id") and str(p.get("import_ref") or "").startswith("lead:"):
                 st.leads[lid] = replace(lead, imported_history=str(p.get("text") or "")[:300])
-        elif step == "lead_note":
+        elif step == "lead_note" and not p.get("ai_review_token"):
             st.leads[lid] = replace(lead, notes=(*lead.notes, p["text"])[-20:])
     for lid, lead in st.leads.items():
         if _followup_route(lead, inbound_businesses.get(lid, "")) in opted_out_routes:

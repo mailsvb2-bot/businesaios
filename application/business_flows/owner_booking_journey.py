@@ -58,7 +58,7 @@ def is_storefront_staff(staff_user_ids: Collection[str], telegram_user_id: int) 
 def connect_storefront_customer(
     sales_payloads: list[dict[str, Any]], *, staff_user_ids: Collection[str], business_active: bool,
     business_name: str, telegram_user_id: int, display_name: str | None,
-    ensure_customer: Callable[..., str],
+    ensure_customer: Callable[..., str], channel: str = "telegram", provider_account_id: str = "",
 ) -> tuple[dict[str, str], dict[str, Any] | None]:
     """Link a public-link visitor as a customer; one stable storefront lead, replay-safe inbound fact."""
     if is_storefront_staff(staff_user_ids, telegram_user_id):
@@ -66,12 +66,13 @@ def connect_storefront_customer(
     if not business_active:
         raise LookupError("Публичная страница этого бизнеса больше недоступна")
     uid = str(telegram_user_id)
-    customer_id = ensure_customer(channel="telegram", external_subject=uid, display_name=display_name)
-    key = f"public-storefront-open:{uid}"
+    route = bk.booking_customer_key(uid, channel, provider_account_id)
+    customer_id = ensure_customer(channel=channel, external_subject=uid, display_name=display_name)
+    key = f"public-storefront-open:{route}"
     seen = {str(p.get("dedupe_key")) for p in sales_payloads if p.get("step") == "lead_inbound"}
     fact = None if key in seen else {
-        "step": "lead_inbound", "lead_id": stable_id("lead", f"public-storefront:telegram:{uid}"),
-        "name": (str(display_name or "").strip() or f"Клиент {uid[-6:]}")[:80], "source": "telegram",
+        "step": "lead_inbound", "lead_id": stable_id("lead", f"public-storefront:{'telegram:' if channel == 'telegram' else ''}{route}"),
+        "name": (str(display_name or "").strip() or f"Клиент {uid[-6:]}")[:80], "source": channel,
         "surface": "public_storefront", "customer_id": customer_id, "dedupe_key": key,
     }
     return {"business_name": business_name, "customer_id": customer_id}, fact

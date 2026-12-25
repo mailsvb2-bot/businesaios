@@ -34,6 +34,7 @@ def test_root_runtime_critical_factories_stays_lazy_shim_only() -> None:
 
 def test_runtime_public_api_alias_has_fail_closed_collision_guard() -> None:
     import inspect
+
     from runtime.public_api_alias import install_public_api_alias
     from shared.alias_modules import install_public_api_alias as canonical
     assert install_public_api_alias is canonical
