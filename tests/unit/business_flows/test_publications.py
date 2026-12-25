@@ -60,7 +60,7 @@ def test_audit_newest_first(flow) -> None:
 def test_publication_calendar_is_scoped_and_transitions_use_stable_id(flow, monkeypatch):
     from runtime.handler_impl.domains import business_flow_ops
 
-    monkeypatch.setattr(business_flow_ops, "member_businesses", lambda *_, **__: {"a": "A", "b": "B"})
+    monkeypatch.setattr(business_flow_ops.admin_ops, "member_businesses", lambda *_, **__: {"a": "A", "b": "B"})
     run = partial(flow.run, partial(handle_business_admin, now_ms=NOW))
     run(op="post_add", arg="telegram До выбора | старый черновик")
     run(business_id="a", op="post_add", arg="vk Анонс А | текст")
@@ -120,7 +120,7 @@ def test_publication_preview_button_cannot_cross_business_scope(flow, monkeypatc
     from core.policies.telegram.routes.business_flow_routes import handle_business_flow_routes
     from runtime.handler_impl.domains import business_flow_ops
 
-    monkeypatch.setattr(business_flow_ops, "member_businesses", lambda *_, **__: {"a": "A", "b": "B"})
+    monkeypatch.setattr(business_flow_ops.admin_ops, "member_businesses", lambda *_, **__: {"a": "A", "b": "B"})
     run = partial(flow.run, partial(handle_business_admin, now_ms=NOW))
     run(business_id="a", op="post_add", arg="vk Секрет А | текст только А")
     key = next(e["payload"]["pub_id"] for e in flow.store.events)

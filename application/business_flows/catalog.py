@@ -112,15 +112,19 @@ def active_directions(c: Catalog, *, archived: bool = False) -> list[Direction]:
     return [d for d in c.directions.values() if d.archived == archived]
 
 
-def direction_ref(c: Catalog, ref: str, *, archived: bool = False) -> Direction:
-    items = active_directions(c, archived=archived)
+def _exact_ref(items, ref, predicate):
     ref = str(ref or "").strip()
     if ref.isdigit() and 0 < int(ref) <= len(items):
         return items[int(ref) - 1]
-    for d in items:
-        if d.title.casefold() == ref.casefold():
-            return d
-    raise ValueError("направление не найдено, см. /directions" + (" archived" if archived else ""))
+    matches = [item for item in items if predicate(item, ref)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def direction_ref(c: Catalog, ref: str, *, archived: bool = False) -> Direction:
+    found = _exact_ref(active_directions(c, archived=archived), ref, lambda d, key: d.direction_id == key or d.title.casefold() == key.casefold())
+    if found is None:
+        raise ValueError("направление не найдено, см. /directions" + (" archived" if archived else ""))
+    return found
 
 
 def create_direction(c: Catalog, arg: str) -> dict[str, Any] | None:
@@ -178,11 +182,7 @@ def create_offering(c: Catalog, arg: str) -> dict[str, Any] | None:
 def bind_offering(c: Catalog, arg: str) -> dict[str, Any] | None:
     """Donor bind/unbind_activity_direction_subject for offerings: ``N | M`` binds, ``N | -`` unbinds."""
     parts = _split(arg, 2, "/offering_direction N предложения | N направления (или -)")
-    items = active_offerings(c)
-    ref = parts[0].strip()
-    if not (ref.isdigit() and 0 < int(ref) <= len(items)):
-        raise ValueError("предложение не найдено, см. /offerings")
-    o = items[int(ref) - 1]
+    o = offering_ref(c, parts[0])
     did = None if parts[1].strip() == "-" else direction_ref(c, parts[1]).direction_id
     if o.direction_id == did:
         return None
@@ -193,11 +193,24 @@ def active_offerings(c: Catalog) -> list[Offering]:
     return [o for o in c.offerings.values() if not o.archived]
 
 
+def offering_ref(c: Catalog, ref: str, *, archived: bool = False, booking: bool = False) -> Offering:
+    items = booking_offerings(c) if booking else archived_offerings(c) if archived else active_offerings(c)
+    found = _exact_ref(items, ref, lambda o, key: o.offering_id == key)
+    if found is None:
+        raise ValueError("архивное предложение не найдено" if archived else "предложение не найдено, см. /offerings")
+    return found
+
+
+def offering_identity(c: Catalog, ref: str) -> dict[str, str | None]:
+    """Only a canonical active ID or unique exact title can attribute a manual record."""
+    matches = [o for o in active_offerings(c) if o.offering_id == ref or o.title.casefold() == ref.casefold()]
+    if len(matches) != 1 or (matches[0].direction_id and not any(d.direction_id == matches[0].direction_id for d in active_directions(c))):
+        return {}
+    return {"offering_id": matches[0].offering_id, "direction_id": matches[0].direction_id}
+
+
 def retire_offering(c: Catalog, ref: str, *, now_ms: int | None = None) -> dict[str, Any]:
-    items = active_offerings(c)
-    if not (str(ref).strip().isdigit() and 0 < int(ref) <= len(items)):
-        raise ValueError("предложение не найдено, см. /offerings")
-    fact: dict[str, Any] = {"step": "offering_archived", "offering_id": items[int(ref) - 1].offering_id}
+    fact: dict[str, Any] = {"step": "offering_archived", "offering_id": offering_ref(c, ref).offering_id}
     if now_ms is not None:
         fact["at_ms"] = int(now_ms)  # starts the offering-process retention window
     return fact
@@ -210,10 +223,7 @@ def archived_offerings(c: Catalog) -> list[Offering]:
 def rename_offering(c: Catalog, arg: str) -> dict[str, Any] | None:
     """``N | Новое название`` (donor ``rename_business_offering``); no-op rename emits nothing."""
     parts = _split(arg, 2, "/offering_rename N | Новое название")
-    items = active_offerings(c)
-    if not (parts[0].isdigit() and 0 < int(parts[0]) <= len(items)):
-        raise ValueError("предложение не найдено, см. /offerings")
-    o, title = items[int(parts[0]) - 1], _title(parts[1])
+    o, title = offering_ref(c, parts[0]), _title(parts[1])
     if title == o.title:
         return None
     return {"step": "offering_renamed", "offering_id": o.offering_id, "title": title, "detail": f"{o.title} -> {title}"}
@@ -221,10 +231,7 @@ def rename_offering(c: Catalog, arg: str) -> dict[str, Any] | None:
 
 def restore_offering(c: Catalog, ref: str) -> dict[str, Any]:
     """Restore N-th archived offering (donor ``restore_business_offering``); its format must be on."""
-    items = archived_offerings(c)
-    if not (str(ref).strip().isdigit() and 0 < int(ref) <= len(items)):
-        raise ValueError("архивное предложение не найдено")
-    o = items[int(ref) - 1]
+    o = offering_ref(c, ref, archived=True)
     if o.fmt not in c.formats:
         raise ValueError(f"формат «{FORMATS[o.fmt]}» выключен: /format_on {o.fmt}")
     return {"step": "offering_restored", "offering_id": o.offering_id}
@@ -396,13 +403,11 @@ def resolve_slot_title(c: Catalog, title: str) -> tuple[str, str | None]:
     """``#N`` -> (offering title, offering_id); stale N fails closed; free text passes through."""
     t = str(title or "").strip()
     if not t.startswith("#"):
-        exact = next((o for o in booking_offerings(c) if o.title.casefold() == t.casefold()), None)
-        return (exact.title, exact.offering_id) if exact else (t, None)
-    items = booking_offerings(c)
-    ref = t[1:]
-    if not (ref.isdigit() and 0 < int(ref) <= len(items)):
-        raise ValueError("предложение для записи не найдено, см. /offerings")
-    o = items[int(ref) - 1]
+        matches = [o for o in booking_offerings(c) if o.title.casefold() == t.casefold()]
+        if len(matches) > 1:
+            raise ValueError("несколько предложений с этим названием, укажите код предложения")
+        return (matches[0].title, matches[0].offering_id) if matches else (t, None)
+    o = offering_ref(c, t[1:], booking=True)
     return o.title, o.offering_id
 
 

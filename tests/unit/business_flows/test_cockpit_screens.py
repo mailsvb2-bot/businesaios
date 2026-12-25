@@ -126,23 +126,26 @@ def test_attribution_spine_and_revenue_attribution_pure() -> None:
            (6, {"step": "payment_recorded", "payment_id": "p2", "offering": "x", "amount_minor": 50000,
                 "currency": "RUB", "reference": "r2", "customer_id": "c3"}),
            (7, {"step": "payment_refunded", "payment_id": "p1", "refund_id": "f1", "amount_minor": 10000})]
-    assert pm.customer_trace(bk, "c1")["at_ms"] == 2 and pm.customer_trace(bk, "c2") is None
-    assert pm.booking_trace(bk, "s1")["channel"] == "vk" and pm.booking_trace(bk, "s2") is None
-    outs = pm.outcomes(adm, bk)
+    scope = {"business_id": "b", "tenant_id": "t"}
+    bk = [(ts, {**p, **scope, **({"offering_id": "o"} if p["step"] == "promotion_saved" else {})}) for ts,p in bk]
+    adm = [(ts, {**p, **scope, **({"offering_id": "o"} if p["step"] == "payment_recorded" else {})}) for ts,p in adm]
+    assert pm.customer_trace(bk, "c1", **scope)["at_ms"] == 2 and pm.customer_trace(bk, "c2", **scope) is None
+    assert pm.booking_trace(bk, "s1", **scope)["channel"] == "vk" and pm.booking_trace(bk, "s2", **scope) is None
+    outs = pm.outcomes(adm, bk, **scope)
     assert [o["id"] for o in outs[:2]] == ["f1", "p2"] and outs[0]["currency"] == "RUB"
-    assert [o["id"] for o in pm.outcomes(adm, bk, outcome_type="booking", customer_id="c2")] == ["s2"]
-    assert pm.attribute_outcome(adm, bk, "p1")["channel"] == "vk"
-    late = pm.attribute_outcome(adm, bk, "p2")  # c3 touched only after paying
-    assert late["channel"] == "unattributed" and late["reason"] == "no_touch_before_outcome"
-    assert pm.attribute_outcome(adm, bk, "nope") is None
-    e = pm.unit_economics(adm, bk, occurred_from=0, occurred_to=100)
-    assert e["net_minor"] == 190000 and e["roas"] is None and e["limitations"] == ["spend_not_verified"]
+    assert [o["id"] for o in pm.outcomes(adm, bk, outcome_type="booking", customer_id="c2", **scope)] == ["s2"]
+    assert pm.attribute_outcome(adm, bk, "p1", **scope)["channel"] == "vk"
+    late = pm.attribute_outcome(adm, bk, "p2", **scope)  # c3 touched only after paying
+    assert late["channel"] == "unattributed" and late["reason"] == "unattributed"
+    assert pm.attribute_outcome(adm, bk, "nope", **scope) is None
+    e = pm.unit_economics(adm, bk, occurred_from=0, occurred_to=100, **scope)
+    assert e["net_minor"] == 190000 and e["roas"] is None and e["limitations"] == ["manual_payment_evidence_only", "spend_not_verified"]
     assert e["revenue_by_channel_minor"] == {"unattributed": 50000, "vk": 140000}
-    v = pm.unit_economics(adm, bk, occurred_from=0, occurred_to=100, verified_spend=(95000, "RUB"))
-    assert v["roas"] == 2.0 and v["cac_minor"] == 47500
-    assert pm.unit_economics(adm, bk, occurred_from=0, occurred_to=100, verified_spend=(1, "USD"))["roas"] is None
-    j = pm.revenue_journey(adm, bk, occurred_from=0, occurred_to=100)
-    assert (j["touched"], j["booked"], j["paid"], j["touched_then_paid"]) == (2, 2, 2, 2)
+    v = pm.unit_economics(adm, bk, occurred_from=0, occurred_to=100, verified_spend=(95000, "RUB"), **scope)
+    assert v["roas"] is None and v["cac_minor"] is None
+    assert pm.unit_economics(adm, bk, occurred_from=0, occurred_to=100, verified_spend=(1, "USD"), **scope)["roas"] is None
+    j = pm.revenue_journey(adm, bk, occurred_from=0, occurred_to=100, **scope)
+    assert (j["touched"], j["booked"], j["paid"], j["touched_then_paid"]) == (2, 2, 2, 1)
 
 
 def test_revenue_screens_route(flow) -> None:
@@ -178,3 +181,34 @@ def test_today_business_window_and_capped_metrics() -> None:
     assert len(m) == cp.MAX_METRICS and m[0][2] == 0
     text, _ = cp._screen(cp.Parsed("today"), snap)
     assert "Свободных окон сегодня: 1" in text
+
+
+def test_manual_payment_unknown_product_and_cross_sell_do_not_receive_direct_credit():
+    from application.business_flows import promotions as pm
+
+    scope = {"business_id": "b", "tenant_id": "t"}
+    bk = [(1, dict(step="promotion_saved", promotion_id="p", slot_id="s", channel="vk",
+                   source_token="tok", offering_id="o1", **scope)),
+          (2, dict(step="booked", promotion_id="p", slot_id="s", customer_id="c", **scope))]
+    adm = [(3, dict(step="payment_recorded", payment_id="unknown", customer_id="c", offering="o1",
+                    amount_minor=1000, currency="RUB", **scope)),
+           (4, dict(step="payment_recorded", payment_id="cross", customer_id="c", offering_id="o2",
+                    amount_minor=1000, currency="RUB", **scope)),
+           (5, dict(step="payment_recorded", payment_id="exact", customer_id="c", offering_id="o1",
+                    amount_minor=1000, currency="RUB", **scope)),
+           (6, dict(step="payment_refunded", payment_id="exact", refund_id="r", amount_minor=100, **scope)),
+           (7, dict(step="payment_recorded", payment_id="foreign", customer_id="c", offering_id="o1",
+                    amount_minor=9000, currency="RUB", business_id="other", tenant_id="t"))]
+    unknown = pm.attribute_outcome(adm,bk,"unknown",**scope)
+    cross = pm.attribute_outcome(adm,bk,"cross",**scope)
+    exact = pm.attribute_outcome(adm,bk,"exact",**scope)
+    assert unknown["campaign_id"] is None and unknown["attribution_status"] == "unattributed"
+    assert cross["campaign_id"] is None and cross["attribution_status"] == "cross_sell"
+    assert cross["source_campaign_id"] == "p" and cross["advertised_offering_id"] == "o1"
+    assert exact["campaign_id"] == "p" and exact["payment_evidence"] == "owner_recorded"
+    assert pm.attribute_outcome(adm,bk,"r",**scope)["campaign_id"] == "p"
+    assert pm.attribute_outcome(adm,bk,"foreign",**scope) is None
+    legacy_bk = [(ts, {k:v for k,v in p.items() if k not in scope}) for ts,p in bk]
+    legacy_adm = [(ts, {k:v for k,v in p.items() if k not in scope}) for ts,p in adm if p["business_id"]=="b"]
+    assert pm.attribute_outcome(legacy_adm,legacy_bk,"exact")["campaign_id"] is None
+    assert pm.unit_economics(adm,bk,occurred_from=0,occurred_to=9,verified_spend=(100,"RUB"),**scope)["roas"] is None

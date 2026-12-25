@@ -7,13 +7,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from application.organization.registry import OrganizationRegistry
 from core.admin.roles_read_model import allowed_businesses, roles_for_user, team_roles_snapshot
 from core.policies.telegram.handlers.admin.roles_perms import handle_roles_perms
 from core.policies.telegram.helpers import propose_message
+from reliability.idempotency_store import InMemoryIdempotencyStore
 from runtime._internal.effects_domains.admin_state_support import emit_toggle_event
 from runtime.handler_impl.domains import admin_ops
-from application.organization.registry import OrganizationRegistry
-from reliability.idempotency_store import InMemoryIdempotencyStore
 from runtime.handler_impl.domains import business_flow_ops as ops
 from runtime.platform.event_store.memory_event_store import MemoryEventStore
 from tests.unit.telegram_p1a._support import make_ctx
@@ -205,12 +205,14 @@ def test_scoped_owner_cannot_publish_across_business_or_revive_cached_draft_acti
     assert replay["reason"] == "publication_business_access_denied" and not fx.sent and not fx.tracked
 
 
-def test_signed_business_scope_cannot_be_overwritten_by_body(monkeypatch):
+def test_signed_business_scope_cannot_be_overwritten_by_body():
+    from runtime.execution.context import execution_business_scope
+
     store = _store("b1", "b2")
     _grant(store, "100", "owner", "b1")
-    monkeypatch.setattr(ops, "current_execution_business_id", lambda: "b2")
-    assert not ops._actor_permits({"user_id":"100","business_id":"b1"},event_store=store,
-                                  tenant_id="t",permission="payments")
+    with execution_business_scope("b2"):
+        assert not ops._actor_permits({"user_id":"100","business_id":"b1"},event_store=store,
+                                      tenant_id="t",permission="payments")
 
 
 def test_visual_studio_selects_single_authorized_business_without_borrowing_role():

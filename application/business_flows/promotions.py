@@ -17,6 +17,8 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from application.business_flows import messenger_switching as ms
+from application.business_flows.promotion_attribution import matching_product, scoped_rows
+from application.business_flows.promotion_attribution import touches as _touches
 
 CANON_PROMOTIONS = True
 PREFIX = "cpa_"
@@ -399,57 +401,45 @@ def destination_lines(d: Destination) -> list[str]:
 Row = tuple[int, dict[str, Any]]  # (timestamp_ms, payload) as flow_rows yields
 
 
-def _touches(booking_rows: Iterable[Row]) -> list[dict[str, Any]]:
-    camps: dict[str, dict[str, Any]] = {}
-    out = []
-    for ts, p in booking_rows:
-        step, cid = p.get("step"), str(p.get("promotion_id") or "")
-        if step == "promotion_saved":
-            camps.setdefault(cid, {"channel": p.get("channel"), "slot_id": p.get("slot_id")})
-        elif cid in camps and step in ("promotion_opened", "booked") and p.get("customer_id"):
-            out.append({"customer_id": str(p["customer_id"]), "campaign_id": cid, "channel": camps[cid]["channel"],
-                        "slot_id": p.get("slot_id"), "kind": "opened" if step == "promotion_opened" else "booked",
-                        "at_ms": int(ts)})
-    return out
-
-
-def customer_trace(booking_rows: Iterable[Row], customer_id: str) -> dict[str, Any] | None:
+def customer_trace(booking_rows: Iterable[Row], customer_id: str, **scope) -> dict[str, Any] | None:
     """Donor get_customer_acquisition_trace: the customer's immutable first campaign touch, or None."""
-    hits = [t for t in _touches(booking_rows) if t["customer_id"] == str(customer_id)]
+    hits = [t for t in _touches(booking_rows, **scope) if t["customer_id"] == str(customer_id)]
     return min(hits, key=lambda t: t["at_ms"]) if hits else None
 
 
-def booking_trace(booking_rows: Iterable[Row], slot_id: str) -> dict[str, Any] | None:
+def booking_trace(booking_rows: Iterable[Row], slot_id: str, **scope) -> dict[str, Any] | None:
     """Donor get_booking_acquisition_trace: the campaign attribution carried by the slot's booked fact."""
-    hits = [t for t in _touches(booking_rows) if t["kind"] == "booked" and t["slot_id"] == slot_id]
+    hits = [t for t in _touches(booking_rows, **scope) if t["kind"] == "booked" and t["slot_id"] == slot_id]
     return hits[-1] if hits else None
 
 
 def outcomes(admin_rows: Iterable[Row], booking_rows: Iterable[Row], *, outcome_type: str = "", customer_id: str = "",
-             occurred_from: int | None = None, occurred_to: int | None = None, limit: int = 100) -> list[dict[str, Any]]:
+             occurred_from: int | None = None, occurred_to: int | None = None, limit: int = 100, **scope) -> list[dict[str, Any]]:
     """Donor list_business_outcomes: raw outcome facts (payment / refund / booking), filtered, newest first."""
     if not 1 <= int(limit) <= 500:
         raise ValueError("limit 1..500")
-    return _all_outcomes(admin_rows, booking_rows, outcome_type=outcome_type, customer_id=customer_id, occurred_from=occurred_from, occurred_to=occurred_to)[:int(limit)]
+    return _all_outcomes(admin_rows, booking_rows, outcome_type=outcome_type, customer_id=customer_id, occurred_from=occurred_from, occurred_to=occurred_to, **scope)[:int(limit)]
 
 
-def _all_outcomes(admin_rows: Iterable[Row], booking_rows: Iterable[Row], *, outcome_type: str = "", customer_id: str = "", occurred_from: int | None = None, occurred_to: int | None = None) -> list[dict[str, Any]]:
+def _all_outcomes(admin_rows: Iterable[Row], booking_rows: Iterable[Row], *, outcome_type: str = "", customer_id: str = "", occurred_from: int | None = None, occurred_to: int | None = None, **scope) -> list[dict[str, Any]]:
     """Unbounded canonical facts; display pagination is never a revenue calculation ceiling."""
     rows: list[dict[str, Any]] = []
-    payer: dict[str, str] = {}
-    pcur: dict[str, str] = {}
-    for ts, p in admin_rows:
+    payments, refunds = {}, set()
+    for ts, p in scoped_rows(admin_rows, **scope):
         step = p.get("step")
         if step == "payment_recorded":
-            payer[p["payment_id"]] = str(p.get("customer_id") or "")
-            pcur[p["payment_id"]] = str(p["currency"])
-            rows.append({"type": "payment", "id": p["payment_id"], "customer_id": payer[p["payment_id"]],
-                         "amount_minor": int(p["amount_minor"]), "currency": p["currency"], "at_ms": int(ts)})
-        elif step == "payment_refunded":
-            rows.append({"type": "refund", "id": p["refund_id"], "customer_id": payer.get(p["payment_id"], ""),
-                         "amount_minor": -int(p["amount_minor"]), "currency": pcur.get(p["payment_id"], ""), "at_ms": int(ts),
-                         "payment_id": p["payment_id"]})
-    for ts, p in booking_rows:
+            if p["payment_id"] in payments:
+                continue
+            row = dict(type="payment", id=p["payment_id"], customer_id=str(p.get("customer_id") or ""),
+                       amount_minor=int(p["amount_minor"]), currency=p["currency"], at_ms=int(ts),
+                       offering_id=p.get("offering_id"), direction_id=p.get("direction_id"), payment_evidence="owner_recorded")
+            payments[row["id"]] = row
+            rows.append(row)
+        elif step == "payment_refunded" and p["payment_id"] in payments and p["refund_id"] not in refunds:
+            refunds.add(p["refund_id"])
+            rows.append({**payments[p["payment_id"]], "type": "refund", "id": p["refund_id"],
+                         "amount_minor": -int(p["amount_minor"]), "at_ms": int(ts), "payment_id": p["payment_id"]})
+    for ts, p in scoped_rows(booking_rows, **scope):
         if p.get("step") == "booked":
             rows.append({"type": "booking", "id": str(p.get("slot_id")), "customer_id": str(p.get("customer_id") or ""),
                          "amount_minor": 0, "currency": "", "at_ms": int(ts)})
@@ -460,59 +450,75 @@ def _all_outcomes(admin_rows: Iterable[Row], booking_rows: Iterable[Row], *, out
     return sorted(keep, key=lambda r: (-r["at_ms"], r["id"]))
 
 
-def attribute_outcome(admin_rows: list[Row], booking_rows: list[Row], outcome_id: str) -> dict[str, Any] | None:
-    """Donor attribute_monetary_outcome: explainable first-touch decision for one monetary outcome.
+def _attributed_money(money, touches):
+    """Owner-recorded payment source, not a PSP-verified conversion. Refund follows original payment."""
+    payments = {o["id"]: o for o in money if o["type"] == "payment"}
+    out = {}
+    for hit in money:
+        original = payments.get(hit.get("payment_id", hit["id"]))
+        if original is None or hit["type"] not in ("payment", "refund"):
+            continue
+        candidates = [t for t in touches if t.get("business_id") and t["customer_id"] == original["customer_id"]
+                      and 0 <= original["at_ms"] - t["at_ms"] <= 30 * 86_400_000]
+        earliest = min((t["at_ms"] for t in candidates), default=None)
+        first = [t for t in candidates if t["at_ms"] == earliest]
+        touch = first[0] if first and len({t["campaign_id"] for t in first}) == 1 else None
+        direct = bool(touch and matching_product(touch, original))
+        status = ("attributed" if direct else "ambiguous" if first and not touch else "cross_sell"
+                  if touch and touch["offering_id"] and original["offering_id"] and touch["offering_id"] != original["offering_id"]
+                  else "unattributed")
+        out[hit["id"]] = {**hit, "outcome_id": hit["id"], "model": "first_touch", "reason": status, "attribution_status": status,
+            "campaign_id": touch["campaign_id"] if direct else None, "channel": touch["channel"] if direct else "unattributed",
+            "source_campaign_id": touch["campaign_id"] if touch else None, "advertised_offering_id": touch["offering_id"] if touch else None,
+            "touch_at_ms": touch["at_ms"] if touch else None}
+    return out
 
-    Deterministic over immutable facts, so re-deriving it is the same as the donor's persisted record."""
-    hit = next((o for o in _all_outcomes(admin_rows, booking_rows) if o["id"] == outcome_id
-                and o["type"] in ("payment", "refund")), None)
-    if hit is None:
-        return None
-    touch = customer_trace(booking_rows, hit["customer_id"]) if hit["customer_id"] else None
-    if touch is not None and touch["at_ms"] > hit["at_ms"]:
-        touch = None  # a touch after the money cannot have caused it
-    reason = ("first_touch" if touch else "no_customer" if not hit["customer_id"] else "no_touch_before_outcome")
-    return {"outcome_id": outcome_id, "amount_minor": hit["amount_minor"], "currency": hit["currency"],
-            "customer_id": hit["customer_id"], "model": "first_touch", "reason": reason,
-            "campaign_id": touch["campaign_id"] if touch else None, "channel": touch["channel"] if touch else "unattributed"}
+
+def attribution_by_outcome(admin_rows: list[Row], booking_rows: list[Row], **scope) -> dict[str, dict[str, Any]]:
+    return _attributed_money(_all_outcomes(admin_rows, booking_rows, **scope), _touches(booking_rows, **scope))
+
+
+def attribute_outcome(admin_rows: list[Row], booking_rows: list[Row], outcome_id: str, **scope) -> dict[str, Any] | None:
+    return attribution_by_outcome(admin_rows, booking_rows, **scope).get(outcome_id)
 
 
 def unit_economics(admin_rows: list[Row], booking_rows: list[Row], *, occurred_from: int, occurred_to: int,
-                   verified_spend: tuple[int, str] | None = None) -> dict[str, Any]:
-    """Donor get_business_unit_economics: ROAS/CAC only from verified spend in the same currency."""
-    money = [o for o in _all_outcomes(admin_rows, booking_rows, occurred_from=occurred_from, occurred_to=occurred_to) if o["type"] in ("payment", "refund")]
+                   verified_spend: tuple[int, str] | None = None, **scope) -> dict[str, Any]:
+    """Manual owner-recorded economics; never label it verified provider ROAS/CAC."""
+    money = [o for o in _all_outcomes(admin_rows, booking_rows, occurred_from=occurred_from, occurred_to=occurred_to, **scope) if o["type"] in ("payment", "refund")]
     currencies = {o["currency"] for o in money if o["currency"]}
     if len(currencies) > 1:
         raise ValueError("mixed_currency_outcomes")
     cur = next(iter(currencies), verified_spend[1] if verified_spend else "RUB")
     net = sum(o["amount_minor"] for o in money)
     by_channel: dict[str, int] = {}
+    attribution = attribution_by_outcome(admin_rows, booking_rows, **scope)
     for o in money:
-        a = attribute_outcome(admin_rows, booking_rows, o["id"]) or {"channel": "unattributed"}
+        a = attribution[o["id"]]
         by_channel[a["channel"]] = by_channel.get(a["channel"], 0) + o["amount_minor"]
     payers = {o["customer_id"] for o in money if o["type"] == "payment" and o["customer_id"]}
     out: dict[str, Any] = {"currency": cur, "net_minor": net, "paying_customers": len(payers),
                            "revenue_by_channel_minor": dict(sorted(by_channel.items())), "roas": None, "cac_minor": None,
-                           "limitations": []}
+                           "limitations": ["manual_payment_evidence_only"]}
     if verified_spend is None:
         out["limitations"].append("spend_not_verified")
     elif verified_spend[1] != cur:
         out["limitations"].append("spend_currency_mismatch")
-    elif verified_spend[0] > 0:
-        out["roas"] = round(net / verified_spend[0], 4)
-        out["cac_minor"] = verified_spend[0] // len(payers) if payers else None
     return out
 
 
-def revenue_journey(admin_rows: list[Row], booking_rows: list[Row], *, occurred_from: int, occurred_to: int) -> dict[str, Any]:
+def revenue_journey(admin_rows: list[Row], booking_rows: list[Row], *, occurred_from: int, occurred_to: int, **scope) -> dict[str, Any]:
     """Donor get_business_revenue_journey: touched -> booked -> paid funnel (read-only)."""
-    win = [t for t in _touches(booking_rows) if occurred_from <= t["at_ms"] < occurred_to]
-    outs = outcomes(admin_rows, booking_rows, occurred_from=occurred_from, occurred_to=occurred_to, limit=500)
+    touches = _touches(booking_rows, **scope)
+    win = [t for t in touches if occurred_from <= t["at_ms"] < occurred_to]
+    outs = _all_outcomes(admin_rows, booking_rows, occurred_from=occurred_from, occurred_to=occurred_to, **scope)
+    attribution = _attributed_money(_all_outcomes(admin_rows, booking_rows, **scope), touches)
     touched = {t["customer_id"] for t in win}
     booked = {o["customer_id"] for o in outs if o["type"] == "booking" and o["customer_id"]}
     paid = {o["customer_id"] for o in outs if o["type"] == "payment" and o["customer_id"]}
     return {"touched": len(touched), "booked": len(booked), "paid": len(paid),
-            "touched_then_paid": len(touched & paid),
+            "touched_then_paid": len({o["customer_id"] for o in outs if o["type"] == "payment"
+                and attribution[o["id"]].get("campaign_id") and occurred_from <= attribution[o["id"]]["touch_at_ms"] < occurred_to}),
             "net_minor": sum(o["amount_minor"] for o in outs if o["type"] in ("payment", "refund"))}
 
 

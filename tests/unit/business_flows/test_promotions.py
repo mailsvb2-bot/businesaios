@@ -81,8 +81,9 @@ def test_start_deep_link_routes_to_promo_open() -> None:
 
 
 def test_candidates_fallback_when_profile_empty():
-    from application.business_flows import promotions as pm
     import dataclasses
+
+    from application.business_flows import promotions as pm
     fields = [f.name for f in dataclasses.fields(pm.Brief)]
     vals = {f: "" for f in fields}
     vals.update(offering_title="Промо", local_start="21.11 16:00", duration_min=60)
@@ -121,3 +122,64 @@ def test_promote_without_n_uses_nearest_slot_and_shows_url(flow, monkeypatch) ->
     _, text = run(op="promote", arg="vk")
     saved = flow.store.events[-1]["payload"]
     assert "[vk]" in text and "Ранний" in text and "🌐 https://ex.ru" in text and saved["source_token"] in text
+
+
+def test_scoped_promotion_and_customer_token_cannot_cross_business(flow, monkeypatch):
+    from runtime.handler_impl.domains.business_flow_ops import handle_business_admin
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://example.test")
+    owner = partial(flow.run, handle_business_admin)
+    book = partial(flow.run, partial(handle_bookings, now_ms=NOW))
+    for business, title in (("b1", "Alpha"), ("b2", "Zebra")):
+        _open_business(flow, business)
+        owner(op="direction_add", arg=title, business_id=business)
+        owner(op="offering_add", arg=f"individual | {title} | private {title} | 1", business_id=business)
+        book(op="add_slot", arg="2027-01-20 15:00 60 #1", business_id=business)
+    _, text = book(op="promote", arg="1 vk", business_id="b2")
+    saved = flow.store.events[-1]["payload"]
+    assert saved["step"] == "promotion_saved" and saved["business_id"] == "b2"
+    assert saved["offering_id"] and saved["direction_id"] and "Zebra" in text and "Alpha" not in text
+    token = saved["source_token"]
+    before = len(flow.store.events)
+    assert "не найдена" in book(op="promo_open", arg=token, business_id="b1", user_id="customer")[1]
+    assert not book(op="promo_open", arg=token, user_id="customer")[0]["ok"]
+    assert len(flow.store.events) == before
+    assert "Zebra" in book(op="promo_open", arg=token, business_id="b2", user_id="customer")[1]
+    book(op="promo_book", arg=token, business_id="b2", user_id="customer")
+    assert flow.store.events[-1]["payload"]["promotion_id"] == saved["promotion_id"]
+    assert flow.store.events[-1]["payload"]["business_id"] == "b2"
+
+
+def test_scoped_promotion_manual_payment_reporting_is_not_provider_conversion(flow):
+    from runtime.handler_impl.domains.business_flow_ops import handle_business_admin, handle_business_ops_summary
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+
+    owner = partial(flow.run, handle_business_admin)
+    book = partial(flow.run, partial(handle_bookings, now_ms=NOW))
+    for business, title in (("b1", "Alpha"), ("b2", "Zebra")):
+        _open_business(flow, business)
+        owner(op="direction_add", arg=title, business_id=business)
+        owner(op="offering_add", arg=f"individual | {title} | description | 1", business_id=business)
+        book(op="add_slot", arg="2027-01-20 15:00 60 #1", business_id=business)
+    book(op="promote", arg="1 vk", business_id="b2")
+    promotion = flow.store.events[-1]["payload"]
+    book(op="promo_book", arg=promotion["source_token"], business_id="b2", user_id="client")
+    owner(op="pay", arg="Zebra | 1500 RUB | ref | client", business_id="b2")
+    pay = flow.store.events[-1]["payload"]
+    assert pay["offering_id"] == promotion["offering_id"] and pay["direction_id"] == promotion["direction_id"]
+    assert pay["business_id"] == "b2"
+    owner(op="pay", arg="Alpha | 500 RUB | ref | client", business_id="b1")
+    assert flow.store.events[-1]["payload"]["business_id"] == "b1"
+    summary = partial(flow.run, partial(handle_business_ops_summary, now_ms=NOW))
+    # Synthetic event fixture timestamp steps are small: use explicit source rows to check the actual scope and identity.
+    from application.business_flows import projection
+    from application.business_flows import promotions as pm
+
+    scope = {"tenant_id": "t1", "business_id": "b2"}
+    money = pm.attribution_by_outcome(projection.flow_rows(flow.store, event_type="business_admin@v1", **scope),
+                                     projection.flow_rows(flow.store, event_type="bookings@v1", **scope), **scope)
+    assert money[pay["payment_id"]]["campaign_id"] == promotion["promotion_id"]
+    assert money[pay["payment_id"]]["payment_evidence"] == "owner_recorded"
+    assert "1500" in summary(op="outcomes", arg="payment", business_id="b2")[1]
+    assert "1500" not in summary(op="outcomes", arg="payment", business_id="b1")[1]

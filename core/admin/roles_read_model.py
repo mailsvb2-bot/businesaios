@@ -35,10 +35,10 @@ def role_grants(event_store: Any, *, tenant_id: str) -> dict[str, dict[tuple[str
     return out
 
 
-def roles_for_user(event_store: Any, *, tenant_id: str = "default", user_id: str, business_id: str | None = None) -> set[str]:
+def roles_for_user(event_store: Any, *, tenant_id: str = "default", user_id: str, business_id: str | None = None, strict_business=False) -> set[str]:
     """Explicit scope for authorization; omitted scope is the legacy aggregate read model."""
     grants = role_grants(event_store, tenant_id=tenant_id).get(str(user_id), {})
-    scoped = business_id is not None and business_role_bindings_enabled()
+    scoped = business_id is not None and (strict_business or business_role_bindings_enabled())
     return {role for (role, scope), on in grants.items() if on and (not scoped or scope in ("", business_id))}
 
 

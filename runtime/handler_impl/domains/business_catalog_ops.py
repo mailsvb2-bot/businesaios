@@ -200,10 +200,10 @@ def _retention(done, st, op, arg, now, *, tenant_id, event_store, business_id=No
     )
 
 
-def _slot_with_offering(bk, arg, now, *, tenant_id, event_store, tz):
+def _slot_with_offering(bk, arg, now, *, tenant_id, event_store, tz, business_id=None):
     """/add_slot in the business timezone (business_timezone()); ``#N`` binds the slot to catalog offering N."""
 
-    c = cg.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
+    c = cg.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=business_id))
     change = bk.parse_slot(arg, now_ms=now, tz=tz)
     title, offering_id = cg.resolve_slot_title(c, change["title"])
     if offering_id:
@@ -248,21 +248,21 @@ def _sales_inbound(done, body, env, *, tenant_id, event_store, effects):
 
 PROMO_OPS = frozenset({"promote", "promotions", "promo_open", "promo_book"})
 
-def _destination(camp, *, tenant_id, event_store):
+def _destination(camp, *, tenant_id, event_store, business_id=None):
     """Acquisition destination for a campaign over the replayed bot + native channel connections."""
     from application.business_flows import bot_provisioning as botprov
 
-    bots = list(botprov.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="bot_provisioning@v1")).values())
-    conns = nc.messenger_connections(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
+    bots = list(botprov.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="bot_provisioning@v1", business_id=business_id)).values())
+    conns = nc.messenger_connections(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=business_id))
     return pm.acquisition_destination(camp, base_url=env_str("PUBLIC_BASE_URL", ""), bots=bots, connections=conns)
 
 
-def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, event_store, tz):
+def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, event_store, tz, business_id=None):
     """Slot promotions (donor ``promotions``): owner creates/refreshes, customer opens/books with attribution."""
     import secrets
 
     camps = pm.replay(facts)
-    c = cg.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1"))
+    c = cg.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=business_id))
 
     def line(slot_id: str) -> str:
         return bk.fmt(slots[slot_id], tz) if slot_id in slots else "слот удалён"
@@ -280,11 +280,15 @@ def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, eve
         oid = next((f.get("offering_id") for f in facts
                     if f.get("step") == "slot_opened" and f.get("slot_id") == slot.slot_id), None)
         off = c.offerings.get(str(oid or ""))
+        if oid and (not off or off.archived):
+            raise ValueError("предложение неактивно или не принадлежит бизнесу")
         brief = pm.Brief(c.activity[:80], c.activity, off.title if off else slot.title,
                          off.description if off else "", bk.fmt(slot, tz), slot.duration_min)
         ch = pm.save(camps, slot_id=slot.slot_id, channel=channel or "telegram", brief=brief, new_token=secrets.token_urlsafe(12))
+        if off:
+            ch.update(offering_id=off.offering_id, direction_id=off.direction_id)
         camp = pm.replay([ch])[ch["promotion_id"]]
-        links = pm.destination_lines(_destination(camp, tenant_id=tenant_id, event_store=event_store))
+        links = pm.destination_lines(_destination(camp, tenant_id=tenant_id, event_store=event_store, business_id=business_id))
         return done(
             f"📣 Кампания [{camp.channel}] готова. Ссылка: /start {pm.PREFIX}{camp.token}\n"
             + "".join(x + "\n" for x in links)
@@ -371,13 +375,16 @@ def _owner_journey(bk, slots, *, tenant_id, event_store, business_id="", now):
     from application.business_flows.retention import confirmed_return_customers
 
     def rows(t):
-        return projection.flow_rows(event_store, tenant_id=tenant_id, event_type=t, business_id=business_id or None)
+        return pm.scoped_rows(projection.flow_rows(event_store, tenant_id=tenant_id, event_type=t, business_id=business_id or None), tenant_id=tenant_id, business_id=business_id or None)
 
     sales, series, booking = (rows(t) for t in ("sales_pipeline@v1", "event_series@v1", "bookings@v1"))
+    admin_rows = rows("business_admin@v1")
+    attribution = pm.attribution_by_outcome(admin_rows, booking, tenant_id=tenant_id, business_id=business_id or None)
     return op_.journey_text(
+        attributed_payments={k: v["channel"] for k, v in attribution.items() if v["campaign_id"]},
         leads=len(sl.replay([p for _, p in sales]).leads), slots=slots,
         attendance=es.replay([p for _, p in series]).attendance,
-        payments=list(ad.replay([p for _, p in rows("business_admin@v1")]).payments.values()),
+        payments=list(ad.replay([p for _, p in admin_rows]).payments.values()),
         camps=pm.replay([p for _, p in booking]),
         reactivated=len(confirmed_return_customers(sales, booking, series, now_ms=now)),
     )
@@ -616,32 +623,32 @@ def _trials(op, arg, facts):
         return f"🧪 Не получилось: {exc}", None
 
 
-def _revenue_text(op, arg, now, event_store, tenant_id):
-    """Owner read-only attribution/outcome screens (promotions attribution spine; no spend input)."""
-
-    adm = projection.flow_rows(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
-    bkg = projection.flow_rows(event_store, tenant_id=tenant_id, event_type="bookings@v1")
+def _revenue_text(op, arg, now, event_store, tenant_id, business_id=""):
+    """Owner read-only manual outcomes, not provider payment receipts."""
+    scope = {"tenant_id": tenant_id, "business_id": business_id or None}
+    adm = projection.flow_rows(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=business_id or None)
+    bkg = projection.flow_rows(event_store, tenant_id=tenant_id, event_type="bookings@v1", business_id=business_id or None)
     win = {"occurred_from": now - 30 * 86_400_000, "occurred_to": now + 1}
     if op == "outcomes":
-        rows = pm.outcomes(adm, bkg, outcome_type=arg if arg in ("payment", "refund", "booking") else "", limit=15)
+        rows = pm.outcomes(adm, bkg, outcome_type=arg if arg in ("payment", "refund", "booking") else "", limit=15, **scope)
         lines = [f"• {r['type']} {pm.money_minor(r['amount_minor'], r['currency']) if r['currency'] else ''}"
                  f" клиент {r['customer_id'] or '—'}" for r in rows]
         return "📒 Итоги (последние)\n\n" + ("\n".join(lines) or "Пока нет.")
     if op == "trace":
         if not arg:
             return "Формат: /attribution id_клиента"
-        t = pm.customer_trace(bkg, arg)
+        t = pm.customer_trace(bkg, arg, **scope)
         return (f"🧭 Первый контакт клиента {arg}: кампания {t['campaign_id']} [{t['channel']}] ({t['kind']})"
                 if t else f"🧭 У клиента {arg} нет атрибутированного контакта.")
     if op == "economics":
-        e = pm.unit_economics(adm, bkg, **win)
+        e = pm.unit_economics(adm, bkg, **win, **scope)
         ch = "\n".join(f"  {k}: {pm.money_minor(v, e['currency'])}" for k, v in e["revenue_by_channel_minor"].items())
-        return (f"📈 Экономика за 30 дней\nЧистая выручка: {pm.money_minor(e['net_minor'], e['currency'])}\n"
-                f"Платящих клиентов: {e['paying_customers']}\nПо каналам:\n{ch or '  —'}\n"
-                "ROAS/CAC не считаются: расход не подтверждён рекламным кабинетом.")
-    j = pm.revenue_journey(adm, bkg, **win)
-    return (f"🛤 Путь клиента за 30 дней\nКонтакт: {j['touched']} → запись: {j['booked']} → оплата: {j['paid']}\n"
-            f"Из контакта в оплату: {j['touched_then_paid']}")
+        return (f"📈 Экономика за 30 дней\nЧистая выручка по отметкам владельца: {pm.money_minor(e['net_minor'], e['currency'])}\n"
+                f"Клиентов с отмеченной оплатой: {e['paying_customers']}\nПо каналам:\n{ch or '  —'}\n"
+                "ROAS/CAC не считаются: отметки владельца не являются подтверждением платёжного провайдера.")
+    j = pm.revenue_journey(adm, bkg, **win, **scope)
+    return (f"🛤 Путь клиента за 30 дней\nКонтакт: {j['touched']} → запись: {j['booked']} → отметка оплаты: {j['paid']}\n"
+            f"Из контакта в связанную отметку оплаты: {j['touched_then_paid']}")
 
 
 def _visual(body, effects, env, facts, arg, done, *, now_ms: int = 0, event_store=None):

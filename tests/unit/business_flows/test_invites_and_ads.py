@@ -127,7 +127,7 @@ def test_ad_copy_edit_before_consent_only(flow) -> None:
 def test_advertising_keeps_drafts_approvals_and_facts_in_the_selected_business(flow, monkeypatch):
     from runtime.handler_impl.domains import business_flow_ops
 
-    monkeypatch.setattr(business_flow_ops, "member_businesses", lambda *_, **__: {"a": "A", "b": "B"})
+    monkeypatch.setattr(business_flow_ops.admin_ops, "member_businesses", lambda *_, **__: {"a": "A", "b": "B"})
     run = partial(flow.run, H)
     copy = "Йога | Пробное | https://example.ru"
     run(op="ad_draft", arg=copy)
@@ -151,7 +151,9 @@ def test_advertising_keeps_drafts_approvals_and_facts_in_the_selected_business(f
     assert "approved" in run(business_id="a", op="approve", arg=approval)[1]
     assert "публикация заблокирована" in run(business_id="a", op="ad_publish", arg=keys["a"])[1]
     assert flow.store.events[-1]["payload"]["business_id"] == "a"
-    monkeypatch.setattr(business_flow_ops, "current_execution_business_id", lambda: "a")
-    out, _ = run(business_id="b", op="ad_publish", arg=keys["b"])
+    from runtime.execution.context import execution_business_scope
+
+    with execution_business_scope("a"):
+        out, _ = run(business_id="b", op="ad_publish", arg=keys["b"])
     assert out == {"ok": False, "status": "rejected", "reason": "advertising_business_access_denied"}
     assert not any(e["payload"].get("step") == "ad_publish_authorized" for e in flow.store.events)
