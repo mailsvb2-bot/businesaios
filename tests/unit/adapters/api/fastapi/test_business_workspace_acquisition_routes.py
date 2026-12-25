@@ -128,7 +128,7 @@ def test_funding_capability_and_currency_projections_do_not_confuse_funding_with
     from interfaces.ads.registry import funding_capabilities
     assert funding_capabilities("yandex_direct") == {
         "supported_funding_currencies": [], "supported_account_currencies": ["RUB", "BYN", "CHF", "EUR", "KZT", "TRY", "UAH", "USD"],
-        "supported_payment_methods": [], "balance_read_supported": False, "funding_api_supported": False,
+        "supported_payment_methods": [], "balance_read_supported": True, "funding_api_supported": False,
         "funding_redirect_supported": False, "funding_verification_supported": False, "billing_model": None,
         "account_currency_read_supported": True,
     }

@@ -2,16 +2,13 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from execution.market_intelligence_schedule_store import PersistentMarketIntelligenceScheduleStore
+from shared.types import utc_now as _utc_now
 
 CANON_MARKET_INTELLIGENCE_ORCHESTRATION = True
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 @dataclass(frozen=True)

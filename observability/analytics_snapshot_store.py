@@ -3,9 +3,9 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
 
+from shared.types import utc_now_iso as _utc_now_iso
 from storage.sqlite_fallback import SqliteSessionFactory
 from storage.tenant_partitioning import build_partition_key, normalize_storage_tenant_id
 
@@ -18,10 +18,6 @@ class AnalyticsSnapshotRecord:
     payload: dict[str, Any]
     created_at: str
     content_sha256: str
-
-
-def _utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _payload_bytes(payload: dict[str, Any]) -> bytes:

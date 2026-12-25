@@ -7,8 +7,8 @@ from observability.platform.decision_archive.envelope_codec import (
     _archive_scope,
     _materialize_archive_payload,
     _rebuild_envelope,
-    _utc_now_iso,
 )
+from shared.types import utc_now_iso as _utc_now_iso
 from storage.sqlite_fallback import SqliteSessionFactory
 from storage.tenant_partitioning import normalize_storage_tenant_id
 

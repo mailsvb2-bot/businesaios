@@ -2,13 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
+from shared.types import utc_now as utc_now
 
 
 def new_id(prefix: str) -> str:

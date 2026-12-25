@@ -114,8 +114,8 @@ def http_get(*, url: str, headers: dict, params: dict | None = None, timeout_s: 
     return transport.sync_get(url=url, headers=headers, params=params, timeout_s=timeout_s)
 
 
-def http_post(*, url: str, headers: dict, data: dict | None = None, timeout_s: int = 30):
-    return _effects_impl().http_post(url=url, headers=headers, data=data, timeout_s=timeout_s)
+def http_post(*, url: str, headers: dict, data: dict | None = None, timeout_s: int = 30, exact_response: bool = False):
+    return _effects_impl().http_post(url=url, headers=headers, data=data, timeout_s=timeout_s, **({"exact_response": True} if exact_response else {}))
 
 
 def http_post_form(*, url: str, headers: dict, data: dict | None = None, timeout_s: int = 30):

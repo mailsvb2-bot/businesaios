@@ -3,18 +3,18 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
-from collections.abc import Mapping
 
-from runtime.service_names import RuntimeServiceName
-
+from config.risk_evaluation_policy import DEFAULT_PERFORMANCE_FEEDBACK_LEARNING_POLICY
 from execution.goal_family_classifier import GoalFamilyClassifier
 from execution.performance_feedback_policy import PerformanceFeedbackPolicy
 from execution.runtime_keys import ACTION_BUDGET_KEY
-from config.risk_evaluation_policy import DEFAULT_PERFORMANCE_FEEDBACK_LEARNING_POLICY
-
+from runtime.service_names import RuntimeServiceName
+from shared.numbers import legacy_float as _safe_float
+from shared.numbers import legacy_int as _safe_int
 
 CANON_PERFORMANCE_FEEDBACK_LEARNING = True
 PERFORMANCE_FEEDBACK_SCHEMA_VERSION = 1
@@ -49,20 +49,6 @@ def _safe_bool(value: object) -> bool:
     if isinstance(value, bool):
         return value
     return _text(value).lower() in {"1", "true", "yes", "y", "on"}
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
 
 
 def _text(value: object) -> str:

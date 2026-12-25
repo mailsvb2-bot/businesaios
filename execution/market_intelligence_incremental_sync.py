@@ -3,19 +3,15 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from typing import Any
 
 from contracts.platforms.market_intelligence_advanced_contract import ProviderCursor
 from contracts.platforms.market_intelligence_contract import market_mapping as _safe_dict
 from execution.market_intelligence_cursor_store import PersistentMarketIntelligenceCursorStore
+from shared.types import utc_now as _utc_now
 
 CANON_MARKET_INTELLIGENCE_INCREMENTAL_SYNC = True
 _MAX_HISTORY = 5000
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _record_identity(row: Mapping[str, Any]) -> str:

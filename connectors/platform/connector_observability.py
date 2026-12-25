@@ -1,18 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Mapping
 
 from observability.action_audit_log import ActionAuditLog, build_default_action_audit_log
 from observability.metrics import InMemoryMetrics
+from shared.types import utc_now as utc_now
 
 
 CANON_CONNECTOR_OBSERVABILITY = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _metric_status(value: str) -> str:

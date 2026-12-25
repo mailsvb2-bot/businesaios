@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from datetime import datetime, timezone
+from datetime import datetime
 import math
 from typing import Mapping, Protocol
 
 from core.tenancy.normalization import require_tenant_id
+from shared.types import utc_now as utc_now
 
 
 CANON_TENANT_METRICS_CONTRACT = True
@@ -25,10 +26,6 @@ class TenantMetricType(str, Enum):
         if text not in _ALLOWED_METRIC_TYPES:
             raise ValueError("metric_type is invalid")
         return text
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _normalize_text(value: object, *, field_name: str) -> str:

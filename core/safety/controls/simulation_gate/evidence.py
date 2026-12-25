@@ -5,7 +5,9 @@ import hmac
 import json
 import os
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
+
+from shared.types import utc_now as _now_utc
 
 from ..action_context import SafetyActionContext
 from ..action_identity import stable_payload
@@ -13,10 +15,6 @@ from ..action_identity import stable_payload
 CANON_SAFETY_SIMULATION_EVIDENCE = True
 _DEFAULT_SECRET = 'businesaios-simulation-evidence-dev-secret'
 _DEFAULT_KEY_ID = 'sim-default'
-
-
-def _now_utc() -> datetime:
-    return datetime.now(UTC)
 
 
 def _evidence_payload(payload: dict[str, object]) -> dict[str, object]:

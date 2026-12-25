@@ -1,15 +1,18 @@
 from __future__ import annotations
+
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from collections.abc import Mapping
+
 from execution.verification.evidence_types import EvidenceItem, normalize_evidence_kind, normalize_evidence_status
+from shared.numbers import legacy_float as _safe_float
+from shared.numbers import legacy_int as _safe_int
+from shared.types import utc_now as _utc_now
+
 CANON_VERIFICATION_CONTRACT = True
 
 _EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 def _stable_decided_at() -> datetime:
     return _EPOCH_UTC
@@ -22,12 +25,6 @@ def _safe_dict(value: object) -> dict[str, Any]:
         return dict(value)
     return {}
 
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
-
 def _safe_bool(value: object, *, default: bool = False) -> bool:
     if isinstance(value, bool):
         return value
@@ -37,12 +34,6 @@ def _safe_bool(value: object, *, default: bool = False) -> bool:
     if text in {"0", "false", "no", "n", "off"}:
         return False
     return bool(default)
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
 
 def _parse_datetime(value: object) -> datetime | None:
     if isinstance(value, datetime):

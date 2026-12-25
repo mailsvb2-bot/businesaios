@@ -3,9 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+from shared.types import utc_now as utc_now
 
 
 def to_aware_datetime(value: Any) -> datetime | None:

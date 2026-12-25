@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Mapping
 
+from shared.numbers import legacy_bool as _safe_bool
+from shared.numbers import legacy_float as _safe_float
 
 CANON_ECONOMIC_POLICY_SNAPSHOT = True
 
@@ -14,21 +16,6 @@ def _safe_dict(value: object) -> dict[str, Any]:
 
 def _text(value: object) -> str:
     return str(value or "").strip()
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _safe_bool(value: object) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes", "on"}
-    return bool(value)
 
 
 @dataclass(frozen=True, slots=True)

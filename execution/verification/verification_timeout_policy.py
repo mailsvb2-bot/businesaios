@@ -1,10 +1,12 @@
 from __future__ import annotations
+
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
+
 from execution.verification.verification_contract import VerificationPolicy, VerificationRequest
+from shared.types import utc_now as _utc_now
+
 CANON_VERIFICATION_TIMEOUT_POLICY = True
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 @dataclass(frozen=True, slots=True)
 class VerificationTimeoutState:
     deadline: datetime

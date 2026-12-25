@@ -1,17 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Mapping
 
 from core.tenancy.normalization import require_tenant_id
+from shared.types import utc_now as utc_now
 
 
 CANON_BILLING_LEDGER_EVENT = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 @dataclass(frozen=True)

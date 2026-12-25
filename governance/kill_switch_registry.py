@@ -8,13 +8,9 @@ from typing import Mapping
 from governance.control_plane_audit_log import GovernanceAuditEvent, GovernanceAuditLogContract, NullGovernanceAuditLog
 from governance.persistence_codec import atomic_write_json, from_dataclass, read_json_or_default, to_jsonable
 from governance.persistence_paths import kill_switch_store_path
-
+from shared.types import utc_now as _utc_now
 
 CANON_GOVERNANCE_KILL_SWITCH_REGISTRY = True
-
-
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 @dataclass(frozen=True)

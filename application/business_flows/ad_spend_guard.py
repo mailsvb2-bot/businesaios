@@ -28,6 +28,7 @@ budget_scope = automation_policy.budget_scope
 budget_state = automation_policy.budget_state
 budget_view = automation_policy.budget_view
 hold_budget = automation_policy.hold_budget
+record_provider_cost = automation_policy.record_provider_cost
 set_budget_policy = automation_policy.set_budget_policy
 transition_budget_hold = automation_policy.transition_budget_hold
 ts = automation_policy.ts
@@ -176,13 +177,7 @@ def fresh_snapshot(
     if account_id != auth.consent.external_account_id:
         raise SpendInvariantViolation("advertising account changed after owner consent")
     day = provider_report_date(t, tz)
-    try:
-        snap, new = read(token["access_token"], auth, day, t), None
-    except ProviderReadError as exc:
-        if exc.code not in AUTH_ERRORS or not token.get("refresh_token") or refresh is None:
-            raise
-        new = refresh(token)
-        snap = read(new["access_token"], auth, day, t)
+    snap, new = _read_with_refresh(lambda access: read(access, auth, day, t), token, refresh)
     if snap.report_date and snap.report_date != day:
         raise SpendInvariantViolation("provider report date mismatch")
     return snap, new
@@ -547,15 +542,20 @@ def refresh_bundle(provider: AdProviderPort, bundle: Mapping[str, str], *, save:
     return fresh
 
 
-def with_access_token(call: Callable[[str], Any], bundle: Mapping[str, str], *, refresh: Callable[[Mapping[str, str]], dict[str, str]] | None):
-    """Run ``call(access_token)``; on an auth error refresh ONCE and retry. Returns (result, bundle_used)."""
+def _read_with_refresh(call, bundle, refresh):
     try:
-        return call(bundle["access_token"]), dict(bundle)
+        return call(bundle["access_token"]), None
     except ProviderReadError as exc:
         if exc.code not in AUTH_ERRORS or not bundle.get("refresh_token") or refresh is None:
             raise
         fresh = refresh(bundle)
         return call(fresh["access_token"]), fresh
+
+
+def with_access_token(call: Callable[[str], Any], bundle: Mapping[str, str], *, refresh: Callable[[Mapping[str, str]], dict[str, str]] | None):
+    """Read with one permitted auth refresh, returning the bundle actually used."""
+    out, fresh = _read_with_refresh(call, bundle, refresh)
+    return out, dict(bundle) if fresh is None else fresh
 
 
 def redirect_uri(env: Mapping[str, str] | None = None) -> str:

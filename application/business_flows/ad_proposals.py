@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from application.business_flows import admin as ad
@@ -260,3 +260,175 @@ def list_text(drafts: dict[str, AdDraft], approvals: dict[str, ad.Approval], *, 
         cap = f" · кап {ad.money(d.weekly_cap_minor, d.currency)}/нед" if d.weekly_cap_minor else ""
         rows.append(f"{d.draft_id if scoped else n}. {d.title} — {st}{cap}")
     return "📣 Реклама (только предложения, без расходов)\n" + ("\n".join(rows) or "Черновиков нет. /ad_draft")
+
+def direct_balance_view(event_store, *, tenant_id, business_id, accounts):
+    from contracts.event_store import iter_events_strict
+
+    rows = {account: [] for account in accounts}
+    for event in iter_events_strict(event_store, tenant_id=tenant_id, start_ms=0, event_type="business_admin@v1"):
+        p = event.get("payload") or {}
+        if p.get("business_id") == business_id and p.get("account_id") in rows and event.get("source") == "ads.direct_balance" and event.get("decision_id"):
+            rows[p["account_id"]].append((int(event["timestamp_ms"]), event["event_id"], p))
+    result = {}
+    for account, entries in rows.items():
+        if entries and len({p["provider_account_id"] for _, _, p in entries}) == 1:
+            _, eid, last = max(entries, key=lambda row: row[:2])
+            result[account] = {**last, "state": "historical_observation", "evidence_id": eid}
+        else:
+            result[account] = {"state": "account_identity_conflict" if entries else "not_observed", "balance_minor": None}
+    return result
+
+
+def record_direct_balance(event_store, *, tenant_id, business_id, actor, account, report, decision_id, correlation_id):
+    from datetime import UTC, datetime
+
+    from contracts.event_store import append_event_strict
+    from core.utils.canonical import payload_hash
+    from interfaces.ads.registry import funding_capabilities
+
+    now = datetime.now(UTC)
+    observed = datetime.fromisoformat(report["observed_at"])
+    if (report.get("status"), report.get("provider"), report.get("tenant_id"), report.get("business_id"), report.get("account_id")) != ("verified", "yandex_direct", tenant_id, business_id, account):
+        raise ValueError("direct_balance_scope_invalid")
+    if (observed.utcoffset() is None or not 0 <= (now-observed).total_seconds() <= 300 or type(report["provider_account_id"]) is not int
+            or not 0 < report["provider_account_id"] < 2**63 or type(report["balance_minor"]) is not int
+            or not -2**63 < report["balance_minor"] < 2**63 or report["currency"] not in funding_capabilities("yandex_direct")["supported_account_currencies"]):
+        raise ValueError("direct_balance_unverified")
+    fact = {"business_id": business_id, "step": "ad_cabinet_balance", **{k: report[k] for k in ("account_id","provider_account_id","balance_minor","currency","observed_at","provider")}}
+    event_id = "direct-balance:" + payload_hash([tenant_id,business_id,account,decision_id])
+    append_event_strict(event_store, tenant_id=tenant_id, event={"event_id": event_id, "tenant_id": tenant_id, "user_id": actor,
+        "source": "ads.direct_balance", "event_type": "business_admin@v1", "timestamp_ms": int(now.timestamp()*1000),
+        "decision_id": decision_id, "correlation_id": correlation_id, "payload": fact})
+    saved = direct_balance_view(event_store,tenant_id=tenant_id,business_id=business_id,accounts=[account])[account]
+    if saved.get("evidence_id") != event_id or any(saved.get(k) != v for k,v in fact.items()):
+        raise RuntimeError("direct_balance_evidence_unconfirmed")
+    evidence = {"source":"ledger","verified":True,"status":"verified","code":"direct_balance_observed","confidence":1.0,"external_refs":[event_id]}
+    return {"ok":True,"status":"verified","router_evidence":evidence,"balance":saved,"financial_write_authorized":False}
+
+
+def _funding_receipts(event_store, scope):
+    from contracts.event_store import iter_events_strict
+    return {e["event_id"]: e for e in iter_events_strict(event_store, tenant_id=scope.tenant_id, start_ms=0, event_type="business_admin@v1")
+            if e.get("source") == "ads.funding_local" and (e.get("payload") or {}).get("business_id") == scope.business_id}
+
+
+def _valid_funding_receipt(receipts, proof):
+    row = receipts.get(proof["receipt_id"], {})
+    return row.get("payload") == {k:v for k,v in proof.items() if k != "credential_version"} and row.get("user_id") == proof["actor"] and row.get("decision_id") == proof["decision_id"] and row.get("correlation_id") == proof["correlation_id"]
+
+
+def _funding_receipt(event_store, scope, actor, fact, decision_id, correlation_id):
+    from contextlib import nullcontext
+
+    from application.business_flows.automation_policy import ts
+    from contracts.event_store import append_event_strict
+
+    eid = fact["receipt_id"]
+    with event_store.atomic_write() if hasattr(event_store, "atomic_write") else nullcontext():
+        if eid not in _funding_receipts(event_store, scope):
+            append_event_strict(event_store, tenant_id=scope.tenant_id, event={"event_id":eid,"tenant_id":scope.tenant_id,
+                "user_id":actor,"source":"ads.funding_local","event_type":"business_admin@v1","timestamp_ms":int(ts().timestamp()*1000),
+                "decision_id":decision_id,"correlation_id":correlation_id,"payload":fact})
+    row = _funding_receipts(event_store, scope).get(eid)
+    if not row or not _valid_funding_receipt({eid:row},fact):
+        raise RuntimeError("funding_receipt_conflict")
+    return {"ok":True,"status":"verified","router_evidence":{"source":"ledger","verified":True,"status":"verified",
+        "code":"local_funding_receipt","confidence":1.0,"external_refs":[eid]},"provider_payment_initiated":False,"credited":False}
+
+
+def _current_funding_proof(proof, version, actor, now):
+    from application.business_flows.automation_policy import ts
+    return bool(proof and version and proof["credential_version"] == version and proof["actor"] == actor
+                and 0 <= (now-ts(proof["observed_at"])).total_seconds() <= 300)
+
+
+def funding_view(event_store, scope, actor, versions):
+    from application.business_flows import automation_policy as policy
+    from application.business_flows import catalog, projection
+
+    _, _, state = policy.budget_state(event_store, scope.tenant_id, scope.business_id)
+    now, receipts = policy.ts(), _funding_receipts(event_store, scope)
+    proofs, accounts, history = state.get("funding_proofs", {}), {}, []
+    for account, version in versions.items():
+        p = proofs.get(account)
+        if _current_funding_proof(p, version, actor, now) and _valid_funding_receipt(receipts,p):
+            accounts[account] = {k:p[k] for k in ("currency","provider_account_id","observed_at","receipt_id")}
+    for intent in state.get("funding_intents", {}).values():
+        if intent["actor"] != actor or not _valid_funding_receipt(receipts,intent):
+            continue
+        row = {k:v for k,v in intent.items() if k != "credential_version"}
+        try:
+            active = asdict(policy.budget_scope(event_store,scope.tenant_id,scope.business_id,intent["selection"])) == {**intent["commercial_scope"], "offering_ids":tuple(intent["commercial_scope"]["offering_ids"])}
+        except (ValueError,RuntimeError):
+            active = False
+        current = accounts.get(intent["account_id"], {})
+        row["manual_cabinet_url"] = "https://direct.yandex.ru/" if active and now < policy.ts(intent["expires_at"]) and current.get("provider_account_id") == intent["provider_account_id"] and current.get("currency") == intent["currency"] and versions.get(intent["account_id"]) == intent["credential_version"] else None
+        row["status"] = "expired" if now >= policy.ts(intent["expires_at"]) else ("manual_provider_payment_required" if row["manual_cabinet_url"] else "authorization_required")
+        row["provider_account_id"] = str(row["provider_account_id"])
+        history.append(row)
+    c = catalog.replay([p for _,p in projection.flow_rows(event_store,tenant_id=scope.tenant_id,business_id=scope.business_id,event_type="business_admin@v1",strict=True)])
+    directions = {d.direction_id:d.title for d in catalog.active_directions(c)}
+    offerings = [o for o in catalog.active_offerings(c) if not o.direction_id or o.direction_id in directions]
+    return {"funding_accounts":{k:{**v,"provider_account_id":str(v["provider_account_id"])} for k,v in accounts.items()},"funding_history":history,"funding_scopes":[["BUSINESS:","Весь бизнес"],
+        *[["DIRECTION:"+key,title] for key,title in directions.items() if 0 < sum(o.direction_id==key for o in offerings) <= 12],
+        *[["OFFERING:"+o.offering_id,o.title] for o in offerings]]}
+
+
+def record_funding_currency(event_store, scope, actor, report, version, decision_id, correlation_id):
+    from application.business_flows import automation_policy as policy
+    from core.utils.canonical import payload_hash
+    from interfaces.ads.registry import funding_capabilities
+
+    if (report.get("status"),report.get("provider"),report.get("tenant_id"),report.get("business_id"),report.get("credential_version")) != ("verified","yandex_direct",scope.tenant_id,scope.business_id,version) or not version:
+        raise ValueError("funding_currency_scope_invalid")
+    if report["currency"] not in funding_capabilities("yandex_direct")["supported_account_currencies"] or type(report["provider_account_id"]) is not int or not 0 < report["provider_account_id"] < 2**63 or not 0 <= (policy.ts()-policy.ts(report["observed_at"])).total_seconds() <= 300:
+        raise ValueError("funding_currency_invalid")
+    fact = {"business_id":scope.business_id,"actor":actor,"decision_id":decision_id,"correlation_id":correlation_id,"step":"ad_funding_currency",
+            "receipt_id":"adfund-proof:"+payload_hash([scope.tenant_id,scope.business_id,actor,decision_id]),
+            **{k:report[k] for k in ("account_id","provider_account_id","currency","observed_at")}}
+    def change(state):
+        proofs = state.setdefault("funding_proofs", {})
+        previous = proofs.get(report["account_id"])
+        if previous and previous["provider_account_id"] != report["provider_account_id"]:
+            raise ValueError("funding_account_identity_conflict")
+        proofs[report["account_id"]] = {**fact,"credential_version":version}
+        return {}
+    policy.update_budget(event_store,scope,policy.budget_state(event_store,scope.tenant_id,scope.business_id)[2]["revision"],change)
+    return _funding_receipt(event_store,scope,actor,fact,decision_id,correlation_id)
+
+
+def record_funding_intent(event_store, scope, actor, selection, args, version, decision_id, correlation_id):
+    from application.business_flows import automation_policy as policy
+    from core.utils.canonical import payload_hash
+
+    if set(args) != {"account_id","amount_minor","currency","request_key"} or type(args["amount_minor"]) is not int or not 0 < args["amount_minor"] <= 10**12 or not isinstance(args["request_key"],str) or not 1 <= len(args["request_key"]) <= 64:
+        raise ValueError("funding_request_invalid")
+    now = policy.ts()
+    _, _, state = policy.budget_state(event_store,scope.tenant_id,scope.business_id)
+    p = state.get("funding_proofs",{}).get(args["account_id"])
+    if not _current_funding_proof(p,version,actor,now) or p["currency"] != args["currency"] or not _valid_funding_receipt(_funding_receipts(event_store,scope),p):
+        raise ValueError("funding_currency_unverified")
+    eid = "adfund:"+payload_hash([scope.tenant_id,scope.business_id,actor,args["request_key"]])
+    immutable = {"business_id":scope.business_id,"actor":actor,"selection":selection,"commercial_scope":{**asdict(scope),"offering_ids":list(scope.offering_ids)},
+                 "provider_id":"yandex_direct","provider_account_id":p["provider_account_id"],"credential_version":version,**args}
+    def change(s):
+        intents = s.setdefault("funding_intents",{})
+        if eid in intents:
+            raise policy.SpendInvariantViolation("funding_request_exists")
+        if len(intents) >= 5000:
+            raise policy.SpendInvariantViolation("funding_request_limit")
+        from datetime import timedelta
+        intents[eid] = {**immutable,"receipt_id":eid,"step":"ad_funding_handoff","decision_id":decision_id,"correlation_id":correlation_id,"currency_evidence_id":p["receipt_id"],
+                        "created_at":now.isoformat(),"expires_at":(now+timedelta(minutes=15)).isoformat(),"credited_amount_minor":None}
+        return {}
+    try:
+        if eid not in state.get("funding_intents",{}):
+            policy.update_budget(event_store,scope,state["revision"],change)
+    except policy.SpendInvariantViolation:
+        if eid not in policy.budget_state(event_store,scope.tenant_id,scope.business_id)[2].get("funding_intents",{}):
+            raise
+    saved = policy.budget_state(event_store,scope.tenant_id,scope.business_id)[2]["funding_intents"][eid]
+    if any(saved.get(k) != v for k,v in immutable.items()) or now >= policy.ts(saved["expires_at"]):
+        raise ValueError("funding_request_conflict_or_expired")
+    fact = {k:v for k,v in saved.items() if k != "credential_version"}
+    return _funding_receipt(event_store,scope,actor,fact,saved["decision_id"],saved["correlation_id"])

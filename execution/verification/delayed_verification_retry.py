@@ -1,11 +1,13 @@
 from __future__ import annotations
+
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
+
 from execution.verification.verification_contract import VerificationDecision, VerificationPolicy, VerificationRequest
 from execution.verification.verification_timeout_policy import VerificationTimeoutState
+from shared.types import utc_now as _utc_now
+
 CANON_DELAYED_VERIFICATION_RETRY = True
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 @dataclass(frozen=True, slots=True)
 class VerificationRetryPlan:
     should_retry: bool

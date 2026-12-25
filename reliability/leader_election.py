@@ -1,18 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 
 from core.tenancy.normalization import require_tenant_id
 from reliability.distributed_lock import LockLease
 from reliability.distributed_lock_backend import DistributedLockBackend, ensure_aware
 from reliability.lease_fencing_token import LeaseFencingToken
+from shared.types import utc_now as utc_now
 
 CANON_LEADER_ELECTION = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 @dataclass(frozen=True)

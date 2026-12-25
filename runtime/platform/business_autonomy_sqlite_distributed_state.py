@@ -5,19 +5,15 @@ import sqlite3
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from runtime.execution.region_ownership_plane import RegionRoute, RegionStatePort
+from shared.types import utc_now_iso as _utc_now_text
 
 CANON_BUSINESS_AUTONOMY_SQLITE_STATE = True
 CANON_PLATFORM_BUSINESS_AUTONOMY_SQLITE_STATE_OWNER = True
-
-
-def _utc_now_text() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 class SQLiteStateDatabase:

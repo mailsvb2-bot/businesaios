@@ -11,7 +11,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -258,8 +258,8 @@ def budget_scope(event_store, tenant_id, business_id, selection):
         raise ValueError("advertising_budget_scope_required")
     scope = CommercialScope(tenant_id, business_id, kind, direction_id=identity if kind == "DIRECTION" else None,
                             offering_id=identity if kind == "OFFERING" else None)
-    return catalog.resolve_commercial_scope(catalog.replay(projection.flow_payloads(event_store, tenant_id=tenant_id,
-        event_type="business_admin@v1", business_id=business_id)), scope)[0]
+    return catalog.resolve_commercial_scope(catalog.replay([p for _, p in projection.flow_rows(event_store, tenant_id=tenant_id,
+        event_type="business_admin@v1", business_id=business_id, strict=True)]), scope)[0]
 
 
 def budget_state(event_store, tenant_id, business_id):
@@ -271,7 +271,7 @@ def budget_state(event_store, tenant_id, business_id):
     raw = event_store.get_setting(tenant_id=tenant_id, key=key)
     state = json.loads(json.dumps(raw)) if raw is not None else {"revision": 0, "policies": {}, "reservations": {}}
     if not isinstance(state, dict) or type(state.get("revision")) is not int or any(
-            not isinstance(state.get(k), dict) for k in ("policies", "reservations")):
+            not isinstance(state.get(k), dict) for k in ("policies", "reservations")) or any(not isinstance(state.get(k, {}), dict) for k in ("provider_costs", "funding_proofs", "funding_intents")):
         raise SpendInvariantViolation("advertising_budget_state_invalid")
     return key, raw, state
 
@@ -323,9 +323,60 @@ def _check_budget(state, keys, currency, additional):
                 raise SpendInvariantViolation("advertising_budget_exceeded_or_stopped")
 
 
-def budget_view(event_store, tenant_id, business_id):
+def record_provider_cost(event_store, scope, *, revision, report, account_id, campaign_id, report_date, now):
+    """Only executor read-back may supply this receipt; owner input cannot supply amount/currency."""
+    from core.finance.money import minor_unit_exponent
+
+    if scope.scope_type != "BUSINESS" or (report.get("status"), report.get("provider"), report.get("timezone"),
+            report.get("account_id"), report.get("campaign_id"), report.get("report_date"), report.get("tenant_id"), report.get("business_id")) != (
+            "verified", "yandex_direct", "Europe/Moscow", account_id, campaign_id, report_date, scope.tenant_id, scope.business_id):
+        raise SpendInvariantViolation("advertising_cost_scope_mismatch")
+    if not isinstance(report["observed_at"], str) or not report["observed_at"] or type(campaign_id) is not int or campaign_id <= 0:
+        raise SpendInvariantViolation("advertising_cost_receipt_invalid")
+    micros, client, observed = report["cost_micros"], report["client_id"], ts(report["observed_at"])
+    day = date.fromisoformat(report_date)
+    if type(micros) is not int or micros < 0 or micros >= 10**18 or type(client) is not int or client <= 0 or not -5 <= (ts(now) - observed).total_seconds() <= 60 or day > observed.astimezone(ZoneInfo("Europe/Moscow")).date():
+        raise SpendInvariantViolation("advertising_cost_receipt_invalid")
+    minor_unit_exponent(report["currency"])
+    if report["currency"] != report["currency"].upper():
+        raise ValueError("advertising_cost_currency_invalid")
+    def change(state):
+        reports = state.setdefault("provider_costs", {})
+        key = _sha(["yandex_direct", client, campaign_id, report_date])
+        if key not in reports and len(reports) >= 5000 or key in reports and (
+                ts(reports[key]["observed_at"]) >= observed or reports[key]["currency"] != report["currency"]):
+            raise SpendInvariantViolation("advertising_cost_stale_or_limit")
+        receipt = reports[key] = {k: report[k] for k in ("account_id", "client_id", "campaign_id", "report_date",
+            "currency", "cost_micros", "observed_at", "provider", "timezone")}
+        return {"receipt": receipt}
+    return update_budget(event_store, scope, revision, change)
+
+
+def _cost_periods(state, now):
+    day = ts(now).astimezone(ZoneInfo("Europe/Moscow")).date()
+    starts = {"daily": day, "weekly": day - timedelta(days=day.weekday()), "monthly": day.replace(day=1), "total": date.min}
+    totals: dict[str, dict[str, int]] = {}
+    for report in state.get("provider_costs", {}).values():
+        date_ = date.fromisoformat(report["report_date"])
+        periods = totals.setdefault(report["currency"], {})
+        for period, start in starts.items():
+            if start <= date_ <= day:
+                periods[period] = periods.get(period, 0) + report["cost_micros"]
+    return {currency: {k: str(v) for k, v in periods.items()} for currency, periods in totals.items()}
+
+
+def budget_view(event_store, tenant_id, business_id, *, now=None):
+    from core.finance.money import minor_unit_exponent
+
     _, _, state = budget_state(event_store, tenant_id, business_id)
-    return {**state, "policies": {k: {**v, "held_minor": _held(state, k)} for k, v in state["policies"].items()},
+    observed = _cost_periods(state, now)
+    policy = state["policies"].get("BUSINESS:", {})
+    comparable = observed.get(policy.get("currency"), {}) if policy.get("timezone") == "Europe/Moscow" else {}
+    exceeded = [k for k, v in comparable.items() if policy["limits"][k] is not None
+                and int(v) * 10**minor_unit_exponent(policy["currency"]) > policy["limits"][k] * 10**6]
+    return {"revision": state["revision"], "reservations": state["reservations"], "policies": {k: {**v, "held_minor": _held(state, k)} for k, v in state["policies"].items()},
+            "provider_costs": {k: {**r, "cost_micros": str(r["cost_micros"]), "client_id": str(r["client_id"]), "campaign_id": str(r["campaign_id"])} for k, r in state.get("provider_costs", {}).items()},
+            "observed_cost_micros": observed, "observed_cost_exceeds_business_limits": exceeded, "cost_coverage_complete": False,
             "confirmed_expenses_minor": None, "available_minor": None, "provider_spending_enabled": False}
 
 
@@ -357,3 +408,23 @@ def transition_budget_hold(event_store, scope, *, revision, reservation_id, stat
         receipt["status"] = status
         return {"reservation": receipt}
     return update_budget(event_store, scope, revision, change)
+
+
+def verify_budget_change(store, tenant_id, business_id, op, arg, result):
+    """Read exact CAS revision and object from the existing durable budget owner."""
+    try:
+        params = json.loads(arg)
+        scope = budget_scope(store, tenant_id, business_id, params["scope"])
+        _, _, state = budget_state(store, tenant_id, business_id)
+        if result["revision"] != state["revision"] or state["revision"] != params["revision"] + 1:
+            return False
+        if op == "ad_budget_set":
+            return result["new"] == state["policies"][_budget_keys(scope)[-1]] and all(result["new"][k] == params[k] for k in ("currency", "limits", "timezone", "emergency_stop"))
+        if op == "ad_budget_sync":
+            r = result["receipt"]
+            key = _sha(["yandex_direct", r["client_id"], params["campaign_id"], params["report_date"]])
+            return r == state["provider_costs"][key] and r["account_id"] == params["account_id"]
+        r = result["reservation"]
+        return r == state["reservations"][params["reservation_id"]] and (r["status"] == "released" if op == "ad_budget_release" else r["status"] == "held" and r["amount_minor"] == params["amount_minor"] and r["currency"] == params["currency"])
+    except (ValueError, KeyError, TypeError, RuntimeError):
+        return False

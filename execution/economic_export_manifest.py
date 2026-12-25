@@ -1,21 +1,17 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import json
+from collections.abc import Mapping
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
-from collections.abc import Mapping
-import json
 
+from execution.economic_lineage_lock import EconomicLineageLockBuilder
 from execution.economic_policy_fingerprint import EconomicPolicyFingerprintBuilder
 from execution.economic_schema_migration_matrix import CURRENT_ECONOMIC_BUNDLE_SCHEMA_VERSION
-from execution.economic_lineage_lock import EconomicLineageLockBuilder
+from shared.types import utc_now_iso as _utc_now
 
 CANON_ECONOMIC_EXPORT_MANIFEST = True
-
-
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _segment_payload(path: Path) -> dict[str, Any]:

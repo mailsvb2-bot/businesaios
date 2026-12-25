@@ -5,9 +5,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
+from shared.types import utc_now as utc_now
 
 
 def to_aware_utc(value: datetime) -> datetime:

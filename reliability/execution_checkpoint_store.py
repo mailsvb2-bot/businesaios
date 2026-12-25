@@ -7,12 +7,13 @@ import os
 import threading
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
 from contracts.task import DurableTaskRun, DurableTaskStep
 from core.tenancy.normalization import require_tenant_id
+from shared.types import utc_now as utc_now
 
 CANON_EXECUTION_CHECKPOINT_STORE = True
 CANON_CHECKPOINT_STAGE_ORDER = (
@@ -28,10 +29,6 @@ CANON_CHECKPOINT_STAGE_ORDER = (
     "failed",
 )
 _STAGE_INDEX = {name: index for index, name in enumerate(CANON_CHECKPOINT_STAGE_ORDER)}
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 @dataclass(frozen=True)

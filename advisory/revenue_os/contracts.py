@@ -6,12 +6,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from shared.types import require_nonempty_text as _required_text
+from shared.types import utc_now as utc_now
 
 CANON_ADVISORY_REVENUE_OS_CONTRACTS = True
 
 
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _utc_datetime(value: datetime, *, field_name: str) -> datetime:

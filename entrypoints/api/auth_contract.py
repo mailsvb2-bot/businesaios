@@ -1,19 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from enum import Enum
 from typing import Mapping, Protocol
 
 from governance.rbac_contract import RoleId
-
+from shared.types import utc_now as utc_now
 
 CANON_API_AUTH_CONTRACT = True
 CANON_API_FINAL_OWNER = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 class AuthMechanism(str, Enum):

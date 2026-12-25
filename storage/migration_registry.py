@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from typing import Protocol
+
+from shared.types import utc_now_iso as _utc_now_iso
 
 CANON_STORAGE_MIGRATION_REGISTRY = True
 
@@ -16,10 +17,6 @@ class SqlExecutor(Protocol):
     def fetchone(self, sql: str, params: Sequence[object] | None = None) -> object: ...
     def commit(self) -> None: ...
     def rollback(self) -> None: ...
-
-
-def _utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 @dataclass(frozen=True)

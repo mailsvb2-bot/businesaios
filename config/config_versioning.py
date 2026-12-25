@@ -8,14 +8,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from governance.persistence_codec import to_jsonable
+from shared.types import utc_now as utc_now
 
 CANON_COMPAT_SHIM = True
 
 CANON_CONFIG_VERSIONING = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _clean_text(value: object, *, field_name: str) -> str:

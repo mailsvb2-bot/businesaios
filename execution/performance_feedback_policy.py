@@ -1,20 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from collections.abc import Mapping
 
 from execution.budget_posture_contract import BudgetPostureRecommendation
-
+from shared.numbers import legacy_float as _safe_float
 
 CANON_PERFORMANCE_FEEDBACK_POLICY = True
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
 
 
 def _text(value: object) -> str:

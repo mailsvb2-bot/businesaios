@@ -666,6 +666,8 @@ def test_ad_billing_catalog_distinguishes_currency_read_from_funding():
     caps = capability_map()
     currency = caps["acquisition.ad_account_currency_read"]
     assert currency.read_supported and currency.verify_supported and not currency.write_supported and not currency.production_ready
-    for name in ("balance_read", "funding_quote", "funding_request", "funding_verify", "invoice_read", "billing_status"):
+    balance = caps["acquisition.ad_account_balance_read"]
+    assert balance.read_supported and balance.verify_supported and not balance.write_supported and not balance.production_ready
+    for name in ("funding_quote", "funding_request", "funding_verify", "invoice_read", "billing_status"):
         gap = caps[f"acquisition.ad_account_{name}"]
         assert gap.roadmap_only and not gap.connectable and not gap.read_supported and not gap.write_supported

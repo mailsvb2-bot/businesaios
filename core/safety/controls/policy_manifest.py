@@ -5,19 +5,15 @@ import hmac
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from typing import Any
 
 from config.config_versioning import ConfigVersion
+from shared.types import utc_now as _utc_now
 
 from .key_registry import SafetyKeyRegistry
 
 CANON_SAFETY_POLICY_MANIFESTS = True
 _POLICY_MANIFEST_SCHEMA_VERSION = 2
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 @dataclass(frozen=True)

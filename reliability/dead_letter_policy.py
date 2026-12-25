@@ -1,16 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 
 from reliability.outbox_store import OutboxMessage
+from shared.types import utc_now as utc_now
 
 
 CANON_DEAD_LETTER_POLICY = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 @dataclass(frozen=True)

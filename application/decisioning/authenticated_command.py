@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from application.decisioning.decision_command import DecisionCommand
 from contracts.action_budget import (
+    allowed_ad_funding_command,
     allowed_experiment_command,
     allowed_market_growth_command,
     program_completion_coordinates,
@@ -187,7 +188,7 @@ def authorize_authenticated_command(decision, *, event_store=None):
     proof = meta.get("authenticated_command") or {}
     actor, business = body.get("actor_id"), body.get("business_id")
     return (decision.policy_id == "authenticated-api-command@v1"
-            and (allowed_experiment_command(decision.action, body) or allowed_market_growth_command(decision.action, body) or (program_completion_coordinates(decision.action, body) is not None and body.get("user_id") == actor))
+            and (allowed_experiment_command(decision.action, body) or allowed_market_growth_command(decision.action, body) or allowed_ad_funding_command(decision.action, body) or (program_completion_coordinates(decision.action, body) is not None and body.get("user_id") == actor))
             and actor == meta.get("actor_id") == proof.get("subject") and proof.get("source") == "authenticated_api"
             and business == proof.get("business_id") and "owner" in meta.get("role_ids", [])
             and durable_experiment_owner(event_store, body.get("tenant_id"), business, actor))

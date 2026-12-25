@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Callable
 
 from observability.delivery_metrics import DeliveryObservabilityMetrics
@@ -14,16 +14,13 @@ from reliability.outbox_backend import (
 )
 from reliability.outbox_store import OutboxMessage, OutboxState, OutboxStore
 from reliability.outbox_worker_contract import OutboxWorkerDescriptor
+from shared.types import utc_now as utc_now
 
 
 CANON_OUTBOX_DELIVERY_WORKER = True
 
 
 _FATAL_ERROR_CODES = {"delivery_conflict", "poison_message", "schema_mismatch"}
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _transport_name_from_message(message: OutboxMessage, *, fallback: str) -> str:

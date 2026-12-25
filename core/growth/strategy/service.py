@@ -24,9 +24,7 @@ from .backlog_store import (
     set_hypothesis_state,
 )
 from .contracts import (
-    GROWTH_MESSAGING_CHANNELS,
     GROWTH_PARTNERSHIP_VISIBILITY_NOTE,
-    Channel,
     ExperimentSpecV1,
     GrowthGoalV1,
     GrowthHypothesisV1,
@@ -179,6 +177,8 @@ class GrowthStrategyService:
         return set_hypothesis_state(self._event_store, tenant_id=str(tenant_id), business_id=str(business_id), user_id=str(user_id), decision_id=str(decision_id), correlation_id=str(correlation_id), hypothesis_id=str(hypothesis_id), state="rejected", note=str(note or ""))
 
     def create_experiment_from_hypothesis(self, *, tenant_id: str, business_id: str, user_id: str, decision_id: str, correlation_id: str, h: GrowthHypothesisV1) -> ExperimentSpecV1:
+        if h.action_hints.get("channel_selection_required"):
+            raise ValueError("GROWTH_CHANNEL_SELECTION_REQUIRED")
         experiment_id = str(uuid.uuid5(_GROWTH_ID_NAMESPACE, f"experiment:{tenant_id}:{business_id}:{decision_id}:{h.hypothesis_id}"))
         experiment = ExperimentSpecV1(
             experiment_id=experiment_id,
@@ -270,39 +270,28 @@ def _ensure_canonical_partnership_hypothesis(hypotheses: tuple[GrowthHypothesisV
 
 def _fallback_hypotheses(*, tenant_id: str, business_id: str, decision_id: str, signals: GrowthSignalV1, goal: GrowthGoalV1) -> tuple[GrowthHypothesisV1, ...]:
     now = int(time.time() * 1000)
-    messaging_channel = _preferred_messaging_channel(signals)
-    flow_type = "telegram_flow" if messaging_channel == "telegram" else "messaging_flow"
-    followup_type = "telegram_followup" if messaging_channel == "telegram" else "messaging_followup"
-    # Shared construction preserves all fallback wording, scope, rank order and identity.
+    # Observed rankings are evidence, not an owner-selected delivery channel.
+    review = {"advisory_only": True, "channel_selection_required": True, "external_writes": False}
     options = [
-        ("activation", messaging_channel, "Сократить путь до оплаты: 1 кнопка + готовый оффер",
+        ("activation", "organic", "Сократить путь до оплаты: 1 кнопка + готовый оффер",
          "Уменьшаем когнитивную нагрузку: после лида сразу даём 1 понятное предложение и кнопку оплаты.",
          "+10% conversion lead→purchase за 14 дней", "medium", "low", "conversion_lead_to_purchase_pct", int(goal.horizon_days or 14),
-         {"type": flow_type, "flow": "offer_to_pay"}),
-        ("retention", messaging_channel, "Авто-followup через 24ч/72ч: полезность + кейс",
+         {**review, "type": "offer_path_review", "flow": "offer_to_pay"}),
+        ("retention", "organic", "Авто-followup через 24ч/72ч: полезность + кейс",
          "Тёплые лиды забывают. Триггеры возвращают внимание и доводят до покупки.",
          "+5-10% revenue в 14 дней", "low", "low", "revenue_minor", int(goal.horizon_days or 14),
-         {"type": followup_type, "schedule": [24, 72]}),
+         {**review, "type": "followup_review", "schedule": [24, 72]}),
     ]
     if "ads_apply_used" in set(signals.notes):
-        options.append(("acquisition", "meta_ads", "Обновить креативы (3 варианта) по боли/выгоде",
+        options.append(("acquisition", "organic", "Обновить креативы (3 варианта) по боли/выгоде",
                         "Свежие креативы снижают CPM/CPC и дают больше лидов при том же бюджете.",
                         "+10% leads при том же spend за 14 дней", "medium", "medium", "leads",
-                        int(goal.horizon_days or 14), {"type": "ads_creative_refresh", "variants": 3}))
-    options.append(("revenue", messaging_channel, "Пакетирование: базовый + премиум (upsell)",
+                        int(goal.horizon_days or 14), {**review, "type": "ads_creative_review", "variants": 3}))
+    options.append(("revenue", "organic", "Пакетирование: базовый + премиум (upsell)",
                     "Часть клиентов готова платить больше за быстрый результат/доп. поддержку.",
                     "+10% profit в 21 день", "high", "medium", "profit_minor", max(14, int(goal.horizon_days or 14)),
-                    {"type": "pricing_package", "tiers": ["basic", "premium"]}))
+                    {"advisory_only": True, "external_writes": False, "type": "pricing_package", "tiers": ["basic", "premium"]}))
     return tuple(GrowthHypothesisV1(hypothesis_id=_stable_hypothesis_id(tenant_id=tenant_id, business_id=business_id,
         decision_id=decision_id, index=i), created_ms=now, tenant_id=str(tenant_id), stage=stage, channel=channel,
         title=title, mechanism=mechanism, expected_impact=impact, effort=effort, risk=risk, metric=metric,
         horizon_days=days, action_hints=hints) for i, (stage, channel, title, mechanism, impact, effort, risk, metric, days, hints) in enumerate(options))
-
-
-def _preferred_messaging_channel(signals: GrowthSignalV1) -> Channel:
-    supported = set(GROWTH_MESSAGING_CHANNELS)
-    for raw_channel in tuple(signals.top_channels or ()):
-        candidate = str(raw_channel or "").strip().lower()
-        if candidate in supported:
-            return candidate  # type: ignore[return-value]
-    return "telegram"

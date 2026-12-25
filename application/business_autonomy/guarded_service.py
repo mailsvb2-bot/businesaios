@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import UTC, datetime
 from pathlib import Path
 
 from application.business_autonomy.contracts import BusinessExecutionRequest, BusinessExecutionResult, ExecutionVerdict
@@ -20,6 +19,7 @@ from application.business_autonomy.guards import (
 from application.business_autonomy.policy import BusinessTrustPolicy
 from application.business_autonomy.policy_alignment import BusinessAutonomyCapabilityVerdictBridge
 from application.business_autonomy.service import BusinessAutonomyService
+from shared.types import utc_now_iso as _utc_now
 
 
 class BusinessAutonomyGuardedService:
@@ -359,10 +359,6 @@ def _scoped_idempotency_key(request: BusinessExecutionRequest) -> str:
 
 def _distributed_append_dir() -> Path:
     return Path(os.environ.get('DATA_DIR', 'data')) / 'runtime' / 'distributed' / 'append'
-
-
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _conflict_key(*, tenant_id: str, business_id: str, document: str) -> str:

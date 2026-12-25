@@ -6,12 +6,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 from application.effects.effect_outcome_vocabulary import normalize_outcome_status
+from shared.types import utc_now as _utc_now
 
 CANON_EFFECT_EVIDENCE = True
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _parse_observed_at(value: object) -> datetime | None:

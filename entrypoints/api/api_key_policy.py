@@ -6,7 +6,7 @@ import os
 import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from entrypoints.api.auth_contract import AuthMechanism, AuthPrincipal, AuthVerdict, RequestAuthentication
@@ -18,15 +18,12 @@ from governance.persistence_codec import (
     to_jsonable,
 )
 from governance.rbac_contract import RoleId
+from shared.types import utc_now as utc_now
 
 CANON_API_KEY_POLICY = True
 CANON_API_FINAL_OWNER = True
 OWNER_SESSION_RESUME_SCOPE = 'owner_session_resume'
 OWNER_ACCOUNT_RESUME_SCOPE = 'owner_account_resume'
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _derive_secret_hash(*, secret: str, pepper: str = '') -> str:

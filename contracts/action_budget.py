@@ -80,6 +80,22 @@ def allowed_market_growth_command(action, payload):
             and len(goal["constraints"]) == 1 and isinstance(goal["constraints"][0], str) and goal["constraints"][0].startswith("market:"))
 
 
+
+AD_FUNDING_READBACK_OPS = frozenset({"ad_balance", "ad_funding_check", "ad_funding_handoff"})
+AD_BUDGET_WRITE_OPS = frozenset({"ad_budget_set", "ad_budget_hold", "ad_budget_release", "ad_budget_sync"})
+
+
+def allowed_ad_funding_command(action, payload):
+    meta = payload.get("meta")
+    proof = meta.get("authenticated_command") if isinstance(meta, dict) else None
+    arg, op = payload.get("arg"), payload.get("op")
+    return (isinstance(proof, dict) and action == "business_admin@v1" and payload.get("channel") == "web"
+            and op in AD_FUNDING_READBACK_OPS | AD_BUDGET_WRITE_OPS and not set(payload) - _DRAFT_SCOPE_FIELDS - {"user_id", "channel", "op", "arg"}
+            and isinstance(arg, str) and 0 < len(arg) <= (160 if op in {"ad_balance", "ad_funding_check"} else 4096)
+            and payload.get("actor_id") == payload.get("user_id") == meta.get("actor_id") == proof.get("subject") and bool(payload.get("user_id"))
+            and payload.get("business_id") == proof.get("business_id") and proof.get("source") == "authenticated_api"
+            and "owner" in (meta.get("role_ids") or []))
+
 def allowed_experiment_command(action, payload):
     if action == "create_experiment@v1":
         return payload.get("draft_only") is True and allowed_experiment_draft(payload)

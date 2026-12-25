@@ -1,7 +1,3 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
-
-def utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
+from shared.types import utc_now_iso as utc_now_iso

@@ -1,18 +1,13 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import UTC, datetime
 from typing import Optional
 
+from shared.types import utc_now_iso as _utc_now_iso
 from storage.postgres_session import PostgresSessionFactory
 from storage.tenant_partitioning import build_partition_key, normalize_storage_tenant_id
 
-
 CANON_POSTGRES_SNAPSHOT_STORE = True
-
-
-def _utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _sha256_hex(data: bytes) -> str:

@@ -2,17 +2,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Protocol
 
 from core.tenancy.normalization import require_tenant_id
 from shared.types import require_nonempty_text as normalize_text
+from shared.types import utc_now as utc_now
 
 CANON_TENANT_ADMISSION_CONTRACT = True
 
 
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 @dataclass(frozen=True)

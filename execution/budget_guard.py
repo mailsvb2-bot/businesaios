@@ -22,6 +22,8 @@ from execution.revenue_verification import (
 from execution.spend_limit_policy import SpendLimitPolicy, _economic_policy_config_from_sources
 from governance.economic.economic_policy_contract import EconomicPolicyConfig
 from governance.economic.economic_policy_engine import EconomicPolicyEngine
+from shared.numbers import legacy_float as _safe_float
+from shared.numbers import legacy_int as _safe_int
 
 CANON_BUDGET_GUARD = True
 
@@ -32,20 +34,6 @@ def _safe_dict(value: object) -> dict[str, Any]:
 
 def _text(value: object) -> str:
     return str(value or "").strip()
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
 
 
 @dataclass(frozen=True, slots=True)

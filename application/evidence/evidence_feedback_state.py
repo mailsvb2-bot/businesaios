@@ -3,13 +3,13 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, MutableMapping
 from dataclasses import is_dataclass, replace
-from datetime import UTC, datetime
 from typing import Any
 
 from execution.business_operating_memory import (
     project_business_memory_evidence,
     project_business_memory_governance_summary,
 )
+from shared.types import utc_now as _utc_now
 
 
 def _safe_dict(value: object) -> dict[str, Any]:
@@ -28,10 +28,6 @@ def _ensure_mapping(value: object) -> dict[str, Any]:
 
 def _text(value: object) -> str:
     return str(value or '').strip()
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _external_refs_fingerprint(value: object) -> str:

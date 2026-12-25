@@ -9,17 +9,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
-from governance.rbac_contract import RoleId
 from entrypoints.api.auth_contract import AuthMechanism, AuthPrincipal, AuthVerdict, RequestAuthentication
+from governance.rbac_contract import RoleId
 from security.token_policy import TokenPolicy
-
+from shared.types import utc_now as utc_now
 
 CANON_API_JWT_POLICY = True
 CANON_API_FINAL_OWNER = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _b64url_encode(payload: bytes) -> str:

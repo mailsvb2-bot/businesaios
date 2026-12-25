@@ -133,11 +133,11 @@ def http_get(*, url: str, headers: dict[str, str] | None = None, params: dict[st
     return _sync_get(url=str(url), headers=dict(headers or {}), params=dict(params or {}), timeout_s=int(timeout_s or 30))
 
 
-def http_post(*, url: str, headers: dict[str, str] | None = None, data: dict[str, Any] | None = None, timeout_s: int = 30) -> HTTPResponse:
+def http_post(*, url: str, headers: dict[str, str] | None = None, data: dict[str, Any] | None = None, timeout_s: int = 30, exact_response: bool = False) -> HTTPResponse:
     """Sealed synchronous JSON POST used by public runtime.effects facade."""
 
     _require_network_enabled()
-    return _sync_post_json(url=str(url), headers=dict(headers or {}), data=dict(data or {}), timeout_s=int(timeout_s or 30))
+    return _sync_post_json(url=str(url), headers=dict(headers or {}), data=dict(data or {}), timeout_s=int(timeout_s or 30), **({"exact_response": True} if exact_response else {}))
 
 
 def http_json(

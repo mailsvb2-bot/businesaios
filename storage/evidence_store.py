@@ -10,6 +10,7 @@ from threading import RLock
 from typing import Any, Protocol, runtime_checkable
 
 from governance.persistence_codec import to_jsonable
+from shared.types import utc_now as utc_now
 from storage.migration_registry import MigrationRegistry, default_storage_migration_registry
 from storage.postgres_session import PostgresSessionFactory
 from storage.sqlite_fallback import SqliteSessionFactory
@@ -19,10 +20,6 @@ CANON_STORAGE_EVIDENCE_STORE = True
 CANON_STORAGE_EVIDENCE_RECORD_EXPLICIT_LEGACY_FACTORY = True
 EVIDENCE_LINEAGE_STAGES = ("source", "normalization", "derived_fact", "decision", "action", "outcome")
 EVIDENCE_SCHEMA_VERSION = 2
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _json_dumps(payload: object) -> str:

@@ -196,7 +196,7 @@ def _render_plan(plan, *, limit: int = 8) -> str:
         lines.append("Топ-каналы: " + ", ".join(signals.top_channels))
     lines.append("")
     for index, hypothesis in enumerate(_visible_hypotheses(plan, limit=limit), 1):
-        lines.append(f"{index}) [{hypothesis.stage}/{hypothesis.channel}] {hypothesis.title}")
+        lines.append(f"{index}) [{hypothesis.stage}/{('канал не выбран' if hypothesis.action_hints.get('channel_selection_required') else hypothesis.channel)}] {hypothesis.title}")
         if hypothesis.expected_impact:
             lines.append(f"   эффект: {hypothesis.expected_impact}")
         if hypothesis.mechanism:

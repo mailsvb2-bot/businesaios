@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from collections.abc import Mapping
 
 from execution.autonomy_tiers import autonomy_tier_rank, normalize_autonomy_tier
-
+from shared.numbers import legacy_int as _safe_int
 
 CANON_SAFE_SELF_DRIVING = True
 
@@ -14,13 +14,6 @@ def _safe_dict(value: object) -> dict[str, Any]:
     if isinstance(value, Mapping):
         return dict(value)
     return {}
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
 
 
 def _tier(value: object, *, default: str = "supervised") -> str:

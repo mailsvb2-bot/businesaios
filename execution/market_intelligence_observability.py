@@ -1,16 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from typing import Any
 from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
 
+from shared.types import utc_now_iso as _utc_now
 
 CANON_MARKET_INTELLIGENCE_OBSERVABILITY = True
-
-
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _truncate(value: Any, *, max_text_length: int) -> Any:

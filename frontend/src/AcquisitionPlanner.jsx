@@ -66,6 +66,11 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
   const [creative, setCreative] = useState(null);
   const [pending, setPending] = useState(oauthReturn);
   const [connecting, setConnecting] = useState(false);
+  const [funding, setFunding] = useState({account_id:"",scope:"",amount_minor:""});
+  const [fundingAttempt, setFundingAttempt] = useState(null);
+  const [fundingBusy, setFundingBusy] = useState(false);
+  const [fundingClock,setFundingClock] = useState(()=>Date.now());
+  useEffect(()=>{const timer=setInterval(()=>setFundingClock(Date.now()),1000);return ()=>clearInterval(timer);},[]);
   useEffect(() => {
     if (pending) {
       // Keep OAuth credentials only in this page's memory, not browser history after callback.
@@ -88,9 +93,9 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
   };
   useEffect(() => { if (DIRECT_CONNECTION_ENABLED && direct) reload(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   if (!DIRECT_CONNECTION_ENABLED || !direct) return null;
-  const run = async (op, arg) => {
+  const run = async (op, arg, requestKey) => {
     if (unavailable || !view?.action) return;
-    const key = `direct-${view.action.business_id}-${crypto.randomUUID()}`;
+    const key = requestKey || `direct-${view.action.business_id}-${crypto.randomUUID()}`;
     const outcome = await onExecute({ action_type: view.action.action_type, payload: { tenant_id: view.action.tenant_id, user_id: view.action.actor_id,
       business_id: view.action.business_id, channel: "web", op, arg } }, key);
     setNote(outcome?.status === "accepted" ? "Запрос принят. Результат появится после выполнения; обновите данные кабинета." : String(outcome?.text || outcome?.reason || outcome?.status || ""));
@@ -119,6 +124,21 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
   const pick = (next) => { setTarget(next); onSelect?.({ target: next, creative }); };
   const groups = view?.ad_groups?.[`${target.account_id}|${target.campaign_id}`] || [];
   const connected = (view?.connections || []).filter((row) => row.connected);
+  const fresh = p=>p && fundingClock-Date.parse(p.observed_at)<300000 && fundingClock>=Date.parse(p.observed_at);
+  const candidateProof = view?.funding_accounts?.[funding.account_id];
+  const proof = fresh(candidateProof) ? candidateProof : null;
+  const validFunding = proof && funding.scope && /^\d+$/.test(funding.amount_minor) && Number.isSafeInteger(Number(funding.amount_minor)) && Number(funding.amount_minor)>0 && Number(funding.amount_minor)<=1e12;
+  const submitFunding = async () => {
+    if (!validFunding || fundingBusy) return;
+    if (!window.confirm("Сохранить только локальное намерение пополнения? Счёт не выставляется, оплата не инициируется, деньги остаются у вас.")) return;
+    const fields = {account_id:funding.account_id,scope:funding.scope,amount_minor:Number(funding.amount_minor),currency:proof.currency};
+    const json = JSON.stringify(fields);
+    const attempt = fundingAttempt?.fields===json ? fundingAttempt : {fields:json,key:crypto.randomUUID()};
+    setFundingAttempt(attempt);setFundingBusy(true);
+    try { await run("ad_funding_handoff",JSON.stringify({...fields,request_key:attempt.key}),"direct-funding-"+attempt.key); }
+    catch { setNote("Ответ о локальном запросе не получен. Повторите с теми же данными или обновите кабинет."); }
+    finally { setFundingBusy(false); }
+  };
   return (
     <div className="planner-direct" aria-label="Кабинет Яндекс Директа">
       <h4>Кабинет Яндекс Директа этого бизнеса</h4>
@@ -135,7 +155,22 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
             ? `валюта последней проверки — ${view.account_currencies[row.account_id]}`
             : "валюта не подтверждена. Загрузите кампании из кабинета."}</p>)}
           {view?.currency_observed_at ? <small>Проверено: {view.currency_observed_at}</small> : null}
-          <p>Баланс, доступные валюты и способы пополнения не подтверждены. Пополнение и автопополнение через BusinessAIOS недоступны; внутренний бюджет не является балансом рекламного кабинета.</p>
+          {view?.account_balances && connected.map(row=><p key={"balance-"+row.account_id}>{row.account_id}: {view.account_balances[row.account_id]?.state === "historical_observation" ? `последнее наблюдение ${view.account_balances[row.account_id].balance_minor} мин. ед. ${view.account_balances[row.account_id].currency}, ${view.account_balances[row.account_id].observed_at}` : "Баланс не подтверждён."} <button type="button" className="ghost" onClick={()=>run("ad_balance",row.account_id)}>Обновить баланс</button></p>)}
+          <p>BusinessAIOS не принимает деньги и не выставляет счёт. Способы и валюты платежа определяет площадка. Внутренний бюджет не является балансом рекламного кабинета.</p>
+          {view?.funding_scopes ? <section aria-label="Локальный запрос пополнения">
+            <h5>Подготовить пополнение в официальном кабинете</h5>
+            <label>Рекламный кабинет<select value={funding.account_id} onChange={e=>setFunding({...funding,account_id:e.target.value})}><option value="">Выберите кабинет</option>{connected.map(r=><option key={r.account_id} value={r.account_id}>{r.account_id}</option>)}</select></label>
+            <button type="button" disabled={!funding.account_id || fundingBusy} onClick={()=>run("ad_funding_check",funding.account_id)}>Проверить аккаунт и валюту</button>
+            <p>{proof ? `Подтверждена валюта кабинета: ${proof.currency}. Это не подтверждённая валюта платежа.` : "Сначала проверьте аккаунт и валюту. Платёжные возможности не подтверждены."}</p>
+            <label>Назначение запроса<select value={funding.scope} onChange={e=>setFunding({...funding,scope:e.target.value})}><option value="">Выберите бизнес, направление или продукт</option>{view.funding_scopes.map(([k,title])=><option value={k} key={k}>{title}</option>)}</select></label>
+            <label>Желаемая сумма в минимальных денежных единицах<input inputMode="numeric" value={funding.amount_minor} onChange={e=>setFunding({...funding,amount_minor:e.target.value})}/></label>
+            <button type="button" className="primary" disabled={!validFunding || fundingBusy} onClick={submitFunding}>Подготовить запрос пополнения</button>
+            <button type="button" className="ghost" disabled={fundingBusy} onClick={()=>{setFundingAttempt(null);setFunding({account_id:"",scope:"",amount_minor:""});}}>Новый запрос</button>
+            <p>Назначение не создаёт отдельного счёта продукта. Пополнение подтверждается только площадкой.</p>
+            {(view.funding_history||[]).map(r=><div key={r.receipt_id}><p>{r.account_id} · {r.amount_minor} мин. ед. {r.currency} · {r.selection} · {r.status} · до {r.expires_at}</p>
+              {r.manual_cabinet_url==="https://direct.yandex.ru/" && fundingClock<Date.parse(r.expires_at) && fresh(view.funding_accounts?.[r.account_id]) ? <><a href={r.manual_cabinet_url} target="_blank" rel="noopener noreferrer">Открыть официальный кабинет Директа</a><p>Войдите именно в указанный логин. Сумма не передана, счёт не выставлен, зачисление не проверено. Платёж выполните непосредственно у провайдера.</p></> : <p>Переход по этому запросу недоступен: проверьте право, аккаунт, назначение или срок.</p>}</div>)}
+          </section> : null}
+
         </section>
         <button type="button" className="ghost" onClick={reload}>Обновить данные кабинета</button>
         <button type="button" className="ghost" onClick={() => run("ad_targets", "")}>Загрузить кампании из кабинета</button>
@@ -240,6 +275,7 @@ export function AdvertisingBudget({load, onExecute}) {
   const [timezone, setTimezone] = useState("Europe/Moscow");
   const [limits, setLimits] = useState({daily: "", weekly: "", monthly: "", total: ""});
   const [stop, setStop] = useState(false);
+  const [report, setReport] = useState({account_id:"", campaign_id:"", report_date:""});
   const [reservationId, setReservationId] = useState("");
   const [reserveAmount, setReserveAmount] = useState("");
   const [notice, setNotice] = useState("");
@@ -282,7 +318,17 @@ export function AdvertisingBudget({load, onExecute}) {
   };
   return <section aria-label="Локальные рекламные бюджеты">
     <h4>Локальные рекламные бюджеты · ревизия {snapshot.revision}</h4>
-    <p>Лимиты и резервы не являются средствами на банковском счёте. Фактические расходы и доступный остаток не подтверждены. Запуск и увеличение расходов заблокированы до проверки провайдера.</p>
+    <p>Лимиты и резервы не являются средствами на банковском счёте. Полнота фактических расходов и доступный остаток не подтверждены. Запуск и увеличение расходов заблокированы до проверки провайдера.</p>
+    <h5>Расходы по подтверждённым отчётам Директа</h5>
+    <p>Отдельные отчёты по кампаниям и дням, с НДС, московское время. Провайдер может корректировать статистику. Данные не распределены между направлениями и товарами и не составляют полный расход бизнеса.</p>
+    {Object.entries(snapshot.observed_cost_micros || {}).map(([cur, periods])=><p key={cur}>{cur}: {Object.entries(BUDGET_PERIODS).map(([k, title])=>title+": "+(periods[k] == null ? "нет отчётов" : (BigInt(periods[k])/1000000n).toString()+" "+cur+" + "+(BigInt(periods[k])%1000000n).toString()+" микроед.")).join("; ")}</p>)}
+    {snapshot.observed_cost_exceeds_business_limits?.length ? <p role="alert">Даже неполные отчёты превышают лимиты бизнеса: {snapshot.observed_cost_exceeds_business_limits.map(k=>BUDGET_PERIODS[k]).join(", ")}.</p> : null}
+    <label>Логин подтверждённого рекламного кабинета<input value={report.account_id} onChange={e=>setReport({...report,account_id:e.target.value})}/></label>
+    <label>ID рекламной кампании<input inputMode="numeric" value={report.campaign_id} onChange={e=>setReport({...report,campaign_id:e.target.value})}/></label>
+    <label>Дата отчёта Директа<input type="date" value={report.report_date} onChange={e=>setReport({...report,report_date:e.target.value})}/></label>
+    <button type="button" className="ghost" disabled={busy || !report.account_id.trim() || !/^\d+$/.test(report.campaign_id) || !Number.isSafeInteger(Number(report.campaign_id)) || Number(report.campaign_id)<=0 || !report.report_date}
+      onClick={()=>window.confirm("Получить только отчёт расходов из подключённого кабинета? Реклама не изменяется и не запускается.") && submit("ad_budget_sync",{scope:"BUSINESS:",...report,campaign_id:Number(report.campaign_id)})}>Сверить расходы за выбранный день</button>
+    {Object.values(snapshot.provider_costs || {}).map(r=><p key={r.client_id+"-"+r.campaign_id+"-"+r.report_date}>{r.account_id} · Кампания {r.campaign_id} · {r.report_date} · {r.cost_micros} микроед. {r.currency} · Получено {r.observed_at}</p>)}
     {notice ? <p role="status">{notice}</p> : null}
     {Object.entries(snapshot.policies).map(([scope, p]) => <div key={scope}>
       <strong>{scope} · {p.currency} · {p.emergency_stop ? "СТОП" : "лимит задан"}</strong>

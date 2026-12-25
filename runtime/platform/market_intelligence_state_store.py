@@ -5,21 +5,17 @@ import sqlite3
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
 from typing import Any
 
 from runtime.platform.app_paths import runtime_data_dir
+from shared.types import utc_now_iso as _utc_now
 
 CANON_PLATFORM_MARKET_INTELLIGENCE_STATE_STORE = True
 
 _TERMINAL_RUN_STATUSES = frozenset({"dry_run", "failed", "succeeded"})
 _RESTARTABLE_RUN_STATUSES = frozenset({"dry_run", "failed"})
-
-
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _safe_json(value: object) -> str:

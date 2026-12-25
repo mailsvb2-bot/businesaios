@@ -32,6 +32,11 @@ class EffectsHTTPClient:
     async def post(self, url: str, *, headers: dict[str, str], data: dict[str, Any] | None = None) -> dict[str, Any]:
         return _payload(await _call(http_post, url=url, headers=headers or {}, data=data or {}))
 
+    async def post_exact(self, url: str, *, data: dict[str, Any], headers: dict[str, str] | None = None) -> dict[str, Any]:
+        r = await _call(http_post, url=url, headers=headers or {}, data=data, timeout_s=10, exact_response=True)
+        return {"status": r.status, "text": r.text}
+
+
 
 class EffectsFormHTTPClient(EffectsHTTPClient):
     """Same sealed transport; ``post`` sends application/x-www-form-urlencoded (OAuth token endpoints)."""

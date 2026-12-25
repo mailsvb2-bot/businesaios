@@ -3,14 +3,11 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import timezone
 from typing import Any
 
 from governance.persistence_codec import to_jsonable
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+from shared.types import utc_now as utc_now
 
 
 def sha256_hex(value: str) -> str:

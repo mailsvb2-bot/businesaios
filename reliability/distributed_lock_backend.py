@@ -7,12 +7,10 @@ import re
 
 from core.tenancy.normalization import require_tenant_id
 from reliability.distributed_lock_contracts import LockLease
+from shared.types import utc_now as utc_now
 
 CANON_DISTRIBUTED_LOCK_BACKEND = True
 _SAFE_SQL_IDENTIFIER_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 def ensure_aware(value: datetime) -> datetime:
     if value.tzinfo is None:

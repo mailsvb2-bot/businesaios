@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from shared.types import utc_now as utc_now
 
 CANON_TENANT_TIME = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 __all__ = ["CANON_TENANT_TIME", "utc_now"]

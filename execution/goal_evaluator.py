@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from collections.abc import Mapping
-from config.decision_safety_policy import DEFAULT_GOAL_EVALUATION_POLICY
 
+from config.decision_safety_policy import DEFAULT_GOAL_EVALUATION_POLICY
+from shared.numbers import legacy_float as _safe_float
 
 CANON_GOAL_EVALUATOR = True
 
@@ -13,13 +14,6 @@ def _safe_dict(value: object) -> dict[str, Any]:
     if isinstance(value, Mapping):
         return dict(value)
     return {}
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
 
 
 @dataclass(frozen=True)

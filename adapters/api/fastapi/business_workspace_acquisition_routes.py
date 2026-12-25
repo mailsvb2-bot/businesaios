@@ -130,6 +130,19 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
         connections = await list_ad_connections(tenant_id=tenant_id, account_ids=accounts, token_store=direct.tokens, business_id=business_id)
         payloads = flow_payloads(event_store, tenant_id=tenant_id, event_type='business_admin@v1') if event_store is not None else []
         view = direct_cabinet_view(payloads, business_id=business_id)
+        from application.business_flows.ad_proposals import direct_balance_view, funding_view
+        from application.organization.registry import active_businesses
+        from contracts.product_contract import CommercialScope
+        if event_store is not None and business_id in dict(active_businesses(event_store,tenant_id=tenant_id)) and "owner" in roles_for_user(event_store,tenant_id=tenant_id,user_id=str(principal.actor_id or principal.subject or ""),business_id=business_id,strict_business=True):
+            view["account_balances"] = direct_balance_view(event_store,tenant_id=tenant_id,business_id=business_id,accounts=[row["account_id"] for row in connections if row["connected"]])
+            versions = {}
+            for row in connections:
+                if row["connected"]:
+                    with suppress(PermissionError,RuntimeError,ValueError):
+                        versions[row["account_id"]] = await direct.credential_version(tenant_id,business_id,row["account_id"])
+            from core.llm.budget import has_durable_budget_store
+            if has_durable_budget_store(event_store):
+                view.update(funding_view(event_store,CommercialScope(tenant_id,business_id,"BUSINESS"),str(principal.actor_id or principal.subject or ""),versions))
         view['account_currencies'] = {row['account_id']: view['account_currencies'].get(row['account_id']) for row in connections if row['connected']}
         return {'tenant_id': tenant_id, 'business_id': business_id, 'connections': connections, 'funding_capabilities': funding_capabilities('yandex_direct'),
                 'global_production_ready': bool(CONNECTORS['yandex_direct']['production_ready']),

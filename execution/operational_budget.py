@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Mapping
 
+from shared.numbers import legacy_float as _safe_float
+from shared.numbers import legacy_int as _safe_int
 
 CANON_OPERATIONAL_BUDGET = True
 
@@ -12,20 +14,6 @@ _OPERATIONAL_PREFIX = "operational_budget_"
 
 def _text(value: object) -> str:
     return str(value or "").strip()
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
 
 
 def _safe_dict(value: object) -> dict[str, Any]:

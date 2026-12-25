@@ -43,7 +43,7 @@ BUSINESS_FLOW_COMMANDS: dict[str, tuple[str, str, bool]] = {
         "offering_direction", "offering_rename", "offerings", "offering_add", "offering_retire", "offering_restore",
         "offering_process", "offering_process_purge", "commerce", "commerce_check", "commerce_expand", "formats",
         "format_on", "format_off", "profile", "profile_set", "profile_details", "profile_confirm", "ad_stats",
-        "ad_report", "ad_budget_status", "ad_budget_set", "ad_budget_hold", "ad_budget_release", "ad_creatives", "ad_trial", "ad_trials", "ad_trial_view", "ad_trial_apply", "xp_add",
+        "ad_report", "ad_budget_status", "ad_budget_set", "ad_budget_hold", "ad_budget_release", "ad_budget_sync", "ad_creatives", "ad_trial", "ad_trials", "ad_trial_view", "ad_trial_apply", "xp_add",
         "xp_activate", "xp_bind", "xp_disable", "xp_feedback", "xp_value", "xp_uiii_config", "xp_uiii_status",
         "xp_uiii_key_add", "xp_uiii_key_revoke", "xp_uiii_allow", "xp_uiii_deny", payments="summary", ads="ad_list",
         xp="xp_list"),
@@ -244,7 +244,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if owner_only and not has_permission(ctx, "business_manage"):
         return None
     cap = 2400 if op in {"message_in", "send"} else (1200 if op in {"event_schedule", "quote", "ai_draft"} else 200)
-    if op in {"ad_budget_set", "ad_budget_hold", "ad_budget_release", "adproject", "asset_set", "pub_message", "pub_set_offer", "pub_target", "pub_create", "pub_session_set", "post_add", "profile_details", "profile_set", "ad_draft", "ad_edit", "ad_trial", "direction_add",
+    if op in {"ad_budget_set", "ad_budget_hold", "ad_budget_release", "ad_budget_sync", "adproject", "asset_set", "pub_message", "pub_set_offer", "pub_target", "pub_create", "pub_session_set", "post_add", "profile_details", "profile_set", "ad_draft", "ad_edit", "ad_trial", "direction_add",
               "direction_edit", "offering_add", "offering_rename", "policy_draft", "text", "ad_stats"}:
         cap = 4096
     if op.startswith("xp_uiii_") and len(args) > cap:

@@ -162,6 +162,29 @@ def test_actual_signed_policy_handler_and_owner_http_readback(tmp_path, monkeypa
             result=handle_business_admin(envelope.decision.payload,effects,envelope,event_store=store)
         assert result["ok"] and "Локальная политика" in sent[-1]["text"]
         assert sg.budget_view(store,"t1","b1")["revision"]==1
+        from tests.unit.business_flows.test_ad_budget_provider_reports import today, wire_http
+        from tests.unit.p4.test_p4_1b_direct_executor_chain import direct
+
+        fixture = direct.__wrapped__(monkeypatch, tmp_path)
+        calls = wire_http(fixture, monkeypatch)
+        def read_provider(**kw):
+            out = fixture.transport(action=kw["action"], params=kw["params"], tenant_id=kw["tenant_id"], idempotency_key="")
+            return {"ok": out["ok"], "status": out["status"], "result": out}
+        effects.ad_provider_action = read_provider
+        args = {"scope":"BUSINESS:", "revision":1, "account_id":"acc", "campaign_id":7, "report_date":today()}
+        def run_read(seq, params):
+            req=_world_state_from_update({"update_id":seq,"message":{"message_id":seq,"chat":{"id":42},"from":{"id":42},
+                "text":"/ad_budget_sync "+json.dumps(params,separators=(",",":"))}},transport="longpoll")
+            req=replace(req,tenant_id="t1",product={**req.product,"business_id":"b1"},user={**req.user,"roles":["owner"]})
+            dec=core.optimize(req)
+            assert dec.decision.payload["op"]=="ad_budget_sync"
+            RuntimeGuard(keyring,ledger,schema,event_log=events).verify(dec)
+            with execution_business_scope("b1"):
+                return handle_business_admin(dec.decision.payload,effects,dec,event_store=store)
+        assert not run_read(43,{**args,"cost_micros": 1})["ok"] and not calls
+        assert run_read(44,args)["ok"] and len(calls)==2
+        assert sg.budget_view(store,"t1","b1")["observed_cost_micros"]["RUB"]["daily"]=="123456789"
+        assert not run_read(45,args)["ok"] and len(calls)==2
         key_policy=ApiKeyPolicy(store=PersistentApiKeyStore(path=tmp_path/"keys.json",pepper="budget-test"))
         key=key_policy.issue_owner_session(tenant_id="t1",business_id="b1",subject=owner)[1]
         foreign=key_policy.issue_owner_session(tenant_id="t1",business_id="b2",subject=owner)[1]
@@ -174,8 +197,12 @@ def test_actual_signed_policy_handler_and_owner_http_readback(tmp_path, monkeypa
         url="/business-workspace/ads/budget"
         assert client.get(url).status_code==401
         assert client.get(url,headers={"X-API-Key":foreign}).status_code==403
-        assert client.get(url,headers={"X-API-Key":key}).json()["policies"]["BUSINESS:"]["limits"]["daily"]==100
+        view=client.get(url,headers={"X-API-Key":key}).json()
+        assert view["policies"]["BUSINESS:"]["limits"]["daily"]==100
+        assert view["observed_cost_micros"]["RUB"]["daily"]=="123456789"
+        assert not view["cost_coverage_complete"] and "secret-token" not in repr(view)
         grant(False)
         assert client.get(url,headers={"X-API-Key":key}).status_code==403
     with SqliteEventStore(path) as store:
-        assert sg.budget_view(store,"t1","b1")["revision"]==1
+        assert sg.budget_view(store,"t1","b1")["revision"]==2
+        assert sg.budget_view(store,"t1","b1")["observed_cost_micros"]["RUB"]["daily"]=="123456789"
