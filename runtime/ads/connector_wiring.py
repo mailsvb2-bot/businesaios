@@ -17,6 +17,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from contracts.ad_signal import DIRECT_COST_VERIFICATION_CONTRACT
 from interfaces.ads.base import AdsPlatform
 from interfaces.ads.oauth.authorize_builder import OAuthAuthorizeParams, build_authorize_url
 from interfaces.ads.oauth_exchange import OAuthClientConfig, YandexOAuthExchanger
@@ -96,18 +97,18 @@ def prepare_direct_rights_requests(*, campaign_id: int, ad_group_id: int):
 
 
 def _required_direct_row(response: object, key: str):
-    if not isinstance(response, Mapping) or response.get("error") is not None:
+    if not isinstance(response, Mapping) or any(response.get(k) is not None for k in ("error", "error_code")):
         raise ValueError("direct_provider_read_failed")
     result = response.get("result")
     rows = result.get(key) if isinstance(result, Mapping) else None
-    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], Mapping):
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], Mapping) or result.get("LimitedBy") is not None or rows[0].get("Errors"):
         raise ValueError("direct_provider_read_ambiguous")
     return rows[0]
 
 
 def _verified_currency(client: Mapping[str, Any], account_id: str) -> str | None:
     currency, client_id = client.get("Currency"), client.get("ClientId")
-    return currency if (client.get("Login") == account_id and type(client_id) is int and client_id > 0
+    return currency if (client.get("Login") == account_id and type(client_id) is int and 0 < client_id < 2**63
                         and currency in funding_capabilities("yandex_direct")["supported_account_currencies"]) else None
 
 
@@ -412,7 +413,7 @@ class DirectAdProviderTransport:
     async def _account_currency(self, tenant_id, business_id, account, *, exact=False):
         version = await self.credential_version(tenant_id, business_id, account)
         transport = self.transport_for(tenant_id=tenant_id, business_id=business_id)
-        raw = await transport.account_currency(account_id=account) if exact else await transport.read(account_id=account, service="clients", request={
+        raw = await transport.account_currency(account_id=account, credential_version=version) if exact else await transport.read(account_id=account, service="clients", request={
             "method": "get", "params": {"FieldNames": ["Login", "ClientId", "Currency"]}})
         client = _required_direct_row(raw, "Clients")
         currency = _verified_currency(client, account)
@@ -447,13 +448,13 @@ class DirectAdProviderTransport:
             account, campaign, day = p["account_id"], p["campaign_id"], p["report_date"]
             if type(campaign) is not int or not 0 < campaign < 2**63 or date.fromisoformat(day).isoformat() != day or date.fromisoformat(day) > datetime.now(ZoneInfo("Europe/Moscow")).date():
                 raise ValueError("direct_cost_scope_invalid")
-            transport, client, currency, version = await self._account_currency(tenant_id, business_id, account)
-            micros = await transport.campaign_day_cost(account_id=account, campaign_id=campaign, day=day)
+            transport, client, currency, version = await self._account_currency(tenant_id, business_id, account, exact=True)
+            micros = await transport.campaign_day_cost(account_id=account, campaign_id=campaign, day=day, credential_version=version)
             if version != await self.credential_version(tenant_id, business_id, account):
                 raise PermissionError("direct_account_changed")
             return {"ok": True, "status": "verified", "account_id": account, "client_id": client["ClientId"],
                     "campaign_id": campaign, "report_date": day, "currency": currency, "cost_micros": micros,
-                    "observed_at": datetime.now(UTC).isoformat(), "provider": "yandex_direct", "timezone": "Europe/Moscow",
+                    "observed_at": datetime.now(UTC).isoformat(), "provider": "yandex_direct", "timezone": "Europe/Moscow", "verification_contract": DIRECT_COST_VERIFICATION_CONTRACT,
                     "tenant_id": tenant_id, "business_id": business_id}
         if action == "list_campaigns":
             accounts = [str(p["account_id"])] if p.get("account_id") else await self.business_accounts(tenant_id=tenant_id, business_id=business_id)

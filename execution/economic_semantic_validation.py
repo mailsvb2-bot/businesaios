@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Mapping
+
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_ECONOMIC_SEMANTIC_VALIDATION = True
 
@@ -15,16 +18,8 @@ CANON_ECONOMIC_CAUSAL_CHAIN = (
 )
 
 
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
 def _safe_rows(value: object) -> list[dict[str, Any]]:
     return [_safe_dict(item) for item in value or ()]
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 def _extract_chain_id(row: Mapping[str, Any], *keys: str) -> str:

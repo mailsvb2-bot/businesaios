@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Mapping
+
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_ECONOMIC_BACKEND_AUTHORITY = True
 
@@ -38,14 +41,6 @@ ROLE_PRIORITY = {
     'advisory_only': 1,
     'quarantine_only': 0,
 }
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 def _score_for_policy(*, count: int, policy: str) -> int:

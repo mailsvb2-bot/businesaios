@@ -34,9 +34,10 @@ class DualPriceOffers:
         )
 
 
-def _environment():
+def _environment(*, events=None, claims=None):
     scope = dict(tenant_id="tenant-a", business_id="business-a")
-    events, claims = MemoryEventStore(), InMemoryIdempotencyStore()
+    events = MemoryEventStore() if events is None else events
+    claims = InMemoryIdempotencyStore() if claims is None else claims
     leads = LeadRegistry(event_store=events, idempotency_store=claims)
     leads.create(
         **scope, lead_id="lead-a", customer_id="customer-a",
@@ -219,6 +220,7 @@ def test_sealed_executor_merchant_assembly_keeps_actual_transport_and_single_pur
     class Transport:
         def __init__(self):
             self.payment = {}
+            self.refunds = {}
             self.calls = []
             self.transactions = []
 
@@ -226,8 +228,10 @@ def test_sealed_executor_merchant_assembly_keeps_actual_transport_and_single_pur
             self.calls.append(("GET", url))
             if url.endswith("/getMe"):
                 return SimpleNamespace(status=200, json={"ok": True, "result": {"id": 987, "is_bot": True}}, text="")
-            assert url == "https://api.yookassa.ru/v3/payments/fixture-payment"
             assert headers["Authorization"].startswith("Basic ")
+            if "/v3/refunds/" in url:
+                return SimpleNamespace(status=200, json=dict(self.refunds[url.rsplit("/", 1)[-1]]), text="")
+            assert url == "https://api.yookassa.ru/v3/payments/fixture-payment"
             return SimpleNamespace(status=200, json=dict(self.payment), text="")
 
         async def post_json(self, *, url, headers, data, timeout_s):
@@ -278,6 +282,25 @@ def test_sealed_executor_merchant_assembly_keeps_actual_transport_and_single_pur
         assert bound.settlement.reconcile(**scope, order_id=stars.order_id).provider_verified is True
         assert purchases.invoices.get(**scope, invoice_id=stars.invoice_id).paid_minor == 42
     assert purchases.invoices.get(**scope, invoice_id=order.invoice_id).paid_minor == 89000
+
+    # Synthetic historical refund record and official read-only GET, via both
+    # sealed single and dual merchant assemblies. No payment/refund creation.
+    from billing.recovery_contracts import RefundResult
+    from billing.refund_orchestrator import _RefundEventSpineProjection
+    invoice = purchases.invoices.get(**scope, invoice_id=order.invoice_id)
+    record = RefundResult(tenant_id=scope["tenant_id"], invoice_id=invoice.invoice_id,
+        refund_id="local-refund", amount_minor=10000, currency="RUB", provider_name="yookassa",
+        external_reference="refund-1", metadata={"business_id": scope["business_id"]})
+    event_id = _RefundEventSpineProjection(events).project(invoice=invoice, result=record)
+    transport.payment.update(test=False, recipient={"account_id": "fixture-shop"},
+        refunded_amount={"value": "100.00", "currency": "RUB"})
+    transport.refunds["refund-1"] = {"id": "refund-1", "payment_id": "fixture-payment",
+                                    "status": "succeeded", "amount": {"currency": "RUB", "value": "100.00"}}
+    refunded = bound.settlement.reconcile(**scope, order_id=order.order_id)
+    assert refunded.verified_refunded_minor == 10000 and refunded.verified_net_minor == 79000
+    assert refunded.refund_evidence_ids == (event_id,)
+    assert transport.calls.count(("GET", "https://api.yookassa.ru/v3/refunds/refund-1")) == 1
+    assert not any(method == "POST" and "/v3/refunds" in url for method, url in transport.calls)
 
     monkeypatch.setenv("YOOKASSA_SECRET_KEY", "")
     prior = list(transport.calls)

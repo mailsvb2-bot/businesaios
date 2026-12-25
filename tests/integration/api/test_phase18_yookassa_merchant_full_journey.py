@@ -118,3 +118,149 @@ def test_merchant_read_drives_one_canonical_invoice_and_revokes_access_on_refund
     assert restarted.paid_access.require_access(
         **scope, customer_id="customer-a", program_id=program["id"],
     ) is False
+
+
+def test_signed_refund_lifetime_readback_requires_complete_exact_durable_provider_records(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+    from fastapi.testclient import TestClient
+
+    from application.organization.registry import OrganizationRegistry
+    from billing.recovery_contracts import RefundResult
+    from billing.refund_orchestrator import _RefundEventSpineProjection
+    from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+    from tests.integration.api.test_phase18_paid_program_commercial_journey import commercial_app
+    from tests.integration.api.test_phase18_stars_dual_commercial_journey import _environment
+    from tests.integration.api.test_phase18_webinar_participant_journey import owner_access
+
+    monkeypatch.setenv("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", "1")
+    store = SqliteEventStore(str(tmp_path / "events.sqlite"))
+    claims = SQLiteIdempotencyStore(tmp_path / "claims.sqlite")
+    calls, snapshot, refunds = [], {}, {}
+    def create(**request):
+        calls.append("create-fixture")
+        snapshot.update(id="payment-1", status="pending", paid=False,
+            amount={"value": "890.00", "currency": "RUB"}, metadata=request["metadata"],
+            confirmation={"confirmation_url": "https://sandbox.example/fixture"})
+        return dict(snapshot)
+    def read(payment_id):
+        assert payment_id == "payment-1"
+        calls.append("payment:" + payment_id)
+        return dict(snapshot)
+    def read_refund(ref):
+        calls.append("read:" + ref)
+        return dict(refunds[ref])
+
+    with store:
+        scope, _, _, purchases, program = _environment(events=store, claims=claims)
+        order = purchases.prepare_purchase(**scope, lead_id="lead-a", customer_id="customer-a", program_id=program["id"],
+                                          offer_id="course", idempotency_key="buyer")
+        bundle = build_yookassa_commercial_bundle(purchases=purchases, event_store=store,
+            idempotency_store=claims, merchant_id="merchant-a", sealed_create_payment=create, sealed_fetch_payment=read,
+            sealed_fetch_refund=read_refund)
+        bundle.checkout.open_checkout(**scope, order_id=order.order_id)
+        snapshot.update(status="succeeded", paid=True, captured_at="2026-10-13T12:00:00Z",
+                        test=False, recipient={"account_id": "merchant-a"})
+        assert bundle.settlement.reconcile(**scope, order_id=order.order_id).verified_refunded_minor is None
+        invoice = purchases.invoices.get(**scope, invoice_id=order.invoice_id)
+        purchases.invoices.credit(**scope, invoice_id=order.invoice_id, idempotency_key="credit")
+        for business, actor in (("business-a", "owner-a"), ("business-b", "owner-b")):
+            OrganizationRegistry(event_store=store, idempotency_store=claims).create(
+                tenant_id="tenant-a", business_id=business, organization_id=business,
+                name=business, idempotency_key="org-" + business)
+            owner_access(store, "tenant-a", business, True, actor=actor)
+        e = SimpleNamespace(events=store, purchases=purchases, programs=purchases.programs,
+                            checkout=bundle.checkout, paid_access=bundle.paid_access, settlement=bundle.settlement)
+        app, owner, alien = commercial_app(tmp_path, e, strict=True)
+        headers, other = {"X-API-Key": owner}, {"X-API-Key": alien}
+        endpoint = "/business-workspace/commercial/orders/" + order.order_id + "/reconcile"
+        projection = _RefundEventSpineProjection(store)
+        from shared.types import utc_now
+        recorded_at = utc_now()
+        def record(ref, amount, inv=invoice, business="business-a"):
+            result = RefundResult(tenant_id=inv.tenant_id, invoice_id=inv.invoice_id, refund_id="local-" + ref,
+                amount_minor=amount, currency="RUB", provider_name="yookassa", external_reference=ref,
+                metadata={"business_id": business}, processed_at=recorded_at)
+            return projection.project(invoice=inv, result=result)
+        first = record("refund-1", 10000)
+        assert record("refund-1", 10000) == first
+        record("other-order", 5000, inv=replace(invoice, invoice_id="foreign-invoice"))
+        refunds["refund-1"] = {"id": "refund-1", "payment_id": "payment-1", "status": "succeeded",
+                                "amount": {"currency": "RUB", "value": "100.00"}}
+        snapshot["refunded_amount"] = {"currency": "RUB", "value": "150.00"}
+        with TestClient(app, base_url="https://testserver") as client:
+            def readback():
+                result = client.post(endpoint, headers=headers, json={})
+                assert result.status_code == 200, result.text
+                return result.json()
+            partial = readback()
+            assert partial["refund_observation_status"] == "refund_history_incomplete"
+            assert partial["verified_refunded_minor"] is None and partial["verified_net_minor"] is None
+            assert "read:other-order" not in calls
+            second = record("refund-2", 5000)
+            refunds["refund-2"] = {"id": "refund-2", "payment_id": "foreign-payment", "status": "succeeded",
+                                 "amount": {"currency": "RUB", "value": "50.00"}}
+            mismatch = readback()
+            assert mismatch["refund_observation_status"] == "refund_record_provider_mismatch"
+            assert mismatch["verified_net_minor"] is None
+            refunds["refund-2"].update(payment_id="payment-1", status="succeeded")
+            refunds["refund-2"]["amount"]["value"] = "51.00"
+            assert readback()["verified_net_minor"] is None
+            refunds["refund-2"]["amount"]["value"] = "50.00"
+            refunds["refund-2"]["amount"]["currency"] = "USD"
+            assert readback()["verified_refunded_minor"] is None
+            refunds["refund-2"]["amount"]["currency"] = "RUB"
+            refunds["refund-2"]["status"] = "pending"
+            assert readback()["refund_observation_status"] == "refund_pending"
+            refunds["refund-2"]["status"] = "succeeded"
+            snapshot["test"] = True
+            assert readback()["refund_observation_status"] == "live_merchant_payment_not_proven"
+            snapshot["test"] = False
+            snapshot["recipient"] = {"account_id": "foreign"}
+            assert readback()["verified_refunded_minor"] is None
+            snapshot["recipient"] = {"account_id": "merchant-a"}
+            snapshot["refunded_amount"]["value"] = "150.001"
+            with pytest.raises(RuntimeError, match="refund_amount_invalid"):
+                bundle.settlement.reconcile(**scope, order_id=order.order_id)
+            snapshot["refunded_amount"]["value"] = "150.00"
+            verified = readback()
+            assert verified["provider_verified"] and verified["billing_status"] == "credited"
+            assert verified["verified_refunded_minor"] == 15000 and verified["verified_net_minor"] == 74000
+            assert verified["refund_evidence_ids"] == sorted((first, second))
+            assert verified["refund_observation_status"] == "complete_payment_lifetime"
+            assert verified["refund_observed_at"] and not verified["attribution"]["payload"]["verified"]
+            # Even a new configured merchant must match the original immutable capture merchant.
+            switched = build_yookassa_commercial_bundle(purchases=purchases, event_store=store,
+                idempotency_store=claims, merchant_id="foreign", sealed_create_payment=create, sealed_fetch_payment=read,
+                sealed_fetch_refund=read_refund)
+            snapshot["recipient"] = {"account_id": "foreign"}
+            with pytest.raises(RuntimeError, match="without_matching_proof"):
+                switched.settlement.reconcile(**scope, order_id=order.order_id)
+            snapshot["recipient"] = {"account_id": "merchant-a"}
+            prior = list(calls)
+            assert client.post(endpoint, headers=other, json={}).status_code == 404
+            assert client.post(endpoint, headers=headers, json={"refund_id": "forged"}).status_code == 422
+            assert calls == prior
+        facts = list(store.iter_events(tenant_id="tenant-a", start_ms=0))
+
+    # Actual SQLite reopen, same retained canonical refund facts and no new mutation.
+    with store, TestClient(app, base_url="https://testserver") as client:
+        replay = client.post(endpoint, headers=headers, json={})
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["refund_evidence_ids"] == verified["refund_evidence_ids"]
+        assert replay.json()["verified_net_minor"] == verified["verified_net_minor"]
+        report = client.get("/business-workspace/commercial/funnel-metrics", headers=headers).json()
+        assert report["verified_gross_captured_minor_by_currency"] == {"RUB": 89000}
+        assert report["verified_net_minor_by_currency"] is None
+        assert not bundle.paid_access.require_access(**scope, customer_id="customer-a", program_id=program["id"])
+        assert list(store.iter_events(tenant_id="tenant-a", start_ms=0)) == facts
+        assert calls.count("create-fixture") == 1
+        duplicate = RefundResult(tenant_id=invoice.tenant_id, invoice_id=invoice.invoice_id,
+            refund_id="second-local-id-same-provider-ref", amount_minor=10000, currency="RUB",
+            provider_name="yookassa", external_reference="refund-1", metadata={"business_id": invoice.business_id})
+        projection.project(invoice=invoice, result=duplicate)
+        duplicate_read = client.post(endpoint, headers=headers, json={}).json()
+        assert duplicate_read["refund_observation_status"] == "refund_records_invalid"
+        assert duplicate_read["verified_refunded_minor"] is None and duplicate_read["verified_net_minor"] is None

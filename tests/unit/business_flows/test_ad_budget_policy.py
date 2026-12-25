@@ -192,6 +192,14 @@ def test_actual_signed_policy_handler_and_owner_http_readback(tmp_path, monkeypa
             security_guard=ApiSecurityOwnerBundle.default(audit_path=tmp_path/"audit.jsonl").api_surface_guard)
         router,app=APIRouter(),FastAPI()
         register_business_workspace_acquisition_routes(router=router,auth_bundle=auth,event_store=store)
+        from adapters.api.fastapi.business_workspace_commercial_routes import (
+            register_business_workspace_commercial_routes,
+        )
+        from application.lead.registry import LeadRegistry
+        from lead_outcomes.client_outcome_order_store import OrderStore
+        from reliability.idempotency_store import InMemoryIdempotencyStore
+        purchases=SimpleNamespace(leads=LeadRegistry(event_store=store,idempotency_store=InMemoryIdempotencyStore()), orders=OrderStore(event_store=store))
+        register_business_workspace_commercial_routes(router=router,auth_bundle=auth,event_store=store,purchases=purchases)
         app.include_router(router)
         client=TestClient(app,base_url="https://owner.example")
         url="/business-workspace/ads/budget"
@@ -201,6 +209,11 @@ def test_actual_signed_policy_handler_and_owner_http_readback(tmp_path, monkeypa
         assert view["policies"]["BUSINESS:"]["limits"]["daily"]==100
         assert view["observed_cost_micros"]["RUB"]["daily"]=="123456789"
         assert not view["cost_coverage_complete"] and "secret-token" not in repr(view)
+        report=client.get("/business-workspace/commercial/funnel-metrics",headers={"X-API-Key":key}).json()["advertising_reconciliation"]
+        assert report["observed_cost_micros_by_currency"]=={"RUB":"123456789"}
+        assert report["rows"][0]["binding_status"]=="unmapped" and not report["cost_allocated"] and report["roas"] is None
+        assert len(calls)==2  # report is local read only, uses the verified sealed source written by the signed budget action.
+
         grant(False)
         assert client.get(url,headers={"X-API-Key":key}).status_code==403
     with SqliteEventStore(path) as store:

@@ -1,20 +1,15 @@
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
-import json
 from typing import Any
-from collections.abc import Mapping
+
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_ECONOMIC_SPLIT_BRAIN_GUARD = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 def _stable_digest(payload: Mapping[str, Any]) -> str:

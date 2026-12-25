@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -5,6 +6,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from application.business_flows import ad_spend_guard as sg
+from contracts.ad_signal import DIRECT_COST_VERIFICATION_CONTRACT
 from contracts.product_contract import CommercialScope
 from interfaces.ads.effects_http_client import EffectsHTTPClient
 from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
@@ -20,12 +22,15 @@ def request(transport, *, day=None, business="b1", account="acc", campaign=7):
         params={"business_id": business, "account_id": account, "campaign_id": campaign, "report_date": day or today()})
 
 
-def wire_http(fixture, monkeypatch, *, text=None, status=200, client="acc", currency="RUB"):
+def wire_http(fixture, monkeypatch, *, text=None, status=200, client="acc", currency="RUB", client_status=200, client_text=None, rotate_on=None):
     calls = []
     def post(**kw):
         calls.append(kw)
+        if rotate_on and kw["url"].endswith(rotate_on):
+            fixture.tokens.rows[("t1","yandex_direct","b1::acc")] = {"access_token":"rotated"}
         if kw["url"].endswith("/clients"):
-            return SimpleNamespace(status=200, json={"result":{"Clients":[{"Login":client,"ClientId":10,"Currency":currency}]}}, text="")
+            raw=client_text if client_text is not None else json.dumps({"result":{"Clients":[{"Login":client,"ClientId":10,"Currency":currency}]}})
+            return SimpleNamespace(status=client_status, json={"ignored":True}, text=raw)
         return SimpleNamespace(status=status, json=None, text=text if text is not None else "Date\tCampaignId\tCost\n"+today()+"\t7\t123456789\n")
     monkeypatch.setattr("interfaces.ads.effects_http_client.http_post", post)
     fixture.transport.http = EffectsHTTPClient()
@@ -35,6 +40,7 @@ def wire_http(fixture, monkeypatch, *, text=None, status=200, client="acc", curr
 def test_sealed_official_read_and_exact_identity(direct, monkeypatch):  # noqa: F811
     calls = wire_http(direct, monkeypatch)
     out = request(direct.transport)
+    assert out["verification_contract"]==DIRECT_COST_VERIFICATION_CONTRACT
     assert out["status"] == "verified" and out["cost_micros"] == 123456789 and out["client_id"] == 10
     assert (out["business_id"], out["tenant_id"], out["currency"]) == ("b1", "t1", "RUB")
     assert [c["url"] for c in calls] == ["https://api.direct.yandex.com/json/v5/clients","https://api.direct.yandex.com/json/v501/reports"]
@@ -43,6 +49,7 @@ def test_sealed_official_read_and_exact_identity(direct, monkeypatch):  # noqa: 
         "Filter":[{"Field":"CampaignId","Operator":"IN","Values":["7"]}]}
     assert p["FieldNames"] == ["Date","CampaignId","Cost"] and p["IncludeVAT"] == "YES" and p["DateRangeType"] == "CUSTOM_DATE"
     assert calls[1]["headers"]["processingMode"] == "online" and calls[1]["headers"]["Authorization"] == "Bearer secret-token"
+    assert all(c["exact_response"] is True and c["timeout_s"]==10 for c in calls)
     assert "secret-token" not in repr(out)
     calls.clear()
     assert not request(direct.transport, business="b2")["ok"] and not calls
@@ -72,13 +79,15 @@ def test_durable_periods_corrections_currency_and_precision(tmp_path):
     def report(now, date="2026-12-25", campaign=7, client=10, amount=123456789, currency="RUB"):
         return dict(status="verified",provider="yandex_direct",timezone="Europe/Moscow",account_id="acc",
             campaign_id=campaign,report_date=date,tenant_id="t1",business_id="b1",cost_micros=amount,client_id=client,
-            currency=currency,observed_at=now.isoformat())
+            currency=currency,observed_at=now.isoformat(),verification_contract=DIRECT_COST_VERIFICATION_CONTRACT)
     def save(store, rev, data, now):
         return sg.record_provider_cost(store,scope,revision=rev,report=data,account_id=data["account_id"],
             campaign_id=data["campaign_id"],report_date=data["report_date"],now=now)
     with SqliteEventStore(path) as store:
         sg.set_budget_policy(store,scope,revision=0,currency="RUB",timezone="Europe/Moscow",
             limits={"daily":10000,"weekly":20000,"monthly":30000,"total":50000},emergency_stop=False)
+        with pytest.raises(sg.SpendInvariantViolation):
+            save(store,1,{k:v for k,v in report(day).items() if k!="verification_contract"},day)
         save(store,1,report(day),day)
         save(store,2,report(day,date="2026-12-24",client=11,amount=10**17),day)
         with pytest.raises(sg.SpendInvariantViolation):
@@ -97,3 +106,28 @@ def test_durable_periods_corrections_currency_and_precision(tmp_path):
         assert sg.budget_view(store,"t1","b2",now=day)["observed_cost_micros"] == {}
         assert sg.budget_view(store,"t1","b1",now=day+timedelta(days=8))["observed_cost_micros"]["RUB"] == {"total":str(10**17+1)}
         assert len(view["provider_costs"]) == 2 and view["revision"] == 4
+
+
+@pytest.mark.parametrize("status,body",[
+    (500,'{"result":{"Clients":[{"Login":"acc","ClientId":10,"Currency":"RUB"}]}}'),
+    (302,'{"result":{"Clients":[{"Login":"acc","ClientId":10,"Currency":"RUB"}]}}'),
+    (200,'{"result":{"Clients":[{"Login":"acc","ClientId":10,"Currency":"USD","Currency":"RUB"}]}}'),
+    (200,'{"result":{"Clients":[{"Login":"acc","ClientId":10,"Currency":"RUB"}],"LimitedBy":1}}'),
+    (200,'{"result":{"Clients":[{"Login":"acc","ClientId":10,"Currency":"RUB"},{"Login":"acc","ClientId":11,"Currency":"RUB"}]}}'),
+    (200,'{"result":{"Clients":[{"Login":"acc","ClientId":10,"Currency":"RUB"}]},"error_code":5}'),
+])
+def test_exact_client_response_fails_before_cost_read(direct,monkeypatch,status,body):  # noqa: F811
+    calls=wire_http(direct,monkeypatch,client_status=status,client_text=body)
+    assert not request(direct.transport)["ok"] and len(calls)==1
+
+
+@pytest.mark.parametrize("endpoint",["/clients","/reports"])
+def test_rotation_during_either_source_read_fails_closed(direct,monkeypatch,endpoint):  # noqa: F811
+    calls=wire_http(direct,monkeypatch,rotate_on=endpoint)
+    assert not request(direct.transport)["ok"] and len(calls)==(1 if endpoint=="/clients" else 2)
+
+
+@pytest.mark.parametrize("status,text",[(302,None),(500,None),(200,"Date\tCampaignId\tCost\n"+today()+"\t7\t1\n"+today()+"\t7\t2\n")])
+def test_non_success_or_ambiguous_exact_tsv_rejected(direct,monkeypatch,status,text):  # noqa: F811
+    calls=wire_http(direct,monkeypatch,status=status,text=text)
+    assert not request(direct.transport)["ok"] and len(calls)==2

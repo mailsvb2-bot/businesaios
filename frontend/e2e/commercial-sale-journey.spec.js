@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import path from "node:path";
 // Browser contract fixture only. The canonical payment/store HTTP implementation
 // is independently covered by Python integration tests; this is NOT live PSP proof.
 async function exerciseSale(page, info, finalApproval) {
@@ -60,6 +62,8 @@ async function exerciseSale(page, info, finalApproval) {
   let checkoutAttempts = 0;
   let providerSettled = false;
   let providerRefunded = false;
+  let providerCredited = false;
+  let providerRefundVerified = false;
   let reconcileAttempts = 0;
   let capturedAuthorization = 0;
   const followupKeys = [];
@@ -266,9 +270,9 @@ async function exerciseSale(page, info, finalApproval) {
       expect(req.postDataJSON()).toEqual({});
       if (providerSettled) {
         Object.assign(created[0], {
-          invoice_status: "paid", paid_minor: offer.amount_minor, provider_verified: true,
-          current_payment_eligible: !providerRefunded,
-          payment_readiness_reason: providerRefunded ? "payment_reversed_or_disputed" : "ready_for_governed_execution"
+          invoice_status: providerCredited ? "credited" : "paid", paid_minor: offer.amount_minor, provider_verified: true,
+          current_payment_eligible: !providerRefunded && !providerCredited,
+          payment_readiness_reason: providerCredited ? "invoice_not_paid" : providerRefunded ? "payment_reversed_or_disputed" : "ready_for_governed_execution"
         });
       }
       return json(route, {
@@ -277,6 +281,11 @@ async function exerciseSale(page, info, finalApproval) {
         billing_status: created[0].invoice_status,
         provider_verified: created[0].provider_verified,
         provider_status: providerRefunded ? "refunded" : providerSettled ? "succeeded" : "pending",
+        ...(providerRefundVerified ? {
+          refund_observation_status: "complete_payment_lifetime", refund_observed_at: "2026-12-25T10:00:00Z",
+          verified_refunded_minor: 10000, verified_net_minor: offer.amount_minor - 10000,
+          refund_evidence_ids: ["canonical-refund-record"]
+        } : {})
       });
     }
     return json(route, { detail: "fixture_unhandled_route" }, 404);
@@ -284,6 +293,15 @@ async function exerciseSale(page, info, finalApproval) {
   await page.getByRole("button", { name: /Создать мой ClientPlatform/ }).click();
   const actualOwner = await ownerReady;
   // Playwright APIRequestContext bypasses the page's provider fixture routes.
+  const provisional = await page.request.get("/api/business-workspace/commercial/funnel-metrics", {
+    headers: {"X-API-Key": actualOwner.owner_session.api_key}
+  });
+  expect(provisional.status()).toBe(403);
+  expect((await provisional.json()).detail).toBe("commercial_scope_access_denied");
+  // Model a separately verified owner in the disposable test store, not an automatic CTA grant.
+  execFileSync(process.env.BAIOS_E2E_PYTHON || "python", ["-m", "tests.browser.seed_verified_cta_owner",
+    String(info.config.metadata.isolatedRuntimeRoot), actualOwner.intake_id, actualOwner.tenant_id,
+    actualOwner.business_id, actualOwner.user_id], { cwd: path.resolve(".."), stdio: "pipe" });
   const actual = await page.request.get("/api/business-workspace/commercial/funnel-metrics", {
     headers: {"X-API-Key": actualOwner.owner_session.api_key}
   });
@@ -531,6 +549,23 @@ async function exerciseSale(page, info, finalApproval) {
   await expect(lineage.getByText(/Конверсия не отправлена в рекламный кабинет/)).toBeVisible();
 
   expect(reconcileAttempts).toBe(3);
+  // A credited invoice has a historical gross capture, not a fresh payment.
+  providerCredited = true;
+  created[0].invoice_status = "credited";
+  created[0].payment_readiness_reason = "invoice_not_paid";
+  await panel.getByRole("button", { name: "Обновить" }).click();
+  await expect(panel.getByText(/Счёт кредитован; историческая оплата подтверждена. Сумма возврата не установлена./)).toBeVisible();
+  await panel.getByRole("button", { name: "Сверить платёж с PSP" }).click();
+  await expect(panel.getByRole("status")).toContainText("Размер возврата и чистая выручка не подтверждены");
+  await expect(panel.getByText(/Оплата подтверждена, возврат не обнаружен/)).toHaveCount(0);
+  expect(reconcileAttempts).toBe(4);
+  providerRefundVerified = true;
+  await panel.getByRole("button", { name: "Сверить платёж с PSP" }).click();
+  await expect(panel.getByRole("status")).toContainText("Подтверждённые возвраты по этому платежу");
+  await expect(panel.getByRole("status")).toContainText("Получено за вычетом этих возвратов");
+  await expect(panel.getByRole("status")).toContainText("Без учёта комиссий и иных расходов");
+  await expect(panel.getByRole("status")).not.toContainText("Размер возврата и чистая выручка не подтверждены");
+  expect(reconcileAttempts).toBe(5);
   expect(checkoutAttempts).toBe(2);
   expect(capturedAuthorization).toBeGreaterThan(0);
   const leaked = await page.evaluate(() =>

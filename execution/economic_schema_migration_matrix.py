@@ -1,19 +1,14 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Mapping
+
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_ECONOMIC_SCHEMA_MIGRATION_MATRIX = True
 CURRENT_ECONOMIC_BUNDLE_SCHEMA_VERSION = '2'
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 @dataclass(frozen=True, slots=True)

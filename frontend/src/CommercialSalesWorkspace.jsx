@@ -416,6 +416,32 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFol
 }
 
 /** Owner-side read/write journey; every money and delivery statement comes from canonical server owners. */
+const micros = value => {
+  if (typeof value !== "string" || !/^\d+$/.test(value)) return "не подтверждено";
+  const s=value.padStart(7,"0"), fraction=s.slice(-6).replace(/0+$/,"");
+  return s.slice(0,-6)+(fraction ? ","+fraction : "");
+};
+
+function AdvertisingReconciliation({report, tenantId, businessId}) {
+  const r=report.advertising_reconciliation;
+  const valid=r && r.tenant_id===tenantId && r.business_id===businessId && r.cost_coverage_complete===false && r.cost_allocated===false && r.roas===null && r.profit_minor===null && Array.isArray(r.rows) && r.observed_cost_micros_by_currency;
+  return <section aria-label="Сверка рекламных расходов">
+    <h4>Подтверждённые денежные наблюдения — отдельно</h4>
+    <p>Получение денег по данным платёжной системы, без привязки к рекламному источнику:</p>
+    <ul>{Object.entries(report.verified_gross_captured_minor_by_currency||{}).map(([currency,value])=><li key={currency}>{(Number.isSafeInteger(value) && value>=0 || typeof value==="string" && /^\d+$/.test(value))?`${value} мин. ед. ${currency}`:"Сумма требует точной сверки"}</li>)}</ul>
+    <p>Расходы площадки: наблюдаемые отчётные дни и кампании, с НДС; полное покрытие не доказано. Не распределяем расходы на продукты, даже при наблюдаемой связи объявления и промо.</p>
+    {!valid ? <p>Сверка расходов недоступна.</p> : r.status==="no_confirmed_source" ? <p>Нет подтверждённых наблюдений расходов площадки.</p> : <>
+      <ul>{Object.entries(r.observed_cost_micros_by_currency).map(([currency,value])=><li key={currency}>Наблюдаемые расходы {micros(value)} {currency}</li>)}</ul>
+      <ul>{Object.entries(r.legacy_cost_micros_by_currency||{}).map(([currency,value])=><li key={currency}>Историческое наблюдение без строгой проверки источника {micros(value)} {currency} (не входит в подтверждённые расходы)</li>)}</ul>
+      <p>Последние наблюдения по кабинетам и дням ({r.rows.length} из {r.observed_receipt_count}). Исправленное наблюдение заменяет прежнюю сумму за тот же день и кампанию, а не прибавляется.</p>
+      <ul>{r.rows.map(row=><li key={row.receipt_id}>{row.provider} · {row.account_id} · Кампания {row.campaign_id} · {row.report_date} · {micros(row.cost_micros)} {row.currency} · наблюдение {row.observed_at}<br/><small>Квитанция наблюдения {row.receipt_id}; ID аккаунта {row.client_id}</small><br/>
+        {{unique_observed_publication_candidate:"Наблюдаемая связь объявления и промо (не атрибуция расходов)",ambiguous_or_partial:"Неоднозначная или неполная связь",unmapped:"Связь с промо не установлена",mapping_unavailable:"История публикаций недоступна",legacy_provenance_unverified:"Историческое наблюдение без строгой проверки источника"}[row.binding_status]||"Связь не подтверждена"}
+        {(row.promotion_candidates||[]).map(p=><span key={p.promotion_id}> · Промо {p.promotion_id}: {p.commercial_scope?.offering_id||(p.commercial_scope?.offering_ids||[]).join(", ")||"без отдельного продукта"}{p.commercial_scope?.direction_id?" / "+p.commercial_scope.direction_id:""}</span>)}</li>)}</ul>
+    </>}
+    <p>Прибыль и ROAS недоступны: нет полного покрытия расходов, доказанной связи оплаты с продуктом и источником, себестоимости, налогов и комиссий.</p>
+  </section>;
+}
+
 export function CommercialSalesWorkspace({
   apiBase, apiKey, tenantId, businessId, getJson, postJson, findFollowupApproval
 }) {
@@ -573,8 +599,10 @@ export function CommercialSalesWorkspace({
     order.program_id === selectedProgram && order.offer_id === quote.offer_id &&
     order.status === "active" &&
     ["issued", "partially_paid", "paid"].includes(order.invoice_status)));
-  const money = (minor, currency) => (currency === "XTR" ? minor.toLocaleString("ru-RU") :
-    (minor / 100).toLocaleString("ru-RU", {minimumFractionDigits: 2, maximumFractionDigits: 2})) + " " + currency;
+  const money = (minor, currency) => !Number.isSafeInteger(minor) ? "Сумма не подтверждена" :
+    currency === "XTR" ? minor.toLocaleString("ru-RU") + " XTR" : (minor / 100).toLocaleString("ru-RU", {
+      minimumFractionDigits: 2, maximumFractionDigits: 2
+    }) + " " + currency;
   const selected = useMemo(
     () => orders.find((item) => item.order_id === selectedId) || null,
     [orders, selectedId]
@@ -649,7 +677,9 @@ export function CommercialSalesWorkspace({
   const displayAmounts = (values) => Object.entries(values).map(([currency, minor]) => money(minor, currency)).join("; ") || "нет подтверждённых сумм";
   const paymentText = (o) => {
     if (o.payment_readiness_reason === "payment_reversed_or_disputed") return "Актуальность оплаты не подтверждена (возврат, спор или проверка)";
-    if (o.invoice_status === "credited") return "Кредитован или возвращён";
+    if (o.invoice_status === "credited") return o.provider_verified === true
+      ? "Счёт кредитован; историческая оплата подтверждена. Сумма возврата не установлена."
+      : "Счёт кредитован; подтверждения оплаты нет.";
     if (o.invoice_status === "paid") {
       if (o.current_payment_eligible === true) return "Оплата подтверждена, возврат не обнаружен";
       if (o.provider_verified === true) return "Платёж подтверждён PSP; актуальная готовность не подтверждена";
@@ -800,15 +830,35 @@ export function CommercialSalesWorkspace({
       }
       if (result.provider_verified === true &&
           (persisted.provider_verified !== true ||
-            persisted.invoice_status !== "paid" ||
+            persisted.invoice_status !== result.billing_status ||
+            !["paid", "credited"].includes(persisted.invoice_status) ||
             persisted.paid_minor !== persisted.amount_minor)) {
         throw new Error("Статус PSP не совпадает с каноническим счётом");
       }
       await refresh();
+      const observedAt = Date.parse(result.refund_observed_at || "");
+      const verifiedLifetimeNet = result.provider_verified === true &&
+        result.refund_observation_status === "complete_payment_lifetime" && Number.isFinite(observedAt) &&
+        Number.isSafeInteger(result.verified_refunded_minor) && result.verified_refunded_minor >= 0 &&
+        result.verified_refunded_minor <= result.total_minor && result.verified_net_minor === result.total_minor - result.verified_refunded_minor &&
+        Array.isArray(result.refund_evidence_ids) && Boolean(result.verified_refunded_minor) === Boolean(result.refund_evidence_ids.length);
+      const refundReason = {
+        refund_history_incomplete: "не все возвраты связаны с подтверждёнными записями",
+        refund_pending: "есть незавершённый возврат",
+        refund_record_provider_mismatch: "в записи и PSP разные сведения",
+        refund_records_invalid: "записи возвратов противоречат друг другу",
+        refund_provider_read_unavailable: "не удалось прочитать возвраты у PSP",
+        refund_aggregate_or_records_unavailable: "нет полной суммы или источника записей",
+        live_merchant_payment_not_proven: "не подтверждён боевой кабинет",
+        refund_authority_unconfigured: "сверка возвратов не подключена"
+      }[result.refund_observation_status];
+      const refundNote = verifiedLifetimeNet
+        ? `Подтверждённые возвраты по этому платежу: ${money(result.verified_refunded_minor, order.currency)}. Получено за вычетом этих возвратов: ${money(result.verified_net_minor, order.currency)}. Без учёта комиссий и иных расходов. Сверено ${new Date(observedAt).toLocaleString("ru-RU")}.`
+        : "Размер возврата и чистая выручка не подтверждены" + (refundReason ? " (" + refundReason + ")" : "");
       setNotice(result.provider_status === "refunded"
-        ? "PSP подтвердил возврат. Историческая запись об оплате не является новой продажей."
+        ? `PSP подтвердил возврат. ${refundNote}; историческая оплата не является новой продажей.`
         : result.provider_verified === true && persisted.current_payment_eligible === true
-          ? "PSP-платёж подтверждён и отражён в Billing. Доставка ещё не доказана."
+          ? "PSP-платёж подтверждён и отражён в Billing. Доставка ещё не доказана." + (verifiedLifetimeNet ? " " + refundNote : "")
           : result.provider_verified === true
             ? "Историческая оплата подтверждена; актуальная готовность заказа не подтверждена."
             : "PSP не подтвердил окончательную оплату. Проверьте текущее состояние счёта.");
@@ -941,6 +991,9 @@ export function CommercialSalesWorkspace({
         {report?.error ? <p role="alert">Отчёт недоступен: {report.error}</p> : report ? <>
           <p>Платёжная система подтвердила историческое получение средств по {report.externally_verified_order_count} заказам.
             Привязка этих оплат к рекламируемому продукту не доказана. Не считаем их прибыльными продажами.</p>
+          <ul>{Object.entries(report.verified_gross_captured_minor_by_currency || {}).map(([currency, amount]) =>
+            <li key={currency}>Исторически получено: {money(amount, currency)}</li>)}</ul>
+          <p>Подтверждённая сумма возвратов и чистая выручка неизвестны.</p>
           <p>Внутренние записи владельца, все наблюдаемые события. Они не являются подтверждением платёжной системы или рекламной конверсией.</p>
           <label>Продукт
             <select value={reportFilter} onChange={(e) => setReportFilter(e.target.value)}>
@@ -960,7 +1013,7 @@ export function CommercialSalesWorkspace({
             Кампания {r.promotion_id}: открыли {r.opened}, записались {r.booked}, открыли без записи {r.opened_not_booked},
             записались без зафиксированной оплаты {r.booked_without_recorded_payment}.
           </li>)}</ul>
-          <p>Прибыль и ROAS: недостаточно подтверждённых данных о расходах, себестоимости, налогах и комиссиях.</p>
+          <AdvertisingReconciliation report={report} tenantId={tenantId} businessId={businessId}/>
         </> : null}
       </section>
       {loaded && !leads.length ? (
@@ -1082,7 +1135,7 @@ export function CommercialSalesWorkspace({
                         onClick={() => void reconcilePayment(order)}>Сверить платёж с PSP</button>
                     </div>
                   ) : null}
-                  {order.provider_verified === true && order.invoice_status === "paid" ? (
+                  {order.provider_verified === true && ["paid", "credited"].includes(order.invoice_status) ? (
                     <button type="button" className="ghost" disabled={busy}
                       onClick={() => void reconcilePayment(order)}>Сверить платёж с PSP</button>
                   ) : null}

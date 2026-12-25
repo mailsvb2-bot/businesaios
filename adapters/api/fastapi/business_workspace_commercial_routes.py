@@ -383,14 +383,22 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             gross[currency] = gross.get(currency, 0) + order["paid_minor"]
             if order["current_payment_eligible"]:
                 eligible[currency] = eligible.get(currency, 0) + order["paid_minor"]
-        first_party = None
+        first_party = advertising_reconciliation = None
         if event_store is not None:
-            from application.business_flows import projection, promotions
+            from application.business_flows import ad_spend_guard, projection, promotion_attribution, promotions
+            from config.env_flags import env_str
             facts = lambda event_type: projection.flow_rows(event_store, tenant_id=tenant, business_id=business, event_type=event_type, strict=True)  # noqa: E731
-            first_party = promotions.first_party_sales_report(facts("business_admin@v1"), facts("bookings@v1"), tenant_id=tenant, business_id=business)
+            admin_rows, booking_rows = facts("business_admin@v1"), facts("bookings@v1")
+            first_party = promotions.first_party_sales_report(admin_rows, booking_rows, tenant_id=tenant, business_id=business)
+            try:
+                budget = ad_spend_guard.budget_view(event_store, tenant, business)
+                advertising_reconciliation = promotion_attribution.advertising_result_reconciliation(admin_rows, booking_rows, budget["provider_costs"], tenant_id=tenant, business_id=business, base_url=env_str("PUBLIC_BASE_URL", ""))
+            except (TypeError, ValueError, KeyError, RuntimeError, OSError):
+                advertising_reconciliation = None
             require_current_owner(principal, tenant, business)
         return {
             "first_party_attribution": first_party,
+            "advertising_reconciliation": advertising_reconciliation,
             "provider_capture_attribution": "unassigned_without_verified_offering_and_source_binding",
             "profit_minor": None, "roas": None,
             "tenant_id": tenant,
@@ -406,6 +414,10 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             "verified_gross_captured_minor_by_currency": gross,
             "currently_eligible_order_count": sum(order["current_payment_eligible"] for order in orders),
             "net_revenue_not_computed": True,
+            "verified_gross_includes_historical_captures": True,
+            "verified_refunded_minor_by_currency": None,
+            "verified_net_minor_by_currency": None,
+            "refund_scope_status": "complete_multi_order_refund_window_unavailable",
             "external_payment_proof_required": True,
         }
 
@@ -607,7 +619,8 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                     "tenant_id": tenant, "business_id": business,
                     "customer_id": link["customer_id"], "conversion_id": order_id,
                     "payment_id": receipt.evidence_id,
-                    "verified": True, "evidence_refs": (receipt.evidence_id,),
+                    "verified": receipt.billing_status == "paid" and receipt.provider_status == "succeeded",
+                    "evidence_refs": (receipt.evidence_id,),
                 })
             return response
 
@@ -650,6 +663,8 @@ def _order_story(*, order_status: str, invoice_status: str, amount_minor: int, p
     verified_full = bool(provider_verified) and invoice_status == "paid" and amount_minor > 0 and paid_minor == amount_minor
     if invoice_status in {"void", "credited", "uncollectible"} or order_status not in {"active", "fulfilled"}:
         state = "closed_without_revenue" if not provider_verified else "reversed"
+    elif verified_full and readiness_reason == "payment_reversed_or_disputed":
+        state = "reversed"
     elif verified_full:
         state = ("revenue_confirmed" if current_eligible else
                  "reversed" if readiness_reason == "payment_reversed_or_disputed" else "needs_reconciliation")

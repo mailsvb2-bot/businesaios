@@ -26,6 +26,7 @@ from runtime.execution.evidence_trust import (
     sanitize_feedback_payload,
 )
 from runtime.execution.outcome_persistence_lock import persist_verified_outcome
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_RUNTIME_EXECUTION_CONTRACT_LOCK_OWNER = True
 CANON_RUNTIME_EXECUTION_CONTRACT_NO_DECISION_LOGIC = True
@@ -48,10 +49,6 @@ class VerificationStageResult:
     next_step_context: dict[str, Any]
 
 
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _checkpoint(*, executor: Any, env: Any, stage: str, payload: Mapping[str, Any] | None = None) -> None:

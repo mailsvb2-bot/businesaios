@@ -8,18 +8,10 @@ from execution.action_capability_matrix import get_action_capability
 from execution.adaptive_budget_policy import AdaptiveBudgetPolicy
 from shared.numbers import legacy_float as _safe_float
 from shared.numbers import legacy_int as _safe_int
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_ACTION_BUDGET_ENGINE = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 @dataclass(frozen=True)

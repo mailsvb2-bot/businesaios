@@ -13,16 +13,10 @@ from governance.economic.action_economics_model import (
 from governance.economic.economic_policy_contract import EconomicPolicyConfig, PolicyCheckResult
 from governance.economic.spend_cap_policy import SpendCapPolicy
 from shared.numbers import legacy_float as _safe_float
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_SPEND_LIMIT_POLICY = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 @dataclass(frozen=True, slots=True)

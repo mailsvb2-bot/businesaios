@@ -15,16 +15,10 @@ from governance.economic.economic_policy_contract import EconomicPolicyConfig
 from governance.economic.economic_policy_engine import EconomicPolicyEngine
 from shared.numbers import legacy_bool as _safe_bool
 from shared.numbers import legacy_float as _safe_float
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_ECONOMIC_SIGNAL_CONTEXT = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 @dataclass(frozen=True, slots=True)

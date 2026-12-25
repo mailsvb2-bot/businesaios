@@ -6,12 +6,9 @@ from typing import Any
 
 from shared.numbers import legacy_float as _safe_float
 from shared.numbers import legacy_int as _safe_int
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_CAC_LEARNING_ENGINE = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 @dataclass(frozen=True, slots=True)

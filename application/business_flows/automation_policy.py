@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from application.business_flows import admin as ad
 from application.business_flows.projection import stable_id
+from contracts.ad_signal import DIRECT_COST_VERIFICATION_CONTRACT
 
 DAY_MS = 86_400_000
 MONEY_ACTIONS = frozenset({"ads", "discount", "refund", "payment"})
@@ -327,7 +328,7 @@ def record_provider_cost(event_store, scope, *, revision, report, account_id, ca
     """Only executor read-back may supply this receipt; owner input cannot supply amount/currency."""
     from core.finance.money import minor_unit_exponent
 
-    if scope.scope_type != "BUSINESS" or (report.get("status"), report.get("provider"), report.get("timezone"),
+    if report.get("verification_contract") != DIRECT_COST_VERIFICATION_CONTRACT or scope.scope_type != "BUSINESS" or (report.get("status"), report.get("provider"), report.get("timezone"),
             report.get("account_id"), report.get("campaign_id"), report.get("report_date"), report.get("tenant_id"), report.get("business_id")) != (
             "verified", "yandex_direct", "Europe/Moscow", account_id, campaign_id, report_date, scope.tenant_id, scope.business_id):
         raise SpendInvariantViolation("advertising_cost_scope_mismatch")
@@ -347,7 +348,7 @@ def record_provider_cost(event_store, scope, *, revision, report, account_id, ca
                 ts(reports[key]["observed_at"]) >= observed or reports[key]["currency"] != report["currency"]):
             raise SpendInvariantViolation("advertising_cost_stale_or_limit")
         receipt = reports[key] = {k: report[k] for k in ("account_id", "client_id", "campaign_id", "report_date",
-            "currency", "cost_micros", "observed_at", "provider", "timezone")}
+            "currency", "cost_micros", "observed_at", "provider", "timezone", "verification_contract")}
         return {"receipt": receipt}
     return update_budget(event_store, scope, revision, change)
 

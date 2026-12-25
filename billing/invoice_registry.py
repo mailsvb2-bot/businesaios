@@ -171,27 +171,32 @@ class InvoiceProjector:
         self, *, tenant_id: str, business_id: str, invoice_id: str,
         provider_name: str, external_reference: str,
     ) -> bool:
-        return self.verified_commercial_payment_id(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
-            provider_name=provider_name, external_reference=external_reference) is not None
+        return self.verified_commercial_payment_id(
+            tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+            provider_name=provider_name, external_reference=external_reference, include_credited=False) is not None
 
     def verified_commercial_payment_id(self, *, tenant_id: str, business_id: str, invoice_id: str,
-                                       provider_name: str, external_reference: str) -> str | None:
+                                       provider_name: str, external_reference: str, include_credited: bool = True, merchant_digest: str | None = None) -> str | None:
         proof = self.verified_commercial_payment_proof(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
-            provider_name=provider_name, external_reference=external_reference)
+            provider_name=provider_name, external_reference=external_reference, include_credited=include_credited, merchant_digest=merchant_digest)
         return proof[0] if proof else None
 
     def verified_commercial_payment_proof(self, *, tenant_id: str, business_id: str, invoice_id: str,
-                                          provider_name: str, external_reference: str) -> tuple[str, int] | None:
+                                          provider_name: str, external_reference: str, include_credited: bool = True,
+                                          merchant_digest: str | None = None) -> tuple[str, int] | None:
         """Verify a *whole* commercial invoice from canonical immutable facts.
 
-        A manual PAID transition, partial payment mixed with a PSP payment,
-        unbound evidence, replayed proof, or credited invoice cannot entitle a
-        customer. No second financial or entitlement ledger is created.
+        A CREDITED invoice retains an original proven capture; credit itself
+        is neither payment nor refund evidence. Manual, mixed and unbound
+        payments remain unverified. No second financial ledger is created.
         """
         from hashlib import sha256
 
         invoice = self.get(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id)
-        if invoice.status is not InvoiceLifecycleStatus.PAID or invoice.paid_minor != invoice.total_minor:
+        admissible = {InvoiceLifecycleStatus.PAID}
+        if include_credited:
+            admissible.add(InvoiceLifecycleStatus.CREDITED)
+        if invoice.status not in admissible or invoice.paid_minor != invoice.total_minor:
             return None
         if not isinstance(provider_name, str) or not provider_name.strip():
             raise ValueError("commercial_provider_name_required")
@@ -218,6 +223,7 @@ class InvoiceProjector:
             and provenance.get("external_reference_digest") == digest
             and isinstance(provenance.get("merchant_digest"), str)
             and len(provenance["merchant_digest"]) == 64
+            and (merchant_digest is None or provenance["merchant_digest"] == merchant_digest)
             and fact["payload"].get("paid_minor") == invoice.total_minor
         ) else None
 
@@ -585,13 +591,14 @@ class InvoiceRegistry:
         self, *, tenant_id: str, business_id: str, invoice_id: str,
         provider_name: str, external_reference: str,
     ) -> bool:
-        return self.verified_commercial_payment_id(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
-            provider_name=provider_name, external_reference=external_reference) is not None
+        return self._projector.has_verified_commercial_settlement(
+            tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+            provider_name=provider_name, external_reference=external_reference)
 
     def verified_commercial_payment_id(self, *, tenant_id: str, business_id: str, invoice_id: str,
-                                       provider_name: str, external_reference: str) -> str | None:
+                                       provider_name: str, external_reference: str, merchant_digest: str | None = None) -> str | None:
         return self._projector.verified_commercial_payment_id(tenant_id=tenant_id, business_id=business_id,
-            invoice_id=invoice_id, provider_name=provider_name, external_reference=external_reference)
+            invoice_id=invoice_id, provider_name=provider_name, external_reference=external_reference, merchant_digest=merchant_digest)
 
     def verified_commercial_payment_proof(self, **scope) -> tuple[str, int] | None:
         return self._projector.verified_commercial_payment_proof(**scope)

@@ -82,17 +82,20 @@ class SandboxCheckout:
 class ServerSettlementVerifier:
     def __init__(self, evidence):
         self.evidence = evidence
+        self.calls = 0
 
     def fetch_settlement_evidence(self, **scope):
+        self.calls += 1
         assert scope["provider_name"] == "sandbox"
         assert scope["external_reference"] == "merchant-payment-1"
         return self.evidence
 
 
-def environment(web=None, data_dir=None, stack=None):
+def environment(web=None, data_dir=None, stack=None, *, events=None, idem=None):
     scope = dict(tenant_id="tenant-a", business_id="business-a")
     if data_dir is None:
-        events, idem = MemoryEventStore(), InMemoryIdempotencyStore()
+        events = MemoryEventStore() if events is None else events
+        idem = InMemoryIdempotencyStore() if idem is None else idem
     else:
         from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
         from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
@@ -238,13 +241,16 @@ def test_whole_sale_paid_program_access_durable_replay_and_live_revocation():
             lesson_position=1, channel="telegram",
         )
     e.reversal["reversed"] = False
+    e.reversal["available"] = False
+    # Active paid access still fails closed if current reversal proof is unavailable.
+    with pytest.raises(RuntimeError, match="commercial_reversal_authority_unavailable"):
+        e.paid_access.require_access(**scope, program_id=p["id"], customer_id=cid)
     e.invoices.credit(
         **scope, invoice_id=order.invoice_id, idempotency_key="credit-revoked",
     )
+    # A known closed invoice denies access even offline; no external lookup is needed.
     assert not restored_access.require_access(**scope, program_id=p["id"], customer_id=cid)
-    e.reversal["available"] = False
-    with pytest.raises(RuntimeError, match="commercial_reversal_authority_unavailable"):
-        e.paid_access.require_access(**scope, program_id=p["id"], customer_id=cid)
+    assert not e.paid_access.require_access(**scope, program_id=p["id"], customer_id=cid)
 
 
 def test_manual_paid_and_mixed_partial_money_do_not_launder_as_verified_psp():
@@ -448,7 +454,7 @@ def test_private_webinar_registration_checkout_and_revocable_lessons(monkeypatch
         assert e.psp.calls == 1
 
 
-def commercial_app(tmp_path, e, registry=None):
+def commercial_app(tmp_path, e, registry=None, *, strict=False):
     from adapters.api.fastapi.public_site_routes import register_public_site_routes
     keys = PersistentApiKeyStore(path=tmp_path / "keys.json", pepper="commercial-phase18")
     policy = ApiKeyPolicy(store=keys)
@@ -468,6 +474,7 @@ def commercial_app(tmp_path, e, registry=None):
     register_business_workspace_commercial_routes(
         router=router, auth_bundle=auth, purchases=e.purchases,
         checkout=e.checkout, settlement=e.settlement,
+        event_store=e.events if strict else None, paid_access=e.paid_access if strict else None,
     )
     register_business_workspace_program_routes(
         router=router, auth_bundle=auth, programs=e.programs,
@@ -481,3 +488,112 @@ def commercial_app(tmp_path, e, registry=None):
     app = FastAPI()
     app.include_router(router)
     return app, owner, alien
+
+
+def test_signed_historical_capture_survives_credit_reopen_and_reconcile(tmp_path, monkeypatch):
+    from application.organization.registry import OrganizationRegistry
+    from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+    from tests.integration.api.test_phase18_webinar_participant_journey import owner_access
+
+    monkeypatch.setenv("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", "1")
+    monkeypatch.setenv("BAI_ORDER_PAYMENT_STORY_ENABLED", "1")
+    monkeypatch.setenv("BAI_COMMERCIAL_RECONCILIATION_ENABLED", "1")
+    store = SqliteEventStore(str(tmp_path / "events.sqlite"))
+    claims = SQLiteIdempotencyStore(tmp_path / "idempotency.sqlite")
+    with store:
+        e = environment(events=store, idem=claims)
+        for business, actor in (("business-a", "owner-a"), ("business-b", "owner-b")):
+            OrganizationRegistry(event_store=store, idempotency_store=claims).create(
+                tenant_id="tenant-a", business_id=business, organization_id=business,
+                name=business, idempotency_key="org-" + business)
+            owner_access(store, "tenant-a", business, True, actor=actor)
+        app, owner, alien = commercial_app(tmp_path, e, strict=True)
+        headers, other = {"X-API-Key": owner}, {"X-API-Key": alien}
+        metrics = "/business-workspace/commercial/funnel-metrics"
+        detail = "/business-workspace/commercial/orders/" + e.order.order_id
+        proof = dict(**e.scope, invoice_id=e.order.invoice_id, provider_name=e.session.provider_name,
+                     external_reference=e.session.external_reference)
+        with TestClient(app, base_url="https://testserver") as client:
+            assert client.get(metrics, headers=headers).json()["verified_gross_captured_minor_by_currency"] == {}
+            capture = client.post(detail + "/reconcile", headers=headers, json={})
+            assert capture.status_code == 200, capture.text
+            assert capture.json()["attribution"]["payload"]["verified"]
+            assert client.post(detail + "/reconcile", headers=headers, json={}).json() == capture.json()
+            before = client.get(metrics, headers=headers).json()
+            assert before["verified_gross_captured_minor_by_currency"] == {"RUB": e.order.amount_minor}
+            assert before["currently_eligible_order_count"] == 1
+            assert e.invoices.has_verified_commercial_settlement(**proof)
+            e.invoices.credit(**e.scope, invoice_id=e.order.invoice_id, idempotency_key="credit")
+            assert not e.invoices.has_verified_commercial_settlement(**proof)
+        assert e.psp.calls == 1 and e.verifier.calls == 2
+
+    # Close and reopen the actual persistent event DB. No provider reversal
+    # authority is available, so historical reporting must not call it.
+    with store:
+        e.reversal["available"] = False
+        assert e.invoices.verified_commercial_payment_id(**proof) == e.verifier.evidence.evidence_id
+        assert e.invoices.verified_commercial_payment_id(**{**proof, "external_reference": "different"}) is None
+        original_facts = list(store.iter_events(tenant_id="tenant-a", start_ms=0))
+        # The accepted #618 funnel reports a request-time observation clock. Freeze only
+        # that read-model clock so the unchanged full-response assertion tests state,
+        # not wall-clock elapsed time while running the expensive signed HTTP sequence.
+        import time
+
+        from adapters.api.fastapi import business_workspace_commercial_routes as routes
+        instant = time.time_ns()
+        monkeypatch.setattr(routes, "time", SimpleNamespace(time_ns=lambda: instant))
+        with TestClient(app, base_url="https://testserver") as client:
+            after = client.get(metrics, headers=headers)
+            assert after.status_code == 200, after.text
+            assert after.json()["verified_gross_captured_minor_by_currency"] == before["verified_gross_captured_minor_by_currency"]
+            assert after.json()["externally_verified_order_count"] == 1
+            assert after.json()["currently_eligible_order_count"] == 0
+            assert after.json()["verified_refunded_minor_by_currency"] is None
+            assert after.json()["verified_net_minor_by_currency"] is None
+            assert client.get(metrics, headers=other).json()["verified_gross_captured_minor_by_currency"] == {}
+            assert client.get(metrics).status_code == 401
+            row = client.get(detail, headers=headers).json()
+            assert row["invoice_status"] == "credited" and row["provider_verified"] and not row["current_payment_eligible"]
+            assert row["story"]["state"] == "reversed" and not row["story"]["counts_as_revenue"]
+            assert client.get(detail, headers=other).status_code == 404
+            audit = client.get("/business-workspace/commercial/reconciliation", headers=headers).json()
+            assert audit["clean"] and audit["psp_verified"] == 1
+            assert not e.paid_access.require_access(**e.scope, program_id=e.program["id"], customer_id=e.customer.customer_id)
+            assert e.verifier.calls == 2
+            # Explicit reconciliation, not a new order or payment mutation.
+            e.verifier.evidence = replace(e.verifier.evidence, status="refunded")
+            receipt = client.post(detail + "/reconcile", headers=headers, json={})
+            assert receipt.status_code == 200, receipt.text
+            payload = receipt.json()
+            assert payload["billing_status"] == "credited" and payload["provider_verified"]
+            assert payload["provider_status"] == "refunded"
+            assert payload["attribution"]["payload"]["chain"]["payment"] == e.verifier.evidence.evidence_id
+            assert not payload["attribution"]["payload"]["verified"]
+            assert payload["outcome_attribution"]["payload"]["chain"]["payment"] == "psp-proof-one"
+            assert not payload["outcome_attribution"]["payload"]["verified"]
+            assert client.post(detail + "/reconcile", headers=headers, json={}).json() == payload
+            assert client.get(metrics, headers=headers).json() == after.json()
+            assert client.post(detail + "/reconcile", headers=other, json={}).status_code == 404
+            owner_access(store, "tenant-a", "business-a", False)
+            assert client.get(metrics, headers=headers).status_code == 403
+        assert e.psp.calls == 1 and e.verifier.calls == 4
+        after_facts = list(store.iter_events(tenant_id="tenant-a", start_ms=0))
+        assert [x for x in after_facts if x["event_type"] != "admin_role_set"] == [
+            x for x in original_facts if x["event_type"] != "admin_role_set"]
+        assert sum((x.get("payload") or {}).get("fact_type") == "invoice.payment_recorded" for x in after_facts) == 1
+
+
+@pytest.mark.parametrize("paid", [0, 100, 120000])
+def test_credit_without_verified_whole_capture_never_creates_payment_evidence(paid):
+    e = environment()
+    if paid:
+        e.invoices.record_payment(**e.scope, invoice_id=e.order.invoice_id,
+                                  amount_minor=paid, idempotency_key="manual")
+    e.invoices.credit(**e.scope, invoice_id=e.order.invoice_id, idempotency_key="credit")
+    assert e.invoices.verified_commercial_payment_id(
+        **e.scope, invoice_id=e.order.invoice_id, provider_name=e.session.provider_name,
+        external_reference=e.session.external_reference) is None
+    assert not e.paid_access.require_access(**e.scope, program_id=e.program["id"], customer_id=e.customer.customer_id)
+    with pytest.raises(RuntimeError, match="commercial_settlement_"):
+        e.settlement.reconcile(**e.scope, order_id=e.order.order_id)

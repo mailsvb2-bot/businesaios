@@ -18,7 +18,7 @@ from application.commerce.phase18_commercial_order import (
 CANON_PHASE18_PAID_PROGRAM_ACCESS_PROJECTION = True
 
 
-def _checkout_payment_proof(invoices, saved, *, tenant_id, business_id, order_id, invoice_id, amount_minor, currency):
+def _checkout_payment_proof(invoices, saved, *, tenant_id, business_id, order_id, invoice_id, amount_minor, currency, include_credited=True):
     if saved is None:
         return None
     if (saved.tenant_id, saved.business_id, saved.order_id, saved.invoice_id, saved.amount_minor, saved.currency) != (
@@ -27,7 +27,7 @@ def _checkout_payment_proof(invoices, saved, *, tenant_id, business_id, order_id
         raise RuntimeError("commercial_checkout_invoice_provenance_invalid")
     return invoices.verified_commercial_payment_proof(
         tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
-        provider_name=saved.provider_name, external_reference=saved.external_reference)
+        provider_name=saved.provider_name, external_reference=saved.external_reference, include_credited=include_credited)
 
 
 def customer_order_page(purchases, checkout, paid_access, *, tenant_id, business_id, customer_id, page, size):
@@ -81,7 +81,8 @@ class CanonicalPaidProgramAccess:
             raise TypeError("commercial_reversal_authority_required")
         if not callable(getattr(checkouts, "_saved", None)):
             raise TypeError("commercial_durable_checkout_owner_required")
-        if not callable(getattr(purchases.invoices, "has_verified_commercial_settlement", None)):
+        if not all(callable(getattr(purchases.invoices, name, None)) for name in (
+                "has_verified_commercial_settlement", "verified_commercial_payment_proof")):
             raise TypeError("commercial_invoice_evidence_owner_required")
         self._purchases = purchases
         self._checkouts = checkouts
@@ -93,7 +94,7 @@ class CanonicalPaidProgramAccess:
     ) -> bool:
         scope = dict(tenant_id=tenant_id, business_id=business_id, order_id=order_id)
         return _checkout_payment_proof(self._purchases.invoices, self._checkouts._saved(**scope),
-                                  **scope, invoice_id=invoice_id, amount_minor=amount_minor, currency=currency) is not None
+                                  **scope, invoice_id=invoice_id, amount_minor=amount_minor, currency=currency, include_credited=False) is not None
 
     def order_readiness(self, *, tenant_id: str, business_id: str, order_id: str):
         """Use the same payment and reversal authorities for every order consumer."""
@@ -109,10 +110,9 @@ class CanonicalPaidProgramAccess:
         order, link = self._purchases._read(**scope)
         saved = self._checkouts._saved(**scope)
         ready = self.order_readiness(**scope)
-        payment = self._purchases.invoices.verified_commercial_payment_id(
-            tenant_id=tenant_id, business_id=business_id, invoice_id=ready.invoice_id,
-            provider_name=saved.provider_name, external_reference=saved.external_reference,
-        ) if saved is not None and ready.external_payment_verified else None
+        payment_proof = _checkout_payment_proof(self._purchases.invoices, saved, **scope, invoice_id=ready.invoice_id,
+                                               amount_minor=link["amount_minor"], currency=link["currency"])
+        payment = payment_proof[0] if payment_proof else None
         receipt = link.get("fulfilment_evidence") or {}
         outcome = bound_fulfilment_receipt(
             self._purchases.programs, receipt, **scope, invoice_id=ready.invoice_id,

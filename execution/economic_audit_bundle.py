@@ -1,34 +1,32 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
-from collections.abc import Mapping
 
+from compliance.economic_forensics_service import EconomicForensicsService
+from execution.economic_bundle_immutability import EconomicBundleImmutabilityValidator
 from execution.economic_bundle_quarantine import NoOpEconomicBundleQuarantine, build_quarantine_record
-from execution.economic_export_manifest import build_economic_export_manifest, manifest_payload_for_digest, validate_economic_export_manifest
+from execution.economic_export_manifest import (
+    build_economic_export_manifest,
+    manifest_payload_for_digest,
+    validate_economic_export_manifest,
+)
+from execution.economic_lineage_lock import EconomicLineageLockBuilder
 from execution.economic_retention_policy import EconomicRetentionPolicy, apply_economic_retention_policy
+from execution.economic_schema_migration_matrix import EconomicSchemaMigrationMatrix
 from execution.economic_schema_validation import EconomicSchemaValidator
+from execution.economic_scope_lineage import EconomicScopeLineageGuard
 from execution.economic_segment_validation import EconomicSegmentValidator
 from execution.economic_semantic_validation import EconomicSemanticValidator
-from execution.economic_scope_lineage import EconomicScopeLineageGuard
-from execution.economic_lineage_lock import EconomicLineageLockBuilder
-from execution.economic_bundle_immutability import EconomicBundleImmutabilityValidator
-from execution.economic_schema_migration_matrix import EconomicSchemaMigrationMatrix
 from observability.export_bundle_catalog import ExportBundleCatalog
-from compliance.economic_forensics_service import EconomicForensicsService
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_ECONOMIC_AUDIT_BUNDLE = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 def _stable_json(value: object) -> str:

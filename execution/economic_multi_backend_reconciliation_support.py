@@ -8,13 +8,9 @@ from execution.economic_backend_authority import EconomicBackendAuthorityResolve
 from execution.economic_lineage_lock import EconomicLineageLockBuilder
 from execution.economic_split_brain_guard import EconomicSplitBrainGuard
 from shared.numbers import legacy_int as _safe_int
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 def _extract_ids(rows: list[Mapping[str, Any]], *keys: str) -> set[str]:
     result: set[str] = set()

@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from execution.economic_anchor_preservation import EconomicAnchorPreservationChecker
+from shared.types import mapping_or_empty as _safe_dict
 from shared.types import utc_now as _now_utc
 
 CANON_ECONOMIC_RETENTION_POLICY = True
@@ -26,10 +27,6 @@ _SEGMENT_TIMESTAMP_FIELDS: dict[str, tuple[str, ...]] = {
     'trace_rows': ('created_at', 'captured_at', 'trace_at'),
     'metrics_rows': ('created_at', 'captured_at', 'snapshot_at'),
 }
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _safe_int(value: object, *, default: int = 0) -> int:

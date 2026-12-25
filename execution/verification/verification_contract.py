@@ -8,6 +8,7 @@ from typing import Any
 from execution.verification.evidence_types import EvidenceItem, normalize_evidence_kind, normalize_evidence_status
 from shared.numbers import legacy_float as _safe_float
 from shared.numbers import legacy_int as _safe_int
+from shared.types import mapping_or_empty as _safe_dict
 from shared.types import utc_now as _utc_now
 
 CANON_VERIFICATION_CONTRACT = True
@@ -20,10 +21,6 @@ def _stable_decided_at() -> datetime:
 def _text(value: object) -> str:
     return str(value or "").strip()
 
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 def _safe_bool(value: object, *, default: bool = False) -> bool:
     if isinstance(value, bool):
@@ -81,7 +78,7 @@ class VerificationRequest:
         action: Mapping[str, Any],
         evidence: tuple[EvidenceItem, ...] | list[EvidenceItem] | None = None,
         metadata: Mapping[str, Any] | None = None,
-    ) -> "VerificationRequest":
+    ) -> VerificationRequest:
         payload = _safe_dict(action)
         requested_at = _parse_datetime(payload.get("requested_at") or payload.get("observed_at")) or _utc_now()
         deadline = _parse_datetime(payload.get("verification_deadline"))

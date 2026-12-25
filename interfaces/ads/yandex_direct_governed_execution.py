@@ -6,6 +6,7 @@ Injected transport must be the canonical sealed effects HTTP provider.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -146,13 +147,18 @@ class DirectSealedTransport:
             raise PermissionError("direct_service_not_allowed")
         return await self._http.post(DIRECT_API_BASE + service, headers=await self._headers(account_id), data=dict(request))
 
-    async def account_currency(self, *, account_id: str) -> Mapping[str, Any]:
-        """Strict HTTP/JSON identity read; no redirects, ambiguous duplicate keys or non-success envelope."""
+    async def _bound_headers(self, account_id: str, version: str) -> dict[str, str]:
         headers = await self._headers(account_id)
+        if hashlib.sha256(headers["Authorization"].removeprefix("Bearer ").encode()).hexdigest() != version:
+            raise PermissionError("direct_connection_changed")
+        return headers
+
+    async def account_currency(self, *, account_id: str, credential_version: str) -> Mapping[str, Any]:
+        """Strict HTTP/JSON identity read; no redirects, ambiguous duplicate keys or non-success envelope."""
+        headers = await self._bound_headers(account_id, credential_version)
         response = await self._http.post_exact(DIRECT_API_BASE+"clients", headers=headers, data={
             "method":"get","params":{"FieldNames":["Login","ClientId","Currency"]}})
-        if headers != await self._headers(account_id):
-            raise PermissionError("direct_connection_changed")
+        await self._bound_headers(account_id, credential_version)
         return _exact_direct_json(response)
 
     async def account_balance(self, *, account_id: str) -> dict[str, Any]:
@@ -176,17 +182,18 @@ class DirectSealedTransport:
         return proof
 
 
-    async def campaign_day_cost(self, *, account_id: str, campaign_id: int, day: str) -> int:
+    async def campaign_day_cost(self, *, account_id: str, campaign_id: int, day: str, credential_version: str) -> int:
         """Official Reports read-only POST, one campaign/day, VAT included, unrounded integer micros."""
-        result = await self._http.post("https://api.direct.yandex.com/json/v501/reports",
-            headers={**await self._headers(account_id), "processingMode": "online", "skipReportHeader": "true",
+        result = await self._http.post_exact("https://api.direct.yandex.com/json/v501/reports",
+            headers={**await self._bound_headers(account_id, credential_version), "processingMode": "online", "skipReportHeader": "true",
                      "skipReportSummary": "true"}, data={"params": {
                 "SelectionCriteria": {"DateFrom": day, "DateTo": day,
                     "Filter": [{"Field": "CampaignId", "Operator": "IN", "Values": [str(campaign_id)]}]},
                 "FieldNames": ["Date", "CampaignId", "Cost"], "ReportName": f"BAI-{campaign_id}-{day}",
                 "ReportType": "CAMPAIGN_PERFORMANCE_REPORT", "DateRangeType": "CUSTOM_DATE",
                 "Format": "TSV", "IncludeVAT": "YES", "IncludeDiscount": "YES"}})
-        if result.get("status") != 200 or not isinstance(result.get("text"), str):
+        await self._bound_headers(account_id, credential_version)
+        if result.get("status") != 200 or not isinstance(result.get("text"), str) or len(result["text"].encode()) > 65536:
             raise ValueError("direct_cost_report_not_ready")
         rows = result["text"].splitlines()
         if len(rows) != 2 or rows[0] != "Date\tCampaignId\tCost":

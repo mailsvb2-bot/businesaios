@@ -302,10 +302,12 @@ class CommercialProgramPurchaseService:
             invoice_id=invoice.invoice_id, amount_minor=link["amount_minor"],
             currency=link["currency"],
         )
+        # A closed/unverified invoice cannot grant access. Historical capture
+        # can still be read when the external reversal authority is unavailable.
         reverse = reversal_reader(
             tenant_id=tenant_id, business_id=business_id,
             order_id=order_id, invoice_id=invoice.invoice_id,
-        )
+        ) if paid and verified else False
         if type(verified) is not bool or type(reverse) is not bool:
             raise RuntimeError("commercial_payment_authority_invalid")
         # FULFILLED keeps access (delivery happened); reversal still revokes it.

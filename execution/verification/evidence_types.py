@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any
 
+from shared.types import mapping_or_empty as _safe_dict
 from shared.types import utc_now as _utc_now
 
 CANON_VERIFICATION_EVIDENCE_TYPES = True
@@ -64,10 +65,6 @@ _AUTHORITATIVE_KINDS = (
 )
 def _text(value: object) -> str:
     return str(value or "").strip()
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 def _safe_list(value: object) -> tuple[str, ...]:
     if isinstance(value, (list, tuple, set)):
         return tuple(str(item).strip() for item in value if str(item).strip())

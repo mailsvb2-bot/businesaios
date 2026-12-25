@@ -6,20 +6,12 @@ from typing import Any
 
 from shared.numbers import legacy_float as _safe_float
 from shared.numbers import legacy_int as _safe_int
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_OPERATIONAL_BUDGET = True
 
 _OPERATIONAL_PREFIX = "operational_budget_"
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _prefixed(payload: Mapping[str, Any], name: str, default: Any = None) -> Any:

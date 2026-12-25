@@ -63,6 +63,7 @@ if (production && missingProduction.length) throw new Error(`production browser 
 
 export default defineConfig({
   testDir: "./e2e",
+  metadata: { isolatedRuntimeRoot: runtimeRoot },
   // Leave time for Playwright reporters to flush per-browser evidence before
   // the 600-second canonical runner deadline; over-budget is still a failure.
   globalTimeout: 540_000,

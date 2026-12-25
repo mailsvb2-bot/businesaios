@@ -319,8 +319,8 @@ export function AdvertisingBudget({load, onExecute}) {
   return <section aria-label="Локальные рекламные бюджеты">
     <h4>Локальные рекламные бюджеты · ревизия {snapshot.revision}</h4>
     <p>Лимиты и резервы не являются средствами на банковском счёте. Полнота фактических расходов и доступный остаток не подтверждены. Запуск и увеличение расходов заблокированы до проверки провайдера.</p>
-    <h5>Расходы по подтверждённым отчётам Директа</h5>
-    <p>Отдельные отчёты по кампаниям и дням, с НДС, московское время. Провайдер может корректировать статистику. Данные не распределены между направлениями и товарами и не составляют полный расход бизнеса.</p>
+    <h5>Наблюдаемые отчёты расходов Директа</h5>
+    <p>Отдельные отчёты по кампаниям и дням, с НДС, московское время. Суммы для консервативного контроля лимитов включают исторические наблюдения без строгого доказательства источника; раздельная сверка доступна в отчёте продаж. Провайдер может корректировать статистику. Данные не распределены между направлениями и товарами и не составляют полный расход бизнеса.</p>
     {Object.entries(snapshot.observed_cost_micros || {}).map(([cur, periods])=><p key={cur}>{cur}: {Object.entries(BUDGET_PERIODS).map(([k, title])=>title+": "+(periods[k] == null ? "нет отчётов" : (BigInt(periods[k])/1000000n).toString()+" "+cur+" + "+(BigInt(periods[k])%1000000n).toString()+" микроед.")).join("; ")}</p>)}
     {snapshot.observed_cost_exceeds_business_limits?.length ? <p role="alert">Даже неполные отчёты превышают лимиты бизнеса: {snapshot.observed_cost_exceeds_business_limits.map(k=>BUDGET_PERIODS[k]).join(", ")}.</p> : null}
     <label>Логин подтверждённого рекламного кабинета<input value={report.account_id} onChange={e=>setReport({...report,account_id:e.target.value})}/></label>
@@ -328,7 +328,7 @@ export function AdvertisingBudget({load, onExecute}) {
     <label>Дата отчёта Директа<input type="date" value={report.report_date} onChange={e=>setReport({...report,report_date:e.target.value})}/></label>
     <button type="button" className="ghost" disabled={busy || !report.account_id.trim() || !/^\d+$/.test(report.campaign_id) || !Number.isSafeInteger(Number(report.campaign_id)) || Number(report.campaign_id)<=0 || !report.report_date}
       onClick={()=>window.confirm("Получить только отчёт расходов из подключённого кабинета? Реклама не изменяется и не запускается.") && submit("ad_budget_sync",{scope:"BUSINESS:",...report,campaign_id:Number(report.campaign_id)})}>Сверить расходы за выбранный день</button>
-    {Object.values(snapshot.provider_costs || {}).map(r=><p key={r.client_id+"-"+r.campaign_id+"-"+r.report_date}>{r.account_id} · Кампания {r.campaign_id} · {r.report_date} · {r.cost_micros} микроед. {r.currency} · Получено {r.observed_at}</p>)}
+    {Object.values(snapshot.provider_costs || {}).map(r=><p key={r.client_id+"-"+r.campaign_id+"-"+r.report_date}>{r.account_id} · Кампания {r.campaign_id} · {r.report_date} · {r.cost_micros} микроед. {r.currency} · Получено {r.observed_at} · {r.verification_contract === "direct_exact_clients_tsv_v1" ? "Строгое чтение источника" : "Историческое наблюдение, строгая проверка источника не доказана"}</p>)}
     {notice ? <p role="status">{notice}</p> : null}
     {Object.entries(snapshot.policies).map(([scope, p]) => <div key={scope}>
       <strong>{scope} · {p.currency} · {p.emergency_stop ? "СТОП" : "лимит задан"}</strong>
