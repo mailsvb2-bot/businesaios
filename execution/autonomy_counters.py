@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from shared.numbers import legacy_float as _safe_float
+from shared.types import utc_now as _utcnow
 
 CANON_AUTONOMY_COUNTERS = True
 _DEFAULT_RETENTION_HOURS = 24 * 7
@@ -28,10 +29,6 @@ def _safe_int(value: object, *, default: int = 0) -> int:
 
 def _text(value: object) -> str:
     return str(value or '').strip()
-
-
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _parse_dt(value: object) -> datetime | None:

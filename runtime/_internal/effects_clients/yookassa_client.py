@@ -98,9 +98,9 @@ def get_payment_status(*, external_payment_id: str, timeout_s: int = 20, transpo
 _PAYMENT_ID = re.compile(r"[A-Za-z0-9-]{1,128}")
 
 
-def _merchant() -> tuple[str, str, dict[str, str]]:
+def _merchant(expected_merchant_id: str | None = None) -> tuple[str, str, dict[str, str]]:
     merchant, secret, url = resolve_credentials()
-    if not merchant or not secret or url != "https://api.yookassa.ru":
+    if not merchant or not secret or url != "https://api.yookassa.ru" or (expected_merchant_id is not None and merchant != expected_merchant_id):
         raise RuntimeError("commercial_merchant_credentials_or_origin_invalid")
     token = base64.b64encode(f"{merchant}:{secret}".encode()).decode("ascii")
     return merchant, url, {"Authorization": "Basic " + token,
@@ -111,7 +111,7 @@ def _merchant() -> tuple[str, str, dict[str, str]]:
 def create_merchant_payment(*, amount_minor: int, currency: str, customer_id: str,
                             description: str, idempotency_key: str,
                             metadata: dict[str, Any],
-                            transport: HttpTransport | None = None) -> dict[str, Any]:
+                            transport: HttpTransport | None = None, expected_merchant_id: str | None = None) -> dict[str, Any]:
     if (type(amount_minor) is not int or amount_minor <= 0 or currency != "RUB"
             or not isinstance(metadata, dict)
             or not isinstance(idempotency_key, str)
@@ -120,7 +120,7 @@ def create_merchant_payment(*, amount_minor: int, currency: str, customer_id: st
     url = env_str("YOOKASSA_RETURN_URL", "").strip()
     if not url.startswith("https://") or "example.com" in url:
         raise RuntimeError("commercial_return_url_must_be_configured")
-    _, api, headers = _merchant()
+    _, api, headers = _merchant(expected_merchant_id)
     value = str((Decimal(amount_minor) / 100).quantize(Decimal("0.01")))
     response = http_json("POST", api + "/v3/payments", {
         "amount": {"value": value, "currency": "RUB"},
@@ -136,10 +136,10 @@ def create_merchant_payment(*, amount_minor: int, currency: str, customer_id: st
 
 
 def fetch_merchant_payment(payment_id: str, *,
-                           transport: HttpTransport | None = None) -> dict[str, Any]:
+                           transport: HttpTransport | None = None, expected_merchant_id: str | None = None) -> dict[str, Any]:
     if not isinstance(payment_id, str) or not _PAYMENT_ID.fullmatch(payment_id):
         raise ValueError("commercial_merchant_payment_id_invalid")
-    _, api, headers = _merchant()
+    _, api, headers = _merchant(expected_merchant_id)
     response = http_json("GET", api + "/v3/payments/" + payment_id,
                          None, headers=headers, timeout_s=20, transport=transport)
     if not isinstance(response, dict) or response.get("id") != payment_id:
@@ -148,11 +148,11 @@ def fetch_merchant_payment(payment_id: str, *,
 
 
 def fetch_merchant_refund(refund_id: str, *,
-                          transport: HttpTransport | None = None) -> dict[str, Any]:
+                          transport: HttpTransport | None = None, expected_merchant_id: str | None = None) -> dict[str, Any]:
     """Read refund from merchant API, never trust the webhook body as proof."""
     if not isinstance(refund_id, str) or not _PAYMENT_ID.fullmatch(refund_id):
         raise ValueError("commercial_merchant_refund_id_invalid")
-    _, api, headers = _merchant()
+    _, api, headers = _merchant(expected_merchant_id)
     response = http_json(
         "GET", api + "/v3/refunds/" + refund_id, None,
         headers=headers, timeout_s=20, transport=transport,

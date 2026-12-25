@@ -11,7 +11,6 @@ import pytest
 
 from billing.phase18_commercial_settlement import YooKassaCommercialAuthority
 
-
 _SCOPE = {"tenant_id": "tenant-a", "business_id": "business-a",
           "provider_name": "yookassa", "external_reference": "payment-1"}
 
@@ -29,7 +28,7 @@ def _authority(*, changes=None, checkout_changes=None):
         "metadata": {"tenant_id": "tenant-a", "business_id": "business-a",
                      "order_id": "order-1", "invoice_id": "invoice-1"},
         "amount": {"value": "890.00", "currency": "RUB"},
-        "status": "succeeded", "paid": True,
+        "status": "succeeded", "paid": True, "test": False, "recipient": {"account_id": "shop-1"},
         "captured_at": "2026-10-14T12:00:00Z",
     }
     for key, value in (changes or {}).items():
@@ -60,7 +59,7 @@ def _proof(authority):
 def test_exact_merchant_snapshot_is_verifiable_without_webhook_claim():
     authority, reads = _authority()
     proof = _proof(authority)
-    assert proof.status == "succeeded"
+    assert proof.status == "succeeded" and proof.live_merchant_verified is True
     assert proof.amount_minor == 89000
     assert proof.merchant_id == "shop-1"
     assert proof.external_reference == "payment-1"
@@ -108,6 +107,7 @@ def test_nonterminal_or_uncaptured_money_never_becomes_verified(changes):
 @pytest.mark.parametrize("checkout_changes", [
     {"external_reference": "other-payment"},
     {"provider_name": "other-provider"},
+    {"tenant_id": "tenant-b"}, {"business_id": "business-b"},
 ])
 def test_nonmatching_checkout_binding_blocks_merchant_read(checkout_changes):
     authority, reads = _authority(checkout_changes=checkout_changes)

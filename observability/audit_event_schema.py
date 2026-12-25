@@ -9,18 +9,14 @@ It must not become business-policy logic.
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from enum import Enum
 from typing import Any, Mapping
 
 from core.tenancy.normalization import require_tenant_id
-
+from shared.types import utc_now as utc_now
 
 CANON_AUDIT_EVENT_SCHEMA = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 class AuditSeverity(str, Enum):

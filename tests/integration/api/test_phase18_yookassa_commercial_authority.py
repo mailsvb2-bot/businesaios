@@ -19,6 +19,7 @@ class Merchant:
         self.created = 0
         self.snapshot = {
             "id": "payment-1", "status": "pending", "paid": False,
+            "test": False, "recipient": {"account_id": "merchant-prod"},
             "amount": {"value": "890.00", "currency": "RUB"},
             "confirmation": {"confirmation_url": "https://yookassa.ru/checkout/pay-1"},
             "metadata": {"tenant_id": "tenant-a", "business_id": "business-a", "order_id": "order-a",
@@ -146,3 +147,21 @@ def test_refunded_provider_payment_cannot_be_newly_settled(refunded):
             **SCOPE, provider_name="yookassa", external_reference="payment-1",
         )
         assert evidence.status == "refunded"
+
+
+@pytest.mark.parametrize("changes", [
+    {"test": True}, {"test": None}, {"test": 0}, {"recipient": None}, {"recipient": {"account_id": "wrong-shop"}},
+])
+def test_test_mode_or_foreign_recipient_cannot_create_checkout_or_admit_capture(changes):
+    merchant, owner, authority = setup()
+    merchant.snapshot.update(changes)
+    request = PaymentCheckoutRequest(tenant_id="tenant-a", amount_minor=89000, currency="RUB",
+        idempotency_key="new-test", customer_reference="customer-a",
+        metadata={k: v for k, v in merchant.snapshot["metadata"].items() if k != "tenant_id"})
+    with pytest.raises(ValueError, match="live_merchant_required"):
+        authority.create_checkout(request)
+    merchant.snapshot.update(status="succeeded", paid=True, captured_at="2026-10-13T12:00:00Z")
+    with pytest.raises(ValueError, match="live_merchant_required"):
+        authority.fetch_settlement_evidence(**SCOPE, provider_name="yookassa", external_reference="payment-1")
+    with pytest.raises(ValueError, match="live_merchant_required"):
+        authority.reversal_reader(**SCOPE, order_id="order-a", invoice_id="invoice-a")

@@ -10,7 +10,6 @@ Rules:
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping
 
@@ -20,13 +19,9 @@ from governance.control_plane_audit_log import GovernanceAuditEvent, GovernanceA
 from governance.persistence_codec import atomic_write_json, from_dataclass, read_json_or_default, to_jsonable
 from governance.persistence_paths import tenant_policy_override_store_path
 from governance.rbac_contract import Permission
-
+from shared.types import utc_now as _utc_now
 
 CANON_GOVERNANCE_TENANT_POLICY_OVERRIDES = True
-
-
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 _ALLOWED_ADDITIVE_PERMISSIONS = frozenset({

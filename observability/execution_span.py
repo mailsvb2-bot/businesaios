@@ -14,7 +14,7 @@ Evidence-only. Never owns business decisions.
 
 from contextlib import ExitStack
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Callable, Mapping
 
 from core.tenancy.normalization import require_tenant_id
@@ -25,14 +25,11 @@ from observability.distributed_trace_context import (
     trace_context_scope,
 )
 from observability.execution_trace_contract import ExecutionTraceEvent, TraceStage
-from runtime.observability.error_handling import swallow
 from runtime.observability import Span
+from runtime.observability.error_handling import swallow
+from shared.types import utc_now as _utc_now
 
 CANON_EXECUTION_SPAN = True
-
-
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _norm_text(value: object | None) -> str | None:

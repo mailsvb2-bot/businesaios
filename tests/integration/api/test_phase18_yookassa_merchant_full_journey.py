@@ -41,7 +41,8 @@ def test_merchant_read_drives_one_canonical_invoice_and_revokes_access_on_refund
         assert amount_minor == order.amount_minor and currency == "RUB"
         assert metadata["tenant_id"] == "tenant-a"
         snapshot.update({
-            "id": "merchant-payment-1", "status": "pending", "paid": False,
+            "id": "merchant-payment-1", "status": "pending", "paid": False, "test": False,
+            "recipient": {"account_id": "merchant-a"},
             "amount": {"value": "890.00", "currency": "RUB"},
             "confirmation": {"confirmation_url": "https://yookassa.ru/checkout/merchant-1"},
             "metadata": metadata,
@@ -141,7 +142,7 @@ def test_signed_refund_lifetime_readback_requires_complete_exact_durable_provide
     calls, snapshot, refunds = [], {}, {}
     def create(**request):
         calls.append("create-fixture")
-        snapshot.update(id="payment-1", status="pending", paid=False,
+        snapshot.update(id="payment-1", status="pending", paid=False, test=False, recipient={"account_id": "merchant-a"},
             amount={"value": "890.00", "currency": "RUB"}, metadata=request["metadata"],
             confirmation={"confirmation_url": "https://sandbox.example/fixture"})
         return dict(snapshot)
@@ -216,10 +217,10 @@ def test_signed_refund_lifetime_readback_requires_complete_exact_durable_provide
             assert readback()["refund_observation_status"] == "refund_pending"
             refunds["refund-2"]["status"] = "succeeded"
             snapshot["test"] = True
-            assert readback()["refund_observation_status"] == "live_merchant_payment_not_proven"
+            assert client.post(endpoint, headers=headers, json={}).status_code == 409
             snapshot["test"] = False
             snapshot["recipient"] = {"account_id": "foreign"}
-            assert readback()["verified_refunded_minor"] is None
+            assert client.post(endpoint, headers=headers, json={}).status_code == 409
             snapshot["recipient"] = {"account_id": "merchant-a"}
             snapshot["refunded_amount"]["value"] = "150.001"
             with pytest.raises(RuntimeError, match="refund_amount_invalid"):
@@ -264,3 +265,138 @@ def test_signed_refund_lifetime_readback_requires_complete_exact_durable_provide
         duplicate_read = client.post(endpoint, headers=headers, json={}).json()
         assert duplicate_read["refund_observation_status"] == "refund_records_invalid"
         assert duplicate_read["verified_refunded_minor"] is None and duplicate_read["verified_net_minor"] is None
+
+
+def test_legacy_mode_unknown_not_counted_until_exact_live_same_payment_observation(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    from application.organization.registry import OrganizationRegistry
+    from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+    from tests.integration.api.test_phase18_paid_program_commercial_journey import commercial_app
+    from tests.integration.api.test_phase18_stars_dual_commercial_journey import _environment
+    from tests.integration.api.test_phase18_webinar_participant_journey import owner_access
+
+    monkeypatch.setenv("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", "1")
+    store = SqliteEventStore(str(tmp_path / "events.sqlite"))
+    claims = SQLiteIdempotencyStore(tmp_path / "claims.sqlite")
+    snapshot, calls, revoke_during_read = {}, [], [False]
+    def create(**req):
+        calls.append(("create-fixture", req["idempotency_key"]))
+        snapshot.update(id="legacy-payment", status="pending", paid=False,
+            test=snapshot.get("test", True), recipient={"account_id": "live-shop"},
+            amount={"value": "890.00", "currency": "RUB"}, metadata=req["metadata"],
+            confirmation={"confirmation_url": "https://sandbox.example/fixture"})
+        return dict(snapshot)
+    def read(payment_id):
+        calls.append(("read", payment_id))
+        if revoke_during_read[0]:
+            revoke_during_read[0] = False
+            owner_access(store, "tenant-a", "business-a", False)
+        return dict(snapshot)
+
+    with store:
+        scope, _, _, purchases, program = _environment(events=store, claims=claims)
+        order = purchases.prepare_purchase(**scope, lead_id="lead-a", customer_id="customer-a", program_id=program["id"],
+                                          offer_id="course", idempotency_key="legacy-buyer")
+        bundle = build_yookassa_commercial_bundle(purchases=purchases, event_store=store,
+            idempotency_store=claims, merchant_id="live-shop", sealed_create_payment=create, sealed_fetch_payment=read)
+        for business, actor in (("business-a", "owner-a"), ("business-b", "owner-b")):
+            OrganizationRegistry(event_store=store, idempotency_store=claims).create(
+                tenant_id="tenant-a", business_id=business, organization_id=business,
+                name=business, idempotency_key="org-" + business)
+            owner_access(store, "tenant-a", business, True, actor=actor)
+        e = SimpleNamespace(events=store, purchases=purchases, programs=purchases.programs, checkout=bundle.checkout,
+                            paid_access=bundle.paid_access, settlement=bundle.settlement)
+        app, owner, alien = commercial_app(tmp_path, e, strict=True)
+        headers, other = {"X-API-Key": owner}, {"X-API-Key": alien}
+        endpoint = "/business-workspace/commercial/orders/" + order.order_id
+        report_path = "/business-workspace/commercial/funnel-metrics"
+        with TestClient(app, base_url="https://testserver") as client:
+            response = client.post(endpoint + "/checkout", headers=headers)
+            assert response.status_code == 409 and response.json()["detail"] == "commercial_yookassa_live_merchant_required"
+            assert bundle.checkout._saved(**scope, order_id=order.order_id) is None
+            snapshot["test"] = False
+            assert client.post(endpoint + "/checkout", headers=headers).status_code == 200
+            assert calls[0][1] == calls[1][1]  # no new checkout identity after rejected provider response
+            snapshot.update(status="succeeded", paid=True, captured_at="2026-10-13T12:00:00Z", test=True)
+            assert client.post(endpoint + "/reconcile", headers=headers, json={}).status_code == 409
+            assert purchases.invoices.get(**scope, invoice_id=order.invoice_id).paid_minor == 0
+            # Reconstruct a real legacy canonical capture with absent mode only.
+            payment_id = "yookassa:payment:legacy-payment"
+            digest = sha256(b"live-shop").hexdigest()
+            purchases.invoices.record_payment(**scope, invoice_id=order.invoice_id, amount_minor=89000,
+                idempotency_key="legacy-original", event_metadata={"evidence_ids": (payment_id,),
+                "provenance": {"authority": "verified_psp", "provider": "yookassa", "merchant_digest": digest,
+                               "external_reference_digest": sha256(b"legacy-payment").hexdigest()}})
+            # Legacy evidence alone cannot create a new live entitlement.
+            import pytest
+            with pytest.raises(ValueError, match="live_merchant_required"):
+                bundle.paid_access.require_access(**scope, customer_id="customer-a", program_id=program["id"])
+            unknown = client.get(report_path, headers=headers).json()
+            assert unknown["verified_gross_captured_minor_by_currency"] == {}
+            assert unknown["legacy_payment_provenance_unknown_minor_by_currency"] == {"RUB": 89000}
+            assert unknown["currently_eligible_order_count"] == 0
+            assert unknown["current_legacy_eligible_minor_by_currency"] == {}
+            snapshot["test"] = False
+            assert bundle.paid_access.require_access(**scope, customer_id="customer-a", program_id=program["id"])
+            before = client.get(report_path, headers=headers).json()
+            assert before["verified_gross_captured_minor_by_currency"] == {}
+            assert before["legacy_payment_provenance_unknown_minor_by_currency"] == {"RUB": 89000}
+            assert before["legacy_payment_provenance_unknown_order_count"] == 1
+            assert before["currently_eligible_order_count"] == 1
+            assert before["current_eligible_minor_by_currency"] == {}
+            assert before["current_legacy_eligible_minor_by_currency"] == {"RUB": 89000}
+            paid = purchases.invoices.get(**scope, invoice_id=order.invoice_id)
+            before_events = list(store.iter_events(tenant_id="tenant-a", start_ms=0))
+            # Foreign owner cannot request observation or discover evidence.
+            earlier = list(calls)
+            assert client.post(endpoint + "/reconcile", headers=other, json={}).status_code == 404
+            assert calls == earlier
+            assert client.get(report_path, headers=other).json()["legacy_payment_provenance_unknown_minor_by_currency"] == {}
+            assert client.post(endpoint + "/reconcile", headers=headers, json={"live_merchant_verified": True}).status_code == 422
+            revoke_during_read[0] = True
+            assert client.post(endpoint + "/reconcile", headers=headers, json={}).status_code == 403
+            assert not any((event.get("payload") or {}).get("fact_type") == "invoice.live_merchant_verified"
+                           for event in store.iter_events(tenant_id="tenant-a", start_ms=0))
+            owner_access(store, "tenant-a", "business-a", True)
+            before_events = list(store.iter_events(tenant_id="tenant-a", start_ms=0))
+            receipt = client.post(endpoint + "/reconcile", headers=headers, json={})
+            assert receipt.status_code == 200, receipt.text
+            assert receipt.json()["provider_verified"] and receipt.json()["evidence_id"] == payment_id
+            assert client.post(endpoint + "/reconcile", headers=headers, json={}).json() == receipt.json()
+            # Freeze only request observation clock; exact full-response replay assertion remains.
+            import time
+
+            from adapters.api.fastapi import business_workspace_commercial_routes as routes
+            instant = time.time_ns()
+            monkeypatch.setattr(routes, "time", SimpleNamespace(time_ns=lambda: instant))
+            after = client.get(report_path, headers=headers).json()
+            assert after["verified_gross_captured_minor_by_currency"] == {"RUB": 89000}
+            assert after["current_eligible_minor_by_currency"] == {"RUB": 89000}
+            assert after["current_legacy_eligible_minor_by_currency"] == {}
+            assert after["legacy_payment_provenance_unknown_minor_by_currency"] == {}
+            assert after["currently_eligible_order_count"] == 1
+            assert purchases.invoices.get(**scope, invoice_id=order.invoice_id) == paid
+        durable = list(store.iter_events(tenant_id="tenant-a", start_ms=0))
+        assert len(durable) == len(before_events) + 1
+        assert all(event in durable for event in before_events)
+        observations = [event for event in durable if (event.get("payload") or {}).get("fact_type") == "invoice.live_merchant_verified"]
+        assert len(observations) == 1 and observations[0]["source"] == "invoice_registry"
+        assert sum((event.get("payload") or {}).get("fact_type") == "invoice.payment_recorded" for event in durable) == 1
+    with store, TestClient(app, base_url="https://testserver") as client:
+        assert client.get(report_path, headers=headers).json() == after
+        assert client.post(endpoint + "/reconcile", headers=headers, json={}).json() == receipt.json()
+        assert list(store.iter_events(tenant_id="tenant-a", start_ms=0)) == durable
+        # A normal lifecycle transition remains compatible with observation-only facts.
+        closed = purchases.invoices.credit(**scope, invoice_id=order.invoice_id, idempotency_key="late-credit")
+        assert closed.status.value == "credited" and closed.paid_minor == 89000
+        assert client.get(report_path, headers=headers).json()["verified_gross_captured_minor_by_currency"] == {"RUB": 89000}
+        assert not bundle.paid_access.require_access(**scope, customer_id="customer-a", program_id=program["id"])
+        owner_access(store, "tenant-a", "business-a", False)
+        earlier = list(calls)
+        assert client.post(endpoint + "/reconcile", headers=headers, json={}).status_code == 403
+        assert calls == earlier

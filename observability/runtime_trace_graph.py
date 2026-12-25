@@ -9,17 +9,19 @@ Never becomes a planner.
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Iterable, Mapping, Sequence
+from datetime import datetime
+from typing import Any, Iterable, Mapping
 
 from core.tenancy.normalization import require_tenant_id
-from observability.execution_trace_contract import DecisionTraceEvent, ExecutionTraceEvent, RuntimeEffectTraceEvent, TraceStage
+from observability.execution_trace_contract import (
+    DecisionTraceEvent,
+    ExecutionTraceEvent,
+    RuntimeEffectTraceEvent,
+    TraceStage,
+)
+from shared.types import utc_now as _utc_now
 
 CANON_RUNTIME_TRACE_GRAPH = True
-
-
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _norm_text(value: object | None) -> str | None:

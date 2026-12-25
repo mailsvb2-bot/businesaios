@@ -2,11 +2,8 @@ from __future__ import annotations
 
 CANON_COMPAT_SHIM = True
 
-from runtime.service_names import RuntimeServiceName
-
-import os
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any, Mapping
@@ -14,16 +11,19 @@ from typing import Any, Mapping
 from boot.bootstrap_config_surface import BootstrapConfigSurface
 from core.tenancy.normalization import require_tenant_id
 from governance.persistence_codec import atomic_write_json, read_json_or_default, to_jsonable
-from observability.audit_storage_policy import AuditStoragePolicy, build_default_audit_storage_policy, rotate_audit_file, serialize_records_payload, audit_segment_paths
-from observability.storage_coordination import advisory_file_lock
+from observability.audit_storage_policy import (
+    AuditStoragePolicy,
+    audit_segment_paths,
+    build_default_audit_storage_policy,
+    rotate_audit_file,
+    serialize_records_payload,
+)
 from observability.observability_store_paths import incident_signal_path
-
+from observability.storage_coordination import advisory_file_lock
+from runtime.service_names import RuntimeServiceName as RuntimeServiceName
+from shared.types import utc_now as utc_now
 
 CANON_INCIDENT_SIGNAL_STORE = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 class IncidentStatus(str, Enum):

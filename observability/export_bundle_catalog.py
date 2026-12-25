@@ -3,19 +3,15 @@ from __future__ import annotations
 CANON_COMPAT_SHIM = True
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
 from governance.persistence_codec import atomic_write_json, read_json_or_default
-from observability.storage_coordination import advisory_file_lock
 from observability.observability_bundle_policy import payload_sha256
+from observability.storage_coordination import advisory_file_lock
+from shared.types import utc_now_iso as utc_now_iso
 
 CANON_EXPORT_BUNDLE_CATALOG = True
-
-
-def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 @dataclass(frozen=True)

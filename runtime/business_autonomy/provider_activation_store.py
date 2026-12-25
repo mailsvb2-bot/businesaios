@@ -11,14 +11,11 @@ from contracts.event_store import canonical_business_event_contract
 from core.events.event_types import PROVIDER_CREATED, PROVIDER_UPDATED
 from core.tenancy.normalization import require_tenant_id
 from runtime.business_autonomy.distributed_state import FileDistributedDocumentStore
+from shared.types import utc_now_iso as _now
 
 CANON_PROVIDER_ACTIVATION_STORE = True
 CANON_PROVIDER_EVENT_SPINE_PROJECTION = True
 _PROVIDER_EVENT_NAMESPACE = UUID("7ca7175a-e7f8-4f56-87ce-852311519718")
-
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _epoch_ms(value: str) -> int:

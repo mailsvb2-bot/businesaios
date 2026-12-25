@@ -144,7 +144,8 @@ def test_two_providers_keep_one_invoice_owner_and_strict_provider_scope():
 
     def create_yookassa(**kwargs):
         payment.update({
-            "id": "rub-payment-1", "status": "pending", "paid": False,
+            "id": "rub-payment-1", "status": "pending", "paid": False, "test": False,
+            "recipient": {"account_id": "rub-shop"},
             "amount": {"value": "890.00", "currency": "RUB"},
             "confirmation": {"confirmation_url": "https://yookassa.ru/checkout/rub"},
             "metadata": kwargs["metadata"],
@@ -246,7 +247,8 @@ def test_sealed_executor_merchant_assembly_keeps_actual_transport_and_single_pur
             assert headers["Authorization"].startswith("Basic ") and headers["Idempotence-Key"]
             assert data["amount"] == {"value": "890.00", "currency": "RUB"}
             self.payment = {
-                "id": "fixture-payment", "status": "pending", "paid": False,
+                "id": "fixture-payment", "status": "pending", "paid": False, "test": False,
+                "recipient": {"account_id": "fixture-shop"},
                 "amount": data["amount"], "metadata": data["metadata"],
                 "confirmation": {"confirmation_url": "https://yookassa.ru/checkout/fixture"},
             }
@@ -302,6 +304,12 @@ def test_sealed_executor_merchant_assembly_keeps_actual_transport_and_single_pur
     assert transport.calls.count(("GET", "https://api.yookassa.ru/v3/refunds/refund-1")) == 1
     assert not any(method == "POST" and "/v3/refunds" in url for method, url in transport.calls)
 
+    prior = list(transport.calls)
+    monkeypatch.setenv("YOOKASSA_SHOP_ID", "different-shop")
+    with pytest.raises(RuntimeError, match="credentials_or_origin_invalid"):
+        bound.settlement.reconcile(**scope, order_id=order.order_id)
+    assert transport.calls == prior
+    monkeypatch.setenv("YOOKASSA_SHOP_ID", "fixture-shop")
     monkeypatch.setenv("YOOKASSA_SECRET_KEY", "")
     prior = list(transport.calls)
     with pytest.raises(RuntimeError, match="commercial_merchant_configuration_missing"):

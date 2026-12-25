@@ -18,7 +18,7 @@ from application.commerce.phase18_commercial_order import (
 CANON_PHASE18_PAID_PROGRAM_ACCESS_PROJECTION = True
 
 
-def _checkout_payment_proof(invoices, saved, *, tenant_id, business_id, order_id, invoice_id, amount_minor, currency, include_credited=True):
+def _checkout_payment_proof(invoices, saved, *, tenant_id, business_id, order_id, invoice_id, amount_minor, currency, include_credited=True, require_live_merchant=False):
     if saved is None:
         return None
     if (saved.tenant_id, saved.business_id, saved.order_id, saved.invoice_id, saved.amount_minor, saved.currency) != (
@@ -27,7 +27,7 @@ def _checkout_payment_proof(invoices, saved, *, tenant_id, business_id, order_id
         raise RuntimeError("commercial_checkout_invoice_provenance_invalid")
     return invoices.verified_commercial_payment_proof(
         tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
-        provider_name=saved.provider_name, external_reference=saved.external_reference, include_credited=include_credited)
+        provider_name=saved.provider_name, external_reference=saved.external_reference, include_credited=include_credited, require_live_merchant=require_live_merchant)
 
 
 def customer_order_page(purchases, checkout, paid_access, *, tenant_id, business_id, customer_id, page, size):
@@ -64,7 +64,12 @@ def commercial_payment_projection(*, invoices, checkouts, paid_access, order, in
     verified = proof is not None
     eligible, reason = False, "payment_authority_unconfigured" if paid_access is None else "psp_not_verified"
     if verified and paid_access is not None:
-        ready = paid_access.order_readiness(**scope)
+        try:
+            ready = paid_access.order_readiness(**scope)
+        except ValueError as exc:
+            if str(exc) != "commercial_yookassa_live_merchant_required":
+                raise
+            return saved is not None, verified, False, str(exc), proof[1] if proof else None
         if (ready.order_id, ready.invoice_id) != (order.order_id, invoice.invoice_id):
             raise RuntimeError("commercial_order_payment_readiness_scope_mismatch")
         eligible, reason = ready.eligible is True and ready.invoice_paid is True and ready.external_payment_verified is True, ready.reason
@@ -111,7 +116,7 @@ class CanonicalPaidProgramAccess:
         saved = self._checkouts._saved(**scope)
         ready = self.order_readiness(**scope)
         payment_proof = _checkout_payment_proof(self._purchases.invoices, saved, **scope, invoice_id=ready.invoice_id,
-                                               amount_minor=link["amount_minor"], currency=link["currency"])
+                                               amount_minor=link["amount_minor"], currency=link["currency"], require_live_merchant=True)
         payment = payment_proof[0] if payment_proof else None
         receipt = link.get("fulfilment_evidence") or {}
         outcome = bound_fulfilment_receipt(

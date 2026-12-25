@@ -6,17 +6,21 @@ import json
 import os
 import tempfile
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping
 
 from boot.bootstrap_config_surface import BootstrapConfigSurface
 from core.tenancy.normalization import require_tenant_id
-from observability.audit_storage_policy import AuditStoragePolicy, build_default_audit_storage_policy, rotate_audit_file, serialize_records_payload
-from observability.storage_coordination import advisory_file_lock
+from observability.audit_storage_policy import (
+    AuditStoragePolicy,
+    build_default_audit_storage_policy,
+    rotate_audit_file,
+    serialize_records_payload,
+)
 from observability.observability_store_paths import action_audit_path
+from observability.storage_coordination import advisory_file_lock
 from shared.types import ensure_jsonable
-
+from shared.types import utc_now_iso as utc_now_iso
 
 CANON_ACTION_AUDIT_LOG = True
 
@@ -39,10 +43,6 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     finally:
         if os.path.exists(temp_name):
             os.unlink(temp_name)
-
-
-def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 @dataclass

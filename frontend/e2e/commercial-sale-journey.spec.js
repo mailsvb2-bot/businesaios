@@ -180,15 +180,19 @@ async function exerciseSale(page, info, finalApproval) {
         draftRows.map(row => ({...row, hypothesis: "Другая гипотеза при том же ID"})) : draftRows});
     if (path.endsWith("/funnel-metrics") && req.method() === "GET")
       return json(route, { tenant_id: owner.tenant_id, business_id: metricsForeign ? "foreign" : owner.business_id,
-        lead_count: 1, order_count: created.length, externally_verified_order_count: providerSettled ? 1 : 0,
+        lead_count: 1, order_count: created.length, externally_verified_order_count: providerSettled && created[0]?.strict_capture_verified !== false ? 1 : 0,
+        legacy_payment_provenance_unknown_order_count: providerSettled && created[0]?.strict_capture_verified === false ? 1 : 0,
+        legacy_payment_provenance_unknown_minor_by_currency: providerSettled && created[0]?.strict_capture_verified === false ? {RUB: offer.amount_minor} : {},
+        current_legacy_eligible_minor_by_currency: {},
+        first_party_attribution: {owner_recorded_only: true, money: [], funnels: []},
         currently_eligible_order_count: providerSettled && !providerRefunded ? 1 : 0,
-        verified_gross_captured_minor_by_currency: providerSettled ? {RUB: offer.amount_minor} : {},
+        verified_gross_captured_minor_by_currency: providerSettled && created[0]?.strict_capture_verified !== false ? {RUB: offer.amount_minor} : {},
         current_eligible_minor_by_currency: providerSettled && !providerRefunded ? {RUB: offer.amount_minor} : {},
         overdue_followup_by_stage: {new: 1}, priority_review_stages: ["new"], net_revenue_not_computed: true,
         order_review_by_blocker: reviewMalformed ? {payment_pending: {order_ids: ["impossible-order"], verified_minor_by_currency: {}}}
           : created.length && (!providerSettled || providerRefunded) ? {
               [providerRefunded ? "payment_reversed_or_disputed" : "payment_pending"]: {
-                order_ids: [created[0].order_id], verified_minor_by_currency: providerRefunded ? {RUB: offer.amount_minor} : {}
+                order_ids: [created[0].order_id], verified_minor_by_currency: providerRefunded && created[0]?.strict_capture_verified !== false ? {RUB: offer.amount_minor} : {}
               }
             } : {},
         buyer_qualification: { basis: "canonical_lead_verified_capture_30d", horizon_days: 30, proof_available: true, channels: [
@@ -271,6 +275,7 @@ async function exerciseSale(page, info, finalApproval) {
       if (providerSettled) {
         Object.assign(created[0], {
           invoice_status: providerCredited ? "credited" : "paid", paid_minor: offer.amount_minor, provider_verified: true,
+          strict_capture_verified: providerRefundVerified || created[0].strict_capture_verified,
           current_payment_eligible: !providerRefunded && !providerCredited,
           payment_readiness_reason: providerCredited ? "invoice_not_paid" : providerRefunded ? "payment_reversed_or_disputed" : "ready_for_governed_execution"
         });
@@ -559,6 +564,12 @@ async function exerciseSale(page, info, finalApproval) {
   await expect(panel.getByRole("status")).toContainText("Размер возврата и чистая выручка не подтверждены");
   await expect(panel.getByText(/Оплата подтверждена, возврат не обнаружен/)).toHaveCount(0);
   expect(reconcileAttempts).toBe(4);
+  created[0].strict_capture_verified = false;
+  await panel.getByRole("button", { name: "Проверить атрибуцию и экономику" }).click();
+  await expect(panel.getByText(/Режим исторической оплаты не установлен:/)).toBeVisible();
+  await expect(panel.getByText(/Исторически получено:/)).toHaveCount(0);
+  await panel.getByRole("button", { name: "Обновить" }).click();
+  await expect(panel.getByText(/Историческая оплата; требуется сверка боевого режима PSP/)).toBeVisible();
   providerRefundVerified = true;
   await panel.getByRole("button", { name: "Сверить платёж с PSP" }).click();
   await expect(panel.getByRole("status")).toContainText("Подтверждённые возвраты по этому платежу");
@@ -566,6 +577,9 @@ async function exerciseSale(page, info, finalApproval) {
   await expect(panel.getByRole("status")).toContainText("Без учёта комиссий и иных расходов");
   await expect(panel.getByRole("status")).not.toContainText("Размер возврата и чистая выручка не подтверждены");
   expect(reconcileAttempts).toBe(5);
+  await panel.getByRole("button", { name: "Проверить атрибуцию и экономику" }).click();
+  await expect(panel.getByText(/Исторически получено:/)).toBeVisible();
+  await expect(panel.getByText(/Режим исторической оплаты не установлен:/)).toHaveCount(0);
   expect(checkoutAttempts).toBe(2);
   expect(capturedAuthorization).toBeGreaterThan(0);
   const leaked = await page.evaluate(() =>

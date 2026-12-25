@@ -25,16 +25,11 @@ from execution.verification.verification_contract import (
 )
 from execution.verification.verification_timeout_policy import VerificationTimeoutPolicy, VerificationTimeoutState
 from shared.numbers import legacy_float as _safe_float
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_VERIFICATION_ENGINE = True
 
-def _text(value: object) -> str:
-    return str(value or "").strip()
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 def _unique_refs(evidence: Iterable[EvidenceItem]) -> tuple[str, ...]:
     seen: set[str] = set()

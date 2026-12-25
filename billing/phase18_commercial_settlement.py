@@ -33,6 +33,7 @@ class ProviderSettlementEvidence:
     amount_minor: int
     status: str
     evidence_id: str
+    live_merchant_verified: bool = False
     verified_refunded_minor: int | None = None
     refund_evidence_ids: tuple[str, ...] = ()
     refund_observed_at: str | None = None
@@ -86,7 +87,7 @@ class CommercialSettlementReconciler:
         return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
     def reconcile(self, *, tenant_id: str, business_id: str,
-                  order_id: str) -> CommercialSettlementOutcome:
+                  order_id: str, scope_check: Callable[[], object] = lambda: None) -> CommercialSettlementOutcome:
         order, link = self._purchases._read(
             tenant_id=tenant_id, business_id=business_id, order_id=order_id,
         )
@@ -122,10 +123,12 @@ class CommercialSettlementReconciler:
             proof.order_id, proof.invoice_id, proof.tenant_id, proof.business_id,
             proof.currency, proof.amount_minor,
         )
-        if (received != expected or type(proof.amount_minor) is not int
+        if (received != expected or (proof.provider_name == "yookassa" and proof.live_merchant_verified is not True)
+                or type(proof.amount_minor) is not int
                 or proof.amount_minor <= 0 or not proof.evidence_id
                 or len(proof.evidence_id) > 256):
             raise RuntimeError("commercial_settlement_provider_provenance_invalid")
+        scope_check()
         def result(row, *, verified: bool) -> CommercialSettlementOutcome:
             refunded = proof.verified_refunded_minor if verified else None
             if refunded is not None and (type(refunded) is not int or not 0 <= refunded <= row.total_minor
@@ -154,6 +157,11 @@ class CommercialSettlementReconciler:
             if recorded != proof.evidence_id:
                 label = "refunded" if proof.status == "refunded" else "paid"
                 raise RuntimeError(f"commercial_settlement_{label}_without_matching_proof")
+            if proof.provider_name == "yookassa":
+                self._purchases.invoices.record_live_merchant_verification(
+                    tenant_id=tenant_id, business_id=business_id, invoice_id=invoice.invoice_id,
+                    external_reference=proof.external_reference, merchant_digest=self._hash(proof.merchant_id),
+                    evidence_id=proof.evidence_id)
             return result(invoice, verified=True)
         if proof.status != "succeeded":
             return result(invoice, verified=False)
@@ -179,7 +187,7 @@ class CommercialSettlementReconciler:
                 "provenance": {
                     "authority": "verified_psp",
                     "provider": proof.provider_name,
-                    "merchant_digest": self._hash(proof.merchant_id),
+                    "merchant_digest": self._hash(proof.merchant_id), "live_merchant_verified": proof.live_merchant_verified,
                     "external_reference_digest": self._hash(proof.external_reference),
                 },
             },
@@ -241,6 +249,10 @@ class YooKassaCommercialAuthority:
         if not callable(self.create_payment) or not callable(self.fetch_payment):
             raise TypeError("commercial_yookassa_sealed_effects_required")
 
+    def _require_live_merchant(self, snapshot):
+        if snapshot.get("test") is not False or not isinstance(snapshot.get("recipient"), dict) or snapshot["recipient"].get("account_id") != self.merchant_id:
+            raise ValueError("commercial_yookassa_live_merchant_required")
+
     def create_checkout(self, request: PaymentCheckoutRequest) -> PaymentCheckoutSession:
         req = request.normalized_copy()
         if req.currency != "RUB":
@@ -254,6 +266,7 @@ class YooKassaCommercialAuthority:
             customer_id=req.customer_reference, description=req.description,
             idempotency_key=req.idempotency_key, metadata=metadata,
         ))
+        self._require_live_merchant(payment)
         if (payment.get("status") != "pending" or payment.get("paid") is not False
                 or not isinstance(payment.get("id"), str) or not payment["id"]
                 or _minor(_mapping(payment.get("amount")).get("value")) != req.amount_minor
@@ -274,6 +287,7 @@ class YooKassaCommercialAuthority:
         if provider_name != "yookassa" or currency != "RUB":
             raise RuntimeError("commercial_yookassa_provider_mismatch")
         snapshot = _mapping(self.fetch_payment(external_reference))
+        self._require_live_merchant(snapshot)
         expected_meta = dict(
             tenant_id=tenant_id, business_id=business_id,
             order_id=order_id, invoice_id=invoice_id,
@@ -323,7 +337,8 @@ class YooKassaCommercialAuthority:
             tenant_id=tenant_id, business_id=business_id,
             provider_name=provider_name, external_reference=external_reference,
         )
-        if checkout is None or checkout.provider_name != provider_name or checkout.external_reference != external_reference:
+        if (checkout is None or (checkout.tenant_id, checkout.business_id) != (tenant_id, business_id)
+                or checkout.provider_name != provider_name or checkout.external_reference != external_reference):
             raise RuntimeError("commercial_yookassa_checkout_not_bound")
         snapshot = self._verified_snapshot(
             tenant_id=tenant_id, business_id=business_id,
@@ -355,16 +370,14 @@ class YooKassaCommercialAuthority:
             and bool(snapshot.get("captured_at"))
         )
         refunded_after_capture = confirmed and aggregate is not None and aggregate > 0
-        observation = {"refund_observation_status": "live_merchant_payment_not_proven"}
-        if confirmed and snapshot.get("test") is False and isinstance(snapshot.get("recipient"), dict) and snapshot["recipient"].get("account_id") == self.merchant_id:
-            observation = self._refund_observation(checkout, aggregate, observed_at)
+        observation = self._refund_observation(checkout, aggregate, observed_at) if confirmed else {}
         return ProviderSettlementEvidence(
             provider_name="yookassa", merchant_id=self.merchant_id,
             external_reference=external_reference, order_id=checkout.order_id,
             invoice_id=checkout.invoice_id, tenant_id=tenant_id, business_id=business_id,
             currency=checkout.currency, amount_minor=checkout.amount_minor,
             status="refunded" if refunded_after_capture else "succeeded" if confirmed else "pending",
-            evidence_id="yookassa:payment:" + external_reference, **observation,
+            evidence_id="yookassa:payment:" + external_reference, live_merchant_verified=True, **observation,
         )
 
     def reversal_reader(self, *, tenant_id: str, business_id: str,
@@ -373,7 +386,8 @@ class YooKassaCommercialAuthority:
             tenant_id=tenant_id, business_id=business_id,
             order_id=order_id, invoice_id=invoice_id,
         )
-        if checkout is None or checkout.order_id != order_id or checkout.invoice_id != invoice_id:
+        if (checkout is None or (checkout.tenant_id, checkout.business_id) != (tenant_id, business_id)
+                or checkout.order_id != order_id or checkout.invoice_id != invoice_id):
             raise RuntimeError("commercial_yookassa_reversal_checkout_missing")
         snapshot = self._verified_snapshot(
             tenant_id=tenant_id, business_id=business_id,

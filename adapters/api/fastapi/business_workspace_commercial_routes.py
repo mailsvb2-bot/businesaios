@@ -56,7 +56,7 @@ def qualification_history(purchases, checkout, paid_access, tenant, business, *,
         leads = purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
     if orders is None:
         orders = _commercial_order_rows(purchases, tenant, business, checkout=checkout, paid_access=paid_access)
-    return buyer_qualification_history(leads, orders, now_ms=now_ms if now_ms is not None else time.time_ns() // 1_000_000,
+    return buyer_qualification_history(leads, [{**o, "provider_verified": o["strict_capture_verified"]} for o in orders], now_ms=now_ms if now_ms is not None else time.time_ns() // 1_000_000,
         proof_available=checkout is not None, scope={"tenant_id": tenant, "business_id": business})
 
 
@@ -67,8 +67,10 @@ def qualification_draft_current(purchases, checkout, tenant, business, payload):
 
 
 def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, scene_agent=None, event_store=None, paid_access=None, visual_asset_reader=None):
-    def scope(request):
-        _, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
+    def scope(request, *, current_owner=False):
+        principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
+        if current_owner and event_store is not None:
+            require_current_owner(principal, tenant, business)
         return tenant, business
 
     def require_current_owner(principal, tenant, business):
@@ -361,8 +363,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                     due[stage] = due.get(stage, 0) + 1
         orders = _commercial_order_rows(purchases, tenant, business, checkout=checkout, paid_access=paid_access)
         verified = {order["invoice_id"]: order for order in orders if order["provider_verified"]}.values()
-        gross: dict[str, int] = {}
-        eligible: dict[str, int] = {}
+        gross, legacy, eligible, legacy_eligible = {}, {}, {}, {}
         review: dict[str, dict] = {}
         for order in orders:
             if order["current_payment_eligible"]:
@@ -375,14 +376,15 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 reason = order["payment_readiness_reason"]
             group = review.setdefault(reason, {"order_ids": [], "verified_minor_by_currency": {}})
             group["order_ids"].append(order["order_id"])
-            if order["provider_verified"]:
+            if order["strict_capture_verified"]:
                 totals, currency = group["verified_minor_by_currency"], order["currency"]
                 totals[currency] = totals.get(currency, 0) + order["paid_minor"]
         for order in verified:
             currency = order["currency"]
-            gross[currency] = gross.get(currency, 0) + order["paid_minor"]
+            bucket, active = (gross, eligible) if order["strict_capture_verified"] else (legacy, legacy_eligible)
+            bucket[currency] = bucket.get(currency, 0) + order["paid_minor"]
             if order["current_payment_eligible"]:
-                eligible[currency] = eligible.get(currency, 0) + order["paid_minor"]
+                active[currency] = active.get(currency, 0) + order["paid_minor"]
         first_party = advertising_reconciliation = None
         if event_store is not None:
             from application.business_flows import ad_spend_guard, projection, promotion_attribution, promotions
@@ -407,10 +409,12 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             "stages": statuses, "observed_at_ms": now_ms,
             "buyer_qualification": qualification_history(purchases, checkout, paid_access, tenant, business, now_ms=now_ms, leads=leads, orders=orders),
             "overdue_followup_by_stage": due, "priority_review_stages": sorted(k for k, v in due.items() if v == max(due.values())),
-            "current_eligible_minor_by_currency": eligible,
+            "current_eligible_minor_by_currency": eligible, "current_legacy_eligible_minor_by_currency": legacy_eligible,
             "order_review_by_blocker": review,
             "order_count": len(orders),
-            "externally_verified_order_count": len(verified),
+            "externally_verified_order_count": sum(row["strict_capture_verified"] for row in verified),
+            "legacy_payment_provenance_unknown_order_count": sum(not row["strict_capture_verified"] for row in verified),
+            "legacy_payment_provenance_unknown_minor_by_currency": legacy,
             "verified_gross_captured_minor_by_currency": gross,
             "currently_eligible_order_count": sum(order["current_payment_eligible"] for order in orders),
             "net_revenue_not_computed": True,
@@ -594,7 +598,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     @router.post("/business-workspace/commercial/orders/{order_id}/reconcile", tags=["business-workspace"])
     async def reconcile_verified_payment(order_id: str, request: Request):
-        tenant, business = scope(request)
+        tenant, business = scope(request, current_owner=True)
         if settlement is None:
             raise HTTPException(status_code=503, detail="commercial_settlement_authority_unconfigured")
         body = await json_body(request)
@@ -604,7 +608,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             # The server-held verifier fetches authoritative PSP evidence;
             # client-supplied status, money or evidence can never create revenue.
             receipt = settlement.reconcile(
-                tenant_id=tenant, business_id=business, order_id=order_id,
+                tenant_id=tenant, business_id=business, order_id=order_id, scope_check=lambda: scope(request, current_owner=True),
             )
             response = asdict(receipt)
             if paid_access is not None:
@@ -622,6 +626,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                     "verified": receipt.billing_status == "paid" and receipt.provider_status == "succeeded",
                     "evidence_refs": (receipt.evidence_id,),
                 })
+            scope(request, current_owner=True)
             return response
 
 
@@ -630,12 +635,16 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_
     invoice = bound_order_invoice(purchases.invoices, order, link)
     opened, verified, current_eligible, readiness_reason, observed_at_ms = commercial_payment_projection(
         invoices=purchases.invoices, checkouts=checkout, paid_access=paid_access, order=order, invoice=invoice)
+    saved = checkout._saved(tenant_id=tenant, business_id=business, order_id=order_id) if verified and checkout is not None else None
+    strict_capture = bool(saved and purchases.invoices.verified_commercial_payment_id(
+        tenant_id=tenant, business_id=business, invoice_id=invoice.invoice_id,
+        provider_name=saved.provider_name, external_reference=saved.external_reference, require_live_merchant=True))
     story = {}
     if env_bool("BAI_ORDER_PAYMENT_STORY_ENABLED", False):
         story = {"story": _order_story(order_status=order.lifecycle_status.value, invoice_status=invoice.status.value,
                                        amount_minor=invoice.total_minor, paid_minor=invoice.paid_minor,
-                                       checkout_opened=opened, provider_verified=verified,
-                                       current_eligible=current_eligible, readiness_reason=readiness_reason)}
+                                       checkout_opened=opened, provider_verified=strict_capture,
+                                       current_eligible=current_eligible, readiness_reason="legacy_mode_unknown" if verified and not strict_capture else readiness_reason)}
     return {
         **story,
         "order_id": order_id, "status": order.lifecycle_status.value,
@@ -644,7 +653,7 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_
         "currency": invoice.currency, "offer_id": link["offer_id"],
         "lead_id": link["lead_id"], "customer_id": link["customer_id"],
         "program_id": link["program_id"],
-        "provider_verified": verified, "payment_proof_observed_at_ms": observed_at_ms,
+        "provider_verified": verified, "strict_capture_verified": strict_capture, "payment_proof_observed_at_ms": observed_at_ms,
         "current_payment_eligible": current_eligible,
         "payment_readiness_reason": readiness_reason,
     }
@@ -661,7 +670,9 @@ def _order_story(*, order_status: str, invoice_status: str, amount_minor: int, p
         ("provider_verified", bool(provider_verified)),
     ]
     verified_full = bool(provider_verified) and invoice_status == "paid" and amount_minor > 0 and paid_minor == amount_minor
-    if invoice_status in {"void", "credited", "uncollectible"} or order_status not in {"active", "fulfilled"}:
+    if readiness_reason == "legacy_mode_unknown":
+        state = "legacy_provenance_unknown"
+    elif invoice_status in {"void", "credited", "uncollectible"} or order_status not in {"active", "fulfilled"}:
         state = "closed_without_revenue" if not provider_verified else "reversed"
     elif verified_full and readiness_reason == "payment_reversed_or_disputed":
         state = "reversed"

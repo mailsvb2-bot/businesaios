@@ -2,21 +2,16 @@ from __future__ import annotations
 
 """Canonical security audit facade over immutable storage."""
 
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from dataclasses import dataclass
 from typing import Any, Mapping
 from uuid import uuid4
 
 from observability.audit_event_schema import AuditCategory, AuditSeverity
 from observability.immutable_event_store import ImmutableEventStore
-
+from shared.types import utc_now_iso as utc_now_iso
 
 CANON_SECURITY_AUDIT_LOG = True
 _ALLOWED_SEVERITY = {item.value for item in AuditSeverity}
-
-
-def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 @dataclass

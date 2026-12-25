@@ -20,7 +20,8 @@ const STORY_STATES = {
   draft: "Черновик", awaiting_checkout: "Ждёт ссылки на оплату", awaiting_payment: "Ждёт оплаты",
   partially_paid: "Оплачено частично", needs_reconciliation: "Оплачено, но не сверено",
   revenue_confirmed: "Поступление подтверждено и актуально", closed_without_revenue: "Закрыт без выручки",
-  reversed: "Актуальная оплата недоступна для исполнения"
+  reversed: "Актуальная оплата недоступна для исполнения",
+  legacy_provenance_unknown: "Историческая оплата, режим кабинета не установлен"
 };
 const headersFor = (key) => ({ "X-API-Key": key });
 const receiptIsOrder = (order) => Boolean(
@@ -42,6 +43,7 @@ const isSafeCheckoutUrl = (url) => {
 };
 
 const ORDER_REVIEW_TITLE = {
+  commercial_yookassa_live_merchant_required: "Боевой кабинет не подтверждён",
   closed_order_or_invoice: "Заказ или счёт закрыт",
   payment_pending: "Ожидается подтверждение оплаты",
   payment_unverified: "Сумма учтена без подтверждения PSP",
@@ -665,6 +667,7 @@ export function CommercialSalesWorkspace({
         if (!exactScope(result) || !Number.isSafeInteger(result.lead_count) || !Number.isSafeInteger(result.order_count) ||
             !Number.isSafeInteger(result.externally_verified_order_count) || !Number.isSafeInteger(result.currently_eligible_order_count) ||
             !validAmounts(result.verified_gross_captured_minor_by_currency) || !validAmounts(result.current_eligible_minor_by_currency) ||
+            !Number.isSafeInteger(result.legacy_payment_provenance_unknown_order_count) || !validAmounts(result.legacy_payment_provenance_unknown_minor_by_currency) || !validAmounts(result.current_legacy_eligible_minor_by_currency) ||
             !validAmounts(result.overdue_followup_by_stage) || !Array.isArray(result.priority_review_stages) || !validReview(result) ||
             result.net_revenue_not_computed !== true || !qualificationValid(result.buyer_qualification) ||
             !qualificationProposalsValid(result.buyer_qualification, result.tenant_id, result.business_id)) throw Error("Сервер не подтвердил показатели");
@@ -676,6 +679,8 @@ export function CommercialSalesWorkspace({
   };
   const displayAmounts = (values) => Object.entries(values).map(([currency, minor]) => money(minor, currency)).join("; ") || "нет подтверждённых сумм";
   const paymentText = (o) => {
+    if (o.payment_readiness_reason === "commercial_yookassa_live_merchant_required") return "Боевой кабинет не подтверждён; оплата не допущена к исполнению";
+    if (o.provider_verified === true && o.strict_capture_verified === false) return "Историческая оплата; требуется сверка боевого режима PSP";
     if (o.payment_readiness_reason === "payment_reversed_or_disputed") return "Актуальность оплаты не подтверждена (возврат, спор или проверка)";
     if (o.invoice_status === "credited") return o.provider_verified === true
       ? "Счёт кредитован; историческая оплата подтверждена. Сумма возврата не установлена."
@@ -895,7 +900,8 @@ export function CommercialSalesWorkspace({
         {growthReview?.metrics ? <>
           <p>Связанных обращений: {growthReview.metrics.lead_count}. Заказов: {growthReview.metrics.order_count}.</p>
           <p>Исторически подтверждённых оплат: {growthReview.metrics.externally_verified_order_count}; {displayAmounts(growthReview.metrics.verified_gross_captured_minor_by_currency)}.</p>
-          <p>Заказов с актуальной подтверждённой готовностью: {growthReview.metrics.currently_eligible_order_count}; {displayAmounts(growthReview.metrics.current_eligible_minor_by_currency)}.</p>
+          <p>Заказов с актуальной подтверждённой готовностью: {growthReview.metrics.currently_eligible_order_count}; строго подтверждённые суммы: {displayAmounts(growthReview.metrics.current_eligible_minor_by_currency)}.</p>
+          {Object.keys(growthReview.metrics.current_legacy_eligible_minor_by_currency||{}).length ? <p>Исторические оплаты с актуальной готовностью, но без подтверждения режима: {displayAmounts(growthReview.metrics.current_legacy_eligible_minor_by_currency)}.</p> : null}
           <p>Приоритет проверки просроченных контактов: {growthReview.metrics.priority_review_stages.map(stage =>
             (STAGE_TITLE[stage] || stage) + " — " + growthReview.metrics.overdue_followup_by_stage[stage]).join("; ") || "нет просроченных назначений"}.</p>
           <small>Это очередь проверки, не доказанная причина потери. Чистая выручка, маржа и прибыль не рассчитаны.</small>
@@ -993,6 +999,9 @@ export function CommercialSalesWorkspace({
             Привязка этих оплат к рекламируемому продукту не доказана. Не считаем их прибыльными продажами.</p>
           <ul>{Object.entries(report.verified_gross_captured_minor_by_currency || {}).map(([currency, amount]) =>
             <li key={currency}>Исторически получено: {money(amount, currency)}</li>)}</ul>
+          {report.legacy_payment_provenance_unknown_order_count > 0 ? <><p>Исторические оплаты без подтверждённого признака боевого кабинета не включены в подтверждённую сумму.</p>
+            <ul>{Object.entries(report.legacy_payment_provenance_unknown_minor_by_currency || {}).map(([currency, amount]) =>
+              <li key={currency}>Режим исторической оплаты не установлен: {money(amount, currency)}. Требуется сверка.</li>)}</ul></> : null}
           <p>Подтверждённая сумма возвратов и чистая выручка неизвестны.</p>
           <p>Внутренние записи владельца, все наблюдаемые события. Они не являются подтверждением платёжной системы или рекламной конверсией.</p>
           <label>Продукт

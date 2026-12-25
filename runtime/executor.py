@@ -523,9 +523,9 @@ def _sealed_yookassa_merchant(*, transport=None):
         raise RuntimeError("commercial_merchant_configuration_missing")
     return (
         merchant_id,
-        partial(create_merchant_payment, transport=transport),
-        partial(fetch_merchant_payment, transport=transport),
-        partial(fetch_merchant_refund, transport=transport),
+        partial(create_merchant_payment, transport=transport, expected_merchant_id=merchant_id),
+        partial(fetch_merchant_payment, transport=transport, expected_merchant_id=merchant_id),
+        partial(fetch_merchant_refund, transport=transport, expected_merchant_id=merchant_id),
     )
 
 
