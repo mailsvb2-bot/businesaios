@@ -13,6 +13,7 @@ test("support console rejects owner credentials and processes bounded cases with
   const observed = [];
   let diagnosticGrant = false;
   let diagnosticViews = 0;
+  let expiry = Date.now() + 60_000;
   await page.route("**/api/platform-support/**", async (route) => {
     const req = route.request();
     const key = req.headers()["x-api-key"];
@@ -27,6 +28,20 @@ test("support console rejects owner credentials and processes bounded cases with
         can_manage_cases: true
       });
     }
+    const importedId = "00000000-0000-0000-0000-000000000098";
+    if (req.method() === "GET" && path.endsWith("/cases/" + importedId + "/history")) {
+      return respond(200, {
+        case_id: importedId, revision: 3, total: 3, truncated: false,
+        entries: [
+          { revision: 1, action: "created", status: "open", occurred_at: item.created_at, source: "clientplatform" },
+          { revision: 2, action: "claimed", status: "claimed", occurred_at: item.created_at, source: "clientplatform" },
+          { revision: 3, action: "migration_requeued", status: "open", occurred_at: item.updated_at, source: "migration" },
+        ]
+      });
+    }
+    if (req.method() === "GET" && path.endsWith("/cases/" + importedId))
+      return respond(200, { ...item, id: importedId, summary: "Imported support case", status: "open", revision: 3,
+        claimed_by_operator_user_id: null, resolved_at: null });
     if (path.endsWith("/cases")) return respond(200, { cases: item.status === "resolved" ? [] : [item] });
     if (req.method() === "GET" && path.endsWith("/cases/" + item.id + "/history")) {
       const entries = [{ revision: 1, action: "created", status: "open", occurred_at: item.created_at }];
@@ -45,6 +60,7 @@ test("support console rejects owner credentials and processes bounded cases with
       return respond(200, {
         case_id: item.id, active: diagnosticGrant && item.status === "claimed",
         grant_id: diagnosticGrant ? "consent-fixture" : null,
+        expires_at_ms: diagnosticGrant ? expiry : null,
         reason: diagnosticGrant ? "active" : "not_granted",
       });
     }
@@ -56,6 +72,14 @@ test("support console rejects owner credentials and processes bounded cases with
       return respond(200, {
         case_id: item.id, grant_id: "consent-fixture", observed_at_ms: 1000,
         window_hours: 24, counts: { messages: 3, payments: 0, programs: 1, support: 2 },
+      });
+    }
+    if (req.method() === "POST" && path.endsWith("/cases/" + item.id + "/revoke-access")) {
+      expect(req.postDataJSON().grant_id).toBe("consent-fixture");
+      expect(req.postDataJSON().idempotency_key).toMatch(/^support-diagnostic-/);
+      diagnosticGrant = false;
+      return respond(200, {
+        case_id: item.id, grant_id: "consent-fixture", active: false, reason: "revoked",
       });
     }
     if (req.method() === "GET" && path.endsWith("/cases/" + item.id)) {
@@ -111,6 +135,29 @@ test("support console rejects owner credentials and processes bounded cases with
   await expect(page.getByText(/сообщения — 3/)).toBeVisible();
   await expect(page.getByText(/программы — 1/)).toBeVisible();
   expect(diagnosticViews).toBe(1);
+  // A refresh erases previously disclosed data rather than retaining stale counts.
+  await page.getByRole("button", { name: "Обновить очередь" }).click();
+  await expect(page.getByText(/сообщения — 3/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Проверить согласие владельца" }).click();
+  await page.getByRole("button", { name: "Просмотреть ограниченную диагностику" }).click();
+  await expect(page.getByText(/сообщения — 3/)).toBeVisible();
+  diagnosticGrant = false;
+  await expect(page.getByText(/сообщения — 3/)).toHaveCount(0, { timeout: 8000 });
+  diagnosticGrant = true;
+  await page.clock.install({ time: new Date() });
+  expiry = Date.now() + 60_000;
+  await page.getByRole("button", { name: "Проверить согласие владельца" }).click();
+  await page.getByRole("button", { name: "Просмотреть ограниченную диагностику" }).click();
+  await expect(page.getByText(/сообщения — 3/)).toBeVisible();
+  await page.clock.fastForward(61_000);
+  await expect(page.getByText(/сообщения — 3/)).toHaveCount(0);
+  expiry = Date.now() + 120_000;
+  await page.getByRole("button", { name: "Проверить согласие владельца" }).click();
+  await page.getByRole("button", { name: "Прекратить диагностический доступ" }).click();
+  await expect(page.getByText("Диагностический доступ прекращён. Обращение осталось в работе.")).toBeVisible();
+  await expect(page.getByText(/сообщения — 3/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Просмотреть ограниченную диагностику" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Закрыть обращение" })).toBeVisible();
   await page.getByRole("button", { name: "Закрыть обращение" }).click();
   await expect(page.getByText("В очереди нет открытых обращений.")).toBeVisible();
   await expect(page.getByText("Messages are not delivered")).toHaveCount(0);
@@ -129,6 +176,11 @@ test("support console rejects owner credentials and processes bounded cases with
   await expect(page.getByText("Подтверждено событий: 3")).toBeVisible();
   await expect(page.getByText(/Взято в работу ·/)).toBeVisible();
   await expect(page.getByText(/Решено ·/)).toBeVisible();
+  await lookup.fill("00000000-0000-0000-0000-000000000098");
+  await page.getByRole("button", { name: "Найти историю" }).click();
+  await expect(page.getByRole("region", { name: "Результат поиска истории" })).toContainText("Imported support case");
+  await expect(page.getByText(/Возвращено в очередь при переносе ·/)).toBeVisible();
+  await expect(page.getByText(/Из истории ClientPlatform/)).toHaveCount(2);
   expect(observed.map((row) => row.action)).toEqual(["claim", "resolve"]);
   expect(observed.map((row) => row.expected_revision)).toEqual([1, 2]);
   expect(observed.every((row) => String(row.idempotency_key).startsWith("support-op-"))).toBe(true);

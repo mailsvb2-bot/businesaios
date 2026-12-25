@@ -39,7 +39,8 @@ class SqliteEventStore(
         self._atomic_write_active = False
 
     def __enter__(self):
-        self._db = sqlite3.connect(self._path, timeout=5.0, check_same_thread=False)
+        # CPython gh-118172: concurrent callers must not reuse cached statements across threads.
+        self._db = sqlite3.connect(self._path, timeout=5.0, check_same_thread=False, cached_statements=0)
         configure_sqlite(self._db, prod=is_prod_env())
         self._db.execute("PRAGMA journal_mode=WAL;")
         init_schema(self._db)

@@ -16,6 +16,36 @@ class OperationalBudgetCounters:
     rollback_triggers: int = 0
 
 
+def execution_identity(tenant_id: str, execution_id: str | None) -> str | None:
+    if execution_id is None:
+        return None
+    normalized_execution_id = str(execution_id).strip()
+    if not normalized_execution_id:
+        return None
+    return json.dumps([str(tenant_id).strip(), normalized_execution_id], ensure_ascii=False, separators=(",", ":"))
+
+def merge_counters(
+    base: OperationalBudgetCounters,
+    *,
+    actions_count: int = 0,
+    budget_minor: int = 0,
+    publications_count: int = 0,
+    outbound_count: int = 0,
+    strategic_changes_without_approval: int = 0,
+    rollback_triggers: int = 0,
+) -> OperationalBudgetCounters:
+    return OperationalBudgetCounters(
+        actions_count=int(base.actions_count) + int(actions_count),
+        budget_minor=int(base.budget_minor) + int(budget_minor),
+        publications_count=int(base.publications_count) + int(publications_count),
+        outbound_count=int(base.outbound_count) + int(outbound_count),
+        strategic_changes_without_approval=(
+            int(base.strategic_changes_without_approval) + int(strategic_changes_without_approval)
+        ),
+        rollback_triggers=int(base.rollback_triggers) + int(rollback_triggers),
+    )
+
+
 @dataclass
 class InMemoryOperationalBudgetLedger:
     hourly: dict[tuple[str, str], OperationalBudgetCounters] = field(default_factory=dict)
@@ -64,39 +94,11 @@ class InMemoryOperationalBudgetLedger:
             rollback_triggers=rollback_triggers,
         )
 
-    @staticmethod
-    def _execution_identity(tenant_id: str, execution_id: str | None) -> str | None:
-        if execution_id is None:
-            return None
-        normalized_execution_id = str(execution_id).strip()
-        if not normalized_execution_id:
-            return None
-        return json.dumps([str(tenant_id).strip(), normalized_execution_id], ensure_ascii=False, separators=(",", ":"))
-
-    @staticmethod
-    def _merge(
-        base: OperationalBudgetCounters,
-        *,
-        actions_count: int = 0,
-        budget_minor: int = 0,
-        publications_count: int = 0,
-        outbound_count: int = 0,
-        strategic_changes_without_approval: int = 0,
-        rollback_triggers: int = 0,
-    ) -> OperationalBudgetCounters:
-        return OperationalBudgetCounters(
-            actions_count=int(base.actions_count) + int(actions_count),
-            budget_minor=int(base.budget_minor) + int(budget_minor),
-            publications_count=int(base.publications_count) + int(publications_count),
-            outbound_count=int(base.outbound_count) + int(outbound_count),
-            strategic_changes_without_approval=(
-                int(base.strategic_changes_without_approval) + int(strategic_changes_without_approval)
-            ),
-            rollback_triggers=int(base.rollback_triggers) + int(rollback_triggers),
-        )
+    _execution_identity = staticmethod(execution_identity)
+    _merge = staticmethod(merge_counters)
 
 
 __all__ = [
     "InMemoryOperationalBudgetLedger",
     "OperationalBudgetCounters",
-]
+]

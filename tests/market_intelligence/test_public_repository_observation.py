@@ -159,6 +159,45 @@ def test_real_schedule_runs_new_observation_at_next_cadence_and_scopes_tenants(t
     assert first['idempotency_key'] != second['idempotency_key']
     assert len(fixture.calls) == 3
 
+
+def test_public_source_observation_is_separate_per_authenticated_business(tmp_path, monkeypatch):
+    from execution.market_intelligence_tenancy_scope import MarketIntelligenceTenancyScope
+    from storage.evidence_store import SqliteEvidenceStore
+    from storage.sqlite_fallback import SqliteSessionFactory
+    monkeypatch.setenv('DATA_DIR', str(tmp_path))
+    fixture = ProviderFixture(raw(repository(stargazers_count=123)), raw(repository(stargazers_count=124)))
+    client = build_client(tmp_path, fixture)
+    evidence = SqliteEvidenceStore(SqliteSessionFactory(tmp_path / 'evidence.sqlite'))
+    first_scope = MarketIntelligenceTenancyScope(tenant_id='market-test-a', business_id='business-a')
+    second_scope = MarketIntelligenceTenancyScope(tenant_id='market-test-a', business_id='business-b')
+    one = loop_for(client, evidence).run(request(), tenancy_scope=first_scope)
+    two = loop_for(client, evidence).run(request(), tenancy_scope=second_scope)
+    replay = loop_for(client, evidence).run(request(), tenancy_scope=first_scope)
+    assert len(fixture.calls) == 2
+    assert one['business_id'] == replay['business_id'] == 'business-a'
+    assert two['business_id'] == 'business-b'
+    assert one['records'][0]['evidence']['stars'] == replay['records'][0]['evidence']['stars'] == 123
+    assert two['records'][0]['evidence']['stars'] == 124
+    assert one['idempotency_key'] != two['idempotency_key']
+    assert one['derived_evidence']['evidence_id'] != two['derived_evidence']['evidence_id']
+    assert one['derived_evidence'] == replay['derived_evidence']
+    assert replay['world_state_patch']['summary']['observation_replayed'] is True
+    assert all('business-' not in str(call[1].params) for call in fixture.calls)
+
+
+def test_claimed_business_cannot_replace_trusted_scope_or_opt_in_from_unbound_request(tmp_path, monkeypatch):
+    from execution.market_intelligence_tenancy_scope import MarketIntelligenceTenancyScope
+    monkeypatch.setenv('DATA_DIR', str(tmp_path))
+    fixture = ProviderFixture(raw(repository()))
+    loop = loop_for(build_client(tmp_path, fixture))
+    claimed = request(metadata={'business_id': 'business-b'})
+    with pytest.raises(ValueError, match='verified business scope'):
+        loop.run(claimed)
+    with pytest.raises(ValueError, match='business scope mismatch'):
+        loop.run(claimed, tenancy_scope=MarketIntelligenceTenancyScope(tenant_id='market-test-a', business_id='business-a'))
+    assert not fixture.calls
+
+
 def test_business_owner_reads_two_cadences_and_zero_without_false_demand(tmp_path, monkeypatch):
     from fastapi import APIRouter, FastAPI
     from fastapi.testclient import TestClient
@@ -169,6 +208,7 @@ def test_business_owner_reads_two_cadences_and_zero_without_false_demand(tmp_pat
     )
     from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
     from entrypoints.api.security_owner_bundle import ApiSecurityOwnerBundle
+    from execution.market_intelligence_tenancy_scope import MarketIntelligenceTenancyScope
     from storage.evidence_store import SqliteEvidenceStore
     from storage.sqlite_fallback import SqliteSessionFactory
 
@@ -176,15 +216,17 @@ def test_business_owner_reads_two_cadences_and_zero_without_false_demand(tmp_pat
     evidence_store = SqliteEvidenceStore(SqliteSessionFactory(tmp_path / 'evidence.sqlite'))
     fixture = ProviderFixture(raw(repository()), raw(total_count=0), raw(repository(identity=456)))
     loop = loop_for(build_client(tmp_path, fixture), evidence_store)
-    first = loop.run(request(metadata={'business_id': 'business-a', 'schedule_occurrence': 'first'}))
+    scope_a = MarketIntelligenceTenancyScope(tenant_id='market-test-a', business_id='business-a')
+    scope_b = MarketIntelligenceTenancyScope(tenant_id='market-test-a', business_id='business-b')
+    first = loop.run(request(metadata={'business_id': 'business-a', 'schedule_occurrence': 'first'}), tenancy_scope=scope_a)
     assert first['derived_evidence']['derived_kind'] == 'public_repository_observation'
     restarted = loop_for(build_client(tmp_path, fixture), SqliteEvidenceStore(SqliteSessionFactory(tmp_path / 'evidence.sqlite')))
-    replay = restarted.run(request(metadata={'business_id': 'business-a', 'schedule_occurrence': 'first'}))
+    replay = restarted.run(request(metadata={'business_id': 'business-a', 'schedule_occurrence': 'first'}), tenancy_scope=scope_a)
     assert replay['derived_evidence'] == first['derived_evidence']
-    empty = restarted.run(request(metadata={'business_id': 'business-a', 'schedule_occurrence': 'second'}))
+    empty = restarted.run(request(metadata={'business_id': 'business-a', 'schedule_occurrence': 'second'}), tenancy_scope=scope_a)
     assert empty['derived_evidence']['evidence_id'] != first['derived_evidence']['evidence_id']
     assert empty['derived_evidence']['payload']['repositories'] == []
-    other = restarted.run(request(metadata={'business_id': 'business-b', 'schedule_occurrence': 'first'}))
+    other = restarted.run(request(metadata={'business_id': 'business-b', 'schedule_occurrence': 'first'}), tenancy_scope=scope_b)
     assert len(fixture.calls) == 3 and other['derived_evidence']['evidence_id'] != first['derived_evidence']['evidence_id']
     keys = PersistentApiKeyStore(path=tmp_path / 'keys.json', pepper='synthetic-local-market-test')
     policy = ApiKeyPolicy(store=keys)

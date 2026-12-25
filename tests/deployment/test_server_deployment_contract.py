@@ -117,7 +117,7 @@ def test_env_example_covers_server_and_secret_contract() -> None:
         assert key in text
 
 
-def test_server_boot_surface_supports_health_readiness_and_execute_flow(monkeypatch, tmp_path) -> None:
+def test_server_boot_surface_rejects_unregistered_commercial_action(monkeypatch, tmp_path) -> None:
     tenant_path = tmp_path / 'tenant_registry.json'
     api_key_path = tmp_path / 'api_keys.json'
     monkeypatch.setenv('BUSINESAIOS_TENANT_REGISTRY_PATH', str(tenant_path))
@@ -152,7 +152,7 @@ def test_server_boot_surface_supports_health_readiness_and_execute_flow(monkeypa
         )
         assert result.status_code == 200
         payload = result.json()
-        assert str(payload.get('status') or '').lower() == 'accepted'
+        assert str(payload.get('status') or '').lower() == 'blocked'
         audit = client.get('/control-plane/audit/actions', headers=auth_headers)
         assert audit.status_code == 200
         assert 'records' in audit.json()

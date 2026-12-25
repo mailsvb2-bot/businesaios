@@ -254,6 +254,18 @@ test(canonicalScenario.title, async ({ page }, testInfo) => {
 
 test("owner can create a protected workspace without selecting any integration", async ({ page }, testInfo) => {
   const identity = projectIdentity(testInfo.project.name + "-without-provider");
+  // Use real canonical discovery data but control when it expands the earlier
+  // part of the workspace. Selection cannot rely on browser scroll anchoring.
+  let releaseDiscovery;
+  const discoveryHeld = new Promise((resolve) => { releaseDiscovery = resolve; });
+  let discoveryFetched;
+  const discoveryReady = new Promise((resolve) => { discoveryFetched = resolve; });
+  await page.route("**/api/business-workspace/discovery", async (route) => {
+    const response = await route.fetch();
+    discoveryFetched(response.status());
+    await discoveryHeld;
+    await route.fulfill({ response });
+  });
   await page.goto("/");
   await page.getByLabel("Название бизнеса").fill(identity.businessName);
   await page.getByLabel("Email владельца").fill(identity.email);
@@ -276,9 +288,48 @@ test("owner can create a protected workspace without selecting any integration",
   await expect(page.getByText(/Следующий шаг: подключить выбранный источник/)).toBeVisible();
   const telegramRow = page.locator("#connections-panel button.connection-row").filter({ hasText: "Telegram Bot" });
   await expect(telegramRow).toBeEnabled();
-  await telegramRow.click();
   const connectionFlow = page.locator("#connection-flow");
-  await expect(connectionFlow.getByRole("heading", { name: "Telegram Bot", exact: true })).toBeInViewport();
+  try {
+    expect(await discoveryReady).toBe(200);
+    // Finish unrelated initial loads; only the real discovery response remains
+    // withheld so the test addresses a shift during the intended gesture.
+    await expect(page.getByText("Восстанавливаем кабинет и проверяем подключения…")).toHaveCount(0);
+    await expect(page.locator("#owner-start-title").locator("../..").getByText("Только подтверждённые факты")).toBeVisible();
+    await page.evaluate(() => { document.documentElement.style.overflowAnchor = "none"; });
+    await telegramRow.scrollIntoViewIfNeeded();
+    const before = await telegramRow.boundingBox();
+    expect(before).toBeTruthy();
+    const x = before.x + before.width / 2, y = before.y + before.height / 2;
+    // Record the actual pointer target, not a synthetic click on the locator.
+    await page.evaluate(() => { window.__connectionDown = ""; document.addEventListener("pointerdown", (event) => { window.__connectionDown = event.target.closest(".connection-row")?.querySelector("strong")?.textContent || ""; }, { once: true, capture: true }); });
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    expect(await page.evaluate(() => window.__connectionDown)).toBe("Telegram Bot");
+    releaseDiscovery();
+    await expect(page.locator("[data-discovery-field-key]").first()).toBeVisible();
+    const after = await telegramRow.boundingBox();
+    expect(Math.abs(after.y - before.y)).toBeGreaterThan(1);
+    await page.mouse.up();
+    await expect(connectionFlow.getByRole("heading", { name: "Telegram Bot", exact: true })).toBeInViewport();
+    await expect(telegramRow).toHaveAttribute("aria-current", "true");
+    await expect(connectionFlow.getByRole("button", { name: "Подключить для чтения" })).toBeVisible();
+  } finally { releaseDiscovery(); }
+  // Moving the physical pointer outside its original target cancels selection.
+  const maxRow = page.locator("#connections-panel button.connection-row").filter({ has: page.getByText("MAX", { exact: true }) });
+  await expect(maxRow).toBeEnabled();
+  await maxRow.scrollIntoViewIfNeeded();
+  const maxBox = await maxRow.boundingBox();
+  await page.mouse.move(maxBox.x + maxBox.width / 2, maxBox.y + maxBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(1, 1);
+  await page.mouse.up();
   await expect(telegramRow).toHaveAttribute("aria-current", "true");
+  // Ordinary clicks and keyboard activation retain the existing selection path.
+  await maxRow.click();
+  await expect(connectionFlow.getByRole("heading", { name: "MAX", exact: true })).toBeInViewport();
+  await telegramRow.focus();
+  await telegramRow.press("Enter");
+  await expect(connectionFlow.getByRole("heading", { name: "Telegram Bot", exact: true })).toBeInViewport();
   await expect(connectionFlow.getByRole("button", { name: "Подключить для чтения" })).toBeVisible();
+  expect(await hasNoHorizontalOverflow(page)).toBe(true);
 });

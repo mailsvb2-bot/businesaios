@@ -142,24 +142,36 @@ class ProviderAdminRouteHandlers:
     def _customer_sales(self, *, tenant_id: str, business_id: str, customer: Mapping[str, Any]) -> dict[str, Any]:
         import time
 
-        from application.business_flows import cockpit_sales, sales
-        from application.business_flows.projection import flow_payloads
+        from application.business_flows import cockpit_sales, sales, sales_ai
         try:
-            st = sales.replay(flow_payloads(self.customer_event_store, tenant_id=tenant_id, business_id=business_id, event_type='sales_pipeline@v1'))
+            facts, consent = sales_ai.read_snapshot(self.customer_event_store, tenant_id, business_id)
+            st = sales.replay(facts)
         except Exception:
             return {'available': False, 'leads': []}
         leads = cockpit_sales.customer_sales_view(st, list(customer.get('identities') or []), now_ms=int(time.time() * 1000))
+        provider = sales_ai.provider_key()
+        for row in leads:
+            row['ai_draft'] = sales_ai.current_review(st.leads[row['lead_id']], facts, consent, business_id, provider).get('text') or None
         return {'available': True, 'leads': leads, 'source': 'sales_pipeline@v1'}
-    def get_team(self, *, tenant_id: str, actor_id: str) -> dict[str, Any]:
+    def get_team(self, *, tenant_id: str, actor_id: str, business_id: str = "") -> dict[str, Any]:
         """P1-27: staff cards from the event-sourced RBAC (admin_role_set / admin_perm_set), read-only."""
         from core.admin.roles_read_model import team_cards
 
-        view = team_cards(self.customer_event_store, tenant_id=tenant_id)
-        return {'tenant_id': tenant_id, 'actor_id': actor_id, **view,
-                # Changes are never written here: they go through the canonical
-                # action pipeline (DecisionCore + approvals + executor).
-                'change_actions': {'role': 'admin_set_role@v1', 'permission': 'admin_set_perm@v1'},
+        view = team_cards(self.customer_event_store, tenant_id=tenant_id, business_id=business_id)
+        return {'tenant_id': tenant_id, 'actor_id': actor_id, 'business_id': business_id, **view,
+                'change_actions': {'role': 'admin_set_role@v1', **({} if business_id else {'permission': 'admin_set_perm@v1'})},
                 'change_endpoint': '/actions/execute', 'approval_required': True}
+    def preview_account_consolidation(self, *, tenant_id: str, business_id: str, source_user_id: str, target_user_id: str) -> dict[str, Any]:
+        from core.admin.roles_read_model import account_consolidation_preview
+
+        return account_consolidation_preview(self.customer_event_store, tenant_id=tenant_id,
+            business_id=business_id, source_user_id=source_user_id, target_user_id=target_user_id)
+    def account_consolidation_review(self, *, tenant_id: str, business_id: str, actor_id: str,
+                                     action: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        from application.organization.account_review import review_account_consolidation
+
+        return review_account_consolidation(self.customer_event_store, tenant_id=tenant_id, business_id=business_id,
+                                            actor_id=actor_id, action=action, body=body)
     def get_tariff_history(self, *, tenant_id: str, business_id: str) -> dict[str, Any]:
         """P1-29: governed tariff changes of this business (versions, approvals, authors), read-only."""
         from core.admin.read_models.pricing import pricing_change_history
@@ -345,8 +357,27 @@ class ProviderAdminRouteHandlers:
             validate_approved_campaign(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload,
                                        completion['event_campaign'], decision=decision)
         booking_action = getattr(decision, 'action', '') == 'bookings@v1'
+        customer_reply = completion.get('program_customer_reply')
+        if customer_reply is not None:
+            _reject(not booking_action or not isinstance(customer_reply, Mapping)
+                    or archived_payload.get('op') not in {'programs_list', 'program_detail', 'program_complete', 'orders_list'}
+                    or archived_payload.get('business_id') != business_id or archived_payload.get('channel') != provider_map()[provider_key].messaging_channel
+                    or archived_payload.get('user_id') != customer_reply.get('recipient') or archived_payload.get('provider_account_id') != customer_reply.get('account'), 'program_customer_reply_decision_mismatch')
+            from application.commerce.phase18_program_lesson_delivery import validate_program_customer_reply
+            validate_program_customer_reply(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload, customer_reply)
         message = str(provider_payload.get('message') or provider_payload.get('text') or '')
-        for kind, starts in (('booking_reminder', ('⏰ Напоминание',)), ('booking_notice', ('✅ Вы записаны:', '❎ Запись отменена:'))):
+        event_room = completion.get('event_participant_room')
+        from application.business_autonomy.provider_messaging_binding import (
+            PRIVATE_EVENT_RECIPIENTS,
+            line_text_message,
+        )
+        _reject(getattr(decision, 'action', '') == 'event_series@v1' and archived_payload.get('op') in {'pub_room', 'pub_offer'}
+                and archived_payload.get('channel') in {*PRIVATE_EVENT_RECIPIENTS, 'telegram', 'vk', 'max'} and (line_text_message(provider_payload) if provider_key == 'line_messaging' else message).startswith(('🔴', 'Предложение ·')) and event_room is None,
+                'event_participant_room_approval_context_missing')
+        if event_room is not None:
+            from application.business_flows.event_owner_flow import validate_approved_participant_room
+            validate_approved_participant_room(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload, event_room, decision=decision)
+        for kind, starts in (('booking_reminder', ('⏰ Напоминание',)), ('booking_notice', ('✅ Вы записаны:', '❎ Запись отменена:', '🔁 Время изменено:', '✏️ Условия записи изменены.'))):
             binding = completion.get(kind)
             _reject(booking_action and message.startswith(starts) and binding is None, kind+'_approval_context_missing')
             if binding is not None:

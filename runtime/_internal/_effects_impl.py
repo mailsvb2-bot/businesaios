@@ -15,9 +15,12 @@ from __future__ import annotations
 import hmac as _hmac
 import ipaddress
 import json
+import os
 import socket
-
+import subprocess
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from runtime.observability.telemetry import CANON_RUNTIME_TELEMETRY_OWNER as _CANON_RUNTIME_TELEMETRY_OWNER
@@ -52,6 +55,20 @@ from .http_transport import url_with_params as _url_with_params
 
 CANON_RUNTIME_OBSERVABILITY_OWNER = _CANON_RUNTIME_TELEMETRY_OWNER
 CANON_EFFECTS_PUBLIC_FACADE_BACKED_BY_INTERNAL_IMPL = True
+
+
+def execute_signed_tenant_worker(*, tenant_id: str, snapshot: dict[str, Any]) -> dict[str, Any] | None:
+    """Fixed process transport; the child validates signature, tenant and authority."""
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-m", "bootstrap.authenticated_runtime_worker"],
+            env={**os.environ, "TENANT_ID": tenant_id}, cwd=Path(__file__).resolve().parents[2],
+            input=json.dumps(snapshot), text=True, capture_output=True, timeout=30, check=True,
+        )
+        result = json.loads(completed.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return result if isinstance(result, dict) else None
 
 
 class PublicSmtpDestinationError(ValueError):

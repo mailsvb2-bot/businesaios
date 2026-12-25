@@ -89,3 +89,25 @@ def test_runtime_root_installs_package_owned_alias_modules() -> None:
     for rel, needles in COMPAT_ALIAS_ROOTS.items():
         for needle in needles:
             assert needle in text, (rel, needle)
+
+
+def test_shared_lazy_alias_preserves_existing_target_and_resolves_only_on_first_use(monkeypatch):
+    import sys
+    from types import ModuleType
+
+    from shared import alias_modules
+
+    package = ModuleType("test_canonical_package")
+    target = ModuleType("test_canonical_target")
+    target.answer = 42
+    calls = []
+    monkeypatch.setitem(sys.modules, package.__name__, package)
+    monkeypatch.setattr(alias_modules, "import_module", lambda name: calls.append(name) or target)
+    alias_modules.install_lazy_module_aliases(package.__name__, {"old": target.__name__})
+    prior = sys.modules[package.__name__ + ".old"]
+    assert package.old is prior and not calls
+    assert prior.answer == 42 and calls == [target.__name__]
+    assert sys.modules[package.__name__ + ".old"] is target and package.old is target
+    alias_modules.install_lazy_module_aliases(package.__name__, {"old": target.__name__})
+    assert package.old is target and len(calls) == 1
+    sys.modules.pop(package.__name__ + ".old")

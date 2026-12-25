@@ -546,10 +546,10 @@ def runtime_bootstrap() -> None:
     _bootstrap()
 
 
-def build_system() -> Any:
+def build_system(**kwargs) -> Any:
     from bootstrap.system_builder import build_system as _build_system
 
-    return _build_system()
+    return _build_system(**kwargs)
 
 
 def run_telegram(

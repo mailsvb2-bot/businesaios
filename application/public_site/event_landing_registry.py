@@ -51,7 +51,8 @@ def _participants(store, tenant_id, business_id, event_id, *, webinar_only=False
         if webinar_only or row.get("event_id") != event_id:
             continue
         if kind == "event_landing.registration":
-            yield {**row, "step": "pub_registration", "email_hash": row["email_fingerprint"], "name": "", "token_hash": row.get("token_hash", "")}
+            yield {**row, "step": "pub_registration", "email_hash": row["email_fingerprint"], "name": "", "token_hash": row.get("token_hash", ""),
+                   "registered_at_ms": int(fact["event_time_ms"])}
         elif kind == "event_landing.participant":
             yield row
         elif kind == "event_landing.attendance" and row.get("outcome") == "attended":
@@ -138,6 +139,11 @@ class EventLandingRegistry:
                 starts = tuple(pe._dt(s["starts_at"]) for s in sessions) or (pe._dt(event.starts_at),)
                 yield webinar_landing_template(event, starts)
 
+    def webinar_schedule(self, tenant_id, business_id, event_id):
+        history, events = self._webinars(tenant_id, business_id)
+        event = events[event_id]
+        return participant_schedule(event, event_owner_flow.live_snapshot(history, event.slug)["sessions"])
+
     def webinar_available(self, tenant_id, business_id, event_id):
         return event_id in self._webinars(tenant_id, business_id)[1]
 
@@ -203,11 +209,13 @@ class EventLandingRegistry:
         self._writer.append_transition_once(**write, expected_state_token=token, payload=payload, occurred_at_ms=self._now())
         return self.get(**scope)
 
-    def _registration_facts(self, **scope):
+    def _registration_evidence(self, **scope):
         history = list(_participants(self._events, **scope))
-        registrations = pe.replay(history).registrations
-        return {r["registration_id"]: r for r in history if r["step"] == "pub_registration"
-                and registrations[r["registration_id"]].status == "registered"}.values()
+        return pe.replay(history).registrations, [fact for fact in history if fact["step"] == "pub_registration"]
+
+    def _registration_facts(self, **scope):
+        registrations, facts = self._registration_evidence(**scope)
+        return {r["registration_id"]: r for r in facts if registrations[r["registration_id"]].status == "registered"}.values()
 
     def list_registration_receipts(self, **scope):
         self.get(**scope)
@@ -221,7 +229,7 @@ class EventLandingRegistry:
         self.get(**scope)
         return web_funnel(self._events, **scope)
 
-    def participant(self, *, tenant_id, business_id, event_id, ticket, action, position=None):
+    def participant(self, *, tenant_id, business_id, event_id, ticket, action, position=None, schedule_revision=None):
         """Personal page, private room, offer and cancellation from ClientPlatform public_events."""
         scope = dict(tenant_id=tenant_id, business_id=business_id, event_id=event_id)
         if not isinstance(ticket, str) or not re.fullmatch(r"[a-f0-9]{64}\.[a-f0-9]{64}", ticket):
@@ -270,6 +278,8 @@ class EventLandingRegistry:
         if action == "offer" and ev and ev.offer_url:
             url, mark = ev.offer_url, "offer_clicked"
         elif action == "join" and type(position) is int and 1 <= position <= len(sessions):
+            if schedule_revision is not None and (type(schedule_revision) is not int or schedule_revision != ev.schedule_revision):
+                raise KeyError("event_schedule_changed")
             session = sessions[position - 1]
             if session["provider_key"] == pe.UCR_PROVIDER_KEY or not session["join_ready"]:
                 raise KeyError("room_unavailable")
@@ -315,7 +325,7 @@ class EventLandingRegistry:
                        "registration_id": entity_id, **({"token_hash": token_hash} if token_hash else {})}
             if state.webinar and token_hash and self.commercial_ingress and self._links_enabled():
                 lead_id = self.commercial_ingress.register_web_inquiry(
-                    tenant_id=tenant_id, business_id=business_id, reference="web-" + pe._h(entity_id))
+                    tenant_id=tenant_id, business_id=business_id, reference=self._inquiry_reference(entity_id))
                 payload["commercial"] = True
             else:
                 lead_id = self._link_inquiry(**scope, registration_id=entity_id, idempotency_key=idempotency_key)
@@ -347,6 +357,10 @@ class EventLandingRegistry:
     def _links_enabled() -> bool:
         from config.env_flags import env_bool
         return env_bool("BAI_EVENT_REGISTRATION_LINKS_ENABLED", False)  # default OFF
+
+    @staticmethod
+    def _inquiry_reference(registration_id):
+        return "web-" + pe._h(registration_id)
 
     def _link_inquiry(self, *, tenant_id: str, business_id: str, event_id: str, registration_id: str, idempotency_key: str) -> str:
         """A registration opens one canonical inquiry (lead) without any plaintext contact."""
@@ -501,6 +515,56 @@ class EventLandingRegistry:
             if fact.get("fact_type") == "event_landing.attendance" and row.get("event_id") == event_id:
                 out.setdefault(str(row.get("registration_id")), row)
         return out
+
+    def _verified_registration_context(self, scope, fact):
+        """One exact website registration receipt -> original canonical ingress; never query-string/campaign claims."""
+        from contracts.messaging_event_identity import MessageDirection, MessageIdentity
+        from runtime.messaging.message_registry import message_entity_id_for
+
+        if not (self.commercial_context and fact.get("commercial") is True and fact.get("lead_id")
+                and fact.get("consent_version") == pe.CONSENT_VERSION):
+            return None
+        ctx = self.commercial_context.read(**scope, lead_id=fact["lead_id"])
+        origin = self.commercial_context.inquiry_origin(**scope, lead_id=ctx.lead_id, customer_id=ctx.customer_id,
+                                                        order_created_at_ms=fact["registered_at_ms"])
+        identity = MessageIdentity(**scope, channel="event_registration", direction=MessageDirection.INBOUND,
+                                   message_id=self._inquiry_reference(fact["registration_id"]))
+        expected = message_entity_id_for(identity=identity, business_id=scope["business_id"])
+        return ctx if origin["status"] == "verified_first_party" and origin["interaction_id"] == expected else None
+
+    def commercial_results(self, *, tenant_id: str, business_id: str, event_id: str) -> dict[str, object]:
+        """Read-only verified first-party registration/order amounts, including cancelled registrations; no ad credit or profit."""
+        scope = dict(tenant_id=tenant_id, business_id=business_id)
+        self.get(**scope, event_id=event_id)
+        registrations, facts = self._registration_evidence(**scope, event_id=event_id)
+        rows, seen, gross, eligible = [], set(), {}, {}
+        if len({fact["registration_id"] for fact in facts}) != len(facts):
+            raise RuntimeError("event_registration_evidence_ambiguous")
+        for fact in facts:
+            rid = fact["registration_id"]
+            row = dict(registration_id=rid, registration_status=registrations[rid].status,
+                       consent_version=fact["consent_version"], lead_id=fact.get("lead_id"),
+                       origin_status="not_confirmed", orders=[])
+            rows.append(row)
+            try:
+                ctx = self._verified_registration_context(scope, fact)
+            except (LookupError, ValueError):
+                continue
+            if ctx is None or any(o.order_created_at_ms < fact["registered_at_ms"] or o.order_id in seen for o in ctx.orders):
+                continue
+            row["origin_status"] = "verified_event_registration"
+            for order in ctx.orders:
+                seen.add(order.order_id)
+                captured = order.paid_minor if order.external_payment_verified and order.paid_minor == order.amount_minor else None
+                current = captured if order.current_payment_eligible else None
+                row["orders"].append(dict(order_id=order.order_id, currency=order.currency, verified_capture_minor=captured,
+                                          current_eligible_minor=current, readiness_reason=order.payment_readiness_reason))
+                for totals, amount in ((gross, captured), (eligible, current)):
+                    if amount is not None:
+                        totals[order.currency] = totals.get(order.currency, 0) + amount
+        return {**scope, "event_id": event_id, "registrations": rows, "verified_capture_minor_by_currency": gross,
+                "current_eligible_minor_by_currency": eligible, "costs_verified": False, "profit_minor": None,
+                "consent_scope": "registration_only", "external_conversion_sent": False}
 
     def registration_links(self, *, tenant_id: str, business_id: str, event_id: str) -> list[dict[str, object]]:
         """Owner view; never exposes the contact fingerprint."""

@@ -7,13 +7,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from application.organization.registry import OrganizationRegistry
 from core.admin.roles_read_model import allowed_businesses, roles_for_user, team_roles_snapshot
 from core.policies.telegram.handlers.admin.roles_perms import handle_roles_perms
 from core.policies.telegram.helpers import propose_message
+from reliability.idempotency_store import InMemoryIdempotencyStore
 from runtime._internal.effects_domains.admin_state_support import emit_toggle_event
 from runtime.handler_impl.domains import admin_ops
-from application.organization.registry import OrganizationRegistry
-from reliability.idempotency_store import InMemoryIdempotencyStore
 from runtime.handler_impl.domains import business_flow_ops as ops
 from runtime.platform.event_store.memory_event_store import MemoryEventStore
 from tests.unit.telegram_p1a._support import make_ctx
@@ -22,7 +22,8 @@ ENV = SimpleNamespace(decision=SimpleNamespace(decision_id="d-1", correlation_id
 
 
 class Effects:
-    def __init__(self):
+    def __init__(self, store=None):
+        self.store = store
         self.sent, self.settings, self.tracked = [], [], []
 
     def send_message(self, **kw):
@@ -34,6 +35,9 @@ class Effects:
 
     def track_event(self, **kw):
         self.tracked.append(kw)
+        if self.store is not None:
+            self.store.append({"tenant_id": kw["payload"]["tenant_id"], **kw})
+        return {"ok": True}
 
 
 def _fact(store, ts, **payload):
@@ -190,16 +194,22 @@ def test_scoped_owner_cannot_publish_across_business_or_revive_cached_draft_acti
     _grant(store, "100", "operator", "b1", ts=10)
     _grant(store, "100", "owner", "b2", ts=11)
 
-    def draft(business):
-        fx = Effects()
+    def draft(business, *, persisted=True):
+        fx = Effects(store if persisted else None)
         out = ops.handle_business_admin({"tenant_id":"t","user_id":"100","business_id":business,
             "op":"post_add","arg":"vk Событие | описание"},fx,ENV,event_store=store)
         return out, fx
 
     denied, fx = draft("b1")
     assert denied["reason"] == "publication_business_access_denied" and not fx.sent and not fx.tracked
+    _, lost = draft("b2", persisted=False)
+    assert "Изменение не подтверждено" in lost.sent[-1]["text"]
+    assert len(lost.tracked) == 1 and not lost.sent[-1].get("track_event_type")
     _, authorized = draft("b2")
-    assert authorized.sent[-1]["track_payload"]["business_id"] == "b2"
+    assert len(authorized.tracked) == 1 and authorized.tracked[0]["payload"]["business_id"] == "b2"
+    assert not authorized.sent[-1].get("track_event_type")
+    assert "Не получилось" not in authorized.sent[-1]["text"]
+    assert any(e.get("event_type") == "business_admin@v1" and e["payload"]["business_id"] == "b2" for e in store)
     _grant(store, "100", "owner", "b2", enabled=False, ts=12)
     replay, fx = draft("b2")
     assert replay["reason"] == "publication_business_access_denied" and not fx.sent and not fx.tracked

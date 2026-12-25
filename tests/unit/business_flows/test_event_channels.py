@@ -99,3 +99,11 @@ def test_rejected_stale_cancel_does_not_revoke_new_booking_channel():
     verified = ec.consume(facts, bk.replay(facts), token=tokens["max"], platform="max", external_subject="78", now_ms=NOW)
     facts += [verified, cancel]
     assert ec.channels(facts) == {("s", "c", "max"): "78"}
+
+
+def test_verified_alternate_route_does_not_duplicate_primary_or_reach_unclaimed_import():
+    slot = {"step": "slot_opened", "slot_id": "s", "starts_at_ms": NOW+100000, "duration_min": 60}
+    for owner in ("vk:900:77", "cp:unclaimed"):
+        facts = [slot, {"step": "booked", "slot_id": "s", "customer_id": owner, "revision": 1},
+                 {"step": "channel_verified", "slot_id": "s", "customer_id": owner, "platform": "vk", "external_subject": "vk:900:77"}]
+        assert not list(bk.linked_delivery_routes(facts, bk.replay(facts)["s"], scoped=True))

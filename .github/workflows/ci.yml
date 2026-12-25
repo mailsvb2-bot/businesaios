@@ -196,7 +196,8 @@ jobs:
     if: >-
       github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: complete pytest tree (3.12)
-    needs: test
+    # Independent clean hosted checkout: every required business-critical job
+    # still runs and must pass, but its results are not inputs to this tree.
     runs-on: ubuntu-24.04
     env:
       PYTHONDONTWRITEBYTECODE: "1"

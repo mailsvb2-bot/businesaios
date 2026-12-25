@@ -82,6 +82,15 @@ def test_business_autonomy_wires_lead_to_existing_event_store() -> None:
 
 def test_lead_registry_reuses_shared_transition_writer_without_second_fact_path() -> None:
     source = (ROOT / REGISTRY).read_text(encoding="utf-8")
-    assert source.count("append_transition_once(") == 2
+    tree = ast.parse(source)
+    registry = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "LeadRegistry")
+    methods = {node.name: node for node in registry.body if isinstance(node, ast.FunctionDef)}
+    def calls(method, name):
+        return [node for node in ast.walk(methods[method]) if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute) and node.func.attr == name]
+    assert len(calls("_persist", "append_transition_once")) == 1
+    assert len(calls("_persist", "append_once")) == 1
+    assert all(len(calls(method, "_persist")) == 1 for method in ("create", "update", "archive"))
+    assert source.count("append_transition_once(") == 1
     assert "BusinessFactV1" not in source
     assert "append_event(" not in source

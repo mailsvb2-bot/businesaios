@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import re
 
-from core.actions.names import ACTION_CREATE_EXPERIMENT_V1
+from core.actions.names import ACTION_CREATE_EXPERIMENT_V1, ACTION_DISCARD_EXPERIMENT_DRAFT_V1
 from execution.action_contracts import ActionSpec
-
 from execution.market_intelligence_action_specs import build_market_intelligence_action_specs
 from execution.revenue_os_action_specs import build_revenue_os_action_specs
 from execution.visual_creative_action_specs import build_visual_creative_action_specs
@@ -54,6 +53,9 @@ _ACTION_SPECS: dict[str, ActionSpec] = {
         prod_ready=True,
         notes=('canonical RuntimeExecutor handler persists to Event Store', 'legacy internal runner fails closed'),
     ),
+    'discard_experiment_draft': ActionSpec(action_type=ACTION_DISCARD_EXPERIMENT_DRAFT_V1,
+        action_class='internal_execution', externally_verified=False, prod_ready=True,
+        notes=('terminal owner-confirmed unlaunched draft revision through RuntimeExecutor',)),
     'create_landing_page': ActionSpec(
         action_type='create_landing_page',
         action_class='seo_publish',

@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import time
 from typing import Any
 
 from application.employee.projector import EMPLOYEE_ARCHIVED, EMPLOYEE_CREATED, EmployeeProjector
-from application.ontology import EventFactLifecycleWriter
+from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms
 from application.organization.projector import OrganizationProjector
 from application.person.projector import PersonProjector
 from contracts.employee import Employee, EmployeeStatus
@@ -27,9 +26,7 @@ class EmployeeRegistry:
             namespace="employee_fact", source="employee_registry", id_prefix="employee",
         )
 
-    @staticmethod
-    def _time(value: int | None) -> int:
-        return int(time.time() * 1000) if value is None else max(0, int(value))
+    _time = staticmethod(clamp_event_fact_time_ms)
 
     def create(
         self, *, tenant_id: str, business_id: str, employee_id: str, person_id: str,

@@ -188,8 +188,8 @@ def participant_schedule(event, sessions) -> dict[str, object]:
     """Publish schedule labels and availability, never private join destinations."""
     from application.business_flows.public_events import UCR_PROVIDER_KEY
 
-    return {"timezone": event.timezone if event else "", "offer": bool(event and event.offer_url),
-            "sessions": [{"position": s["position"], "start": s["local_start"],
+    return {"timezone": event.timezone if event else "", "schedule_revision": event.schedule_revision if event else None, "offer": bool(event and event.offer_url),
+            "sessions": [{"position": s["position"], "start": s["local_start"], "end": s.get("local_end"),
                           "available": s["join_ready"] and s["provider_key"] != UCR_PROVIDER_KEY} for s in sessions]}
 
 

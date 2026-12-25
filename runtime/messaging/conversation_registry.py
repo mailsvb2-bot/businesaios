@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import hashlib
-import time
 from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter
-from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
+from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms, read_event_fact_rows
 from reliability.idempotency_contract import IdempotencyStore
+from shared.types import require_nonempty_text as _required
 
 CONVERSATION_SCHEMA_VERSION = 1
 CONVERSATION_CREATED = "conversation.created"
@@ -31,13 +30,6 @@ class ConversationNotFound(LookupError):
 
 class ConversationHistoryInvariantViolation(RuntimeError):
     pass
-
-
-def _required(value: object, name: str) -> str:
-    normalized = str(value or "").strip()
-    if not normalized:
-        raise ValueError(f"{name} is required")
-    return normalized
 
 
 def _route_digest(*, tenant_id: str, business_id: str, channel: str, route_ref: str) -> str:
@@ -74,31 +66,13 @@ class ConversationProjector:
         self._events = event_store
 
     def _facts(self, *, tenant_id: str, business_id: str, conversation_id: str | None = None) -> list[dict[str, object]]:
-        rows: list[dict[str, object]] = []
-        for append_order, event in enumerate(
-            self._events.iter_events(tenant_id=str(tenant_id), start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE)
-        ):
-            envelope = dict(event.get("payload") or {})
-            if str(envelope.get("business_id") or "") != str(business_id):
-                continue
-            fact_type = str(envelope.get("fact_type") or "")
-            entity_id = str(envelope.get("entity_id") or "")
-            if fact_type not in CONVERSATION_FACT_TYPES:
-                continue
-            if str(event.get("source") or "") != "conversation_registry":
-                raise ConversationHistoryInvariantViolation("conversation fact has noncanonical source")
-            if conversation_id is not None and entity_id != str(conversation_id):
-                continue
-            rows.append({
-                "fact_id": str(event.get("event_id") or ""),
-                "fact_type": fact_type,
-                "entity_id": entity_id,
-                "event_time_ms": int(envelope.get("event_time_ms") or event.get("timestamp_ms") or 0),
-                "append_order": append_order,
-                "payload": dict(envelope.get("payload") or {}),
-            })
-        rows.sort(key=lambda row: (int(row["append_order"]), str(row["fact_id"])))
-        return rows
+        return read_event_fact_rows(
+            self._events, tenant_id=tenant_id, business_id=business_id,
+            fact_types=CONVERSATION_FACT_TYPES, entity_id=conversation_id,
+            source_contract=("conversation_registry", ConversationHistoryInvariantViolation, "conversation fact has noncanonical source"),
+            validate_source_across_entities=True,
+            order_by_append=True,
+        )
 
     @staticmethod
     def _schema(payload: dict[str, object]) -> None:
@@ -168,9 +142,7 @@ class ConversationRegistry:
             id_prefix="conversation",
         )
 
-    @staticmethod
-    def _time(value: int | None) -> int:
-        return int(time.time() * 1000) if value is None else max(0, int(value))
+    _time = staticmethod(clamp_event_fact_time_ms)
 
     def _assert_active_customer(self, *, tenant_id: str, business_id: str, customer_id: str) -> None:
         record = self._customers.get_customer(

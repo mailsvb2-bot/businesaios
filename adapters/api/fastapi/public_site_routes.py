@@ -400,7 +400,8 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
         scope = event_scope(http_request, tenant_id, business_id, event_id)
         try:
             state = event_landing_registry.get(**scope)
-            extra = {"registration_open": event_landing_registry.registration_open(tenant_id, business_id, state)} if state.webinar else {}
+            extra = {"registration_open": event_landing_registry.registration_open(tenant_id, business_id, state),
+                     "schedule": event_landing_registry.webinar_schedule(tenant_id, business_id, event_id)} if state.webinar else {}
         except KeyError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='event_landing_not_found') from exc
         published = state.public_content()
@@ -431,7 +432,7 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
         scope = event_scope(http_request, tenant_id, business_id, event_id, '/participant')
         body = await json_body(http_request)
         response.headers.update({"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"})
-        if set(body) not in ({"ticket", "action"}, {"ticket", "action", "position"}):
+        if set(body) not in ({"ticket", "action"}, {"ticket", "action", "position"}, {"ticket", "action", "position", "schedule_revision"}):
             raise HTTPException(status_code=404, detail="registration_unavailable")
         try:
             return event_landing_registry.participant(**scope, **body)

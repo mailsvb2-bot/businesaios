@@ -2,6 +2,12 @@
   "schema": "businessaios_browser_project_matrix.v3",
   "projects": [
     {
+      "name": "webkit",
+      "device": "Desktop Safari",
+      "engine": "webkit",
+      "surface": "desktop"
+    },
+    {
       "name": "chromium",
       "device": "Desktop Chrome",
       "engine": "chromium",
@@ -14,21 +20,15 @@
       "surface": "desktop"
     },
     {
-      "name": "webkit",
-      "device": "Desktop Safari",
+      "name": "Mobile Safari",
+      "device": "iPhone 12",
       "engine": "webkit",
-      "surface": "desktop"
+      "surface": "mobile"
     },
     {
       "name": "Mobile Chrome",
       "device": "Pixel 5",
       "engine": "chromium",
-      "surface": "mobile"
-    },
-    {
-      "name": "Mobile Safari",
-      "device": "iPhone 12",
-      "engine": "webkit",
       "surface": "mobile"
     }
   ],
@@ -38,42 +38,49 @@
       "title": "onboarding creates a read-only OWNER workspace without persisting the API key",
       "file": "onboarding-workspace.spec.js",
       "detail_step_sha256": "8d6789a4b0d9d30fcc28c8577045cdc3731613c1296bae8c59ce437d8db6f8b1",
-      "source_sha256": "3e10803fab762fcd7f2fb13cc9bd28a058e00d15cb5642363cd359e63d2ec326"
+      "source_sha256": "973b4c5a6233ec15ce17f26ec832c43d5487df3756f53f22dd834f0aedf3a160"
     },
     {
       "id": "onboarding_owner_no_provider",
       "title": "owner can create a protected workspace without selecting any integration",
       "file": "onboarding-workspace.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "3e10803fab762fcd7f2fb13cc9bd28a058e00d15cb5642363cd359e63d2ec326"
+      "source_sha256": "973b4c5a6233ec15ce17f26ec832c43d5487df3756f53f22dd834f0aedf3a160"
     },
     {
       "id": "event_landing_owner_publication",
       "title": "event landing owner journey: draft stays private, publish becomes public, unpublish revokes access",
       "file": "event-landing-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "127dd3dd1096dbf39c2ab17a0c0215588a921c548b38c9a0453948f26a61f0b2"
+      "source_sha256": "bb97a853f730079803d21bf12fb19db8cd12494759061fc97b9bb4b83be86ba2"
     },
     {
       "id": "support_operator_claim_resolve",
       "title": "support console rejects owner credentials and processes bounded cases without key persistence",
       "file": "support-operator-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "c4c3e46f2acfc0c2837f3e05374ec8017c45a5a327ace1ef6ad7b178ddb6f318"
+      "source_sha256": "b4a134166583e33787ba3ad2695dfc0bdf3cc851cdd687a69cd13b9591710258"
     },
     {
       "id": "program_publication_owner_journey",
       "title": "owner creates and publishes a multi-lesson program through the canonical catalog",
       "file": "program-publication-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "2ec004e092be79d1545e5fbcb6fe14267e11392604d17b014f342dd8b919cfa7"
+      "source_sha256": "945f1101d5f3a14dc573cfe2b510e68e05f34663c907e5f11c15ef2756a93152"
     },
     {
-      "id": "commercial_owner_sale_checkout_ui",
-      "title": "owner can quote, create and recover a canonical sale without inventing payment",
+      "id": "commercial_owner_sale_checkout_rejected",
+      "title": "owner can quote, create and recover a canonical sale without inventing payment: rejected follow-up",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "1c918f1747abf734f124765475bb8724ff9c38d731edf152e5b7b15de18a565c"
+      "source_sha256": "36148f53a253d84e5ec15d798ac4166e15b0cd3e2afbba46199064daf81c0ac6"
+    },
+    {
+      "id": "commercial_owner_sale_checkout_delivered",
+      "title": "owner can quote, create and recover a canonical sale without inventing payment: confirmed follow-up delivery",
+      "file": "commercial-sale-journey.spec.js",
+      "proof_mode": "source_locked_execution",
+      "source_sha256": "36148f53a253d84e5ec15d798ac4166e15b0cd3e2afbba46199064daf81c0ac6"
     },
     {
       "id": "platform_directory_access_review",
@@ -87,7 +94,21 @@
       "title": "owner recovers an existing lesson approval without browser-local IDs or a duplicate send",
       "file": "program-lesson-recovery.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "6219759081f764609219a0b5126ac36568690cf8d1c612f8210f709361d456f2"
+      "source_sha256": "b0dc235c9b11b119d1855d748f514033b039af862aa17a790d2dd29d3628160f"
+    },
+    {
+      "id": "owner_publication_calendar",
+      "title": "owner publication calendar distinguishes unprovisioned accounts and manual status",
+      "file": "publication-calendar-journey.spec.js",
+      "proof_mode": "source_locked_execution",
+      "source_sha256": "77359b2ae3f2af4c4cdbaea4ea93e382616bf2b37307736f8d4f9937be226805"
+    },
+    {
+      "id": "account_consolidation_dual_review",
+      "title": "owner requests and two account holders independently confirm access without merging",
+      "file": "account-review-journey.spec.js",
+      "proof_mode": "source_locked_execution",
+      "source_sha256": "76f782a5e1224e0626740b3f9727b68a463664d3716b04bbc36b7d274435590b"
     },
     {
       "id": "customer_imported_history_selection",
@@ -95,6 +116,20 @@
       "file": "customer-imported-history.spec.js",
       "proof_mode": "source_locked_execution",
       "source_sha256": "eedb8941737750d834b22c3d2acf057c0ec07afeed44ad516311334caa701167"
+    },
+    {
+      "id": "public_market_owner_observation",
+      "title": "owner reads scoped public market evidence without inventing buyer demand",
+      "file": "public-market-observation.spec.js",
+      "proof_mode": "source_locked_execution",
+      "source_sha256": "d760341b1dce99d02f849a28cc9f7d87b02d13e5870f559877a56dc962d8614d"
+    },
+    {
+      "id": "confirmed_ad_spend_refresh_owner",
+      "title": "owner sees partial cabinet spend, rereads without spending and recovers",
+      "file": "confirmed-ad-spend-journey.spec.js",
+      "proof_mode": "source_locked_execution",
+      "source_sha256": "b5e0f4319c2ecf4ef9e3d0abf1d6f6664b94d3b95bc96e6a6125990c82cb43e9"
     }
   ]
 }

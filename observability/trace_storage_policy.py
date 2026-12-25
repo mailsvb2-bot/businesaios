@@ -36,6 +36,8 @@ class TraceStoragePolicy:
     backup_count: int = 4
 
     def should_rotate(self, *, path: Path, current_record_count: int, serialized_payload: str) -> bool:
+        if self.backup_count <= 0:
+            return False
         if current_record_count >= self.max_records_per_segment:
             return True
         if not path.exists():
@@ -223,8 +225,8 @@ class PersistentTraceStorage(TraceStorageCodec[TraceEventT]):
     def validate_chain(self) -> None:
         with advisory_file_lock(self._path, exclusive=False):
             segments = trace_segment_paths(path=self._path, backup_count=self._storage_policy.backup_count)
-        for segment in segments:
-            self._validate_rows(self._read_segment(segment), persistent=True)
+            for segment in segments:
+                self._validate_rows(self._read_segment(segment), persistent=True)
 
     def _read_current_segment(self) -> list[dict[str, Any]]:
         return self._read_segment(self._path)

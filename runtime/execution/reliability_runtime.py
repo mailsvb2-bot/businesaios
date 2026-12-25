@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import os
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -92,6 +93,9 @@ class _OutboxAdapter:
             dedupe_key=str(row.get("dedupe_key") or row.get("decision_id") or message_id),
             payload={"correlation_id": row.get("correlation_id"), "payload_json": row.get("payload_json")},
             state=state_map.get(status, OutboxState.PENDING),
+            delivered_at=(datetime.fromtimestamp(int(row["delivered_at_ms"]) / 1000, UTC)
+                          if row.get("delivered_at_ms") is not None else None),
+            delivery_attempts=int(row.get("retry_count") or 0),
         )
 
 

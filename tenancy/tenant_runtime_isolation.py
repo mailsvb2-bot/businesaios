@@ -1,14 +1,14 @@
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from threading import RLock
-from typing import Iterator, Mapping
 
 from core.tenancy.normalization import require_tenant_id
 from tenancy.tenant_contract import TenantPolicyStoreContract, utc_now
-
 
 CANON_TENANT_RUNTIME_ISOLATION = True
 
@@ -182,7 +182,15 @@ class TenantRuntimeIsolation:
 
     @staticmethod
     def _slot_id_for(*, tenant_id: str, run_id: str) -> str:
-        return f"tenant/{require_tenant_id(tenant_id)}/runtime/{TenantRuntimeIsolation._clean_segment(run_id)}"
+        tenant_id = require_tenant_id(tenant_id)
+        # Public API decision IDs have a durable tenant-scoped colon-delimited
+        # identity. Keep it unchanged in leases/checkpoints/outbox; only encode
+        # the filesystem-safe slot identifier, without relaxing segment rules.
+        if run_id.startswith(f"api-command:{tenant_id}:"):
+            segment = "api-" + hashlib.sha256(run_id.encode("utf-8")).hexdigest()
+        else:
+            segment = TenantRuntimeIsolation._clean_segment(run_id)
+        return f"tenant/{tenant_id}/runtime/{segment}"
 
     @staticmethod
     def _assert_reacquire_compatible(*, existing: TenantRuntimeIsolationLease, owner_id: str | None, labels: Mapping[str, str]) -> None:

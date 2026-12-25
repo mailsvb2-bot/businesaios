@@ -12,7 +12,12 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-from contracts.action_budget import ADMIN_ANALYTICS_ROUTES
+from contracts.action_budget import (
+    ADMIN_ANALYTICS_ROUTES,
+    EXPERIMENT_DRAFT_ACTIONS,
+    allowed_experiment_command,
+    program_completion_coordinates,
+)
 from contracts.messaging_channels import ALL_CHANNELS
 from core.safety.controls.key_registry import SafetyKeyRegistry
 
@@ -45,6 +50,12 @@ def verified_inbound_reply_scope(*, tenant_id: str, channel: str, user_id: str,
         yield
     finally:
         _VERIFIED_INGRESS.reset(token)
+
+
+def verified_primary_telegram_actor(tenant_id: str, actor_id: str) -> bool:
+    scope = _VERIFIED_INGRESS.get()
+    return bool(scope and type(scope[3]) is int and scope[3] >= 0 and
+                scope == (tenant_id, "telegram", actor_id, scope[3], actor_id, _execution_owner(), "primary"))
 
 
 def _proof_mac(proof: Mapping[str, Any], secret: bytes) -> str:
@@ -217,6 +228,10 @@ def is_budget_free_read_projection(action: str, payload: Mapping[str, Any]) -> b
     return _free_management(action, payload, local_write=False)
 
 def is_budget_free_local_management(action: str, payload: Mapping[str, Any]) -> bool:
+    if action in EXPERIMENT_DRAFT_ACTIONS:
+        return allowed_experiment_command(action, payload) and _zero_cost(payload)
+    if program_completion_coordinates(action, payload) is not None:
+        return payload.get("user_id") == payload.get("actor_id") and bool(payload.get("business_id")) and _zero_cost(payload)
     return _free_management(action, payload, local_write=True)
 
 def _free_management(action: str, payload: Mapping[str, Any], *, local_write: bool) -> bool:

@@ -156,31 +156,60 @@ def test_smoke_tenant_and_ids_are_fail_closed_and_unique(monkeypatch: pytest.Mon
         smoke_flow._required_env("SMOKE_TENANT_ID", "default-business")
     first = smoke_flow.build_smoke_identity()
     second = smoke_flow.build_smoke_identity()
-    for key in ("run_id", "idempotency_key", "action_id", "offer_id"):
+    for key in ("run_id", "idempotency_key", "action_id"):
         assert first[key] != second[key]
 
 
-def test_smoke_requires_accepted_outcome_and_matching_action_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_smoke_requires_exact_candidate_and_matching_read_scope(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CONTROL_PLANE_API_KEY", "production-key")
     monkeypatch.setenv("SMOKE_TENANT_ID", "production-smoke")
+    monkeypatch.setenv("SMOKE_BASE_URL", "https://api.example.test")
+    monkeypatch.setenv("EXPECTED_SHA", EXPECTED_SHA)
+    monkeypatch.setenv("BUSINESAIOS_DEPLOY_ROOT", "/never/use/production")
+    calls = []
 
-    blocked = iter([
-        (200, {"status": "ok"}),
-        (200, {"status": "ready"}),
-        (200, {"tenants": []}),
-        (200, {"status": "blocked"}),
-    ])
-    monkeypatch.setattr(smoke_flow, "fetch_json", lambda *args, **kwargs: next(blocked))
-    with pytest.raises(RuntimeError, match="production synthetic action was not accepted"):
-        smoke_flow.run_smoke_flow()
+    def candidate(*args):
+        calls.append(args)
+        raise RuntimeError("isolated candidate effect not verified")
 
-    wrong_audit = iter([
-        (200, {"status": "ok"}),
-        (200, {"status": "ready"}),
-        (200, {"tenants": []}),
-        (200, {"status": "accepted"}),
-        (200, {"records": [{"action_id": "different-action"}]}),
-    ])
-    monkeypatch.setattr(smoke_flow, "fetch_json", lambda *args, **kwargs: next(wrong_audit))
-    with pytest.raises(AssertionError):
+    monkeypatch.setattr(smoke_flow, "run_isolated_candidate", candidate)
+    replies = [(200, {"status": "ok"}), (200, {"status": "ready"}),
+               (200, {"tenant_id": "production-smoke"}), (200, {"kind": "action_audit", "records": []})]
+    responses = iter(replies)
+    monkeypatch.setattr(smoke_flow, "fetch_json", lambda *args, **kwargs: next(responses))
+    with pytest.raises(RuntimeError, match="isolated candidate effect not verified"):
         smoke_flow.run_smoke_flow()
+    assert len(calls) == 1
+    assert calls[0][0] == EXPECTED_SHA
+
+    responses = iter([*replies[:2], (200, {"tenant_id": "wrong-tenant"})])
+    with pytest.raises(RuntimeError, match="tenant policy scope mismatch"):
+        smoke_flow.run_smoke_flow()
+    assert len(calls) == 1
+
+
+def test_isolated_child_refuses_ambient_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unsafe.example.test/db")
+    with pytest.raises(RuntimeError, match="private sanitized archive"):
+        smoke_flow._isolated_journey(smoke_flow.build_smoke_identity())
+
+
+def test_isolated_candidate_rejects_dirty_or_wrong_release_before_child(tmp_path: Path) -> None:
+    checkout = tmp_path / "candidate"
+    checkout.mkdir()
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", "-C", str(checkout), *args], text=True).strip()
+    git("init", "--quiet")
+    tracked = checkout / "tracked.txt"
+    tracked.write_text("original", encoding="utf-8")
+    git("add", "tracked.txt")
+    git("-c", "user.name=Proof", "-c", "user.email=proof@example.invalid", "commit", "-qm", "test fixture")
+    sha = git("rev-parse", "HEAD")
+    ids = smoke_flow.build_smoke_identity()
+    wrong = "a" * 40 if sha != "a" * 40 else "b" * 40
+    with pytest.raises(RuntimeError, match="SHA mismatch"):
+        smoke_flow.run_isolated_candidate(wrong, checkout, ids)
+    tracked.write_text("tampered", encoding="utf-8")
+    with pytest.raises(subprocess.CalledProcessError):
+        smoke_flow.run_isolated_candidate(sha, checkout, ids)

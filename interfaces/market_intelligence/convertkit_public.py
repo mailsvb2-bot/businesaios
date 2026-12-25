@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
+from interfaces.market_intelligence.base import market_connector_type
 from interfaces.market_intelligence.newsletter_intelligence_family import NewsletterIntelligenceFamilyConnector
 
+ConvertkitPublicConnector = market_connector_type("ConvertkitPublicConnector", "convertkit_public", NewsletterIntelligenceFamilyConnector, module=__name__, provider_key="convertkit")
 
-@dataclass
-class ConvertkitPublicConnector(NewsletterIntelligenceFamilyConnector):
-    connector_name: str = 'convertkit_public'
-    connector_id: str = 'convertkit_public'
-    provider_key: str = 'convertkit'
-    version: str = 'v1'
-
-
-__all__ = ['ConvertkitPublicConnector']
+__all__ = ["ConvertkitPublicConnector"]

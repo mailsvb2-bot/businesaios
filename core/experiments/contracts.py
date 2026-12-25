@@ -32,7 +32,7 @@ class ResultRepositoryContract(Protocol):
 
 
 class ExperimentsServiceContract(Protocol):
-    def register_experiment(self, plan: ExperimentPlan) -> ExperimentPlan: ...
+    def register_experiment(self, plan: ExperimentPlan, *, activate: bool = True) -> ExperimentPlan: ...
     def assign_subject(
         self,
         experiment_id: str,

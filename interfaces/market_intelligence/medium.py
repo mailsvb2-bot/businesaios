@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
+from interfaces.market_intelligence.base import market_connector_type
 from interfaces.market_intelligence.content_platform_family import ContentPlatformFamilyConnector
 
+MediumConnector = market_connector_type("MediumConnector", "medium", ContentPlatformFamilyConnector, module=__name__)
 
-@dataclass
-class MediumConnector(ContentPlatformFamilyConnector):
-    connector_name: str = 'medium'
-    connector_id: str = 'medium'
-    provider_key: str = 'medium'
-    version: str = 'v1'
-
-
-__all__ = ['MediumConnector']
+__all__ = ["MediumConnector"]

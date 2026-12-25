@@ -1,16 +1,6 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-
+from interfaces.market_intelligence.base import market_connector_type
 from interfaces.market_intelligence.professional_network_family import ProfessionalNetworkFamilyConnector
 
+RedditConnector = market_connector_type("RedditConnector", "reddit", ProfessionalNetworkFamilyConnector, module=__name__)
 
-@dataclass
-class RedditConnector(ProfessionalNetworkFamilyConnector):
-    connector_name: str = 'reddit'
-    connector_id: str = 'reddit'
-    provider_key: str = 'reddit'
-    version: str = 'v1'
-
-
-__all__ = ['RedditConnector']
+__all__ = ["RedditConnector"]
