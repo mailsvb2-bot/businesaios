@@ -509,6 +509,31 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
 
     done = partial(_flow_send, "business_admin@v1", body, effects, env)
 
+    if op in {"ad_budget_status", "ad_budget_set", "ad_budget_hold", "ad_budget_release"}:
+        import json
+
+        from application.business_flows import ad_spend_guard as sg
+
+        if not body.get("business_id") or not _bind_publication_business(body, event_store, tenant_id, explicit=True, permission="payments"):
+            return {"ok": False, "reason": "advertising_budget_access_denied"}
+        try:
+            if op == "ad_budget_status":
+                state = sg.budget_view(event_store, tenant_id, body["business_id"])
+                return done("Рекламные лимиты и внутренние резервы (не баланс кабинета, фактические расходы не подтверждены): " + json.dumps(state, ensure_ascii=False))
+            params = json.loads(arg)
+            if not isinstance(params, dict):
+                raise ValueError("advertising_budget_fields_invalid")
+            scope = sg.budget_scope(event_store, tenant_id, body["business_id"], params.pop("scope"))
+            if op == "ad_budget_set":
+                result = sg.set_budget_policy(event_store, scope, **params)
+            elif op == "ad_budget_hold":
+                result = sg.hold_budget(event_store, scope, now=sg.ts(None), **params)
+            else:
+                result = sg.transition_budget_hold(event_store, scope, status="released", **params)
+            return done("Локальная политика/резерв сохранены, деньги не списаны: " + json.dumps(result, ensure_ascii=False))
+        except (ValueError, KeyError, TypeError, RuntimeError) as exc:
+            return {**done(f"Бюджет не изменён: {exc}"), "ok": False, "reason": "advertising_budget_rejected"}
+
     if op in {"price", "pay", "refund"}:
         if not _bind_publication_business(body, event_store, tenant_id, explicit=True, permission="payments"):
             return done("Выберите доступный бизнес для денежных отметок.")

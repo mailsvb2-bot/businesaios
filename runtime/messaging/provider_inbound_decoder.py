@@ -412,7 +412,7 @@ def decode_provider_inbound(
     def field_text(name: str) -> str:
         return _scalar_text(field_value(name))
 
-    user_id = field_text("user_id")
+    user_id = _scalar_text(_path_value(raw, ("callback", "user", "user_id"))) if canonical == "max" and raw.get("update_type") == "message_callback" else field_text("user_id")
     chat_id = field_text("chat_id")
     if canonical == "vk" and user_id.startswith("-"):
         user_id = ""  # VK negative sender IDs are communities, not human customers.

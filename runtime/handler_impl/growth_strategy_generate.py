@@ -46,10 +46,7 @@ def _generation_evidence(*, event_id: str, tenant_id: str, business_id: str, pla
         "payload": {
             "tenant_id": str(tenant_id),
             "business_id": str(business_id),
-            "hypothesis_ids": [
-                str(hypothesis.hypothesis_id)
-                for hypothesis in plan.top_hypotheses
-            ],
+            "hypothesis_ids": [str(h.hypothesis_id) for h in plan.top_hypotheses],
         },
     }
 
@@ -75,7 +72,20 @@ def handle_growth_strategy_generate(
     n = int(body.get("n") or 8)
     model = str(body.get("model") or "")
 
-    service = GrowthStrategyService(event_store=event_store, llm=llm)
+    market_mode = isinstance(body.get("goal"), dict) and "market_evidence_id" in body["goal"]
+    if market_mode:
+        market_id = body["goal"]["market_evidence_id"]
+        from application.organization.registry import active_businesses
+        from core.admin.roles_read_model import roles_for_user
+        from storage.evidence_wiring import build_canonical_evidence_store
+        if not isinstance(market_id, str) or not market_id or body.get("channel") != "web" or body.get("command_source") != "authenticated_api" or body.get("actor_id") != user_id or business_id not in active_businesses(event_store, tenant_id=tenant_id) or "owner" not in roles_for_user(event_store, tenant_id=tenant_id, user_id=user_id, business_id=business_id, strict_business=True):
+            raise PermissionError("market_strategy_owner_required")
+        record = build_canonical_evidence_store().get(tenant_id=tenant_id, evidence_id=str(market_id))
+        if record is None or record.business_id != business_id:
+            raise PermissionError("market_strategy_evidence_scope_invalid")
+        service = GrowthStrategyService(event_store=event_store, llm=None, market_record=record)
+    else:
+        service = GrowthStrategyService(event_store=event_store, llm=llm)
     plan, completion_event_id = service.generate_backlog_with_proof(
         tenant_id=tenant_id,
         business_id=business_id,
@@ -93,6 +103,9 @@ def handle_growth_strategy_generate(
         plan=plan,
     )
 
+    if market_mode:
+        return {"ok": bool(completion_event_id), "status": "verified", "plan": plan, "completion_event_id": completion_event_id,
+                "router_evidence": generation_evidence, "feedback": {"connector_snapshots": [generation_evidence]}}
     notification = effects.send_message(
         decision_id=decision_id,
         correlation_id=correlation_id,

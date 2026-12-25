@@ -83,7 +83,7 @@ def preflight_and_verify(*, executor: Any, env: Any, timescale: TimeScale) -> No
     executor._guard.verify(env)
     enforce_safe_mode(action=str(env.decision.action))
     executor._constitution.assert_decision_envelope(env)
-    assert_timescale_allowed(action=str(env.decision.action), timescale=timescale)
+    assert_timescale_allowed(action=str(env.decision.action), timescale=timescale, payload=env.decision.payload)
     _review_economic_layer(executor=executor, env=env)
     _review_product_capability(executor=executor, env=env)
     review_operational_budget(executor=executor, env=env)

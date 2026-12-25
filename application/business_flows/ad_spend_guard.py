@@ -232,6 +232,125 @@ def sweep(
     return out
 
 
+# A single CAS record per tenant/business; these are authorization limits, never bank balances.
+_BUDGET_LIMITS = ("daily", "weekly", "monthly", "total")
+
+
+def _budget_keys(scope):
+    return ("BUSINESS:", *((f"DIRECTION:{scope.direction_id}",) if scope.direction_id else ()),
+            *((f"OFFERING:{scope.offering_id}",) if scope.offering_id else ()))
+
+
+def budget_scope(event_store, tenant_id, business_id, selection):
+    from application.business_flows import catalog, projection
+    from contracts.product_contract import CommercialScope
+
+    kind, _, identity = str(selection).partition(":")
+    if kind not in {"BUSINESS", "DIRECTION", "OFFERING"} or (kind == "BUSINESS") != (not identity):
+        raise ValueError("advertising_budget_scope_required")
+    scope = CommercialScope(tenant_id, business_id, kind, direction_id=identity if kind == "DIRECTION" else None,
+                            offering_id=identity if kind == "OFFERING" else None)
+    return catalog.resolve_commercial_scope(catalog.replay(projection.flow_payloads(event_store, tenant_id=tenant_id,
+        event_type="business_admin@v1", business_id=business_id)), scope)[0]
+
+
+def budget_state(event_store, tenant_id, business_id):
+    from core.llm.budget import has_durable_budget_store
+
+    if not business_id or not has_durable_budget_store(event_store):
+        raise SpendInvariantViolation("advertising_budget_durable_store_required")
+    key = "advertising_budget:v1:" + _sha([business_id])
+    raw = event_store.get_setting(tenant_id=tenant_id, key=key)
+    state = json.loads(json.dumps(raw)) if raw is not None else {"revision": 0, "policies": {}, "reservations": {}}
+    if not isinstance(state, dict) or type(state.get("revision")) is not int or any(
+            not isinstance(state.get(k), dict) for k in ("policies", "reservations")):
+        raise SpendInvariantViolation("advertising_budget_state_invalid")
+    return key, raw, state
+
+
+def update_budget(event_store, scope, revision, change):
+    key, raw, state = budget_state(event_store, scope.tenant_id, scope.business_id)
+    if type(revision) is not int or revision != state["revision"]:
+        raise SpendInvariantViolation("advertising_budget_revision_changed")
+    result = change(state)
+    state["revision"] += 1
+    if not event_store.compare_and_set_setting(tenant_id=scope.tenant_id, key=key, expected=raw, value=state):
+        raise SpendInvariantViolation("advertising_budget_revision_changed")
+    return {"revision": state["revision"], **result}
+
+
+def set_budget_policy(event_store, scope, *, revision, currency, limits, timezone, emergency_stop):
+    from core.finance.money import minor_unit_exponent
+
+    minor_unit_exponent(currency)
+    ZoneInfo(timezone)
+    if currency != currency.upper() or set(limits) != set(_BUDGET_LIMITS) or not any(v is not None for v in limits.values()) or any(
+            v is not None and (type(v) is not int or not 0 <= v <= 10**12) for v in limits.values()) or type(emergency_stop) is not bool:
+        raise ValueError("advertising_budget_limits_invalid")
+    def change(state):
+        policies, key = state["policies"], _budget_keys(scope)[-1]
+        if key != "BUSINESS:" and "BUSINESS:" not in policies:
+            raise SpendInvariantViolation("advertising_business_budget_required")
+        if any((p["currency"], p["timezone"]) != (currency, timezone) for p in policies.values()):
+            raise SpendInvariantViolation("advertising_budget_currency_or_timezone_mismatch")
+        old = policies.get(key)
+        new = policies[key] = {"currency": currency, "limits": limits, "timezone": timezone, "emergency_stop": emergency_stop,
+                               "version": (old or {}).get("version", 0) + 1}
+        return {"old": old, "new": new}
+    return update_budget(event_store, scope, revision, change)
+
+
+def _held(state, key):
+    return sum(r["amount_minor"] for r in state["reservations"].values() if key in r["keys"] and r["status"] != "released")
+
+
+def _check_budget(state, keys, currency, additional):
+    if "BUSINESS:" not in state["policies"]:
+        raise SpendInvariantViolation("advertising_business_budget_required")
+    for key in keys:
+        if key in state["policies"]:
+            p = state["policies"][key]
+            if p["emergency_stop"] or p["currency"] != currency or any(
+                    cap is not None and _held(state, key) + additional > cap for cap in p["limits"].values()):
+                raise SpendInvariantViolation("advertising_budget_exceeded_or_stopped")
+
+
+def budget_view(event_store, tenant_id, business_id):
+    _, _, state = budget_state(event_store, tenant_id, business_id)
+    return {**state, "policies": {k: {**v, "held_minor": _held(state, k)} for k, v in state["policies"].items()},
+            "confirmed_expenses_minor": None, "available_minor": None, "provider_spending_enabled": False}
+
+
+def hold_budget(event_store, scope, *, revision, reservation_id, amount_minor, currency, now):
+    """Atomic internal admission on every ancestor; unresolved holds carry across period boundaries."""
+    if type(amount_minor) is not int or amount_minor <= 0 or not isinstance(reservation_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", reservation_id):
+        raise ValueError("advertising_budget_reservation_invalid")
+    def change(state):
+        reservations, keys = state["reservations"], _budget_keys(scope)
+        if len(reservations) >= 5000 or reservation_id in reservations:
+            raise SpendInvariantViolation("advertising_budget_reservation_exists")
+        _check_budget(state, keys, currency, amount_minor)
+        receipt = reservations[reservation_id] = {"keys": list(keys), "currency": currency, "amount_minor": amount_minor,
+                                                  "at": ts(now).isoformat(), "status": "held"}
+        return {"reservation": receipt}
+    return update_budget(event_store, scope, revision, change)
+
+
+def transition_budget_hold(event_store, scope, *, revision, reservation_id, status):
+    """Only unattempted holds may release; marking unknown is the pre-effect one-shot claim."""
+    if status not in {"unknown", "released"}:
+        raise ValueError("advertising_budget_transition_invalid")
+    def change(state):
+        receipt = state["reservations"].get(reservation_id)
+        if not receipt or receipt["status"] != "held" or (receipt["keys"] != list(_budget_keys(scope)) and not (status == "released" and scope.scope_type == "BUSINESS")):
+            raise SpendInvariantViolation("advertising_budget_reservation_not_releasable")
+        if status == "unknown":
+            _check_budget(state, receipt["keys"], receipt["currency"], 0)
+        receipt["status"] = status
+        return {"reservation": receipt}
+    return update_budget(event_store, scope, revision, change)
+
+
 # --- owner consent lifecycle + operation queue (port of ad_spend_consent / ad_spend_control /
 # ad_spend_operations). Fact replay, no DB, no provider mutation: launch is gated behind
 # MUTATIONS_ENV (default off) and every stop is a dry-run fact recorded by the executor.
@@ -341,8 +460,8 @@ def superseded_evidence(evidence: dict[str, Any] | None, error: BaseException) -
 # secrets are only ``env:`` / ``vault:`` references and are never stored in facts.
 PROVIDER_ENV = "BAI_AD_SPEND_PROVIDER_ENABLED"
 CEILING_ENV = "BAI_AD_SPEND_CEILING_MINOR"
-GOAL_MAX_ENV, GOAL_DAILY_ENV = "BAI_GOAL_MAX_SPEND_MINOR", "BAI_GOAL_DAILY_SPEND_MINOR"
 CONNECTIONS_ENV = "BUSINESAIOS_AD_CONNECTIONS"
+GOAL_MAX_ENV, GOAL_DAILY_ENV = "BAI_GOAL_MAX_SPEND_MINOR", "BAI_GOAL_DAILY_SPEND_MINOR"
 DEFAULT_MAX_SPEND_MINOR, MICROS_PER_MINOR = 10_000, 10_000
 MAX_ATTEMPTS, LEASE_SECONDS = 8, 60
 _REF = re.compile(r"^(env|vault):[A-Za-z_][A-Za-z0-9_]{0,63}$")
@@ -539,6 +658,7 @@ def ad_vault(resolve: Callable[[str], str | None] | None = None) -> AdVault:
 
 def load_bundle(vault: AdVault, ref: str) -> dict[str, str]:
     return vault.bundle(ref)
+
 
 
 def refresh_bundle(provider: AdProviderPort, bundle: Mapping[str, str], *, save: Callable[[dict[str, str]], None] | None = None) -> dict[str, str]:

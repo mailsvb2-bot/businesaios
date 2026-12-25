@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from enum import Enum, auto
 from dataclasses import dataclass
+from enum import Enum, auto
 
 
 class TimeScale(Enum):
@@ -128,7 +128,8 @@ ACTION_TIME_SCALE_ALLOWLIST = {
 }
 
 
-def assert_action_allowed(action: str, timescale: TimeScale) -> None:
+def assert_action_allowed(action: str, timescale: TimeScale, *, payload=None) -> None:
     allowed = ACTION_TIME_SCALE_ALLOWLIST.get(timescale, set())
-    if str(action) not in allowed:
+    p = payload or {}  # Narrow admitted subtype: existing local, no-LLM/no-message evidence-only growth hypothesis.
+    if str(action) not in allowed and not (timescale is TimeScale.RUNTIME and action == "growth_strategy_generate@v1" and p.get("command_source") == "authenticated_api" and p.get("channel") == "web" and p.get("actor_id") == p.get("user_id") and bool(p.get("user_id")) and isinstance(p.get("goal"), dict) and isinstance(p["goal"].get("market_evidence_id"), str) and p["goal"]["market_evidence_id"]):
         raise RuntimeError(f"ACTION_FORBIDDEN_ON_TIMESCALE:{action}:{timescale}")

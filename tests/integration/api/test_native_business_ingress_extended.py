@@ -9,6 +9,8 @@ import hashlib
 import hmac
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +21,10 @@ from adapters.api.fastapi.provider_webhook_routes import register_provider_webho
 from application.business_autonomy.provider_admin_contract import ProviderActivationStatus
 from application.business_autonomy.provider_admin_service import ProviderAdminService
 from application.business_autonomy.provider_catalog import provider_map
+from application.business_flows import bookings as bk
+from application.business_flows import catalog as cg
 from application.business_flows import projection, sales
+from application.business_flows import promotions as pm
 from application.lead.registry import LeadRegistry
 from application.organization.registry import OrganizationRegistry
 from core.actions.catalog import build_schema_registry
@@ -31,7 +36,8 @@ from reliability.idempotency_store import InMemoryIdempotencyStore
 from runtime.business_autonomy.distributed_state import FileDistributedDocumentStore
 from runtime.business_autonomy.provider_activation_store import FileProviderActivationStore
 from runtime.business_autonomy.provider_webhook_inbound_processor import ProviderWebhookInboundProcessor
-from runtime.handler_impl.domains.business_flow_ops import handle_sales_pipeline
+from runtime.business_autonomy.provider_webhook_runtime import ProviderWebhookRuntime
+from runtime.handler_impl.domains.business_flow_ops import handle_bookings, handle_sales_pipeline
 from runtime.messaging.conversation_registry import ConversationRegistry
 from runtime.messaging.message_registry import MessageRegistry
 from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
@@ -40,6 +46,8 @@ from security.secret_contract import SecretRef
 from security.secret_vault import InMemorySecretVault
 
 CASES = [
+    ("vk_messaging", "vk", "group_id", "901", "902"),
+    ("max_messaging", "max", "bot_id", "901", "902"),
     ("whatsapp_cloud", "whatsapp", "phone_number_id", "account-a", "account-b"),
     ("instagram_messaging", "instagram", "ig_user_id", "1001", "1002"),
     ("messenger_messaging", "messenger", "page_id", "1001", "1002"),
@@ -51,7 +59,14 @@ USER = "777"
 TEXT = "Хочу записаться"
 
 
-def _body(provider_key, account, event="event-1", *, group=False):
+def _body(provider_key, account, event="event-1", *, group=False, text=TEXT):
+    if provider_key == "vk_messaging":
+        return {"type": "message_new", "group_id": int(account), "event_id": event, "secret": SECRET,
+                "object": {"message": {"from_id": int(USER), "peer_id": 2000000111 if group else int(USER), "text": text}}}
+    if provider_key == "max_messaging":
+        return {"update_type": "message_created", "message": {"sender": {"user_id": int(USER), "is_bot": False},
+                "recipient": {"user_id": int(account), "chat_id": 171717, "chat_type": "chat" if group else "dialog"},
+                "body": {"mid": event, "text": text}}}
     if provider_key == "whatsapp_cloud":
         return {"object": "whatsapp_business_account", "entry": [{"id": "waba", "changes": [
             {"field": "messages", "value": {"metadata": {"phone_number_id": account},
@@ -72,6 +87,10 @@ def _body(provider_key, account, event="event-1", *, group=False):
 
 def _request(provider_key, payload):
     raw = json.dumps(payload).encode()
+    if provider_key == "vk_messaging":
+        return raw, {}
+    if provider_key == "max_messaging":
+        return raw, {"X-Max-Bot-Api-Secret": SECRET}
     if provider_key == "line_messaging":
         sig = base64.b64encode(hmac.digest(SECRET.encode(), raw, "sha256")).decode()
         return raw, {"X-Line-Signature": sig}
@@ -86,19 +105,20 @@ def _request(provider_key, payload):
 def test_signed_native_account_scopes_sales_fact_and_prevents_telegram_fallback(
         tmp_path, monkeypatch, provider_key, channel, account_field, account_a, account_b):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("BAI_WEBHOOK_RECIPIENT_BINDING_STRICT", "1")
+    monkeypatch.delenv("BAI_WEBHOOK_RECIPIENT_BINDING_STRICT", raising=False)
     monkeypatch.setenv("BAI_SALES_BUSINESS_SCOPE_REQUIRED", "1")
+    monkeypatch.setenv("BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED", "1")
     provider = provider_map()[provider_key]
     vault, claims = InMemorySecretVault(), InMemoryIdempotencyStore()
     activation = FileProviderActivationStore(FileDistributedDocumentStore(tmp_path / "docs"))
-    states, effects_calls = [], []
+    states, effects_calls, local_replies = [], [], []
 
     with SqliteEventStore(str(tmp_path / "target.sqlite")) as store:
         for business, account in (("business-a", account_a), ("business-b", account_b)):
             orgs = OrganizationRegistry(event_store=store, idempotency_store=claims)
             orgs.create(tenant_id="t", business_id=business, organization_id=business,
                         idempotency_key="org-" + business, name=business)
-            secret_field = "channel_secret" if provider_key == "line_messaging" else "webhook_secret" if provider_key == "slack_messaging" else "app_secret"
+            secret_field = "channel_secret" if provider_key == "line_messaging" else "webhook_secret" if provider_key in {"slack_messaging", "vk_messaging", "max_messaging"} else "app_secret"
             values = {secret_field: SECRET, account_field: account}
             if provider_key == "slack_messaging":
                 team, app = account.split(":")
@@ -118,11 +138,11 @@ def test_signed_native_account_scopes_sales_fact_and_prevents_telegram_fallback(
             def issue(self, state):
                 states.append(state)
                 action = UnifiedTelegramPolicyV3().propose(state)
-                assert action.action == "sales_pipeline@v1"
+                assert action.action in {"sales_pipeline@v1", "bookings@v1"}
                 payload = {"tenant_id": state.tenant_id, **action.payload}
                 build_schema_registry().validate(action.action, payload)
                 return SimpleNamespace(decision=SimpleNamespace(decision_id=state.correlation_id,
-                    correlation_id=state.correlation_id), payload=payload)
+                    correlation_id=state.correlation_id), payload=payload, action=action.action)
 
         class Effects:
             def track_event(self, **kw):
@@ -131,11 +151,18 @@ def test_signed_native_account_scopes_sales_fact_and_prevents_telegram_fallback(
                 return {"ok": True}
 
             def send_message(self, **kw):
-                pytest.fail("unverified native delivery must not fall through to Telegram")
+                assert kw["channel"] == channel and channel in {"vk", "max"}
+                local_replies.append(kw)
+                if kw.get("track_event_type"):
+                    EventLog(store, tenant="t").emit(event_type=kw["track_event_type"], source="tracking",
+                        user_id=kw["user_id"], payload=kw["track_payload"], decision_id=kw["decision_id"],
+                        correlation_id=kw["correlation_id"], timestamp_ms=1790000000010 + len(local_replies))
+                return {"ok": True, "router_evidence": {"source": "synthetic-fixture", "message_id": "synthetic-accept"}}
 
         class Executor:
             def execute(self, envelope):
-                return handle_sales_pipeline(envelope.payload, Effects(), envelope, event_store=store)
+                handler = handle_bookings if envelope.action == "bookings@v1" else handle_sales_pipeline
+                return handler(envelope.payload, Effects(), envelope, event_store=store)
 
         service = ProviderAdminService(onboarding_service=None, secret_vault=vault,
             connector_secret_scope=ConnectorSecretScope(), activation_store=activation,
@@ -160,10 +187,78 @@ def test_signed_native_account_scopes_sales_fact_and_prevents_telegram_fallback(
             assert post("business-a", payload).status_code == 200
             assert post("business-a", payload).status_code == 200
             assert len(states) == 1
-            assert post("business-b", _body(provider_key, account_b)).status_code == 200
-            if channel in {"slack", "line"}:
-                assert post("business-a", _body(provider_key, account_a, "event-group", group=True)).status_code == 200
-                assert not states[-1].session.get("verified_provider_account_id")
+            # Concurrent retries must not produce two sales facts/decisions.
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                codes = list(pool.map(lambda _: post("business-b", _body(provider_key, account_b)).status_code, range(2)))
+            assert 200 in codes and set(codes) <= {200, 503}
+            assert len(states) == 2
+
+            prior = activation.get(tenant_id="t", business_id="business-a", provider_key=provider_key)
+            activation.put(replace(prior, connected=False, onboarding_ready=False))
+            assert post("business-a", _body(provider_key, account_a, "revoked")).status_code == 403
+            activation.put(prior)
+            original_verify = ProviderWebhookRuntime.verify
+            def race(self, **kw):
+                result = original_verify(self, **kw)
+                activation.put(replace(prior, connected=False, onboarding_ready=False))
+                return result
+            with monkeypatch.context() as patch:
+                patch.setattr(ProviderWebhookRuntime, "verify", race)
+                assert post("business-a", _body(provider_key, account_a, "revoked-in-flight")).status_code == 403
+            activation.put(prior)
+            assert len(states) == 2
+            if channel in {"slack", "line", "vk", "max"}:
+                response = post("business-a", _body(provider_key, account_a, "event-group", group=True))
+                assert response.status_code == 200 and len(states) == 2
+                if channel == "vk":
+                    assert response.text == "ok"  # official VK transport ACK; no business decision
+                else:
+                    assert response.json()["metadata"]["messaging_inbound_result"]["status"] == "private_commercial_scope_unverified"
+                    assert not response.json()["metadata"]["commercial_lead"]
+            if channel == "max":
+                # Provider callback references the bot-authored menu; the actor is
+                # callback.user, not message.sender. Native callback acknowledgement
+                # stays disabled here; transport is a sandbox.
+                monkeypatch.delenv("BAI_MAX_NATIVE_BUTTONS_ENABLED", raising=False)
+                callback = {"update_type": "message_callback", "callback": {"callback_id": "cb-1",
+                    "payload": "bk:list:0", "user": {"user_id": int(USER), "is_bot": False}},
+                    "message": {"sender": {"user_id": int(account_a), "is_bot": True},
+                                "recipient": {"chat_id": 171717, "chat_type": "dialog", "user_id": int(USER)},
+                                "body": {"text": "old menu", "mid": "bot-mid"}}}
+                assert post("business-b", callback).status_code == 403
+                assert post("business-a", callback).status_code == 200
+                assert post("business-a", callback).status_code == 200
+                assert states[-1].user_id == USER and states[-1].session["verified_provider_account_id"] == account_a
+                assert len(local_replies) == 1
+            if channel in {"vk", "max"}:
+                # The actual scoped catalog owner and promotion owner create an
+                # opaque token, consumed by the ordinary native /start route.
+                direction = cg.create_direction(cg.replay([]), "Service A")
+                offering = cg.create_offering(cg.replay([direction]), "individual | Service A | description | 1")
+                catalogue = cg.replay([direction, offering])
+                off = next(iter(catalogue.offerings.values()))
+                scoped, _ = pm.scope_for_slot(catalogue, "t", "business-a", off.offering_id)
+                slot = {**bk.parse_slot("2027-01-21 15:00 60 Service A", now_ms=1790000000000),
+                        "offering_id": off.offering_id}
+                saved = pm.save({}, slot_id=slot["slot_id"], channel=channel,
+                                brief=pm.Brief("A", "service", "Service A", "description", "2027-01-21", 60),
+                                new_token="fixtureToken123", commercial_scope=scoped)
+                for offset, (event_type, fact) in enumerate((("business_admin@v1", direction), ("business_admin@v1", offering),
+                                         ("bookings@v1", slot), ("bookings@v1", saved))):
+                    EventLog(store, tenant="t").emit(event_type=event_type, source="fixture-owner", user_id="owner",
+                        timestamp_ms=1790000000000 + offset, payload={**fact, "tenant_id": "t", "business_id": "business-a"})
+                # Same token, correctly signed for the other business, is not
+                # attributed; no native sender/context remapping occurs.
+                text = "/start cpa_" + saved["source_token"]
+                assert post("business-b", _body(provider_key, account_b, "foreign-promo", text=text)).status_code == 200
+                assert "не найдена" in local_replies[-1]["text"]
+                assert post("business-a", _body(provider_key, account_a, "own-promo", text=text)).status_code == 200
+                assert post("business-a", _body(provider_key, account_a, "own-promo", text=text)).status_code == 200
+                touches = [f for f in projection.flow_payloads(store, tenant_id="t", event_type="bookings@v1", business_id="business-a") if f.get("step") == "promotion_opened"]
+                touch, = touches
+                assert touch["commercial_scope"]["offering_id"] == off.offering_id
+                assert touch["customer_id"] == f"{channel}:{account_a}:{USER}"
+                assert not projection.flow_payloads(store, tenant_id="t", event_type="bookings@v1", business_id="business-b")
 
         for business, account in (("business-a", account_a), ("business-b", account_b)):
             rows = projection.flow_payloads(store, tenant_id="t", business_id=business, event_type="sales_pipeline@v1")
@@ -172,7 +267,7 @@ def test_signed_native_account_scopes_sales_fact_and_prevents_telegram_fallback(
             assert fact["customer_id"] == USER and "note" not in fact
             assert len(sales.replay(rows).leads) == 1
             assert leads.list_for_business(tenant_id="t", business_id=business)
-        assert len(effects_calls) == 2
+        assert sum(call["event_type"] == "sales_pipeline@v1" for call in effects_calls) == 2
         assert states[0].session["verified_provider_account_id"] == account_a
         assert states[1].session["verified_provider_account_id"] == account_b
         assert states[0].product["business_id"] == "business-a"

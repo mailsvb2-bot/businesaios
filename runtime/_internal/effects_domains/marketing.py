@@ -158,6 +158,8 @@ class MarketingEffectsMixin:
             if type(hard) is not int or type(daily) is not int or ceiling <= 0 or not 0 < daily <= hard <= ceiling:
                 self.event_log.emit(event_type="ad_provider_refused", source="runtime_effects", user_id=user, decision_id=decision, correlation_id=correlation, payload={**base, "reason": "spend_ceiling"})
                 return {"ok": False, "status": "refused", "error": "AD_SPEND_CEILING", "action": name}
+        if name in {"configure_budget", "moderate_ad", "publish_ad"}:
+            return {"ok": False, "status": "refused", "error": "AD_SCOPE_BUDGET_PROVIDER_EVIDENCE_REQUIRED", "action": name}
         transport = getattr(self, "ad_provider_transport", None)
         if not callable(transport):  # P4-1: the Direct transport registered by build_ads_runtime (flag-gated)
             from runtime.ads.connector_wiring import registered_ad_provider_transport

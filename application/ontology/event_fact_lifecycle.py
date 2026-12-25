@@ -43,9 +43,11 @@ def unique_initial_creation(facts, fact_type, *, violation, missing=None, requir
 
 def project_owned_fact_rows(
     event_store: Any, *, tenant_id: str, business_id: str, entity_id: str | None,
-    fact_types: frozenset[str], source: str, violation: RuntimeError,
+    fact_types: frozenset[str], source: str | None = None, violation: RuntimeError | None = None,
 ) -> list[dict[str, object]]:
-    """One deterministic read projection for canonical lifecycle owners."""
+    """Preserve each lifecycle owner’s existing source policy and deterministic ordering."""
+    if (source is None) != (violation is None):
+        raise ValueError("source and violation must be supplied together")
     rows: list[dict[str, object]] = []
     for append_order, event in enumerate(event_store.iter_events(
         tenant_id=str(tenant_id), start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE,
@@ -56,7 +58,7 @@ def project_owned_fact_rows(
         kind, identifier = str(envelope.get("fact_type") or ""), str(envelope.get("entity_id") or "")
         if kind not in fact_types or (entity_id is not None and identifier != str(entity_id)):
             continue
-        if str(event.get("source") or "") != source:
+        if violation is not None and str(event.get("source") or "") != source:
             raise violation
         rows.append({
             "fact_id": str(event.get("event_id") or ""), "fact_type": kind, "entity_id": identifier,

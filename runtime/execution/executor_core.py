@@ -22,7 +22,7 @@ def load_world(snapshot_store: Any, snapshot_id: str) -> Any:
     return load_world_or_degraded(snapshot_store, str(snapshot_id))
 
 
-def assert_timescale_allowed(*, action: str, timescale: TimeScale) -> None:
-    assert_action_allowed(str(action), timescale)
+def assert_timescale_allowed(*, action: str, timescale: TimeScale, payload=None) -> None:
+    assert_action_allowed(str(action), timescale, payload=payload)
     if not TIME_SCALE_RULES[timescale].allow_side_effects:
         raise RuntimeError(f"Side-effects forbidden on timescale: {timescale}")

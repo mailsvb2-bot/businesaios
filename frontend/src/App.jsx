@@ -1793,6 +1793,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       <AcquisitionPlanner enabled={Boolean(apiKey)} key={`acquisition:${data.tenant_id}:${data.business_id}`} marketObservation={{tenantId:data.tenant_id,businessId:data.business_id,load:()=>getJson(`${baseApi}/business-workspace/acquisition/market-observations`,authHeaders)}} onEvaluate={(payload) => postJson(acquisitionUrl, payload, authHeaders)}
         onLaunch={(payload) => postJson(`${acquisitionUrl}/launch`, payload, authHeaders)}
         onExecute={(body, key) => postJson(actionExecuteUrl, body, { ...authHeaders, "X-Idempotency-Key": key, "X-Action-ID": key })}
+        loadBudget={() => getJson(`${baseApi}/business-workspace/ads/budget`, authHeaders)}
         direct={{ load: () => getJson(`${baseApi}/business-workspace/ads/yandex-direct`, authHeaders),
           connect: async () => {
             const response = await postJson(`${baseApi}/business-workspace/ads/yandex-direct/connect`, {}, authHeaders);
