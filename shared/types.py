@@ -13,6 +13,13 @@ def utc_now_iso() -> str:
     return utc_now().isoformat()
 
 
+def require_nonempty_text(value: object, field_name: str) -> str:
+    normalized = str(value or "").strip()
+    if not normalized:
+        raise ValueError(f"{field_name} is required")
+    return normalized
+
+
 def new_id(prefix: str) -> str:
     normalized = prefix.strip().replace(' ', '_') or 'id'
     return f"{normalized}_{uuid.uuid4().hex[:12]}"

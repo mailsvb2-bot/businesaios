@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from shared.types import require_nonempty_text as _required
+
 import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
@@ -399,13 +401,6 @@ def _jsonable_dataclass(value: object) -> dict[str, Any]:
         )
         for key, item in payload.items()
     }
-
-
-def _required(value: object, name: str) -> str:
-    normalized = str(value or "").strip()
-    if not normalized:
-        raise ValueError(f"{name} is required")
-    return normalized
 
 
 def _is_owner_asserted(

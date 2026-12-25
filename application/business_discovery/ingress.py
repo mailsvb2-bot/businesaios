@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from shared.types import require_nonempty_text as _required
+
 import json
 import time
 from collections.abc import Mapping
@@ -28,13 +30,6 @@ _OWNER_ASSERTION_SOURCE = "business_discovery.owner_assertion"
 _OWNER_ASSERTION_SOURCE_PRIORITY = 40
 _OWNER_ASSERTION_CONFIDENCE = 0.5
 _OWNER_ASSERTION_MAX_PAYLOAD_BYTES = 65_536
-
-
-def _required(value: object, name: str) -> str:
-    normalized = str(value or "").strip()
-    if not normalized:
-        raise ValueError(f"{name} is required")
-    return normalized
 
 
 def _json_value(value: Any) -> Any:

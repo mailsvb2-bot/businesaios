@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from shared.types import require_nonempty_text as _required_text
+
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Mapping
@@ -9,13 +11,6 @@ CANON_ADVISORY_REVENUE_OS_CONTRACTS = True
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
-
-
-def _required_text(value: Any, *, field_name: str) -> str:
-    token = str(value or '').strip()
-    if not token:
-        raise ValueError(f'{field_name} is required')
-    return token
 
 
 def _utc_datetime(value: datetime, *, field_name: str) -> datetime:

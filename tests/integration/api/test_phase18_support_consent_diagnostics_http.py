@@ -4,6 +4,7 @@ No mock authentication, second database or direct access to raw logs.
 """
 from __future__ import annotations
 
+import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
@@ -12,13 +13,24 @@ from adapters.api.fastapi.business_workspace_support_case_routes import register
 from application.business_autonomy.support_case_registry import SupportCaseRegistry
 from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
 from entrypoints.api.security_owner_bundle import ApiSecurityOwnerBundle
+from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
 from reliability.idempotency_store import InMemoryIdempotencyStore
 from runtime.platform.event_store.memory_event_store import MemoryEventStore
+from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
 from scripts.support.issue_case_operator_access import issue_operator_access
 
 
-def test_consent_claim_operator_diagnostics_audit_and_revocation_on_real_http(tmp_path):
-    events, claims = MemoryEventStore(), InMemoryIdempotencyStore()
+@pytest.fixture(params=["memory", "sqlite"])
+def stores(request, tmp_path):
+    if request.param == "memory":
+        yield MemoryEventStore(), InMemoryIdempotencyStore()
+    else:
+        with SqliteEventStore(str(tmp_path / "events.db")) as events:
+            yield events, SQLiteIdempotencyStore(tmp_path / "claims.db")
+
+
+def test_consent_claim_operator_diagnostics_audit_and_revocation_on_real_http(tmp_path, stores):
+    events, claims = stores
     keys = PersistentApiKeyStore(path=tmp_path / "canonical_keys.json", pepper="consent-test-pepper")
     policy = ApiKeyPolicy(store=keys)
     _, owner_key = policy.issue_owner_session(

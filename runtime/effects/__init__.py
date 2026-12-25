@@ -50,6 +50,11 @@ def load_effects_impl() -> Any:
         return _effects_impl().Effects
 
 
+def execute_signed_tenant_worker(*, tenant_id: str, snapshot: dict[str, Any]) -> dict[str, Any] | None:
+    with allow_internal_import():
+        return _effects_impl().execute_signed_tenant_worker(tenant_id=tenant_id, snapshot=snapshot)
+
+
 def start_health_server_in_thread(*, snapshot: HealthSnapshot, host: str, port: int) -> Any:
     return _effects_impl().start_health_server_in_thread(snapshot=snapshot, host=host, port=port)
 

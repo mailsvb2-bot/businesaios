@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from shared.types import require_nonempty_text as _required
+
 import hashlib
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -26,13 +28,6 @@ class MessageNotFound(LookupError):
 
 class MessageHistoryInvariantViolation(RuntimeError):
     pass
-
-
-def _required(value: object, name: str) -> str:
-    normalized = str(value or "").strip()
-    if not normalized:
-        raise ValueError(f"{name} is required")
-    return normalized
 
 
 def _digest(value: str) -> str:

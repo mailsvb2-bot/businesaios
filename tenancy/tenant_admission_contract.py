@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from shared.types import require_nonempty_text as normalize_text
+
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Mapping, Protocol
@@ -12,13 +14,6 @@ CANON_TENANT_ADMISSION_CONTRACT = True
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
-
-
-def normalize_text(value: object, *, field_name: str) -> str:
-    text = str(value or '').strip()
-    if not text:
-        raise ValueError(f'{field_name} is required')
-    return text
 
 
 @dataclass(frozen=True)

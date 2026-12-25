@@ -56,11 +56,12 @@ class SupportCaseDiagnosticAccess:
 
     def state(self, *, tenant_id: str, business_id: str, case_id: str,
               now_ms: int | None = None) -> dict[str, object]:
-        case = self._cases.get(tenant_id=tenant_id, business_id=business_id, case_id=case_id)
+        return self._snapshot(tenant_id=tenant_id, business_id=business_id, case_id=case_id, now_ms=now_ms)[1]
+
+    def _snapshot(self, *, tenant_id: str, business_id: str, case_id: str, now_ms: int | None):
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, case_id=case_id)
-        latest = None
-        revoked = False
-        views = 0
+        case = self._cases.get(tenant_id=tenant_id, business_id=business_id, case_id=case_id)
+        latest, revoked, views = None, False, 0
         for kind, row, _ in facts:
             if kind == _GRANTED:
                 if (not isinstance(row.get("grant_id"), str)
@@ -92,16 +93,16 @@ class SupportCaseDiagnosticAccess:
               or case["claimed_by_operator_user_id"] != latest["operator_id"]
               or case["revision"] != latest["case_revision"]):
             reason = "case_changed"
-        elif now >= latest["expires_at_ms"]:
+        elif now < latest["issued_at_ms"] or now >= latest["expires_at_ms"]:
             reason = "expired"
         else:
             reason = "active"
-        return {
+        return case, {
             "case_id": case["id"], "active": reason == "active", "reason": reason,
             "grant_id": latest["grant_id"] if latest else None,
             "expires_at_ms": latest["expires_at_ms"] if latest else None,
             "views": views, "fact_revision": len(facts),
-        }
+        }, facts
 
     def grant(self, *, tenant_id: str, business_id: str, case_id: str,
               owner_id: str, expected_case_revision: int, duration_seconds: int,
@@ -207,57 +208,48 @@ class SupportCaseDiagnosticAccess:
                     now_ms: int | None = None) -> dict[str, object]:
         operator_id, key = _required(operator_id, "support_access_operator"), _key(idempotency_key)
         now = int(time.time() * 1000) if now_ms is None else now_ms
-        case = self._cases.get(tenant_id=tenant_id, business_id=business_id, case_id=case_id)
-        state = self.state(tenant_id=tenant_id, business_id=business_id, case_id=case["id"], now_ms=now)
+        scope = {"tenant_id": tenant_id, "business_id": business_id, "case_id": case_id}
+        case, state, _ = self._snapshot(**scope, now_ms=now_ms)
         if not state["active"] or case["claimed_by_operator_user_id"] != operator_id:
             raise RuntimeError("support_access_no_live_consent")
-        effective = _scoped_key(tenant_id=tenant_id, business_id=business_id,
-                                case_id=case["id"], actor_id=operator_id, raw_key=key)
-        prior = self._writer.find_existing_for_key(
-            tenant_id=tenant_id, business_id=business_id, entity_id=case["id"],
-            operation="view_diagnostics", idempotency_key=effective,
-            fact_type=_VIEWED, event_metadata={"actor_id": operator_id},
-        )
+        def require_live():
+            current = self.state(**scope, now_ms=now_ms)
+            if not current["active"] or current["grant_id"] != state["grant_id"]:
+                raise RuntimeError("support_access_no_live_consent")
+        effective = _scoped_key(**{**scope, "case_id": case["id"]}, actor_id=operator_id, raw_key=key)
+        operation = dict(tenant_id=tenant_id, business_id=business_id, entity_id=case["id"],
+                         operation="view_diagnostics", idempotency_key=effective,
+                         fact_type=_VIEWED, event_metadata={"actor_id": operator_id})
+        prior = self._writer.find_existing_for_key(**operation)
         if prior is not None:
             row = prior["payload"]["payload"]
             if row.get("grant_id") != state["grant_id"] or row.get("operator_id") != operator_id:
                 raise RuntimeError("support_access_idempotency_conflict")
-            return self._diagnostic_receipt(case["id"], row)
-        # A fixed coarse, PII-free diagnostic projection; not raw log access.
-        counts = {"messages": 0, "payments": 0, "programs": 0, "support": 0}
-        for event in self._events.iter_events(
-            tenant_id=tenant_id, start_ms=max(0, now - 86_400_000),
-            event_type=BUSINESS_FACT_EVENT_TYPE,
-        ):
-            fact = event.get("payload") or {}
-            if fact.get("business_id") != business_id:
-                continue
-            fact_type = str(fact.get("fact_type") or "")
-            group = ("messages" if fact_type.startswith("message.")
-                     else "payments" if fact_type.startswith("invoice.")
-                     else "programs" if fact_type.startswith("program.")
-                     else "support" if fact_type.startswith("support_case.")
-                     else None)
-            if group:
-                counts[group] += 1
-        row = {
-            "grant_id": state["grant_id"], "operator_id": operator_id,
-            "observed_at_ms": now, "window_hours": 24, "counts": counts,
-        }
-        try:
-            self._writer.append_transition_once(
-                tenant_id=tenant_id, business_id=business_id, entity_id=case["id"],
-                expected_state_token="access:" + str(state["fact_revision"]),
-                operation="view_diagnostics", idempotency_key=effective,
-                fact_type=_VIEWED, payload=row, occurred_at_ms=now,
-                event_metadata={"actor_id": operator_id},
-            )
-        except RuntimeError as exc:
-            if str(exc).startswith("ontology transition rejected:"):
-                raise RuntimeError("support_access_revision_conflict") from exc
-            raise
-        if not self.state(tenant_id=tenant_id, business_id=business_id, case_id=case["id"], now_ms=now)["active"]:
-            raise RuntimeError("support_access_no_live_consent")
+        else:
+            groups = {"message": "messages", "invoice": "payments", "program": "programs", "support_case": "support"}
+            counts = dict.fromkeys(groups.values(), 0)
+            for event in self._events.iter_events(
+                tenant_id=tenant_id, start_ms=max(0, now - 86_400_000),
+                event_type=BUSINESS_FACT_EVENT_TYPE,
+            ):
+                fact = event.get("payload") or {}
+                if fact.get("business_id") == business_id:
+                    prefix, dot, _ = str(fact.get("fact_type") or "").partition(".")
+                    if dot and prefix in groups:
+                        counts[groups[prefix]] += 1
+            require_live()
+            row = {"grant_id": state["grant_id"], "operator_id": operator_id,
+                   "observed_at_ms": now, "window_hours": 24, "counts": counts}
+            try:
+                self._writer.append_transition_once(
+                    **operation, expected_state_token="access:" + str(state["fact_revision"]),
+                    payload=row, occurred_at_ms=now,
+                )
+            except RuntimeError as exc:
+                if str(exc).startswith("ontology transition rejected:"):
+                    raise RuntimeError("support_access_revision_conflict") from exc
+                raise
+        require_live()
         return self._diagnostic_receipt(case["id"], row)
 
     @staticmethod
@@ -267,9 +259,9 @@ class SupportCaseDiagnosticAccess:
                 "window_hours": 24, "counts": dict(row["counts"])}
 
     def audit(self, *, tenant_id: str, business_id: str, case_id: str) -> dict[str, object]:
-        state = self.state(tenant_id=tenant_id, business_id=business_id, case_id=case_id)
+        _, state, facts = self._snapshot(tenant_id=tenant_id, business_id=business_id, case_id=case_id, now_ms=None)
         entries = []
-        for kind, row, _ in self._facts(tenant_id=tenant_id, business_id=business_id, case_id=case_id):
+        for kind, row, _ in facts:
             if kind == _GRANTED:
                 entries.append({"action": "granted", "at_ms": row["issued_at_ms"],
                                 "expires_at_ms": row["expires_at_ms"]})

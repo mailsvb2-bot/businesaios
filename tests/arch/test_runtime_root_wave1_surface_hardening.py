@@ -33,6 +33,10 @@ def test_root_runtime_critical_factories_stays_lazy_shim_only() -> None:
 
 
 def test_runtime_public_api_alias_has_fail_closed_collision_guard() -> None:
-    source = (ROOT / "runtime/public_api_alias.py").read_text(encoding="utf-8")
+    import inspect
+    from runtime.public_api_alias import install_public_api_alias
+    from shared.alias_modules import install_public_api_alias as canonical
+    assert install_public_api_alias is canonical
+    source = inspect.getsource(canonical)
     assert "public api alias collision" in source
     assert "public api attribute collision" in source

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from shared.types import require_nonempty_text as _required
+
 import hashlib
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -29,13 +31,6 @@ class ConversationNotFound(LookupError):
 
 class ConversationHistoryInvariantViolation(RuntimeError):
     pass
-
-
-def _required(value: object, name: str) -> str:
-    normalized = str(value or "").strip()
-    if not normalized:
-        raise ValueError(f"{name} is required")
-    return normalized
 
 
 def _route_digest(*, tenant_id: str, business_id: str, channel: str, route_ref: str) -> str:

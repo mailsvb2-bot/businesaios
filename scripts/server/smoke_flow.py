@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 import tarfile
 import tempfile
@@ -12,6 +11,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from scripts.ci.http_probe_io import fetch_json
+from scripts.ci.subprocess_io import run_exact_checked
 
 CANON_SERVER_SMOKE_FLOW = True
 
@@ -124,22 +124,21 @@ def run_isolated_candidate(expected_sha: str, checkout: Path, ids: dict[str, str
     _require(bool(re.fullmatch(r"[0-9a-f]{40}", expected_sha)), "invalid candidate SHA")
     git = ["git", "-C", str(checkout)]
     git_env = {"PATH": os.defpath, "HOME": "/root"}
-    head = subprocess.check_output(git + ["rev-parse", "HEAD"], env=git_env, text=True).strip()
+    head = run_exact_checked(git + ["rev-parse", "HEAD"], env=git_env, timeout=30).stdout.strip()
     _require(head == expected_sha, "isolated candidate SHA mismatch")
-    subprocess.run(git + ["diff", "--quiet", expected_sha, "--"], env=git_env, check=True, timeout=30)
+    run_exact_checked(git + ["diff", "--quiet", expected_sha, "--"], env=git_env, timeout=30)
     with tempfile.TemporaryDirectory(prefix="bai-release-proof-", dir="/tmp") as directory:
         root = Path(directory)
         tree = root / "source"
         tree.mkdir()
         # Git archive prevents ignored production .env, stores, configs and stale code from entering the probe.
         with tempfile.TemporaryFile() as archive:
-            subprocess.run(git + ["archive", expected_sha], stdout=archive, env=git_env, check=True, timeout=60)
+            run_exact_checked(git + ["archive", expected_sha], stdout=archive, env=git_env, timeout=60)
             archive.seek(0)
             with tarfile.open(fileobj=archive) as source:
                 source.extractall(tree, filter="data")
-        probe = subprocess.run([sys.executable, "-m", "scripts.server.smoke_flow", "--isolated", json.dumps(ids)],
-                               cwd=tree, env=_isolated_environment(root, tree), capture_output=True, text=True, timeout=100)
-        _require(probe.returncode == 0, "isolated candidate process failed: " + probe.stderr[-2000:] + probe.stdout[-2000:])
+        probe = run_exact_checked([sys.executable, "-m", "scripts.server.smoke_flow", "--isolated", json.dumps(ids)],
+                                  cwd=tree, env=_isolated_environment(root, tree), timeout=100)
         _require(any(line == json.dumps({"isolated_candidate": "verified", **ids}, sort_keys=True)
                      for line in probe.stdout.splitlines()), "isolated candidate evidence missing")
 

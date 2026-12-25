@@ -13,6 +13,7 @@ test("support console rejects owner credentials and processes bounded cases with
   const observed = [];
   let diagnosticGrant = false;
   let diagnosticViews = 0;
+  let expiry = Date.now() + 60_000;
   await page.route("**/api/platform-support/**", async (route) => {
     const req = route.request();
     const key = req.headers()["x-api-key"];
@@ -59,6 +60,7 @@ test("support console rejects owner credentials and processes bounded cases with
       return respond(200, {
         case_id: item.id, active: diagnosticGrant && item.status === "claimed",
         grant_id: diagnosticGrant ? "consent-fixture" : null,
+        expires_at_ms: diagnosticGrant ? expiry : null,
         reason: diagnosticGrant ? "active" : "not_granted",
       });
     }
@@ -133,6 +135,24 @@ test("support console rejects owner credentials and processes bounded cases with
   await expect(page.getByText(/сообщения — 3/)).toBeVisible();
   await expect(page.getByText(/программы — 1/)).toBeVisible();
   expect(diagnosticViews).toBe(1);
+  // A refresh erases previously disclosed data rather than retaining stale counts.
+  await page.getByRole("button", { name: "Обновить очередь" }).click();
+  await expect(page.getByText(/сообщения — 3/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Проверить согласие владельца" }).click();
+  await page.getByRole("button", { name: "Просмотреть ограниченную диагностику" }).click();
+  await expect(page.getByText(/сообщения — 3/)).toBeVisible();
+  diagnosticGrant = false;
+  await expect(page.getByText(/сообщения — 3/)).toHaveCount(0, { timeout: 8000 });
+  diagnosticGrant = true;
+  await page.clock.install({ time: new Date() });
+  expiry = Date.now() + 60_000;
+  await page.getByRole("button", { name: "Проверить согласие владельца" }).click();
+  await page.getByRole("button", { name: "Просмотреть ограниченную диагностику" }).click();
+  await expect(page.getByText(/сообщения — 3/)).toBeVisible();
+  await page.clock.fastForward(61_000);
+  await expect(page.getByText(/сообщения — 3/)).toHaveCount(0);
+  expiry = Date.now() + 120_000;
+  await page.getByRole("button", { name: "Проверить согласие владельца" }).click();
   await page.getByRole("button", { name: "Прекратить диагностический доступ" }).click();
   await expect(page.getByText("Диагностический доступ прекращён. Обращение осталось в работе.")).toBeVisible();
   await expect(page.getByText(/сообщения — 3/)).toHaveCount(0);

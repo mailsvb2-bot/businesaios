@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from shared.types import require_nonempty_text as normalize_text
+
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from threading import RLock
@@ -29,13 +31,6 @@ def normalize_positive_int(value: int, *, field_name: str) -> int:
     if number <= 0:
         raise ValueError(f'{field_name} must be > 0')
     return number
-
-
-def normalize_text(value: object, *, field_name: str) -> str:
-    text = str(value or '').strip()
-    if not text:
-        raise ValueError(f'{field_name} is required')
-    return text
 
 
 @dataclass(frozen=True)

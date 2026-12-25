@@ -1,9 +1,66 @@
 """Isolated API->existing RuntimeExecutor proof; no network or financial action."""
+import asyncio
+import json
 import os
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+
+class _LocalASGIResponse:
+    def __init__(self, status_code, body):
+        self.status_code = status_code
+        self.text = body.decode("utf-8")
+
+    def json(self):
+        return json.loads(self.text)
+
+
+class _LocalASGIClient:
+    """Invoke the real ASGI application in its owning thread, with no network client."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return None
+
+    async def post(self, path, *, json, headers):
+        import json as codec
+        payload = codec.dumps(json).encode("utf-8")
+        request_sent = False
+        completed = asyncio.Event()
+        messages = []
+
+        async def receive():
+            nonlocal request_sent
+            if not request_sent:
+                request_sent = True
+                return {"type": "http.request", "body": payload, "more_body": False}
+            await completed.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            messages.append(message)
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                completed.set()
+
+        await self.app({
+            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "http_version": "1.1", "method": "POST", "scheme": "https", "path": path,
+            "raw_path": path.encode("ascii"), "query_string": b"", "root_path": "",
+            "server": ("testserver", 443), "client": ("127.0.0.1", 1),
+            "headers": [(b"host", b"testserver"), (b"content-type", b"application/json"),
+                        (b"content-length", str(len(payload)).encode("ascii"))]
+                       + [(key.lower().encode("ascii"), value.encode("ascii")) for key, value in headers.items()],
+        }, receive, send)
+        starts = [message for message in messages if message["type"] == "http.response.start"]
+        bodies = [message for message in messages if message["type"] == "http.response.body"]
+        assert len(starts) == 1 and bodies and completed.is_set()
+        return _LocalASGIResponse(starts[0]["status"], b"".join(message.get("body", b"") for message in bodies))
 
 
 def _clean_test_environment():
@@ -27,9 +84,6 @@ def test_authenticated_runtime_effect_journey(tmp_path):
 
 
 def _run_isolated():
-    import asyncio
-
-    import httpx
 
     from application.decisioning.authenticated_command import (
         AuthenticatedDecisionCommandBinding,
@@ -68,7 +122,7 @@ def _run_isolated():
                 command_authority=authorize_authenticated_self_setting)
             assert surface.dependency_container.canonical_business_event_store() is store
             async def journey():
-                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=surface.http_app), base_url="https://testserver") as client:
+                async with _LocalASGIClient(surface.http_app) as client:
                     body = {"action_type": "set_user_setting@v1", "payload": {
                         "user_id": actor, "key": "timezone", "value": "Europe/Moscow"}}
                     def headers(action):
@@ -121,9 +175,6 @@ def test_full_boot_two_tenant_runtime_effects(tmp_path):
 
 def _run_full_boot():
     os.environ["BAI_BUSINESS_TIMEZONE_CANONICAL_ENABLED"] = "1"
-    import asyncio
-
-    import httpx
 
     from bootstrap.platform_boot_surface import build_platform_boot_surface
     from bootstrap.system_boot_surface import build_system_boot_surface
@@ -147,8 +198,8 @@ def _run_full_boot():
         from runtime.platform.event_store.postgres_event_store import PostgresEventStore
         assert isinstance(store, PostgresEventStore), type(store)
     async def journey():
-        async with (httpx.AsyncClient(transport=httpx.ASGITransport(app=first_surface.http_app), base_url="https://testserver") as first_client,
-                    httpx.AsyncClient(transport=httpx.ASGITransport(app=surface.http_app), base_url="https://testserver") as client):
+        async with (_LocalASGIClient(first_surface.http_app) as first_client,
+                    _LocalASGIClient(surface.http_app) as client):
             for tenant, zone in (("tenant-a", "Europe/Moscow"), ("tenant-b", "Europe/Paris")):
                 headers = {"x-api-key": tokens[tenant], "x-tenant-id": tenant,
                            "x-action-id": "self-setting", "x-idempotency-key": "self-setting"}
