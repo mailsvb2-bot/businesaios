@@ -72,10 +72,13 @@ def qualification_draft_current(purchases, checkout, tenant, business, payload):
 
 
 def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, scene_agent=None, event_store=None, paid_access=None, visual_asset_reader=None):
-    def scope(request, *, current_owner=False):
+    def scope(request, *, current_owner=False, order_bound=False):
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
-        if (current_owner and event_store is not None) or (purchases is not None and any(
-                order.order_kind == OFFERING_ORDER_KIND for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business))):
+        orders = getattr(purchases, "orders", None)
+        if order_bound and orders is None:
+            raise HTTPException(503, "commercial_order_authority_unconfigured")
+        if (current_owner and event_store is not None) or (orders is not None and any(
+                order.order_kind == OFFERING_ORDER_KIND for order in orders.list_for_business(tenant_id=tenant, business_id=business))):
             require_current_owner(principal, tenant, business)
         return tenant, business
 
@@ -587,7 +590,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 or not all(isinstance(x, str) for x in body.values())
                 or body.get("currency", "RUB") not in {"RUB", "XTR"}):
             raise HTTPException(status_code=422, detail="commercial_order_fields_invalid")
-        scope(request, current_owner=offering)
+        scope(request, current_owner=offering, order_bound=True)
         if offering and event_store is None:
             require_current_owner(principal, tenant, business)
         with _commercial_scope_errors("commercial_order_party_not_found", conflict=True):
@@ -595,7 +598,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     @router.get("/business-workspace/commercial/orders", tags=["business-workspace"])
     async def list_orders(request: Request):
-        tenant, business = scope(request)
+        tenant, business = scope(request, order_bound=True)
         return {"orders": _commercial_order_rows(purchases, tenant, business, checkout=checkout, paid_access=paid_access)}
 
     @router.get("/business-workspace/commercial/reconciliation", tags=["business-workspace"])
@@ -605,7 +608,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
         if not env_bool("BAI_COMMERCIAL_RECONCILIATION_ENABLED", False):  # default OFF
             raise HTTPException(status_code=404, detail="commercial_reconciliation_disabled")
-        tenant, business = scope(request)
+        tenant, business = scope(request, order_bound=True)
         invoices, verified = [], []
         for row in _commercial_order_rows(purchases, tenant, business, checkout=checkout, paid_access=paid_access):
             invoices.append(purchases.invoices.get(tenant_id=tenant, business_id=business, invoice_id=row["invoice_id"]))
@@ -621,7 +624,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     @router.get("/business-workspace/commercial/orders/{order_id}", tags=["business-workspace"])
     async def get_order(order_id: str, request: Request):
-        tenant, business = scope(request)
+        tenant, business = scope(request, order_bound=True)
         with _commercial_scope_errors("commercial_order_not_found"):
             return _order_status(purchases, tenant, business, order_id, checkout=checkout, paid_access=paid_access)
 
@@ -631,7 +634,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     @router.get("/business-workspace/commercial/orders/{order_id}/attribution", tags=["business-workspace"])
     async def read_order_attribution(order_id: str, request: Request):
-        tenant, business = scope(request)
+        tenant, business = scope(request, order_bound=True)
         if paid_access is None:
             raise HTTPException(status_code=503, detail="commercial_attribution_authority_unconfigured")
         with _commercial_scope_errors("commercial_order_not_found"):
@@ -639,7 +642,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     @router.post("/business-workspace/commercial/orders/{order_id}/checkout", tags=["business-workspace"])
     async def open_checkout(order_id: str, request: Request):
-        tenant, business = scope(request)
+        tenant, business = scope(request, order_bound=True)
         if checkout is None:
             raise HTTPException(status_code=503, detail="commercial_psp_unconfigured")
         with _commercial_scope_errors("commercial_order_not_found", conflict=True):
@@ -647,7 +650,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     @router.post("/business-workspace/commercial/orders/{order_id}/reconcile", tags=["business-workspace"])
     async def reconcile_verified_payment(order_id: str, request: Request):
-        tenant, business = scope(request, current_owner=True)
+        tenant, business = scope(request, current_owner=True, order_bound=True)
         if settlement is None:
             raise HTTPException(status_code=503, detail="commercial_settlement_authority_unconfigured")
         body = await json_body(request)
@@ -657,7 +660,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             # The server-held verifier fetches authoritative PSP evidence;
             # client-supplied status, money or evidence can never create revenue.
             receipt = settlement.reconcile(
-                tenant_id=tenant, business_id=business, order_id=order_id, scope_check=lambda: scope(request, current_owner=True),
+                tenant_id=tenant, business_id=business, order_id=order_id, scope_check=lambda: scope(request, current_owner=True, order_bound=True),
             )
             response = asdict(receipt)
             if paid_access is not None:
@@ -675,7 +678,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                     "verified": receipt.billing_status == "paid" and receipt.provider_status == "succeeded",
                     "evidence_refs": (receipt.evidence_id,),
                 })
-            scope(request, current_owner=True)
+            scope(request, current_owner=True, order_bound=True)
             return response
 
 
