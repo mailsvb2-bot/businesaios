@@ -71,19 +71,24 @@ def test_entire_brief_validated_before_optional_scene_call(monkeypatch, changes)
     assert response.status_code == 422, response.text
 
 
-def test_scope_revoked_during_scene_request_does_not_return_foreign_draft(monkeypatch):
+def test_scope_revoked_during_pure_preview_does_not_return_foreign_draft(monkeypatch):
     from fastapi import HTTPException
+
+    from application.visual_creative_semantics import phase18_advertising_studio as studio
     active = True
     def authorize(**kwargs):
         if not active:
             raise HTTPException(status_code=403, detail="revoked")
         return "owner", "tenant-test", "business-test"
-    def scene(*args, **kwargs):
+    original = studio.prepare_advertising_creatives
+    def preview(**kwargs):
         nonlocal active
+        result = original(**kwargs)
         active = False
-        return {"subject": "image"}
+        return result
     monkeypatch.setattr(routes, "business_owner_scope", authorize)
-    monkeypatch.setattr(pipeline, "visual_scene_breakdown", scene)
+    monkeypatch.setattr(studio, "prepare_advertising_creatives", preview)
+    monkeypatch.setattr(pipeline, "visual_scene_breakdown", lambda *a, **kw: pytest.fail("unaccounted model invoked"))
     router = APIRouter()
     routes.register_business_workspace_commercial_routes(router=router, auth_bundle=object(),
         purchases=object(), scene_agent=object())

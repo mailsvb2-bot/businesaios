@@ -62,13 +62,12 @@ export function AdvertisingStudioWorkspace({ apiBase, apiKey, postJson, getJson 
     event.preventDefault();
     if (!apiKey || busy) return;
     const current = scope.current; setBusy(true);
-    const useAI = event.nativeEvent.submitter?.value === "ai";
     setError("");
     setDrafts([]); setSceneStatus("");
     try {
       const response = await postJson(
         apiBase.replace(/\/$/, "") + "/business-workspace/commercial/advertising/creatives/prepare",
-        {...brief, use_ai: useAI}, { "X-API-Key": apiKey },
+        {...brief, use_ai: false}, { "X-API-Key": apiKey },
       );
       if (response.draft_only !== true || response.generation_submitted !== false ||
           response.spend_authorized !== false || !Array.isArray(response.creatives)) {
@@ -85,7 +84,7 @@ export function AdvertisingStudioWorkspace({ apiBase, apiKey, postJson, getJson 
     <section className="panel" aria-labelledby="advertising-studio-title">
       <p className="eyebrow">Реклама · творческая мастерская</p>
       <h2 id="advertising-studio-title">Подготовить изображения и видео для рекламы</h2>
-      <p className="muted-text">Здесь готовятся черновики для согласования. Обычный вариант не обращается к ИИ. По отдельной кнопке можно запросить ИИ-план сцены (возможна тарификация модели). Ни одна кнопка не запускает генерацию медиа или рекламную кампанию.</p>
+      <p className="muted-text">Здесь готовятся черновики для согласования. ИИ-план пока недоступен: подключение и учёт требуют отдельной проверки. Черновики не обращаются к модели и не запускают генерацию медиа или рекламную кампанию.</p>
       <form onSubmit={prepare}>
         <label>Идентификатор кампании<input required maxLength={128} value={brief.campaign_id} onChange={change("campaign_id")} /></label>
         <label>Заголовок<input required maxLength={160} value={brief.headline} onChange={change("headline")} /></label>
@@ -94,12 +93,11 @@ export function AdvertisingStudioWorkspace({ apiBase, apiKey, postJson, getJson 
         <label>Цель кампании<input required maxLength={280} value={brief.campaign_goal} onChange={change("campaign_goal")} /></label>
         <label>Формат креатива<select value={brief.kind} onChange={change("kind")}><option value="image">Изображение</option><option value="video">Видео</option></select></label>
         <button type="submit" value="local" className="primary" disabled={!apiKey || busy}>{busy ? "Готовим варианты…" : "Подготовить рекламные варианты"}</button>
-        <button type="submit" value="ai" className="ghost" disabled={!apiKey || busy}>Варианты с ИИ (возможна оплата модели)</button>
       </form>
       {error ? <p role="alert">{error}</p> : null}
       {drafts.length ? <div role="status">
         <h3>Варианты для согласования</h3>
-        {sceneStatus === "unavailable" ? <p>ИИ не подключён. Показаны обычные варианты.</p> : sceneStatus === "requested" ? <p>Запрошен ИИ-план сцены; при недоступности модели использован обычный вариант.</p> : <p>Подготовлены без обращения к ИИ.</p>}
+        {sceneStatus === "unavailable" ? <p>ИИ-план недоступен. Показаны обычные варианты; запрос к модели не выполнялся.</p> : sceneStatus === "requested" ? <p>Запрошен ИИ-план сцены; при недоступности модели использован обычный вариант.</p> : <p>Подготовлены без обращения к ИИ.</p>}
         {drafts.map((item) => <article key={item.creative_id} className="panel">
           <strong>{item.angle} · {item.kind === "video" ? "Видео" : "Изображение"}</strong>
           <p>{item.prompt}</p>

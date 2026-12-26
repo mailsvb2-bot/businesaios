@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict
 from hashlib import sha256
 
@@ -92,6 +92,27 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 or "business_manage" not in permissions_for(is_platform_admin=platform_admin(actor), roles=roles_for_user(event_store, tenant_id=tenant, user_id=actor, business_id=business, strict_business=True))):
             raise HTTPException(403, "commercial_scope_access_denied")
 
+    def creative_owner_scope(request, *, allow_unactivated_preview=False):
+        from application.decisioning.authenticated_command import durable_experiment_owner
+
+        principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle, required_scope="provider_control_plane")
+        actor = str(principal.actor_id or "")
+        if not actor or actor != principal.subject or principal.metadata.get("principal_kind") != "user":
+            raise HTTPException(403, "commercial_scope_access_denied")
+        if durable_experiment_owner(event_store, tenant, business, actor):
+            return tenant, business, actor
+        if allow_unactivated_preview and event_store is not None and principal.metadata.get("session_kind") == "owner_onboarding":
+            from adapters.api.fastapi.public_site_routes import verified_owner_oauth_session
+            from application.organization.projector import OrganizationProjector
+            from core.admin.roles_read_model import role_grants
+
+            if business not in OrganizationProjector(event_store).business_ids(tenant_id=tenant) and not role_grants(event_store, tenant_id=tenant):
+                policy = getattr(getattr(auth_bundle, "auth_policy", None), "api_key_policy", None)
+                with suppress(PermissionError):
+                    if verified_owner_oauth_session(request=request, policy=policy, principal=principal, business_id=business):
+                        return tenant, business, actor
+        raise HTTPException(403, "commercial_scope_access_denied")
+
     @router.get("/business-workspace/commercial/services", tags=["business-workspace"])
     def service_operations(request: Request):
         from application.business_flows import bookings, catalog
@@ -123,9 +144,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         from application.visual_creative_semantics.phase18_advertising_studio import (
             prepare_advertising_creatives,
         )
-        from core.growth.ads.creative.pipeline import visual_scene_breakdown
-        from core.llm.agent import LLMTaskContext
-        principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
+        _, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         body = await json_body(request)
         required = {"campaign_id", "headline", "description", "brand_context",
                     "campaign_goal", "kind", "formats"}
@@ -138,10 +157,6 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         use_ai = body.get("use_ai", False)
         if type(use_ai) is not bool:
             raise HTTPException(status_code=422, detail="advertising_ai_selection_invalid")
-        # Validate the ENTIRE brief through the existing pure owner before
-        # invoking any accounted scene model. Invalid formats, scope, length
-        # or campaign never consume provider resources. Ordinary preview has
-        # no model call; explicit owner choice is for scene planning only.
         inputs = dict(tenant_id=tenant, business_id=business, campaign_id=body["campaign_id"],
                       headline=body["headline"], description=body["description"],
                       brand_context=body["brand_context"], campaign_goal=body["campaign_goal"],
@@ -152,8 +167,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 from contracts.product_contract import CommercialScope
 
                 selection = CommercialScope.from_mapping(body["commercial_scope"])
-                require_current_owner(principal, tenant, business)
-                if (selection.tenant_id, selection.business_id) != (tenant, business):
+                if creative_owner_scope(request)[:2] != (tenant, business) or (selection.tenant_id, selection.business_id) != (tenant, business):
                     raise HTTPException(403, "commercial_scope_access_denied")
                 if use_ai:
                     raise ValueError("scoped_promotion_ai_not_configured")
@@ -167,33 +181,21 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 }))
             else:
                 variants = prepare_advertising_creatives(**inputs)
-            ai_status = "not_requested"
-            if use_ai and scene_agent is None:
-                ai_status = "unavailable"
-            elif use_ai:
-                request_text = f"{variants[0].headline}. {variants[0].description}"
-                scene = await asyncio.to_thread(visual_scene_breakdown, scene_agent, LLMTaskContext(
-                    tenant_id=tenant, offer={"request": request_text}, correlation_key=f"ad-scene:{business}"), request_text)
-                if scope(request) != (tenant, business):
-                    raise HTTPException(status_code=403, detail="business_workspace_scope_changed")
-                variants = prepare_advertising_creatives(**inputs, scene=scene)
-                # The canonical planner may fall back on rule-based scenes;
-                # don't claim a successful provider generation from its result.
-                ai_status = "requested"
         except (TypeError, ValueError, AttributeError) as exc:
             raise HTTPException(status_code=422, detail="advertising_brief_invalid") from exc
+        if creative_owner_scope(request, allow_unactivated_preview=not use_ai and "commercial_scope" not in body)[:2] != (tenant, business):
+            raise HTTPException(403, "business_workspace_scope_changed")
         return {"tenant_id": tenant, "business_id": business,
                 "draft_only": True, "generation_submitted": False,
                 "campaign_launched": False, "spend_authorized": False,
-                "ai_scene_status": ai_status,
+                "ai_scene_status": "unavailable" if use_ai else "not_requested",
                 "creatives": [asdict(item) for item in variants]}
 
     def image_receipts(request):
         from application.business_flows import creative_winner
         if not env_bool("BAI_AD_CREATIVE_LIBRARY_ENABLED", False) or event_store is None or visual_asset_reader is None:
             raise HTTPException(status_code=404, detail="ad_creative_library_disabled")
-        principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
-        member = str(getattr(principal, "actor_id", "") or getattr(principal, "subject", "") or "")
+        tenant, business, member = creative_owner_scope(request)
         facts = flow_payloads(event_store, tenant_id=tenant, business_id=business, event_type="event_series@v1")
         return tenant, business, creative_winner.owner_image_receipts(facts, member)
 
@@ -204,13 +206,14 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
         if not env_bool("BAI_AD_CREATIVE_LIBRARY_ENABLED", False) or event_store is None:
             raise HTTPException(status_code=404, detail="ad_creative_library_disabled")
-        tenant, business = scope(request)
-
-        def facts(event_type):  # main's rule: facts without business_id stay out of business projections
-            return flow_payloads(event_store, tenant_id=tenant, event_type=event_type, business_id=business)
-        images = image_receipts(request)[2] if visual_asset_reader is not None else {}
-        return {"tenant_id": tenant, "business_id": business,
-                **creative_winner.library(visual_facts=facts("event_series@v1"), trial_facts=facts("business_admin@v1")),
+        tenant, business, member = creative_owner_scope(request)
+        visuals = flow_payloads(event_store, tenant_id=tenant, business_id=business, event_type="event_series@v1")
+        trials = flow_payloads(event_store, tenant_id=tenant, business_id=business, event_type="business_admin@v1")
+        images = creative_winner.owner_image_receipts(visuals, member) if visual_asset_reader is not None else {}
+        library = creative_winner.library(visual_facts=visuals, trial_facts=trials)
+        if creative_owner_scope(request) != (tenant, business, member):
+            raise HTTPException(403, "business_workspace_scope_changed")
+        return {"tenant_id": tenant, "business_id": business, **library,
                 "owned_images": [{"receipt_id": r.id, "title": r.request_text, "status": r.status}
                                  for r in images.values()]}
 
@@ -220,13 +223,21 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         receipt = images.get(receipt_id)
         if receipt is None:
             raise HTTPException(status_code=404, detail="visual_receipt_not_found")
+        def verify_receipt():
+            current_tenant, current_business, current = image_receipts(request)
+            if (tenant, business) != (current_tenant, current_business) or current.get(receipt_id) != receipt:
+                raise HTTPException(status_code=404, detail="visual_receipt_not_found")
+
+        def read_current():
+            verify_receipt()
+            result = visual_asset_reader(job_id=receipt.source_job_id, tenant_id=tenant)
+            verify_receipt()
+            return result
         try:
-            data, mime = await asyncio.to_thread(visual_asset_reader, job_id=receipt.source_job_id, tenant_id=tenant)
+            data, mime = await asyncio.to_thread(read_current)
         except (ValueError, RuntimeError, OSError, TimeoutError) as exc:
             raise HTTPException(status_code=409, detail="visual_asset_unavailable") from exc
-        current_tenant, current_business, current = image_receipts(request)
-        if (tenant, business) != (current_tenant, current_business) or current.get(receipt_id) != receipt:
-            raise HTTPException(status_code=404, detail="visual_receipt_not_found")
+        verify_receipt()
         ext = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}.get(mime)
         if not ext or not data or len(data) > 10_000_000:
             raise HTTPException(status_code=409, detail="visual_asset_unavailable")
