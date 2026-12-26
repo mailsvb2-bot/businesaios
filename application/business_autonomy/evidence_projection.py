@@ -21,13 +21,10 @@ from application.ontology.event_fact_lifecycle import (
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE, BusinessFactV1, EventStore, supports_event_store
 from reliability.idempotency_contract import IdempotencyStore
 from runtime.state import StateSynthesisEngine, StateSynthesisRequest, business_fact_to_state_observation
+from shared.types import text_or_empty as _text
 from storage.evidence_store import EvidenceRecord, EvidenceStore
 
 CANON_BUSINESS_AUTONOMY_EVIDENCE_PROJECTION = True
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 def _payload(result: BusinessExecutionResult) -> dict:

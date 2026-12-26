@@ -5,10 +5,10 @@ import hmac
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from config.config_versioning import ConfigVersion
-from shared.types import utc_now as _utc_now
 
 from .key_registry import SafetyKeyRegistry
 
@@ -23,7 +23,7 @@ class PolicyManifest:
     policy_payload: Mapping[str, Any]
     fingerprint: str
     signature: str
-    issued_at: str = field(default_factory=lambda: _utc_now().isoformat())
+    issued_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     version_id: str = ''
     source: str = 'tenant_config'
     key_id: str = ''
@@ -55,7 +55,7 @@ class PolicyManifestSigner:
         normalized = _normalize(policy_payload)
         fingerprint = _fingerprint(normalized)
         version_id = '' if version is None else str(version.version_id)
-        issued_at = _utc_now().isoformat()
+        issued_at = datetime.now(UTC).isoformat()
         signature = self.sign(
             tenant_id=tenant_id,
             policy_scope=policy_scope,

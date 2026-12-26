@@ -5,9 +5,7 @@ import hmac
 import json
 import os
 from dataclasses import dataclass
-from datetime import datetime
-
-from shared.types import utc_now as _now_utc
+from datetime import UTC, datetime
 
 from ..action_context import SafetyActionContext
 from ..action_identity import stable_payload
@@ -82,7 +80,7 @@ class SimulationEvidenceVerifier:
         if not signature:
             return False
         expires_at = _parse_ts(evidence.expires_at)
-        if expires_at is not None and expires_at <= _now_utc():
+        if expires_at is not None and expires_at <= datetime.now(UTC):
             return False
         expected_fingerprint = self.payload_fingerprint(ctx)
         if evidence.artifact_fingerprint and evidence.artifact_fingerprint != expected_fingerprint:
