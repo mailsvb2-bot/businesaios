@@ -229,11 +229,11 @@ def facts(store,tenant,business):
 
 def owner_web_change(store,body,now):
     from application.organization.registry import business_timezone
-    from contracts.action_budget import owner_publication_coordinates
+    from contracts.action_budget import owner_publication_coordinates, owner_request_timezone_matches
     tenant,business,op=body["tenant_id"],body["business_id"],body["op"]
     req=owner_publication_coordinates("business_admin@v1",body)
     tz=business_timezone(store,tenant_id=tenant,business_id=business)
-    if not req or req["timezone"]!=tz: raise ValueError("publication_timezone_changed")
+    if not owner_request_timezone_matches(req,tz): raise ValueError("publication_timezone_changed")
     arg=f'{req["channel"]} {req["title"]} | {req["body"]}' if op=="post_add" else f'{req["pub_id"]} v{req["revision"]}' + (" "+req["local_start"] if op=="post_schedule" else "")
     _,change,_=handle(op,arg,facts(store,tenant,business),business_id=business,now_ms=now,tz=tz)
     if not change: raise ValueError("publication_unchanged")
@@ -243,9 +243,9 @@ def owner_web_change(store,body,now):
 def owner_receipt(store,tenant,business,actor,body,decision,correlation):
     from application.business_flows.projection import exact_owner_transition
     from application.organization.registry import business_timezone
-    from contracts.action_budget import owner_publication_coordinates
+    from contracts.action_budget import owner_publication_coordinates, owner_request_timezone_matches
     request=owner_publication_coordinates("business_admin@v1",body)
-    if not request or request["timezone"]!=business_timezone(store,tenant_id=tenant,business_id=business): raise ValueError("publication_timezone_changed")
+    if not owner_request_timezone_matches(request,business_timezone(store,tenant_id=tenant,business_id=business)): raise ValueError("publication_timezone_changed")
     current,_,receipt=exact_owner_transition(store,tenant,business,actor,request,decision,correlation,event_type="business_admin@v1",source="owner.publication_web",key="pub_id",replay=replay)
     return {"publication":asdict(current),"receipt_id":receipt,"external_publication_verified":False}
 

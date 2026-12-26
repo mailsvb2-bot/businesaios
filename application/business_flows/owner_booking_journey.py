@@ -97,12 +97,12 @@ def owner_web_booking_change(store,body,now_ms):
     from application.business_flows import catalog
     from application.business_flows.projection import flow_rows
     from application.organization.registry import business_timezone
-    from contracts.action_budget import owner_booking_coordinates
+    from contracts.action_budget import owner_booking_coordinates, owner_request_timezone_matches
 
     tenant,business,op=body["tenant_id"],body["business_id"],body["op"]
     req=owner_booking_coordinates("bookings@v1",body)
     tz=business_timezone(store,tenant_id=tenant,business_id=business)
-    if req is None or req["timezone"]!=tz: raise ValueError("booking_timezone_changed")
+    if not owner_request_timezone_matches(req,tz): raise ValueError("booking_timezone_changed")
     def facts(kind): return [p for _,p in flow_rows(store,tenant_id=tenant,business_id=business,event_type=kind,strict=True)]
     rows=facts("bookings@v1");slots=bk.replay(rows)
     offers={o.offering_id:o for o in catalog.booking_offerings(catalog.replay(facts("business_admin@v1")))}

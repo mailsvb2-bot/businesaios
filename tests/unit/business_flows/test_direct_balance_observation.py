@@ -25,6 +25,10 @@ KEY=dict(tenant_id="t1",platform="yandex_direct",account_id="b1::acc")
 
 @pytest.fixture
 def direct(monkeypatch,tmp_path):
+    # Master and encrypted key store must have the same per-case lifetime.
+    monkeypatch.setenv("BUSINESAIOS_DATA_DIR", str(tmp_path / "runtime-data"))
+    monkeypatch.setenv("BUSINESAIOS_KEY_PROVIDER_BACKEND", "file")
+    monkeypatch.delenv("BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_B64", raising=False)
     monkeypatch.setenv("BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH", str(tmp_path / "master.key"))
     monkeypatch.setenv("BAI_ADS_PER_CONNECTION_READINESS_ENABLED","1")
     monkeypatch.setenv("BAI_AD_SPEND_PROVIDER_ENABLED","1")

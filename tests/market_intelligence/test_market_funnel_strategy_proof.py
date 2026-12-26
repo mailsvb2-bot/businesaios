@@ -247,6 +247,9 @@ def test_actual_signed_http_runtime_executor_and_restricted_time_scale(tmp_path,
     from observability.platform.snapshot_store.sqlite_snapshot_store import SqliteSnapshotStore
     from runtime.platform.ledger.sqlite_ledger import SqliteLedger
     monkeypatch.setenv("BUSINESAIOS_API_IDEMPOTENCY_PATH", str(tmp_path / "api-idem.sqlite3"))
+    monkeypatch.setenv("BUSINESAIOS_DATA_DIR", str(tmp_path / "runtime-data"))
+    monkeypatch.setenv("BUSINESAIOS_KEY_PROVIDER_BACKEND", "file")
+    monkeypatch.delenv("BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_B64", raising=False)
     monkeypatch.setenv("BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH", str(tmp_path / "master.key"))
     class DiskOwner:
         """Open an actual SQLite owner on the API worker thread per operation."""

@@ -114,8 +114,10 @@ def allowed_ad_funding_command(action, payload):
             and payload.get("actor_id") == payload.get("user_id") == meta.get("actor_id") == proof.get("subject") and bool(payload.get("user_id"))
             and payload.get("business_id") == proof.get("business_id") and proof.get("source") == "authenticated_api"
             and "owner" in (meta.get("role_ids") or []))
-
 OWNER_BOOKING_OPS=frozenset({"add_slot","edit_slot","reschedule_slot","close_slot"})
+
+def owner_request_timezone_matches(coordinates, canonical_timezone):
+    return bool(coordinates and coordinates["timezone"] == canonical_timezone)
 
 def owner_booking_coordinates(action,payload):
     op=payload.get("op")
@@ -146,7 +148,6 @@ def _owner_web_identity(payload):
 def allowed_owner_booking_command(action,payload):
     return owner_booking_coordinates(action,payload) is not None and _owner_web_identity(payload)
 
-
 OWNER_PUBLICATION_OPS=frozenset({"post_add","post_schedule","post_unschedule","post_cancel","post_publish","post_retire"})
 
 
@@ -163,7 +164,6 @@ def owner_publication_coordinates(action,payload):
         if op=="post_schedule" and (not isinstance(row["local_start"],str) or len(row["local_start"])!=16) or op=="post_publish" and row.get("confirmed_manual_publication") is not True: return None
         return row
     except (ValueError,TypeError,KeyError): return None
-
 
 def allowed_owner_publication_command(action,payload):
     return owner_publication_coordinates(action,payload) is not None and _owner_web_identity(payload) and payload["meta"]["authenticated_command"].get("principal_kind")=="user"
