@@ -40,7 +40,7 @@ def owner_access(store, tenant, business, enabled, actor="owner-a"):
                                     "role": "owner", "enabled": enabled}})
 
 
-def owner_commands(store, claims, tenant, business, actor="owner-a"):
+def owner_commands(store, claims, tenant, business, actor="owner-a", *, capture=None, archive=None):
     """Only Telegram's network receipt is simulated. Commands enter through the product router."""
     if business not in active_businesses(store, tenant_id=tenant):
         OrganizationRegistry(event_store=store, idempotency_store=claims).create(
@@ -53,6 +53,8 @@ def owner_commands(store, claims, tenant, business, actor="owner-a"):
 
     def send_message(**kw):
         replies.append(kw["text"])
+        if capture is not None:
+            capture.append(kw)
         if kw.get("track_event_type"):
             track_event(user_id=kw["user_id"], event_type=kw["track_event_type"], payload=kw["track_payload"],
                         decision_id=kw["decision_id"], correlation_id=kw["correlation_id"])
@@ -66,6 +68,8 @@ def owner_commands(store, claims, tenant, business, actor="owner-a"):
         action, payload = validate_proposal_binding(handle(ctx, default_price_rub=990), ctx)
         assert action == "event_series@v1" and payload["business_id"] == business
         decision = SimpleNamespace(action=action, decision_id=uuid4().hex, correlation_id=uuid4().hex, payload=payload)
+        if archive is not None:
+            archive[decision.decision_id] = SimpleNamespace(decision=decision)
         result = handle_event_series({**payload, "tenant_id": tenant}, SimpleNamespace(send_message=send_message, track_event=track_event),
                                      SimpleNamespace(decision=decision), event_store=store)
         assert result["ok"], result

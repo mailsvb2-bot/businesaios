@@ -90,7 +90,10 @@ def test_controls_scoped_versioned_and_never_implicitly_send(flow, monkeypatch):
     _route(flow, root)
     _route(flow, _button(flow, root + ":telegram:"))
     _route(flow, _button(flow, root + ":vk:"))
-    assert "хотя бы" in _route(flow, _button(flow, root + ":max:"))
+    _route(flow, _button(flow, root + ":max:"))
+    for native in ("line", "viber", "instagram", "messenger"):
+        _route(flow, _button(flow, root + f":{native}:"))
+    assert "хотя бы" in _route(flow, _button(flow, root + ":slack:"))
     _route(flow, root)
     _route(flow, _button(flow, root + ":all:"))
     assert "приостановлена" in owner(op="pub_message", arg=f"{slug}|1|Текст")[1]

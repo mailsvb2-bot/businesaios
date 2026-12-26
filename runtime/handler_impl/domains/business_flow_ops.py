@@ -45,7 +45,6 @@ from runtime.handlers.delivery_contract import delivery_kwargs
 # Backward-compatible import; the only implementation is native_channels.messenger_connections.
 _messenger_connections = nc.messenger_connections
 
-
 def send_tracked(body, effects, env, *, text: str, event_type: str | None, event_payload: dict[str, Any] | None, ok: bool = True,
     reason: str = "", to_user_id: str | None = None, reply_markup: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -687,6 +686,7 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
     """Warm-ups before booked events and opt-in sales follow-ups after them (event_series@v1)."""
     from application.business_flows import event_series as es
     from application.business_flows import event_wizard as wz
+    from application.business_flows import public_events as pe
     from application.business_flows.cockpit import markup as _markup
 
     body = require_mapping(payload or {})
@@ -706,15 +706,15 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
                 "business_id": str(body.get("business_id") or "")})
         recorded = False
         # Registration, withdrawal and campaign stops are durable before acknowledgement.
-        if change and op in {"pub_register", "pub_revoke", "pub_cancel_yes", "pub_leave_yes", "pub_limits", "pub_session_set", "pub_session_remove", "pub_target", "spend_sync"}:
+        if change and (op in {"pub_register", "pub_allow", "pub_revoke", "pub_cancel_yes", "pub_leave_yes", "pub_limits", "pub_session_set", "pub_session_remove", "pub_target", "spend_sync"} or change.get("step") == "event_send_started"):
             saved = bool((record() or {}).get("ok"))
+            if saved and (op == "pub_allow" or change.get("step") == "event_send_started"):
+                saved = any(all(p.get(k) == v for k, v in change.items()) for p in es.expand(facts("event_series@v1")))
             if saved and op == "pub_register":
-                from application.business_flows import public_events as pe
                 reg = pe.replay(facts("event_series@v1")).registrations.get(change["registration_id"])
                 fields = ("registered_by", "event_id", "email_hash") if change["step"] == "pub_registration" else ("customer_id",)
                 saved = bool(reg and reg.status == "registered" and all(getattr(reg, key) == change[key] for key in fields))
             if saved and op in {"pub_session_set", "pub_session_remove", "pub_target"}:
-                from application.business_flows import public_events as pe
                 board = pe.replay(facts("event_series@v1"))
                 current = board.events.get(change["event_id"])
                 saved = bool(current and current.status == "published" and current.schedule_revision == change["base_revision"] + 1

@@ -360,6 +360,7 @@ class ProviderAdminRouteHandlers:
                 "program_lesson_approval_context_missing_or_unexpected")
         if program_binding is not None:
             validate_program_lesson_binding(self._programs(), tenant_id, business_id, provider_key, provider_payload, program_binding, decision_id)
+        _reject(getattr(decision, 'action', '') == 'event_series@v1' and archived_payload.get('op') == 'pub_send' and provider_key in {'line_messaging', 'viber_messaging', 'instagram_messaging', 'messenger_messaging', 'slack_messaging'} and 'event_campaign' not in completion, 'event_campaign_approval_context_missing')
         if 'event_campaign' in completion:
             from application.business_flows.event_consent import validate_approved_campaign
             validate_approved_campaign(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload,

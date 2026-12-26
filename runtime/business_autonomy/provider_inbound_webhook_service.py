@@ -136,7 +136,7 @@ class ProviderInboundWebhookService:
         if self.scope_guard is not None and not self.scope_guard():
             return self._reject(provider, tenant_id, business_id, event_key, topic, 'recipient_not_bound', 'webhook_recipient', 'provider activation changed', {})
         incoming = route.get('messaging_ingress') or {}
-        private_command = provider.messaging_channel in {'line', 'slack', 'viber', 'instagram', 'messenger'} and str(incoming.get('text') or '').lstrip().startswith(('/', 'bk:'))
+        private_command = provider.messaging_channel in {'line', 'slack', 'viber', 'instagram', 'messenger'} and str(incoming.get('text') or '').lstrip().startswith(('/', 'bk:', 'pev:'))
         account = str(route.get('program_private_account') or ('' if private_command else route.get('sales_account')) or '')
         def private_identity_allowed():
             check = getattr(self.customer_registry, 'private_ingress_identity_allowed', None)

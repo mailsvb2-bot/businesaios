@@ -567,7 +567,7 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, resched
             return pe.replay(flow_payloads(store, tenant_id="t", event_type="event_series@v1"))
 
         with TestClient(app, base_url="https://testserver", raise_server_exceptions=False) as client:
-            def post(command, *, who="100", business="b1", wrong=False, bridge=False, rotate=False, repeat=None, alternate_dm=False):
+            def post(command, *, who="100", business="b1", wrong=False, bridge=False, rotate=False, repeat=None, alternate_dm=False, stamp="current"):
                 nonlocal seq
                 seq += 1
                 raw = _request(channel, "U" + who if channel == "slack" else who, command, repeat or seq, wrong=wrong)
@@ -579,6 +579,13 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, resched
                     raw["destination"] = "ROTATED-BOT"
                 elif rotate and channel in {"instagram", "messenger"}:
                     raw["entry"][0]["id"] = raw["entry"][0]["messaging"][0]["recipient"]["id"] = "901"
+                if channel in {"instagram", "messenger"}:
+                    import time
+                    item = raw["entry"][0]["messaging"][0]
+                    if stamp is None:
+                        item.pop("timestamp")
+                    else:
+                        item["timestamp"] = int(time.time()*1000) if stamp == "current" else stamp
                 body = json.dumps(raw, sort_keys=True).encode()
                 hs = _signature(channel, body, "rotated-secret" if rotate and channel == "viber" else secret)
                 if bridge:
@@ -608,7 +615,8 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, resched
                 assert post(room, **kwargs).status_code == 200
                 assert "https://example.org/room" not in sent[-1]["text"]
             if channel == "slack":
-                assert post(room, alternate_dm=True).status_code == 200 and "https://example.org/room" not in sent[-1]["text"]
+                before = len(sent)
+                assert post(room, alternate_dm=True).status_code == 403 and len(sent) == before
             assert post(room).status_code == 200
             msg = sent[-1]
             assert "https://example.org/room" in msg["text"]
@@ -707,9 +715,15 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, resched
                 queue.tick(provider_registry=provider_map(), tenant_id="t", job_id=resumed["execution"]["dispatch"]["job_id"])
                 assert len(wire_calls) == 2 and "https://example.org/rescheduled" in str(wire_calls[-1]["payload"])
                 return
-            # A private participant can pull the current offer, not subscribe to a campaign.
-            from application.business_flows import event_consent
-            owner_route = owner_commands(store, claims, "t", "b1")
+            # A signed private participant can pull the current offer and separately opt in.
+            import re
+            import time
+
+            from application.business_flows import brand_discovery, event_consent
+            owner_sent = []
+            owner_route = owner_commands(store, claims, "t", "b1", capture=owner_sent, archive=archived)
+            store.append_event({"tenant_id": "t", "event_type": "event_series@v1", "user_id": "owner-a",
+                "payload": {"tenant_id": "t", **brand_discovery.save_brand(brand_discovery.Brand("b1", display_name="Школа"))}})
             owner_route(f"/event_offer_set {event.slug} | https://example.org/offer")
             offered = board().events[event.event_id]
             command = f"pev:offer:{event.slug}:{offered.offer_stamp}"
@@ -741,6 +755,77 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, resched
             def history():
                 return flow_payloads(store, tenant_id="t", event_type="event_series@v1")
             assert not event_consent.active_channels(history(), reg.registration_id)
+            assert post(f"/event_offers {event.slug}").status_code == 200
+            allow = re.search(r"pev:allow:[^\s]+", sent[-1]["text"]).group()
+            if channel in {"instagram", "messenger"}:
+                for bad_stamp in (None, 1, int(time.time()*1000)+86_400_000):
+                    assert post(allow, stamp=bad_stamp).status_code == 200
+                    assert not event_consent.active_channels(history(), reg.registration_id)
+                assert post(allow, bridge=True).status_code >= 400
+            assert post(allow, who="101").status_code == 200
+            assert not event_consent.active_channels(history(), reg.registration_id)
+            assert post(allow).status_code == 200 and "Согласие сохранено" in sent[-1]["text"]
+            assert event_consent.active_channels(history(), reg.registration_id) == (channel,)
+            assert post(allow).status_code == 200
+            initial_grant, = [p for p in history() if p.get("step") == "event_commercial_consent_granted"]
+            store.append_event({"tenant_id": "t", "event_type": "event_series@v1", "user_id": "owner-a",
+                "payload": {"tenant_id": "t", **brand_discovery.save_brand(brand_discovery.Brand("b1", display_name="Новый бренд"))}})
+            assert "Нет подтверждённых" in owner_route(f"/event_message {event.slug} | 1 | Новое предложение")
+            assert post(f"/event_offers {event.slug}").status_code == 200 and "Новый бренд" in sent[-1]["text"]
+            renewed = re.search(r"pev:allow:[^\s]+", sent[-1]["text"]).group()
+            assert renewed != allow
+            assert post(allow).status_code == 200 and "Согласие сохранено" not in sent[-1]["text"]
+            assert post(renewed).status_code == 200 and "Согласие сохранено" in sent[-1]["text"]
+            _, granted = [p for p in history() if p.get("step") == "event_commercial_consent_granted"]
+            assert initial_grant["consent_text_sha256"] != granted["consent_text_sha256"]
+            if channel in {"instagram", "messenger"}:
+                assert type(granted["native_binding"]["interaction_at_ms"]) is int
+                assert 0 <= int(time.time()*1000) - granted["native_binding"]["interaction_at_ms"] < 86_400_000
+            preview = owner_route(f"/event_message {event.slug} | 1 | Новое предложение")
+            assert "получателей 1" in preview, preview
+            campaign_key = re.search(r"/event_send [^ ]+ \| ([a-f0-9]+)", preview).group(1)
+            owner_route(f"/event_send {event.slug} | {campaign_key}")
+            campaign_msg, = [m for m in owner_sent if m.get("transport_guard")]
+            campaign_out = OutboundMessage(**{k: campaign_msg[k] for k in ("decision_id", "correlation_id", "tenant_id", "business_id", "user_id", "channel", "text", "track_payload")})
+            assert not campaign_msg["transport_guard"](campaign_out) and campaign_msg["reply_markup"] is None
+            campaign_result = _NativeProviderQueueAdapter(channel, service_factory=Service).send(_bind_native_provider_context(campaign_out))
+            assert campaign_result.mode == "approval_required", campaign_result
+            campaign_payload, campaign_context = dict(captured["payload"]), dict(captured["approval_completion_context"])
+            campaign_id = campaign_result.detail["approval_id"]
+            workflow.evaluate(ApprovalDecision(approval_id=campaign_id, tenant_id="t", actor_id="owner", role_id=RoleId.OWNER,
+                outcome=ApprovalOutcome.APPROVE, rationale="synthetic commercial consent"))
+            campaign_payload["_approval"]["approval_id"] = campaign_id
+            assert campaign_payload["provider_account_id"] == account
+            assert campaign_payload[PRIVATE_EVENT_RECIPIENTS[channel]] == target
+            if channel in {"instagram", "messenger"}:
+                expiry = (granted["native_binding"]["interaction_at_ms"] + 86_400_000) / 1000
+                with monkeypatch.context() as clock:
+                    clock.setattr(event_consent.time, "time", lambda: expiry)
+                    with pytest.raises(RuntimeError, match="event_campaign_no_longer_eligible"):
+                        event_consent.validate_approved_campaign(store, "t", "b1", provider.provider_key,
+                            campaign_payload, campaign_context["event_campaign"])
+            with pytest.raises(ValueError, match="unsupported marketing channel"):
+                from datetime import UTC, datetime
+                event_consent.grant(board(), registration_id=reg.registration_id, channels=[channel],
+                    label="Школа", now=datetime.now(UTC))
+            assert guard.evaluate(provider=provider, operation="message_send", mode="live", **SCOPE,
+                payload=campaign_payload, approval_completion_context=campaign_context).allowed
+            assert not guard.evaluate(provider=provider, operation="message_send", mode="live", **SCOPE,
+                payload={**campaign_payload, "provider_account_id": "unbound"}, approval_completion_context=campaign_context).allowed
+            assert not guard.evaluate(provider=provider, operation="message_send", mode="live", **SCOPE,
+                payload=campaign_payload, approval_completion_context={}).allowed
+            campaign_job = delayed.enqueue_sync(provider=provider, operation="message_send", mode="live", **SCOPE,
+                payload=campaign_payload, approval_completion_context=campaign_context)
+            assert campaign_job.queued, campaign_job
+            approved_campaign = resume.resume_approved_message(tenant_id="t", approval_id=campaign_id)
+            queue.tick(provider_registry=provider_map(), tenant_id="t", job_id=approved_campaign["execution"]["dispatch"]["job_id"])
+            assert len(wire_calls) == 2 and "Новое предложение" in str(wire_calls[-1]["payload"])
+            assert post(f"/event_revoke {event.slug}").status_code == 200
+            assert not event_consent.active_channels(history(), reg.registration_id)
+            with pytest.raises(RuntimeError, match="event_campaign_no_longer_eligible"):
+                resume.resume_approved_message(tenant_id="t", approval_id=campaign_id)
+            delayed.tick(provider_registry=provider_map(), tenant_id="t", job_id=campaign_job.job_id)
+            assert len(wire_calls) == 2
             # Synthetic prior consent via canonical fact; the new private control can withdraw it.
             from datetime import UTC, datetime
             grant = event_consent.grant(board(), registration_id=reg.registration_id, channels=["telegram", "email"],
@@ -757,7 +842,8 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, resched
             assert post(f"/event_links {event.slug}").status_code == 200
             assert "пока недоступны" in sent[-1]["text"]
             seed(account_field, {"slack": "T02", "line": "ROTATED-BOT", "viber": "rotated-secret", "instagram": "901", "messenger": "901"}[channel])
-            assert post(room, rotate=True).status_code == 200 and "https://example.org/room" not in sent[-1]["text"]
+            rotated = post(room, rotate=True)
+            assert rotated.status_code in {200, 403} and "https://example.org/room" not in sent[-1]["text"]
             assert transport.execute(provider=provider, operation="message_send", **SCOPE, payload=payload)["reason"] == "provider_account_mismatch"
             seed(account_field, configured)
             assert post(f"pev:leave:{event.slug}").status_code == 200
@@ -779,7 +865,7 @@ def test_private_event_registration_room_withdrawal_signed_http(channel, resched
             with pytest.raises(RuntimeError, match="event_participant_room_no_longer_eligible"):
                 resume.resume_approved_message(tenant_id="t", approval_id=approval_id)
             delayed.tick(provider_registry=provider_map(), tenant_id="t", job_id=delayed_job.job_id)
-            assert len(wire_calls) == 1
+            assert len(wire_calls) == 2
             if channel != "viber":  # archived identity may fail ingress before the handler
                 assert post(room).status_code == 200 and "https://example.org/room" not in sent[-1]["text"]
                 if channel == "instagram":

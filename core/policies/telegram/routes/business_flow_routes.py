@@ -159,11 +159,13 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     account, inbound_channel = session.get("verified_provider_account_id"), session.get("channel")
     if account and (inbound_channel == "max" or session.get("chat_id") == private_event_recipient(inbound_channel, user_id, account)):
         event_route = {"channel": inbound_channel, "provider_account_id": str(account)}
+        if inbound_channel in {"instagram", "messenger"} and type(stamp := session.get("verified_interaction_at_ms")) is int:
+            event_route["verified_interaction_at_ms"] = stamp
     booking_route = {"channel": str(session["channel"]), "provider_account_id": str(event_route.get("provider_account_id") or "")} if session.get("channel") not in (None, "", "telegram") else {}
     if data.startswith("bk:"):
         return booking_callback(ctx, user_id, data, booking_route, ack)
     if re.fullmatch(r"pev:(?:(live|schedule|room|links|offers|revoke|leave|cancel|leave_yes|cancel_yes):[a-zA-Z0-9_-]{32}|"
-                    r"limits:[a-zA-Z0-9_-]{32}(?::(?:all|[1-4]|telegram|vk|max):[0-9]{1,9})?|"
+                    r"limits:[a-zA-Z0-9_-]{32}(?::(?:all|[1-4]|telegram|vk|max|line|viber|instagram|messenger|slack):[0-9]{1,9})?|"
                     r"send:[a-zA-Z0-9_-]{32}:[a-f0-9]{20}|(?:allow|offer):[a-zA-Z0-9_-]{32}:[a-f0-9]{16})", data):
         _, verb, slug = data.split(":", 2)
         slug = slug.replace(":", "|")
