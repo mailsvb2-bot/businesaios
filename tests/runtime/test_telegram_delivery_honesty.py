@@ -217,7 +217,10 @@ def test_ad_provider_budget_is_refused_without_ceiling_or_above_it(monkeypatch) 
     assert _ad(fx, "configure_budget", hard_cap_minor=1000, daily_cap_minor=100)["error"] == "AD_SPEND_CEILING"
     assert _ad(fx, "configure_budget", hard_cap_minor=500, daily_cap_minor=600)["error"] == "AD_SPEND_CEILING"
     assert calls == []
-    assert _ad(fx, "configure_budget", hard_cap_minor=500, daily_cap_minor=100)["ok"] is True and len(calls) == 1
+    assert _ad(fx, "configure_budget", hard_cap_minor=500, daily_cap_minor=100)["error"] == "AD_SCOPE_BUDGET_PROVIDER_EVIDENCE_REQUIRED"
+    for action in ("moderate_ad", "publish_ad"):
+        assert _ad(fx, action)["error"] == "AD_SCOPE_BUDGET_PROVIDER_EVIDENCE_REQUIRED"
+    assert calls == []
 
 
 def test_ad_provider_unconfigured_transport_fails_closed(monkeypatch) -> None:

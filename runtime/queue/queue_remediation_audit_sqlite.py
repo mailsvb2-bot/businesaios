@@ -41,6 +41,27 @@ class QueueRemediationPlanAuditEntry:
     generated_at: datetime
     hooks: tuple[dict[str, object], ...]
 
+    @classmethod
+    def from_plan(cls, plan: QueueRemediationPlan) -> QueueRemediationPlanAuditEntry:
+        return cls(
+            tenant_id=str(plan.tenant_id).strip(),
+            queue_name=str(plan.queue_name).strip(),
+            generated_at=normalize_now(plan.generated_at),
+            hooks=tuple(
+                {
+                    'code': hook.code,
+                    'label': hook.label,
+                    'description': hook.description,
+                    'severity': hook.severity,
+                    'operator_required': hook.operator_required,
+                    'category': hook.category,
+                    'runbook_hint': hook.runbook_hint,
+                    'metadata': dict(hook.metadata),
+                }
+                for hook in plan.hooks
+            ),
+        )
+
 
 @dataclass(frozen=True)
 class QueueRemediationExecutionAuditEntry:
@@ -52,6 +73,19 @@ class QueueRemediationExecutionAuditEntry:
     executed_at: datetime
     category: str
     metadata: dict[str, object]
+
+    @classmethod
+    def from_report(cls, report: QueueRemediationExecutionReport) -> QueueRemediationExecutionAuditEntry:
+        return cls(
+            tenant_id=str(report.tenant_id).strip(),
+            queue_name=str(report.queue_name).strip(),
+            hook_code=str(report.hook_code).strip(),
+            executed=bool(report.executed),
+            reason=str(report.reason).strip(),
+            executed_at=normalize_now(report.executed_at),
+            category=str(report.category).strip() or 'inspection',
+            metadata=dict(report.metadata),
+        )
 
 
 class SqliteQueueRemediationAuditStore:
@@ -73,25 +107,7 @@ class SqliteQueueRemediationAuditStore:
 
     def record_plan(self, plan: QueueRemediationPlan) -> QueueRemediationPlanAuditEntry:
         self._ensure_open()
-        hooks = tuple(
-            {
-                'code': hook.code,
-                'label': hook.label,
-                'description': hook.description,
-                'severity': hook.severity,
-                'operator_required': hook.operator_required,
-                'category': hook.category,
-                'runbook_hint': hook.runbook_hint,
-                'metadata': dict(hook.metadata),
-            }
-            for hook in plan.hooks
-        )
-        entry = QueueRemediationPlanAuditEntry(
-            tenant_id=str(plan.tenant_id).strip(),
-            queue_name=str(plan.queue_name).strip(),
-            generated_at=normalize_now(plan.generated_at),
-            hooks=hooks,
-        )
+        entry = QueueRemediationPlanAuditEntry.from_plan(plan)
         with self._lock, self._connect() as db:
             db.execute('BEGIN IMMEDIATE;')
             db.execute(
@@ -115,16 +131,7 @@ class SqliteQueueRemediationAuditStore:
 
     def record_execution(self, report: QueueRemediationExecutionReport) -> QueueRemediationExecutionAuditEntry:
         self._ensure_open()
-        entry = QueueRemediationExecutionAuditEntry(
-            tenant_id=str(report.tenant_id).strip(),
-            queue_name=str(report.queue_name).strip(),
-            hook_code=str(report.hook_code).strip(),
-            executed=bool(report.executed),
-            reason=str(report.reason).strip(),
-            executed_at=normalize_now(report.executed_at),
-            category=str(report.category).strip() or 'inspection',
-            metadata=dict(report.metadata),
-        )
+        entry = QueueRemediationExecutionAuditEntry.from_report(report)
         with self._lock, self._connect() as db:
             db.execute('BEGIN IMMEDIATE;')
             db.execute(

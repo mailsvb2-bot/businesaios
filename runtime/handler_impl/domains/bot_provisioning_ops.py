@@ -12,16 +12,10 @@ from typing import Any
 from application.business_flows import bot_provisioning as botprov
 from application.business_flows.projection import flow_payloads
 from application.organization.projector import OrganizationProjector
+from core.telemetry.trace_utils import now_ms as _now_ms
 from runtime.execution.context import current_execution_business_id
 from runtime.handler_impl.core.payloads import require_mapping, required_str
 from runtime.handler_impl.domains.business_flow_ops import send_tracked
-
-
-def _now_ms() -> int:
-    import time
-
-    return int(time.time() * 1000)
-
 
 _BOT_STATUS_RU = {
     "awaiting_secret": "ожидает токен (передайте его через защищённую форму владельца)",

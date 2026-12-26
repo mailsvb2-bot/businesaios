@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Mapping
+
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_ECONOMIC_SEGMENT_VALIDATION = True
 
@@ -14,10 +16,6 @@ _REQUIRED_SEGMENTS = (
     'metrics_rows',
     'export_manifest',
 )
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 @dataclass(frozen=True, slots=True)

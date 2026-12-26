@@ -1,9 +1,14 @@
 from __future__ import annotations
+
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any
-from collections.abc import Mapping
+
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import utc_now as _utc_now
+
 CANON_VERIFICATION_EVIDENCE_TYPES = True
 EVIDENCE_KIND_EXECUTION_RECEIPT = "execution_receipt"
 EVIDENCE_KIND_ROUTER_RESULT = "router_result"
@@ -58,14 +63,8 @@ _AUTHORITATIVE_KINDS = (
     EVIDENCE_KIND_LEDGER_ENTRY,
     EVIDENCE_KIND_ROUTER_RESULT,
 )
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 def _text(value: object) -> str:
     return str(value or "").strip()
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 def _safe_list(value: object) -> tuple[str, ...]:
     if isinstance(value, (list, tuple, set)):
         return tuple(str(item).strip() for item in value if str(item).strip())

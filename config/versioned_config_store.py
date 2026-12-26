@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
@@ -354,6 +355,20 @@ class PersistentVersionedConfigStore(InMemoryVersionedConfigStore[SnapshotT]):
     def _serialized_payload(snapshots: Mapping[str, SnapshotT]) -> dict[str, object]:
         values = sorted(snapshots.values(), key=lambda item: item.entity_id())
         return {"items": [item.to_dict() for item in values]}
+
+
+def parse_snapshot_version(value: object) -> ConfigVersion | None:
+    if value is not None and not isinstance(value, Mapping):
+        raise ValueError("version must be a mapping or None")
+    return None if value is None else ConfigVersion.from_dict(value)
+
+
+def config_storage_path(environment_variable: str, filename: str) -> Path:
+    explicit = os.getenv(environment_variable, "").strip()
+    if explicit:
+        return Path(explicit)
+    data_dir = os.getenv("DATA_DIR", "data").strip() or "data"
+    return Path(data_dir) / "config" / filename
 
 
 def _require_path(name: str, value: str | Path) -> Path:

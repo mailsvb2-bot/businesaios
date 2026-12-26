@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from application.commerce.phase18_commercial_access import CanonicalPaidProgramAccess
+from application.commerce.phase18_commercial_order import OFFERING_ORDER_KIND
 from application.ontology import EventFactLifecycleWriter
 from billing.commercial_cycle_contract import InvoiceLifecycleStatus
 from billing.payment_provider_contract import PaymentCheckoutRequest
@@ -20,6 +21,7 @@ from billing.phase18_commercial_settlement import (
     CommercialSettlementReconciler,
     YooKassaCommercialAuthority,
 )
+from billing.refund_orchestrator import read_commercial_refund_records
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
 from contracts.order import OrderLifecycleStatus
 
@@ -90,6 +92,8 @@ class CommercialCheckoutCoordinator:
         order, link = self._purchases._read(
             tenant_id=tenant_id, business_id=business_id, order_id=order_id,
         )
+        if order.order_kind == OFFERING_ORDER_KIND:
+            raise ValueError("offering_checkout_authority_unconfigured")
         if order.lifecycle_status is not OrderLifecycleStatus.ACTIVE:
             raise ValueError("commercial_checkout_order_not_active")
         invoice = self._purchases.bound_invoice(order, link, error="commercial_checkout_invoice_binding_invalid")
@@ -246,6 +250,7 @@ def build_yookassa_commercial_bundle(
         fetch_payment=sealed_fetch_payment, checkout_reader=canonical_checkout_reader,
         fetch_refund=sealed_fetch_refund,
         refund_reference_reader=verified_refund_reference_reader,
+        refund_records_reader=lambda **scope: read_commercial_refund_records(event_store, **scope),
     )
     bundle = compose_commercial_merchant_bundle(purchases=purchases, event_store=event_store, idempotency_store=idempotency_store,
         payment_adapter=authority, payment_verifier=authority, reversal_reader=authority.reversal_reader, configured_merchant_id=merchant_id)
@@ -337,6 +342,7 @@ def build_dual_commercial_merchant_bundle(
     bot_id: str, signing_secret: bytes, payer_resolver: Callable[..., int],
     sealed_create_invoice_link: Callable[..., str],
     sealed_read_transactions: Callable[[], tuple[dict[str, Any], ...]],
+    sealed_fetch_refund: Callable[[str], object] | None = None,
 ) -> CommercialMerchantBundle:
     """Select fiat/Stars based on immutable invoice currency, never user status."""
     from billing.telegram_stars_commercial_proof import TelegramStarsCommercialAuthority
@@ -347,6 +353,8 @@ def build_dual_commercial_merchant_bundle(
     rub = YooKassaCommercialAuthority(
         merchant_id=merchant_id, create_payment=sealed_create_payment,
         fetch_payment=sealed_fetch_payment, checkout_reader=canonical_checkout_reader,
+        fetch_refund=sealed_fetch_refund,
+        refund_records_reader=lambda **scope: read_commercial_refund_records(event_store, **scope),
     )
     stars = TelegramStarsCommercialAuthority(
         bot_id=bot_id, signing_secret=signing_secret,

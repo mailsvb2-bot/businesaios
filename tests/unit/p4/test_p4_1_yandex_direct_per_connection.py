@@ -104,13 +104,13 @@ def _approval(status="approved", title=None):
     return approval_verifier({"appr-1": ap}, draft)
 
 
-def _provider(*, grant="YES", campaign_state="ON", group_campaign=7, ad_status="ACCEPTED"):
+def _provider(*, grant="YES", campaign_state="ON", group_campaign=7, ad_status="ACCEPTED", currency="RUB"):
     calls = []
 
     async def read(*, account_id, request, service="ads"):
         calls.append((service, request["method"]))
         if service == "clients":
-            return {"result": {"Clients": [{"Login": account_id, "Grants": [{"Privilege": "EDIT_CAMPAIGNS", "Value": grant}]}]}}
+            return {"result": {"Clients": [{"Login": account_id, "ClientId": 10, "Currency": currency, "Grants": [{"Privilege": "EDIT_CAMPAIGNS", "Value": grant}]}]}}
         if service == "campaigns":
             return {"result": {"Campaigns": [{"Id": 7, "State": campaign_state, "Status": "ACCEPTED"}]}}
         if service == "adgroups":
@@ -138,7 +138,7 @@ async def _run(tokens, *, gateway=None, verify=None, store=None, **provider):
     gw, sink = gateway or _gateway()
     out = await cw.execute_direct_publication(
         gateway=gw, binding=_binding(), asset=_asset(), verify_approval=verify or _approval(),
-        idempotency_store=store or InMemoryIdempotencyStore(), token_store=tokens, send=send, read=read)
+        idempotency_store=store or InMemoryIdempotencyStore(), token_store=tokens, send=send, read=read, expected_currency="RUB")
     return out, calls, sink
 
 
@@ -202,3 +202,11 @@ async def test_replay_never_writes_twice_and_moderation_is_not_published(connect
     assert first["reason"] == "provider_publication_unconfirmed"
     again, calls, _ = await _run(connected, store=store)
     assert again["reason"] == "publication_execution_already_reserved" and ("ads", "add") not in calls
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("currency", ["USD", None, "ZZZ"])
+async def test_publication_requires_exact_verified_account_currency(connected, currency):
+    out, calls, _ = await _run(connected, currency=currency)
+    assert out["status"] != "verified" and ("ads", "add") not in calls

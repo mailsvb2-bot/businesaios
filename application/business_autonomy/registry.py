@@ -200,13 +200,7 @@ class AgentIdentityRegistry:
 
     def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore) -> None:
         self._projector = AgentIdentityProjector(event_store)
-        self._writer = EventFactLifecycleWriter(
-            event_store=event_store,
-            idempotency_store=idempotency_store,
-            namespace="agent_identity_fact",
-            source="agent_identity_registry",
-            id_prefix="agent-identity",
-        )
+        self._writer = EventFactLifecycleWriter(event_store=event_store, idempotency_store=idempotency_store, registry_entity="agent-identity")
 
     @staticmethod
     def _time(value: int | None) -> int:
@@ -290,28 +284,12 @@ class AgentIdentityRegistry:
             )
         except AgentIdentityNotFound:
             current = None
-        if current is not None:
-            if self._payload(current) != payload:
-                raise ValueError(
-                    "agent identity already exists with different immutable authority"
-                )
-            repaired = self._writer.repair_existing(
-                tenant_id=candidate.tenant_id,
-                business_id=candidate.business_id,
-                entity_id=candidate.agent_id,
-                operation="register",
-                idempotency_key=idempotency_key,
-                fact_type=AGENT_REGISTERED,
-                payload=payload,
-                event_metadata=event_metadata,
+        if current is not None and self._payload(current) != payload:
+            raise ValueError(
+                "agent identity already exists with different immutable authority"
             )
-            if not repaired:
-                raise ValueError(
-                    "agent identity already exists and registration key does not match"
-                )
-            return current
-
-        self._writer.append_once(
+        self._writer.append_initial_or_repair(
+            existing=current is not None, missing_repair_error=ValueError('agent identity already exists and registration key does not match'),
             tenant_id=candidate.tenant_id,
             business_id=candidate.business_id,
             entity_id=candidate.agent_id,
@@ -322,6 +300,8 @@ class AgentIdentityRegistry:
             occurred_at_ms=when,
             event_metadata=event_metadata,
         )
+        if current is not None:
+            return current
         return self._projector.get(
             tenant_id=candidate.tenant_id,
             business_id=candidate.business_id,

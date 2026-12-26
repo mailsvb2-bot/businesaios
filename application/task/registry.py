@@ -100,32 +100,17 @@ class DurableTaskRegistry:
             )
         except LookupError:
             current = None
-        if current is not None:
-            if (
-                current.goal_id != candidate.goal_id
-                or current.title != candidate.title
-                or current.priority != candidate.priority
-                or current.conflict_keys != candidate.conflict_keys
-                or current.retry_policy != candidate.retry_policy
-                or current.timeout_policy != candidate.timeout_policy
-            ):
-                raise ValueError("task already exists with different identity metadata")
-            repaired = self._writer.repair_existing(
-                tenant_id=tenant_id,
-                business_id=business_id,
-                entity_id=task_id,
-                operation="create",
-                idempotency_key=idempotency_key,
-                fact_type=TASK_CREATED,
-                payload=payload,
-                event_metadata=event_metadata,
-            )
-            if not repaired:
-                raise ValueError(
-                    "task already exists and create idempotency key does not match"
-                )
-            return current
-        self._writer.append_once(
+        if current is not None and (
+            current.goal_id != candidate.goal_id
+            or current.title != candidate.title
+            or current.priority != candidate.priority
+            or current.conflict_keys != candidate.conflict_keys
+            or current.retry_policy != candidate.retry_policy
+            or current.timeout_policy != candidate.timeout_policy
+        ):
+            raise ValueError("task already exists with different identity metadata")
+        self._writer.append_initial_or_repair(
+            existing=current is not None, missing_repair_error=ValueError('task already exists and create idempotency key does not match'),
             tenant_id=tenant_id,
             business_id=business_id,
             entity_id=task_id,
@@ -136,6 +121,8 @@ class DurableTaskRegistry:
             occurred_at_ms=when,
             event_metadata=event_metadata,
         )
+        if current is not None:
+            return current
         return self._projector.get(
             tenant_id=tenant_id,
             business_id=business_id,

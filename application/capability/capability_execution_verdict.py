@@ -8,30 +8,12 @@ from application.autonomy.autonomy_tiers import evaluate_autonomy_tier
 from execution.action_budget_engine import ActionBudgetEngine
 from execution.blast_radius_guard import BlastRadiusGuard
 from execution.operational_budget import BudgetWindowUsage, OperationalBudget, OperationalBudgetGuard
+from shared.numbers import legacy_float as _safe_float
+from shared.numbers import legacy_int as _safe_int
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_CAPABILITY_EXECUTION_VERDICT = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 @dataclass(frozen=True)

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
+
+from shared.types import utc_now_iso as _canonical_now_text
+
+now_text = _canonical_now_text
 
 CANON_PLATFORM_CONTROL_CENTER_SUPPORT = True
 
@@ -99,7 +102,3 @@ def stop_condition_text(risk_type: str) -> str:
     if risk_type == 'legacy_pressure':
         return 'Legacy wrappers are collapsed and ownership is explicit.'
     return 'Risk row disappears or is downgraded after canonical refactor.'
-
-
-def now_text() -> str:
-    return datetime.now(UTC).isoformat()

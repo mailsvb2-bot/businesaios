@@ -11,13 +11,10 @@ from typing import Any, Mapping
 
 from security.key_provider import KeyProvider
 from security.key_management_contract import KeyMaterialRecord, KeyPurpose
+from shared.types import utc_now as utc_now
 
 
 CANON_REQUEST_SIGNING = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _canonical_json_bytes(payload: Mapping[str, Any]) -> bytes:

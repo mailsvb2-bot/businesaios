@@ -2,7 +2,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from contracts.action_budget import program_completion_coordinates
+from contracts.action_budget import (
+    allowed_ad_funding_command,
+    allowed_market_growth_command,
+    crm_next_coordinates,
+    program_completion_coordinates,
+)
 from contracts.action_impact_contract import ActionCategory, ActionExecutionContext
 from core.safety.controls.action_budget.models import is_budget_free_text_message, is_routine_reply
 from core.safety.operational.action_registry import (
@@ -38,6 +43,8 @@ class ActionClassifier:
     def classify(self, ctx: ActionExecutionContext) -> ClassifiedAction:
         ctx.validate()
         spec = self._registry.get(ctx.action_name)
+        if str(ctx.payload.get("tenant_id") or "") == ctx.tenant_id and (allowed_market_growth_command(ctx.action_name, ctx.payload) or allowed_ad_funding_command(ctx.action_name, ctx.payload) or crm_next_coordinates(ctx.action_name, ctx.payload) is not None):
+            spec = ActionOperationalSpec(action_name=ctx.action_name, category=ActionCategory.INTERNAL_WRITE, dimensions={"interaction": "local_management"})
         if spec is None:
             unknown = ActionOperationalSpec(
                 action_name=ctx.action_name,

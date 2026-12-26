@@ -5,13 +5,10 @@ from datetime import datetime, timezone
 from typing import Protocol
 
 from core.tenancy.normalization import require_tenant_id
+from shared.types import utc_now as utc_now
 
 
 CANON_TENANT_MIGRATION_LOCK_BACKEND = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def ensure_aware(value: datetime) -> datetime:

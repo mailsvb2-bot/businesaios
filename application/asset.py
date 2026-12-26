@@ -93,13 +93,7 @@ class AssetProjector:
 class AssetRegistry:
     def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore) -> None:
         self._projector = AssetProjector(event_store)
-        self._writer = EventFactLifecycleWriter(
-            event_store=event_store,
-            idempotency_store=idempotency_store,
-            namespace="asset_fact",
-            source="asset_registry",
-            id_prefix="asset",
-        )
+        self._writer = EventFactLifecycleWriter(event_store=event_store, idempotency_store=idempotency_store, registry_entity="asset")
 
     _time = staticmethod(clamp_event_fact_time_ms)
 
@@ -158,21 +152,10 @@ class AssetRegistry:
             current = self._projector.get(tenant_id=tenant_id, business_id=business_id, asset_id=asset_id)
         except LookupError:
             current = None
-        if current is not None:
-            if self._payload(current) != payload:
-                raise ValueError("asset already exists with different identity metadata")
-            self._writer.repair_existing(
-                tenant_id=tenant_id,
-                business_id=business_id,
-                entity_id=asset_id,
-                operation="create",
-                idempotency_key=idempotency_key,
-                fact_type=ASSET_CREATED,
-                payload=payload,
-                event_metadata=event_metadata,
-            )
-            return current
-        self._writer.append_once(
+        if current is not None and self._payload(current) != payload:
+            raise ValueError("asset already exists with different identity metadata")
+        self._writer.append_initial_or_repair(
+            existing=current is not None,
             tenant_id=tenant_id,
             business_id=business_id,
             entity_id=asset_id,
@@ -183,6 +166,8 @@ class AssetRegistry:
             occurred_at_ms=when,
             event_metadata=event_metadata,
         )
+        if current is not None:
+            return current
         return self._projector.get(tenant_id=tenant_id, business_id=business_id, asset_id=asset_id)
 
     def update(

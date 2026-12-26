@@ -14,6 +14,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from application.business_flows import sales as sl
+from core.finance.money import minor_unit_exponent as minor_unit_exponent
 
 CANON_GROWTH_COCKPIT = True
 
@@ -151,18 +152,6 @@ class EconomicAction:
     action_key: str
     source: str
     source_id: str | None = None
-
-
-_ZERO_DEC = frozenset("BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX VND VUV XAF XOF XPF".split())
-_THREE_DEC = frozenset("BHD IQD JOD KWD LYD OMR TND".split())
-
-
-def minor_unit_exponent(currency: str) -> int:
-    """ISO-4217 minor-unit exponent (donor domain.money.settlement_currency_minor_unit_exponent)."""
-    c = str(currency or "").strip().upper()
-    if len(c) != 3 or not c.isalpha() or c in ("XTS", "XXX"):
-        raise ValueError("currency must be a known ISO 4217 code")
-    return 0 if c in _ZERO_DEC else 3 if c in _THREE_DEC else 4 if c in ("CLF", "UYW") else 2
 
 
 def acquisition_source_label(source: object) -> str:

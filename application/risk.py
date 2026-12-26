@@ -117,13 +117,7 @@ class RiskProjector:
 class RiskRegistry:
     def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore) -> None:
         self._projector = RiskProjector(event_store)
-        self._writer = EventFactLifecycleWriter(
-            event_store=event_store,
-            idempotency_store=idempotency_store,
-            namespace="risk_fact",
-            source="risk_registry",
-            id_prefix="risk",
-        )
+        self._writer = EventFactLifecycleWriter(event_store=event_store, idempotency_store=idempotency_store, registry_entity="risk")
 
     @staticmethod
     def _time(value: int | None) -> int:
@@ -191,27 +185,14 @@ class RiskRegistry:
             current = self._projector.get(tenant_id=tenant_id, business_id=business_id, risk_id=risk_id)
         except LookupError:
             current = None
-        if current is not None:
-            if (
-                current.risk_type != candidate.risk_type
-                or current.subject_kind != candidate.subject_kind
-                or current.subject_id != candidate.subject_id
-            ):
-                raise ValueError("risk already exists with different identity metadata")
-            repaired = self._writer.repair_existing(
-                tenant_id=tenant_id,
-                business_id=business_id,
-                entity_id=risk_id,
-                operation="create",
-                idempotency_key=idempotency_key,
-                fact_type=RISK_CREATED,
-                payload=payload,
-                event_metadata=event_metadata,
-            )
-            if not repaired:
-                raise ValueError("risk already exists; create must replay its original durable mutation")
-            return current
-        self._writer.append_once(
+        if current is not None and (
+            current.risk_type != candidate.risk_type
+            or current.subject_kind != candidate.subject_kind
+            or current.subject_id != candidate.subject_id
+        ):
+            raise ValueError("risk already exists with different identity metadata")
+        self._writer.append_initial_or_repair(
+            existing=current is not None, missing_repair_error=ValueError('risk already exists; create must replay its original durable mutation'),
             tenant_id=tenant_id,
             business_id=business_id,
             entity_id=risk_id,
@@ -222,6 +203,8 @@ class RiskRegistry:
             occurred_at_ms=when,
             event_metadata=event_metadata,
         )
+        if current is not None:
+            return current
         return self._projector.get(
             tenant_id=tenant_id,
             business_id=business_id,

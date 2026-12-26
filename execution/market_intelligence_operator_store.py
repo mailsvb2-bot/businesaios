@@ -3,21 +3,17 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
 from typing import Any
 
 from contracts.platforms.market_intelligence_contract import market_text as _text
 from governance.persistence_codec import atomic_write_json, read_json_or_default
+from shared.types import utc_now_iso as _utc_now
 
 CANON_MARKET_INTELLIGENCE_OPERATOR_STORE = True
 
 _REVIEW_STATUSES = frozenset({"open", "in_review", "escalated", "resolved"})
-
-
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _positive_int(value: object, *, default: int = 1) -> int:

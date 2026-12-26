@@ -15,10 +15,6 @@ _DEFAULT_SECRET = 'businesaios-simulation-evidence-dev-secret'
 _DEFAULT_KEY_ID = 'sim-default'
 
 
-def _now_utc() -> datetime:
-    return datetime.now(UTC)
-
-
 def _evidence_payload(payload: dict[str, object]) -> dict[str, object]:
     raw = dict(payload or {})
     dropped_exact = {
@@ -84,7 +80,7 @@ class SimulationEvidenceVerifier:
         if not signature:
             return False
         expires_at = _parse_ts(evidence.expires_at)
-        if expires_at is not None and expires_at <= _now_utc():
+        if expires_at is not None and expires_at <= datetime.now(UTC):
             return False
         expected_fingerprint = self.payload_fingerprint(ctx)
         if evidence.artifact_fingerprint and evidence.artifact_fingerprint != expected_fingerprint:

@@ -3,11 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from application.memory.business_operating_memory_types import BusinessMemoryRunRecord, BusinessOperatingMemoryLike
+from shared.types import text_or_empty as _text
 
 CANON_BUSINESS_MEMORY_MATCHER = True
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 def _norm(value: object) -> str:
     return _text(value).casefold().replace("-", "_").replace(" ", "_")

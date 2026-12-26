@@ -18,10 +18,7 @@ CANON_BUSINESS_SERVICE_LIFECYCLE_OWNER = True
 class BusinessServiceRegistry:
     def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore) -> None:
         self._projector = BusinessServiceProjector(event_store)
-        self._writer = EventFactLifecycleWriter(
-            event_store=event_store, idempotency_store=idempotency_store,
-            namespace="business_service_fact", source="business_service_registry", id_prefix="business-service",
-        )
+        self._writer = EventFactLifecycleWriter(event_store=event_store, idempotency_store=idempotency_store, registry_entity="business-service")
 
     _time = staticmethod(clamp_event_fact_time_ms)
 
@@ -36,20 +33,16 @@ class BusinessServiceRegistry:
             current = self._projector.get(tenant_id=tenant_id, business_id=business_id, service_id=service_id)
         except LookupError:
             current = None
-        if current is not None:
-            if current.name != candidate.name or current.category != candidate.category:
-                raise ValueError("business service already exists with different identity metadata")
-            self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=service_id,
-                operation="create", idempotency_key=idempotency_key, fact_type=BUSINESS_SERVICE_CREATED, payload=payload,
-                event_metadata=event_metadata,
-            )
-            return current
-        self._writer.append_once(
+        if current is not None and (current.name != candidate.name or current.category != candidate.category):
+            raise ValueError("business service already exists with different identity metadata")
+        self._writer.append_initial_or_repair(
+            existing=current is not None,
             tenant_id=tenant_id, business_id=business_id, entity_id=service_id,
             operation="create", idempotency_key=idempotency_key, fact_type=BUSINESS_SERVICE_CREATED,
             payload=payload, occurred_at_ms=when, event_metadata=event_metadata,
         )
+        if current is not None:
+            return current
         return self._projector.get(tenant_id=tenant_id, business_id=business_id, service_id=service_id)
 
     def update(self, *, tenant_id: str, business_id: str, service_id: str, idempotency_key: str, name: str | None = None, category: str | None = None, occurred_at_ms: int | None = None, event_metadata: dict[str, object] | None = None) -> BusinessService:

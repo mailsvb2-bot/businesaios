@@ -616,13 +616,15 @@
         "application/commerce/phase18_program_publication_registry.py",
         "tests/api/test_authenticated_runtime_effect_journey.py",
         "tests/integration/api/test_phase18_commercial_context_journey.py",
-        "frontend/scripts/check-program-completion.mjs"
+        "frontend/scripts/check-program-completion.mjs",
+        "tests/integration/api/test_phase18_commercial_offering_order_journey.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "inventory",
       "pr472_claimed_runtime_dependency_removed": false,
       "integration_missing_evidence": [
-        "Real provider acceptance and migrated identity/account binding; remaining native channel contracts not covered by this lesson journey"
+        "Real provider acceptance and migrated identity/account binding; remaining native channel contracts not covered by this lesson journey",
+        "Generic offering quote/order/invoice readback is verified; payment and fulfilment owner authority and real provider acceptance remain unconfigured"
       ]
     },
     {

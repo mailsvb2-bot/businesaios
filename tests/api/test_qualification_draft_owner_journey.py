@@ -11,7 +11,7 @@ from unittest.mock import patch
 def test_qualification_draft_owner_journey(tmp_path):
     from tests.api.test_authenticated_runtime_effect_journey import _clean_test_environment
 
-    env = {**_clean_test_environment(), "APP_ENV":"dev", "STORAGE_BACKEND":"sqlite", "DATA_DIR":str(tmp_path),
+    env = {**_clean_test_environment(), "APP_ENV":"dev", "BAI_LEAD_WORK_ENABLED":"1", "STORAGE_BACKEND":"sqlite", "DATA_DIR":str(tmp_path),
            "BUSINESAIOS_DATA_DIR":str(tmp_path), "BUSINESAIOS_HOME":str(tmp_path/"home"), "RUNTIME_DIR":str(tmp_path/"runtime"),
            "TENANT_ID":"parent-tenant", "ENV":"dev", "RUN_MODE":"demo", "BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH":str(tmp_path/"master.key"),
            "API_CONTROL_PLANE_API_KEY_PEPPER":"isolated-proof-pepper", "BUSINESAIOS_API_IDEMPOTENCY_PATH":str(tmp_path/"api-idem.db"),
@@ -66,7 +66,7 @@ def _run():
     now, day = int(time.time()*1000), 86_400_000
     with patch("time.time", return_value=(now-75*day)/1000):
         with patch("tests.integration.api.test_phase18_commercial_context_journey.InMemorySecretVault", return_value=composition[-1][1].customers._pii):
-            ctx = _build(store)
+            ctx = _build(store, verified_ingress=True)
         # Seed the same durable order repository read by the full boot workspace.
         ctx["purchase"].orders = composition[-1][1].orders
         scope = ctx["scope"]
@@ -105,6 +105,25 @@ def _run():
         metrics=client.get(base+"/funnel-metrics",headers=headers)
         assert metrics.status_code == 200, metrics.text
         assert metrics.json()["order_review_by_blocker"] == {}
+        due_lead = old[0]
+        ctx["leads"].record_work(**scope, lead_id=due_lead.lead_id, actor_id=actor, idempotency_key="stage7-due",
+            next_contact_at_ms=1, status="qualified")
+        due = client.get(base+"/funnel-metrics", headers=headers).json()
+        assert due["overdue_lead_review"] == [{"lead_id":due_lead.lead_id, "stage":"qualified", "channel":"telegram",
+            "due_at_ms":1, "origin_status":"verified_first_party", "product_refs_from_orders":[{"kind":"program","id":ctx["published"]["id"]}],
+            "review_only":True, "outreach_authorized":False}]
+        assert client.get(base+"/funnel-metrics",headers=foreign).json()["overdue_lead_review"] == []
+        assert client.get(base+"/leads/"+due_lead.lead_id+"/context",headers=headers).status_code==200
+        assert client.get(base+"/leads/"+due_lead.lead_id+"/context",headers=foreign).status_code==404
+        import json
+        command={"action_type":"sales_pipeline@v1","payload":{**scope,"user_id":actor,"channel":"web","op":"crm_next",
+            "arg":json.dumps({"lead_id":due_lead.lead_id,"next_contact_at_ms":now+day})}}
+        command_headers={**headers,"x-action-id":"stage7-owner-reschedule","x-idempotency-key":"stage7-owner-reschedule"}
+        moved=client.post("/actions/execute",json=command,headers=command_headers)
+        assert moved.status_code==200 and moved.json()["status"] in {"ok","verified"}, moved.text
+        assert client.get(base+"/funnel-metrics",headers=headers).json()["overdue_lead_review"] == []
+        assert ctx["leads"].get(**scope,lead_id=due_lead.lead_id).next_contact_at_ms==now+day
+        assert client.post("/actions/execute",json=command,headers=command_headers).json()==moved.json()
         [proposal]=metrics.json()["buyer_qualification"]["experiment_proposals"]
         payload={**proposal["payload"],"draft_only":True}
         body={"action_type":"create_experiment@v1","payload":payload}
@@ -206,6 +225,8 @@ def _run():
         store.append_event({"tenant_id":"tenant-a","event_type":"admin_role_set","user_id":"admin",
             "payload":{"target_user_id":actor,"role":"owner","business_id":"business-a","enabled":False}})
         assert client.get(base+"/qualification-experiments",headers=headers).status_code==403
+        assert client.get(base+"/funnel-metrics",headers=headers).status_code==403
+        assert client.get(base+"/leads/"+due_lead.lead_id+"/context",headers=headers).status_code==403
     print("QUALIFICATION_DRAFT_JOURNEY_VERIFIED")
 
 

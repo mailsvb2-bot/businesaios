@@ -3,13 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Protocol
+from shared.types import utc_now as utc_now
 
 
 CANON_TENANT_BACKEND_CLOCK_POLICY = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def ensure_aware(value: datetime) -> datetime:

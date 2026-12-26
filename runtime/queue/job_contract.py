@@ -16,6 +16,7 @@ from enum import Enum, StrEnum
 from typing import Any
 
 from core.tenancy.normalization import require_tenant_id
+from shared.types import utc_now as utc_now
 
 CANON_RUNTIME_QUEUE_CONTRACT = True
 MAX_JOB_ATTEMPTS = 100
@@ -25,10 +26,6 @@ MAX_ID_LENGTH = 200
 MAX_QUEUE_NAME_LENGTH = 120
 MAX_JOB_TYPE_LENGTH = 160
 MAX_ERROR_LENGTH = 2_000
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
-
 
 def normalize_now(value: datetime | None = None) -> datetime:
     return utc_now() if value is None else _normalize_datetime(value, field_name="now")

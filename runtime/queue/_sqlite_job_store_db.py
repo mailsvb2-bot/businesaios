@@ -9,7 +9,7 @@ from time import monotonic, sleep
 from runtime.platform.outbox.sqlite_pragmas import configure_sqlite, is_prod_env
 from runtime.queue._sqlite_job_store_codec import row_to_job, write_full_row
 from runtime.queue.job_contract import JobRecord, JobState, normalize_now
-from runtime.queue.job_fencing import validate_fencing_token
+from runtime.queue.job_fencing import validate_claim_guard
 
 sqlite3 = importlib.import_module("sqlite3")
 
@@ -173,18 +173,6 @@ def fetch_latest_by_dedupe_key(db: sqlite3.Connection, *, tenant_id: str, dedupe
         if item.state.value not in TERMINAL_REPLACEABLE_DEDUPE_STATES:
             return item
     return jobs[0]
-
-
-def validate_claim_guard(current: JobRecord, owner_id: str | None, fencing_token: int | None) -> None:
-    if owner_id is None and fencing_token is None:
-        return
-    if current.state is not JobState.CLAIMED or current.lease is None:
-        raise ValueError("claim-scoped transition requires claimed job")
-    if owner_id is not None and current.lease.owner_id != str(owner_id).strip():
-        raise ValueError("claim-scoped transition rejected: lease owner mismatch")
-    token = validate_fencing_token(fencing_token=fencing_token)
-    if token is not None and current.lease.fencing_token != token:
-        raise ValueError("claim-scoped transition rejected: fencing token mismatch")
 
 
 def require_transitionable(

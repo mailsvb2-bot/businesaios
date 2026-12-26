@@ -8,6 +8,7 @@ from kernel.decision_crypto import decision_envelope_recovery_snapshot
 from runtime.execution.dispatcher import effect_succeeded
 from runtime.execution.execution_contract_lock import (
     ExecutionContractLockError,
+    _checkpoint,
     commit_verified_execution,
     verify_execution_contract,
 )
@@ -34,18 +35,6 @@ from runtime.observability.telemetry import correlation_key_scope
 from runtime.observability.tracing import span_with_sla
 from runtime.security.capability_gate import clear_effect_capability, set_effect_capability
 from runtime.security.product_action_gate import review_action
-
-
-def _checkpoint(*, executor: Any, env: Any, stage: str, payload: dict[str, Any] | None = None) -> None:
-    reliability = getattr(executor, "_reliability", None)
-    if reliability is None:
-        return
-    reliability.append_checkpoint(
-        env,
-        stage=stage,
-        checkpoint_id=f"{stage}:{getattr(getattr(env, 'decision', None), 'decision_id', 'unknown')}",
-        payload=dict(payload or {}),
-    )
 
 
 def _emit_operational_event(*, executor: Any, env: Any, event_type: str, payload: dict[str, Any]) -> None:
@@ -95,12 +84,12 @@ def preflight_and_verify(*, executor: Any, env: Any, timescale: TimeScale) -> No
     executor._constitution.assert_decision_envelope(env)
     from contracts.action_budget import EXPERIMENT_DRAFT_ACTIONS
 
-    if env.decision.action in EXPERIMENT_DRAFT_ACTIONS or (env.decision.action == "business_admin@v1" and getattr(env.decision, "policy_id", "") == "authenticated-api-command@v1"):
+    if env.decision.action in EXPERIMENT_DRAFT_ACTIONS or (env.decision.action in {"growth_strategy_generate@v1", "business_admin@v1", "sales_pipeline@v1"} and getattr(env.decision, "policy_id", "") == "authenticated-api-command@v1"):
         from application.decisioning.authenticated_command import authorize_authenticated_command
 
         if not authorize_authenticated_command(env.decision, event_store=getattr(getattr(executor, "_runtime_infra", None), "event_store", None)):
             raise PermissionError("EXPERIMENT_DRAFT_OWNER_REQUIRED")
-    assert_timescale_allowed(action=str(env.decision.action), timescale=timescale)
+    assert_timescale_allowed(action=str(env.decision.action), timescale=timescale, payload=env.decision.payload)
     _review_economic_layer(executor=executor, env=env)
     _review_product_capability(executor=executor, env=env)
     impact = review_operational_budget(executor=executor, env=env)

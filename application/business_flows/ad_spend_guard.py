@@ -8,18 +8,31 @@ behind ``ad_proposals.publish_decision`` (production_ready=False -> blocked).
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from application.business_flows import automation_policy
 from shared.env_access import env_bool
+
+# Compatibility exports: local policy is implemented only in the existing automation-policy owner.
+SpendInvariantViolation = automation_policy.SpendInvariantViolation
+_sha = automation_policy._sha
+budget_scope = automation_policy.budget_scope
+budget_state = automation_policy.budget_state
+budget_view = automation_policy.budget_view
+hold_budget = automation_policy.hold_budget
+record_provider_cost = automation_policy.record_provider_cost
+set_budget_policy = automation_policy.set_budget_policy
+transition_budget_hold = automation_policy.transition_budget_hold
+ts = automation_policy.ts
+update_budget = automation_policy.update_budget
 
 REPORT_TZ_ENV = "YANDEX_DIRECT_REPORT_TIMEZONE"
 SNAPSHOT_VALIDITY = timedelta(seconds=30)
@@ -29,10 +42,6 @@ AUTH_ERRORS = frozenset(
      "provider_invalid_token", "provider_unauthorized", "oauth_refresh_token_missing"}
 )
 LIVE_STATUSES = frozenset({"authorized", "launching", "active"})
-
-
-class SpendInvariantViolation(RuntimeError):
-    pass
 
 
 class ProviderReadError(RuntimeError):
@@ -81,15 +90,6 @@ class SweepResult:
     stops_queued: int = 0
     failed_closed: int = 0
     facts: list[dict[str, Any]] = field(default_factory=list)
-
-
-def ts(value: datetime | str | None = None) -> datetime:
-    if value is None:
-        return datetime.now(UTC)
-    parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ValueError("now must be timezone-aware")
-    return parsed.astimezone(UTC)
 
 
 def report_timezone(env: dict[str, str] | None = None) -> ZoneInfo:
@@ -177,13 +177,7 @@ def fresh_snapshot(
     if account_id != auth.consent.external_account_id:
         raise SpendInvariantViolation("advertising account changed after owner consent")
     day = provider_report_date(t, tz)
-    try:
-        snap, new = read(token["access_token"], auth, day, t), None
-    except ProviderReadError as exc:
-        if exc.code not in AUTH_ERRORS or not token.get("refresh_token") or refresh is None:
-            raise
-        new = refresh(token)
-        snap = read(new["access_token"], auth, day, t)
+    snap, new = _read_with_refresh(lambda access: read(access, auth, day, t), token, refresh)
     if snap.report_date and snap.report_date != day:
         raise SpendInvariantViolation("provider report date mismatch")
     return snap, new
@@ -239,10 +233,6 @@ MUTATIONS_ENV = "BAI_AD_SPEND_MUTATIONS_ENABLED"
 _CONSENT_STEPS = {"ad_spend_consent_requested": "pending_consent", "ad_spend_consent_granted": "authorized",
                   "ad_spend_consent_revoked": "revoked", "ad_spend_launch_queued": "launching", "ad_spend_launched": "active",
                   "ad_spend_stop_queued": "stopping", "ad_spend_stopped": "stopped", "ad_spend_launch_failed": "failed"}
-
-
-def _sha(obj: object) -> str:
-    return hashlib.sha256(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def snapshot_hash(snap: Snapshot) -> str:
@@ -341,8 +331,8 @@ def superseded_evidence(evidence: dict[str, Any] | None, error: BaseException) -
 # secrets are only ``env:`` / ``vault:`` references and are never stored in facts.
 PROVIDER_ENV = "BAI_AD_SPEND_PROVIDER_ENABLED"
 CEILING_ENV = "BAI_AD_SPEND_CEILING_MINOR"
-GOAL_MAX_ENV, GOAL_DAILY_ENV = "BAI_GOAL_MAX_SPEND_MINOR", "BAI_GOAL_DAILY_SPEND_MINOR"
 CONNECTIONS_ENV = "BUSINESAIOS_AD_CONNECTIONS"
+GOAL_MAX_ENV, GOAL_DAILY_ENV = "BAI_GOAL_MAX_SPEND_MINOR", "BAI_GOAL_DAILY_SPEND_MINOR"
 DEFAULT_MAX_SPEND_MINOR, MICROS_PER_MINOR = 10_000, 10_000
 MAX_ATTEMPTS, LEASE_SECONDS = 8, 60
 _REF = re.compile(r"^(env|vault):[A-Za-z_][A-Za-z0-9_]{0,63}$")
@@ -541,6 +531,7 @@ def load_bundle(vault: AdVault, ref: str) -> dict[str, str]:
     return vault.bundle(ref)
 
 
+
 def refresh_bundle(provider: AdProviderPort, bundle: Mapping[str, str], *, save: Callable[[dict[str, str]], None] | None = None) -> dict[str, str]:
     """Donor ``refresh_bundle``/``_refresh_bundle``: refresh through the provider, persist via ``save`` when given."""
     fresh = dict(provider.refresh(bundle))
@@ -551,15 +542,20 @@ def refresh_bundle(provider: AdProviderPort, bundle: Mapping[str, str], *, save:
     return fresh
 
 
-def with_access_token(call: Callable[[str], Any], bundle: Mapping[str, str], *, refresh: Callable[[Mapping[str, str]], dict[str, str]] | None):
-    """Run ``call(access_token)``; on an auth error refresh ONCE and retry. Returns (result, bundle_used)."""
+def _read_with_refresh(call, bundle, refresh):
     try:
-        return call(bundle["access_token"]), dict(bundle)
+        return call(bundle["access_token"]), None
     except ProviderReadError as exc:
         if exc.code not in AUTH_ERRORS or not bundle.get("refresh_token") or refresh is None:
             raise
         fresh = refresh(bundle)
         return call(fresh["access_token"]), fresh
+
+
+def with_access_token(call: Callable[[str], Any], bundle: Mapping[str, str], *, refresh: Callable[[Mapping[str, str]], dict[str, str]] | None):
+    """Read with one permitted auth refresh, returning the bundle actually used."""
+    out, fresh = _read_with_refresh(call, bundle, refresh)
+    return out, dict(bundle) if fresh is None else fresh
 
 
 def redirect_uri(env: Mapping[str, str] | None = None) -> str:

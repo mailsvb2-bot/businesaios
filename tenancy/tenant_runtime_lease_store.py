@@ -8,13 +8,10 @@ from typing import Protocol
 
 from core.tenancy.normalization import require_tenant_id
 from shared.types import require_nonempty_text as normalize_text
+from shared.types import utc_now as utc_now
 from tenancy.tenant_runtime_lease_fencing import TenantRuntimeLeaseFencingToken
 
 CANON_TENANT_RUNTIME_LEASE_STORE = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def ensure_aware(value: datetime) -> datetime:

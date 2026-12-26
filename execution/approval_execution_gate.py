@@ -8,16 +8,27 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import Any
+
 from contracts.action_impact_contract import ActionExecutionContext, ActionImpact
 from execution.approval_gate_fingerprint import build_execution_subject_fingerprint
 from execution.approval_gate_support import (
     approval_matches_execution as _approval_matches_execution,
+)
+from execution.approval_gate_support import (
     build_approval_request as _build_approval_request,
+)
+from execution.approval_gate_support import (
     build_approval_request_fingerprint as _build_approval_request_fingerprint,
+)
+from execution.approval_gate_support import (
     build_handoff as _build_handoff,
+)
+from execution.approval_gate_support import (
     new_approval_id as _new_approval_id,
+)
+from execution.approval_gate_support import (
     require_execution_id as _require_execution_id,
 )
 from execution.approval_policy_engine import ApprovalPolicyDecision, ApprovalPolicyEngine, ApprovalPolicyInput
@@ -25,12 +36,9 @@ from execution.operator_override_contract import OperatorOverrideRecord
 from governance.approval_contract import ApprovalRecord, ApprovalStatus
 from governance.approval_workflow import ApprovalWorkflow
 from governance.control_plane_audit_log import GovernanceAuditEvent, GovernanceAuditLogContract, NullGovernanceAuditLog
+from shared.types import utc_now as _utc_now
 
 CANON_EXECUTION_APPROVAL_GATE = True
-
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
-
 
 def _safe_dict(value: object) -> dict[str, Any]:
     if isinstance(value, Mapping):

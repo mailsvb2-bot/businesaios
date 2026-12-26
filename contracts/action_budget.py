@@ -68,6 +68,55 @@ def program_completion_coordinates(action, payload):
     return None
 
 
+def allowed_market_growth_command(action, payload):
+    meta, goal = payload.get("meta") or {}, payload.get("goal")
+    proof = meta.get("authenticated_command") if isinstance(meta, dict) else None
+    return (isinstance(proof, dict) and action == "growth_strategy_generate@v1" and payload.get("channel") == "web"
+            and not set(payload) - _DRAFT_SCOPE_FIELDS - {"user_id", "channel", "goal"}
+            and payload.get("actor_id") == payload.get("user_id") == meta.get("actor_id") == proof.get("subject") and bool(payload.get("user_id"))
+            and payload.get("business_id") == proof.get("business_id") and proof.get("source") == "authenticated_api"
+            and "owner" in (meta.get("role_ids") or []) and isinstance(goal, dict) and set(goal) == {"market_evidence_id", "constraints"}
+            and isinstance(goal.get("market_evidence_id"), str) and bool(goal["market_evidence_id"]) and isinstance(goal["constraints"], list)
+            and len(goal["constraints"]) == 1 and isinstance(goal["constraints"][0], str) and goal["constraints"][0].startswith("market:"))
+
+
+
+AD_FUNDING_READBACK_OPS = frozenset({"ad_balance", "ad_funding_check", "ad_funding_handoff", "ad_funding_assess"})
+AD_BUDGET_WRITE_OPS = frozenset({"ad_budget_set", "ad_budget_hold", "ad_budget_release", "ad_budget_sync"})
+
+
+def allowed_ad_funding_command(action, payload):
+    meta = payload.get("meta")
+    proof = meta.get("authenticated_command") if isinstance(meta, dict) else None
+    arg, op = payload.get("arg"), payload.get("op")
+    return (isinstance(proof, dict) and action == "business_admin@v1" and payload.get("channel") == "web"
+            and op in AD_FUNDING_READBACK_OPS | AD_BUDGET_WRITE_OPS and not set(payload) - _DRAFT_SCOPE_FIELDS - {"user_id", "channel", "op", "arg"}
+            and isinstance(arg, str) and 0 < len(arg) <= (160 if op in {"ad_balance", "ad_funding_check"} else 4096)
+            and payload.get("actor_id") == payload.get("user_id") == meta.get("actor_id") == proof.get("subject") and bool(payload.get("user_id"))
+            and payload.get("business_id") == proof.get("business_id") and proof.get("source") == "authenticated_api"
+            and "owner" in (meta.get("role_ids") or []))
+
+def crm_next_coordinates(action, payload):
+    """Authenticated owner-local scheduling command only; no messaging or other CRM mutation."""
+    meta, arg = payload.get("meta"), payload.get("arg")
+    proof = meta.get("authenticated_command") if isinstance(meta, dict) else None
+    if not (isinstance(proof, dict) and action == "sales_pipeline@v1" and payload.get("op") == "crm_next"
+            and payload.get("channel") == "web" and not set(payload) - _DRAFT_SCOPE_FIELDS - {"user_id", "channel", "op", "arg"}
+            and isinstance(arg, str) and 0 < len(arg) <= 1024
+            and payload.get("actor_id") == payload.get("user_id") == meta.get("actor_id") == proof.get("subject") and bool(payload.get("user_id"))
+            and payload.get("business_id") == proof.get("business_id") and proof.get("source") == "authenticated_api"
+            and "owner" in (meta.get("role_ids") or [])):
+        return None
+    try:
+        row = json.loads(arg)
+        if (isinstance(row, dict) and set(row) == {"lead_id", "next_contact_at_ms"}
+                and isinstance(row["lead_id"], str) and 0 < len(row["lead_id"]) <= 200 and row["lead_id"] == row["lead_id"].strip()
+                and (row["next_contact_at_ms"] is None or type(row["next_contact_at_ms"]) is int and 0 < row["next_contact_at_ms"] <= 253402300799999)):
+            return row
+    except (ValueError, KeyError, TypeError):
+        pass
+    return None
+
 def allowed_experiment_command(action, payload):
     if action == "create_experiment@v1":
         return payload.get("draft_only") is True and allowed_experiment_draft(payload)

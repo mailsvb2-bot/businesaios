@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -13,6 +12,8 @@ from config.versioned_config_store import (
     PersistentVersionedConfigStore,
     canonical_config_snapshot,
     canonical_labels,
+    config_storage_path,
+    parse_snapshot_version,
     require_text,
     require_timezone_aware,
 )
@@ -84,10 +85,7 @@ class PolicyConfigSnapshot:
         if not isinstance(payload, Mapping):
             raise ValueError("policy config payload must be a mapping")
         item = dict(payload)
-        raw_version = item.get("version")
-        if raw_version is not None and not isinstance(raw_version, Mapping):
-            raise ValueError("version must be a mapping or None")
-        version = None if raw_version is None else ConfigVersion.from_dict(raw_version)
+        version = parse_snapshot_version(item.get("version"))
         raw_config = item.get("config", {})
         raw_labels = item.get("labels", {})
         snapshot = cls(
@@ -204,19 +202,11 @@ class PersistentPolicyConfigStore(_PolicyConfigStoreApi, PersistentVersionedConf
 
 
 def policy_config_store_path() -> Path:
-    explicit = os.getenv("BUSINESAIOS_POLICY_CONFIG_STORE_PATH", "").strip()
-    if explicit:
-        return Path(explicit)
-    data_dir = os.getenv("DATA_DIR", "data").strip() or "data"
-    return Path(data_dir) / "config" / "policy_config_store.json"
+    return config_storage_path("BUSINESAIOS_POLICY_CONFIG_STORE_PATH", "policy_config_store.json")
 
 
 def policy_config_audit_log_path() -> Path:
-    explicit = os.getenv("BUSINESAIOS_POLICY_CONFIG_AUDIT_LOG_PATH", "").strip()
-    if explicit:
-        return Path(explicit)
-    data_dir = os.getenv("DATA_DIR", "data").strip() or "data"
-    return Path(data_dir) / "config" / "policy_config_audit.jsonl"
+    return config_storage_path("BUSINESAIOS_POLICY_CONFIG_AUDIT_LOG_PATH", "policy_config_audit.jsonl")
 
 
 __all__ = [

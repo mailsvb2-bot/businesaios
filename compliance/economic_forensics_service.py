@@ -2,19 +2,15 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
-from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from compliance.economic_forensics_contract import EconomicForensicsEvent, EconomicForensicsExportBundle
 from compliance.economic_forensics_store import EconomicForensicsStore, NoOpEconomicForensicsStore
+from shared.types import utc_now_iso as _utc_now
 
 CANON_ECONOMIC_FORENSICS_SERVICE = True
-
-
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _stable_json(value: object) -> str:

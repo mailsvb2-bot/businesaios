@@ -1,11 +1,15 @@
 from __future__ import annotations
 
-import time
 from collections import defaultdict
 from dataclasses import asdict, replace
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter, read_event_fact_rows, unique_initial_creation
+from application.ontology import (
+    EventFactLifecycleWriter,
+    clamp_event_fact_time_ms,
+    read_event_fact_rows,
+    unique_initial_creation,
+)
 from contracts.opportunity import Opportunity, OpportunityLifecycleStatus, OpportunityNotFound
 from reliability.idempotency_contract import IdempotencyStore
 
@@ -88,14 +92,9 @@ class OpportunityProjector:
 class OpportunityRegistry:
     def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore) -> None:
         self._projector = OpportunityProjector(event_store)
-        self._writer = EventFactLifecycleWriter(
-            event_store=event_store, idempotency_store=idempotency_store,
-            namespace="opportunity_fact", source="opportunity_registry", id_prefix="opportunity",
-        )
+        self._writer = EventFactLifecycleWriter(event_store=event_store, idempotency_store=idempotency_store, registry_entity="opportunity")
 
-    @staticmethod
-    def _time(value: int | None) -> int:
-        return int(time.time() * 1000) if value is None else max(0, int(value))
+    _time = staticmethod(clamp_event_fact_time_ms)
 
     @staticmethod
     def _payload(opportunity: Opportunity) -> dict[str, object]:

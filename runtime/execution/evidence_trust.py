@@ -8,6 +8,7 @@ from execution.verification.evidence_types import (
     evidence_status_is_positive,
 )
 from execution.verification.verification_contract import verification_policy_from_action
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_RUNTIME_EVIDENCE_TRUST_POLICY = True
 CANON_RUNTIME_TERMINAL_NEGATIVE_EVIDENCE = True
@@ -41,10 +42,6 @@ _INTERNAL_EVIDENCE_SOURCES = frozenset(
 )
 
 
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _source(value: object) -> str:
@@ -144,9 +141,7 @@ def _trusted_engine_evidence(result: Mapping[str, Any]):
             continue
         kind = str(item.get("kind") or item.get("evidence_type") or "").strip().casefold()
         source = item.get("source")
-        if kind == "router_result" and _router_source_is_trusted(source):
-            trusted.append(item)
-        elif kind in {"connector_snapshot", "callback", "ledger_entry"} and _external_source_is_trusted(source):
+        if kind == "router_result" and _router_source_is_trusted(source) or kind in {"connector_snapshot", "callback", "ledger_entry"} and _external_source_is_trusted(source):
             trusted.append(item)
     return tuple(trusted)
 

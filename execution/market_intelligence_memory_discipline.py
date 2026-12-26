@@ -1,16 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from typing import Any
 from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
 
+from shared.types import utc_now as _utc_now
 
 CANON_MARKET_INTELLIGENCE_MEMORY_DISCIPLINE = True
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _parse_dt(value: object) -> datetime | None:

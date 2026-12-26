@@ -337,13 +337,7 @@ class BusinessGoalRegistry:
     def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore) -> None:
         self._projector = BusinessGoalProjector(event_store)
         self._constraints = BusinessConstraintProjector(event_store)
-        self._writer = EventFactLifecycleWriter(
-            event_store=event_store,
-            idempotency_store=idempotency_store,
-            namespace="business_goal_fact",
-            source="business_goal_registry",
-            id_prefix="business-goal",
-        )
+        self._writer = EventFactLifecycleWriter(event_store=event_store, idempotency_store=idempotency_store, registry_entity="business-goal")
 
     _time = staticmethod(clamp_event_fact_time_ms)
 

@@ -2,18 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any
 from collections.abc import Mapping, MutableMapping
+from typing import Any
 
 from application.effects.canonical_execution_feedback import canonical_execution_feedback, canonical_persisted_outcome
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_EVIDENCE_PERSISTENCE_FEEDBACK = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _ensure_mapping(value: object) -> dict[str, Any]:
@@ -22,10 +18,6 @@ def _ensure_mapping(value: object) -> dict[str, Any]:
     if isinstance(value, Mapping):
         return dict(value)
     return {}
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 def refs_from_verification(verification_result: Mapping[str, Any] | None) -> list[str]:

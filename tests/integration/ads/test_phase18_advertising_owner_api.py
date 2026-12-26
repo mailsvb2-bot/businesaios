@@ -152,6 +152,10 @@ def test_existing_generation_download_uses_signed_scope_and_canonical_receipt(tm
     def headers(key):
         return {"X-API-Key":key}
     assert api.get(path).status_code==401
+    # An unavailable independent order registry must not break canonical
+    # creative receipt access or be silently treated as an empty order owner.
+    orders = api.get("/business-workspace/commercial/orders", headers=headers(owner))
+    assert orders.status_code == 503 and orders.json()["detail"] == "commercial_order_authority_unconfigured"
     for key in (foreign,peer,other_tenant):
         assert api.get(base,headers=headers(key)).json()["owned_images"]==[]
         assert api.get(path,headers=headers(key)).status_code==404

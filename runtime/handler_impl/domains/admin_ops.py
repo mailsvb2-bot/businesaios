@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
+from config.env_flags import env_bool
 from contracts.action_budget import ADMIN_ANALYTICS_ROUTES
 from core.admin import read_model
 from core.admin import roles_read_model as rr
@@ -29,13 +31,12 @@ def _role_business_scope(payload, *, event_store) -> tuple[dict[str, str], dict[
     """P5-5: optional business_id binds the role to ONE active Organization of the tenant (canonical list).
     Admin stays tenant-wide; flag off -> business-scoped grants are rejected (pre-P5 contract)."""
     from application.organization.registry import active_businesses
-    from core.admin.roles_read_model import business_role_bindings_enabled
 
     business = str(payload.get("business_id") or "").strip()
     if not business:
         return {}, None
     reject = lambda reason: ({}, {"ok": False, "status": "rejected", "reason": reason})  # noqa: E731
-    if not business_role_bindings_enabled():
+    if not rr.business_role_bindings_enabled():
         return reject("business_role_bindings_disabled")
     if str(payload.get("role") or "").strip().lower() == "admin":
         return reject("admin_role_is_tenant_wide")
@@ -232,9 +233,8 @@ def member_businesses(event_store, *, tenant_id: str, actor: str) -> dict[str, s
     """Active Organizations of the tenant this actor may work in (P5-5 role bindings over admin_role_set;
     tenant owners keep all). The one access list for every business-scoped gate (sales, bookings)."""
     from application.organization.registry import active_businesses
-    from core.admin.roles_read_model import allowed_businesses, platform_admin
 
-    return allowed_businesses(event_store, tenant_id=tenant_id, user_id=actor, is_platform_admin=platform_admin(actor),
+    return rr.allowed_businesses(event_store, tenant_id=tenant_id, user_id=actor, is_platform_admin=rr.platform_admin(actor),
                               active=dict(active_businesses(event_store, tenant_id=tenant_id)))
 
 
@@ -272,6 +272,104 @@ def _bind_publication_business(body, event_store, tenant_id, *, explicit=False, 
     return True
 
 
+AD_BUDGET_OPS = frozenset({"ad_funding_check", "ad_funding_handoff", "ad_funding_assess", "ad_balance", "ad_budget_status", "ad_budget_set", "ad_budget_hold", "ad_budget_release", "ad_budget_sync"})
+
+def advertising_budget_op(body, effects, env, event_store, tenant_id, op, arg, done):
+    import json
+
+    from application.business_flows import ad_spend_guard as sg
+    from application.decisioning.authenticated_command import durable_experiment_owner
+    from contracts.action_budget import AD_BUDGET_WRITE_OPS, AD_FUNDING_READBACK_OPS, allowed_ad_funding_command
+
+    if not body.get("business_id") or not _bind_publication_business(body, event_store, tenant_id, explicit=True, permission="payments"):
+        return {"ok": False, "reason": "advertising_budget_access_denied"}
+    web = body.get("channel") == "web"
+    def signed_owner():
+        return allowed_ad_funding_command("business_admin@v1", body) and durable_experiment_owner(event_store, tenant_id, body.get("business_id"), body.get("actor_id"))
+
+    if web and op in AD_BUDGET_WRITE_OPS | AD_FUNDING_READBACK_OPS and not signed_owner():
+        return {"ok": False, "reason": "advertising_owner_required"}
+    try:
+        if op in AD_FUNDING_READBACK_OPS:
+            from application.business_flows import ad_proposals
+            from runtime.ads.connector_wiring import _run, registered_ad_provider_transport
+
+            actor, business = body["user_id"], body["business_id"]
+            def owner():
+                return (signed_owner()
+                        and current_execution_business_id() == business and "owner" in rr.roles_for_user(event_store, tenant_id=tenant_id, user_id=actor, business_id=business, strict_business=True)
+                        and _bind_publication_business(body, event_store, tenant_id, explicit=True, permission="payments"))
+
+            if not owner() or not arg:
+                raise ValueError("advertising_owner_required")
+            if op == "ad_funding_handoff":
+                params = json.loads(arg)
+                selection = params.pop("scope")
+                scope = sg.budget_scope(event_store,tenant_id,business,selection)
+                direct = registered_ad_provider_transport(tenant_id)
+                version = _run(direct.credential_version(tenant_id,business,params["account_id"])) if direct else None
+                if not owner() or not version:
+                    raise ValueError("funding_connection_required")
+                return ad_proposals.record_funding_intent(event_store,scope,actor,selection,params,version,env.decision.decision_id,env.decision.correlation_id)
+            if op == "ad_funding_assess":
+                params = json.loads(arg)
+                ad_proposals.validate_funding_target(params)
+                out = effects.ad_provider_action(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+                    tenant_id=tenant_id,user_id=actor,action="read_account_funding_readiness",params={"business_id":business,"account_id":params["account_id"]})
+                direct = registered_ad_provider_transport(tenant_id)
+                version = _run(direct.credential_version(tenant_id,business,params["account_id"])) if direct else None
+                if not out.get("ok") or out.get("status") != "verified" or not owner() or not version:
+                    raise ValueError("funding_readiness_unverified")
+                return ad_proposals.record_funding_assessment(event_store,sg.budget_scope(event_store,tenant_id,business,"BUSINESS:"),actor,params,out["result"],version,env.decision.decision_id,env.decision.correlation_id)
+            if len(arg) > 160:
+                raise ValueError("advertising_account_invalid")
+            out = effects.ad_provider_action(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+                tenant_id=tenant_id, user_id=actor, action="read_account_balance" if op=="ad_balance" else "read_account_currency",
+                params={"business_id":business,"account_id":arg})
+            if not out.get("ok") or out.get("status") != "verified" or not owner():
+                raise ValueError("direct_observation_unverified")
+            if op == "ad_funding_check":
+                if out["result"].get("account_id") != arg:
+                    raise ValueError("funding_account_mismatch")
+                direct = registered_ad_provider_transport(tenant_id)
+                version = _run(direct.credential_version(tenant_id,business,arg)) if direct else None
+                return ad_proposals.record_funding_currency(event_store,sg.budget_scope(event_store,tenant_id,business,"BUSINESS:"),actor,out["result"],version,env.decision.decision_id,env.decision.correlation_id)
+            return ad_proposals.record_direct_balance(event_store,tenant_id=tenant_id,business_id=business,actor=actor,account=arg,report=out["result"],
+                decision_id=env.decision.decision_id,correlation_id=env.decision.correlation_id)
+        if op == "ad_budget_status":
+            state = sg.budget_view(event_store, tenant_id, body["business_id"])
+            return done("Рекламные лимиты, резервы и отдельные наблюдения кабинета (полнота расходов и баланс не подтверждены): " + json.dumps(state, ensure_ascii=False))
+        params = json.loads(arg)
+        if not isinstance(params, dict):
+            raise ValueError("advertising_budget_fields_invalid")
+        scope = sg.budget_scope(event_store, tenant_id, body["business_id"], params.pop("scope"))
+        if op == "ad_budget_sync":
+            if scope.scope_type != "BUSINESS" or set(params) != {"revision", "account_id", "campaign_id", "report_date"}:
+                raise ValueError("advertising_cost_scope_or_fields_invalid")
+            expected = sg.budget_state(event_store, tenant_id, body["business_id"])[2]["revision"]
+            if params["revision"] != expected:
+                raise sg.SpendInvariantViolation("advertising_budget_revision_changed")
+            out = effects.ad_provider_action(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+                tenant_id=tenant_id, user_id=body["user_id"], action="read_campaign_cost",
+                params={"business_id": body["business_id"], **{k: v for k, v in params.items() if k != "revision"}})
+            if not out.get("ok") or out.get("status") != "verified" or web and not signed_owner() or not _bind_publication_business(body, event_store, tenant_id, explicit=True, permission="payments"):
+                raise sg.SpendInvariantViolation("advertising_cost_provider_read_not_verified")
+            result = sg.record_provider_cost(event_store, scope, report=out["result"], now=sg.ts(None), **params)
+        elif op == "ad_budget_set":
+            result = sg.set_budget_policy(event_store, scope, **params)
+        elif op == "ad_budget_hold":
+            result = sg.hold_budget(event_store, scope, now=sg.ts(None), **params)
+        else:
+            result = sg.transition_budget_hold(event_store, scope, status="released", **params)
+        if web:
+            return {"ok": True, "status": "verified", "budget_result": result, "financial_write_authorized": False}
+        return done("Локальная политика/резерв или отчёт сохранены, деньги не списаны: " + json.dumps(result, ensure_ascii=False))
+    except (ValueError, KeyError, TypeError, RuntimeError, PermissionError, OSError) as exc:
+        if op in AD_FUNDING_READBACK_OPS:
+            return {"ok":False,"status":"blocked","reason":"direct_balance_unverified" if op=="ad_balance" else "funding_handoff_blocked"}
+        return {**({} if web else done(f"Бюджет не изменён: {exc}")), "ok": False, "reason": "advertising_budget_rejected"}
+
+
 def catalog_payment_identity(facts, offering, *, scope):
     from application.business_flows import catalog
 
@@ -284,10 +382,8 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
     Default-OFF (BAI_LEAD_WORK_ENABLED); this executor op is the registry's only caller.
     Web callers (channel=web) get a structured result, Telegram callers a short reply.
     """
-    from pathlib import Path
 
     from application.lead.registry import LeadRegistry, parse_lead_work
-    from config.env_flags import env_bool
     from reliability.idempotency_store import JsonlIdempotencyStore
 
     tenant_id, actor = required_str(body, "tenant_id"), required_str(body, "user_id")
@@ -303,6 +399,11 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
         return result(False, "lead_work_disabled")
     if not business_id or not lead_idempotency_path:
         return result(False, "business_scope_required")
+    if getattr(env.decision, "policy_id", "") == "authenticated-api-command@v1":
+        from application.decisioning.authenticated_command import durable_experiment_owner
+        from contracts.action_budget import crm_next_coordinates
+        if crm_next_coordinates("sales_pipeline@v1", body) is None or not durable_experiment_owner(event_store, tenant_id, business_id, actor):
+            return result(False, "crm_next_owner_required")
     members = set(rr.team_roles_snapshot(event_store, tenant_id=tenant_id)) | {actor}
     try:
         lead_id, change = parse_lead_work(op, arg, actor=actor, members=members)
@@ -345,10 +446,12 @@ def _direct_ad_op(body, effects, env, drafts, approvals, op, arg):
         if op == "ad_targets":  # "" -> campaigns ; "account | campaign_id" -> its ad groups
             parts = [x.strip() for x in arg.split("|")] if arg.strip() else []
             if not parts:
-                rows = read("list_campaigns", {})["campaigns"]
+                out = read("list_campaigns", {})
+                rows, currencies = out["campaigns"], out.get("account_currencies", {})
                 return ("🗂 Кампании кабинета:\n" + "\n".join(f"• {r['account_id']} | {r['campaign_id']} — {r['name']} ({r['state']}/{r['status']})"
-                                                         for r in rows) + "\nГруппы: /ad_targets логин | ID кампании",
-                        {"step": "ad_cabinet_campaigns", "business_id": business, "campaigns": rows})
+                                                         for r in rows) + "\nВалюты кабинетов: " + ", ".join(f"{acc}: {cur or 'не подтверждена'}" for acc, cur in currencies.items()) + "\nГруппы: /ad_targets логин | ID кампании",
+                        {"step": "ad_cabinet_campaigns", "business_id": business, "campaigns": rows,
+                         "account_currencies": currencies, "currency_observed_at": out.get("currency_observed_at")})
             if len(parts) != 2 or not parts[1].isdecimal():
                 raise ValueError("формат: /ad_targets логин | ID кампании")
             groups = read("list_ad_groups", {"account_id": parts[0], "campaign_id": parts[1]})["ad_groups"]
@@ -398,7 +501,6 @@ def _tz_scope(body, event_store, idempotency_path, env):
     def write(value):
         if not business_id or not idempotency_path:
             raise ValueError("выберите бизнес: часовой пояс хранится в карточке организации")
-        from pathlib import Path
 
         from reliability.idempotency_store import JsonlIdempotencyStore
 
@@ -503,10 +605,9 @@ def _bookings_business_gate(body, effects, env, *, event_store, op, send):
 def _bookings_quarantine_note(raw, unscoped: bool, *, tenant_id, actor, event_store) -> str:
     """P5-7: legacy bookings without a business are hidden from every business; only tenant owners see the count."""
     from application.business_flows.projection import bookings_quarantine
-    from core.admin.roles_read_model import tenant_owner
 
     legacy = [] if unscoped else bookings_quarantine(raw)
-    return f"\n🗄 Старых слотов без бизнеса в карантине: {len(legacy)}" if legacy and tenant_owner(event_store, tenant_id=tenant_id, user_id=actor) else ""
+    return f"\n🗄 Старых слотов без бизнеса в карантине: {len(legacy)}" if legacy and rr.tenant_owner(event_store, tenant_id=tenant_id, user_id=actor) else ""
 
 
 def _external_products(done, op, arg, facts_, *, tenant_id, body, now_ms, vault=None):
@@ -627,7 +728,6 @@ def customer_program_reply(body, op, arg, env, *, event_store, idempotency_path,
     from application.business_flows import catalog, projection
     from application.business_flows.cockpit import markup
     from application.organization.registry import active_businesses
-    from config.env_flags import env_bool
     from runtime.handler_impl.domains.business_catalog_ops import _program_completion_registry
 
     scope = str(body.get("business_id") or "")
@@ -673,8 +773,6 @@ def customer_program_reply(body, op, arg, env, *, event_store, idempotency_path,
 
 def native_account_review(event_store, *, tenant_id: str, actor_id: str, arg: str, bound_business_id: str) -> tuple[str, bool]:
     from application.organization.account_review import review_account_consolidation
-    from config.env_flags import env_bool
-    from core.admin.roles_read_model import account_review_business
     from runtime.safety import verified_primary_telegram_actor
 
     unavailable = "Проверка недоступна для этого аккаунта или устарела."
@@ -684,7 +782,7 @@ def native_account_review(event_store, *, tenant_id: str, actor_id: str, arg: st
     if not parts or (len(parts) != 1 and (len(parts) != 3 or parts[1] not in ("confirm", "withdraw"))):
         return "Введите /accountreview КОД из кабинета владельца.", False
     try:
-        business_id = account_review_business(event_store, tenant_id=tenant_id, review_id=parts[0])
+        business_id = rr.account_review_business(event_store, tenant_id=tenant_id, review_id=parts[0])
         if bound_business_id and bound_business_id != business_id:
             return unavailable, False
         action = parts[1] if len(parts) == 3 else "participant_status"

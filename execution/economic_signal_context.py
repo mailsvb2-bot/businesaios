@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Mapping
 
 from execution.channel_roi_memory import ChannelROIMemory
 from execution.pre_action_economic_forecast import PreActionEconomicForecastBuilder
@@ -13,31 +13,12 @@ from governance.economic.action_economics_model import (
 )
 from governance.economic.economic_policy_contract import EconomicPolicyConfig
 from governance.economic.economic_policy_engine import EconomicPolicyEngine
+from shared.numbers import legacy_bool as _safe_bool
+from shared.numbers import legacy_float as _safe_float
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_ECONOMIC_SIGNAL_CONTEXT = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _safe_bool(value: object) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes", "on"}
-    return bool(value)
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 @dataclass(frozen=True, slots=True)

@@ -4,20 +4,14 @@ CANON_COMPAT_SHIM = True
 
 import json
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Mapping, Protocol
 
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
+from shared.types import utc_now_iso as _utc_now
 
 CANON_ECONOMIC_TRACE_STORE = True
-
-
-def _utc_now() -> str:
-    return datetime.now(UTC).isoformat()
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _safe_float(value: object, *, default: float = 0.0) -> float:
@@ -33,10 +27,6 @@ def _safe_bool(value: object) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in {"1", "true", "yes", "on"}
     return bool(value)
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 @dataclass(frozen=True, slots=True)

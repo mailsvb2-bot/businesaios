@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from collections.abc import Mapping
-import json
 
+from shared.numbers import legacy_float as _safe_float
+from shared.types import utc_now as _utcnow
 
 CANON_AUTONOMY_COUNTERS = True
 _DEFAULT_RETENTION_HOURS = 24 * 7
@@ -25,19 +27,8 @@ def _safe_int(value: object, *, default: int = 0) -> int:
         return int(default)
 
 
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
 def _text(value: object) -> str:
     return str(value or '').strip()
-
-
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _parse_dt(value: object) -> datetime | None:

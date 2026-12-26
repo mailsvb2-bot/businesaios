@@ -10,14 +10,11 @@ from pathlib import Path
 from threading import RLock
 
 from governance.persistence_codec import ensure_parent_dir, to_jsonable
+from shared.types import utc_now as utc_now
 
 CANON_COMPAT_SHIM = True
 
 CANON_CONFIG_AUDIT = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 @dataclass(frozen=True)

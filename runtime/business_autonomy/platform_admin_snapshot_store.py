@@ -2,16 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
 
 from runtime.business_autonomy.distributed_state import FileDistributedDocumentStore
+from shared.types import utc_now_iso as _now_text
 
 CANON_PLATFORM_ADMIN_SNAPSHOT_STORE = True
-
-
-def _now_text() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 @dataclass(frozen=True)

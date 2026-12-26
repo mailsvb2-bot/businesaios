@@ -138,7 +138,7 @@ def execute_authenticated_runtime_action(action: object, *, executor: Any, autho
         return {**base, "status": "unverified", "reason": "runtime_execution_evidence_incomplete"}
     from contracts.action_budget import EXPERIMENT_DRAFT_ACTIONS
     return {**base, "status": "verified", "details": {**details, "verification": verification,
-            "effect_delivery": delivery, **({"experiment_id": output.get("experiment_id"), "experiment_status": output.get("experiment_status"), "plan_fingerprint": output.get("plan_fingerprint")} if decision.action in EXPERIMENT_DRAFT_ACTIONS else {"completion": output.get("completion")} if decision.action == "business_admin@v1" else {"setting": output.get("setting")})}}
+            "effect_delivery": delivery, **({"experiment_id": output.get("experiment_id"), "experiment_status": output.get("experiment_status"), "plan_fingerprint": output.get("plan_fingerprint")} if decision.action in EXPERIMENT_DRAFT_ACTIONS else {"completion": output.get("completion")} if decision.action == "business_admin@v1" else {"lead": output.get("lead")} if decision.action == "sales_pipeline@v1" else {"setting": output.get("setting")})}}
 
 
 @dataclass

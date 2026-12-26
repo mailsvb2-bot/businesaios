@@ -55,3 +55,12 @@ class Record:
     def as_dict(self) -> dict[str, Any]:
         payload = asdict(self)
         return ensure_jsonable(payload)
+
+
+# Legacy economic read normalization; no monetary or boundary validation.
+def mapping_or_empty(value: object) -> dict[str, Any]:
+    return dict(value) if isinstance(value, Mapping) else {}
+
+
+def text_or_empty(value: object) -> str:
+    return str(value or "").strip()

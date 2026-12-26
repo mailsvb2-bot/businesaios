@@ -4,15 +4,17 @@ import json
 import os
 import tempfile
 import time
+from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
-from collections.abc import Mapping
 
-from execution.optimization.noise_guard import NoiseMemory
 from config.risk_evaluation_policy import DEFAULT_PERFORMANCE_PROFILE_POLICY
-
+from execution.optimization.noise_guard import NoiseMemory
+from shared.numbers import legacy_float as _safe_float
+from shared.numbers import legacy_int as _safe_int
+from shared.types import text_or_empty as _text
 
 PERFORMANCE_PROFILE_SCHEMA_VERSION = 2
 
@@ -21,24 +23,6 @@ def _safe_dict(value: object) -> dict[str, Any]:
     if isinstance(value, Mapping):
         return dict(value)
     return {}
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 def _safe_key(value: object, *, fallback: str) -> str:

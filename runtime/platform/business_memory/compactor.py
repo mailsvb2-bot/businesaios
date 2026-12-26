@@ -6,23 +6,10 @@ from typing import Any
 
 from runtime.platform.business_memory.models import BusinessMemoryRecord
 from runtime.platform.business_memory.policy import DEFAULT_BUSINESS_MEMORY_POLICY, BusinessMemoryPolicy
+from runtime.platform.business_memory.semantics import bounded_unique_strings as _unique_strings
 from runtime.platform.business_memory.semantics import counts_as_failure, counts_as_operator_handoff, counts_as_success
 
 CANON_BUSINESS_MEMORY_COMPACTOR = True
-
-
-def _unique_strings(items: list[str], *, limit: int) -> list[str]:
-    seen: set[str] = set()
-    result: list[str] = []
-    for item in items:
-        token = str(item or '').strip()
-        if not token or token in seen:
-            continue
-        seen.add(token)
-        result.append(token)
-        if len(result) >= limit:
-            break
-    return result
 
 
 def _compact_dict_items(items: list[dict[str, Any]], *, limit: int, dedupe_keys: tuple[str, ...] = ('action', 'status', 'reason')) -> list[dict[str, Any]]:

@@ -3,18 +3,15 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
 from governance.persistence_codec import ensure_parent_dir, to_jsonable
+from shared.types import utc_now as utc_now
 
 
 CANON_DECISION_AUDIT_JSONL_STORE = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 @dataclass(frozen=True)

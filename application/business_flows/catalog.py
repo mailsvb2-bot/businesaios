@@ -624,6 +624,8 @@ def customer_order_view(commerce, arg, *, tenant_id, business_id, customer_id, s
     lines = ["🧾 Мои заказы", "Проверено: " + datetime.now(UTC).strftime("%d.%m.%Y %H:%M UTC")]
     for row in items:
         status = "оплата подтверждена" if row["eligible"] and row["verified"] else labels.get(row["invoice_status"], "статус требует проверки")
+        if row.get("checkout_supported") is False and row["invoice_status"] == "issued":
+            status = "счёт подготовлен; оплата недоступна"
         if row["order_status"] == "cancelled":
             status = "заказ отменён; " + status
         amount = row["amount_minor"]

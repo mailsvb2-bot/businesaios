@@ -59,3 +59,18 @@ def test_economic_next_action_order():
                                                         _auth(receipt=None), _auth()], journey=j, now=NOW)
     assert a.action_key == "economic_paid_acquisition" and "10 000.00 RUB" in a.reason and "клиентов: 3" in a.reason
     assert f(open_slots=2, reactivation=[], authorizations=[], journey=j, now=NOW) is None
+
+
+
+def test_iso_exponents_are_not_syntax_guesses():
+    import pytest
+
+    from billing.money import minor_unit_exponent as facade
+    from core.finance.money import minor_unit_exponent
+    assert facade is minor_unit_exponent
+    for code, exponent in {"AED": 2, "RUB": 2, "USD": 2, "JPY": 0, "KWD": 3, "CLF": 4,
+                           "UYI": 0, "XCG": 2, "ZWG": 2}.items():
+        assert minor_unit_exponent(code) == exponent
+    for code in ("ZZZ", "XTS", "XXX", "XAU", "BGN", "РУБ", ""):
+        with pytest.raises(ValueError):
+            minor_unit_exponent(code)

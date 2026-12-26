@@ -11,6 +11,7 @@ from typing import Mapping
 
 from connectors.platform.connector_registry import ConnectorRegistry
 from interfaces.common.connector_health import ConnectorHealth
+from shared.types import utc_now as utc_now
 
 
 CANON_CONNECTOR_HEALTH_MONITOR = True
@@ -80,10 +81,6 @@ def _normalize_loaded_datetime(value: object) -> datetime:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
-
 
 @dataclass(frozen=True)
 class ConnectorHealthSample:

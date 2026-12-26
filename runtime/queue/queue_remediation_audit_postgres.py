@@ -44,24 +44,7 @@ class PostgresQueueRemediationAuditStore:
 
     def record_plan(self, plan: QueueRemediationPlan) -> QueueRemediationPlanAuditEntry:
         port = self._require_port()
-        entry = QueueRemediationPlanAuditEntry(
-            tenant_id=str(plan.tenant_id).strip(),
-            queue_name=str(plan.queue_name).strip(),
-            generated_at=normalize_now(plan.generated_at),
-            hooks=tuple(
-                {
-                    'code': hook.code,
-                    'label': hook.label,
-                    'description': hook.description,
-                    'severity': hook.severity,
-                    'operator_required': hook.operator_required,
-                    'category': hook.category,
-                    'runbook_hint': hook.runbook_hint,
-                    'metadata': dict(hook.metadata),
-                }
-                for hook in plan.hooks
-            ),
-        )
+        entry = QueueRemediationPlanAuditEntry.from_plan(plan)
         port.execute(
             """
             INSERT INTO runtime_queue_remediation_plan_audit (
@@ -78,16 +61,7 @@ class PostgresQueueRemediationAuditStore:
 
     def record_execution(self, report: QueueRemediationExecutionReport) -> QueueRemediationExecutionAuditEntry:
         port = self._require_port()
-        entry = QueueRemediationExecutionAuditEntry(
-            tenant_id=str(report.tenant_id).strip(),
-            queue_name=str(report.queue_name).strip(),
-            hook_code=str(report.hook_code).strip(),
-            executed=bool(report.executed),
-            reason=str(report.reason).strip(),
-            executed_at=normalize_now(report.executed_at),
-            category=str(report.category).strip() or 'inspection',
-            metadata=dict(report.metadata),
-        )
+        entry = QueueRemediationExecutionAuditEntry.from_report(report)
         port.execute(
             """
             INSERT INTO runtime_queue_remediation_execution_audit (

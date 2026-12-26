@@ -175,21 +175,10 @@ class ExpenseRegistry:
             )
         except ExpenseNotFound:
             current = None
-        if current is not None:
-            if self._payload(current) != payload:
-                raise ValueError("expense already exists with different immutable financial data")
-            self._writer.repair_existing(
-                tenant_id=tenant_id,
-                business_id=business_id,
-                entity_id=expense_id,
-                operation="record",
-                idempotency_key=idempotency_key,
-                fact_type=EXPENSE_RECORDED,
-                payload=payload,
-                event_metadata=event_metadata,
-            )
-            return current
-        self._writer.append_once(
+        if current is not None and self._payload(current) != payload:
+            raise ValueError("expense already exists with different immutable financial data")
+        self._writer.append_initial_or_repair(
+            existing=current is not None,
             tenant_id=tenant_id,
             business_id=business_id,
             entity_id=expense_id,
@@ -200,6 +189,8 @@ class ExpenseRegistry:
             occurred_at_ms=when,
             event_metadata=event_metadata,
         )
+        if current is not None:
+            return current
         return self.get(tenant_id=tenant_id, business_id=business_id, expense_id=expense_id)
 
     def void(

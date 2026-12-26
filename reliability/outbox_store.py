@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, Mapping, Protocol
 import hashlib
@@ -9,13 +9,10 @@ import json
 import threading
 
 from core.tenancy.normalization import require_tenant_id
+from shared.types import utc_now as utc_now
 
 
 CANON_OUTBOX_STORE = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _json_default(value: Any) -> Any:

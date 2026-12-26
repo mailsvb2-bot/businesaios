@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from threading import RLock
 from typing import Any, Mapping
 import hashlib
@@ -13,6 +13,7 @@ from storage.migration_registry import MigrationRegistry, default_storage_migrat
 from storage.postgres_session import PostgresSessionFactory
 from storage.sqlite_fallback import SqliteSessionFactory
 from storage.tenant_partitioning import normalize_storage_tenant_id
+from shared.types import utc_now as utc_now
 
 
 CANON_STORAGE_SCHEMA_VERSION_STORE = True
@@ -20,10 +21,6 @@ CANON_STORAGE_SCHEMA_VERSION_EXPLICIT_LEGACY_FACTORY = True
 
 
 _VERSION_NUMBER_RE = re.compile(r"\d+")
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _coerce_version(value: object) -> int:

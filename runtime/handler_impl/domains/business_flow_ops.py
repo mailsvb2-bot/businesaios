@@ -28,6 +28,7 @@ from application.business_flows import sales_ai as sa
 from application.business_flows.sales_ai_execution import draft_reply
 from application.organization.registry import active_businesses
 from core.admin import roles_read_model as rr
+from core.telemetry.trace_utils import now_ms as _now_ms
 from runtime.execution.context import current_execution_business_id
 from runtime.handler_impl.core.payloads import require_mapping, required_str
 from runtime.handler_impl.domains import admin_ops, partner_ops, public_event_ops
@@ -95,10 +96,6 @@ def send_tracked(body, effects, env, *, text: str, event_type: str | None, event
 def _flow_send(kind, body, effects, env, text, change=None, markup=None):
     return send_tracked(body, effects, env, text=text, event_type=kind if change else None, event_payload=change, reply_markup=markup)
 
-
-def _now_ms() -> int:
-    import time
-    return int(time.time() * 1000)
 
 
 def _booking_gate(body, effects, env, event_store, op):
@@ -442,6 +439,9 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
     st = ad.replay(admin_facts)
 
     done = partial(_flow_send, "business_admin@v1", body, effects, env)
+
+    if op in admin_ops.AD_BUDGET_OPS:
+        return admin_ops.advertising_budget_op(body, effects, env, event_store, tenant_id, op, arg, done)
     if op in {"pay", "refund", "price", "customer_archive", "audit"}:
         scope = _owner_view_scope(body, event_store, tenant_id, {"customer_archive": "customers", "audit": "business_manage"}.get(op, "payments"), explicit=op in {"pay", "refund", "price"})
         if scope is None:

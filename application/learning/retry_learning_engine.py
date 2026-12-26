@@ -12,6 +12,9 @@ from application.learning.failure_pattern_detector import (
 )
 from application.learning.retry_learning_store import RetryLearningSnapshot, RetryLearningStore
 from execution.error_family_classifier import ErrorFamilyClassifier
+from shared.numbers import legacy_int as _safe_int
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_RETRY_LEARNING_ENGINE = True
 RETRY_LEARNING_SCHEMA_VERSION = 1
@@ -22,31 +25,14 @@ _MAX_TRANSPORT_BACKOFF_SECONDS = 300
 _MAX_GENERIC_BACKOFF_SECONDS = 180
 
 
-def _text(value: object) -> str:
-    return str(value or "").strip()
-
-
 def _text_lower(value: object) -> str:
     return _text(value).lower()
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
 
 
 def _safe_bool(value: object) -> bool:
     if isinstance(value, bool):
         return value
     return _text_lower(value) in {"1", "true", "yes", "y", "on"}
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _clamp_unit(value: float) -> float:

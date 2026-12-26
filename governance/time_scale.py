@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum, auto
 
+from contracts.action_budget import allowed_market_growth_command
+
 
 class TimeScale(Enum):
     RUNTIME = auto()
@@ -128,7 +130,7 @@ ACTION_TIME_SCALE_ALLOWLIST = {
 }
 
 
-def assert_action_allowed(action: str, timescale: TimeScale) -> None:
+def assert_action_allowed(action: str, timescale: TimeScale, *, payload=None) -> None:
     allowed = ACTION_TIME_SCALE_ALLOWLIST.get(timescale, set())
-    if str(action) not in allowed:
+    if str(action) not in allowed and not (timescale is TimeScale.RUNTIME and allowed_market_growth_command(action, payload or {})):
         raise RuntimeError(f"ACTION_FORBIDDEN_ON_TIMESCALE:{action}:{timescale}")

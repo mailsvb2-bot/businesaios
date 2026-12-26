@@ -17,10 +17,7 @@ class LeadRegistry:
 
     def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore) -> None:
         self._projector = LeadProjector(event_store)
-        self._writer = EventFactLifecycleWriter(
-            event_store=event_store, idempotency_store=idempotency_store,
-            namespace="lead_fact", source="lead_registry", id_prefix="lead",
-        )
+        self._writer = EventFactLifecycleWriter(event_store=event_store, idempotency_store=idempotency_store, registry_entity="lead")
 
     _time = staticmethod(clamp_event_fact_time_ms)
 

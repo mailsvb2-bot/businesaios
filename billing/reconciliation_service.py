@@ -3,8 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
-from runtime.monetization import ChargebackRecord, RefundRecord
-
 from billing.commercial_cycle_contract import ReconciliationDrift
 from billing.invoice_lifecycle import CommercialInvoiceEnvelope
 from billing.ledger_store import LedgerStoreContract
@@ -12,7 +10,7 @@ from billing.money import quantity_times_minor_units
 from billing.usage_rollup import UsageRollup
 from core.tenancy.normalization import require_tenant_id
 from observability.tenant_metrics_registry import TenantMetricsRegistry
-
+from runtime.monetization import ChargebackRecord, RefundRecord
 
 CANON_BILLING_RECONCILIATION_SERVICE = True
 
@@ -172,8 +170,9 @@ class BillingReconciliationService:
         """P3-49: business-order invoices against PSP-confirmed settlement facts.
 
         No second ledger: the commercial invoice registry is the only money record and the
-        observed side is its PSP-verified settlement proof (has_verified_commercial_settlement).
-        A paid invoice without that proof, or proof on an invoice that is not paid in full, drifts.
+        observed side is its historical PSP capture (verified_commercial_payment_id).
+        A full invoice capture without proof, or proof without full payment, drifts.
+        Crediting an invoice is not evidence for a refund or net revenue.
         """
         tid = require_tenant_id(tenant_id)
         verified = {str(item) for item in psp_verified_invoice_ids}
@@ -191,9 +190,9 @@ class BillingReconciliationService:
 
         for invoice in invoices:
             invoice.validate()
-            if invoice.tenant_id != tid or invoice.business_id != business_id or invoice.status.value in {'void', 'credited'}:
+            if invoice.tenant_id != tid or invoice.business_id != business_id or invoice.status.value == 'void':
                 continue
-            paid = invoice.status.value == 'paid'
+            paid = invoice.status.value in {'paid', 'credited'} and invoice.paid_minor == invoice.total_minor
             is_verified = invoice.invoice_id in verified
             if paid or is_verified:
                 currencies.add(str(invoice.currency).strip().upper())

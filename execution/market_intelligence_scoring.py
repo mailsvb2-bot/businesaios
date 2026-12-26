@@ -1,17 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from collections.abc import Iterable
 
 from contracts.platforms.market_intelligence_advanced_contract import UnifiedSignal
-
+from shared.types import utc_now as _utc_now
 
 CANON_MARKET_INTELLIGENCE_SCORING = True
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _safe_datetime(value: str | None) -> datetime | None:

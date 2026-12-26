@@ -5,7 +5,11 @@ import uuid
 from dataclasses import replace
 from typing import Any
 
-from config.strategic_growth_policy import DEFAULT_GROWTH_STRATEGY_SERVICE_POLICY, GrowthStrategyServicePolicy
+from config.strategic_growth_policy import (
+    DEFAULT_GROWTH_SIGNALS_POLICY,
+    DEFAULT_GROWTH_STRATEGY_SERVICE_POLICY,
+    GrowthStrategyServicePolicy,
+)
 
 from .backlog_store import (
     append_experiment,
@@ -20,9 +24,7 @@ from .backlog_store import (
     set_hypothesis_state,
 )
 from .contracts import (
-    GROWTH_MESSAGING_CHANNELS,
     GROWTH_PARTNERSHIP_VISIBILITY_NOTE,
-    Channel,
     ExperimentSpecV1,
     GrowthGoalV1,
     GrowthHypothesisV1,
@@ -32,15 +34,45 @@ from .contracts import (
 from .llm_generator import generate_hypotheses
 from .plan_manifest import load_plan_manifest, persist_plan_manifest
 from .scoring import rank_hypotheses, score_hypothesis
-from .signals import build_signals
+from .signals import _sales_funnel, build_signals
 
 _GROWTH_ID_NAMESPACE = uuid.UUID("470d7825-fc2f-4ce9-bf89-f40954ecf226")
 
 
+def market_funnel_hypothesis(event_store, record, *, tenant_id, business_id):
+    """Pure business-wide advisory: observed explicit CRM losses, not buyer or profit estimates."""
+    from datetime import UTC, datetime, timedelta
+
+    if (record is None or (record.tenant_id, record.business_id, record.source) != (tenant_id, business_id, "github_open_products")
+            or record.source_type != "market_intelligence_derived" or record.verification_status != "recorded" or record.labels.get("derived_kind") != "public_repository_observation" or not record.refs):
+        return None
+    payload = record.payload["payload"]
+    summary = payload["summary"]
+    at = datetime.fromisoformat(summary["observed_at"].replace("Z", "+00:00"))
+    if not datetime.now(UTC) - timedelta(days=14) <= at <= datetime.now(UTC) or not payload["repositories"]:
+        return None
+    funnel = _sales_funnel(event_store, tenant_id=tenant_id, business_id=business_id, now_ms=now_ms(), policy=DEFAULT_GROWTH_SIGNALS_POLICY)
+    ranked = sorted(funnel["loss_stages"].items(), key=lambda item: (-item[1], item[0]))
+    total = funnel["total"]
+    if funnel["basis"] != "sales_pipeline" or total["discovered"] < 30 or not ranked or ranked[0][1] < 10 or (len(ranked) > 1 and ranked[0][1] == ranked[1][1]):
+        return None
+    stage, count = ranked[0]
+    return GrowthHypothesisV1(stage="activation", channel="organic", title=f"Проверить причины потерь на этапе {stage}",
+        mechanism=f"В наблюдаемой CRM-воронке {count} явных отказов на этапе {stage} из {total['discovered']} лидов. "
+                  "Открытые репозитории дают тему исследования, а не доказательство причины отказов.",
+        expected_impact="Гипотеза: сравнить долю явных отказов на этапе в следующей сопоставимой выборке; эффект пока неизвестен.",
+        effort="low", risk="low", metric="explicit_lost_stage_share", horizon_days=14, baseline=count / total["discovered"],
+        action_hints={"advisory_only": True, "market_evidence_id": record.evidence_id, "scope": "BUSINESS",
+                      "loss_stage": stage, "loss_count": count, "lead_count": total["discovered"], "window_end_ms": funnel["end_ms"],
+                      "minimum_sample": 30, "budget_minor": 0, "buyer_demand_verified": False, "external_writes": False,
+                      "review_key": f"market:{record.evidence_id}:{stage}:{count}:{total['discovered']}"})
+
+
 class GrowthStrategyService:
-    def __init__(self, *, event_store: Any, llm: Any | None = None, policy: GrowthStrategyServicePolicy | None = None) -> None:
+    def __init__(self, *, event_store: Any, llm: Any | None = None, policy: GrowthStrategyServicePolicy | None = None, market_record=None) -> None:
         self._event_store = event_store
         self._llm = llm
+        self._market_record = market_record
         self._policy = policy or DEFAULT_GROWTH_STRATEGY_SERVICE_POLICY
 
     def generate_backlog(self, *, tenant_id: str, business_id: str, user_id: str, decision_id: str, correlation_id: str, goal: GrowthGoalV1 | None = None, n: int | None = None, model: str = "") -> StrategyPlanV1:
@@ -93,6 +125,13 @@ class GrowthStrategyService:
         return plan, completion_event_id
 
     def _build_plan(self, *, tenant_id: str, business_id: str, user_id: str, decision_id: str, correlation_id: str, goal: GrowthGoalV1, n: int | None, model: str) -> StrategyPlanV1:
+        if self._market_record is not None:
+            hint = market_funnel_hypothesis(self._event_store, self._market_record, tenant_id=tenant_id, business_id=business_id)
+            if hint is None or goal.constraints != (hint.action_hints["review_key"],):
+                raise ValueError("market_funnel_evidence_insufficient_or_changed")
+            return StrategyPlanV1(tenant_id=tenant_id, created_ms=now_ms(), goal=replace(goal, primary_stage="activation", kpi="explicit_lost_stage_share", target_delta_pct=0.0), signals=GrowthSignalV1(tenant_id=tenant_id, notes=("financial_evidence_unavailable",)),
+                top_hypotheses=_stabilize_hypotheses((hint,), tenant_id=tenant_id, business_id=business_id, decision_id=decision_id),
+                notes=("market_funnel_evidence_only", "no_llm", "advisory_ranking_only", "decision_idempotent", "manifest_sealed"))
         signals = build_signals(self._event_store, tenant_id=tenant_id, business_id=business_id)
         hypothesis_count = self._policy.default_hypothesis_count if n is None else int(n)
         hypotheses: tuple[GrowthHypothesisV1, ...] = ()
@@ -138,6 +177,8 @@ class GrowthStrategyService:
         return set_hypothesis_state(self._event_store, tenant_id=str(tenant_id), business_id=str(business_id), user_id=str(user_id), decision_id=str(decision_id), correlation_id=str(correlation_id), hypothesis_id=str(hypothesis_id), state="rejected", note=str(note or ""))
 
     def create_experiment_from_hypothesis(self, *, tenant_id: str, business_id: str, user_id: str, decision_id: str, correlation_id: str, h: GrowthHypothesisV1) -> ExperimentSpecV1:
+        if h.action_hints.get("channel_selection_required"):
+            raise ValueError("GROWTH_CHANNEL_SELECTION_REQUIRED")
         experiment_id = str(uuid.uuid5(_GROWTH_ID_NAMESPACE, f"experiment:{tenant_id}:{business_id}:{decision_id}:{h.hypothesis_id}"))
         experiment = ExperimentSpecV1(
             experiment_id=experiment_id,
@@ -229,83 +270,28 @@ def _ensure_canonical_partnership_hypothesis(hypotheses: tuple[GrowthHypothesisV
 
 def _fallback_hypotheses(*, tenant_id: str, business_id: str, decision_id: str, signals: GrowthSignalV1, goal: GrowthGoalV1) -> tuple[GrowthHypothesisV1, ...]:
     now = int(time.time() * 1000)
-    messaging_channel = _preferred_messaging_channel(signals)
-    flow_type = "telegram_flow" if messaging_channel == "telegram" else "messaging_flow"
-    followup_type = "telegram_followup" if messaging_channel == "telegram" else "messaging_followup"
-    hypotheses: list[GrowthHypothesisV1] = [
-        GrowthHypothesisV1(
-            hypothesis_id=_stable_hypothesis_id(tenant_id=tenant_id, business_id=business_id, decision_id=decision_id, index=0),
-            created_ms=now,
-            tenant_id=str(tenant_id),
-            stage="activation",
-            channel=messaging_channel,
-            title="Сократить путь до оплаты: 1 кнопка + готовый оффер",
-            mechanism="Уменьшаем когнитивную нагрузку: после лида сразу даём 1 понятное предложение и кнопку оплаты.",
-            expected_impact="+10% conversion lead→purchase за 14 дней",
-            effort="medium",
-            risk="low",
-            metric="conversion_lead_to_purchase_pct",
-            horizon_days=int(goal.horizon_days or 14),
-            action_hints={"type": flow_type, "flow": "offer_to_pay"},
-        ),
-        GrowthHypothesisV1(
-            hypothesis_id=_stable_hypothesis_id(tenant_id=tenant_id, business_id=business_id, decision_id=decision_id, index=1),
-            created_ms=now,
-            tenant_id=str(tenant_id),
-            stage="retention",
-            channel=messaging_channel,
-            title="Авто-followup через 24ч/72ч: полезность + кейс",
-            mechanism="Тёплые лиды забывают. Триггеры возвращают внимание и доводят до покупки.",
-            expected_impact="+5-10% revenue в 14 дней",
-            effort="low",
-            risk="low",
-            metric="revenue_minor",
-            horizon_days=int(goal.horizon_days or 14),
-            action_hints={"type": followup_type, "schedule": [24, 72]},
-        ),
+    # Observed rankings are evidence, not an owner-selected delivery channel.
+    review = {"advisory_only": True, "channel_selection_required": True, "external_writes": False}
+    options = [
+        ("activation", "organic", "Сократить путь до оплаты: 1 кнопка + готовый оффер",
+         "Уменьшаем когнитивную нагрузку: после лида сразу даём 1 понятное предложение и кнопку оплаты.",
+         "+10% conversion lead→purchase за 14 дней", "medium", "low", "conversion_lead_to_purchase_pct", int(goal.horizon_days or 14),
+         {**review, "type": "offer_path_review", "flow": "offer_to_pay"}),
+        ("retention", "organic", "Авто-followup через 24ч/72ч: полезность + кейс",
+         "Тёплые лиды забывают. Триггеры возвращают внимание и доводят до покупки.",
+         "+5-10% revenue в 14 дней", "low", "low", "revenue_minor", int(goal.horizon_days or 14),
+         {**review, "type": "followup_review", "schedule": [24, 72]}),
     ]
     if "ads_apply_used" in set(signals.notes):
-        hypotheses.append(
-            GrowthHypothesisV1(
-                hypothesis_id=_stable_hypothesis_id(tenant_id=tenant_id, business_id=business_id, decision_id=decision_id, index=len(hypotheses)),
-                created_ms=now,
-                tenant_id=str(tenant_id),
-                stage="acquisition",
-                channel="meta_ads",
-                title="Обновить креативы (3 варианта) по боли/выгоде",
-                mechanism="Свежие креативы снижают CPM/CPC и дают больше лидов при том же бюджете.",
-                expected_impact="+10% leads при том же spend за 14 дней",
-                effort="medium",
-                risk="medium",
-                metric="leads",
-                horizon_days=int(goal.horizon_days or 14),
-                action_hints={"type": "ads_creative_refresh", "variants": 3},
-            )
-        )
-    hypotheses.append(
-        GrowthHypothesisV1(
-            hypothesis_id=_stable_hypothesis_id(tenant_id=tenant_id, business_id=business_id, decision_id=decision_id, index=len(hypotheses)),
-            created_ms=now,
-            tenant_id=str(tenant_id),
-            stage="revenue",
-            channel=messaging_channel,
-            title="Пакетирование: базовый + премиум (upsell)",
-            mechanism="Часть клиентов готова платить больше за быстрый результат/доп. поддержку.",
-            expected_impact="+10% profit в 21 день",
-            effort="high",
-            risk="medium",
-            metric="profit_minor",
-            horizon_days=max(14, int(goal.horizon_days or 14)),
-            action_hints={"type": "pricing_package", "tiers": ["basic", "premium"]},
-        )
-    )
-    return tuple(hypotheses)
-
-
-def _preferred_messaging_channel(signals: GrowthSignalV1) -> Channel:
-    supported = set(GROWTH_MESSAGING_CHANNELS)
-    for raw_channel in tuple(signals.top_channels or ()):
-        candidate = str(raw_channel or "").strip().lower()
-        if candidate in supported:
-            return candidate  # type: ignore[return-value]
-    return "telegram"
+        options.append(("acquisition", "organic", "Обновить креативы (3 варианта) по боли/выгоде",
+                        "Свежие креативы снижают CPM/CPC и дают больше лидов при том же бюджете.",
+                        "+10% leads при том же spend за 14 дней", "medium", "medium", "leads",
+                        int(goal.horizon_days or 14), {**review, "type": "ads_creative_review", "variants": 3}))
+    options.append(("revenue", "organic", "Пакетирование: базовый + премиум (upsell)",
+                    "Часть клиентов готова платить больше за быстрый результат/доп. поддержку.",
+                    "+10% profit в 21 день", "high", "medium", "profit_minor", max(14, int(goal.horizon_days or 14)),
+                    {"advisory_only": True, "external_writes": False, "type": "pricing_package", "tiers": ["basic", "premium"]}))
+    return tuple(GrowthHypothesisV1(hypothesis_id=_stable_hypothesis_id(tenant_id=tenant_id, business_id=business_id,
+        decision_id=decision_id, index=i), created_ms=now, tenant_id=str(tenant_id), stage=stage, channel=channel,
+        title=title, mechanism=mechanism, expected_impact=impact, effort=effort, risk=risk, metric=metric,
+        horizon_days=days, action_hints=hints) for i, (stage, channel, title, mechanism, impact, effort, risk, metric, days, hints) in enumerate(options))

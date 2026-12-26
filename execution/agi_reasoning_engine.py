@@ -9,7 +9,7 @@ from execution.goal_family_classifier import GoalFamilyClassifier
 from execution.opportunity_detector import OpportunityDetector
 from execution.strategy.strategic_planner import StrategicPlanner
 from execution.strategy_support_policy import StrategySupportPolicy
-
+from shared.types import text_or_empty as _text
 
 CANON_AGI_REASONING_ENGINE = True
 AGI_REASONING_MAX_SIGNALS = 12
@@ -31,10 +31,6 @@ def _safe_list(value: object) -> list[Any]:
     if isinstance(value, set):
         return list(value)
     return []
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 def _priority_rank(priority: str) -> int:

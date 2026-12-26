@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from contextlib import suppress
 from dataclasses import asdict
 from typing import Any
 
@@ -8,7 +9,8 @@ from fastapi import APIRouter, HTTPException, Request, status
 
 from acquisition import evaluate_acquisition_payload
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
-from interfaces.ads.registry import CONNECTORS
+from core.admin.roles_read_model import roles_for_user
+from interfaces.ads.registry import CONNECTORS, funding_capabilities
 from presentation import build_acquisition_view_model
 
 CANON_BUSINESS_WORKSPACE_ACQUISITION_ROUTES = True
@@ -65,29 +67,56 @@ def direct_cabinet_view(payloads: list[dict[str, Any]], *, business_id: str) -> 
     """Latest cabinet read-back of this business (recorded by the executor) + per-draft target/creative/status."""
     from application.business_flows import ad_proposals as ap
 
-    campaigns, groups = [], {}
+    campaigns, groups, currencies, observed_at = [], {}, {}, None
     for p in payloads:
         if p.get('business_id') == business_id and p.get('step') == 'ad_cabinet_campaigns':
             campaigns = list(p.get('campaigns') or [])
+            currencies, observed_at = p.get('account_currencies') or {}, p.get('currency_observed_at')
         elif p.get('business_id') == business_id and p.get('step') == 'ad_cabinet_groups':
             groups[f"{p['account_id']}|{p['campaign_id']}"] = list(p.get('ad_groups') or [])
     drafts = [{'draft_id': d.draft_id, 'title': d.title, 'status': d.status, 'target': d.target, 'creative': d.creative,
                'publication': d.publication} for d in ap.replay(payloads, business_id=business_id).values()]
-    return {'campaigns': campaigns, 'ad_groups': groups, 'drafts': drafts}
+    return {'campaigns': campaigns, 'ad_groups': groups, 'drafts': drafts, 'account_currencies': currencies, 'currency_observed_at': observed_at}
 
 
 def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bundle, event_store=None, evidence_store=None) -> None:
     @router.get('/business-workspace/acquisition/market-observations', tags=['business-workspace'])
     async def market_observations(request: Request) -> dict[str, Any]:
-        _, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
+        principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         if evidence_store is None:
             raise HTTPException(status_code=503, detail='market_observation_evidence_unavailable')
         records = evidence_store.list_for_tenant(tenant_id=tenant, business_id=business, source_type='market_intelligence_derived', limit=100)
         observations = [dict(evidence_id=row.evidence_id, **row.payload['payload']) for row in records
                         if row.tenant_id == tenant and row.business_id == business and row.source == 'github_open_products'
                         and row.labels.get('derived_kind') == 'public_repository_observation']
+        opportunity = None
+        if event_store is not None and observations and "owner" in roles_for_user(event_store, tenant_id=tenant, user_id=str(principal.actor_id or principal.subject or ""), business_id=business, strict_business=True):
+            from core.growth.strategy.service import GrowthStrategyService, market_funnel_hypothesis
+            row = evidence_store.get(tenant_id=tenant, evidence_id=observations[0]["evidence_id"])
+            hint = market_funnel_hypothesis(event_store, row, tenant_id=tenant, business_id=business)
+            if hint is not None:
+                saved = [h.hypothesis_id for h, _, _ in GrowthStrategyService(event_store=event_store).backlog(tenant_id=tenant, business_id=business)
+                         if h.action_hints.get("review_key") == hint.action_hints["review_key"]]
+                opportunity = {**asdict(hint), "saved_hypothesis_ids": saved, "actor_id": str(principal.actor_id or principal.subject or "")}
         return {'tenant_id': tenant, 'business_id': business, 'observations': observations[:30],
-                'history_limited': len(records) == 100 or len(observations) > 30, 'buyer_demand_verified': False, 'write_actions_enabled': False}
+                'opportunity': opportunity, 'history_limited': len(records) == 100 or len(observations) > 30, 'buyer_demand_verified': False, 'write_actions_enabled': False}
+
+    @router.get('/business-workspace/ads/budget', tags=['business-workspace'])
+    async def advertising_budget(request: Request) -> dict[str, Any]:
+        principal, tenant_id, business_id = business_owner_scope(request=request, auth_bundle=auth_bundle)
+        from application.business_flows.ad_spend_guard import budget_view
+        from application.organization.registry import active_businesses
+        from core.admin.roles_read_model import platform_admin, roles_for_user
+        from core.users.roles import permissions_for
+
+        budget, actor = None, str(principal.actor_id or principal.subject or "")
+        if event_store is not None and business_id in active_businesses(event_store, tenant_id=tenant_id) and "payments" in permissions_for(
+                is_platform_admin=platform_admin(actor), roles=roles_for_user(event_store, tenant_id=tenant_id, user_id=actor, business_id=business_id, strict_business=True)):
+            with suppress(RuntimeError):
+                budget = budget_view(event_store, tenant_id, business_id)
+        if budget is None:
+            raise HTTPException(status_code=403, detail="advertising_budget_access_or_store_unavailable")
+        return {**budget, "action": {"tenant_id": tenant_id, "business_id": business_id, "actor_id": actor}}
 
     @router.get('/business-workspace/ads/yandex-direct', tags=['business-workspace'])
     async def direct_cabinet(request: Request) -> dict[str, Any]:
@@ -100,9 +129,26 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
         accounts = await direct.business_accounts(tenant_id=tenant_id, business_id=business_id)
         connections = await list_ad_connections(tenant_id=tenant_id, account_ids=accounts, token_store=direct.tokens, business_id=business_id)
         payloads = flow_payloads(event_store, tenant_id=tenant_id, event_type='business_admin@v1') if event_store is not None else []
-        return {'tenant_id': tenant_id, 'business_id': business_id, 'connections': connections,
+        view = direct_cabinet_view(payloads, business_id=business_id)
+        from application.business_flows.ad_proposals import direct_balance_view, funding_view
+        from application.organization.registry import active_businesses
+        from contracts.product_contract import CommercialScope
+        if event_store is not None and business_id in dict(active_businesses(event_store,tenant_id=tenant_id)) and "owner" in roles_for_user(event_store,tenant_id=tenant_id,user_id=str(principal.actor_id or principal.subject or ""),business_id=business_id,strict_business=True):
+            view["account_balances"] = direct_balance_view(event_store,tenant_id=tenant_id,business_id=business_id,accounts=[row["account_id"] for row in connections if row["connected"]])
+            versions = {}
+            for row in connections:
+                if row["connected"]:
+                    with suppress(PermissionError,RuntimeError,ValueError):
+                        versions[row["account_id"]] = await direct.credential_version(tenant_id,business_id,row["account_id"])
+            if business_id not in dict(active_businesses(event_store,tenant_id=tenant_id)) or "owner" not in roles_for_user(event_store,tenant_id=tenant_id,user_id=str(principal.actor_id or principal.subject or ""),business_id=business_id,strict_business=True):
+                raise HTTPException(status_code=403,detail="business_owner_revoked")
+            from core.llm.budget import has_durable_budget_store
+            if has_durable_budget_store(event_store):
+                view.update(funding_view(event_store,CommercialScope(tenant_id,business_id,"BUSINESS"),str(principal.actor_id or principal.subject or ""),versions))
+        view['account_currencies'] = {row['account_id']: view['account_currencies'].get(row['account_id']) for row in connections if row['connected']}
+        return {'tenant_id': tenant_id, 'business_id': business_id, 'connections': connections, 'funding_capabilities': funding_capabilities('yandex_direct'),
                 'global_production_ready': bool(CONNECTORS['yandex_direct']['production_ready']),
-                **direct_cabinet_view(payloads, business_id=business_id),
+                **view,
                 'action': {'endpoint': '/actions/execute', 'action_type': 'business_admin@v1', 'tenant_id': tenant_id, 'business_id': business_id,
                            'actor_id': str(getattr(principal, 'actor_id', '') or getattr(principal, 'subject', '') or '')}}
 

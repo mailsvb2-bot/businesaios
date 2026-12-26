@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Mapping
 
 from execution.action_budget_engine import ActionBudgetDecision, ActionBudgetEngine
 from governance.economic.action_economics_model import (
@@ -12,24 +12,11 @@ from governance.economic.action_economics_model import (
 )
 from governance.economic.economic_policy_contract import EconomicPolicyConfig, PolicyCheckResult
 from governance.economic.spend_cap_policy import SpendCapPolicy
-
+from shared.numbers import legacy_float as _safe_float
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_SPEND_LIMIT_POLICY = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
 
 
 @dataclass(frozen=True, slots=True)

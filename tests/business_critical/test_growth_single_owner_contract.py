@@ -27,10 +27,10 @@ from core.ux.callbacks import (
     CB_GROWTH_GENERATE,
     CB_GROWTH_REJECT_PREFIX,
 )
-from runtime.boot.actions_registry import all_actions
 from runtime.actions import (
     ACTION_GROWTH_PROPOSAL_APPLY_V1 as RUNTIME_LEGACY_GROWTH_ALIAS,
 )
+from runtime.boot.actions_registry import all_actions
 from runtime.messaging.channel_types import ALL_CHANNELS
 
 
@@ -126,36 +126,17 @@ def test_growth_channel_contract_covers_every_runtime_messenger() -> None:
 
 
 @pytest.mark.lock
-def test_growth_fallback_uses_observed_messenger_and_preserves_telegram_default() -> None:
-    observed = _fallback_hypotheses(
-        tenant_id="business-a",
-        business_id="business-a",
-        decision_id="decision-observed",
-        signals=GrowthSignalV1(
-            tenant_id="business-a",
-            top_channels=("whatsapp", "telegram"),
-        ),
-        goal=GrowthGoalV1(),
-    )
-    defaulted = _fallback_hypotheses(
-        tenant_id="business-a",
-        business_id="business-a",
-        decision_id="decision-default",
-        signals=GrowthSignalV1(tenant_id="business-a"),
-        goal=GrowthGoalV1(),
-    )
-
-    assert observed[0].channel == "whatsapp"
-    assert observed[1].channel == "whatsapp"
-    assert observed[-1].channel == "whatsapp"
-    assert observed[0].action_hints["type"] == "messaging_flow"
-    assert observed[1].action_hints["type"] == "messaging_followup"
-
-    assert defaulted[0].channel == "telegram"
-    assert defaulted[1].channel == "telegram"
-    assert defaulted[-1].channel == "telegram"
-    assert defaulted[0].action_hints["type"] == "telegram_flow"
-    assert defaulted[1].action_hints["type"] == "telegram_followup"
+def test_growth_fallback_never_treats_ranked_or_missing_channels_as_owner_selection() -> None:
+    for channels in (("whatsapp", "telegram"), ("max",), (), ("unknown",)):
+        ideas = _fallback_hypotheses(
+            tenant_id="business-a", business_id="business-a", decision_id="decision-observed",
+            signals=GrowthSignalV1(tenant_id="business-a", top_channels=channels, notes=("ads_apply_used",)),
+            goal=GrowthGoalV1(),
+        )
+        assert all(h.channel == "organic" and h.action_hints["advisory_only"] and not h.action_hints["external_writes"] for h in ideas)
+        assert [h.action_hints["type"] for h in ideas] == ["offer_path_review", "followup_review", "ads_creative_review", "pricing_package"]
+        assert all(h.action_hints["channel_selection_required"] for h in ideas[:-1])
+        assert ideas[-1].action_hints["tiers"] == ["basic", "premium"]
 
 
 @pytest.mark.lock

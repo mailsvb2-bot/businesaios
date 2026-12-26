@@ -11,6 +11,18 @@ EXPECTED_AUTOPILOT_RUNTIME_ACTION = "ads_autopilot_tick@v1"
 EXPECTED_DECISION_ISSUER = "businesaios-core"
 
 
+def metric_int(d: Json, keys: list[str], *, default: int = 0) -> int:
+    for k in keys:
+        v = d.get(k)
+        if v is None:
+            continue
+        try:
+            return int(v)
+        except Exception:
+            continue
+    return int(default)
+
+
 @dataclass(frozen=True)
 class AdsAutopilotConstraints:
     max_daily_budget_minor: int = 0

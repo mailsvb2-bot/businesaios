@@ -11,13 +11,10 @@ from tenancy.tenant_quota_guard import (
     TenantQuotaCounterStore,
     TenantQuotaGuard,
 )
+from shared.types import utc_now as utc_now
 
 
 CANON_CONNECTOR_QUOTA_GUARD = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 @dataclass(frozen=True)

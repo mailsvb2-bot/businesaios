@@ -1,22 +1,16 @@
 """Support owner for execution.economic_multi_backend_reconciliation."""
 from __future__ import annotations
+
 from collections.abc import Mapping
 from typing import Any
+
 from execution.economic_backend_authority import EconomicBackendAuthorityResolver
-from execution.economic_split_brain_guard import EconomicSplitBrainGuard
 from execution.economic_lineage_lock import EconomicLineageLockBuilder
+from execution.economic_split_brain_guard import EconomicSplitBrainGuard
+from shared.numbers import legacy_int as _safe_int
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
-
-def _safe_int(value: object, *, default: int=0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
 
 def _extract_ids(rows: list[Mapping[str, Any]], *keys: str) -> set[str]:
     result: set[str] = set()

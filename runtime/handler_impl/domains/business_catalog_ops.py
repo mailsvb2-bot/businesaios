@@ -259,8 +259,8 @@ def _sales_inbound(done, body, env, *, tenant_id, event_store, effects):
             fact.pop("note", None)
         else:
             fact["ai_capture_context"] = capture
-    if channel in {"vk", "max"} and scope:
-        if not fact or not account:
+    if channel != "telegram":
+        if not fact or not scope or not account:
             return {"ok": True}
         user_id = str(body.get("user_id") or "")
         return effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,

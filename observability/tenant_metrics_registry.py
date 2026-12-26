@@ -12,19 +12,15 @@ Observability only:
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import Mapping
 
 from core.tenancy.normalization import require_tenant_id
 from observability.slo_contract import SLIKind
-
+from shared.types import utc_now as utc_now
 
 CANON_TENANT_METRICS_REGISTRY = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def percentile_value(values: list[float], p: float) -> float:

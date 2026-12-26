@@ -6,14 +6,22 @@ Injected transport must be the canonical sealed effects HTTP provider.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import Decimal
 from typing import Any
 
 from interfaces.ads.base import AdsPlatform
 from interfaces.ads.yandex_direct_publication_proof import (
-    DirectAdIdentity, parse_ads_add_receipt, prepare_ads_add, prepare_ads_get,
-    verify_ads_get, validate_publication_context,
+    DirectAdIdentity,
+    parse_ads_add_receipt,
+    prepare_ads_add,
+    prepare_ads_get,
+    validate_publication_context,
+    verify_ads_get,
 )
 
 ProviderTransport = Callable[..., Awaitable[Mapping[str, Any]]]
@@ -128,15 +136,92 @@ class DirectSealedTransport:
         self._http, self._tokens, self.tenant_id, self.business_id = http, tokens, tenant_id, business_id
         self._key = connection_key
 
-    async def call(self, *, account_id: str, service: str, request: Mapping[str, Any]) -> Mapping[str, Any]:
-        if service not in DIRECT_SERVICES:
-            raise PermissionError("direct_service_not_allowed")
+    async def _headers(self, account_id: str) -> dict[str, str]:
         token = await self._tokens.get(tenant_id=self.tenant_id, platform=AdsPlatform.YANDEX_DIRECT,
                                        account_id=self._key(business_id=self.business_id, account_id=account_id))
         if not token or not token.get("access_token"):
             raise PermissionError("direct_connection_missing")
-        headers = {"Authorization": f"Bearer {token['access_token']}", "Client-Login": account_id, "Accept-Language": "ru"}
-        return await self._http.post(DIRECT_API_BASE + service, headers=headers, data=dict(request))
+        return {"Authorization": f"Bearer {token['access_token']}", "Client-Login": account_id, "Accept-Language": "ru"}
+
+    async def call(self, *, account_id: str, service: str, request: Mapping[str, Any]) -> Mapping[str, Any]:
+        if service not in DIRECT_SERVICES:
+            raise PermissionError("direct_service_not_allowed")
+        return await self._http.post(DIRECT_API_BASE + service, headers=await self._headers(account_id), data=dict(request))
+
+    async def _bound_headers(self, account_id: str, version: str) -> dict[str, str]:
+        headers = await self._headers(account_id)
+        if hashlib.sha256(headers["Authorization"].removeprefix("Bearer ").encode()).hexdigest() != version:
+            raise PermissionError("direct_connection_changed")
+        return headers
+
+    async def account_currency(self, *, account_id: str, credential_version: str) -> Mapping[str, Any]:
+        """Strict HTTP/JSON identity read; no redirects, ambiguous duplicate keys or non-success envelope."""
+        headers = await self._bound_headers(account_id, credential_version)
+        response = await self._http.post_exact(DIRECT_API_BASE+"clients", headers=headers, data={
+            "method":"get","params":{"FieldNames":["Login","ClientId","Currency"]}})
+        await self._bound_headers(account_id, credential_version)
+        return _exact_direct_json(response)
+
+    async def account_balance(self, *, account_id: str, credential_version: str | None = None) -> dict[str, Any]:
+        """Official Live4 read-only Get: raw decimal JSON, no redirect or retry."""
+        key = self._key(business_id=self.business_id, account_id=account_id)
+        async def credential():
+            return await self._tokens.get(tenant_id=self.tenant_id, platform=AdsPlatform.YANDEX_DIRECT, account_id=key)
+
+        token = await credential()
+        if not token or not token.get("access_token") or credential_version is not None and hashlib.sha256(token["access_token"].encode()).hexdigest() != credential_version:
+            raise PermissionError("direct_connection_missing_or_changed")
+        try:
+            response = await self._http.post_exact("https://api.direct.yandex.ru/live/v4/json/", data={
+                "method": "AccountManagement", "param": {"Action": "Get", "SelectionCriteria": {"Logins": [account_id]}},
+                "token": token["access_token"], "locale": "ru"})
+            proof = _parse_account_balance(response, account_id)
+        except (ValueError, KeyError, TypeError, RuntimeError, OSError, AttributeError, RecursionError, OverflowError):
+            raise ValueError("direct_balance_unverified") from None
+        if await credential() != token:
+            raise PermissionError("direct_connection_changed")
+        return proof
+
+
+    async def account_week_cost(self, *, account_id: str, end: date, credential_version: str) -> int:
+        """Unfiltered account-level report: require every completed day, no inferred zero on omissions."""
+        start = end - timedelta(days=6)
+        result = await self._http.post_exact("https://api.direct.yandex.com/json/v501/reports",
+            headers={**await self._bound_headers(account_id, credential_version), "processingMode":"online", "skipReportHeader":"true", "skipReportSummary":"true"},
+            data={"params":{"SelectionCriteria":{"DateFrom":start.isoformat(),"DateTo":end.isoformat()},
+                "FieldNames":["Date","Cost"],"ReportName":f"BAI-account-{start}-{end}","ReportType":"ACCOUNT_PERFORMANCE_REPORT",
+                "DateRangeType":"CUSTOM_DATE","Format":"TSV","IncludeVAT":"YES","IncludeDiscount":"YES"}})
+        await self._bound_headers(account_id, credential_version)
+        if result.get("status") != 200 or not isinstance(result.get("text"), str) or len(result["text"].encode()) > 65536:
+            raise ValueError("direct_account_week_report_unverified")
+        rows = result["text"].splitlines()
+        if len(rows) != 8 or rows[0] != "Date\tCost":
+            raise ValueError("direct_account_week_coverage_incomplete")
+        values = [row.split("\t") for row in rows[1:]]
+        if any(len(row)!=2 or not row[1].isascii() or not row[1].isdecimal() or len(row[1])>18 for row in values) or {row[0] for row in values} != {(start+timedelta(days=i)).isoformat() for i in range(7)}:
+            raise ValueError("direct_account_week_report_invalid")
+        return sum(int(row[1]) for row in values)
+
+    async def campaign_day_cost(self, *, account_id: str, campaign_id: int, day: str, credential_version: str) -> int:
+        """Official Reports read-only POST, one campaign/day, VAT included, unrounded integer micros."""
+        result = await self._http.post_exact("https://api.direct.yandex.com/json/v501/reports",
+            headers={**await self._bound_headers(account_id, credential_version), "processingMode": "online", "skipReportHeader": "true",
+                     "skipReportSummary": "true"}, data={"params": {
+                "SelectionCriteria": {"DateFrom": day, "DateTo": day,
+                    "Filter": [{"Field": "CampaignId", "Operator": "IN", "Values": [str(campaign_id)]}]},
+                "FieldNames": ["Date", "CampaignId", "Cost"], "ReportName": f"BAI-{campaign_id}-{day}",
+                "ReportType": "CAMPAIGN_PERFORMANCE_REPORT", "DateRangeType": "CUSTOM_DATE",
+                "Format": "TSV", "IncludeVAT": "YES", "IncludeDiscount": "YES"}})
+        await self._bound_headers(account_id, credential_version)
+        if result.get("status") != 200 or not isinstance(result.get("text"), str) or len(result["text"].encode()) > 65536:
+            raise ValueError("direct_cost_report_not_ready")
+        rows = result["text"].splitlines()
+        if len(rows) != 2 or rows[0] != "Date\tCampaignId\tCost":
+            raise ValueError("direct_cost_report_missing_or_ambiguous")
+        date, campaign, cost = rows[1].split("\t")
+        if (date, campaign) != (day, str(campaign_id)) or not cost.isascii() or not cost.isdecimal() or len(cost) > 18:
+            raise ValueError("direct_cost_report_scope_or_amount_invalid")
+        return int(cost)
 
     async def send(self, *, account_id: str, request: Mapping[str, Any]) -> Mapping[str, Any]:
         return await self.call(account_id=account_id, service="ads", request=request)
@@ -145,6 +230,50 @@ class DirectSealedTransport:
         if request.get("method") != "get":
             raise PermissionError("direct_read_must_be_get")
         return await self.call(account_id=account_id, service=service, request=request)
+
+
+
+def _exact_direct_json(response: Mapping[str, Any]) -> Mapping[str, Any]:
+    def unique(pairs):
+        row = dict(pairs)
+        if len(row) != len(pairs):
+            raise ValueError("direct_balance_duplicate_key")
+        return row
+
+    raw = response.get("text")
+    if response.get("status") != 200 or not isinstance(raw, str) or len(raw.encode()) > 65536:
+        raise ValueError("direct_balance_unverified")
+    def invalid_constant(_):
+        raise ValueError("direct_balance_nonfinite")
+
+    root = json.loads(raw, parse_float=Decimal, parse_constant=invalid_constant, object_pairs_hook=unique)
+    if not isinstance(root, Mapping):
+        raise ValueError("direct_response_invalid")
+    return root
+
+
+def _parse_account_balance(response: Mapping[str, Any], account_id: str) -> dict[str, Any]:
+    from interfaces.ads.registry import funding_capabilities
+
+    root = _exact_direct_json(response)
+    result = root["data"]
+    rows = result["Accounts"]
+    errors = ("error", "error_code", "Errors", "ActionsResult", "LimitedBy")
+    if not isinstance(rows, list) or len(rows) != 1 or any(r.get(k) for r in (root, result, rows[0]) for k in errors):
+        raise ValueError("direct_balance_unverified")
+    row = rows[0]
+    identity, currency, amount = row["AccountID"], row["Currency"], row["Amount"]
+    if row["Login"] != account_id or type(identity) is not int or not 0 < identity < 2**63 or currency not in funding_capabilities("yandex_direct")["supported_account_currencies"]:
+        raise ValueError("direct_balance_scope_invalid")
+    if type(amount) is int:
+        amount = Decimal(amount)
+    if not isinstance(amount, Decimal) or not amount.is_finite() or not -20 <= amount.as_tuple().exponent <= 20 or len(amount.as_tuple().digits) > 38:
+        raise ValueError("direct_balance_decimal_invalid")
+    n, d = amount.as_integer_ratio()
+    minor, remainder = divmod(n * 100, d)
+    if remainder or not -2**63 < minor < 2**63:
+        raise ValueError("direct_balance_minor_invalid")
+    return {"account_id": account_id, "provider_account_id": identity, "currency": currency, "balance_minor": minor}
 
 
 def _result_rows(response: object, key: str) -> list[Mapping[str, Any]]:

@@ -1,31 +1,18 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Mapping
 
 from execution.action_verification_policy import determine_external_confirmation_mode
 from execution.effect_evidence import EffectEvidenceBuilder, EffectEvidenceBundle
 from execution.outcome_verifier import OutcomeExpectation, OutcomeVerifier
 from execution.revenue_outcome import RevenueOutcomeProjector
-
+from shared.numbers import legacy_float as _safe_float
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_REVENUE_VERIFICATION = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
 
 
 @dataclass(frozen=True, slots=True)

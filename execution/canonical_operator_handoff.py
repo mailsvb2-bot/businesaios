@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from typing import Any
 from collections.abc import Mapping
+from typing import Any
 
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_OPERATOR_HANDOFF_CONTRACT = True
 
@@ -22,12 +23,6 @@ _ALLOWED_RESOLUTIONS = {
     'retry',
     'noop',
 }
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _safe_list(value: object) -> list[Any]:

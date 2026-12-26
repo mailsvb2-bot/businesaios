@@ -2,17 +2,12 @@
 from __future__ import annotations
 
 import importlib
-from datetime import UTC, datetime
 from typing import Any
 
 from contracts.tenant_identity import require_tenant_id
 from core.utils.canonical import payload_hash as canonical_payload_hash
 from kernel.decision_crypto import assert_envelope_signature_surface, signed_material_for_archive
 from storage.tenant_partitioning import build_partition_key
-
-
-def _utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _materialize_archive_payload(env: Any) -> dict[str, Any]:

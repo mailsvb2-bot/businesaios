@@ -17,13 +17,7 @@ class DocumentRegistry:
     def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore) -> None:
         self._artifacts = ArtifactProjector(event_store)
         self._projector = DocumentProjector(event_store)
-        self._writer = EventFactLifecycleWriter(
-            event_store=event_store,
-            idempotency_store=idempotency_store,
-            namespace="document_fact",
-            source="document_registry",
-            id_prefix="document",
-        )
+        self._writer = EventFactLifecycleWriter(event_store=event_store, idempotency_store=idempotency_store, registry_entity="document")
 
     _time = staticmethod(clamp_event_fact_time_ms)
 
@@ -66,28 +60,21 @@ class DocumentRegistry:
             )
         except LookupError:
             current = None
-        if current is not None:
-            if (
-                current.artifact_id != candidate.artifact_id
-                or current.document_kind != candidate.document_kind
-                or current.title != candidate.title
-            ):
-                raise ValueError("document already exists with different identity metadata")
-            repaired = self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=document_id,
-                operation="create", idempotency_key=idempotency_key,
-                fact_type=DOCUMENT_CREATED, payload=payload,
-                event_metadata=event_metadata,
-            )
-            if not repaired:
-                raise ValueError("document already exists and create idempotency key does not match")
-            return current
-        self._writer.append_once(
+        if current is not None and (
+            current.artifact_id != candidate.artifact_id
+            or current.document_kind != candidate.document_kind
+            or current.title != candidate.title
+        ):
+            raise ValueError("document already exists with different identity metadata")
+        self._writer.append_initial_or_repair(
+            existing=current is not None, missing_repair_error=ValueError('document already exists and create idempotency key does not match'),
             tenant_id=tenant_id, business_id=business_id, entity_id=document_id,
             operation="create", idempotency_key=idempotency_key,
             fact_type=DOCUMENT_CREATED, payload=payload, occurred_at_ms=when,
             event_metadata=event_metadata,
         )
+        if current is not None:
+            return current
         return self._projector.get(
             tenant_id=tenant_id, business_id=business_id, document_id=document_id
         )

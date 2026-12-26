@@ -20,10 +20,7 @@ class PartnerRegistry:
         self._projector = PartnerProjector(event_store)
         self._people = PersonProjector(event_store)
         self._organizations = OrganizationProjector(event_store)
-        self._writer = EventFactLifecycleWriter(
-            event_store=event_store, idempotency_store=idempotency_store,
-            namespace="partner_fact", source="partner_registry", id_prefix="partner",
-        )
+        self._writer = EventFactLifecycleWriter(event_store=event_store, idempotency_store=idempotency_store, registry_entity="partner")
 
     _time = staticmethod(clamp_event_fact_time_ms)
 
@@ -57,20 +54,16 @@ class PartnerRegistry:
             current = self._projector.get(tenant_id=tenant_id, business_id=business_id, partner_id=partner_id)
         except LookupError:
             current = None
-        if current is not None:
-            if current.party_kind is not candidate.party_kind or current.party_id != candidate.party_id:
-                raise ValueError("partner already exists with different party identity")
-            self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=partner_id,
-                operation="create", idempotency_key=idempotency_key, fact_type=PARTNER_CREATED, payload=payload,
-                event_metadata=event_metadata,
-            )
-            return current
-        self._writer.append_once(
+        if current is not None and (current.party_kind is not candidate.party_kind or current.party_id != candidate.party_id):
+            raise ValueError("partner already exists with different party identity")
+        self._writer.append_initial_or_repair(
+            existing=current is not None,
             tenant_id=tenant_id, business_id=business_id, entity_id=partner_id,
             operation="create", idempotency_key=idempotency_key, fact_type=PARTNER_CREATED,
             payload=payload, occurred_at_ms=when, event_metadata=event_metadata,
         )
+        if current is not None:
+            return current
         return self._projector.get(tenant_id=tenant_id, business_id=business_id, partner_id=partner_id)
 
     def archive(self, *, tenant_id: str, business_id: str, partner_id: str, idempotency_key: str, occurred_at_ms: int | None = None, event_metadata: dict[str, object] | None = None) -> Partner:

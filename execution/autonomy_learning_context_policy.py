@@ -1,18 +1,12 @@
 from __future__ import annotations
 
-from typing import Any
 from collections.abc import Mapping
+from typing import Any
 
 from execution.autonomy_learning_context import AutonomyLearningContext
-
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_AUTONOMY_LEARNING_CONTEXT_POLICY = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 class AutonomyLearningContextPolicy:

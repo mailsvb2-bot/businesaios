@@ -104,6 +104,11 @@ def test_generate_backlog_fallback_creates_hypotheses(tmp_path: Path):
         assert plan.tenant_id == "t1"
         assert len(plan.top_hypotheses) >= 2
         assert all(h.channel != "partnerships" for h in plan.top_hypotheses)
+        assert "канал не выбран" in _render_plan(plan)
+        channel_review = next(h for h in plan.top_hypotheses if h.action_hints.get("channel_selection_required"))
+        import pytest
+        with pytest.raises(ValueError, match="GROWTH_CHANNEL_SELECTION_REQUIRED"):
+            svc.create_experiment_from_hypothesis(tenant_id="t1", business_id="business-a", user_id="u1", decision_id="d2", correlation_id="c2", h=channel_review)
 
         backlog = svc.backlog(tenant_id="t1", business_id="business-a", limit=20)
         assert len(backlog) >= 2

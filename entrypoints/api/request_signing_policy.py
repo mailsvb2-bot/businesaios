@@ -5,14 +5,10 @@ from datetime import datetime, timezone
 from typing import Any, Mapping
 
 from security.request_signing import RequestSigner, SignedRequestEnvelope
-
+from shared.types import utc_now as utc_now
 
 CANON_API_REQUEST_SIGNING_POLICY = True
 CANON_API_FINAL_OWNER = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 @dataclass(frozen=True)

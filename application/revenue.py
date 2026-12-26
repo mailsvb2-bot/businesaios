@@ -214,23 +214,12 @@ class RevenueRegistry:
             )
         except RevenueNotFound:
             current = None
-        if current is not None:
-            if self._payload(current) != payload:
-                raise ValueError(
-                    "revenue already exists with different immutable recognition data"
-                )
-            self._writer.repair_existing(
-                tenant_id=tenant_id,
-                business_id=business_id,
-                entity_id=revenue_id,
-                operation="recognize",
-                idempotency_key=idempotency_key,
-                fact_type=REVENUE_RECOGNIZED,
-                payload=payload,
-                event_metadata=event_metadata,
+        if current is not None and self._payload(current) != payload:
+            raise ValueError(
+                "revenue already exists with different immutable recognition data"
             )
-            return current
-        self._writer.append_once(
+        self._writer.append_initial_or_repair(
+            existing=current is not None,
             tenant_id=tenant_id,
             business_id=business_id,
             entity_id=revenue_id,
@@ -241,6 +230,8 @@ class RevenueRegistry:
             occurred_at_ms=when,
             event_metadata=event_metadata,
         )
+        if current is not None:
+            return current
         return self.get(tenant_id=tenant_id, business_id=business_id, revenue_id=revenue_id)
 
     def reverse(

@@ -88,13 +88,13 @@ def same_origin_url(source_url: str, target_url: str) -> bool:
     return _url_origin(source_url) == _url_origin(target_url)
 
 
-def _authenticated_urlopen(source_url: str, *, tls_context: Any | None = None) -> Callable[..., object]:
+def _authenticated_urlopen(source_url: str, *, tls_context: Any | None = None, exact_response: bool = False) -> Callable[..., object]:
     request_module = _urllib_request()
     error_module = _urllib_error()
 
     class _SameOriginRedirectHandler(request_module.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
-            if not same_origin_url(source_url, str(newurl)):
+            if exact_response or not same_origin_url(source_url, str(newurl)):
                 raise error_module.HTTPError(newurl, code, "cross_origin_redirect_blocked", headers, fp)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -113,6 +113,7 @@ def sync_request(
     timeout_s: float = 30,
     opener: Callable[..., object] | None = None,
     tls_ca_file: str | None = None,
+    exact_response: bool = False,
 ) -> SyncHTTPResult:
     hdrs = dict(headers or {})
     req = _urllib_request().Request(
@@ -128,10 +129,10 @@ def sync_request(
             raise ValueError("custom_tls_ca_requires_https")
         tls_context = ssl.create_default_context()
         tls_context.load_verify_locations(cafile=tls_ca_file)
-    open_call = opener or (_authenticated_urlopen(str(url), tls_context=tls_context) if has_authorization or tls_context is not None else _urllib_request().urlopen)
+    open_call = opener or (_authenticated_urlopen(str(url), tls_context=tls_context, exact_response=exact_response) if has_authorization or tls_context is not None or exact_response else _urllib_request().urlopen)
     try:
         with open_call(req, timeout=timeout_s) as resp:
-            decoded = _decode_response(resp)
+            decoded = _decode_response(resp, limit=65536 if exact_response else None)
             response_headers = {}
             try:
                 response_headers = {str(k): str(v) for k, v in resp.headers.items()}
@@ -144,7 +145,7 @@ def sync_request(
                 text=decoded.text,
             )
     except _urllib_error().HTTPError as exc:
-        http_response = _response_from_http_error(exc)
+        http_response = HTTPResponse(status=int(exc.code), json=None, text="") if exact_response else _response_from_http_error(exc)
         try:
             response_headers = {str(k): str(v) for k, v in exc.headers.items()}
         except Exception:
@@ -256,10 +257,12 @@ def form_urlencode(data: dict[str, Any]) -> bytes:
 
     return _urllib_parse().urlencode(_query_items(data), doseq=True).encode("utf-8")
 
-def _decode_response(resp) -> HTTPResponse:
-    raw = resp.read()
+def _decode_response(resp, *, limit: int | None = None) -> HTTPResponse:
+    raw = resp.read(limit + 1) if limit else resp.read()
+    if limit and len(raw) > limit:
+        raise ValueError("provider_response_too_large")
     status = int(getattr(resp, "status", 200) or 200)
-    txt = raw.decode("utf-8", errors="replace") if raw else ""
+    txt = raw.decode("utf-8", errors="strict" if limit else "replace") if raw else ""
     try:
         js = _json.loads(txt) if txt else None
     except Exception:
@@ -398,9 +401,9 @@ def sync_multipart_file(
     finally:
         connection.close()
 
-def sync_post_json(*, url: str, headers: dict[str, str] | None = None, data: dict[str, Any] | None = None, timeout_s: int = 30) -> HTTPResponse:
+def sync_post_json(*, url: str, headers: dict[str, str] | None = None, data: dict[str, Any] | None = None, timeout_s: int = 30, exact_response: bool = False) -> HTTPResponse:
     body = _json.dumps(dict(data or {}), ensure_ascii=False).encode("utf-8")
-    result = sync_request(method="POST", url=url, headers={**dict(headers or {}), "Content-Type": "application/json"}, body=body, timeout_s=float(timeout_s or 30))
+    result = sync_request(method="POST", url=url, headers={**dict(headers or {}), "Content-Type": "application/json"}, body=body, timeout_s=float(timeout_s or 30), **({"exact_response": True} if exact_response else {}))
     return HTTPResponse(status=int(result.status or 0), json=result.json, text=result.text)
 
 def sync_get(*, url: str, headers: dict[str, str] | None = None, params: dict[str, Any] | None = None, timeout_s: int = 30) -> HTTPResponse:

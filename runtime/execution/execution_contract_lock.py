@@ -26,6 +26,7 @@ from runtime.execution.evidence_trust import (
     sanitize_feedback_payload,
 )
 from runtime.execution.outcome_persistence_lock import persist_verified_outcome
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_RUNTIME_EXECUTION_CONTRACT_LOCK_OWNER = True
 CANON_RUNTIME_EXECUTION_CONTRACT_NO_DECISION_LOGIC = True
@@ -48,10 +49,6 @@ class VerificationStageResult:
     next_step_context: dict[str, Any]
 
 
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _checkpoint(*, executor: Any, env: Any, stage: str, payload: Mapping[str, Any] | None = None) -> None:
@@ -223,6 +220,23 @@ def verify_execution_contract(
 
         if not verify_program_completion(getattr(getattr(executor, "_runtime_infra", None), "event_store", None), action.get("tenant_id"), action.get("business_id"), action.get("actor_id"), env.decision.payload, normalized_output):
             raise ExecutionContractLockError("program_completion_readback_mismatch")
+        action.update(action_category="internal_bookkeeping", external_confirmation_mode="not_required")
+    from contracts.action_budget import AD_BUDGET_WRITE_OPS, allowed_ad_funding_command, crm_next_coordinates
+
+    if allowed_ad_funding_command(env.decision.action, env.decision.payload) and action.get("op") in AD_BUDGET_WRITE_OPS and normalized_output.get("ok") is True:
+        from application.business_flows.automation_policy import verify_budget_change
+        from application.decisioning.authenticated_command import durable_experiment_owner
+
+        store = getattr(getattr(executor, "_runtime_infra", None), "event_store", None)
+        tenant, business, actor = action.get("tenant_id"), action.get("business_id"), action.get("actor_id")
+        if not durable_experiment_owner(store, tenant, business, actor) or not verify_budget_change(store, tenant, business, action["op"], env.decision.payload["arg"], normalized_output["budget_result"]):
+            raise ExecutionContractLockError("advertising_budget_readback_mismatch")
+        action.update(action_category="internal_bookkeeping", external_confirmation_mode="not_required")
+    if crm_next_coordinates(env.decision.action, env.decision.payload) is not None and normalized_output.get("ok") is True:
+        from application.decisioning.authenticated_command import verify_crm_next
+        if not verify_crm_next(getattr(getattr(executor, "_runtime_infra", None), "event_store", None),
+                action.get("tenant_id"), action.get("business_id"), action.get("actor_id"), env.decision.payload, normalized_output):
+            raise ExecutionContractLockError("crm_next_readback_mismatch")
         action.update(action_category="internal_bookkeeping", external_confirmation_mode="not_required")
     hermetic_noop = offline_effect_noop(normalized_output)
     router_evidence = {} if hermetic_noop else extract_trusted_router_evidence(normalized_output)

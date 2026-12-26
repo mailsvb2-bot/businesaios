@@ -10,7 +10,7 @@ from billing.phase18_commercial_settlement import YooKassaCommercialAuthority
 
 def _authority(*, status="succeeded", payment_id="payment-1", refund_amount="1.00"):
     checkout = SimpleNamespace(
-        provider_name="yookassa", external_reference="payment-1",
+        provider_name="yookassa", external_reference="payment-1", tenant_id="tenant-a", business_id="business-a",
         order_id="order-1", invoice_id="invoice-1", amount_minor=89000,
         currency="RUB",
     )
@@ -30,7 +30,7 @@ def _authority(*, status="succeeded", payment_id="payment-1", refund_amount="1.0
                 "tenant_id": "tenant-a", "business_id": "business-a",
                 "order_id": "order-1", "invoice_id": "invoice-1",
             }, "amount": {"value": "890.00", "currency": "RUB"},
-            "status": "succeeded", "paid": True, "captured_at": "2026-10-14T12:00:00Z",
+            "status": "succeeded", "paid": True, "test": False, "recipient": {"account_id": "shop-1"}, "captured_at": "2026-10-14T12:00:00Z",
         },
         checkout_reader=lambda **kwargs: checkout,
         fetch_refund=read_refund,

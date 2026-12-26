@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 from dataclasses import replace
 from datetime import datetime
+from hashlib import sha256
 from typing import Any
 
 from application.ontology import EventFactLifecycleWriter, read_event_fact_rows
@@ -17,6 +18,7 @@ INVOICE_SCHEMA_VERSION = 1
 INVOICE_CREATED = "invoice.created"
 INVOICE_ISSUED = "invoice.issued"
 INVOICE_PAYMENT_RECORDED = "invoice.payment_recorded"
+INVOICE_LIVE_MERCHANT_VERIFIED = "invoice.live_merchant_verified"  # observation only, not a lifecycle transition
 INVOICE_VOIDED = "invoice.voided"
 INVOICE_CREDITED = "invoice.credited"
 INVOICE_UNCOLLECTIBLE = "invoice.uncollectible"
@@ -121,13 +123,18 @@ def _immutable_key(invoice: CommercialInvoiceEnvelope) -> tuple[object, ...]:
     )
 
 
+def _live_observation_payload(invoice, evidence_id, merchant_digest, external_digest):
+    return {"capture_evidence_id": evidence_id, "merchant_digest": merchant_digest, "external_reference_digest": external_digest,
+            "amount_minor": invoice.total_minor, "currency": invoice.currency}
+
+
 class InvoiceProjector:
     def __init__(self, event_store: Any) -> None:
         self._events = event_store
 
-    def _facts(self, *, tenant_id: str, business_id: str, invoice_id: str | None = None) -> list[dict[str, object]]:
+    def _facts(self, *, tenant_id: str, business_id: str, invoice_id: str | None = None, fact_types: frozenset[str] = INVOICE_FACT_TYPES) -> list[dict[str, object]]:
         return read_event_fact_rows(self._events, tenant_id=tenant_id, business_id=business_id,
-            fact_types=INVOICE_FACT_TYPES, entity_id=invoice_id, include_provenance=True, include_evidence=True)
+            fact_types=fact_types, entity_id=invoice_id, include_provenance=True, include_evidence=True)
 
     def get(self, *, tenant_id: str, business_id: str, invoice_id: str) -> CommercialInvoiceEnvelope:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id)
@@ -171,27 +178,30 @@ class InvoiceProjector:
         self, *, tenant_id: str, business_id: str, invoice_id: str,
         provider_name: str, external_reference: str,
     ) -> bool:
-        return self.verified_commercial_payment_id(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
-            provider_name=provider_name, external_reference=external_reference) is not None
+        return self.verified_commercial_payment_id(
+            tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+            provider_name=provider_name, external_reference=external_reference, include_credited=False) is not None
 
     def verified_commercial_payment_id(self, *, tenant_id: str, business_id: str, invoice_id: str,
-                                       provider_name: str, external_reference: str) -> str | None:
+                                       provider_name: str, external_reference: str, include_credited: bool = True, merchant_digest: str | None = None, require_live_merchant: bool = False) -> str | None:
         proof = self.verified_commercial_payment_proof(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
-            provider_name=provider_name, external_reference=external_reference)
+            provider_name=provider_name, external_reference=external_reference, include_credited=include_credited, merchant_digest=merchant_digest, require_live_merchant=require_live_merchant)
         return proof[0] if proof else None
 
     def verified_commercial_payment_proof(self, *, tenant_id: str, business_id: str, invoice_id: str,
-                                          provider_name: str, external_reference: str) -> tuple[str, int] | None:
+                                          provider_name: str, external_reference: str, include_credited: bool = True,
+                                          merchant_digest: str | None = None, require_live_merchant: bool = False) -> tuple[str, int] | None:
         """Verify a *whole* commercial invoice from canonical immutable facts.
 
-        A manual PAID transition, partial payment mixed with a PSP payment,
-        unbound evidence, replayed proof, or credited invoice cannot entitle a
-        customer. No second financial or entitlement ledger is created.
+        A CREDITED invoice retains an original proven capture; credit itself
+        is neither payment nor refund evidence. Manual, mixed and unbound
+        payments remain unverified. No second financial ledger is created.
         """
-        from hashlib import sha256
-
         invoice = self.get(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id)
-        if invoice.status is not InvoiceLifecycleStatus.PAID or invoice.paid_minor != invoice.total_minor:
+        admissible = {InvoiceLifecycleStatus.PAID}
+        if include_credited:
+            admissible.add(InvoiceLifecycleStatus.CREDITED)
+        if invoice.status not in admissible or invoice.paid_minor != invoice.total_minor:
             return None
         if not isinstance(provider_name, str) or not provider_name.strip():
             raise ValueError("commercial_provider_name_required")
@@ -208,7 +218,7 @@ class InvoiceProjector:
         fact = payments[0]
         evidence_ids = fact["evidence_ids"]
         provenance = fact["provenance"]
-        return (evidence_ids[0], int(fact["observed_at_ms"])) if (
+        valid = (
             fact["source"] == "invoice_registry"
             and len(evidence_ids) == 1
             and isinstance(evidence_ids[0], str)
@@ -218,8 +228,18 @@ class InvoiceProjector:
             and provenance.get("external_reference_digest") == digest
             and isinstance(provenance.get("merchant_digest"), str)
             and len(provenance["merchant_digest"]) == 64
+            and (merchant_digest is None or provenance["merchant_digest"] == merchant_digest)
             and fact["payload"].get("paid_minor") == invoice.total_minor
-        ) else None
+        )
+        if not valid:
+            return None
+        if require_live_merchant and provider_name == "yookassa" and provenance.get("live_merchant_verified") is not True:
+            expected = _live_observation_payload(invoice, evidence_ids[0], provenance["merchant_digest"], digest)
+            observed = self._facts(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+                                   fact_types=frozenset({INVOICE_LIVE_MERCHANT_VERIFIED}))
+            if len(observed) != 1 or observed[0]["source"] != "invoice_registry" or observed[0]["payload"] != expected or observed[0]["evidence_ids"] != evidence_ids or observed[0]["provenance"].get("authority") != "verified_psp_live_merchant":
+                return None
+        return evidence_ids[0], int(fact["observed_at_ms"])
 
     def list_for_business(self, *, tenant_id: str, business_id: str) -> tuple[CommercialInvoiceEnvelope, ...]:
         ids = sorted({str(row["entity_id"]) for row in self._facts(tenant_id=tenant_id, business_id=business_id)})
@@ -585,13 +605,33 @@ class InvoiceRegistry:
         self, *, tenant_id: str, business_id: str, invoice_id: str,
         provider_name: str, external_reference: str,
     ) -> bool:
-        return self.verified_commercial_payment_id(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
-            provider_name=provider_name, external_reference=external_reference) is not None
+        return self._projector.has_verified_commercial_settlement(
+            tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+            provider_name=provider_name, external_reference=external_reference)
 
     def verified_commercial_payment_id(self, *, tenant_id: str, business_id: str, invoice_id: str,
-                                       provider_name: str, external_reference: str) -> str | None:
+                                       provider_name: str, external_reference: str, merchant_digest: str | None = None,
+                                       require_live_merchant: bool = False) -> str | None:
         return self._projector.verified_commercial_payment_id(tenant_id=tenant_id, business_id=business_id,
-            invoice_id=invoice_id, provider_name=provider_name, external_reference=external_reference)
+            invoice_id=invoice_id, provider_name=provider_name, external_reference=external_reference,
+            merchant_digest=merchant_digest, require_live_merchant=require_live_merchant)
+
+    def record_live_merchant_verification(self, *, tenant_id, business_id, invoice_id, external_reference, merchant_digest, evidence_id) -> None:
+        """Append matching trusted merchant readback, not a second payment."""
+        scope = dict(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+                     provider_name="yookassa", external_reference=external_reference, merchant_digest=merchant_digest)
+        if self.verified_commercial_payment_id(**scope) != evidence_id:
+            raise RuntimeError("live_merchant_observation_capture_mismatch")
+        if self.verified_commercial_payment_id(**scope, require_live_merchant=True) == evidence_id:
+            return
+        invoice = self.get(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id)
+        digest = sha256(external_reference.encode()).hexdigest()
+        self._writer.append_once(tenant_id=tenant_id, business_id=business_id, entity_id=invoice_id,
+            operation="verify_live_merchant", idempotency_key="live:" + digest, fact_type=INVOICE_LIVE_MERCHANT_VERIFIED,
+            payload=_live_observation_payload(invoice, evidence_id, merchant_digest, digest), occurred_at_ms=_time_ms(None),
+            event_metadata={"evidence_ids": (evidence_id,), "provenance": {"authority": "verified_psp_live_merchant"}})
+        if self.verified_commercial_payment_id(**scope, require_live_merchant=True) != evidence_id:
+            raise RuntimeError("live_merchant_observation_readback_missing")
 
     def verified_commercial_payment_proof(self, **scope) -> tuple[str, int] | None:
         return self._projector.verified_commercial_payment_proof(**scope)

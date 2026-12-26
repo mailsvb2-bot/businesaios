@@ -1,36 +1,18 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any
-from collections.abc import Mapping
-from config.decision_safety_policy import DEFAULT_GOAL_DECOMPOSITION_POLICY
 
+from config.decision_safety_policy import DEFAULT_GOAL_DECOMPOSITION_POLICY
+from shared.numbers import legacy_float as _safe_float
+from shared.numbers import legacy_int as _safe_int
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_GOAL_DECOMPOSITION_ENGINE = True
 GOAL_DECOMPOSITION_SCHEMA_VERSION = 1
 _ALLOWED_HORIZONS = frozenset({"day", "week", "month", "quarter"})
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 def _slug(value: object, *, fallback: str) -> str:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -10,6 +9,7 @@ from typing import Any
 
 from config.config_audit import ConfigAuditEvent, PersistentConfigAuditLog
 from config.config_versioning import ConfigVersion, ConfigVersioning, utc_now
+from config.versioned_config_store import config_storage_path
 from core.tenancy.normalization import require_tenant_id
 from governance.persistence_codec import atomic_write_json, read_json_or_default, to_jsonable
 
@@ -56,16 +56,7 @@ class TenantConfigSnapshot:
             self.version.validate()
 
     def normalized(self) -> TenantConfigSnapshot:
-        return TenantConfigSnapshot(
-            tenant_id=require_tenant_id(self.tenant_id),
-            runtime_overrides=to_jsonable(dict(self.runtime_overrides)),
-            policy_overrides={str(k): to_jsonable(dict(v)) for k, v in dict(self.policy_overrides).items()},
-            feature_flags={str(k): bool(v) for k, v in dict(self.feature_flags).items()},
-            feature_variants={str(k): str(v) for k, v in dict(self.feature_variants).items()},
-            labels={str(k): str(v) for k, v in dict(self.labels).items()},
-            updated_at=self.updated_at,
-            version=self.version,
-        )
+        return TenantConfigSnapshot(**self.payload_for_versioning(), updated_at=self.updated_at, version=self.version)
 
     def entity_id(self) -> str:
         return require_tenant_id(self.tenant_id)
@@ -101,16 +92,8 @@ class TenantConfigSnapshot:
 
     def to_dict(self) -> dict[str, object]:
         self.validate()
-        return {
-            "tenant_id": require_tenant_id(self.tenant_id),
-            "runtime_overrides": to_jsonable(dict(self.runtime_overrides)),
-            "policy_overrides": {str(k): to_jsonable(dict(v)) for k, v in dict(self.policy_overrides).items()},
-            "feature_flags": {str(k): bool(v) for k, v in dict(self.feature_flags).items()},
-            "feature_variants": {str(k): str(v) for k, v in dict(self.feature_variants).items()},
-            "labels": {str(k): str(v) for k, v in dict(self.labels).items()},
-            "updated_at": self.updated_at.isoformat(),
-            "version": None if self.version is None else self.version.to_dict(),
-        }
+        return {**self.payload_for_versioning(), "updated_at": self.updated_at.isoformat(),
+                "version": None if self.version is None else self.version.to_dict()}
 
 
 class InMemoryTenantConfigStore:
@@ -159,16 +142,7 @@ class InMemoryTenantConfigStore:
             )
             if previous is not None and previous.version is not None and next_version.fingerprint == previous.version.fingerprint:
                 return previous
-            stored = TenantConfigSnapshot(
-                tenant_id=tenant_id,
-                runtime_overrides=to_jsonable(dict(normalized.runtime_overrides)),
-                policy_overrides={str(k): to_jsonable(dict(v)) for k, v in dict(normalized.policy_overrides).items()},
-                feature_flags={str(k): bool(v) for k, v in dict(normalized.feature_flags).items()},
-                feature_variants={str(k): str(v) for k, v in dict(normalized.feature_variants).items()},
-                labels={str(k): str(v) for k, v in dict(normalized.labels).items()},
-                updated_at=utc_now(),
-                version=next_version,
-            )
+            stored = TenantConfigSnapshot(**normalized.payload_for_versioning(), updated_at=utc_now(), version=next_version)
             stored.validate()
             self._snapshots[tenant_id] = stored
             self._history.setdefault(tenant_id, []).append(stored)
@@ -237,19 +211,11 @@ class PersistentTenantConfigStore(InMemoryTenantConfigStore):
 
 
 def tenant_config_store_path() -> Path:
-    explicit = os.getenv("BUSINESAIOS_TENANT_CONFIG_STORE_PATH", "").strip()
-    if explicit:
-        return Path(explicit)
-    data_dir = os.getenv("DATA_DIR", "data").strip() or "data"
-    return Path(data_dir) / "config" / "tenant_config_store.json"
+    return config_storage_path("BUSINESAIOS_TENANT_CONFIG_STORE_PATH", "tenant_config_store.json")
 
 
 def tenant_config_audit_log_path() -> Path:
-    explicit = os.getenv("BUSINESAIOS_TENANT_CONFIG_AUDIT_LOG_PATH", "").strip()
-    if explicit:
-        return Path(explicit)
-    data_dir = os.getenv("DATA_DIR", "data").strip() or "data"
-    return Path(data_dir) / "config" / "tenant_config_audit.jsonl"
+    return config_storage_path("BUSINESAIOS_TENANT_CONFIG_AUDIT_LOG_PATH", "tenant_config_audit.jsonl")
 
 
 __all__ = [

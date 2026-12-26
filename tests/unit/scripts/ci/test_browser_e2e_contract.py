@@ -33,7 +33,7 @@ PROGRAM_SOURCE_SHA = "945f1101d5f3a14dc573cfe2b510e68e05f34663c907e5f11c15ef2756
 COMMERCIAL_REJECTED_TITLE = "owner can quote, create and recover a canonical sale without inventing payment: rejected follow-up"
 COMMERCIAL_DELIVERED_TITLE = "owner can quote, create and recover a canonical sale without inventing payment: confirmed follow-up delivery"
 COMMERCIAL_SPEC = "commercial-sale-journey.spec.js"
-COMMERCIAL_SOURCE_SHA = "36148f53a253d84e5ec15d798ac4166e15b0cd3e2afbba46199064daf81c0ac6"
+COMMERCIAL_SOURCE_SHA = "e90044d2386d29a8e332a9ad054f414026b366f9db79c529caf38145d2fcf432"
 DIRECTORY_TITLE = "platform directory search is scoped, audited and cleared on revocation"
 DIRECTORY_SPEC = "platform-directory-journey.spec.js"
 DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
@@ -166,7 +166,8 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
     assert 'canonicalHash.test(sourceSha256)' in config
     assert "browserName: entry.engine" in config and 'trace: "off"' in config
     assert "globalTimeout: 540_000" in config and "timeout: 90_000" in config
-    assert "fullyParallel: false" in config and "workers: 2" in config and "retries: 0" in config
+    assert "fullyParallel: false" in config and "retries: 0" in config
+    assert 'workers: process.env.CI === "1" && os.availableParallelism() >= 4 ? 3 : 2' in config
     assert "name: entry.name, workers: 1" in config
     assert 'const runtimeMode = process.env.BAIOS_E2E_RUNTIME_MODE || "development"' in config
     assert 'const production = runtimeMode === "production"' in config

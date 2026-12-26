@@ -1,18 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field, is_dataclass, replace
-from datetime import UTC, datetime
-from typing import Any
 from collections.abc import Mapping, MutableMapping
+from dataclasses import dataclass, field, is_dataclass, replace
+from typing import Any
 
 from application.effects.canonical_execution_feedback import canonical_execution_feedback, canonical_world_state_row
-
+from shared.types import utc_now as _utc_now
 
 CANON_WORLD_STATE_UPDATER = True
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _safe_dict(value: object) -> dict[str, Any]:

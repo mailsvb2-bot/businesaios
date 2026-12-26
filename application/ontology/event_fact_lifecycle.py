@@ -189,7 +189,15 @@ class EventFactLifecycleWriter:
     It owns no entity semantics and no storage. It only guarantees that one
     semantic mutation maps to one BusinessFactV1 plus one idempotency claim.
     """
-    def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore, namespace: str, source: str, id_prefix: str) -> None:
+    def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore,
+                 namespace: str = "", source: str = "", id_prefix: str = "", registry_entity: str = "") -> None:
+        # Regular ontology registries share the historical identity convention.
+        # Exceptional owners must continue to declare their exact coordinates.
+        if registry_entity:
+            if namespace or source or id_prefix or not registry_entity.replace("-", "").isalpha():
+                raise ValueError("ambiguous ontology mutation identity")
+            base = registry_entity.replace("-", "_")
+            namespace, source, id_prefix = f"{base}_fact", f"{base}_registry", registry_entity
         self._events = event_store
         self._claims = idempotency_store
         self._namespace = str(namespace).strip()
@@ -374,6 +382,16 @@ class EventFactLifecycleWriter:
         fact_id = self.append_once(tenant_id=tenant_id, business_id=business_id, entity_id=entity_id, operation=operation, idempotency_key=user_key, fact_type=fact_type, payload=payload, occurred_at_ms=occurred_at_ms, observed_at_ms=observed_at_ms, event_metadata=event_metadata)
         self._claims.mark_completed(key=guard, owner_id=owner_id, result_ref=fact_id, result_digest=str(guard.scope_hash))
         return fact_id
+
+    def append_initial_or_repair(self, *, existing: bool, occurred_at_ms: int,
+                                 missing_repair_error: ValueError | None = None, **scope: Any) -> None:
+        """Initial lifecycle writes never create another fact for an existing entity."""
+        if existing:
+            repaired = self.repair_existing(**scope)
+            if not repaired and missing_repair_error is not None:
+                raise missing_repair_error
+        else:
+            self.append_once(**scope, occurred_at_ms=occurred_at_ms)
 
     def append_once(self, *, tenant_id: str, business_id: str, entity_id: str, operation: str, idempotency_key: str, fact_type: str, payload: dict[str, object], occurred_at_ms: int, observed_at_ms: int | None = None, event_metadata: dict[str, object] | None = None) -> str:
         metadata = _event_metadata(event_metadata)

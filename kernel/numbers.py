@@ -48,4 +48,28 @@ def coerce_int(
     return numeric
 
 
-__all__ = ["coerce_float", "coerce_int"]
+
+# Legacy signal parsing intentionally preserves nonfinite values; not for money or finite admission.
+def legacy_float(value: object, *, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def legacy_int(value: object, *, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def legacy_bool(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {'1', 'true', 'yes', 'on'}
+    return bool(value)
+
+
+__all__ = ["coerce_float", "coerce_int", "legacy_float", "legacy_int", "legacy_bool"]

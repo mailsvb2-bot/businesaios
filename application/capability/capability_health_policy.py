@@ -5,15 +5,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from shared.numbers import legacy_float as _safe_float
+
 CANON_CAPABILITY_HEALTH_POLICY = True
-
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
 
 
 

@@ -14,16 +14,13 @@ import contextvars
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Iterator, Mapping
 
 from core.tenancy.normalization import require_tenant_id
+from shared.types import utc_now as _utc_now
 
 CANON_DISTRIBUTED_TRACE_CONTEXT = True
-
-
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _norm_text(value: object | None) -> str | None:

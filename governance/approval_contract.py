@@ -10,18 +10,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from enum import Enum
 from typing import Protocol
 
 from core.tenancy.normalization import require_tenant_id
 from governance.rbac_contract import RoleId
+from shared.types import utc_now as utc_now
 
 CANON_GOVERNANCE_APPROVAL_CONTRACT = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 class ApprovalStatus(str, Enum):

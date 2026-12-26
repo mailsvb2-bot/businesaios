@@ -71,7 +71,7 @@ def test_max_menu_keyboard_serializes_to_inline_keyboard_attachment_and_round_tr
     assert {b["type"] for b in buttons} == {"callback"}
     for index, button in enumerate(buttons):
         update = {"update_type": "message_callback", "timestamp": 1, "user": {"user_id": 42},
-                  "callback": {"callback_id": f"cb-{index}", "payload": button["payload"]},
+                  "callback": {"callback_id": f"cb-{index}", "payload": button["payload"], "user": {"user_id": 42}},
                   "message": {"body": {"mid": "bot-message-1"}, "recipient": {"user_id": 42}}}
         decoded = decode_provider_inbound(channel="max", payload=update)
         assert decoded["text"] == button["payload"]

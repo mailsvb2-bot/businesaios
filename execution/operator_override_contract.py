@@ -9,20 +9,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime
 from enum import Enum
 from typing import Any, Protocol
-from collections.abc import Mapping
+
 from core.tenancy.normalization import require_tenant_id
 from governance.rbac_contract import RoleId
 from governance.role_catalog import RoleCatalog
+from shared.types import utc_now as utc_now
 
 CANON_OPERATOR_OVERRIDE_CONTRACT = True
-
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
-
 
 def _safe_dict(value: object) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}

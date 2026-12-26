@@ -98,13 +98,7 @@ class BusinessResourceRegistry:
     def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore) -> None:
         self._projector = BusinessResourceProjector(event_store)
         self._assets = AssetProjector(event_store)
-        self._writer = EventFactLifecycleWriter(
-            event_store=event_store,
-            idempotency_store=idempotency_store,
-            namespace="business_resource_fact",
-            source="business_resource_registry",
-            id_prefix="business-resource",
-        )
+        self._writer = EventFactLifecycleWriter(event_store=event_store, idempotency_store=idempotency_store, registry_entity="business-resource")
 
     _time = staticmethod(clamp_event_fact_time_ms)
 
@@ -168,20 +162,16 @@ class BusinessResourceRegistry:
             current = self._projector.get(tenant_id=tenant_id, business_id=business_id, resource_id=resource_id)
         except LookupError:
             current = None
-        if current is not None:
-            if self._payload(current) != payload:
-                raise ValueError("business resource already exists with different identity metadata")
-            self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=resource_id,
-                operation="create", idempotency_key=idempotency_key, fact_type=RESOURCE_CREATED, payload=payload,
-                event_metadata=event_metadata,
-            )
-            return current
-        self._writer.append_once(
+        if current is not None and self._payload(current) != payload:
+            raise ValueError("business resource already exists with different identity metadata")
+        self._writer.append_initial_or_repair(
+            existing=current is not None,
             tenant_id=tenant_id, business_id=business_id, entity_id=resource_id,
             operation="create", idempotency_key=idempotency_key, fact_type=RESOURCE_CREATED,
             payload=payload, occurred_at_ms=when, event_metadata=event_metadata,
         )
+        if current is not None:
+            return current
         return self._projector.get(tenant_id=tenant_id, business_id=business_id, resource_id=resource_id)
 
     def update(

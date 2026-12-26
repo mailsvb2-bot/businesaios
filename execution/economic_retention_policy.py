@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from collections.abc import Mapping
 
 from execution.economic_anchor_preservation import EconomicAnchorPreservationChecker
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import utc_now as _now_utc
 
 CANON_ECONOMIC_RETENTION_POLICY = True
 
@@ -25,10 +27,6 @@ _SEGMENT_TIMESTAMP_FIELDS: dict[str, tuple[str, ...]] = {
     'trace_rows': ('created_at', 'captured_at', 'trace_at'),
     'metrics_rows': ('created_at', 'captured_at', 'snapshot_at'),
 }
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _safe_int(value: object, *, default: int = 0) -> int:
@@ -51,10 +49,6 @@ def _safe_datetime(value: object) -> datetime | None:
     except ValueError:
         return None
     return parsed.astimezone(UTC) if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
-
-
-def _now_utc() -> datetime:
-    return datetime.now(UTC)
 
 
 def _segment_age_days(raw: dict[str, Any], segment: str, default: int | None) -> int | None:

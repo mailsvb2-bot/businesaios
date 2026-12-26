@@ -247,6 +247,11 @@ class ProviderWebhookRuntime:
             chat_type = str(recipient.get('chat_type') or '')
             chat_id, sender_id = str(recipient.get('chat_id') or '').strip(), str(sender.get('user_id') or '').strip()
             observed = str(recipient.get('user_id') or '').strip()
+            if event_type == 'message_callback' and chat_type == 'dialog':
+                callback = payload.get('callback')
+                actor = callback.get('user') if isinstance(callback, Mapping) else None
+                expected = self._read_secret(tenant_id=tenant_id, connector_id=provider.connector_id, business_id=business_id, secret_name=f'{provider.connector_id}.bot_id')
+                return bool(isinstance(actor, Mapping) and expected and expected.isdecimal() and sender.get('is_bot') is True and sender_id == expected and chat_id.isdecimal() and observed.isdecimal() and observed != expected and str(actor.get('user_id') or '') == observed and actor.get('is_bot') is not True)
             if chat_type not in {'dialog', 'chat', 'channel'} or not chat_id.isdecimal() or not sender_id.isdecimal() or sender.get('is_bot') is True:
                 return False
             strict = webhook_recipient_binding_strict()

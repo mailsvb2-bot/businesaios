@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from runtime.messaging.channel_normalizer import split_command
@@ -34,8 +35,7 @@ def map_inbound_to_world_state(msg: InboundMessage) -> WorldStateMessageInput:
                "chat_id": str(md.get("chat_id") or ""), "text": text,
                "command": command, "args": args, "is_callback": is_cb,
                "callback_data": callback, "callback_query_id": md.get("callback_query_id")}
-    account = msg.verified_provider_account_id
-    if msg.verified_business_id and account and ((msg.channel in {"telegram", "vk", "max"} and account.isascii() and account.isdecimal()) or msg.channel in {"line", "viber", "instagram", "messenger", "slack"}):
+    if msg.verified_business_id and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", msg.verified_provider_account_id) and (msg.channel not in {"telegram", "vk", "max"} or (msg.verified_provider_account_id.isascii() and msg.verified_provider_account_id.isdecimal())):
         session["verified_provider_account_id"] = msg.verified_provider_account_id
     # Provider metadata is not a tenant/business membership proof. The canonical
     # authenticated binding must supply business authority, never a webhook field.

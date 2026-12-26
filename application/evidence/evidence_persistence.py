@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
@@ -38,6 +37,7 @@ from execution.evidence_persistence_feedback import (
     refs_from_verification as _refs_from_verification,
 )
 from execution.evidence_persistence_reliability import EvidencePersistenceReliabilitySupport
+from shared.types import utc_now as _utc_now
 from storage.evidence_store import EvidenceRecord, EvidenceStore
 
 CANON_EVIDENCE_PERSISTENCE = True
@@ -61,10 +61,6 @@ def _first_text(*values: object) -> str:
         if text:
             return text
     return ""
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 @dataclass(frozen=True)

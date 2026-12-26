@@ -22,10 +22,8 @@ CONNECTORS = {
         production_ready=False,
         action_types=(),
     ),
-    'tiktok_ads': build_registry_entry(name='tiktok_ads', status='not_implemented'),
-    'meta_ads': build_registry_entry(name='meta_ads', status='not_implemented'),
-    'telegram_ads': build_registry_entry(name='telegram_ads', status='not_implemented'),
-    'vk_ads': build_registry_entry(name='vk_ads', status='not_implemented'),
+    **{name: build_registry_entry(name=name, status='not_implemented')
+       for name in ('tiktok_ads', 'meta_ads', 'telegram_ads', 'vk_ads')},
     'yandex_direct': build_registry_entry(
         name='yandex_direct',
         status='implemented',
@@ -36,11 +34,18 @@ CONNECTORS = {
         requires_human_approval=True,
         action_types=('ad_create',),
     ),
-    'google_display': build_registry_entry(name='google_display', status='not_implemented'),
-    'google_search': build_registry_entry(name='google_search', status='not_implemented'),
-    'linkedin_ads': build_registry_entry(name='linkedin_ads', status='not_implemented'),
-    'youtube_ads': build_registry_entry(name='youtube_ads', status='not_implemented'),
+    **{name: build_registry_entry(name=name, status='not_implemented')
+       for name in ('google_display', 'google_search', 'linkedin_ads', 'youtube_ads')},
 }
+
+
+def funding_capabilities(platform: str) -> dict[str, object]:
+    """Provider contract, not account eligibility. Direct balance read uses Live4; funding write remains unsupported."""
+    return {"supported_funding_currencies": [], "supported_account_currencies": (
+        "RUB BYN CHF EUR KZT TRY UAH USD".split() if platform == "yandex_direct" else []),
+        "supported_payment_methods": [], "balance_read_supported": platform == "yandex_direct", "funding_api_supported": False,
+        "funding_redirect_supported": False, "funding_verification_supported": False, "billing_model": None,
+        "account_currency_read_supported": platform == "yandex_direct"}
 
 
 def normalize_ads_platform(platform: AdsPlatform | str) -> AdsPlatform:
@@ -94,4 +99,4 @@ class AdsConnectorRegistry(Generic[TConnector]):
         return tuple(rows)
 
 
-__all__ = ['AdsConnectorRegistry', 'CONNECTORS', 'normalize_ads_platform']
+__all__ = ['AdsConnectorRegistry', 'CONNECTORS', 'funding_capabilities', 'normalize_ads_platform']

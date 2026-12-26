@@ -5,12 +5,9 @@ from typing import Any, Mapping
 
 from core.tenancy.normalization import require_tenant_id
 from shared.kinded_payloads import build_kinded_payload
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_WEB_ANALYTICS_EXPLAINABILITY_CARD = True
-
-
-def _safe_dict(value: Any) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 @dataclass(frozen=True, slots=True)

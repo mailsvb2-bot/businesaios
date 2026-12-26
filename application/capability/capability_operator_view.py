@@ -3,19 +3,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
+
 CANON_CAPABILITY_OPERATOR_VIEW = True
 
 
 _SURFACE_KEYS = ('diagnostics', 'execution_verdict', 'policy_verdict')
 _CAPABILITY_FLAG_KEYS = ('allowed', 'fallback_used', 'reason')
-
-
-def _safe_dict(value: Any) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 def _first_text(*values: object) -> str:

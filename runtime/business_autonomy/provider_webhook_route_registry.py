@@ -142,6 +142,8 @@ class ProviderWebhookRouteRegistry:
                         if kind == 'statuses' or echo or not message:
                             route['messaging_ingress'] = {}  # receipt/echo is never a customer message
                             native_id = digest
+                        elif whatsapp or (event.get('recipient') and str(event['recipient'].get('id') or '') == account):
+                            route['sales_account'] = account  # authenticated recipient, not a generic webhook ID
                         route.update(event_key=f'meta:{account}:{kind}:{native_id}', payload_digest=digest, topic=f'meta_{kind}')
                         routes.append(route)
         return tuple(routes)
@@ -161,16 +163,24 @@ class ProviderWebhookRouteRegistry:
         raw_payload = self.normalizers.parse_webhook_json(body)
         ingress = messaging_ingress_to_metadata(resolve_provider_webhook_messaging_ingress(provider=provider, normalized_payload=raw_payload))
         sales_account = ''
-        if provider.provider_key == 'vk_messaging' and raw_payload.get('type') == 'message_new':
+        if provider.provider_key == 'vk_messaging' and raw_payload.get('type') in {'message_new', 'message_event'}:
             obj = raw_payload.get('object')
-            msg = obj.get('message') if isinstance(obj, Mapping) else None
-            if isinstance(msg, Mapping) and msg.get('from_id') and msg.get('peer_id') == msg.get('from_id'):
+            msg = obj.get('message') if isinstance(obj, Mapping) and raw_payload.get('type') == 'message_new' else obj
+            if isinstance(msg, Mapping) and (actor := str(msg.get('from_id') or msg.get('user_id') or '')).isdecimal() and str(msg.get('peer_id')) == actor:
                 sales_account = str(raw_payload.get('group_id') or '')
-        elif provider.provider_key == 'max_messaging' and raw_payload.get('update_type') == 'message_created':
+        elif provider.provider_key == 'max_messaging' and raw_payload.get('update_type') in {'message_created', 'message_callback'}:
             msg = raw_payload.get('message')
             recipient = msg.get('recipient') if isinstance(msg, Mapping) else None
             if isinstance(recipient, Mapping) and recipient.get('chat_type') == 'dialog':
-                sales_account = str(recipient.get('user_id') or '')
+                sales_account = str((msg.get('sender') or {}).get('user_id') or '') if raw_payload.get('update_type') == 'message_callback' else str(recipient.get('user_id') or '')
+        elif provider.provider_key == 'line_messaging':
+            event = next(iter(raw_payload.get('events') or []), {})
+            if isinstance(event, Mapping) and isinstance(event.get('source'), Mapping) and event['source'].get('type') == 'user' and not (event['source'].get('groupId') or event['source'].get('roomId')) and event.get('mode') != 'standby':
+                sales_account = str(raw_payload.get('destination') or '')
+        elif provider.provider_key == 'slack_messaging':
+            event = raw_payload.get('event')
+            if isinstance(event, Mapping) and event.get('channel_type') == 'im' and event.get('type') == 'message' and not (event.get('bot_id') or event.get('subtype')):
+                sales_account = f"{raw_payload.get('team_id')}:{raw_payload.get('api_app_id')}"
         # HTTP request IDs can change with each provider retry. For native
         # Telegram and Kakao requests use the verified event/turn identity.
         native_event_key = ''
@@ -178,8 +188,8 @@ class ProviderWebhookRouteRegistry:
             update = raw_payload.get('update_id')
             if isinstance(update, int) and not isinstance(update, bool) and update >= 0:
                 native_event_key = str(update)
-        elif provider.provider_key == 'kakaotalk_messaging' and isinstance(raw_payload.get('userRequest'), Mapping):
-            native_event_key = str(ingress.get('transport_message_id') or '')
+        elif provider.provider_key in {'vk_messaging', 'max_messaging'} or (provider.provider_key == 'kakaotalk_messaging' and isinstance(raw_payload.get('userRequest'), Mapping)):
+            native_event_key = str((coordinate.get('resource_id') if provider.provider_key in {'vk_messaging', 'max_messaging'} else ingress.get('transport_message_id')) or '')
         program_account, program_event = _private_program_coordinate(provider.provider_key, raw_payload, ingress)
         return {
             **coordinate,

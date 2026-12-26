@@ -5,11 +5,11 @@ from application.business_autonomy.integration_capability_catalog import (
     CapabilityAvailabilityState,
     CapabilityEvidence,
     CapabilityHealthState,
-    ProviderCompositionMode,
     CapabilityLifecycle,
     CapabilityStatus,
     CapabilitySurface,
     IntegrationCapability,
+    ProviderCompositionMode,
     capability_discovery_snapshot,
     capability_map,
     list_integration_capability_payloads,
@@ -20,12 +20,21 @@ from application.business_autonomy.provider_catalog import (
     MESSAGING_CHANNEL_PROVIDER_KEYS,
     MESSAGING_GUARDED_WRITE_PROVIDER_KEYS,
 )
-from application.business_autonomy.provider_runtime_contract import provider_sync_run_request_schema, provider_sync_run_result_schema, provider_webhook_ingress_request_schema, provider_webhook_ingress_result_schema
+from application.business_autonomy.provider_runtime_contract import (
+    provider_sync_run_request_schema,
+    provider_sync_run_result_schema,
+    provider_webhook_ingress_request_schema,
+    provider_webhook_ingress_result_schema,
+)
 from contracts.email_outbound import EmailOutboundPayloadV1, email_outbound_payload_schema_v1
-from contracts.platforms.market_intelligence_contract import search_intelligence_envelope_schema, search_intelligence_target_schema
+from contracts.platforms.market_intelligence_contract import (
+    search_intelligence_envelope_schema,
+    search_intelligence_target_schema,
+)
 from crm.webhooks.crm_webhook_contract import crm_webhook_event_schema
 from interfaces.messaging_runtime.contracts import message_envelope_schema, outbound_envelope_schema
 from interfaces.web.chat_widget.session_contract import web_chat_session_schema
+
 
 def test_capability_catalog_exposes_honest_statuses():
     capabilities = capability_map()
@@ -651,3 +660,14 @@ def test_provider_mode_any_requires_real_alternatives():
             provider_mode=ProviderCompositionMode.ANY,
         )
 
+
+
+def test_ad_billing_catalog_distinguishes_currency_read_from_funding():
+    caps = capability_map()
+    currency = caps["acquisition.ad_account_currency_read"]
+    assert currency.read_supported and currency.verify_supported and not currency.write_supported and not currency.production_ready
+    balance = caps["acquisition.ad_account_balance_read"]
+    assert balance.read_supported and balance.verify_supported and not balance.write_supported and not balance.production_ready
+    for name in ("funding_quote", "funding_request", "funding_verify", "invoice_read", "billing_status"):
+        gap = caps[f"acquisition.ad_account_{name}"]
+        assert gap.roadmap_only and not gap.connectable and not gap.read_supported and not gap.write_supported

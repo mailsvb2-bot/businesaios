@@ -10,6 +10,7 @@ from runtime.execution.executor_commit import (
     mark_delivered,
     move_to_dead_letter,
 )
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_RUNTIME_OUTCOME_PERSISTENCE_LOCK_OWNER = True
 CANON_RUNTIME_OUTCOME_PERSISTENCE_SINGLE_STATE_UPDATE = True
@@ -34,10 +35,6 @@ def _checkpoint(*, executor: Any, env: Any, stage: str, payload: Mapping[str, An
     )
 
 
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _decision_identity(env: Any) -> tuple[str, str]:

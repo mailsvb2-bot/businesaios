@@ -46,10 +46,7 @@ def _generation_evidence(*, event_id: str, tenant_id: str, business_id: str, pla
         "payload": {
             "tenant_id": str(tenant_id),
             "business_id": str(business_id),
-            "hypothesis_ids": [
-                str(hypothesis.hypothesis_id)
-                for hypothesis in plan.top_hypotheses
-            ],
+            "hypothesis_ids": [str(h.hypothesis_id) for h in plan.top_hypotheses],
         },
     }
 
@@ -75,7 +72,20 @@ def handle_growth_strategy_generate(
     n = int(body.get("n") or 8)
     model = str(body.get("model") or "")
 
-    service = GrowthStrategyService(event_store=event_store, llm=llm)
+    market_mode = isinstance(body.get("goal"), dict) and "market_evidence_id" in body["goal"]
+    if market_mode:
+        market_id = body["goal"]["market_evidence_id"]
+        from application.decisioning.authenticated_command import durable_experiment_owner
+        from contracts.action_budget import allowed_market_growth_command
+        from storage.evidence_wiring import build_canonical_evidence_store
+        if not allowed_market_growth_command(ACTION_NAME, body) or not durable_experiment_owner(event_store, tenant_id, business_id, user_id):
+            raise PermissionError("market_strategy_owner_required")
+        record = build_canonical_evidence_store().get(tenant_id=tenant_id, evidence_id=str(market_id))
+        if record is None or record.business_id != business_id:
+            raise PermissionError("market_strategy_evidence_scope_invalid")
+        service = GrowthStrategyService(event_store=event_store, llm=None, market_record=record)
+    else:
+        service = GrowthStrategyService(event_store=event_store, llm=llm)
     plan, completion_event_id = service.generate_backlog_with_proof(
         tenant_id=tenant_id,
         business_id=business_id,
@@ -93,6 +103,9 @@ def handle_growth_strategy_generate(
         plan=plan,
     )
 
+    if market_mode:
+        return {"ok": bool(completion_event_id), "status": "verified", "plan": plan, "completion_event_id": completion_event_id,
+                "router_evidence": generation_evidence, "feedback": {"connector_snapshots": [generation_evidence]}}
     notification = effects.send_message(
         decision_id=decision_id,
         correlation_id=correlation_id,
@@ -183,7 +196,7 @@ def _render_plan(plan, *, limit: int = 8) -> str:
         lines.append("Топ-каналы: " + ", ".join(signals.top_channels))
     lines.append("")
     for index, hypothesis in enumerate(_visible_hypotheses(plan, limit=limit), 1):
-        lines.append(f"{index}) [{hypothesis.stage}/{hypothesis.channel}] {hypothesis.title}")
+        lines.append(f"{index}) [{hypothesis.stage}/{('канал не выбран' if hypothesis.action_hints.get('channel_selection_required') else hypothesis.channel)}] {hypothesis.title}")
         if hypothesis.expected_impact:
             lines.append(f"   эффект: {hypothesis.expected_impact}")
         if hypothesis.mechanism:

@@ -5,6 +5,8 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from execution.error_family_classifier import ErrorFamilyClassifier
+from shared.numbers import legacy_int as _safe_int
+from shared.types import text_or_empty as _text
 
 CANON_FAILURE_PATTERN_DETECTOR = True
 FAILURE_PATTERN_SCHEMA_VERSION = 1
@@ -16,23 +18,12 @@ _MAX_TIMESTAMP_SAMPLES = 12
 _MAX_ERROR_SAMPLE_LENGTH = 280
 
 
-def _text(value: object) -> str:
-    return str(value or "").strip()
-
-
 def _text_lower(value: object) -> str:
     return _text(value).lower()
 
 
 def _safe_dict(value: Mapping[str, Any] | None) -> dict[str, Any]:
     return dict(value or {}) if isinstance(value, Mapping) else {}
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
 
 
 def _safe_bool(value: object) -> bool:

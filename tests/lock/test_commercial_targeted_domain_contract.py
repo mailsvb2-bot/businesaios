@@ -7,11 +7,11 @@ from scripts.ci import targeted_domain_ci as targeted
 from scripts.ci.config import project_shape_config
 from scripts.ci.step_project_shape import run as assert_project_shape
 
-
 COMMERCIAL_JOURNEY_FILES = (
     "tests/integration/api/test_phase18_commercial_ingress_journey.py",
     "tests/integration/api/test_phase18_commercial_context_journey.py",
     "tests/integration/api/test_phase18_commercial_order_journey.py",
+    "tests/integration/api/test_phase18_commercial_offering_order_journey.py",
     "tests/integration/api/test_phase18_commercial_checkout_journey.py",
     "tests/integration/api/test_phase18_commercial_owner_http.py",
     "tests/integration/api/test_phase18_commercial_settlement_journey.py",

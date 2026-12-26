@@ -124,3 +124,19 @@ def test_refund_reference_never_escapes_merchant_endpoint(monkeypatch, id_):
     monkeypatch.setattr(merchant, "http_json", Mock(side_effect=AssertionError("network forbidden")))
     with pytest.raises(ValueError, match="refund_id_invalid"):
         merchant.fetch_merchant_refund(id_)
+
+
+def test_changed_bound_merchant_blocks_all_sealed_commercial_calls_before_network(monkeypatch):
+    monkeypatch.setattr(merchant, "resolve_credentials",
+                        lambda: ("different-shop", "secret-test", "https://api.yookassa.ru"))
+    monkeypatch.setattr(merchant, "env_str", lambda key, default="": "https://shop.example/return")
+    network = Mock(side_effect=AssertionError("network forbidden"))
+    monkeypatch.setattr(merchant, "http_json", network)
+    with pytest.raises(RuntimeError, match="credentials_or_origin_invalid"):
+        merchant.create_merchant_payment(amount_minor=100, currency="RUB", customer_id="customer",
+            description="Product", idempotency_key="once", metadata={}, expected_merchant_id="original-shop")
+    with pytest.raises(RuntimeError, match="credentials_or_origin_invalid"):
+        merchant.fetch_merchant_payment("payment-1", expected_merchant_id="original-shop")
+    with pytest.raises(RuntimeError, match="credentials_or_origin_invalid"):
+        merchant.fetch_merchant_refund("refund-1", expected_merchant_id="original-shop")
+    network.assert_not_called()

@@ -143,86 +143,33 @@ def candidates(b: Brief) -> list[Creative]:
     )
     kind = _kind(b)
     if kind == "consultation":
-        vs = [
-            _cand(
-                b,
-                "trust",
-                off,
-                f"{details}. Доступно время: {when}. Можно спокойно посмотреть формат встречи и записаться онлайн.",
-                f"{mins} минут · {biz}",
-            ),
-            _cand(
-                b,
-                "expert",
-                f"Встреча с {biz}",
-                f"{off}. {details}. Ближайшее свободное время — {when}.",
-                "Выберите удобное время без переписки",
-            ),
-            _cand(b, "concise", f"Свободное время: {off}", f"{when}, {mins} минут. Запись онлайн.", biz),
+        variants = [
+            ("trust", off, f"{details}. Доступно время: {when}. Можно спокойно посмотреть формат встречи и записаться онлайн.", f"{mins} минут · {biz}"),
+            ("expert", f"Встреча с {biz}", f"{off}. {details}. Ближайшее свободное время — {when}.", "Выберите удобное время без переписки"),
+            ("concise", f"Свободное время: {off}", f"{when}, {mins} минут. Запись онлайн.", biz),
         ]
     elif kind == "local_service":
-        vs = [
-            _cand(
-                b,
-                "availability",
-                f"Свободное время: {off}",
-                f"{biz}. {details}. Можно записаться на {when}. Откройте карточку и подтвердите время.",
-                f"{mins} минут · запись онлайн",
-            ),
-            _cand(
-                b,
-                "service",
-                off,
-                f"{details}. Доступное время: {when}. Запишитесь напрямую без звонков и ожидания ответа.",
-                biz,
-            ),
-            _cand(
-                b,
-                "concise",
-                f"{off} · {when}",
-                f"Свободное время у {biz}. Нажмите, чтобы записаться.",
-                f"Продолжительность: {mins} минут",
-            ),
+        variants = [
+            ("availability", f"Свободное время: {off}", f"{biz}. {details}. Можно записаться на {when}. Откройте карточку и подтвердите время.", f"{mins} минут · запись онлайн"),
+            ("service", off, f"{details}. Доступно время: {when}. Запишитесь напрямую без звонков и ожидания ответа.", biz),
+            ("concise", f"{off} · {when}", f"Свободное время у {biz}. Нажмите, чтобы записаться.", f"Продолжительность: {mins} минут"),
         ]
     else:
-        vs = [
-            _cand(
-                b,
-                "direct",
-                off,
-                f"{details}. Свободное время: {when}. Посмотрите подробности и запишитесь онлайн.",
-                f"{mins} минут · {biz}",
-            ),
-            _cand(
-                b,
-                "business",
-                f"Предложение от {biz}",
-                f"{off}. {details}. Доступно: {when}.",
-                "Прямая запись без лишней переписки",
-            ),
-            _cand(b, "concise", f"Свободно: {off}", f"{when}, {mins} минут. Записаться онлайн.", biz),
+        variants = [
+            ("direct", off, f"{details}. Свободное время: {when}. Посмотрите подробности и запишитесь онлайн.", f"{mins} минут · {biz}"),
+            ("business", f"Предложение от {biz}", f"{off}. {details}. Доступно: {when}.", "Прямая запись без лишней переписки"),
+            ("concise", f"Свободно: {off}", f"{when}, {mins} минут. Записаться онлайн.", biz),
         ]
+    vs = [_cand(b, *v) for v in variants]
     safe = [c for c in vs if validate(c)[0]]
     if safe:
         return safe
-    fb = _cand(
-        b,
-        "fallback",
-        _compact(b.offering_title, 60) or "Запись на услугу",
-        f"Доступно время: {b.local_start}. Посмотрите подробности и запишитесь на удобное время.",
-        f"{mins} минут · запись онлайн",
-    )
-    if validate(fb)[0]:
-        return [fb]
-    return [
-        _cand(
-            b,
-            "fixed_safe_fallback",
-            "Запись на услугу",
-            f"Доступно время: {when}. Посмотрите подробности и запишитесь онлайн.",
-            f"Продолжительность: {mins} минут",
-        )
-    ]
+    fallback, fixed = (_cand(b, *v) for v in (
+        ("fallback", _compact(b.offering_title, 60) or "Запись на услугу",
+         f"Доступно время: {b.local_start}. Посмотрите подробности и запишитесь на удобное время.", f"{mins} минут · запись онлайн"),
+        ("fixed_safe_fallback", "Запись на услугу", f"Доступно время: {when}. Посмотрите подробности и запишитесь онлайн.", f"Продолжительность: {mins} минут"),
+    ))
+    return [fallback if validate(fallback)[0] else fixed]
 
 
 def _score(c: Creative) -> float:
@@ -501,6 +448,7 @@ def _attributed_money(money, touches):
         out[hit["id"]] = {**hit, "outcome_id": hit["id"], "model": "first_touch", "reason": status, "attribution_status": status,
             "campaign_id": touch["campaign_id"] if direct else None, "channel": touch["channel"] if direct else "unattributed",
             "source_campaign_id": touch["campaign_id"] if touch else None, "advertised_offering_id": touch["offering_id"] if touch else None,
+            "advertised_scope": touch["commercial_scope"] if touch else None, "source_channel": touch["channel"] if touch else None,
             "touch_at_ms": touch["at_ms"] if touch else None}
     return out
 
@@ -511,6 +459,34 @@ def attribution_by_outcome(admin_rows: list[Row], booking_rows: list[Row], **sco
 
 def attribute_outcome(admin_rows: list[Row], booking_rows: list[Row], outcome_id: str, **scope) -> dict[str, Any] | None:
     return attribution_by_outcome(admin_rows, booking_rows, **scope).get(outcome_id)
+
+
+def first_party_sales_report(admin_rows, booking_rows, **scope):
+    """First-party cohort only; owner-recorded money is not PSP proof or profit."""
+    touches = _touches(booking_rows, **scope)
+    money = _attributed_money(_all_outcomes(admin_rows, booking_rows, **scope), touches)
+    groups, cohort = {}, {}
+    for hit in money.values():
+        key = (hit["direction_id"], hit["offering_id"], hit["currency"], hit["attribution_status"],
+               hit["source_campaign_id"], hit["advertised_offering_id"], hit["source_channel"])
+        row = groups.setdefault(key, dict(zip(("direction_id", "offering_id", "currency", "status",
+            "source_campaign_id", "advertised_offering_id", "source_channel"), key, strict=False), captured_minor=0, refunded_minor=0))
+        row["captured_minor" if hit["type"] == "payment" else "refunded_minor"] += abs(hit["amount_minor"])
+    for t in touches:
+        row = cohort.setdefault(t["campaign_id"], {"opened": set(), "booked": set(), "paid": set()})
+        row["opened"].add(t["customer_id"])
+        if t["kind"] == "booked":
+            row["booked"].add(t["customer_id"])
+    for hit in money.values():
+        campaign = hit["campaign_id"]
+        if campaign in cohort and hit["type"] == "payment":
+            cohort[campaign]["paid"].add(hit["customer_id"])
+    return {"owner_recorded_only": True, "scope": "all_observed_history",
+            "money": [{**row, "net_recorded_minor": row["captured_minor"] - row["refunded_minor"]} for row in groups.values()],
+            "funnels": [{"promotion_id": pid, **{k: len(v) for k, v in row.items()},
+                         "opened_not_booked": len(row["opened"] - row["booked"]),
+                         "booked_without_recorded_payment": len(row["booked"] - row["paid"])} for pid, row in cohort.items()],
+            "external_conversion_sent": False, "profit_minor": None, "roas": None}
 
 
 def unit_economics(admin_rows: list[Row], booking_rows: list[Row], *, occurred_from: int, occurred_to: int,

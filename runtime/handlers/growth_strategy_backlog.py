@@ -66,7 +66,7 @@ def _render_backlog(backlog):
         score_text = f"{score.score:.0f}" if score else "-"
         lines.append(f"{index}) {hypothesis.title}  (score={score_text}, state={state})")
         lines.append(
-            f"   [{hypothesis.stage}/{hypothesis.channel}] metric={hypothesis.metric} horizon={hypothesis.horizon_days}d"
+            f"   [{hypothesis.stage}/{('канал не выбран' if hypothesis.action_hints.get('channel_selection_required') else hypothesis.channel)}] metric={hypothesis.metric} horizon={hypothesis.horizon_days}d"
         )
         lines.append(f"   id={hypothesis.hypothesis_id}")
         if str(state) in {"accepted", "rejected", "archived"}:  # already decided: no repeat buttons

@@ -13,13 +13,10 @@ from storage.migration_registry import MigrationRegistry, default_storage_migrat
 from storage.postgres_session import PostgresSessionFactory
 from storage.sqlite_fallback import SqliteSessionFactory
 from storage.tenant_partitioning import build_partition_key, normalize_storage_tenant_id
+from shared.types import utc_now as utc_now
 
 
 CANON_STORAGE_AUDIT_STORE = True
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _utc_sortable_iso(value: datetime) -> str:

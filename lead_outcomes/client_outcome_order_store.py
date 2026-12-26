@@ -388,6 +388,8 @@ class OrderStore(BaseRegistry):
         self._project(order=current, specialization=specialization)
         target = OrderLifecycleStatus(lifecycle_status)
         previous = self._envelope(order=current, specialization=specialization, migration=migration)
+        if current.order_kind == "commercial_offering" and target is OrderLifecycleStatus.FULFILLED:
+            raise ValueError("offering_fulfilment_authority_unconfigured")
         if current.order_kind == "commercial_program" and target is OrderLifecycleStatus.FULFILLED:
             if fulfilment_evidence is None:
                 raise ValueError("commercial_order_fulfilment_evidence_required")

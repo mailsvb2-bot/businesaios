@@ -16,10 +16,6 @@ CANON_SAFETY_POLICY_MANIFESTS = True
 _POLICY_MANIFEST_SCHEMA_VERSION = 2
 
 
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
 @dataclass(frozen=True)
 class PolicyManifest:
     tenant_id: str
@@ -27,7 +23,7 @@ class PolicyManifest:
     policy_payload: Mapping[str, Any]
     fingerprint: str
     signature: str
-    issued_at: str = field(default_factory=lambda: _utc_now().isoformat())
+    issued_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     version_id: str = ''
     source: str = 'tenant_config'
     key_id: str = ''
@@ -59,7 +55,7 @@ class PolicyManifestSigner:
         normalized = _normalize(policy_payload)
         fingerprint = _fingerprint(normalized)
         version_id = '' if version is None else str(version.version_id)
-        issued_at = _utc_now().isoformat()
+        issued_at = datetime.now(UTC).isoformat()
         signature = self.sign(
             tenant_id=tenant_id,
             policy_scope=policy_scope,

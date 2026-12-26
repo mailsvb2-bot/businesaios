@@ -3,19 +3,16 @@ from __future__ import annotations
 from calendar import monthrange
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
 from core.tenancy.normalization import require_tenant_id
+from shared.types import utc_now as utc_now
 
 CANON_BILLING_COMMERCIAL_CYCLE_CONTRACT = True
 
 _SUPPORTED_CYCLE_INTERVALS = frozenset({"weekly", "monthly", "yearly"})
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def require_aware_datetime(name: str, value: datetime) -> datetime:

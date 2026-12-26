@@ -10,6 +10,8 @@ from typing import Any
 
 from application.commerce.phase18_commercial_order import (
     _KIND,
+    COMMERCIAL_ORDER_KINDS,
+    OFFERING_ORDER_KIND,
     _required,
     bound_fulfilment_receipt,
     bound_order_invoice,
@@ -18,7 +20,7 @@ from application.commerce.phase18_commercial_order import (
 CANON_PHASE18_PAID_PROGRAM_ACCESS_PROJECTION = True
 
 
-def _checkout_payment_proof(invoices, saved, *, tenant_id, business_id, order_id, invoice_id, amount_minor, currency):
+def _checkout_payment_proof(invoices, saved, *, tenant_id, business_id, order_id, invoice_id, amount_minor, currency, include_credited=True, require_live_merchant=False):
     if saved is None:
         return None
     if (saved.tenant_id, saved.business_id, saved.order_id, saved.invoice_id, saved.amount_minor, saved.currency) != (
@@ -27,7 +29,7 @@ def _checkout_payment_proof(invoices, saved, *, tenant_id, business_id, order_id
         raise RuntimeError("commercial_checkout_invoice_provenance_invalid")
     return invoices.verified_commercial_payment_proof(
         tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
-        provider_name=saved.provider_name, external_reference=saved.external_reference)
+        provider_name=saved.provider_name, external_reference=saved.external_reference, include_credited=include_credited, require_live_merchant=require_live_merchant)
 
 
 def customer_order_page(purchases, checkout, paid_access, *, tenant_id, business_id, customer_id, page, size):
@@ -35,7 +37,7 @@ def customer_order_page(purchases, checkout, paid_access, *, tenant_id, business
     scope = dict(tenant_id=tenant_id, business_id=business_id)
     matches = []
     for order in purchases.orders.list_for_business(**scope):
-        if order.order_kind != _KIND:
+        if order.order_kind not in COMMERCIAL_ORDER_KINDS:
             continue
         order, link = purchases._read(**scope, order_id=order.order_id)
         if link["customer_id"] == customer_id:
@@ -49,14 +51,17 @@ def customer_order_page(purchases, checkout, paid_access, *, tenant_id, business
         invoice = bound_order_invoice(purchases.invoices, order, link)
         _, verified, eligible, _, _ = commercial_payment_projection(
             invoices=purchases.invoices, checkouts=checkout, paid_access=paid_access, order=order, invoice=invoice)
-        program = purchases.programs.get(**scope, program_id=link["program_id"])
-        result.append(dict(title=program["title"], amount_minor=invoice.total_minor, currency=invoice.currency,
+        title = link["offering_title"] if order.order_kind == OFFERING_ORDER_KIND else purchases.programs.get(**scope, program_id=link["program_id"])["title"]
+        result.append(dict(title=title, amount_minor=invoice.total_minor, currency=invoice.currency,
                            invoice_status=invoice.status.value, order_status=order.lifecycle_status.value,
-                           verified=verified, eligible=eligible))
+                           verified=verified, eligible=eligible,
+                           **({"checkout_supported": False} if order.order_kind == OFFERING_ORDER_KIND else {})))
     return result, pages
 
 
 def commercial_payment_projection(*, invoices, checkouts, paid_access, order, invoice):
+    if order.order_kind == OFFERING_ORDER_KIND:
+        return False, False, False, "offering_payment_and_fulfilment_authority_unconfigured", None
     scope = dict(tenant_id=order.tenant_id, business_id=order.business_id, order_id=order.order_id)
     saved = checkouts._saved(**scope) if checkouts is not None else None
     proof = _checkout_payment_proof(invoices, saved, **scope, invoice_id=invoice.invoice_id,
@@ -64,7 +69,12 @@ def commercial_payment_projection(*, invoices, checkouts, paid_access, order, in
     verified = proof is not None
     eligible, reason = False, "payment_authority_unconfigured" if paid_access is None else "psp_not_verified"
     if verified and paid_access is not None:
-        ready = paid_access.order_readiness(**scope)
+        try:
+            ready = paid_access.order_readiness(**scope)
+        except ValueError as exc:
+            if str(exc) != "commercial_yookassa_live_merchant_required":
+                raise
+            return saved is not None, verified, False, str(exc), proof[1] if proof else None
         if (ready.order_id, ready.invoice_id) != (order.order_id, invoice.invoice_id):
             raise RuntimeError("commercial_order_payment_readiness_scope_mismatch")
         eligible, reason = ready.eligible is True and ready.invoice_paid is True and ready.external_payment_verified is True, ready.reason
@@ -81,7 +91,8 @@ class CanonicalPaidProgramAccess:
             raise TypeError("commercial_reversal_authority_required")
         if not callable(getattr(checkouts, "_saved", None)):
             raise TypeError("commercial_durable_checkout_owner_required")
-        if not callable(getattr(purchases.invoices, "has_verified_commercial_settlement", None)):
+        if not all(callable(getattr(purchases.invoices, name, None)) for name in (
+                "has_verified_commercial_settlement", "verified_commercial_payment_proof")):
             raise TypeError("commercial_invoice_evidence_owner_required")
         self._purchases = purchases
         self._checkouts = checkouts
@@ -93,7 +104,7 @@ class CanonicalPaidProgramAccess:
     ) -> bool:
         scope = dict(tenant_id=tenant_id, business_id=business_id, order_id=order_id)
         return _checkout_payment_proof(self._purchases.invoices, self._checkouts._saved(**scope),
-                                  **scope, invoice_id=invoice_id, amount_minor=amount_minor, currency=currency) is not None
+                                  **scope, invoice_id=invoice_id, amount_minor=amount_minor, currency=currency, include_credited=False) is not None
 
     def order_readiness(self, *, tenant_id: str, business_id: str, order_id: str):
         """Use the same payment and reversal authorities for every order consumer."""
@@ -109,10 +120,9 @@ class CanonicalPaidProgramAccess:
         order, link = self._purchases._read(**scope)
         saved = self._checkouts._saved(**scope)
         ready = self.order_readiness(**scope)
-        payment = self._purchases.invoices.verified_commercial_payment_id(
-            tenant_id=tenant_id, business_id=business_id, invoice_id=ready.invoice_id,
-            provider_name=saved.provider_name, external_reference=saved.external_reference,
-        ) if saved is not None and ready.external_payment_verified else None
+        payment_proof = _checkout_payment_proof(self._purchases.invoices, saved, **scope, invoice_id=ready.invoice_id,
+                                               amount_minor=link["amount_minor"], currency=link["currency"], require_live_merchant=True)
+        payment = payment_proof[0] if payment_proof else None
         receipt = link.get("fulfilment_evidence") or {}
         outcome = bound_fulfilment_receipt(
             self._purchases.programs, receipt, **scope, invoice_id=ready.invoice_id,
@@ -163,7 +173,7 @@ class CanonicalPaidProgramAccess:
         _, link = self._purchases._read(
             tenant_id=tenant_id, business_id=business_id, order_id=order_id,
         )
-        if link["program_id"] != program_id or link["customer_id"] != customer_id:
+        if link.get("program_id") != program_id or link["customer_id"] != customer_id:
             return False
         return self.order_readiness(
             tenant_id=tenant_id, business_id=business_id, order_id=order_id,
@@ -184,7 +194,7 @@ class CanonicalPaidProgramAccess:
             return False
         order_scope = dict(scope, order_id=order_id)
         order, link = self._purchases._read(**order_scope)
-        if (link["program_id"] != program_id or link["customer_id"] != enrollment["customer_id"]):
+        if (link.get("program_id") != program_id or link["customer_id"] != enrollment["customer_id"]):
             raise RuntimeError("commercial_completion_order_binding_invalid")
         if not self.order_readiness(**order_scope).eligible:
             return False

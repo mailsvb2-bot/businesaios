@@ -1,21 +1,17 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from collections.abc import Mapping
 
-from execution.autonomy_tiers import normalize_autonomy_tier
-from execution.action_capability_matrix import get_action_capability
 from execution.action_budget_engine import ActionBudgetEngine
-
+from execution.action_capability_matrix import get_action_capability
+from execution.autonomy_tiers import normalize_autonomy_tier
+from shared.numbers import legacy_float as _safe_float
+from shared.numbers import legacy_int as _safe_int
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_HEADLESS_BLAST_RADIUS_GUARD = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _safe_list(value: object) -> list[Any]:
@@ -24,20 +20,6 @@ def _safe_list(value: object) -> list[Any]:
     if isinstance(value, tuple):
         return list(value)
     return []
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
 
 
 _TIER_DEFAULTS: dict[str, dict[str, float | int]] = {

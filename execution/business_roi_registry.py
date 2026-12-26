@@ -1,21 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Mapping
+
+from shared.numbers import legacy_float as _safe_float
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_BUSINESS_ROI_REGISTRY = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
 
 
 @dataclass(frozen=True, slots=True)

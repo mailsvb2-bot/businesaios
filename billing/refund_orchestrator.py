@@ -185,6 +185,29 @@ class _RefundEventSpineProjection:
         return event_id
 
 
+def read_commercial_refund_records(event_store, *, tenant_id, business_id, invoice_id, provider_name, currency):
+    """Read only scoped immutable refund references; a record is not provider success."""
+    refs, seen_ids = {}, set()
+    for event in event_store.iter_events(tenant_id=tenant_id, start_ms=0, event_type=REFUND_CREATED):
+        row = event.get("payload") or {}
+        if row.get("invoice_id") != invoice_id or row.get("business_id") != business_id:
+            continue
+        ref, amount, refund_id = row.get("external_reference"), row.get("amount_minor"), row.get("refund_id")
+        if (event.get("tenant_id") != tenant_id or event.get("source") != "billing.refund_orchestrator"
+                or row.get("schema_version") != 1 or row.get("provider_name") != provider_name or row.get("currency") != currency
+                or not isinstance(ref, str) or not 0 < len(ref) <= 256 or not isinstance(refund_id, str) or not refund_id
+                or type(amount) is not int or amount <= 0 or ref in refs or len(refs) >= 100
+                or event.get("event_id") in seen_ids
+                or type(event.get("timestamp_ms")) is not int or not 0 < event["timestamp_ms"] <= int(utc_now().timestamp() * 1000)
+                or row.get("recorded_at_ms") != event["timestamp_ms"]
+                or event.get("event_id") != _RefundEventSpineProjection._event_id(
+                    tenant_id=tenant_id, business_id=business_id, refund_id=refund_id)):
+            raise RuntimeError("commercial_refund_record_conflict")
+        seen_ids.add(event["event_id"])
+        refs[ref] = (amount, event["event_id"])
+    return refs
+
+
 class RefundOrchestrator:
     def __init__(
         self,

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from application.business_autonomy.provider_admin_contract import ProviderDefinition
@@ -39,6 +39,7 @@ class ProviderInboundWebhookService:
     operational_responder: object | None = None
     # Optional: (tenant_id, business_id, provider_key, subject, text) -> verified promotion fact | None
     promotion_touch_hook: object | None = None
+    scope_guard: Callable[[], bool] | None = None
 
     def ingest(
         self,
@@ -83,10 +84,12 @@ class ProviderInboundWebhookService:
             return self._reject(provider, tenant_id, business_id, effective_event_key, effective_topic,
                                 'recipient_missing', 'webhook_recipient', 'inbound message has no verified reply recipient',
                                 {'reason': str(exc)})
-        if any(route.get('program_private_account') for route in routes):
+        if any(route.get('program_private_account') or (provider.messaging_channel in {'line', 'slack', 'viber', 'instagram', 'messenger'} and route.get('sales_account')) for route in routes):
             observed, account = self.webhook_runtime.native_program_account(provider=provider, tenant_id=tenant_id, business_id=business_id, headers=headers, body=body)
             for route in routes:
                 route['program_private_account'] = account if observed and route.get('program_private_account') == observed else ""
+                if not observed:
+                    route['sales_account'] = ''
         first_route = routes[0]
         route_event_key = str(first_route['event_key'])
         effective_event_key = (
@@ -130,17 +133,22 @@ class ProviderInboundWebhookService:
     ) -> ProviderWebhookIngressResult:
         payload_digest = str(route.get('payload_digest') or '').strip()
         event_key = str(event_key or '').strip() or f'{provider.provider_key}:{payload_digest[:24]}'
+        if self.scope_guard is not None and not self.scope_guard():
+            return self._reject(provider, tenant_id, business_id, event_key, topic, 'recipient_not_bound', 'webhook_recipient', 'provider activation changed', {})
         decision = self.replay_guard.reserve_event(provider=provider, tenant_id=tenant_id, business_id=business_id, event_key=event_key, payload_digest=payload_digest, topic=topic, owner_id=owner_id)
         status = 'accepted' if decision.accepted else 'replayed'
         refs = self.audit_recorder.record_webhook_event(tenant_id=tenant_id, business_id=business_id, provider_key=provider.provider_key, event_key=event_key, status=status, accepted=decision.accepted, metadata={'topic': topic, 'resolution': decision.resolution, 'scope_hash': decision.metadata.get('scope_hash')})
         export_refs = self.export_bridge.export_runtime_event(tenant_id=str(tenant_id), business_id=str(business_id), provider_key=provider.provider_key, event_kind='webhook', payload={'status': status, 'accepted': decision.accepted, 'topic': topic})
         self.observability.record_webhook(tenant_id=str(tenant_id), provider_key=provider.provider_key, status=status, accepted=decision.accepted, topic=topic)
         incident = None if decision.accepted else self.incident_registry.append({'tenant_id': str(tenant_id), 'business_id': str(business_id), 'provider_key': provider.provider_key, 'kind': 'webhook', 'status': status, 'severity': 'minor', 'category': 'webhook_replay', 'message': 'replayed webhook ignored', 'metadata': {'topic': topic, 'scope_hash': decision.metadata.get('scope_hash')}})
-        account = str(route.get('sales_account') or route.get('program_private_account') or '')  # verified against provider credentials above
-        if provider.provider_key == 'telegram_bot':
+        incoming = route.get('messaging_ingress') or {}
+        private_command = provider.messaging_channel in {'line', 'slack', 'viber', 'instagram', 'messenger'} and str(incoming.get('text') or '').lstrip().startswith('/')
+        account = str(route.get('program_private_account') or ('' if private_command else route.get('sales_account')) or '')
+        if provider.provider_key == 'telegram_bot' and incoming.get('chat_id') == incoming.get('user_id'):
             token = self.webhook_runtime._read_secret(tenant_id=tenant_id, connector_id=provider.connector_id, business_id=business_id, secret_name=f'{provider.connector_id}.bot_token') or ''
             bot_id, sep, secret = token.partition(':')
             account = bot_id if sep and secret and bot_id.isascii() and bot_id.isdecimal() else ''
+        commercial_allowed = self.scope_guard is None or bool(account)
         handoff = build_provider_webhook_inbound_handoff(tenant_id=tenant_id, business_id=business_id, provider_key=provider.provider_key, messaging_ingress=route.get('messaging_ingress'), route_metadata=route, verified_provider_account_id=account)
         customer_result = {}
         if decision.accepted and self.customer_registry is not None and handoff:
@@ -207,7 +215,9 @@ class ProviderInboundWebhookService:
         # and Message records, before the only authorized inbound DecisionCore
         # gateway runs. A partial failure cannot acknowledge the webhook.
         commercial_receipt = {}
-        if (decision.accepted and self.lead_registry is not None
+        if self.scope_guard is not None and not self.scope_guard():
+            raise RuntimeError('provider_activation_changed_after_ingress')
+        if (decision.accepted and commercial_allowed and self.lead_registry is not None
                 and self.customer_registry is not None
                 and self.conversation_registry is not None
                 and self.message_registry is not None
@@ -235,7 +245,7 @@ class ProviderInboundWebhookService:
             }
             handoff = {**handoff, "inbound_message": inbound}
         promotion = None
-        if decision.accepted and handoff and callable(self.promotion_touch_hook):
+        if decision.accepted and handoff and commercial_allowed and callable(self.promotion_touch_hook):
             pin = dict(handoff.get('inbound_message') or {})
             try:
                 promotion = self.promotion_touch_hook(str(tenant_id), str(business_id), provider.provider_key,
@@ -244,7 +254,9 @@ class ProviderInboundWebhookService:
             except Exception as exc:  # attribution must never break inbound
                 promotion = {'error': exc.__class__.__name__}
         inbound_result = {}
-        if decision.accepted and self.inbound_processor is not None and handoff:
+        if decision.accepted and handoff and not commercial_allowed:
+            inbound_result = {'accepted': False, 'status': 'private_commercial_scope_unverified'}
+        elif decision.accepted and self.inbound_processor is not None and handoff:
             inbound = dict(handoff.get("inbound_message") or {})
             with verified_inbound_reply_scope(
                 tenant_id=str(tenant_id), channel=str(inbound.get("channel") or ""),
@@ -255,7 +267,7 @@ class ProviderInboundWebhookService:
                 inbound_result = self.inbound_processor.process(handoff=handoff)
         if decision.accepted and (not handoff or inbound_result):
             self.complete(provider=provider, tenant_id=tenant_id, business_id=business_id, event_key=event_key, payload_digest=payload_digest, owner_id=decision.owner_id, topic=topic)
-        ack_required = (provider.provider_key == 'vk_messaging' and str(topic or '') == 'message_event') or (provider.provider_key == 'max_messaging' and str(topic or '') == 'message_callback' and max_native_buttons_enabled())
+        ack_required = commercial_allowed and ((provider.provider_key == 'vk_messaging' and str(topic or '') == 'message_event') or (provider.provider_key == 'max_messaging' and str(topic or '') == 'message_callback' and max_native_buttons_enabled()))
         ack_eligible = bool(handoff) and (bool(inbound_result) or decision.resolution == 'replay_completed')
         if ack_required and not ack_eligible:
             provider_ack = {'required': True, 'ok': False, 'reason': 'inbound_processing_incomplete'}

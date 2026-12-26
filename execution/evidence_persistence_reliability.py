@@ -2,23 +2,17 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from collections.abc import Mapping
 
+from application.effects.effect_outcome_vocabulary import outcome_is_verified
 from reliability.execution_checkpoint_store import ExecutionCheckpoint
 from reliability.idempotency_contract import IdempotencyKey, IdempotencyResolution
 from reliability.outbox_store import OutboxMessage, canonical_payload_digest
-
-from application.effects.effect_outcome_vocabulary import outcome_is_verified
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_EVIDENCE_PERSISTENCE_RELIABILITY = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _text(value: object) -> str:

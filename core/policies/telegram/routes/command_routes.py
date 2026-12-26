@@ -212,8 +212,8 @@ def handle_free_text(ctx: TelegramCtx, *, user_id: str, msg: str, rerun) -> Prop
         session = getattr(ctx.state, "session", None) or {}
         account = str(session.get("verified_provider_account_id") or "")
         channel = session.get("channel")
-        coordinate = {"channel": channel} if channel in {"vk", "max"} else {}
-        if channel in {"telegram", "vk", "max"} and account.isascii() and account.isdecimal():
+        coordinate = {"channel": channel} if channel and channel != "telegram" else {}
+        if account and (channel not in {"telegram", "vk", "max"} or (account.isascii() and account.isdecimal())):
             coordinate.update(provider_account_id=account, chat_id=str(session.get("chat_id") or ""))
         return propose("sales_pipeline@v1", {
             "user_id": user_id, "op": "inbound",
