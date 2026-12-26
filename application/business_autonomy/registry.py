@@ -14,6 +14,7 @@ from application.business_autonomy.contracts import (
 )
 from application.business_autonomy.protocol import ExternalBusinessAdapter
 from application.ontology import EventFactLifecycleWriter, read_event_fact_rows, require_event_fact_time_ms
+from application.ontology.event_fact_lifecycle import unique_initial_creation
 from reliability.idempotency_contract import IdempotencyStore
 
 
@@ -143,12 +144,7 @@ class AgentIdentityProjector:
         )
         if not facts:
             raise AgentIdentityNotFound(f"agent identity not found: {agent_id}")
-        created_rows = [row for row in facts if row["fact_type"] == AGENT_REGISTERED]
-        if len(created_rows) != 1 or facts[0] is not created_rows[0]:
-            raise AgentIdentityHistoryInvariantViolation(
-                "agent identity history must begin with exactly one registration"
-            )
-        created = created_rows[0]
+        created = unique_initial_creation(facts, AGENT_REGISTERED, violation=AgentIdentityHistoryInvariantViolation("agent identity history must begin with exactly one registration"))
         identity = self._identity_from_create(
             tenant_id=str(tenant_id),
             business_id=str(business_id),

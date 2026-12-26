@@ -5,7 +5,9 @@ from typing import Any
 
 from contracts.action_budget import ADMIN_ANALYTICS_ROUTES
 from core.admin import read_model
+from core.admin import roles_read_model as rr
 from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
+from runtime.execution.context import current_execution_business_id
 from runtime.handler_impl.core.payloads import optional_dict, optional_str, require_mapping, required_str
 from runtime.handlers.delivery_contract import delivery_kwargs
 from runtime.tenancy import normalize_tenant_id
@@ -236,6 +238,46 @@ def member_businesses(event_store, *, tenant_id: str, actor: str) -> dict[str, s
                               active=dict(active_businesses(event_store, tenant_id=tenant_id)))
 
 
+def _viewer_id(body) -> int:
+    raw = str(body.get("user_id") or "")
+    return int(raw) if raw.isdigit() and len(raw) <= 19 else 0
+
+
+def _actor_permits(body: dict, *, event_store, tenant_id: str, permission: str, strict_business=False) -> bool:
+    """Re-check a signed request against durable roles; ignore client UX roles."""
+    from core.users.roles import permissions_for
+    actor, requested = str(body.get("user_id") or "").strip(), str(body.get("business_id") or "").strip()
+    if not actor or not tenant_id or (requested and current_execution_business_id() not in ("", None, requested)):
+        return False
+    try:
+        roles = rr.roles_for_user(event_store, tenant_id=tenant_id, user_id=actor, business_id=str(current_execution_business_id() or requested), strict_business=strict_business)
+        return permission in permissions_for(is_platform_admin=rr.platform_admin(actor), roles=roles)
+    except (AttributeError, TypeError, ValueError, RuntimeError, OSError):
+        return False
+
+
+def _bind_publication_business(body, event_store, tenant_id, *, explicit=False, permission="business_manage"):
+    bound, requested = current_execution_business_id(), str(body.get("business_id") or "").strip()
+    scope = bound or requested
+    if explicit and not scope:
+        from application.organization.projector import OrganizationProjector
+
+        if OrganizationProjector(event_store).business_ids(tenant_id=tenant_id):
+            return False
+    if (bound and requested and bound != requested
+            or not _actor_permits(body, event_store=event_store, tenant_id=tenant_id, permission=permission, strict_business=explicit)
+            or scope and scope not in member_businesses(event_store, tenant_id=tenant_id, actor=required_str(body, "user_id"))):
+        return False
+    body["business_id"] = scope
+    return True
+
+
+def catalog_payment_identity(facts, offering, *, scope):
+    from application.business_flows import catalog
+
+    return catalog.offering_identity(catalog.replay(facts), offering) if scope else {}
+
+
 def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op, arg, send):
     """D1: canonical LeadRegistry work (take/assign/note/stage/next contact) after DecisionCore.
 
@@ -246,7 +288,6 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
 
     from application.lead.registry import LeadRegistry, parse_lead_work
     from config.env_flags import env_bool
-    from core.admin import roles_read_model as rr
     from reliability.idempotency_store import JsonlIdempotencyStore
 
     tenant_id, actor = required_str(body, "tenant_id"), required_str(body, "user_id")
@@ -474,7 +515,6 @@ def _external_products(done, op, arg, facts_, *, tenant_id, body, now_ms, vault=
     from datetime import UTC, datetime
 
     from application.business_flows import external_products as xp
-    from runtime.execution.context import current_execution_business_id
     from runtime.integration.external_product_secrets import resolve_secret_ref
 
     business_id = current_execution_business_id()
@@ -588,7 +628,6 @@ def customer_program_reply(body, op, arg, env, *, event_store, idempotency_path,
     from application.business_flows.cockpit import markup
     from application.organization.registry import active_businesses
     from config.env_flags import env_bool
-    from runtime.execution.context import current_execution_business_id
     from runtime.handler_impl.domains.business_catalog_ops import _program_completion_registry
 
     scope = str(body.get("business_id") or "")

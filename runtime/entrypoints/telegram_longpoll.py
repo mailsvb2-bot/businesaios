@@ -172,7 +172,7 @@ def _world_state_from_update(
             "onboarding_url": validated_onboarding_url(env_str("CLIENT_ONBOARDING_URL", "")),
         }
     product = dict(state.product or {})
-    managed = parse_managed_bot_update(update)
+    managed = parse_managed_bot_update(update) if customer_route is None else None
     meta["operator_flags"] = {}
     if managed is None and customer_route is None:
         product = _operator_product_binding(product)
@@ -191,8 +191,9 @@ def _world_state_from_update(
     elif customer_route is not None:  # update from a tenant's own bot (customer side)
         bot = {"bot_id": customer_route.external_bot_id, "username": customer_route.username,
                "request_id": customer_route.request_id, "tenant_id": customer_route.tenant_id,
-               "business": dict(customer_route.business)}  # fmt: skip
+               "business": dict(customer_route.business), "business_id": customer_route.business_id}  # fmt: skip
         session = {**session, "source": CUSTOMER_SOURCE, "customer_bot": bot}
+        product = {**product, "business_id": customer_route.business_id}
     return _copy_world_state(state, user=user, session=session, meta=meta,
                              timestamp_ms=timestamp_ms, product=product)
 

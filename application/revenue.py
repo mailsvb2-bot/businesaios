@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import time
 from dataclasses import replace
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter, read_event_fact_rows
+from application.ontology import EventFactLifecycleWriter, read_event_fact_rows, unique_initial_creation
+from application.ontology import nonnegative_event_fact_time_ms as _nonnegative_ms
 from core.finance.enums import RevenueLifecycleStatus
+from core.finance.money import fact_currency, positive_fact_decimal
 from core.finance.types import Revenue
 from reliability.idempotency_contract import IdempotencyStore
 
@@ -24,35 +26,6 @@ class RevenueNotFound(LookupError):
 
 class RevenueHistoryInvariantViolation(RuntimeError):
     pass
-
-
-def _amount(value: Decimal | str | int | float) -> Decimal:
-    try:
-        amount = Decimal(str(value))
-    except (InvalidOperation, ValueError) as exc:
-        raise ValueError("revenue amount is invalid") from exc
-    if not amount.is_finite() or amount <= 0:
-        raise ValueError("revenue amount must be positive and finite")
-    return amount.normalize()
-
-
-def _nonnegative_ms(value: object, field: str) -> int:
-    if isinstance(value, bool):
-        raise ValueError(f"{field} must be a non-negative integer")
-    try:
-        normalized = int(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{field} must be a non-negative integer") from exc
-    if normalized < 0:
-        raise ValueError(f"{field} must be a non-negative integer")
-    return normalized
-
-
-def _currency(value: str) -> str:
-    currency = str(value or "").strip().upper()
-    if len(currency) != 3 or not currency.isalpha():
-        raise ValueError("revenue currency must be a three-letter code")
-    return currency
 
 
 def _token(value: object, field: str, *, limit: int = 200) -> str:
@@ -91,17 +64,12 @@ class RevenueProjector:
         )
         if not facts:
             raise RevenueNotFound(f"revenue not found: {revenue_id}")
-        recognized_rows = [row for row in facts if row["fact_type"] == REVENUE_RECOGNIZED]
-        if len(recognized_rows) != 1 or facts[0] is not recognized_rows[0]:
-            raise RevenueHistoryInvariantViolation(
-                "revenue history must begin with exactly one recognized fact"
-            )
-        recognized = recognized_rows[0]
+        recognized = unique_initial_creation(facts, REVENUE_RECOGNIZED, violation=RevenueHistoryInvariantViolation("revenue history must begin with exactly one recognized fact"))
         payload = dict(recognized["payload"])
         _schema(payload)
         try:
-            amount = _amount(payload.get("amount", ""))
-            currency = _currency(str(payload.get("currency") or ""))
+            amount = positive_fact_decimal(payload.get("amount", ""), fact="revenue")
+            currency = fact_currency(str(payload.get("currency") or ""), fact="revenue")
             source_kind = _token(payload.get("source_kind"), "source_kind")
             source_id = _token(payload.get("source_id"), "source_id")
             recognized_at_ms = _nonnegative_ms(
@@ -229,8 +197,8 @@ class RevenueRegistry:
             revenue_id=revenue_id,
             tenant_id=tenant_id,
             business_id=business_id,
-            amount=_amount(amount),
-            currency=_currency(currency),
+            amount=positive_fact_decimal(amount, fact="revenue"),
+            currency=fact_currency(currency, fact="revenue"),
             source_kind=_token(source_kind, "source_kind"),
             source_id=_token(source_id, "source_id"),
             recognized_at_ms=_nonnegative_ms(recognized_at_ms, "recognized_at_ms"),

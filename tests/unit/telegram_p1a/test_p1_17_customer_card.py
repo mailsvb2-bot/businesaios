@@ -87,6 +87,11 @@ def test_app_renders_the_sales_block_only_when_the_api_provides_it():
 def test_scoped_owner_cockpit_never_exposes_other_business_sales(flow):
     from types import SimpleNamespace
 
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+
+    for business in ("b1", "b2"):
+        _open_business(flow, business)
+
     def run(user, business, index):
         env = SimpleNamespace(decision=SimpleNamespace(decision_id=f"d{index}", correlation_id=f"c{index}"))
         handle_sales_pipeline({"tenant_id": "t1", "user_id": user, "business_id": business,

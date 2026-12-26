@@ -37,9 +37,13 @@ def test_journey_attributes_promo_revenue() -> None:
         channel, booked = "vk", {"c1"}
 
     t = op_.journey_text(leads=3, slots={"s": s}, attendance={}, payments=[pay, other], camps={"x": C()}, reactivated=0)
-    assert "Лиды: 3 → записи: 1 → пришли: нет подтверждённых данных → оплатили: 2" in t
-    assert "Связано с источником: 50.00 RUB" in t and "Без подтверждённого источника: 10.00 RUB" in t
-    assert "vk — 50.00 RUB · оплативших: 1" in t
+    assert "Лиды: 3 → записи: 1 → пришли: нет подтверждённых данных → оплаты отмечены владельцем: 2" in t
+    assert "Связано с источником по точному продукту: нет точной связи" in t
+    assert "Без точной связи с источником: 60.00 RUB" in t
+    exact = op_.journey_text(leads=3, slots={"s": s}, attendance={}, payments=[pay, other], camps={"x": C()},
+                            reactivated=0, attributed_payments={"p": "vk"})
+    assert "Связано с источником по точному продукту: 50.00 RUB" in exact
+    assert "Без точной связи с источником: 10.00 RUB" in exact
 
 
 def test_ad_channels_never_claim_connected() -> None:

@@ -1,12 +1,18 @@
 from __future__ import annotations
 
-import time
 from dataclasses import replace
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter, read_event_fact_rows
+from application.ontology import (
+    EventFactLifecycleWriter,
+    clamp_event_fact_time_ms,
+    read_event_fact_rows,
+    unique_initial_creation,
+)
+from application.ontology import nonnegative_event_fact_time_ms as _nonnegative_ms
 from core.finance.enums import ExpenseCategory, ExpenseLifecycleStatus
+from core.finance.money import fact_currency, positive_fact_decimal
 from core.finance.types import Expense
 from reliability.idempotency_contract import IdempotencyStore
 
@@ -24,35 +30,6 @@ class ExpenseNotFound(LookupError):
 
 class ExpenseHistoryInvariantViolation(RuntimeError):
     pass
-
-
-def _amount(value: Decimal | str | int | float) -> Decimal:
-    try:
-        amount = Decimal(str(value))
-    except (InvalidOperation, ValueError) as exc:
-        raise ValueError("expense amount is invalid") from exc
-    if not amount.is_finite() or amount <= 0:
-        raise ValueError("expense amount must be positive and finite")
-    return amount.normalize()
-
-
-def _nonnegative_ms(value: object, field: str) -> int:
-    if isinstance(value, bool):
-        raise ValueError(f"{field} must be a non-negative integer")
-    try:
-        normalized = int(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{field} must be a non-negative integer") from exc
-    if normalized < 0:
-        raise ValueError(f"{field} must be a non-negative integer")
-    return normalized
-
-
-def _currency(value: str) -> str:
-    currency = str(value or "").strip().upper()
-    if len(currency) != 3 or not currency.isalpha():
-        raise ValueError("expense currency must be a three-letter code")
-    return currency
 
 
 def _category(value: ExpenseCategory | str) -> ExpenseCategory:
@@ -81,15 +58,12 @@ class ExpenseProjector:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, expense_id=expense_id)
         if not facts:
             raise ExpenseNotFound(f"expense not found: {expense_id}")
-        recorded_rows = [row for row in facts if row["fact_type"] == EXPENSE_RECORDED]
-        if len(recorded_rows) != 1 or facts[0] is not recorded_rows[0]:
-            raise ExpenseHistoryInvariantViolation("expense history must begin with exactly one recorded fact")
-        recorded = recorded_rows[0]
+        recorded = unique_initial_creation(facts, EXPENSE_RECORDED, violation=ExpenseHistoryInvariantViolation("expense history must begin with exactly one recorded fact"))
         payload = dict(recorded["payload"])
         _schema(payload)
         try:
-            amount = _amount(payload.get("amount", ""))
-            currency = _currency(str(payload.get("currency") or ""))
+            amount = positive_fact_decimal(payload.get("amount", ""), fact="expense")
+            currency = fact_currency(str(payload.get("currency") or ""), fact="expense")
             category = _category(str(payload.get("category") or ""))
             incurred_at_ms = _nonnegative_ms(payload.get("incurred_at_ms"), "incurred_at_ms")
         except (TypeError, ValueError) as exc:
@@ -138,9 +112,7 @@ class ExpenseRegistry:
             id_prefix="expense",
         )
 
-    @staticmethod
-    def _time(value: int | None = None) -> int:
-        return int(time.time() * 1000) if value is None else max(0, int(value))
+    _time = staticmethod(clamp_event_fact_time_ms)
 
     @staticmethod
     def _payload(expense: Expense) -> dict[str, object]:
@@ -187,8 +159,8 @@ class ExpenseRegistry:
             expense_id=expense_id,
             tenant_id=tenant_id,
             business_id=business_id,
-            amount=_amount(amount),
-            currency=_currency(currency),
+            amount=positive_fact_decimal(amount, fact="expense"),
+            currency=fact_currency(currency, fact="expense"),
             category=_category(category),
             incurred_at_ms=_nonnegative_ms(incurred_at_ms, "incurred_at_ms"),
             created_at_ms=when,

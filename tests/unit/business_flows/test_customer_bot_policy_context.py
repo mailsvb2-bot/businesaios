@@ -19,8 +19,8 @@ CAT = cg.replay([
     {"step": "offering_created", "offering_id": "o2", "format": "group", "title": "Архив", "description": "", "direction_id": None},
     {"step": "offering_archived", "offering_id": "o2"},
 ])  # fmt: skip
-ROUTE = gw.with_business([gw.Route("biz-7", "r1", "777", "yoga_bot", "vault:managed_bot.biz-7.r1", "5001")],
-                         gw.business_context(CAT, "Europe/Moscow"))[0]  # fmt: skip
+ROUTE = gw.Route("biz-7", "r1", "777", "yoga_bot", "vault:managed_bot.biz-7.r1", "5001",
+                 gw.business_context(CAT, "Europe/Moscow"))
 
 
 def _state(text, user=42, monkeypatch=None):
@@ -97,3 +97,14 @@ def test_customer_bot_booking_buttons_enter_same_policy_and_never_owner_route():
         proposal = policy.propose(state)
         assert proposal.action == "bookings@v1" and proposal.payload["op"] == op
         assert proposal.payload["callback_query_id"] == "click"
+
+
+
+def test_scoped_business_bot_refuses_tenant_global_actions(monkeypatch):
+    for cmd in cbr.CUSTOMER_COMMANDS:
+        action, _, _ = BUSINESS_FLOW_COMMANDS[cmd]
+        if action == "bookings@v1":
+            continue
+        state = _state(cmd)
+        out = UnifiedTelegramPolicyV3().propose(replace(state, product={**state.product, "business_id": "b7"}))
+        assert out.action == "send_message@v1" and "ещё не подключена" in out.payload["text"]

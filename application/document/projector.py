@@ -9,7 +9,7 @@ from application.document.facts import (
     DOCUMENT_FACT_TYPES,
     DOCUMENT_REVISED,
 )
-from application.ontology import read_event_fact_rows
+from application.ontology import read_event_fact_rows, unique_initial_creation
 from contracts.document import Document, DocumentNotFound, DocumentStatus
 
 CANON_DOCUMENT_PROJECTOR = True
@@ -32,12 +32,7 @@ class DocumentProjector:
 
     def get(self, *, tenant_id: str, business_id: str, document_id: str) -> Document:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, document_id=document_id)
-        created_rows = [row for row in facts if row["fact_type"] == DOCUMENT_CREATED]
-        if not created_rows:
-            raise DocumentNotFound(f"document not found: {document_id}")
-        if len(created_rows) != 1:
-            raise DocumentHistoryInvariantViolation("document history contains multiple create facts")
-        created = created_rows[0]
+        created = unique_initial_creation(facts, DOCUMENT_CREATED, missing=DocumentNotFound(f"document not found: {document_id}"), violation=DocumentHistoryInvariantViolation("document history contains multiple create facts"), require_first=False)
         payload = dict(created["payload"])
         document = Document(
             document_id=str(document_id),

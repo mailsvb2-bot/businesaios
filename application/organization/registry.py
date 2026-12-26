@@ -195,7 +195,7 @@ def legacy_timezone_sources(event_store: Any, *, tenant_id: str, business_id: st
     from application.business_flows.projection import flow_rows
 
     out = [(ts, str(p["timezone"]), "business_admin.profile_saved")
-           for ts, p in flow_rows(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
+           for ts, p in flow_rows(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=business_id if OrganizationProjector(event_store).business_ids(tenant_id=tenant_id) else None)
            if p.get("step") == "profile_saved" and p.get("timezone") and str(p.get("business_id") or business_id) == business_id]
     settings = dict((intake or {}).get("business_settings") or {})
     if settings.get("timezone_name"):
@@ -210,13 +210,15 @@ def legacy_timezone_sources(event_store: Any, *, tenant_id: str, business_id: st
 def business_timezone(event_store: Any, *, tenant_id: str, business_id: str, legacy: str | None = None) -> str:
     """THE accessor of the business timezone for every block (scheduling, reminders, reports, quiet hours,
     Telegram, web). Flag off: the legacy business profile timezone (unchanged behaviour)."""
+    if event_store is None:
+        return str(legacy or tenant_default_timezone())
     if not business_timezone_canonical():
         if legacy:
             return str(legacy)
         from application.business_flows import catalog as cg
         from application.business_flows.projection import flow_payloads
 
-        return cg.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")).timezone
+        return cg.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=business_id if OrganizationProjector(event_store).business_ids(tenant_id=tenant_id) else None)).timezone
     org = _own_organization(event_store, tenant_id=tenant_id, business_id=str(business_id or tenant_id))
     if org is not None and org.timezone_name:
         return org.timezone_name

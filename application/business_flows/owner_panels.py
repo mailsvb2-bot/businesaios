@@ -147,39 +147,38 @@ def _money(by_cur: dict[str, int], empty: str) -> str:
 
 
 def journey_text(*, leads: int, slots: dict[str, Any], attendance: dict[tuple[str, str], str],
-                 payments: list[Any], camps: dict[str, Any], reactivated: int) -> str:
-    """Donor ``_native_journey_text``; source attribution = promotion links (verified opens/bookings)."""
+                 payments: list[Any], camps: dict[str, Any], reactivated: int, attributed_payments=None) -> str:
+    """Existing owner-recorded manual payments; only canonical scoped payment-to-touch matches."""
     booked = [s for s in slots.values() if s.customer_id]
     came = sum(1 for v in attendance.values() if v == "attended")
     paid = {p.customer_id or p.payment_id for p in payments if p.remaining_minor > 0}
-    src = {cu: c.channel for c in camps.values() for cu in c.booked}
     verified: dict[str, int] = {}
     attributed: dict[str, int] = {}
     per: dict[str, dict[str, Any]] = {}
     for p in payments:
         verified[p.currency] = verified.get(p.currency, 0) + p.remaining_minor
-        ch = src.get(p.customer_id)
+        ch = (attributed_payments or {}).get(p.payment_id)
         if ch and p.remaining_minor > 0:
             attributed[p.currency] = attributed.get(p.currency, 0) + p.remaining_minor
             row = per.setdefault(ch, {"rev": {}, "cust": set()})
             row["rev"][p.currency] = row["rev"].get(p.currency, 0) + p.remaining_minor
             row["cust"].add(p.customer_id)
     unattr = {c: v - attributed.get(c, 0) for c, v in verified.items()}
-    best = max(per.items(), key=lambda kv: (sum(kv[1]["rev"].values()), kv[0]), default=None)
+    best = max(per.items(), key=lambda kv: (sum(kv[1]["rev"].values()), kv[0]), default=None) if len(verified) <= 1 else None
     best_text = (
-        f"{best[0]} — {_money(best[1]['rev'], 'выручка пока не подтверждена')} · оплативших: {len(best[1]['cust'])}"
+        f"{best[0]} — {_money(best[1]['rev'], 'нет отметок')} · оплативших: {len(best[1]['cust'])}"
         if best
-        else "пока недостаточно подтверждённых данных"
+        else "пока недостаточно точных данных"
     )
     completion = str(came) if attendance else "нет подтверждённых данных"
     return (
         "\n\nДеньги и путь клиента\n"
-        f"• Лиды: {leads} → записи: {len(booked)} → пришли: {completion} → оплатили: {len(paid)}\n"
+        f"• Лиды: {leads} → записи: {len(booked)} → пришли: {completion} → оплаты отмечены владельцем: {len(paid)}\n"
         f"• Вернувшиеся клиенты: {reactivated} (новое подтверждённое посещение после создания лида на возврат)\n"
-        f"• Подтверждённая выручка: {_money(verified, 'пока нет подтверждённой выручки')}\n"
-        f"• Связано с источником: {_money(attributed, 'пока не связана с источниками')}\n"
-        f"• Без подтверждённого источника: {_money(unattr, '0')}\n"
-        f"• Лучший подтверждённый источник: {best_text}"
+        f"• Выручка по отметкам владельца: {_money(verified, 'пока нет отметок')}\n"
+        f"• Связано с источником по точному продукту: {_money(attributed, 'нет точной связи')}\n"
+        f"• Без точной связи с источником: {_money(unattr, '0')}\n"
+        f"• Лучший источник по отмеченным оплатам: {best_text}"
     )
 
 

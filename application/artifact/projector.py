@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from application.ontology import read_event_fact_rows
+from application.ontology import read_event_fact_rows, unique_initial_creation
 from contracts.artifact import Artifact, ArtifactNotFound, ArtifactStatus
 
 ARTIFACT_CREATED = "artifact.created"
@@ -30,12 +30,7 @@ class ArtifactProjector:
 
     def get(self, *, tenant_id: str, business_id: str, artifact_id: str) -> Artifact:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, artifact_id=artifact_id)
-        created_rows = [row for row in facts if row["fact_type"] == ARTIFACT_CREATED]
-        if not created_rows:
-            raise ArtifactNotFound(f"artifact not found: {artifact_id}")
-        if len(created_rows) != 1:
-            raise ArtifactHistoryInvariantViolation("artifact history contains multiple create facts")
-        created = created_rows[0]
+        created = unique_initial_creation(facts, ARTIFACT_CREATED, missing=ArtifactNotFound(f"artifact not found: {artifact_id}"), violation=ArtifactHistoryInvariantViolation("artifact history contains multiple create facts"), require_first=False)
         payload = dict(created["payload"])
         artifact = Artifact(
             artifact_id=str(artifact_id),

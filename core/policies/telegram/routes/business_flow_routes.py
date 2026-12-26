@@ -147,7 +147,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if session.get("source") == "managed_bot_update":  # Bot API managed_bot update, not user text
         mb = session.get("managed_bot") or {}
         arg = f"{str(mb.get('bot_id') or '')[:20]} {str(mb.get('username') or '')[:64]}"
-        return propose("bot_provisioning@v1", {"user_id": user_id, "op": "managed_event", "arg": arg})
+        return propose("bot_provisioning@v1", {"user_id": user_id, "op": "managed_event", "arg": arg, "update_id": int(session.get("telegram_update_id") or session.get("update_id") or 0)})
     data = str(getattr(ctx, "callback_data", "") or "")
     cbq = str(getattr(ctx, "callback_query_id", "") or "").strip()
     ack = {"callback_query_id": cbq} if cbq else {}  # stop the Telegram button spinner
@@ -250,7 +250,9 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     if op.startswith("xp_uiii_") and len(args) > cap:
         return None  # Reject rather than silently truncate public keys or rights.
     scoped = op.startswith(("ad_", "xp_", "post")) or op in {"adproject", "approvals", "approve", "reject", "revoke"}
-    scope = trusted_sales_business_scope(ctx) if action == "sales_pipeline@v1" or scoped else {}
+    scope = trusted_sales_business_scope(ctx) if action in {"sales_pipeline@v1", "bot_provisioning@v1"} or scoped else {}
+    if action == "bot_provisioning@v1" and op == "managed_begin":
+        scope["update_id"] = int(session.get("telegram_update_id") or session.get("update_id") or 0)
     if action in {"partners@v1", "offer_ladder@v1"}:
         scope = trusted_sales_business_scope(ctx, owner=owner_only)
     if action == "bookings@v1":  # P5-7: owner ops may use the stored selection; customer ops verified ingress only

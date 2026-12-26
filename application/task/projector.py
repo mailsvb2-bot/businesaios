@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-from application.ontology import read_event_fact_rows
+from application.ontology import read_event_fact_rows, unique_initial_creation
 from application.task.facts import (
     TASK_ARTIFACT_ATTACHED,
     TASK_BLOCKED,
@@ -70,14 +70,7 @@ class DurableTaskProjector:
             business_id=business_id,
             task_id=task_id,
         )
-        created_rows = [row for row in facts if row["fact_type"] == TASK_CREATED]
-        if not created_rows:
-            raise DurableTaskNotFound(f"task not found: {task_id}")
-        if len(created_rows) != 1 or facts[0] is not created_rows[0]:
-            raise DurableTaskHistoryInvariantViolation(
-                "task history must begin with exactly one creation"
-            )
-        created = created_rows[0]
+        created = unique_initial_creation(facts, TASK_CREATED, missing=DurableTaskNotFound(f"task not found: {task_id}"), violation=DurableTaskHistoryInvariantViolation("task history must begin with exactly one creation"))
         payload = dict(created["payload"])
         task = DurableTask(
             task_id=str(task_id),

@@ -5,7 +5,7 @@ from collections import defaultdict
 from dataclasses import asdict, replace
 from typing import Any
 
-from application.ontology import EventFactLifecycleWriter, read_event_fact_rows
+from application.ontology import EventFactLifecycleWriter, read_event_fact_rows, unique_initial_creation
 from contracts.opportunity import Opportunity, OpportunityLifecycleStatus, OpportunityNotFound
 from reliability.idempotency_contract import IdempotencyStore
 
@@ -38,10 +38,7 @@ class OpportunityProjector:
     def project(facts, *, tenant_id, business_id, opportunity_id) -> Opportunity:
         if not facts:
             raise OpportunityNotFound(f"opportunity not found: {opportunity_id}")
-        created_rows = [row for row in facts if row["fact_type"] == OPPORTUNITY_CREATED]
-        if len(created_rows) != 1 or facts[0] is not created_rows[0]:
-            raise OpportunityHistoryInvariantViolation("opportunity history must begin with exactly one create fact")
-        created = created_rows[0]
+        created = unique_initial_creation(facts, OPPORTUNITY_CREATED, violation=OpportunityHistoryInvariantViolation("opportunity history must begin with exactly one create fact"))
         payload = dict(created["payload"])
         opportunity = Opportunity(
             opportunity_id=str(opportunity_id), tenant_id=str(tenant_id), business_id=str(business_id),

@@ -38,6 +38,9 @@ def test_inactivity_uses_booking_end_and_excludes_an_ongoing_booking() -> None:
 
 
 def test_reactivate_creates_lead_once_and_never_sends(flow) -> None:
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+
+    _open_business(flow, "b1")
     then = NOW - 60 * DAY
     book = partial(flow.run, partial(handle_bookings, now_ms=then - DAY), business_id="b1")
     book(op="add_slot", arg="2026-11-16 15:00 60 Разбор")
@@ -209,6 +212,7 @@ def test_paid_reactivation_owner_path_uses_scoped_evidence_and_excludes_recent_a
 
 def test_paid_review_code_expires_when_cohort_changes_without_creating_second_cycle():
     import pytest
+
     from application.business_flows.sales import State
 
     rows = [(NOW - 30 * DAY, {"step": "payment_recorded", "payment_id": "p", "offering": "x",

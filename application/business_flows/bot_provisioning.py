@@ -58,6 +58,18 @@ class Provisioning:
     user_id: str = ""
     created_ms: int = 0
     source: str = "botfather"
+    business_id: str = ""
+    update_id: int = 0
+
+
+def permitted(event_store, *, tenant_id: str, user_id: str, business_id: str) -> bool:
+    from application.organization.registry import active_businesses
+    from core.admin.roles_read_model import platform_admin, roles_for_user
+    from core.users.roles import permissions_for
+
+    return business_id in active_businesses(event_store, tenant_id=tenant_id) and "business_manage" in permissions_for(
+        is_platform_admin=platform_admin(user_id), roles=roles_for_user(event_store, tenant_id=tenant_id,
+            user_id=user_id, business_id=business_id, strict_business=True))
 
 
 def normalize_username(value: str) -> str:
@@ -78,9 +90,9 @@ def replay(payloads: list[dict[str, Any]]) -> dict[str, Provisioning]:
                 _S(str(p.get("status") or _S.AWAITING_SECRET.value)),
                 user_id=str(p.get("user_id") or ""),
                 created_ms=int(p.get("at_ms") or 0),
-                source=str(p.get("source") or "botfather"),
+                source=str(p.get("source") or "botfather"), business_id=str(p.get("business_id") or ""), update_id=int(p.get("update_id") or 0),
             )
-        elif rid in state and p.get("status"):
+        elif rid in state and p.get("status") and str(p.get("business_id") or "") == state[rid].business_id:
             cur = state[rid]
             status = _S(str(p["status"]))
             state[rid] = replace(
@@ -96,22 +108,21 @@ def replay(payloads: list[dict[str, Any]]) -> dict[str, Provisioning]:
 
 def active(state: dict[str, Provisioning]) -> Provisioning | None:
     live = [item for item in state.values() if item.status not in TERMINAL]
-    return live[-1] if live else None
+    return live[0] if len(live) == 1 else None
 
 
 def owned(state: dict[str, Provisioning]) -> Provisioning | None:
     """The tenant's live bot (connected or paused) — target of owner disable/activate/revoke."""
     live = [i for i in state.values() if i.status in {_S.COMPLETED, _S.DISABLED}]
-    return live[-1] if live else None
+    return live[0] if len(live) == 1 else None
 
 
-def request(state: dict[str, Provisioning], *, tenant_id: str, user_id: str, username: str) -> dict[str, Any]:
+def request(state: dict[str, Provisioning], *, tenant_id: str, user_id: str, username: str, business_id: str = "") -> dict[str, Any]:
     name = normalize_username(username)
-    current = active(state)
-    if current is not None:
+    if any(i.status not in {_S.CANCELLED, _S.REVOKED} for i in state.values()):
         raise ValueError("bot_provisioning_already_active")
-    rid = stable_id("botprov", tenant_id, user_id, name, len(state))
-    return {"request_id": rid, "step": "requested", "username": name, "status": _S.AWAITING_SECRET.value}
+    rid = stable_id("botprov", tenant_id, business_id, user_id, name, len(state))
+    return {"request_id": rid, "step": "requested", "username": name, "user_id": user_id, "status": _S.AWAITING_SECRET.value}
 
 
 def transition(item: Provisioning, step: str, *, credential_ref: str = "", error_code: str = "") -> dict[str, Any]:
@@ -131,14 +142,14 @@ def transition(item: Provisioning, step: str, *, credential_ref: str = "", error
 
 
 def begin_managed(
-    state: dict[str, Provisioning], *, tenant_id: str, user_id: str, now_ms: int
+    state: dict[str, Provisioning], *, tenant_id: str, user_id: str, now_ms: int, business_id: str = ""
 ) -> dict[str, Any] | None:
     """Donor begin_telegram_managed_bot_onboarding: one durable request per user (idempotent -> None)."""
     if pending_for_user(state, user_id) is not None:
         return None
-    if active(state) is not None:
+    if any(i.status not in {_S.CANCELLED, _S.REVOKED} for i in state.values()):
         raise ValueError("bot_provisioning_already_active")
-    rid = stable_id("botprov", tenant_id, user_id, "managed", len(state))
+    rid = stable_id("botprov", tenant_id, business_id, user_id, "managed", len(state))
     return {
         "request_id": rid,
         "step": "requested",
@@ -153,7 +164,7 @@ def pending_for_user(state: dict[str, Provisioning], user_id: str) -> Provisioni
     live = [
         i for i in state.values() if i.source == "managed" and i.user_id == str(user_id) and i.status not in TERMINAL
     ]
-    return live[-1] if live else None
+    return live[0] if len(live) == 1 else None
 
 
 def assert_event_is_current(item: Provisioning, event_ms: int | None) -> None:
@@ -176,10 +187,6 @@ def record_created(
     return {**transition(item, "bot_created"), "username": name, "external_bot_id": bid}
 
 
-def has_active_bot(state: dict[str, Provisioning]) -> bool:
-    return any(i.status is _S.COMPLETED for i in state.values())
-
-
 def identity_error(item: Provisioning, getme: dict[str, Any] | None) -> str:
     """'' when getMe proves the token belongs to this request's bot (username and, if known, id)."""
     bot = (getme or {}).get("bot") if isinstance(getme, dict) else None
@@ -187,21 +194,13 @@ def identity_error(item: Provisioning, getme: dict[str, Any] | None) -> str:
         return "getme_not_a_bot"
     if str(bot.get("username") or "").lower() != item.username:
         return "getme_username_mismatch"
-    if item.external_bot_id and str(bot.get("id") or "") != item.external_bot_id:
+    if not str(bot.get("id") or "").isdigit() or int(bot["id"]) <= 0 or item.external_bot_id and str(bot["id"]) != item.external_bot_id:
         return "getme_bot_id_mismatch"
     return ""
 
 
-def verify_identity(item: Provisioning, getme: dict[str, Any] | None) -> dict[str, Any]:
-    """Map a Telegram getMe result onto ``verified``/``failed``."""
-    error = identity_error(item, getme)
-    if error:
-        return transition(item, "failed", error_code=error)
-    return {**transition(item, "verified"), "bot_id": int(getme["bot"].get("id") or 0)}  # type: ignore[index]
-
-
 __all__ = [
     "Provisioning", "ProvisioningStatus", "active", "assert_event_is_current", "begin_managed",
-    "has_active_bot", "identity_error", "owned", "pending_for_user", "record_created", "normalize_username",
-    "replay", "request", "transition", "verify_identity",
+    "identity_error", "owned", "pending_for_user", "record_created", "normalize_username",
+    "replay", "request", "transition",
 ]

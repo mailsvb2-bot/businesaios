@@ -19,6 +19,43 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from contracts.economics_config import EconomicsConfigV1
+from contracts.tenant_identity import require_tenant_id
+
+
+@dataclass(frozen=True)
+class CommercialScope:
+    tenant_id: str
+    business_id: str
+    scope_type: str
+    direction_id: str | None = None
+    offering_id: str | None = None
+    offering_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.offering_ids, tuple) or len(self.offering_ids) > 12:
+            raise ValueError("commercial_scope_group_invalid")
+        identifiers = (self.tenant_id, self.business_id, *self.offering_ids, *((self.direction_id,) if self.direction_id is not None else ()), *((self.offering_id,) if self.offering_id is not None else ()))
+        if any(not isinstance(i, str) or not i or len(i) > 128 or i != i.strip() for i in identifiers):
+            raise ValueError("commercial_scope_identifier_invalid")
+        require_tenant_id(self.tenant_id)
+        if len(set(self.offering_ids)) != len(self.offering_ids):
+            raise ValueError("commercial_scope_group_invalid")
+        d, o, group = bool(self.direction_id), bool(self.offering_id), bool(self.offering_ids)
+        if not ((self.scope_type == "BUSINESS" and not (d or o or group)) or
+                (self.scope_type == "DIRECTION" and d and not (o or group)) or
+                (self.scope_type == "OFFERING" and o and not group) or
+                (self.scope_type == "OFFERING_GROUP" and group and not o)):
+            raise ValueError("commercial_scope_selection_invalid")
+        object.__setattr__(self, "offering_ids", tuple(sorted(self.offering_ids)))
+
+    @classmethod
+    def from_mapping(cls, value):
+        if not isinstance(value, dict) or set(value) - {"tenant_id", "business_id", "scope_type", "direction_id", "offering_id", "offering_ids"}:
+            raise ValueError("commercial_scope_fields_invalid")
+        ids = value.get("offering_ids", ())
+        if not isinstance(ids, list | tuple):
+            raise ValueError("commercial_scope_group_invalid")
+        return cls(**{**value, "offering_ids": tuple(ids)})
 
 
 @dataclass(frozen=True)
@@ -283,6 +320,7 @@ class _DefaultPricingModel:
 
 __all__ = [
     "EntryPolicy",
+    "CommercialScope",
     "ProductOffer",
     "Offer",
     "OfferCatalog",
