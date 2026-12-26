@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from math import isfinite
 from typing import Any
 
 from application.decision_runtime.envelope_builder import bind_product_metadata, build_decision_envelope
@@ -12,10 +11,8 @@ from core.safety.controls.action_budget.models import (
     issue_verified_reply,
     issue_verified_update_idempotency_key,
 )
-
-
-def _mapping(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
+from shared.types import finite_number as _finite_number
+from shared.types import mapping_or_empty as _mapping
 
 
 def _state_meta(state: Any) -> dict[str, Any]:
@@ -32,16 +29,6 @@ def _canonical_goal_identity(state: Any) -> str | None:
     if requested_goal_id and canonical_goal_id and requested_goal_id != canonical_goal_id:
         raise RuntimeError("DECISION_GOAL_ID_MISMATCH")
     return requested_goal_id or None
-
-
-def _finite_number(value: object) -> float | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if isfinite(number) else None
 
 
 def _world_model_meta_from_payload(payload: Mapping[str, Any]) -> dict[str, Any]:

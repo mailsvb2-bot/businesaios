@@ -29,6 +29,7 @@ def journey(tmp_path, monkeypatch):
                  "YANDEX_DIRECT_CLIENT_ID": "app", "YANDEX_DIRECT_CLIENT_SECRET_REF": "ref",
                  "BAI_AD_OAUTH_REDIRECT_URI": "https://owner.example/oauth/yandex-direct/callback"}.items():
         monkeypatch.setenv(k, v)
+    monkeypatch.setenv("BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH", str(tmp_path / "master.key"))
     key_path = tmp_path / "keys.json"
     config = dict(path=key_path, pepper="synthetic-key-pepper")
     policy = ApiKeyPolicy(store=PersistentApiKeyStore(**config))

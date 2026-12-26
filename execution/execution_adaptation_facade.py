@@ -1,21 +1,14 @@
 from __future__ import annotations
 
-from typing import Any
 from collections.abc import Mapping
+from typing import Any
 
 from execution.autonomy_learning_context_policy import AutonomyLearningContextPolicy
 from execution.capability_health_policy import CapabilityHealthPolicy
 from execution.performance_feedback_policy import PerformanceFeedbackPolicy
 from execution.strategy_support_policy import StrategySupportPolicy
 
-
 CANON_EXECUTION_ADAPTATION_FACADE = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 class ExecutionAdaptationFacade:

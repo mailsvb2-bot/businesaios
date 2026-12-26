@@ -5,7 +5,7 @@ import threading
 from types import SimpleNamespace
 
 from entrypoints.api.request_context import RequestContext
-from interfaces.api.action_models import ExecuteActionRequest
+from interfaces.api.action_models import ExecuteActionRequest, ExecuteActionResponse
 from interfaces.api.execute_action_api_stack import build_execute_action_api_stack
 from interfaces.api.execute_action_with_guards import ExecuteActionWithGuards
 from interfaces.api.route_handlers import RouteHandlers
@@ -92,7 +92,7 @@ def _tenant_policy_bundle(tenant_id: str, quotas: dict[str, float]) -> TenantPol
 def test_execute_action_with_guards_uses_normalized_request_id_when_request_context_has_no_ids() -> None:
     class _OkHandler:
         def handle(self, request):
-            return type('R', (), {'status': 'ok', 'action_type': request.action_type, 'reason': 'done'})()
+            return ExecuteActionResponse(status='ok', action_type=request.action_type, reason='done')
 
     wrapper = ExecuteActionWithGuards(
         handler=_OkHandler(),

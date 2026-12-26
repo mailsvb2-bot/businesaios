@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import path from "node:path";
 
 // UI contract fixture when running the canonical five-browser matrix.
 // The same scenario can run against the actual API with only its public
@@ -20,6 +22,42 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   const ownerResponse = await response;
   expect(ownerResponse.status()).toBe(200);
   const owner = await ownerResponse.json();
+  const openSection = async (label) => {
+    const link = page.getByRole("navigation", {name:"Разделы кабинета"}).getByRole("link",{name:label,exact:true});
+    const button = page.getByRole("button",{name:label,exact:true});
+    if (await link.isVisible().catch(()=>false)) await link.click();
+    else if (await button.isVisible().catch(()=>false)) await button.click();
+  };
+  if (process.env.BAIOS_MARKET_REAL_GROWTH === "1") {
+    const root = process.env.BAIOS_E2E_RUNTIME_DIR;
+    const selection = JSON.parse(execFileSync(process.env.BAIOS_E2E_PYTHON || "python",
+      [path.resolve("../tests/market_intelligence/seed_browser_market_journey.py"), root, owner.tenant_id, owner.business_id, owner.user_id],
+      {env:{...process.env,PYTHONPATH:path.resolve("..")},encoding:"utf8"}).trim().split("\n").at(-1));
+    await openSection("Реклама");
+    const market = page.getByRole("region", {name:"Наблюдения открытого рынка"});
+    await market.getByRole("button", {name:"Показать наблюдения"}).click();
+    const choose = market.getByLabel("Выберите приоритетную тему исследования");
+    await expect(choose.locator("option")).toHaveCount(3);
+    await expect(market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"})).toHaveCount(0);
+    await choose.selectOption(selection.market_opportunity_id);
+    await expect(market.getByText("Выбранный источник: https://github.com/example/appointments")).toBeVisible();
+    const completed = page.waitForResponse(r => r.url().endsWith("/api/actions/execute") && r.request().postDataJSON().action_type === "growth_strategy_generate@v1");
+    await market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"}).click();
+    const receipt = await completed;
+    expect(receipt.status()).toBe(200);
+    expect((await receipt.json()).status).toBe("verified");
+    expect(receipt.request().postDataJSON().payload.goal).toMatchObject(selection);
+    await expect(market.getByRole("status")).toContainText("Гипотеза сохранена");
+    await page.reload();
+    await openSection("Реклама");
+    await market.getByRole("button",{name:"Показать наблюдения"}).click();
+    await choose.selectOption(selection.market_opportunity_id);
+    await expect(market.getByRole("status")).toContainText("Гипотеза сохранена");
+    await choose.selectOption({label:"https://github.com/example/newer — customer_need"});
+    await expect(market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"})).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
+    return;
+  }
   let requests = 0;
   let firstKey = null;
   let qualificationAttempts = 0;
@@ -132,6 +170,45 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   await expect(card.getByText("Приоритет исследования · не подтверждена коммерчески")).toBeVisible();
   await expect(card.getByText("Подтверждённое решение: В приоритет исследования")).toBeVisible();
   await expect(prioritize).toHaveCount(0);
+  if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") {
+    let saved = false, growthRequests = 0;
+    const candidates = [
+      {market_opportunity_id:"newer-research", market_review_revision:revision(3), market_evidence_id:"newer-evidence", market_source_url:"https://github.com/example/newer"},
+      {market_opportunity_id:storedCandidate.opportunity.opportunity_id, market_review_revision:storedCandidate.revision, market_evidence_id:"older-evidence", market_source_url:storedCandidate.source.url}
+    ];
+    await page.route("**/api/business-workspace/acquisition/market-observations", route => route.fulfill({json:{
+      tenant_id:owner.tenant_id,business_id:owner.business_id,buyer_demand_verified:false,write_actions_enabled:false,
+      observations:candidates.map(row => ({evidence_id:row.market_evidence_id,query:row.market_opportunity_id,
+        summary:{evidence_kind:"public_repository_activity",observed_at:"2026-12-23T21:00:00Z",matching_public_repositories:1},
+        repositories:[{external_id:row.market_evidence_id,title:row.market_source_url.slice(19),url:row.market_source_url,
+          evidence:{not_customer_count:true,stars:12,forks:3,open_issues:1}}]})),
+      opportunities:candidates.map(row => ({actor_id:owner.user_id,title:"Проверить причины потерь",mechanism:"12 из 40 лидов",expected_impact:"Эффект неизвестен",
+        saved_hypothesis_ids:saved && row.market_evidence_id==="older-evidence" ? ["canonical-hypothesis"] : [],
+        action_hints:{...row,advisory_only:true,budget_minor:0,external_writes:false,buyer_demand_verified:false,scope:"BUSINESS",loss_count:12,lead_count:40,minimum_sample:30,
+          research_focus:"customer_need",review_key:"market:"+row.market_evidence_id}}))
+    }}));
+    await page.route("**/api/actions/execute", async route => {
+      const body=route.request().postDataJSON();
+      expect(body.action_type).toBe("growth_strategy_generate@v1");
+      expect(body.payload.goal).toEqual({market_evidence_id:"older-evidence",market_opportunity_id:storedCandidate.opportunity.opportunity_id,
+        market_review_revision:storedCandidate.revision,constraints:["market:older-evidence"]});
+      expect(route.request().headers()["x-action-id"]).toBe(route.request().headers()["x-idempotency-key"]);
+      expect(route.request().headers()["x-idempotency-key"]).toMatch(/^market-funnel-[a-f0-9]{64}$/);
+      growthRequests++;
+      saved=true;
+      return route.abort("connectionreset"); // worker committed; only durable readback can confirm
+    });
+    await openSection("Реклама");
+    const market=page.getByRole("region",{name:"Наблюдения открытого рынка"});
+    await market.getByRole("button",{name:"Показать наблюдения"}).click();
+    await expect(market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"})).toHaveCount(0);
+    await market.getByLabel("Выберите приоритетную тему исследования").selectOption(storedCandidate.opportunity.opportunity_id);
+    await expect(market.getByText("Выбранный источник: https://github.com/example/appointments")).toBeVisible();
+    await market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"}).click();
+    await expect(market.getByRole("status")).toContainText("Гипотеза сохранена");
+    expect(growthRequests).toBe(1);
+    await openSection("ИИ");
+  }
   await card.getByRole("button", {name: "В архив исследования", exact: true}).click();
   await card.getByRole("button", {name: "Подтвердить решение"}).click();
   await expect(card.getByText("В архиве · не подтверждена коммерчески")).toBeVisible();

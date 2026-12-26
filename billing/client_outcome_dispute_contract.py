@@ -1,17 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Mapping
+from typing import Any
+
+from shared.types import text_or_empty as _text
 
 CANON_CLIENT_OUTCOME_DISPUTE_CONTRACT = True
 
 _ALLOWED_STATUSES = {'open', 'under_review', 'accepted', 'rejected', 'reversed', 'expired'}
 _ALLOWED_REASONS = {'not_new_client', 'fraud_suspected', 'not_attributed_to_platform', 'duplicate_client', 'missing_proof', 'service_not_rendered', 'manual_operator_review'}
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 @dataclass(frozen=True, slots=True)

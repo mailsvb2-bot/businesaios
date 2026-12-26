@@ -4,6 +4,7 @@ publish through the same AdsWriteGateway with per-connection readiness and Ads.g
 from __future__ import annotations
 
 import base64
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -36,6 +37,9 @@ class ListingTokens(Tokens):
 class Http:
     def __init__(self, ad_status="ACCEPTED"):
         self.calls, self.ad_status = [], ad_status
+
+    async def post_exact(self,url,*,headers,data):
+        return {"status":200,"text":json.dumps(await self.post(url,headers=headers,data=data))}
 
     async def post(self, url, *, headers, data):
         service = url.rsplit("/", 1)[1]
@@ -107,6 +111,38 @@ def _op(facts, approvals, op, arg, effects):
     if fact:
         facts.append(fact)
     return text, fact
+
+
+@pytest.mark.parametrize("reply",[
+    {"result":{}},
+    {"result":{"Campaigns":[],"LimitedBy":7}},
+    {"result":{"Campaigns":[{"Id":7,"Name":"x","State":"ON","Status":"ACCEPTED"}]*2}},
+    {"result":{"Campaigns":[{"Id":True,"Name":"x","State":"ON","Status":"ACCEPTED"}]}},
+])
+def test_inventory_refuses_incomplete_or_ambiguous_provider_rows(direct,monkeypatch,reply):
+    original=direct.http.post_exact
+    async def exact(url,**kwargs):
+        return {"status":200,"text":json.dumps(reply)} if url.endswith("/campaigns") else await original(url,**kwargs)
+    monkeypatch.setattr(direct.http,"post_exact",exact)
+    out=direct.transport(action="list_campaigns",params={"business_id":"b1"},idempotency_key="",tenant_id="t1")
+    assert not out["ok"] and "campaigns" not in out
+
+
+def test_inventory_refuses_wrong_group_and_changed_credential(direct,monkeypatch):
+    original=direct.http.post_exact
+    async def wrong(url,**kwargs):
+        if url.endswith("/adgroups"):
+            return {"status":200,"text":json.dumps({"result":{"AdGroups":[{"Id":11,"Name":"x","CampaignId":8,"Status":"ACCEPTED"}]}})}
+        return await original(url,**kwargs)
+    monkeypatch.setattr(direct.http,"post_exact",wrong)
+    assert not direct.transport(action="list_ad_groups",params={"business_id":"b1","account_id":"acc","campaign_id":"7"},idempotency_key="",tenant_id="t1")["ok"]
+    async def rotate(url,**kwargs):
+        out=await original(url,**kwargs)
+        if url.endswith("/campaigns"):
+            direct.tokens.rows[("t1","yandex_direct","b1::acc")]={"access_token":"synthetic-rotated-token"}
+        return out
+    monkeypatch.setattr(direct.http,"post_exact",rotate)
+    assert not direct.transport(action="list_campaigns",params={"business_id":"b1"},idempotency_key="",tenant_id="t1")["ok"]
 
 
 def test_full_chain_targets_creative_publish_readback(direct):

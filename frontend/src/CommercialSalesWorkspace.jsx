@@ -272,8 +272,8 @@ function workKey() {
 }
 
 /** D1: lead work through DecisionCore + executor (sales_pipeline@v1 crm_* ops) into LeadRegistry. */
-function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFollowupApproval }) {
-  const [assignee, setAssignee] = useState("");
+function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFollowupApproval, readbackBlocked }) {
+  const [assignee, setAssignee] = useState(lead.assignee && Object.hasOwn(work.assignees || {}, lead.assignee) ? lead.assignee : "");
   const [note, setNote] = useState("");
   const [followup, setFollowup] = useState("");
   // Only opaque identifiers are retained, never message text, recipient data or API keys.
@@ -335,7 +335,10 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFol
   };
   const run = async (op, data) => {
     if (sending.current) return;
+    if (readbackBlocked) { setStatus("Дождитесь актуального состояния лида или повторите чтение."); return; }
     sending.current = true;
+    const revisionWork = ["crm_take", "crm_assign", "crm_note", "crm_stage"].includes(op);
+    if (revisionWork) data = {...data, expected_updated_at_ms: lead.updated_at_ms};
     const signature = JSON.stringify([op, lead.lead_id, data]);
     const isFollowup = op === "crm_followup";
     const slot = isFollowup ? followupPending : pending;
@@ -366,12 +369,15 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFol
         return;
       }
       const receipt = outcome?.details?.lead;
-      const verifiedNext = op === "crm_next" && resultStatus === "verified" && receipt?.lead_id === lead.lead_id &&
-        receipt.next_contact_at_ms === data.next_contact_at_ms && Number.isSafeInteger(receipt.updated_at_ms);
-      const ok = verifiedNext || op !== "crm_next" && (resultStatus === "ok" || outcome?.ok === true);
+      const expected = op === "crm_take" ? receipt?.assignee === work.actor_id : op === "crm_assign" ? receipt?.assignee === (data.assignee || null) :
+        op === "crm_stage" ? receipt?.sales_stage === data.stage : op === "crm_note" ? true : receipt?.next_contact_at_ms === data.next_contact_at_ms;
+      const verifiedWork = resultStatus === "verified" && receipt?.lead_id === lead.lead_id && Number.isSafeInteger(receipt.updated_at_ms) &&
+        expected && (!revisionWork || receipt.updated_at_ms > data.expected_updated_at_ms);
+      const ok = verifiedWork;
       setStatus(ok ? "Сохранено." : `Не сохранено: ${outcome?.reason || outcome?.status || "отказ"}`);
-      if (op !== "crm_next" || ok) slot.current = null;
+      if (ok) slot.current = null;
       if (ok) onDone();
+      return ok;
     } catch (reason) {
       if (!mounted.current) return;
       // Only a definitive rejection on the first attempt can clear its key.
@@ -399,11 +405,14 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFol
       <p>Ответственный: {lead.assignee || "не назначен"} · Следующий контакт: {lead.next_contact_at_ms ? new Date(lead.next_contact_at_ms).toLocaleString("ru-RU") : "не задан"}</p>
       <button type="button" className="primary" onClick={() => void run("crm_take", {})}>Взять в работу</button>
       <form onSubmit={(e) => { e.preventDefault(); void run("crm_assign", { assignee: assignee.trim() }); }}>
-        <label>Назначить (ID сотрудника, пусто — снять)<input value={assignee} onChange={(e) => setAssignee(e.target.value)} /></label>
+        <label>Ответственный сотрудник<select value={assignee} onChange={(e) => setAssignee(e.target.value)}>
+          <option value="">Снять ответственного</option>
+          {Object.entries(work.assignees || {}).map(([id, roles]) => <option key={id} value={id}>{id} · {roles.join(", ")}</option>)}
+        </select></label>
         <button type="submit" className="ghost">Назначить</button>
       </form>
-      <form onSubmit={(e) => { e.preventDefault(); if (note.trim()) void run("crm_note", { note: note.trim() }).then(() => setNote("")); }}>
-        <label>Заметка<textarea value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} /></label>
+      <form onSubmit={(e) => { e.preventDefault(); if (note.trim()) void run("crm_note", { note: note.trim() }).then(ok => { if (ok) setNote(""); }); }}>
+        <label>Заметка (без контактов и секретов)<textarea value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} /></label>
         <button type="submit" className="ghost">Сохранить заметку</button>
       </form>
       <label>Этап<select value={stage} onChange={(e) => setStage(e.target.value)}>
@@ -669,6 +678,23 @@ export function CommercialSalesWorkspace({
           (Object.hasOwn(gross, currency) ? gross[currency] : 0) ===
           (Object.hasOwn(eligible, currency) ? eligible[currency] : 0) + (totals[currency] || 0));
     };
+    const validLossReview = result => {
+      const groups = result.loss_stage_review, seen = new Set();
+      if (!groups || typeof groups !== "object" || Array.isArray(groups)) return false;
+      for (const [stage, rows] of Object.entries(groups)) {
+        if (!["new", "contacted", "qualified", "offer_presented", "unknown"].includes(stage) || !Array.isArray(rows) || !rows.length) return false;
+        for (const row of rows) {
+          if (!row || typeof row.lead_id !== "string" || !row.lead_id || seen.has(row.lead_id) ||
+              typeof row.channel !== "string" || !row.channel || typeof row.archived !== "boolean" ||
+              (row.fact_id === null ? row.lost_at_ms !== null : typeof row.fact_id !== "string" || !row.fact_id ||
+                !Number.isSafeInteger(row.lost_at_ms) || row.lost_at_ms <= 0 || row.lost_at_ms > result.observed_at_ms) ||
+              (stage === "unknown" ? row.prior_stage_fact_id !== null : typeof row.prior_stage_fact_id !== "string" ||
+                !row.prior_stage_fact_id || !row.fact_id || row.fact_id === row.prior_stage_fact_id)) return false;
+          seen.add(row.lead_id);
+        }
+      }
+      return validAmounts(result.stages) && seen.size === (result.stages.lost || 0);
+    };
     const validLeadReview = result => {
       const rows = result.overdue_lead_review;
       const total = Object.values(result.overdue_followup_by_stage).reduce((a,b) => a+b, 0);
@@ -699,7 +725,7 @@ export function CommercialSalesWorkspace({
             !Number.isSafeInteger(result.externally_verified_order_count) || !Number.isSafeInteger(result.currently_eligible_order_count) ||
             !validAmounts(result.verified_gross_captured_minor_by_currency) || !validAmounts(result.current_eligible_minor_by_currency) ||
             !Number.isSafeInteger(result.legacy_payment_provenance_unknown_order_count) || !validAmounts(result.legacy_payment_provenance_unknown_minor_by_currency) || !validAmounts(result.current_legacy_eligible_minor_by_currency) ||
-            !validAmounts(result.overdue_followup_by_stage) || !Array.isArray(result.priority_review_stages) || !validReview(result) || !validLeadReview(result) ||
+            !validAmounts(result.overdue_followup_by_stage) || !Array.isArray(result.priority_review_stages) || !validReview(result) || !validLeadReview(result) || !validLossReview(result) ||
             result.net_revenue_not_computed !== true || !qualificationValid(result.buyer_qualification) ||
             !qualificationProposalsValid(result.buyer_qualification, result.tenant_id, result.business_id)) throw Error("Сервер не подтвердил показатели");
         setGrowthReview({ orderId, metrics: result });
@@ -727,6 +753,7 @@ export function CommercialSalesWorkspace({
   };
 
   const showLeadContext = async (leadId) => {
+    if (!loaded || busy) return;
     const generation = ++contextGeneration.current;
     if (leadId === focusedLead) {
       setFocusedLead("");
@@ -947,6 +974,19 @@ export function CommercialSalesWorkspace({
                 onClick={() => { if (focusedLead!==row.lead_id) void showLeadContext(row.lead_id); }}>Открыть обращение № {row.lead_id.slice(-8)}</button>
             </article>)}
           </div>
+          <div aria-label="Фактически зафиксированные потери обращений">
+            <h4>Последний этап перед потерей</h4>
+            <small>Только текущие обращения со статусом «потерян» в CRM. Показан последний фактически записанный этап перед переходом, не причина отказа и не потерянные деньги. После возобновления обращения оно исключается из этой группы.</small>
+            {!Object.keys(growthReview.metrics.loss_stage_review).length && <p>Нет обращений, отмеченных потерянными.</p>}
+            {Object.entries(growthReview.metrics.loss_stage_review).sort((a,b)=>b[1].length-a[1].length).map(([stage, rows]) => <details key={stage}>
+              <summary>{stage === "unknown" ? "Предыдущий этап не подтверждён" : STAGE_TITLE[stage]}: {rows.length}</summary>
+              {rows.map(row => <article key={row.lead_id} className="timeline-row">
+                <span>{row.channel} · {row.archived ? "Архивировано" : "Требует разбора"}; {row.fact_id ? "Статус подтверждён историей CRM" : "Доказательство перехода недоступно"}.</span>
+                <button type="button" className="ghost" disabled={!leads.some(lead=>lead.lead_id===row.lead_id)}
+                  onClick={() => { if (focusedLead!==row.lead_id) void showLeadContext(row.lead_id); }}>Открыть обращение № {row.lead_id.slice(-8)}</button>
+              </article>)}
+            </details>)}
+          </div>
           <div aria-label="Причины блокировки коммерческого результата">
             <h4>Заказы, требующие проверки</h4>
             <small>Это наблюдаемые препятствия, а не доказанная потеря денег. Суммы — только оплаты с доступным подтверждением PSP; нет прогноза прибыли или суммы возврата.</small>
@@ -1078,15 +1118,15 @@ export function CommercialSalesWorkspace({
           <ul>{leads.map((lead) => (
             <li key={lead.lead_id}>
               <button type="button" className="ghost"
-                aria-expanded={focusedLead === lead.lead_id}
+                aria-expanded={focusedLead === lead.lead_id} disabled={!loaded || busy}
                 onClick={() => void showLeadContext(lead.lead_id)}>
                 {lead.channel} · {lead.sales_stage || "этап не определён"} ·
                 {" "}{lead.lifecycle_status === "archived" ? "закрыт" : "активен"}
               </button>
               <small> Клиент: {lead.customer_id} · Диалог: {lead.conversation_id}</small>
               {leadWork && lead.lifecycle_status === "active" && focusedLead === lead.lead_id ? (
-                <LeadWorkControls lead={lead} work={leadWork} apiBase={apiBase} auth={auth} postJson={postJson}
-                  onDone={() => { ++reviewGeneration.current; setGrowthReview(null); void refresh(); }} findFollowupApproval={findFollowupApproval} />
+                <LeadWorkControls lead={lead} work={leadWork} apiBase={apiBase} auth={auth} postJson={postJson} readbackBlocked={!loaded || busy}
+                  onDone={() => { ++reviewGeneration.current; ++contextGeneration.current; setGrowthReview(null); setFocusedLead(""); setLeadContext(null); setLeadContextError(""); void refresh(); }} findFollowupApproval={findFollowupApproval} />
               ) : null}
               {focusedLead === lead.lead_id && leadContextError ? (
                 <div className="error-box inline-error" role="alert">{leadContextError}</div>

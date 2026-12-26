@@ -1,12 +1,9 @@
 from __future__ import annotations
-CANON_BOOT_ADS_WIRING_FINAL_OWNER = True
-
-
-CANON_BOOT_WIRING_ONLY = True
 
 from dataclasses import dataclass
 from typing import Any
 
+from bootstrap.ads_write_gateway import AdsWriteGateway
 from connectors.platform.ads.vault_env import EnvSecretVault
 from interfaces.ads.base import AdsReadConnector, AdsWriteConnector
 from interfaces.ads.effects_http_client import EffectsHTTPClient
@@ -15,7 +12,7 @@ from interfaces.ads.read_only_proxy import ReadOnlyAdsConnector
 from interfaces.ads.read_service import AdsReadService
 from interfaces.ads.registry import AdsConnectorRegistry
 from interfaces.ads.token_store_adapter import AsyncTokenStoreAdapter
-from runtime.actions import ACTION_ADS_APPLY_EXECUTE_V1
+from runtime.actions import ACTION_ADS_APPLY_EXECUTE_V1 as ACTION_ADS_APPLY_EXECUTE_V1
 from runtime.ads import (
     AdsCommand,
     AdsGuardrails,
@@ -29,12 +26,14 @@ from runtime.ads import (
     EventLogSink,
     EventStoreSpendLedger,
 )
-from bootstrap.ads_write_gateway import AdsWriteGateway
 from runtime.ads.metrics_ingress import AdsMetricsIngress
 from runtime.events import EventLog
 from runtime.platform.config.env_flags import env_bool, env_csv, env_float
 from runtime.platform.outbox.ads_token_store_sqlite import SqliteAdsTokenStore
 from runtime.tenancy.paths import TenantPaths
+
+CANON_BOOT_ADS_WIRING_FINAL_OWNER = True
+CANON_BOOT_WIRING_ONLY = True
 
 
 @dataclass(frozen=True)
@@ -51,13 +50,8 @@ def build_ads_runtime(*, tenant_paths: TenantPaths, event_store: Any, event_log:
     via connector skeleton modules.
     """
 
-    from security.secret_vault import build_default_secret_vault
-
     vault = EnvSecretVault()
-
-    token_db = tenant_paths.db_path("ads_oauth_tokens")
-    sync_tokens = SqliteAdsTokenStore(token_db, vault=build_default_secret_vault)
-    tokens = AsyncTokenStoreAdapter(sync_tokens)
+    tokens = _ads_tokens(tenant_paths)
 
     http = EffectsHTTPClient()
 
@@ -108,18 +102,41 @@ def build_ads_runtime(*, tenant_paths: TenantPaths, event_store: Any, event_log:
     if per_connection_readiness_enabled():
         # P4-1: sealed Direct transport (EffectsHTTPClient + the same TokenStore) behind the flag; publication goes
         # through this write_gateway only, the global production_ready stays False.
-        from interfaces.ads.effects_http_client import EffectsFormHTTPClient
         from interfaces.ads.yandex_direct_governed_execution import YandexDirectReadConnector
-        from reliability.idempotency_store import JsonlIdempotencyStore
-        from runtime.ads.connector_wiring import DirectAdProviderTransport, register_ad_provider_transport
+        from runtime.ads.connector_wiring import register_ad_provider_transport
 
-        direct = DirectAdProviderTransport(
-            read_service=read_service, gateway=write_gateway, tokens=tokens, http=http, oauth_http=EffectsFormHTTPClient(), oauth_vault=vault,
-            idempotency_store=JsonlIdempotencyStore(tenant_paths.db_path("ads_publication_idempotency").with_suffix(".jsonl")),
-            staging_dir=tenant_paths.db_path("ads_creative_staging").with_suffix(""))
+        direct = _direct_transport(tenant_paths, tokens, http, vault, read_service, write_gateway)
         read_registry.register(YandexDirectReadConnector(transport_for=direct.transport_for))
         register_ad_provider_transport(tenant_paths.tenant_id, direct)
     return AdsRuntime(read=read_service, write_gateway=write_gateway)
+
+
+def _ads_tokens(paths):
+    from security.secret_vault import build_default_secret_vault
+    return AsyncTokenStoreAdapter(SqliteAdsTokenStore(paths.db_path("ads_oauth_tokens"), vault=build_default_secret_vault))
+
+
+def _direct_transport(paths, tokens, http, vault, read=None, gateway=None):
+    from interfaces.ads.effects_http_client import EffectsFormHTTPClient
+    from reliability.idempotency_store import JsonlIdempotencyStore
+    from runtime.ads.connector_wiring import DirectAdProviderTransport
+    return DirectAdProviderTransport(read_service=read, gateway=gateway, tokens=tokens, http=http,
+        oauth_http=EffectsFormHTTPClient(), oauth_vault=vault,
+        idempotency_store=JsonlIdempotencyStore(paths.db_path("ads_publication_idempotency").with_suffix(".jsonl")) if gateway is not None else None,
+        staging_dir=paths.db_path("ads_creative_staging").with_suffix(""))
+
+
+def build_direct_control_plane(tenant_id):
+    """Same tenant credential/index and OAuth owner, without executor or publication gateway."""
+    from pathlib import Path
+
+    from bootstrap.boot_phases import boot_phase_10_resolve_storage_and_paths
+    from runtime.ads.connector_wiring import per_connection_readiness_enabled
+    if not per_connection_readiness_enabled():
+        return None
+    _, _, base, _, _ = boot_phase_10_resolve_storage_and_paths(tenant_id=tenant_id)
+    paths = TenantPaths(tenant_id=tenant_id, base_root=Path(base).parent)
+    return _direct_transport(paths, _ads_tokens(paths), EffectsHTTPClient(), EnvSecretVault())
 
 
 def build_ads_metrics_ingress(*, ads_runtime: AdsRuntime, event_store: Any) -> AdsMetricsIngress:

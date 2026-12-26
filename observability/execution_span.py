@@ -28,16 +28,10 @@ from observability.execution_trace_contract import ExecutionTraceEvent, TraceSta
 from runtime.observability import Span
 from runtime.observability.error_handling import swallow
 from shared.types import mapping_or_empty as _safe_dict
+from shared.types import optional_normalized_text as _norm_text
 from shared.types import utc_now as _utc_now
 
 CANON_EXECUTION_SPAN = True
-
-
-def _norm_text(value: object | None) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
 
 
 def _to_stage(value: TraceStage | str) -> TraceStage:

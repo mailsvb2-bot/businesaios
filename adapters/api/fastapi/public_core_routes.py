@@ -49,7 +49,7 @@ from entrypoints.api.request_context import RequestContext
 
 FRONTEND_RELEASE_MANIFEST = Path(__file__).resolve().parents[3] / 'frontend' / 'dist' / 'release-manifest.json'
 
-def register_public_core_routes(*, router, health_handler, handlers, headless_handlers, governance_handlers, business_memory_handlers, governance_advanced_handlers, enforce_public_security, owner_action_draft_projector=None, auth_bundle=None, owner_event_store=None, qualification_draft_guard=None) -> None:
+def register_public_core_routes(*, router, health_handler, handlers, headless_handlers, governance_handlers, business_memory_handlers, governance_advanced_handlers, enforce_public_security, owner_action_draft_projector=None, auth_bundle=None, owner_event_store=None, qualification_draft_guard=None, direct_resolver=None, crm_replay_guard=None) -> None:
     @router.get('/release-manifest.json', tags=['system'])
     def release_manifest() -> Response:
         if not FRONTEND_RELEASE_MANIFEST.is_file():
@@ -97,14 +97,29 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
             _, _, business = business_owner_scope(request=http_request, auth_bundle=auth_bundle, required_scope="provider_control_plane")
             if request.payload.get("channel") != "web" or request.payload.get("business_id") != business:
                 raise HTTPException(status_code=403, detail="crm_followup_business_scope_required")
-        if request.action_type == "sales_pipeline@v1" and request.payload.get("op") == "crm_next":
+        from contracts.action_budget import CRM_OWNER_WORK_FIELDS
+        crm=request.action_type=="sales_pipeline@v1" and request.payload.get("op") in ("crm_next","crm_ai_draft",*CRM_OWNER_WORK_FIELDS)
+        if crm:
             from adapters.api.fastapi.router_support import business_owner_scope
             from application.decisioning.authenticated_command import durable_experiment_owner
-            _, tenant, business = business_owner_scope(request=http_request, auth_bundle=auth_bundle)
-            if (not durable_experiment_owner(owner_event_store, tenant, business, request_context.actor_id)
-                    or request.payload.get("user_id") != request_context.actor_id or request.payload.get("business_id") != business
-                    or request.payload.get("channel") != "web"):
-                raise HTTPException(403, "crm_next_owner_required")
+            _, crm_tenant, crm_business = business_owner_scope(request=http_request, auth_bundle=auth_bundle)
+            if (not durable_experiment_owner(owner_event_store,crm_tenant,crm_business,request_context.actor_id)
+                    or request.payload.get("user_id")!=request_context.actor_id or request.payload.get("business_id")!=crm_business or request.payload.get("tenant_id")!=crm_tenant
+                    or set(request.payload)!={"tenant_id","business_id","user_id","channel","op","arg"} or request.payload.get("channel")!="web"
+                    or request.payload.get("op")!="crm_next" and request_context.metadata.get("authenticated_principal_kind")!="user"):
+                if request.payload.get("op")=="crm_ai_draft": return ExecuteActionResponse(status="blocked",action_type=request.action_type,reason="crm_ai_owner_required")
+                raise HTTPException(403,request.payload["op"]+"_owner_required")
+            if request.payload["op"] == "crm_note":
+                import json
+
+                from application.lead.registry import owner_note_text
+                try:
+                    note_args = json.loads(request.payload.get("arg", ""))
+                    valid_note = owner_note_text(note_args.get("note")) if set(note_args) == {"lead_id","expected_updated_at_ms","note"} else None
+                except (ValueError, AttributeError, TypeError):
+                    valid_note = None
+                if valid_note is None:
+                    raise HTTPException(422, "crm_note_sensitive_or_invalid")
         # Stand finding: a business-bound owner key could submit another business's business_id within the tenant.
         principal_business = str(request_context.metadata.get('authenticated_business_id') or '').strip()
         claimed_business = str((request.payload or {}).get('business_id') or '').strip()
@@ -114,11 +129,38 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
                     or request.payload.get('admin_id') != request_context.actor_id)):
             raise HTTPException(status_code=403, detail='api_business_scope_violation')
         from contracts.action_budget import (
+            AD_BUDGET_WRITE_OPS,
+            AD_FUNDING_READBACK_OPS,
             EXPERIMENT_DRAFT_ACTIONS,
+            OWNER_PUBLICATION_OPS,
             allowed_experiment_command,
+            owner_booking_coordinates,
+            owner_publication_coordinates,
             program_completion_coordinates,
             qualification_draft_requested,
         )
+        funding = request.action_type == "business_admin@v1" and isinstance(request.payload.get("op"), str) and request.payload["op"] in AD_BUDGET_WRITE_OPS | AD_FUNDING_READBACK_OPS
+        if funding:
+            from adapters.api.fastapi.router_support import business_owner_scope
+            from application.decisioning.authenticated_command import durable_experiment_owner
+            _, funding_tenant, funding_business = business_owner_scope(request=http_request, auth_bundle=auth_bundle)
+            if (not durable_experiment_owner(owner_event_store, funding_tenant, funding_business, request_context.actor_id)
+                    or request.payload.get("channel") != "web" or request.payload.get("user_id") != request_context.actor_id or request.payload.get("business_id") != funding_business):
+                raise HTTPException(403, "advertising_owner_required")
+        booking=request.action_type=="bookings@v1"
+        if booking:
+            from adapters.api.fastapi.router_support import business_owner_scope
+            from application.decisioning.authenticated_command import durable_experiment_owner
+            _,booking_tenant,booking_business=business_owner_scope(request=http_request,auth_bundle=auth_bundle)
+            if (not durable_experiment_owner(owner_event_store,booking_tenant,booking_business,request_context.actor_id)
+                    or request.payload.get("user_id")!=request_context.actor_id or request.payload.get("business_id")!=booking_business or owner_booking_coordinates(request.action_type,request.payload) is None):
+                raise HTTPException(403,"booking_owner_required")
+        publication=request.action_type=="business_admin@v1" and isinstance(request.payload.get("op"),str) and request.payload["op"] in OWNER_PUBLICATION_OPS
+        if publication:
+            from adapters.api.fastapi.router_support import business_owner_scope
+            from application.decisioning.authenticated_command import durable_experiment_owner
+            _,publication_tenant,publication_business=business_owner_scope(request=http_request,auth_bundle=auth_bundle)
+            if request_context.metadata.get("authenticated_principal_kind")!="user" or not durable_experiment_owner(owner_event_store,publication_tenant,publication_business,request_context.actor_id) or request.payload.get("user_id")!=request_context.actor_id or request.payload.get("business_id")!=publication_business or owner_publication_coordinates(request.action_type,request.payload) is None: raise HTTPException(403,"publication_owner_required")
         program_completion = request.action_type == "business_admin@v1" and request.payload.get("op") == "program_lesson_complete"
         if program_completion or request.action_type in EXPERIMENT_DRAFT_ACTIONS:
             from adapters.api.fastapi.router_support import business_owner_scope
@@ -142,18 +184,53 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
                 raise HTTPException(409, "qualification_proposal_stale_or_invalid")
         idempotency_key = http_request.headers.get('x-idempotency-key') or http_request.headers.get('idempotency-key')
         action_id = http_request.headers.get('x-action-id') or http_request.headers.get('action-id')
+        market_goal = request.payload.get("goal")
+        market_growth = request.action_type == "growth_strategy_generate@v1" and isinstance(market_goal, dict) and "market_evidence_id" in market_goal
+        if market_growth:
+            from adapters.api.fastapi.router_support import business_owner_scope
+            from application.decisioning.authenticated_command import (
+                current_market_growth_hint,
+                durable_experiment_owner,
+                verify_market_growth,
+            )
+            from contracts.action_budget import market_growth_review_key
+
+            _, tenant, business = business_owner_scope(request=http_request, auth_bundle=auth_bundle)
+            key = market_growth_review_key(market_goal)
+            if (not durable_experiment_owner(owner_event_store, tenant, business, request_context.actor_id)
+                    or request.payload.get("user_id") != request_context.actor_id or request.payload.get("business_id") != business
+                    or request.payload.get("channel") != "web" or set(request.payload) != {"tenant_id", "business_id", "user_id", "channel", "goal"}
+                    or not key or action_id != key or idempotency_key != key):
+                raise HTTPException(403, "market_growth_owner_or_key_required")
+            if current_market_growth_hint(owner_event_store, tenant, business, market_goal) is None:
+                raise HTTPException(409, "market_growth_selection_changed")
         result = handlers.execute_action(
             request,
             request_context=request_context,
             idempotency_key=idempotency_key,
             action_id=action_id,
         )
+        if crm and result.status=="verified" and (not callable(crm_replay_guard) or not crm_replay_guard(crm_tenant,crm_business,request_context.actor_id,request.payload,result.details)):
+            return result.model_copy(update={"status":"unverified","reason":"crm_readback_mismatch","details":{}})
+        if publication and result.status=="verified":
+            from application.business_flows.publications import verify_owner_publication
+            if not verify_owner_publication(owner_event_store,publication_tenant,publication_business,request_context.actor_id,request.payload,result.details): return result.model_copy(update={"status":"unverified","reason":"publication_readback_mismatch","details":{}})
+        if booking and result.status=="verified":
+            from application.business_flows.owner_booking_journey import verify_owner_booking
+            if not verify_owner_booking(owner_event_store,booking_tenant,booking_business,request_context.actor_id,request.payload,result.details):
+                return result.model_copy(update={"status":"unverified","reason":"booking_readback_mismatch","details":{}})
+        if funding and result.status == "verified":
+            from application.business_flows.ad_proposals import verify_ad_funding_readback
+            if not verify_ad_funding_readback(owner_event_store, funding_tenant, funding_business, request_context.actor_id, request.payload, result.details, direct_resolver=direct_resolver):
+                return result.model_copy(update={"status": "unverified", "reason": "advertising_readback_mismatch", "details": {}})
         if (request.action_type in EXPERIMENT_DRAFT_ACTIONS and result.status == "verified"
                 and not verify_experiment_draft(owner_event_store, tenant, business, request_context.actor_id, request.payload, result.details, action=request.action_type)):
             return result.model_copy(update={"status": "unverified", "reason": "experiment_draft_readback_mismatch", "details": {}})
         if (program_completion and result.status == "verified" and not verify_program_completion(
                 owner_event_store, tenant, business, request_context.actor_id, request.payload, result.details)):
             return result.model_copy(update={"status": "unverified", "reason": "program_completion_readback_mismatch", "details": {}})
+        if market_growth and result.status == "verified" and not verify_market_growth(owner_event_store, tenant, business, request_context.actor_id, request.payload, result.details):
+            return result.model_copy(update={"status":"unverified", "reason":"market_growth_readback_mismatch", "details":{}})
         return result
 
     @router.post('/goals/execute', response_model=ExecuteGoalResponse)

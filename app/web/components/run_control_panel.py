@@ -11,10 +11,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from app.web.payload_builder import mapping_copy as _mapping_copy
 from app.web.payload_builder import safe_int as _safe_int
 from core.tenancy.normalization import normalize_tenant_id, require_tenant_id
 from security.payload_redaction import PayloadRedactor
 from shared.kinded_payloads import build_kinded_payload
+from shared.types import text_or_empty as _text
 
 CANON_WEB_RUN_CONTROL_PANEL = True
 _MAX_CONTROLS = 32
@@ -44,10 +46,6 @@ def _safe_bool(value: Any) -> bool:
     return str(value or '').strip().lower() in {'1', 'true', 'yes', 'y', 'on'}
 
 
-def _text(value: Any) -> str:
-    return str(value or '').strip()
-
-
 def _enum_text(value: Any) -> str:
     return _text(getattr(value, 'value', value))
 
@@ -57,12 +55,6 @@ def _iso(value: Any) -> str | None:
         return value.isoformat()
     text = _text(value)
     return text or None
-
-
-def _mapping_copy(value: Any) -> dict[str, Any]:
-    if not isinstance(value, Mapping):
-        return {}
-    return {str(k): v for k, v in value.items()}
 
 
 def _risk_flags_tuple(value: Any) -> tuple[str, ...]:

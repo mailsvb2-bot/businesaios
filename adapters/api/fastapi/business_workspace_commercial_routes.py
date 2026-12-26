@@ -95,7 +95,9 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
     @router.get("/business-workspace/commercial/services", tags=["business-workspace"])
     def service_operations(request: Request):
         from application.business_flows import bookings, catalog
+        from application.business_flows.owner_booking_journey import booking_slot_view
         from application.business_flows.projection import flow_rows
+        from application.decisioning.authenticated_command import durable_experiment_owner
         from application.organization.registry import business_timezone
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         require_current_owner(principal, tenant, business)
@@ -111,11 +113,12 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             except ValueError as exc:
                 row["quote_unavailable_reason"] = str(exc)
             rows.append(row)
-        slots = [slot for slot in bookings.upcoming(bookings.replay(facts("bookings@v1")), now_ms=time.time_ns() // 1_000_000) if slot.status in {"open", "booked"}]
+        booking_facts=facts("bookings@v1")
+        slots = [slot for slot in bookings.upcoming(bookings.replay(booking_facts), now_ms=time.time_ns() // 1_000_000) if slot.status in {"open", "booked"}]
         require_current_owner(principal, tenant, business)
         return {"tenant_id": tenant, "business_id": business, "booking_time_zone": business_timezone(event_store, tenant_id=tenant, business_id=business),
                 "offers_total": len(offers), "slots_total": len(slots), "booked_total": sum(s.status == "booked" for s in slots),
-                "offerings": rows, "slots": [{"id": s.slot_id, "title": s.title, "starts_at_ms": s.starts_at_ms, "duration_min": s.duration_min, "status": s.status} for s in slots[:50]]}
+                "offerings": rows, "slots": [booking_slot_view(s,booking_facts) for s in slots[:50]],"action":{"tenant_id":tenant,"business_id":business,"actor_id":str(principal.actor_id or principal.subject or "")} if durable_experiment_owner(event_store,tenant,business,str(principal.actor_id or principal.subject or "")) else None}
 
     @router.post("/business-workspace/commercial/advertising/creatives/prepare", tags=["business-workspace"])
     async def prepare_ad_creatives(request: Request):
@@ -254,8 +257,14 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         leads = purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
-        work = env_bool("BAI_LEAD_WORK_ENABLED", False)  # D1, default OFF
+        work = env_bool("BAI_LEAD_WORK_ENABLED", False) and principal.actor_id == principal.subject and principal.metadata.get("principal_kind") == "user"  # D1, default OFF
+        if work:
+            require_current_owner(principal, tenant, business)
         notes = getattr(purchases.leads, "notes", None) if work else None
+        from security.payload_redaction import PayloadRedactor
+        redactor = PayloadRedactor()
+        def safe_notes(lead):
+            return [{**note,"text":redactor.redact(note["text"])} for note in notes(tenant_id=tenant, business_id=business, lead_id=lead.lead_id, limit=5)] if callable(notes) else []
         payload = {"leads": [
             {
                 "lead_id": lead.lead_id,
@@ -267,17 +276,21 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 "lifecycle_status": lead.lifecycle_status.value,
                 "updated_at_ms": lead.updated_at_ms,
                 **({"assignee": lead.assignee, "next_contact_at_ms": lead.next_contact_at_ms,
-                    "notes": notes(tenant_id=tenant, business_id=business, lead_id=lead.lead_id, limit=5) if callable(notes) else []} if work else {}),
+                    "notes": safe_notes(lead)} if work else {}),
             }
             for lead in leads
             if lead.customer_id and lead.conversation_id and lead.channel
         ]}
         can_followup = provider_handlers is not None and "provider_control_plane" in tuple(getattr(principal, "scopes", ()) or ())
         if work or can_followup:
+            from application.lead.registry import crm_assignable_members
             payload["work"] = {"endpoint": "/actions/execute", "action_type": "sales_pipeline@v1", "tenant_id": tenant,
                                "business_id": business, "actor_id": str(getattr(principal, "actor_id", "") or getattr(principal, "subject", "") or ""),
                                "ops": (["crm_take", "crm_assign", "crm_note", "crm_stage", "crm_next"] if work else []) + (["crm_followup"] if can_followup else []),
-                               "stages": ["new", "contacted", "qualified", "offer_presented", "won", "lost", "do_not_contact"]}
+                               "stages": ["new", "contacted", "qualified", "offer_presented", "won", "lost", "do_not_contact"],
+                               "assignees": crm_assignable_members(event_store, tenant, business) if work else {}}
+        if work:
+            require_current_owner(principal, tenant, business)
         return payload
 
     @router.get("/business-workspace/commercial/ad-cabinet", tags=["business-workspace"])
@@ -385,12 +398,18 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         if event_store is not None:
             require_current_owner(principal, tenant, business)
-        leads = purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
+        history = purchases.leads.list_with_loss_stage(tenant_id=tenant, business_id=business)
+        leads, losses = [lead for lead, _ in history], {}
         statuses: dict[str, int] = {}
         due, due_leads, now_ms = {}, [], time.time_ns() // 1_000_000
-        for lead in leads:
+        for lead, loss in history:
             if lead.customer_id and lead.conversation_id and lead.channel:
                 stage = str(lead.status or "new")
+                if loss:
+                    prior, prior_fact, fact_id, at, observed = loss
+                    confirmed = bool(fact_id and 0 < at <= observed <= now_ms)
+                    losses.setdefault(prior if confirmed else "unknown", []).append({"lead_id": lead.lead_id, "channel": lead.channel, "archived": lead.lifecycle_status.value == "archived", "prior_stage_fact_id": prior_fact if confirmed else None,
+                        "fact_id": fact_id if confirmed else None, "lost_at_ms": at if confirmed else None})
                 statuses[stage] = statuses.get(stage, 0) + 1
                 if (lead.lifecycle_status.value == "active" and stage in {"new", "contacted", "qualified", "offer_presented"}
                         and lead.next_contact_at_ms is not None and lead.next_contact_at_ms <= now_ms):
@@ -452,7 +471,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             "tenant_id": tenant,
             "business_id": business,
             "lead_count": sum(statuses.values()),
-            "stages": statuses, "observed_at_ms": now_ms,
+            "stages": statuses, "observed_at_ms": now_ms, "loss_stage_review": losses,
             "buyer_qualification": qualification_history(purchases, checkout, paid_access, tenant, business, now_ms=now_ms, leads=leads, orders=orders),
             "overdue_lead_review": lead_reviews, "overdue_lead_review_limited": len(priority) > len(lead_reviews),
             "overdue_followup_by_stage": due, "priority_review_stages": sorted(k for k, v in due.items() if v == max(due.values())),

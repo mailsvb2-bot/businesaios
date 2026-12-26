@@ -1,20 +1,16 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
+from shared.types import mapping_or_empty as _safe_dict
 from shared.types import text_or_empty as _text
 
 CANON_ECONOMIC_BUNDLE_QUARANTINE_STORE = True
 
 ALLOWED_ARTIFACT_STATUSES = ('new', 'quarantined', 'reviewed', 'released', 'denied')
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 @dataclass(frozen=True, slots=True)

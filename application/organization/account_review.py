@@ -5,6 +5,15 @@ from collections.abc import Mapping
 from typing import Any
 
 
+def require_account_review_scope(store, *, tenant_id: str, business_id: str, actor_id: str | None = None):
+    from application.organization.registry import _own_organization
+    from core.admin.roles_read_model import role_bindings
+
+    if store is None or _own_organization(store, tenant_id=tenant_id, business_id=business_id) is None or (
+            actor_id is not None and "owner" not in role_bindings(store, tenant_id=tenant_id, user_id=actor_id).get(business_id, ())):
+        raise PermissionError("account_review_authority_unavailable")
+
+
 def review_account_consolidation(store, *, tenant_id: str, business_id: str, actor_id: str,
                                  action: str, body: Mapping[str, Any]) -> dict[str, Any]:
     import time
@@ -14,15 +23,14 @@ def review_account_consolidation(store, *, tenant_id: str, business_id: str, act
     from core.events.log import EventLog
 
     now = int(time.time() * 1000)
-    if store is None:
-        raise ValueError("account_review_unavailable")
     scope = {"tenant_id": tenant_id, "business_id": business_id}
+    require_account_review_scope(store, **scope, actor_id=actor_id if action in ("request", "status") else None)
     review_id = str(body.get("review_id") or "")
     if len(review_id) != 32 or any(ch not in "0123456789abcdef" for ch in review_id):
         raise KeyError("account_review_not_found")
     if action == "request":
         plan = account_consolidation_preview(store, **scope, source_user_id=body.get("source_user_id"),
-                                                  target_user_id=body.get("target_user_id"))
+                                                  target_user_id=body.get("target_user_id"), requester_id=actor_id)
         if body.get("preview_fingerprint") != plan["preview_fingerprint"]:
             raise ValueError("account_review_stale")
         keys = ("source_user_id", "target_user_id", "preview_fingerprint")

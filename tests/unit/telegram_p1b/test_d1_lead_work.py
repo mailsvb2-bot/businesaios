@@ -101,9 +101,12 @@ def test_leads_route_exposes_work_fields_only_when_enabled(monkeypatch):
     events = MemoryEventStore()
     reg = _seed(events)
     reg.record_work(tenant_id=T, business_id=B, lead_id="L1", idempotency_key="w1", actor_id="100", assignee="100", note="n1")
-    monkeypatch.setattr(cr, "business_owner_scope", lambda **_: (SimpleNamespace(actor_id="100"), T, B))
+    from application.organization.registry import OrganizationRegistry
+    OrganizationRegistry(event_store=events,idempotency_store=InMemoryIdempotencyStore()).create(tenant_id=T,business_id=B,organization_id=B,idempotency_key="org")
+    events.append_event({"tenant_id":T,"event_type":"admin_role_set","user_id":"admin","payload":{"target_user_id":"100","business_id":B,"role":"owner","enabled":True}})
+    monkeypatch.setattr(cr, "business_owner_scope", lambda **_: (SimpleNamespace(actor_id="100",subject="100",metadata={"principal_kind":"user"},scopes=()), T, B))
     router = APIRouter()
-    cr.register_business_workspace_commercial_routes(router=router, auth_bundle=None, purchases=SimpleNamespace(leads=reg))
+    cr.register_business_workspace_commercial_routes(router=router, auth_bundle=None, purchases=SimpleNamespace(leads=reg), event_store=events)
     app = FastAPI()
     app.include_router(router)
     http = TestClient(app)
@@ -114,3 +117,20 @@ def test_leads_route_exposes_work_fields_only_when_enabled(monkeypatch):
     on = http.get("/business-workspace/commercial/leads").json()
     assert on["leads"][0]["assignee"] == "100" and on["leads"][0]["notes"][0]["text"] == "n1"
     assert on["work"]["action_type"] == "sales_pipeline@v1" and on["work"]["business_id"] == B and on["work"]["actor_id"] == "100"
+    assert on["work"]["assignees"] == {"100":["owner"]}
+    events.append_event({"tenant_id":T,"event_type":"admin_role_set","user_id":"admin","payload":{"target_user_id":"100","business_id":B,"role":"owner","enabled":False}})
+    assert http.get("/business-workspace/commercial/leads").status_code==403
+
+
+def test_assignable_team_is_current_business_not_tenant_aggregate():
+    from application.lead.registry import crm_assignable_members, owner_note_text
+
+    events = MemoryEventStore()
+    for uid,scope,on in (("current",B,True),("other","b2",True),("global","",True),("revoked",B,True),("revoked",B,False)):
+        events.append_event({"tenant_id":T,"event_type":"admin_role_set","user_id":"admin","payload":{
+            "target_user_id":uid,"business_id":scope,"role":"operator","enabled":on}})
+    assert crm_assignable_members(events,T,B)=={"current":["operator"],"global":["operator"]}
+    assert crm_assignable_members(events,T,"b2")=={"other":["operator"],"global":["operator"]}
+    assert owner_note_text("Проверить   заказ")=="Проверить заказ"
+    assert owner_note_text("test@example.org") is None
+    assert owner_note_text("token: fake_secret") is None

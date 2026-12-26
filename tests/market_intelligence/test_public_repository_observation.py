@@ -253,3 +253,25 @@ def test_business_owner_reads_two_cadences_and_zero_without_false_demand(tmp_pat
         assert view(other_owner)['observations'][0]['evidence_id'] == other['derived_evidence']['evidence_id']
         assert view(alien)['observations'] == []
         assert client.get(endpoint).status_code in (401, 403)
+
+
+
+def test_identical_source_receipts_keep_distinct_observation_occurrences(tmp_path, monkeypatch):
+    from execution.market_intelligence_tenancy_scope import MarketIntelligenceTenancyScope
+    from storage.evidence_wiring import build_canonical_evidence_store
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    provider = ProviderFixture(raw(repository()), raw(repository()))
+    scope = MarketIntelligenceTenancyScope(tenant_id="market-test-a", business_id="business-a")
+    def run(occurrence):
+        return loop_for(build_client(tmp_path, provider), build_canonical_evidence_store()).run(
+            request(metadata={"schedule_occurrence":occurrence}), tenancy_scope=scope)
+    first, second = run("snapshot-one"), run("snapshot-two")
+    assert first["records"] == second["records"] and len(provider.calls) == 2
+    assert first["idempotency_key"] != second["idempotency_key"]
+    for row in (first, second):
+        assert row["derived_evidence"]["payload"]["observation_id"] == row["idempotency_key"]
+    assert first["derived_evidence"]["evidence_id"] != second["derived_evidence"]["evidence_id"]
+    assert run("snapshot-one")["derived_evidence"] == first["derived_evidence"]
+    assert run("snapshot-two")["derived_evidence"] == second["derived_evidence"]
+    assert len(provider.calls) == 2

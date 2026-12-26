@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from contracts.action_intent import ActionIntentV1, ActionIntentV2
+from shared.types import mapping_or_empty as _mapping
 from storage.evidence_store import EvidenceRecord, EvidenceStore
 
 CANON_ACTION_INTENT_EVIDENCE_PROJECTION = True
@@ -14,10 +15,6 @@ class ActionIntentBodyUnavailable(LookupError):
 
 class ActionIntentProjectionConflict(ValueError):
     """Persisted intent body conflicts with canonical evidence identity."""
-
-
-def _mapping(value: object) -> dict[str, object]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _project_body(body: Mapping[str, object]) -> ActionIntentV1 | ActionIntentV2:

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any
 
 from boot.registrations._shared import register_runtime_singleton
 from config.decision_safety_policy import (
@@ -14,6 +15,8 @@ from runtime.registry import RuntimeRegistry
 from runtime.runtime_observability import RuntimeObservability
 from runtime.service_names import RuntimeServiceName
 from runtime.service_types import RuntimeServiceType
+from shared.numbers import legacy_float as _safe_float
+from shared.numbers import legacy_int as _safe_int
 
 
 def _safe_bool(value: object) -> bool:
@@ -21,20 +24,6 @@ def _safe_bool(value: object) -> bool:
         return value
     token = str(value or '').strip().lower()
     return token in {'1', 'true', 'yes', 'y', 'on'}
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
 
 
 def _payload(action: object) -> dict[str, Any]:

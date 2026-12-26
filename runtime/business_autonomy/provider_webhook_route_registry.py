@@ -145,6 +145,8 @@ class ProviderWebhookRouteRegistry:
                         elif whatsapp or (event.get('recipient') and str(event['recipient'].get('id') or '') == account):
                             route['sales_account'] = account  # authenticated recipient, not a generic webhook ID
                         route.update(event_key=f'meta:{account}:{kind}:{native_id}', payload_digest=digest, topic=f'meta_{kind}')
+                        if not whatsapp and route.get('program_private_account') and type(event.get('timestamp')) is int:
+                            route['native_interaction_at_ms'] = event['timestamp']
                         routes.append(route)
         return tuple(routes)
 

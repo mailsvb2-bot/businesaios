@@ -8,32 +8,13 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from shared.numbers import legacy_int as _safe_int
+from shared.types import legacy_storage_key as _safe_key
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
+
 CANON_GOAL_PLAN_MEMORY = True
 GOAL_PLAN_SCHEMA_VERSION = 1
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
-
-
-def _safe_key(value: object, *, fallback: str) -> str:
-    token = _text(value)
-    if not token:
-        return fallback
-    return token.replace("\\", "_").replace("/", "_").replace(":", "_").replace(" ", "_")
 
 
 @dataclass(frozen=True)

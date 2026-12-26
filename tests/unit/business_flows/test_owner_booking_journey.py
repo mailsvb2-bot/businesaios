@@ -42,3 +42,30 @@ def test_storefront_connect_is_idempotent_and_refuses_staff():
         ob.connect_storefront_customer([], **{**kw, "business_active": False})
     with pytest.raises(ValueError):
         ob.is_storefront_staff({"1"}, True)
+
+
+def test_guarded_owner_change_cannot_overwrite_same_timestamp_customer_booking(tmp_path):
+    from application.business_flows.projection import flow_rows
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    with SqliteEventStore(str(tmp_path / "booking.sqlite")) as store:
+        opened = {"step": "slot_opened", "slot_id": "s1", "title": "Service", "starts_at_ms": NOW + 86400000, "duration_min": 60}
+        slot = bk.replay([opened])["s1"]
+        booked = bk.book({"s1": slot}, slot, customer_id="c", now_ms=NOW)
+        guard = {"title": slot.title, "starts_at_ms": slot.starts_at_ms, "duration_min": slot.duration_min, "revision": slot.revision}
+        changes = [ob.cancel_slot({"s1": slot}, "s1"), bk.edit(slot, "45", slots={"s1": slot}), bk.reschedule(slot, "2027-03-01 10:00", now_ms=NOW, tz="Europe/Berlin", slots={"s1": slot})]
+        for tenant, change in enumerate(changes):
+            for fact in [opened, booked, {**change, "owner_open_guard": guard}]:
+                store.append_event({"tenant_id": str(tenant), "event_type": "bookings@v1", "user_id": "actor", "timestamp_ms": NOW, "payload": {"business_id": "b", **fact}})
+            facts = [fact for _, fact in flow_rows(store, tenant_id=str(tenant), business_id="b", event_type="bookings@v1", strict=True)]
+            assert bk.replay(facts)["s1"] == bk.replay([opened, booked])["s1"]
+        cancelled = bk.cancel(bk.replay([opened, booked])["s1"], customer_id="c", now_ms=NOW)
+        assert ob.booking_slot_view(bk.replay([opened, booked, cancelled])["s1"], [opened, booked, cancelled])["web_editable"] is False
+
+
+
+def test_business_local_booking_rejects_dst_gaps_and_folds():
+    for text in ("2027-03-28 02:30", "2027-10-31 02:30"):
+        with pytest.raises(ValueError, match="ambiguous"):
+            ob._local_time(text, "Europe/Berlin")
+    assert ob._local_time("2027-03-28 03:30", "Europe/Berlin") == "2027-03-28 03:30"

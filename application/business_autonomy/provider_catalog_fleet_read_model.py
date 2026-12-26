@@ -10,10 +10,7 @@ from typing import Any
 from application.business_autonomy.channel_contracts import ChannelKind
 from application.business_autonomy.delayed_outcome_bridge import BusinessAutonomyDelayedOutcomeBridge
 from application.business_autonomy.provider_catalog import provider_map
-
-
-def _safe_mapping(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
+from shared.types import mapping_or_empty as _safe_mapping
 
 
 def _distributed_conflicts_state_path() -> Path:

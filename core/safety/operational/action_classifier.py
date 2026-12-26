@@ -5,8 +5,11 @@ from dataclasses import dataclass, replace
 from contracts.action_budget import (
     allowed_ad_funding_command,
     allowed_market_growth_command,
-    crm_next_coordinates,
+    allowed_owner_booking_command,
+    allowed_owner_publication_command,
+    crm_owner_work_coordinates,
     program_completion_coordinates,
+    sales_ai_source_coordinates,
 )
 from contracts.action_impact_contract import ActionCategory, ActionExecutionContext
 from core.safety.controls.action_budget.models import is_budget_free_text_message, is_routine_reply
@@ -43,8 +46,11 @@ class ActionClassifier:
     def classify(self, ctx: ActionExecutionContext) -> ClassifiedAction:
         ctx.validate()
         spec = self._registry.get(ctx.action_name)
-        if str(ctx.payload.get("tenant_id") or "") == ctx.tenant_id and (allowed_market_growth_command(ctx.action_name, ctx.payload) or allowed_ad_funding_command(ctx.action_name, ctx.payload) or crm_next_coordinates(ctx.action_name, ctx.payload) is not None):
+        if str(ctx.payload.get("tenant_id") or "") == ctx.tenant_id and (allowed_market_growth_command(ctx.action_name, ctx.payload) or allowed_ad_funding_command(ctx.action_name, ctx.payload) or allowed_owner_booking_command(ctx.action_name,ctx.payload) or allowed_owner_publication_command(ctx.action_name,ctx.payload) or crm_owner_work_coordinates(ctx.action_name, ctx.payload) is not None):
             spec = ActionOperationalSpec(action_name=ctx.action_name, category=ActionCategory.INTERNAL_WRITE, dimensions={"interaction": "local_management"})
+        if str(ctx.payload.get("tenant_id") or "") == ctx.tenant_id and sales_ai_source_coordinates(ctx.action_name, ctx.payload) is not None:
+            # Explicit advisory inference, not outreach or a free local-management action.
+            spec = ActionOperationalSpec(action_name=ctx.action_name, category=ActionCategory.EXECUTION, dimensions={"interaction":"advisory_generation"})
         if spec is None:
             unknown = ActionOperationalSpec(
                 action_name=ctx.action_name,

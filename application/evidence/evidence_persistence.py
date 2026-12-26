@@ -37,30 +37,15 @@ from execution.evidence_persistence_feedback import (
     refs_from_verification as _refs_from_verification,
 )
 from execution.evidence_persistence_reliability import EvidencePersistenceReliabilitySupport
+from shared.types import first_nonempty_text as _first_text
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 from shared.types import utc_now as _utc_now
 from storage.evidence_store import EvidenceRecord, EvidenceStore
 
 CANON_EVIDENCE_PERSISTENCE = True
 CANON_MEMORY_EVIDENCE_PERSISTENCE = True
 logger = logging.getLogger(__name__)
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
-
-
-def _first_text(*values: object) -> str:
-    for value in values:
-        text = _text(value)
-        if text:
-            return text
-    return ""
 
 
 @dataclass(frozen=True)

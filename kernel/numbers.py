@@ -64,6 +64,10 @@ def legacy_int(value: object, *, default: int = 0) -> int:
         return int(default)
 
 
+def legacy_clamp_unit(value: float) -> float:
+    return 0.0 if value < 0.0 else 1.0 if value > 1.0 else float(value)
+
+
 def legacy_bool(value: object) -> bool:
     if isinstance(value, bool):
         return value

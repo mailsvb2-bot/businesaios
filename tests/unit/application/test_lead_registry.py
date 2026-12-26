@@ -190,3 +190,22 @@ def test_lead_origin_cannot_be_a_raw_provider_contact_or_rewritten():
     with pytest.raises(ValueError, match="different identity"):
         registry.create(**scope, idempotency_key="rewrite", origin_message_id="message:"+"b"*32)
     assert len(events.events) == 1
+
+
+def test_loss_history_uses_exact_last_transition_and_never_guesses_stage():
+    registry, events = _registry()
+    scope = {"tenant_id":"tenant-1","business_id":"business-1"}
+    registry.create(**scope,lead_id="one",idempotency_key="create",status="qualified",occurred_at_ms=100)
+    registry.record_work(**scope,lead_id="one",actor_id="owner",idempotency_key="lost",status="lost",occurred_at_ms=200)
+    [(lead, loss)] = registry.list_with_loss_stage(**scope)
+    assert lead.status=="lost" and loss[:4]==("qualified",events.events[0]["event_id"],events.events[1]["event_id"],200)
+    registry.record_work(**scope,lead_id="one",actor_id="owner",idempotency_key="note",status="lost",note="not a causal diagnosis",occurred_at_ms=300)
+    assert registry.list_with_loss_stage(**scope)[0][1]==loss
+    registry.record_work(**scope,lead_id="one",actor_id="owner",idempotency_key="reopen",status="new",occurred_at_ms=400)
+    assert registry.list_with_loss_stage(**scope)[0][1] is None
+    registry.record_work(**scope,lead_id="one",actor_id="owner",idempotency_key="late-loss",status="lost",occurred_at_ms=150)
+    assert registry.list_with_loss_stage(**scope)[0][1][:4]==("new",events.events[3]["event_id"],events.events[4]["event_id"],401)
+    registry.create(**scope,lead_id="two",idempotency_key="create-other",status="lost",occurred_at_ms=100)
+    assert registry.list_with_loss_stage(**scope)[1][1][:2]==("unknown",None)
+    assert registry.list_with_loss_stage(tenant_id="tenant-1",business_id="other")==()
+    assert registry.list_for_business(**scope)==tuple(x[0] for x in registry.list_with_loss_stage(**scope))

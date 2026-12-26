@@ -95,7 +95,8 @@ class _NativeProviderQueueAdapter:
         for key in ("event_campaign", "booking_reminder", "booking_notice", "program_lesson", "program_customer_reply", "event_participant_room"):
             context_value = (msg.track_payload or {}).get("_provider_"+key if key.startswith("booking_") else "_"+key)
             if context_value is not None:
-                if (key not in {"program_lesson", "program_customer_reply", "event_participant_room"} and self.channel not in {"vk", "max"}) or not isinstance(context_value, Mapping) or not context_value or completion_context:
+                from application.business_autonomy.provider_messaging_binding import PRIVATE_CUSTOMER_REPLY_RECIPIENTS
+                if (key not in {"program_lesson", "program_customer_reply", "event_participant_room"} and self.channel not in {"vk", "max", *PRIVATE_CUSTOMER_REPLY_RECIPIENTS}) or not isinstance(context_value, Mapping) or not context_value or completion_context:
                     return DeliveryResult(False, self.channel, "blocked", "", {"reason": f"{key}_context_invalid"})
                 completion_context = {key: {**context_value, "recipient": msg.user_id}}
         # Keep the canonical rows in the approved payload. HTTP revalidates and renders them at write time.

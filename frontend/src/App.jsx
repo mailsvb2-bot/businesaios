@@ -485,6 +485,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const customerBusy = customerListBusy || customerDetailBusy;
   const customerScope = useMemo(() => ({}), [apiKey, data.tenant_id, data.business_id, customersUrl]);
   const customerScopeRef = useRef(customerScope);
+  const customerSelectedRef=useRef(selectedCustomerId);customerSelectedRef.current=selectedCustomerId;
   const customerListOwner = useRef(null);
   const customerListRequest = useRef(0);
   const customerDetailRequest = useRef(0);
@@ -620,6 +621,24 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       return [];
     } finally {
       if (current()) setCustomerDetailBusy(false);
+    }
+  };
+
+  const requestCustomerSourceDraft = async (lead) => {
+    const target=lead.ai_source_action, customerId=selectedCustomerId;
+    if (!target || customerDetailBusy || target.arg.customer_id!==customerId || customerScopeRef.current!==customerScope ||
+        !window.confirm("Создать один черновик по этому сообщению? ИИ получит только разрешённый текст; клиенту ничего не отправляется. Возможно использование лимита ИИ.")) return;
+    const generation=++customerDetailRequest.current, current=()=>customerScopeRef.current===customerScope&&customerSelectedRef.current===customerId&&generation===customerDetailRequest.current;
+    setCustomerDetailBusy(true);setCustomerSales(null);
+    const key="sales-source-"+crypto.randomUUID();
+    let failed=false;
+    try {
+      const result=await postJson(actionExecuteUrl,{action_type:"sales_pipeline@v1",payload:{tenant_id:data.tenant_id,business_id:data.business_id,user_id:target.actor_id,channel:"web",op:"crm_ai_draft",arg:JSON.stringify(target.arg)}},{...authHeaders,"X-Action-ID":key,"X-Idempotency-Key":key});
+      failed=result?.status!=="verified";
+    } catch { failed=true; }
+    if(current()) {
+      await loadCustomerTimeline(customerId);
+      if(failed&&customerScopeRef.current===customerScope&&customerDetailRequest.current===generation+1)setCustomerError("Черновик не подтверждён. Карточка обновлена; автоматического повтора нет.");
     }
   };
 
@@ -1679,6 +1698,8 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
                       <span>{lead.closed ? (lead.confirmed_result === "paid" ? "Подтверждённый результат: оплата получена" : "Сделка закрыта без покупки") : `Следующий шаг: ${lead.next_action || "не задан"}${lead.overdue ? " (просрочен)" : ""}`}</span>
                       {lead.imported_history ? <small>{lead.imported_history}</small> : null}
                       {lead.ai_draft ? <small>{lead.ai_draft} (не отправлен клиенту)</small> : null}
+                      {lead.ai_triage ? <small>{lead.ai_triage}</small> : null}
+                      {lead.ai_source_action ? <button type="button" className="ghost small" disabled={customerDetailBusy} onClick={()=>requestCustomerSourceDraft(lead)}>Подготовить черновик ИИ</button> : null}
                       <small>{lead.channel || "канал не указан"} · {lead.owner ? `ведёт ${lead.owner}` : "ответственный не назначен"}{lead.handoff_open ? " · нужен человек" : ""}{lead.notes?.length ? ` · заметка: ${lead.notes[lead.notes.length - 1]}` : ""}</small>
                     </article>) : <p className="empty-state">Обращений и сделок по этому клиенту пока нет.</p>}
                   </div>
@@ -1770,8 +1791,8 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         {operationResult ? <details className="technical-inline"><summary>Технические детали последнего действия</summary><pre>{JSON.stringify(operationResult, null, 2)}</pre></details> : null}
       </section>
 
-      <ServiceOperationsWorkspace key={`services:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id} businessId={data.business_id} getJson={getJson} />
-      <PublicationCalendarWorkspace key={`publication:${data.tenant_id}:${data.business_id}`} baseApi={baseApi} apiKey={apiKey} tenantId={data.tenant_id} businessId={data.business_id} getJson={getJson} />
+      <ServiceOperationsWorkspace key={`services:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id} businessId={data.business_id} getJson={getJson} postJson={postJson} />
+      <PublicationCalendarWorkspace key={`publication:${data.tenant_id}:${data.business_id}`} baseApi={baseApi} apiKey={apiKey} tenantId={data.tenant_id} businessId={data.business_id} getJson={getJson} postJson={postJson} />
       <EventLandingWorkspace key={`${data.tenant_id}:${data.business_id}`} apiBase={baseApi} tenantId={data.tenant_id} businessId={data.business_id} apiKey={apiKey} getJson={getJson} postJson={postJson} />
       </div>
 
@@ -1820,7 +1841,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       <div className="route-group" data-route="ads" style={routeStyle("ads")}>
       <AdvertisingStudioWorkspace key={`ads:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} postJson={postJson} getJson={getJson} />
 
-      <AcquisitionPlanner enabled={Boolean(apiKey)} key={`acquisition:${data.tenant_id}:${data.business_id}`} marketObservation={{tenantId:data.tenant_id,businessId:data.business_id,load:()=>getJson(`${baseApi}/business-workspace/acquisition/market-observations`,authHeaders)}} onEvaluate={(payload) => postJson(acquisitionUrl, payload, authHeaders)}
+      <AcquisitionPlanner enabled={Boolean(apiKey)} key={`acquisition:${data.tenant_id}:${data.business_id}`} marketObservation={{tenantId:data.tenant_id,businessId:data.business_id,sessionKey:apiKey,load:()=>getJson(`${baseApi}/business-workspace/acquisition/market-observations`,authHeaders)}} onEvaluate={(payload) => postJson(acquisitionUrl, payload, authHeaders)}
         onLaunch={(payload) => postJson(`${acquisitionUrl}/launch`, payload, authHeaders)}
         onExecute={(body, key) => postJson(actionExecuteUrl, body, { ...authHeaders, "X-Idempotency-Key": key, "X-Action-ID": key })}
         loadBudget={() => getJson(`${baseApi}/business-workspace/ads/budget`, authHeaders)}

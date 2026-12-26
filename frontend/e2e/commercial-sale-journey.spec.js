@@ -69,7 +69,7 @@ async function exerciseSale(page, info, finalApproval) {
   const followupKeys = [];
   let approvalStatus = "requested";
   let lookupForeign = false;
-  let metricsForeign = true, reviewMalformed = true;
+  let metricsForeign = true, reviewMalformed = true, lossMalformed = false;
   let qualificationMalformed = true, proposalMalformed = true, proposalFingerprint = "a".repeat(64);
   let forgedDraftReadback = finalApproval === "delivered";
   const draftRows = [], draftKeys = [], discardKeys = [];
@@ -191,7 +191,7 @@ async function exerciseSale(page, info, finalApproval) {
         currently_eligible_order_count: providerSettled && !providerRefunded ? 1 : 0,
         verified_gross_captured_minor_by_currency: providerSettled && created[0]?.strict_capture_verified !== false ? {RUB: offer.amount_minor} : {},
         current_eligible_minor_by_currency: providerSettled && !providerRefunded ? {RUB: offer.amount_minor} : {},
-        observed_at_ms: 1000, overdue_lead_review_limited: false,
+        observed_at_ms: 1000, stages: {new: 1}, loss_stage_review: lossMalformed ? {qualified: [{lead_id:lead.lead_id,channel:"telegram",archived:false,fact_id:"same",prior_stage_fact_id:"same",lost_at_ms:500}]} : {}, overdue_lead_review_limited: false,
         overdue_lead_review: [{lead_id: lead.lead_id, stage:"new", channel:"telegram", due_at_ms:500,
           origin_status:"verified_first_party", product_refs_from_orders:[], review_only:true, outreach_authorized:false}],
         overdue_followup_by_stage: {new: 1}, priority_review_stages: ["new"], net_revenue_not_computed: true,
@@ -385,6 +385,12 @@ async function exerciseSale(page, info, finalApproval) {
   await metrics.getByRole("button", {name: "Проверить показатели"}).click();
   await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
   proposalMalformed = false;
+  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+  await expect(metrics.getByText("Нет обращений, отмеченных потерянными.")).toBeVisible();
+  lossMalformed = true;
+  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+  await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
+  lossMalformed = false;
   await metrics.getByRole("button", {name: "Проверить показатели"}).click();
   await expect(metrics.getByText("Приоритет проверки просроченных контактов: новый — 1.")).toBeVisible();
   const qualification = metrics.getByLabel("Историческая проверка квалификации");

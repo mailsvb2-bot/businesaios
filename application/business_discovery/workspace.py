@@ -124,6 +124,8 @@ class BusinessDiscoveryWorkspace:
             source = {"ingress": "public_market_owner_qualification", "owner_confirmed": True,
                       "observation_id": observation_id, "query": query, "url": source_url, "research_focus": research_focus,
                       "title": rows[0]["title"], "observed_at": observed["summary"]["observed_at"]}
+            if observed.get("evidence_id"):
+                source["evidence_id"] = observed["evidence_id"]
             existing = next((row for row in self.list_public_market_candidates(tenant_id=tenant_id, business_id=business_id)
                              if row["opportunity"]["opportunity_id"] == identity), None)
             if existing is not None:
@@ -812,7 +814,8 @@ def _read_public_market(*, loop, tenant: str, business: str, query: str, idempot
     return {"tenant_id": tenant, "business_id": business, "query": query,
             "provider": "github_open_products", "status": "verified_observation",
             "summary": summary, "records": rows, "observation_id": str(result["idempotency_key"]),
-            "commercial_action_executed": False, "ad_spend": False}
+            "commercial_action_executed": False, "ad_spend": False,
+            "evidence_id": (result.get("derived_evidence") or {}).get("evidence_id")}
 
 
 __all__ = [

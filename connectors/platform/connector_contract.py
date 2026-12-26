@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from connectors.platform.connector_capability_contract import (
     ConnectorCapabilityDescriptor,
@@ -9,22 +10,15 @@ from connectors.platform.connector_capability_contract import (
 )
 from interfaces.common.base_connector import BaseConnector
 from interfaces.common.connector_health import ConnectorHealth
-from interfaces.common.connector_result import ConnectorResult
 from interfaces.common.connector_maturity import ConnectorMaturity as LegacyConnectorMaturity
-
+from interfaces.common.connector_result import ConnectorResult
+from shared.types import require_nonempty_text as _clean_text
 
 CANON_PLATFORM_CONNECTOR_CONTRACT = True
 
 
 def _safe_dict(value: Mapping[str, Any] | None) -> dict[str, Any]:
     return dict(value or {})
-
-
-def _clean_text(value: object, *, field_name: str) -> str:
-    text = str(value or '').strip()
-    if not text:
-        raise ValueError(f'{field_name} is required')
-    return text
 
 
 @dataclass(frozen=True)

@@ -100,9 +100,9 @@ def perms_for_user(event_store: Any, *, tenant_id: str = "default", user_id: str
     return set(team_perms_snapshot(event_store, tenant_id=tenant_id).get(str(user_id), ()))
 
 
-def team_roles_snapshot(event_store: Any, *, tenant_id: str = "default") -> dict[str, list[str]]:
+def team_roles_snapshot(event_store: Any, *, tenant_id: str = "default", business_id: str | None = None) -> dict[str, list[str]]:
     """Return {user_id: [roles...]} for all users with any role."""
-    return {uid: sorted({role for (role, _), on in m.items() if on}) for uid, m in role_grants(event_store, tenant_id=tenant_id).items()}
+    return {uid: sorted({role for (role, scope), on in m.items() if on and (business_id is None or scope in ("", business_id))}) for uid, m in role_grants(event_store, tenant_id=tenant_id).items()}
 
 
 def team_perms_snapshot(event_store: Any, *, tenant_id: str = "default") -> dict[str, list[str]]:
@@ -138,7 +138,7 @@ def team_cards(event_store: Any, *, tenant_id: str, business_id: str = "") -> di
 
 
 def account_consolidation_preview(event_store: Any, *, tenant_id: str, business_id: str,
-                                  source_user_id: str, target_user_id: str) -> dict[str, Any]:
+                                  source_user_id: str, target_user_id: str, requester_id: str = "") -> dict[str, Any]:
     """Read-only scoped IAM impact, never proof of personhood or merge permission."""
     import json
     from hashlib import sha256
@@ -152,13 +152,15 @@ def account_consolidation_preview(event_store: Any, *, tenant_id: str, business_
     if event_store is None or not business_role_bindings_enabled():
         raise ValueError("scoped_identity_authority_unavailable")
     grants = role_grants(event_store, tenant_id=tenant_id)
+    if requester_id and not grants.get(requester_id, {}).get(("owner", business_id)):
+        raise PermissionError("account_review_owner_authority_unavailable")
     # No existence oracle about foreign businesses: both accounts must have
     # a current, explicit grant here. Legacy unscoped owner defaults do not count.
     local = [{role for (role, scope), on in grants.get(uid, {}).items()
               if on and scope == business_id} for uid in (source, target)]
     if not all(local):
         raise KeyError("account_pair_not_found")
-    blockers = ["ownership_not_verified", "platform_account_merge_authority_missing"]
+    blockers = ["ownership_not_verified", "platform_account_merge_authority_missing", "dependent_record_migration_unverified"]
     # Extra permissions are tenant-wide in the current IAM. Never imply that
     # they or any outside-business grants can be carried into this workspace.
     if any(on and scope != business_id for uid in (source, target)
@@ -177,8 +179,8 @@ def account_consolidation_preview(event_store: Any, *, tenant_id: str, business_
     # A revoke/re-grant must not resurrect old consent even if roles match again.
     revisions = [(kind, ev.get("event_id"), ev.get("payload"))
                  for kind in ("admin_role_set", "admin_perm_set") for ev in _iter(event_store, tenant_id=tenant_id, event_type=kind)
-                 if str((ev.get("payload") or {}).get("target_user_id") or "") in (source, target)]
-    fingerprint = sha256(json.dumps([tenant_id, business_id, snapshot, revisions],
+                 if str((ev.get("payload") or {}).get("target_user_id") or "") in (source, target, requester_id)]
+    fingerprint = sha256(json.dumps([tenant_id, business_id, requester_id, snapshot, revisions],
                                    sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return {**snapshot, "preview_fingerprint": fingerprint}
 
@@ -194,14 +196,14 @@ def account_review_records(event_store: Any, *, tenant_id: str, business_id: str
     requests.sort(key=lambda ev: ev["timestamp_ms"])
     request = requests[0]["payload"]
     keys = ("source_user_id", "target_user_id", "preview_fingerprint")
-    if any(ev["user_id"] != requests[0]["user_id"] or any(ev["payload"].get(key) != request[key] for key in keys) for ev in requests):
+    if not requests[0]["user_id"] or any(ev["user_id"] != requests[0]["user_id"] or any(ev["payload"].get(key) != request[key] for key in keys) for ev in requests):
         raise ValueError("account_review_conflict")
     pair = {request["source_user_id"], request["target_user_id"]}
     if participant_id is not None and participant_id not in pair:
         raise KeyError("account_review_not_found")
     try:
         plan = account_consolidation_preview(event_store, tenant_id=tenant_id, business_id=business_id,
-            source_user_id=request["source_user_id"], target_user_id=request["target_user_id"])
+            source_user_id=request["source_user_id"], target_user_id=request["target_user_id"], requester_id=requests[0]["user_id"])
     except KeyError as exc:
         raise ValueError("account_review_stale") from exc
     valid = request["preview_fingerprint"] == plan["preview_fingerprint"] and requests[0]["timestamp_ms"] <= now_ms < request["expires_at_ms"]

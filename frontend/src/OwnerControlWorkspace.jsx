@@ -46,7 +46,7 @@ function AccountReview({ baseApi, headers, getJson, postJson }) {
       const response = await getJson(`${baseApi}/business-workspace/team/account-consolidation?${pair}`, headers);
       if (id === generation.current) setPlan(response);
     } catch {
-      if (id === generation.current) setError("Проверка недоступна: нужны два действующих сотрудника этого бизнеса.");
+      if (id === generation.current) setError("Проверка недоступна: необходимы действующий бизнес, подтверждённое право владельца и два действующих сотрудника.");
     }
   };
   const reviewAction = async (action) => {
@@ -77,7 +77,8 @@ function AccountReview({ baseApi, headers, getJson, postJson }) {
     {plan && <div role="status"><p>Исходные роли: {plan.source_roles.join(", ")}</p>
       <p>Целевые роли: {plan.target_roles.join(", ")}</p>
       <p>Дополнительные роли: {plan.proposed_role_expansion.join(", ") || "нет"}</p>
-      <p>Объединение запрещено: необходимы подтверждение владельца обоих аккаунтов и полномочия платформы.</p>
+      <p>Объединение запрещено: необходимы доказательство принадлежности обоих аккаунтов одному человеку и полномочия платформы.</p>
+      {plan.blockers.includes("dependent_record_migration_unverified") && <p>Проверка переноса клиентов, заказов и других зависимых записей не подтверждена. Никакие записи не будут перенесены.</p>}
       {plan.blockers.includes("nonlocal_access_requires_platform_review") && <p>Необходимо отдельное рассмотрение доступов за пределами бизнеса.</p>}
       {!review && <button type="button" disabled={busy} onClick={() => reviewAction("request")}>Запросить подтверждения двух аккаунтов</button>}
       {review && <section aria-label="Подтверждения аккаунтов">

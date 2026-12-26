@@ -8,6 +8,7 @@ from contracts import _required_text as _required
 from contracts import _validate_archived_lifecycle
 
 CANON_LEAD_CONTRACT = True
+CRM_LEAD_STAGES = frozenset({"new", "contacted", "qualified", "offer_presented", "won", "lost", "do_not_contact"})
 
 
 class LeadLifecycleStatus(StrEnum):

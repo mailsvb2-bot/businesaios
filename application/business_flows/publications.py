@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from application.business_flows.projection import stable_id
+from application.business_flows.projection import flow_rows, stable_id
 from application.business_flows.sales import local_to_utc
 
 CHANNELS = {"telegram": "Telegram", "vk": "ВКонтакте", "max": "MAX", "other": "Другой канал"}
@@ -221,6 +221,38 @@ def handle(op, arg, facts, *, business_id, now_ms, tz):
     else:
         raise ValueError("publication_operation_unknown")
     return text, {**change, "business_id": business_id} if change and business_id else change, cockpit.markup(rows)
+
+
+def facts(store,tenant,business):
+    return [p for _,p in flow_rows(store,tenant_id=tenant,business_id=business or None,event_type="business_admin@v1",strict=True) if str(p.get("business_id") or "")==business]
+
+
+def owner_web_change(store,body,now):
+    from application.organization.registry import business_timezone
+    from contracts.action_budget import owner_publication_coordinates, owner_request_timezone_matches
+    tenant,business,op=body["tenant_id"],body["business_id"],body["op"]
+    req=owner_publication_coordinates("business_admin@v1",body)
+    tz=business_timezone(store,tenant_id=tenant,business_id=business)
+    if not owner_request_timezone_matches(req,tz): raise ValueError("publication_timezone_changed")
+    arg=f'{req["channel"]} {req["title"]} | {req["body"]}' if op=="post_add" else f'{req["pub_id"]} v{req["revision"]}' + (" "+req["local_start"] if op=="post_schedule" else "")
+    _,change,_=handle(op,arg,facts(store,tenant,business),business_id=business,now_ms=now,tz=tz)
+    if not change: raise ValueError("publication_unchanged")
+    return {**change,"owner_request":req}
+
+
+def owner_receipt(store,tenant,business,actor,body,decision,correlation):
+    from application.business_flows.projection import exact_owner_transition
+    from application.organization.registry import business_timezone
+    from contracts.action_budget import owner_publication_coordinates, owner_request_timezone_matches
+    request=owner_publication_coordinates("business_admin@v1",body)
+    if not owner_request_timezone_matches(request,business_timezone(store,tenant_id=tenant,business_id=business)): raise ValueError("publication_timezone_changed")
+    current,_,receipt=exact_owner_transition(store,tenant,business,actor,request,decision,correlation,event_type="business_admin@v1",source="owner.publication_web",key="pub_id",replay=replay)
+    return {"publication":asdict(current),"receipt_id":receipt,"external_publication_verified":False}
+
+
+def verify_owner_publication(store,tenant,business,actor,body,details,*,decision=None,correlation=None):
+    from application.business_flows.projection import current_owner_transition_receipt
+    return current_owner_transition_receipt(store,tenant,business,actor,body,details,event_type="business_admin@v1",result_key="publication_result",read_receipt=owner_receipt,decision=decision,correlation=correlation)
 
 
 __all__ = ["Publication", "calendar_lines", "draft", "due", "ordered", "replay", "schedule", "transition"]

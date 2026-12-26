@@ -5,37 +5,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from application.autonomy.autonomy_tiers import autonomy_tier_rank, normalize_autonomy_tier
+from kernel.numbers import legacy_float as _safe_float
+from kernel.numbers import legacy_int as _safe_int
+from shared.numbers import legacy_bool as _safe_bool
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_AUTONOMY_POLICY = True
 
-
-
-def _safe_bool(value: object) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes", "on"}
-    return bool(value)
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _normalize_tier(value: object, *, default: str = "supervised") -> str:

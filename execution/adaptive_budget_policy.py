@@ -1,22 +1,13 @@
 from __future__ import annotations
 
-from typing import Any
 from collections.abc import Mapping
+from typing import Any
 
 from execution.budget_posture_contract import BudgetPostureRecommendation
-
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_ADAPTIVE_BUDGET_POLICY = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 class AdaptiveBudgetPolicy:

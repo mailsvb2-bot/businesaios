@@ -73,14 +73,14 @@
       "title": "owner can quote, create and recover a canonical sale without inventing payment: rejected follow-up",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "e90044d2386d29a8e332a9ad054f414026b366f9db79c529caf38145d2fcf432"
+      "source_sha256": "5798e55cc9123d60955387bf0e6d943b8dd21cf089974b626be3fadd96ff9f72"
     },
     {
       "id": "commercial_owner_sale_checkout_delivered",
       "title": "owner can quote, create and recover a canonical sale without inventing payment: confirmed follow-up delivery",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "e90044d2386d29a8e332a9ad054f414026b366f9db79c529caf38145d2fcf432"
+      "source_sha256": "5798e55cc9123d60955387bf0e6d943b8dd21cf089974b626be3fadd96ff9f72"
     },
     {
       "id": "platform_directory_access_review",
@@ -122,7 +122,7 @@
       "title": "owner reads scoped public market evidence without inventing buyer demand",
       "file": "public-market-observation.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "d760341b1dce99d02f849a28cc9f7d87b02d13e5870f559877a56dc962d8614d"
+      "source_sha256": "2661b7475c6fa3d3f1f5d7c9b2c083fdb1a921a523393940e77e6179e2c8e54b"
     },
     {
       "id": "confirmed_ad_spend_refresh_owner",

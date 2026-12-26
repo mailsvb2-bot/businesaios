@@ -9,20 +9,12 @@ from typing import Any
 
 from billing.plan_contract import BillingPlanSpec
 from core.tenancy.normalization import require_tenant_id
-from runtime.monetization import MonetizationPlan
-from runtime.monetization import MonetizationService
-from runtime.monetization import TaxContext
-from runtime.monetization import UsageInvoiceRequest
+from runtime.monetization import MonetizationPlan, MonetizationService, TaxContext, UsageInvoiceRequest
+from shared.types import require_strict_text as _require_text
 
 CANON_BILLING_MONETIZATION_ADAPTER = True
 
 _ALLOWED_INTERVALS = frozenset({"weekly", "monthly", "yearly"})
-
-
-def _require_text(name: str, value: Any) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} is required")
-    return value.strip()
 
 
 def _require_optional_text(name: str, value: Any) -> str | None:
@@ -57,7 +49,7 @@ def _require_finite_number(name: str, value: Any, *, minimum: float = 0.0) -> fl
 
 
 def _require_base_amount_minor(value: Any) -> int:
-    amount = _require_finite_number("base_amount", value)
+    _require_finite_number("base_amount", value)
     minor = Decimal(str(value)) * Decimal("100")
     if minor != minor.to_integral_value():
         raise ValueError("base_amount must have cent precision")

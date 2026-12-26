@@ -4,14 +4,9 @@ from collections.abc import Mapping
 from typing import Any
 
 from interfaces.common.connector_maturity import ConnectorMaturity
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_CONNECTOR_OPERATIONAL_CONTRACT = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _text(value: object, *, default: str = '') -> str:

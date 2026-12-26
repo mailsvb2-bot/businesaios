@@ -13,23 +13,16 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
-from typing import Any, Protocol
+from typing import Protocol
 
 from core.tenancy.normalization import require_tenant_id
 from governance.rbac_contract import RoleId
 from governance.role_catalog import RoleCatalog
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 from shared.types import utc_now as utc_now
 
 CANON_OPERATOR_OVERRIDE_CONTRACT = True
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _text(value: object, *, default: str = '') -> str:
-    text = str(value or '').strip()
-    return text or default
-
 
 def _jsonable(value: object) -> object:
     if isinstance(value, Mapping):

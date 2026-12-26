@@ -1,23 +1,14 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Mapping
 
 from execution.optimization.adaptation_metrics import clamp, safe_float
-
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _safe_text
 
 NOISE_GUARD_SCHEMA_VERSION = 2
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
-def _safe_text(value: object) -> str:
-    return str(value or '').strip()
 
 
 @dataclass(frozen=True)
