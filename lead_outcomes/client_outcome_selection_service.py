@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Mapping, Any
+from typing import Mapping
 
 from lead_outcomes.client_outcome_amendment_idempotency import amendment_fingerprint
 from lead_outcomes.client_outcome_amendment_policy import can_amend_for_commercial_status
@@ -11,16 +11,10 @@ from lead_outcomes.client_outcome_contract import ClientOutcomeOrder
 from lead_outcomes.client_outcome_order_factory import ClientOutcomeOrderFactory
 from lead_outcomes.client_outcome_order_store import ClientOutcomeOrderPersistenceService
 from lead_outcomes.client_outcome_package_catalog import ClientOutcomePackageCatalog
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_CLIENT_OUTCOME_SELECTION_SERVICE = True
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 @dataclass(frozen=True, slots=True)

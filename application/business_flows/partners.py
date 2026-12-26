@@ -576,7 +576,7 @@ def verified_referral_counts(facts, partner_id):
         if p.get("partner_id") != partner_id:
             continue
         if p.get("step") == "partner_referral_opened" and p.get("crm_customer_id") and p.get("customer_id"):
-            visits[p["customer_id"]] = p["crm_customer_id"]
-        elif (after := accepted.get(i)) and after.customer_id in visits:
+            visits[p["customer_id"]] = (p["crm_customer_id"], p.get("crm_lead_id"))
+        elif (after := accepted.get(i)) and after.customer_id in visits and (not visits[after.customer_id][1] or visits[after.customer_id][1] == p.get("crm_lead_id")):
             booked.add((after.slot_id, after.revision))
-    return len(visits), len(set(visits.values())), len(booked)
+    return len(visits), len({customer for customer, _lead in visits.values()}), len(booked)

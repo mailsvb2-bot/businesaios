@@ -2,16 +2,12 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from application.decision.action_result import ActionExecutionResult
 from application.capability.capability_operator_view import normalize_capability_view
+from application.decision.action_result import ActionExecutionResult
 from entrypoints.api.action_models import ExecuteActionResponse
-
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_API_EXECUTE_ACTION_RESPONSE_PRESENTER = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _text(value: object) -> str | None:

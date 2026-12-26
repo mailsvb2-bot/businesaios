@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Mapping
 from typing import Any
 
 from application.effects.canonical_execution_feedback import canonical_execution_feedback, canonical_persisted_outcome
@@ -10,14 +10,6 @@ from shared.types import mapping_or_empty as _safe_dict
 from shared.types import text_or_empty as _text
 
 CANON_EVIDENCE_PERSISTENCE_FEEDBACK = True
-
-
-def _ensure_mapping(value: object) -> dict[str, Any]:
-    if isinstance(value, MutableMapping):
-        return dict(value)
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def refs_from_verification(verification_result: Mapping[str, Any] | None) -> list[str]:

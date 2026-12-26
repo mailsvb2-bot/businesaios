@@ -368,26 +368,29 @@ def test_private_program_progress_and_completion_signed_http(channel, order_cabi
             assert post(done, **attack).status_code == 200
             assert "недоступна" in fx.sent[-1]["text"]
         if channel == "slack":
-            assert post(done, alternate_dm=True).status_code == 200
-            assert "Не удалось подтвердить" in fx.sent[-1]["text"]
+            before = len(fx.sent), len(inbound_actions)
+            assert post(done, alternate_dm=True).status_code == 403
+            assert (len(fx.sent), len(inbound_actions)) == before
             with pytest.raises(RuntimeError, match="program_customer_reply_binding_invalid"):
                 validate_program_customer_reply(store, "t", "b1", provider.provider_key, {**payload, "channel": "D02"}, binding)
             assert transport.execute(provider=provider, operation="message_send", **SCOPE, payload={**payload, "channel": "D02"})["reason"] == "provider_account_mismatch"
         assert not programs.list_lesson_completions(**scope)
         changed_account = {"line": "ROTATED-BOT", "viber": "rotated-secret", "instagram": "901", "messenger": "901", "slack": "T02"}[channel]
         seed(account_field, changed_account)
-        assert post(done, rotate=True).status_code == 200
-        assert "Не удалось подтвердить" in fx.sent[-1]["text"]
+        before = len(fx.sent), len(inbound_actions)
+        assert post(done, rotate=True).status_code == 403
         if order_cabinet:
-            assert post("/my_orders", rotate=True).status_code == 200
-            assert "Не удалось подтвердить" in fx.sent[-1]["text"] and "Свой платный курс" not in fx.sent[-1]["text"]
+            assert post("/my_orders", rotate=True).status_code == 403
+        assert (len(fx.sent), len(inbound_actions)) == before
         assert not programs.list_lesson_completions(**scope)
         seed(account_field, configured)
         legacy = customers.ensure_customer_identity(**SCOPE, channel=channel, external_subject="Ulegacy" if channel == "slack" else "legacy").customer.customer_id
         # A legacy identity was never cryptographically associated with the configured provider account.
         legacy_enrollment = programs.enroll_customer(**SCOPE, actor_id="owner", program_id=program["id"], customer_id=legacy)
-        assert post("/my_programs", who="legacy").status_code == 200
-        assert "Не удалось подтвердить" in fx.sent[-1]["text"] and legacy_enrollment["id"] not in fx.sent[-1]["text"]
+        before = len(fx.sent), len(inbound_actions)
+        assert post("/my_programs", who="legacy").status_code == 403
+        assert (len(fx.sent), len(inbound_actions)) == before
+        assert legacy_enrollment["id"] not in fx.sent[-1]["text"]
         assert CustomerRegistry.active_identity_owner(store, **SCOPE, channel=channel, external_subject="Ulegacy" if channel == "slack" else "legacy",
             provider_account_id=account) is None
         before = len(fx.sent)

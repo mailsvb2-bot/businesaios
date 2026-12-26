@@ -25,6 +25,7 @@ KEY=dict(tenant_id="t1",platform="yandex_direct",account_id="b1::acc")
 
 @pytest.fixture
 def direct(monkeypatch,tmp_path):
+    monkeypatch.setenv("BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH", str(tmp_path / "master.key"))
     monkeypatch.setenv("BAI_ADS_PER_CONNECTION_READINESS_ENABLED","1")
     monkeypatch.setenv("BAI_AD_SPEND_PROVIDER_ENABLED","1")
     monkeypatch.setenv("BAI_AD_SPEND_MUTATIONS_ENABLED","0")
@@ -116,9 +117,12 @@ def test_signed_owner_http_executor_sqlite_and_revocation(tmp_path,monkeypatch,d
     from runtime.handler_impl.domains.business_flow_ops import handle_business_admin
     from runtime.handlers import ActionHandlerRegistry
     from runtime.platform.ledger.sqlite_ledger import SqliteLedger
+    from runtime.platform.outbox.sqlite_outbox import SqliteOutbox
     from tenancy.tenant_policy_store import InMemoryTenantPolicyStore
     from tenancy.tenant_quota_guard import TenantQuotaGuard
     from tenancy.tenant_registry import InMemoryTenantRegistry
+    monkeypatch.setenv("BUSINESAIOS_OBSERVABILITY_DATA_DIR", str(tmp_path / "observability"))
+    monkeypatch.setenv("BUSINESAIOS_ACTION_AUDIT_LOG_PATH", str(tmp_path / "observability" / "action-audit.jsonl"))
     monkeypatch.setenv("BUSINESAIOS_API_IDEMPOTENCY_PATH",str(tmp_path/"api-idem.sqlite3"))
     monkeypatch.setenv("BUSINESAIOS_OPERATIONAL_BUDGET_LEDGER",str(tmp_path/"operational-budget.json"))
     monkeypatch.setenv("BAI_BUSINESS_ROLE_BINDINGS_ENABLED","1")
@@ -151,6 +155,17 @@ def test_signed_owner_http_executor_sqlite_and_revocation(tmp_path,monkeypatch,d
 
         snapshots = DiskOwner(SqliteSnapshotStore, tmp_path / "snapshots.sqlite")
         archive = DiskOwner(SqliteDecisionArchive, tmp_path / "archive.sqlite")
+        class DiskOutbox:
+            # A real SQLite outbox handle per call; TestClient invokes ASGI in
+            # another thread, so never share SQLite's thread-bound connection.
+            def __getattr__(self, name):
+                if not callable(getattr(SqliteOutbox, name, None)):
+                    raise AttributeError(name)
+                def call(*args, **kwargs):
+                    with SqliteOutbox(str(tmp_path / "outbox.sqlite")) as outbox:
+                        return getattr(outbox, name)(*args, **kwargs)
+                return call
+        outbox = DiskOutbox()
         def world(context, payload):
             return WorldStateV1(schema_version=1, user={"id": context.actor_id}, session={"source": "authenticated_api"},
                 product={}, economy={}, timestamp_ms=int(datetime.now(UTC).timestamp()*1000), tenant_id=context.tenant_id, user_id=context.actor_id, meta={"business_id": payload.get("business_id", "")})
@@ -164,16 +179,31 @@ def test_signed_owner_http_executor_sqlite_and_revocation(tmp_path,monkeypatch,d
         handlers.register("business_admin@v1",lambda payload, effects, env:handle_business_admin(payload,fx,env,event_store=store))
         executor=RuntimeExecutor(guard,handlers,events,policy_registry=PolicyRegistry(), snapshot_store=snapshots, decision_archive=archive,
             operational_budget_service=resolve_operational_safety_runtime(default_root=tmp_path / "operational").service,
-            runtime_infra=RuntimeExecutorInfra(event_store=store, snapshot_store=snapshots, decision_archive=archive, ledger=ledger, reliability_base_dir=str(tmp_path / "executor-reliability")))
+            runtime_infra=RuntimeExecutorInfra(event_store=store, snapshot_store=snapshots, decision_archive=archive, ledger=ledger, outbox=outbox, reliability_base_dir=str(tmp_path / "executor-reliability")))
         executor._governance_execution_guard = build_default_governance_execution_guard()
+
+        from copy import deepcopy
+
+        from application.decisioning.authenticated_command import authorize_authenticated_command
+        from boot.runtime_service_contracts import execute_authenticated_runtime_action
+        from bootstrap.authenticated_runtime_dispatch import AuthenticatedTenantRuntimeDispatch
+        dispatch = AuthenticatedTenantRuntimeDispatch(event_store=store)
+        monkeypatch.setattr(dispatch,"direct_transport",wiring.registered_ad_provider_transport)
+        receipts = {}
+        def synthetic_child(*, tenant_id, envelope):
+            assert tenant_id == "t1"
+            # Same signed RuntimeExecutor, canonical child projection and parent readback;
+            # provider network is substituted only by the synthetic connection fixture.
+            result = execute_authenticated_runtime_action(envelope, executor=executor,
+                authority=lambda candidate: authorize_authenticated_command(candidate, event_store=store))
+            receipts[envelope.decision.payload["action_id"]] = (envelope, deepcopy(result))
+            return result
+        monkeypatch.setattr("bootstrap.authenticated_runtime_dispatch.execute_authenticated_tenant_worker", synthetic_child)
 
         class Service:
             event_store=store
             def execute_action(self,action,**kw):
-                result=executor.execute(action)
-                proof=result.output.get("verification") or {}
-                return {"status":"verified" if result.ok and proof.get("verified") else "blocked",
-                        "action_type":action.decision.action,"reason": result.error,"details":{"verified":bool(proof.get("verified")),"external_refs":proof.get("external_refs",[])}}
+                return dispatch.execute(action)
             def startup_audit_events(self):return ()
         service=Service()
         container=FastAPIDependencyContainer(boot_result=FastAPIBootResult(runtime=SimpleNamespace(metrics=InMemoryMetrics()),decision_application=service),
@@ -203,6 +233,14 @@ def test_signed_owner_http_executor_sqlite_and_revocation(tmp_path,monkeypatch,d
         result = budget_request("budget-set", "ad_budget_set", local)
         assert result.json()["status"] == "verified", result.text
         assert client.get(budget_url, headers=headers).json()["policies"]["BUSINESS:"]["limits"] == limits
+        budget_envelope,budget_sealed=receipts["budget-set"]
+        for changes in ({"budget_result":{**budget_sealed["details"]["budget_result"],"revision":True}},
+                        {"financial_write_authorized":True},
+                        {"verification":{**budget_sealed["details"]["verification"],"verified":False}}):
+            forged={**budget_sealed,"details":{**budget_sealed["details"],**changes}}
+            with monkeypatch.context() as m:
+                m.setattr("bootstrap.authenticated_runtime_dispatch.execute_authenticated_tenant_worker", lambda **kw: forged)
+                assert dispatch.execute(budget_envelope)["status"]=="unverified"
         assert budget_request("budget-set", "ad_budget_set", local).json() == result.json()
         assert budget_request("budget-stale", "ad_budget_set", local).json()["status"] == "blocked"
         hold = {"scope": "BUSINESS:", "revision": 1, "reservation_id": "local-one", "currency": "RUB", "amount_minor": 10}
@@ -232,6 +270,29 @@ def test_signed_owner_http_executor_sqlite_and_revocation(tmp_path,monkeypatch,d
         view=client.get(BASE,headers=headers).json()["account_balances"]["acc"]
         assert view["state"]=="historical_observation" and view["balance_minor"]==90170
         assert submit("balance-one").json()==response.json() and len(calls)==1
+        envelope, sealed = receipts["balance-one"]
+        assert sealed["status"] == "verified" and sealed["details"]["balance"]["balance_minor"] == 90170
+        for changes in ({"balance":{**sealed["details"]["balance"],"balance_minor":1}},
+                        {"verification":{**sealed["details"]["verification"],"external_refs":["forged"]}},
+                        {"correlation_id":"wrong"}):
+            forged = {**sealed,"details":{**sealed["details"],**changes}}
+            with monkeypatch.context() as m:
+                m.setattr("bootstrap.authenticated_runtime_dispatch.execute_authenticated_tenant_worker", lambda **kw: forged)
+                assert dispatch.execute(envelope)["status"]=="unverified"
+        with monkeypatch.context() as m:
+            m.delitem(wiring._AD_PROVIDER_TRANSPORTS,"t1")
+            m.setattr("bootstrap.authenticated_runtime_dispatch.execute_authenticated_tenant_worker", lambda **kw: sealed)
+            assert dispatch.execute(envelope)["status"]=="unverified"
+        real_version=transport.credential_version
+        versions_seen=[]
+        async def changed_version(*args):
+            versions_seen.append(True)
+            return await real_version(*args) if len(versions_seen)==1 else "rotated-during-parent-readback"
+        with monkeypatch.context() as m:
+            m.setattr(transport,"credential_version",changed_version)
+            m.setattr("bootstrap.authenticated_runtime_dispatch.execute_authenticated_tenant_worker", lambda **kw: sealed)
+            assert dispatch.execute(envelope)["status"]=="unverified"
+        assert len(versions_seen)==2 and len(calls)==1
         assert submit("foreign",h=foreign).status_code==403
         assert not client.get(BASE,headers=foreign).json().get("account_balances")
         # Actual signed HTTP -> RuntimeGuard -> existing admin owner -> durable funding CAS.
@@ -261,8 +322,24 @@ def test_signed_owner_http_executor_sqlite_and_revocation(tmp_path,monkeypatch,d
         assert r.json()["status"]=="verified",r.text
         assert len(calls)==2 and calls[-1]["url"].endswith("/clients") and calls[-1]["exact_response"] is True
         assert client.get(BASE,headers=headers).json()["funding_accounts"]["acc"]["currency"]=="RUB"
+        currency_envelope,currency_sealed = receipts["currency-one"]
+        with monkeypatch.context() as m:
+            m.delitem(wiring._AD_PROVIDER_TRANSPORTS,"t1")
+            m.setattr("bootstrap.authenticated_runtime_dispatch.execute_authenticated_tenant_worker", lambda **kw: currency_sealed)
+            assert dispatch.execute(currency_envelope)["status"]=="unverified"
         handoff=funding_request("funding-one")
         assert handoff.json()["status"]=="verified",handoff.text
+        assert handoff.json()["details"]["provider_payment_initiated"] is False and handoff.json()["details"]["credited"] is False
+        from application.business_flows.ad_proposals import verify_ad_funding_readback
+        handoff_envelope,handoff_sealed=receipts["funding-one"]
+        altered=dict(handoff_envelope.decision.payload)
+        for changes in ({"scope":"BUSINESS:"},{"amount_minor":1800},{"account_id":"other"},{"request_key":"different"}):
+            params=json.loads(altered["arg"])
+            assert not verify_ad_funding_readback(store,"t1","b1","owner",{**altered,"arg":json.dumps({**params,**changes})},handoff_sealed["details"])
+        with monkeypatch.context() as m:
+            forged={**handoff_sealed,"details":{**handoff_sealed["details"],"credited":True}}
+            m.setattr("bootstrap.authenticated_runtime_dispatch.execute_authenticated_tenant_worker", lambda **kw: forged)
+            assert dispatch.execute(handoff_envelope)["status"]=="unverified"
         result=client.get(BASE,headers=headers).json()
         rows=result["funding_history"]
         assert len(rows)==1 and rows[0]["manual_cabinet_url"]=="https://direct.yandex.ru/" and rows[0]["credited_amount_minor"] is None
@@ -299,6 +376,10 @@ def test_signed_owner_http_executor_sqlite_and_revocation(tmp_path,monkeypatch,d
             assert not funding_view(second,CommercialScope("t1","b1","BUSINESS"),"other",{"acc":version})["funding_history"]
         asyncio.run(transport.tokens.put(**KEY,token={"access_token":"replacement","expires_in":600}))
         assert not client.get(BASE,headers=headers).json()["funding_history"][0]["manual_cabinet_url"]
+        assert funding_request("funding-one").json()["status"]=="unverified"
+        with monkeypatch.context() as m:
+            m.setattr("bootstrap.authenticated_runtime_dispatch.execute_authenticated_tenant_worker", lambda **kw: currency_sealed)
+            assert dispatch.execute(currency_envelope)["status"]=="unverified"
         assert funding_request("new-credential",request_key="new").json()["status"]=="blocked"
         assert len(calls)==2
         def revoke_during_read(**kw):
@@ -307,7 +388,8 @@ def test_signed_owner_http_executor_sqlite_and_revocation(tmp_path,monkeypatch,d
             return SimpleNamespace(status=200,json=None,text=body[0])
         monkeypatch.setattr("interfaces.ads.effects_http_client.http_post",revoke_during_read)
         assert submit("revocation-race").json()["status"]=="blocked" and len(calls)==3
-        assert submit("revoked").json()["status"]=="blocked" and len(calls)==3
+        assert submit("revoked").status_code==403 and len(calls)==3
+        assert submit("balance-one").status_code==403 and len(calls)==3
         assert "account_balances" not in client.get(BASE,headers=headers).json()
         token_store.delete(**KEY)
         assert "synthetic-balance-secret" not in repr(view)
@@ -374,6 +456,7 @@ def _assert_signed_assessment(client,submit,payload,headers,foreign,monkeypatch,
         now=real_ts()+timedelta(seconds=301)
         m.setattr(automation_policy,"ts",lambda value=None:now if value is None else real_ts(value))
         assert not client.get(BASE,headers=headers).json()["funding_assessments"]
+        assert assess("final-assessment").json()["status"]=="unverified"
     with SqliteEventStore(path) as second:
         version=asyncio.run(transport.credential_version("t1","b1","acc"))
         scope=CommercialScope("t1","b1","BUSINESS")
@@ -428,7 +511,7 @@ def test_identity_conflict_preserves_both_immutable_rows(tmp_path):
     from application.business_flows.ad_proposals import record_direct_balance
     with SqliteEventStore(str(tmp_path/"identity.sqlite")) as store:
         report=dict(status="verified",provider="yandex_direct",tenant_id="t1",business_id="b1",account_id="acc",
-            provider_account_id=42,balance_minor=0,currency="RUB",observed_at=datetime.now(UTC).isoformat())
+            provider_account_id=42,balance_minor=0,currency="RUB",observed_at=datetime.now(UTC).isoformat(),credential_version="a"*64)
         first=record_direct_balance(store,tenant_id="t1",business_id="b1",actor="owner",account="acc",report=report,decision_id="a",correlation_id="c")
         assert first["ok"]
         with pytest.raises(RuntimeError):

@@ -5,17 +5,12 @@ from decimal import Decimal
 from typing import Any, Mapping
 
 from core.finance.money import legacy_float, money_decimal, to_minor_units
-
 from lead_outcomes.client_outcome_commercial_state_store import ClientOutcomeCommercialStateService
 from lead_outcomes.client_outcome_corrected_economics_store import ClientOutcomeCorrectedEconomicsService
 from lead_outcomes.client_outcome_lifecycle_store import ClientOutcomeLifecyclePersistenceService
-
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_CLIENT_OUTCOME_RECONCILIATION_SERVICE = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _safe_money(value: object) -> Decimal | None:

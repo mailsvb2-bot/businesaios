@@ -1,22 +1,16 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import datetime
-from hashlib import sha256
-from typing import Any, Iterable, Mapping
 import json
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from hashlib import sha256
+from typing import Any
 
 from reliability.outbox_backend import OutboxBackendInspector, OutboxDeliveryRecord
 from reliability.outbox_store import OutboxMessage, OutboxState, OutboxStore
-
+from shared.types import datetime_json_default as _json_default
 
 CANON_OUTBOX_RECONCILIATION = True
-
-
-def _json_default(value: Any) -> Any:
-    if isinstance(value, datetime):
-        return value.isoformat()
-    raise TypeError(f"unsupported json value: {type(value)!r}")
 
 
 def _payload_digest(payload: Mapping[str, Any]) -> str:

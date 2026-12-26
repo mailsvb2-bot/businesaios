@@ -122,6 +122,19 @@ def execute_authenticated_runtime_action(action: object, *, executor: Any, autho
         return {**base, "status": "blocked", "reason": "runtime_effect_executor_tenant_mismatch"}
     if not authority(decision):
         return {**base, "status": "blocked", "reason": "authenticated_action_operation_not_authorized"}
+    from contracts import action_budget
+    if action_budget.allowed_ad_funding_command(decision.action, decision.payload) and decision.payload["op"] in action_budget.AD_BUDGET_WRITE_OPS:
+        from application.business_flows.automation_policy import current_budget_revision
+        if not current_budget_revision(executor._runtime_infra.event_store, decision.payload):
+            return {**base, "status": "blocked", "reason": "advertising_budget_revision_changed"}
+    if action_budget.allowed_owner_booking_command(decision.action,decision.payload) or action_budget.allowed_owner_publication_command(decision.action,decision.payload):
+        import time
+
+        from application.business_flows import owner_booking_journey, publications
+        booking=decision.action=="bookings@v1"
+        change=owner_booking_journey.owner_web_booking_change if booking else publications.owner_web_change
+        try: change(executor._runtime_infra.event_store,decision.payload,int(time.time()*1000))
+        except (ValueError,KeyError,TypeError,RuntimeError,OSError): return {**base,"status":"blocked","reason":"booking_change_rejected" if booking else "publication_change_rejected"}
     result = executor.execute(action)
     output = result.output if isinstance(result.output, Mapping) else {}
     if result.decision_id != decision.decision_id or result.correlation_id != decision.correlation_id:
@@ -136,9 +149,16 @@ def execute_authenticated_runtime_action(action: object, *, executor: Any, autho
             and reconciliation.get("is_clean") is True
             and (reconciliation.get("recovery_plan") or {}).get("recovery_action") == "noop"):
         return {**base, "status": "unverified", "reason": "runtime_execution_evidence_incomplete"}
-    from contracts.action_budget import EXPERIMENT_DRAFT_ACTIONS
+    if decision.payload.get("op") == "crm_note" and action_budget.crm_owner_work_coordinates(decision.action, decision.payload) is not None:
+        # The full internal verifier metadata includes the signed note text; only the owner CRM read path may expose it.
+        summary = {k: verification[k] for k in ("verified", "status", "code", "decision_fingerprint", "matched_evidence_ids") if k in verification}
+        return {**base, "status":"verified", "details":{**details, "verification":summary, "effect_delivery":{"runtime_outbox_status":delivery["runtime_outbox_status"],"reconciliation":{"is_clean":reconciliation["is_clean"],"recovery_plan":{"recovery_action":reconciliation["recovery_plan"]["recovery_action"]}}}, "lead":output.get("lead")}}
+    if action_budget.sales_ai_source_coordinates(decision.action, decision.payload) is not None:
+        return {**base, "status":"verified", "details":{**details,"verification":verification,"effect_delivery":delivery,"sales_ai_receipt":output.get("sales_ai_receipt"),"customer_message_sent":output.get("customer_message_sent")}}
+    if action_budget.allowed_ad_funding_command(decision.action, decision.payload):
+        return {**base, "status": "verified", "details": {**details, "verification": verification, "effect_delivery": delivery, **{k: output[k] for k in ("budget_result", "balance", "financial_write_authorized", "provider_payment_initiated", "credited") if k in output}}}
     return {**base, "status": "verified", "details": {**details, "verification": verification,
-            "effect_delivery": delivery, **({"experiment_id": output.get("experiment_id"), "experiment_status": output.get("experiment_status"), "plan_fingerprint": output.get("plan_fingerprint")} if decision.action in EXPERIMENT_DRAFT_ACTIONS else {"completion": output.get("completion")} if decision.action == "business_admin@v1" else {"lead": output.get("lead")} if decision.action == "sales_pipeline@v1" else {"setting": output.get("setting")})}}
+            "effect_delivery": delivery, **({"experiment_id": output.get("experiment_id"), "experiment_status": output.get("experiment_status"), "plan_fingerprint": output.get("plan_fingerprint")} if decision.action in action_budget.EXPERIMENT_DRAFT_ACTIONS else {"publication_result":output.get("publication_result")} if action_budget.allowed_owner_publication_command(decision.action,decision.payload) else {"completion": output.get("completion")} if decision.action == "business_admin@v1" else {"lead": output.get("lead")} if decision.action == "sales_pipeline@v1" else {"booking_result":output.get("booking_result")} if decision.action=="bookings@v1" else {"setting": output.get("setting")})}}
 
 
 @dataclass

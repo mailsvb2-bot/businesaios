@@ -12,9 +12,12 @@ from config.risk_evaluation_policy import DEFAULT_PERFORMANCE_FEEDBACK_LEARNING_
 from execution.goal_family_classifier import GoalFamilyClassifier
 from execution.performance_feedback_policy import PerformanceFeedbackPolicy
 from execution.runtime_keys import ACTION_BUDGET_KEY
+from kernel.numbers import legacy_clamp_unit as _clamp_unit
 from runtime.service_names import RuntimeServiceName
 from shared.numbers import legacy_float as _safe_float
 from shared.numbers import legacy_int as _safe_int
+from shared.types import legacy_storage_key as _safe_key
+from shared.types import mapping_or_empty as _safe_dict
 from shared.types import text_or_empty as _text
 
 CANON_PERFORMANCE_FEEDBACK_LEARNING = True
@@ -40,36 +43,15 @@ def _append_signal(target: list[str], value: object) -> None:
 
 
 
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
 def _safe_bool(value: object) -> bool:
     if isinstance(value, bool):
         return value
     return _text(value).lower() in {"1", "true", "yes", "y", "on"}
 
 
-def _safe_key(value: object, *, fallback: str) -> str:
-    token = _text(value)
-    if not token:
-        return fallback
-    return token.replace("\\", "_").replace("/", "_").replace(":", "_").replace(" ", "_")
-
-
 def _normalize_horizon(value: object, *, default: str = "week") -> str:
     token = _text(value).lower() or default
     return token if token in _ALLOWED_HORIZONS else default
-
-
-def _clamp_unit(value: float) -> float:
-    if value < 0.0:
-        return 0.0
-    if value > 1.0:
-        return 1.0
-    return float(value)
 
 
 def _dedupe_tail(values: list[str], *, limit: int) -> tuple[str, ...]:
@@ -121,7 +103,7 @@ class PerformanceCounters:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> "PerformanceCounters":
+    def from_dict(cls, payload: Mapping[str, Any]) -> PerformanceCounters:
         return cls(
             total_steps=max(0, _safe_int(payload.get("total_steps"))),
             executed_steps=max(0, _safe_int(payload.get("executed_steps"))),
@@ -172,7 +154,7 @@ class PerformanceLearningSnapshot:
         }
 
     @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> "PerformanceLearningSnapshot":
+    def from_dict(cls, payload: Mapping[str, Any]) -> PerformanceLearningSnapshot:
         return cls(
             schema_version=max(1, _safe_int(payload.get("schema_version"), default=PERFORMANCE_FEEDBACK_SCHEMA_VERSION)),
             tenant_id=_text(payload.get("tenant_id")),

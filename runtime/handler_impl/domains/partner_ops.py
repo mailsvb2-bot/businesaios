@@ -40,32 +40,60 @@ def partner_contact_scope(body, store, active, op, arg):
 
 
 
+def _referral_canonical_lead(store, tenant, business, channel, chat, crm_id):
+    from application.commerce.phase18_commercial_ingress import CommercialIngressCoordinator
+    from application.lead.projector import LeadProjector
+    from runtime.messaging.conversation_registry import ConversationNotFound, ConversationProjector, conversation_id_for
+    if not crm_id or not chat:
+        return None
+    scope = {"tenant_id": tenant, "business_id": business}
+    conversation_id = conversation_id_for(**scope, channel=channel, route_ref=chat)
+    try:
+        conversation = ConversationProjector(store).get(**scope, conversation_id=conversation_id)
+    except ConversationNotFound:
+        return None  # Only legacy transports without a canonical conversation may retain their legacy projection.
+    lead = LeadProjector(store).get(**scope, lead_id=CommercialIngressCoordinator.lead_identity(**scope, customer_id=crm_id, conversation_id=conversation_id))
+    if (conversation.customer_id, conversation.channel, conversation.lifecycle_status.value, lead.customer_id, lead.channel, lead.conversation_id, lead.lifecycle_status.value) != (crm_id, channel, "open", crm_id, channel, conversation_id, "active"):
+        raise ValueError("referral_canonical_lead_unverified")
+    return lead.lead_id
+
+
 def partner_referral_landing(body, effects, env, store, op, arg, now, *, send, booking_reply):
     """Verified private referral -> one CRM visitor -> canonical booking."""
+    from application.business_autonomy.provider_messaging_binding import PRIVATE_CUSTOMER_REPLY_RECIPIENTS
     from application.business_flows.cockpit import markup
     from application.business_flows.owner_booking_journey import connect_storefront_customer
     from application.organization.registry import business_timezone
+    from contracts.messaging_channels import private_event_recipient
     from core.admin.roles_read_model import platform_admin, role_bindings
     from crm.customer_registry import CustomerRegistry
+    from runtime.execution.context import current_execution_business_id
+    from runtime.handler_impl.domains.business_catalog_ops import private_booking_customer
 
     tenant, actor = body["tenant_id"], body["user_id"]
     token, _, ref = arg.partition(":")
     channel, account, chat = body.get("channel", "telegram"), body.get("provider_account_id", ""), body.get("source_chat_id")
-    if channel not in {"telegram", "vk", "max"} or not actor.isascii() or not actor.isdecimal() or len(actor) > 19 or int(actor) <= 0 or not re.fullmatch(r"cpg_[a-f0-9]{12}", token) or (channel in {"telegram", "vk"} and chat != actor):
-        return {"ok": False, "reason": "referral_private_identity_required"}
-    try:
-        customer_key = bk.booking_customer_key(actor, channel, account)
-    except ValueError:
-        return {"ok": False, "reason": "referral_private_identity_required"}
+    private = channel in PRIVATE_CUSTOMER_REPLY_RECIPIENTS
+    denied = {"ok": False, "reason": "referral_private_identity_required"}
+    if not re.fullmatch(r"cpg_[a-f0-9]{12}", token) or (not private and (channel not in {"telegram", "vk", "max"} or not actor.isascii() or not actor.isdecimal() or len(actor) > 19 or int(actor) <= 0)) or (channel != "max" and chat != private_event_recipient(channel, actor, account)):
+        return denied
     crm_id = None
-    if channel != "telegram":
-        if not (projection.bookings_business_scope_required() and body.get("business_id") and chat and account and (crm_id := CustomerRegistry.active_identity_owner(store, tenant_id=tenant, business_id=body["business_id"], channel=channel, external_subject=actor, provider_account_id=account))):
-            return {"ok": False, "reason": "referral_private_identity_required"}
-        body.update(_booking_native=True, channel_policy=None)
+    try:
+        if channel != "telegram" and not (projection.bookings_business_scope_required() and body.get("business_id") and chat and account):
+            return denied
+        customer_key = private_booking_customer(store, body, tenant, actor, channel, current_execution_business_id) if private else bk.booking_customer_key(actor, channel, account)
+        if channel != "telegram":
+            crm_id = bk._private_booking_identity(customer_key)[3] if private else CustomerRegistry.active_identity_owner(store, tenant_id=tenant, business_id=body["business_id"], channel=channel, external_subject=actor, provider_account_id=account)
+            if not crm_id:
+                return denied
+            body.update(_booking_native=True, channel_policy=None)
+    except ValueError:
+        return denied
     active = active_businesses(store, tenant_id=tenant)
     matches = []
     for scope in _partner_sources(body, active):
-        if partner := pt.resolve_referral(pt.replay(projection.flow_payloads(store, tenant_id=tenant, event_type="partners@v1", business_id=scope)), tenant, token[4:], scope):
+        partner_facts = projection.flow_payloads(store, tenant_id=tenant, event_type="partners@v1", business_id=scope)
+        if (partner := pt.resolve_referral(pt.replay(partner_facts), tenant, token[4:], scope)) and pt.statuses(partner_facts).get(partner.partner_id) != "declined":
             matches.append((scope, partner.partner_id))
     if len(matches) != 1:
         return send("Партнёрская ссылка недействительна или больше недоступна.")
@@ -74,33 +102,43 @@ def partner_referral_landing(body, effects, env, store, op, arg, now, *, send, b
     if platform_admin(actor) or grants.get("") or grants.get(business):
         return send("Это ссылка Вашего бизнеса. Просмотр сотрудником не считается переходом.")
     body["business_id"] = business
+    try:
+        if crm_id is None:
+            crm_id = CustomerRegistry.active_identity_owner(store, tenant_id=tenant, business_id=business, channel=channel, external_subject=actor)
+        canonical_lead = _referral_canonical_lead(store, tenant, business, channel, chat, crm_id)
+    except (ValueError, LookupError, RuntimeError):
+        return denied
+    if private and not canonical_lead:
+        return denied
     read = partial(projection.flow_payloads, store, tenant_id=tenant, event_type="bookings@v1", business_id=business)
     def record(event_type, fact, readback):
         accepted = effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
             user_id=actor, event_type=event_type, payload=fact)
         return (accepted or {}).get("ok") and any(all(p.get(k) == v for k, v in fact.items()) for p in readback())
-    visit = next((p for p in read() if p.get("step") == "partner_referral_opened" and p.get("partner_id") == partner_id and p.get("customer_id") == customer_key and p.get("crm_customer_id") and (not crm_id or p["crm_customer_id"] == crm_id)), None)
+    visit = next((p for p in read() if p.get("step") == "partner_referral_opened" and p.get("partner_id") == partner_id and p.get("customer_id") == customer_key and p.get("crm_customer_id") and (not crm_id or p["crm_customer_id"] == crm_id) and (not private or p.get("crm_lead_id") == canonical_lead)), None)
     if op == "referral_open" and visit is None:
-        def ensure(**kw):
-            if crm_id:
-                return crm_id
-            ids = effects.ensure_customer_identity(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
-                tenant_id=tenant, business_id=business, **kw)
-            if not (ids or {}).get("ok") or not ids.get("customer_id"):
-                raise LookupError("referral_customer_unverified")
-            return ids["customer_id"]
-        leads = partial(projection.flow_payloads, store, tenant_id=tenant, event_type="sales_pipeline@v1", business_id=business)
-        try:
-            link, lead = connect_storefront_customer(leads(), staff_user_ids=(), business_active=True, business_name=active[business],
-                telegram_user_id=int(actor), display_name=None, ensure_customer=ensure, channel=channel, provider_account_id=account)
-        except (ValueError, LookupError):
-            return {"ok": False, "reason": "referral_customer_unverified"}
-        if lead:
-            lead.update(business_id=business, tenant_id=tenant, origin="partner_referral", campaign_ref=partner_id)
-            if not record("sales_pipeline@v1", lead, leads):
-                return {"ok": False, "reason": "referral_lead_not_recorded"}
+        if not canonical_lead:
+            def ensure(**kw):
+                if crm_id:
+                    return crm_id
+                ids = effects.ensure_customer_identity(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
+                    tenant_id=tenant, business_id=business, **kw)
+                if not (ids or {}).get("ok") or not ids.get("customer_id"):
+                    raise LookupError("referral_customer_unverified")
+                return ids["customer_id"]
+            leads = partial(projection.flow_payloads, store, tenant_id=tenant, event_type="sales_pipeline@v1", business_id=business)
+            try:
+                link, lead = connect_storefront_customer(leads(), staff_user_ids=(), business_active=True, business_name=active[business],
+                    telegram_user_id=int(actor), display_name=None, ensure_customer=ensure, channel=channel, provider_account_id=account)
+            except (ValueError, LookupError):
+                return {"ok": False, "reason": "referral_customer_unverified"}
+            if lead:
+                lead.update(business_id=business, tenant_id=tenant, origin="partner_referral", campaign_ref=partner_id)
+                if not record("sales_pipeline@v1", lead, leads):
+                    return {"ok": False, "reason": "referral_lead_not_recorded"}
+            crm_id = link["customer_id"]
         visit = dict(step="partner_referral_opened", business_id=business, tenant_id=tenant,
-                     partner_id=partner_id, customer_id=customer_key, crm_customer_id=link["customer_id"])
+                     partner_id=partner_id, customer_id=customer_key, crm_customer_id=crm_id, **({"crm_lead_id": canonical_lead} if canonical_lead else {}))
         if not record("bookings@v1", visit, read):
             return {"ok": False, "reason": "referral_visit_not_recorded"}
     if visit is None:
@@ -117,7 +155,7 @@ def partner_referral_landing(body, effects, env, store, op, arg, now, *, send, b
         return send(text, markup=markup([[option] for option in options]))
     chosen = next((slot for slot in opens if selection(slot) == ref), None)
     try:
-        change = {**bk.book(slots, chosen, customer_id=customer_key, now_ms=now), "partner_id": partner_id}
+        change = {**bk.book(slots, chosen, customer_id=customer_key, now_ms=now), "partner_id": partner_id, **({"crm_lead_id": canonical_lead} if canonical_lead else {})}
     except ValueError as exc:
         return send("Запись недоступна: " + bk.booking_error(exc))
     return booking_reply(send, body, effects, env, store, "✅ Вы записаны: " + bk.fmt(chosen, tz), change)
@@ -130,7 +168,7 @@ def partner_referral_link(text):
         username = normalize_username(env_str("PUBLIC_BOT_USERNAME", "") or env_str("BOT_USERNAME", ""))
     except ValueError:
         return text
-    return re.sub(r"/start (cpg_[a-f0-9]{12})", rf"https://t.me/{username}?start=\1" + (r"\nВ подключённых VK/MAX: /start \1" if projection.bookings_business_scope_required() else ""), text, count=1)
+    return re.sub(r"/start (cpg_[a-f0-9]{12})", rf"https://t.me/{username}?start=\1" + (r"\nВ подключённых VK/MAX/LINE/Viber/Instagram/Facebook Messenger/Slack (личный диалог): /start \1" if projection.bookings_business_scope_required() else ""), text, count=1)
 
 
 

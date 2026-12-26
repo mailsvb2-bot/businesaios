@@ -159,7 +159,7 @@ def handle_business_flow_routes(ctx: TelegramCtx, *, user_id: str) -> ProposedAc
     account, inbound_channel = session.get("verified_provider_account_id"), session.get("channel")
     if account and (inbound_channel == "max" or session.get("chat_id") == private_event_recipient(inbound_channel, user_id, account)):
         event_route = {"channel": inbound_channel, "provider_account_id": str(account)}
-    booking_route = {"channel": str(session["channel"]), "provider_account_id": str(session.get("verified_provider_account_id") or "")} if session.get("channel") not in (None, "", "telegram") else {}
+    booking_route = {"channel": str(session["channel"]), "provider_account_id": str(event_route.get("provider_account_id") or "")} if session.get("channel") not in (None, "", "telegram") else {}
     if data.startswith("bk:"):
         return booking_callback(ctx, user_id, data, booking_route, ack)
     if re.fullmatch(r"pev:(?:(live|schedule|room|links|offers|revoke|leave|cancel|leave_yes|cancel_yes):[a-zA-Z0-9_-]{32}|"

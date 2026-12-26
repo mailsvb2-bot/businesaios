@@ -10,15 +10,10 @@ from typing import Any
 
 from contracts.tenant_identity import require_tenant_id
 from runtime.platform.billing_sqlite_store import BillingSqliteConnection, ensure_billing_schema_version
+from shared.types import require_strict_text as _require_text
 
 CANON_PLATFORM_BILLING_SCHEDULER_JOB_STORE = True
 SCHEMA_VERSION = 1
-
-
-def _require_text(name: str, value: Any) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} is required")
-    return value.strip()
 
 
 def canonical_json_snapshot(value: Any, *, name: str = "metadata") -> Any:

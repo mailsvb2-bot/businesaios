@@ -8,16 +8,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from shared.types import legacy_storage_key as _safe_key
 from shared.types import text_or_empty as _text
 
 CANON_STRATEGY_SIGNAL_STORE = True
-
-
-def _safe_key(value: object, *, fallback: str) -> str:
-    token = _text(value)
-    if not token:
-        return fallback
-    return token.replace('\\', '_').replace('/', '_').replace(':', '_').replace(' ', '_')
 
 
 @dataclass(frozen=True)
@@ -33,7 +27,7 @@ class StrategySignalSnapshot:
         return payload
 
     @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> 'StrategySignalSnapshot':
+    def from_dict(cls, payload: Mapping[str, Any]) -> StrategySignalSnapshot:
         return cls(
             tenant_id=_text(payload.get('tenant_id')),
             business_id=_text(payload.get('business_id')),

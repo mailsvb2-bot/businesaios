@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -11,12 +10,9 @@ from execution.business_operating_memory import (
 )
 from execution.evidence.router import SEO_PUBLICATION_ACTIONS, EvidenceRouter, build_evidence_router
 from execution.outcome_normalizer import OutcomeNormalizer
+from shared.types import mapping_or_empty as _dictish
 
 CANON_HEADLESS_FEEDBACK_READER = True
-
-
-def _dictish(value: Any) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _bounded_fallback_allows_goal_completion(*, request: Any, action_type: str, step_index: int) -> bool:

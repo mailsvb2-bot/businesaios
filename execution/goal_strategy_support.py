@@ -1,21 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from collections.abc import Mapping
 
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_GOAL_STRATEGY_SUPPORT = True
 
 
 def _text(value: object) -> str:
     return str(value or '').strip().lower()
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 @dataclass(frozen=True)

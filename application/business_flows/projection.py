@@ -68,7 +68,7 @@ def flow_rows(
 
     # Revisioned event changes must follow durable append order, not wall-clock
     # timestamps (PostgreSQL may assign another random ID in the same millisecond).
-    use_append_order = (event_type == "event_series@v1" or strict and event_type in {"sales_pipeline@v1", "business_admin@v1"}) and callable(getattr(event_store, "iter_events", None))
+    use_append_order = (event_type in {"event_series@v1","bookings@v1"} or strict and event_type in {"sales_pipeline@v1", "business_admin@v1"}) and callable(getattr(event_store, "iter_events", None))
     if use_append_order:
         events = list(event_store.iter_events(tenant_id=tenant_id, event_type=event_type, start_ms=0, user_id=user_id, after_append_seq=0))
     else:
@@ -148,3 +148,23 @@ def stable_id(prefix: str, *parts: object) -> str:
 
 
 __all__ = ["CANON_BUSINESS_FLOW_PROJECTION", "flow_payloads", "stable_id"]
+
+
+def exact_owner_transition(store,tenant,business,actor,request,decision,correlation,*,event_type,source,key,replay):
+    """Existing scoped append-order reducer proves an effective and still-current local owner transition."""
+    rows=[e for e in store.iter_events(tenant_id=tenant,event_type=event_type,start_ms=0,after_append_seq=0) if e.get("payload",{}).get("business_id")==business]
+    hits=[(i,e) for i,e in enumerate(rows) if e.get("decision_id")==decision and e.get("correlation_id")==correlation and e.get("user_id")==actor and e.get("source")==source]
+    if request is None or len(hits)!=1 or hits[0][1]["payload"].get("owner_request")!=request: raise ValueError("owner_receipt_missing")
+    index,event=hits[0];facts=[e["payload"] for e in rows];identifier=event["payload"][key]
+    before,after,current=(replay(facts[:end]).get(identifier) for end in (index,index+1,len(facts)))
+    if after is None or after==before or current!=after: raise ValueError("owner_readback_changed")
+    return current,facts,event["event_id"]
+
+
+def current_owner_transition_receipt(store,tenant,business,actor,body,details,*,event_type,result_key,read_receipt,decision=None,correlation=None):
+    from application.decisioning.authenticated_command import durable_experiment_owner
+    from core.events.log import EventLog
+    try:
+        if decision is None and not any(e.get("user_id")==actor and e.get("source")=="runtime_executor" and e.get("correlation_id")==details["correlation_id"] and e.get("payload",{}).get("action")==event_type for e in EventLog(store,tenant=tenant).get_events(details["decision_id"],"decision_executed")): return False
+        return (durable_experiment_owner(store,tenant,business,actor) and details.get(result_key)==read_receipt(store,tenant,business,actor,body,decision or details["decision_id"],correlation or details["correlation_id"]) and durable_experiment_owner(store,tenant,business,actor))
+    except (AttributeError,KeyError,ValueError,TypeError,RuntimeError,OSError): return False

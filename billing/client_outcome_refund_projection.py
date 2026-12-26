@@ -6,13 +6,9 @@ from typing import Any
 from billing.client_outcome_reversal_contract import ClientOutcomeReversalRecord
 from billing.money import to_minor_units
 from lead_outcomes.client_outcome_contract import BillableClientRecord
-
+from shared.types import text_or_empty as _text
 
 CANON_CLIENT_OUTCOME_REFUND_PROJECTION = True
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 @dataclass(frozen=True, slots=True)

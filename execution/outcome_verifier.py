@@ -2,11 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Mapping
 
-from execution.effect_evidence import EffectEvidenceBundle
 from application.effects.effect_outcome_vocabulary import normalize_outcome_status, outcome_is_verified
-
+from execution.effect_evidence import EffectEvidenceBundle
+from shared.types import text_or_empty as _text
 
 CANON_OUTCOME_VERIFIER = True
 
@@ -14,16 +13,6 @@ CANON_OUTCOME_VERIFIER = True
 _SUCCESS_STATUSES = {"verified"}
 _EXTERNAL_EVIDENCE_TYPES = {"connector_snapshot", "router_result"}
 _EXTERNAL_CONFIRMATION_MODES = {"auto", "required", "not_required"}
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _normalize_confirmation_mode(value: object) -> str:

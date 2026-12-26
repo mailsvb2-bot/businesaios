@@ -7,6 +7,7 @@ from typing import Any
 
 from execution.economic_anchor_preservation import EconomicAnchorPreservationChecker
 from shared.types import mapping_or_empty as _safe_dict
+from shared.types import nonnegative_legacy_int as _safe_int
 from shared.types import utc_now as _now_utc
 
 CANON_ECONOMIC_RETENTION_POLICY = True
@@ -27,14 +28,6 @@ _SEGMENT_TIMESTAMP_FIELDS: dict[str, tuple[str, ...]] = {
     'trace_rows': ('created_at', 'captured_at', 'trace_at'),
     'metrics_rows': ('created_at', 'captured_at', 'snapshot_at'),
 }
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return int(default)
-    return max(0, int(parsed))
 
 
 def _safe_datetime(value: object) -> datetime | None:

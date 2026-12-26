@@ -1,0 +1,177 @@
+"""Actual signed CRM take, assignment and private-safe note writes, scoped readback."""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def test_crm_owner_work_journey(tmp_path):
+    from tests.api.test_authenticated_runtime_effect_journey import _clean_test_environment
+    env = {**_clean_test_environment(), "APP_ENV":"dev","ENV":"dev","RUN_MODE":"demo","STORAGE_BACKEND":"sqlite",
+        "DATA_DIR":str(tmp_path),"BUSINESAIOS_DATA_DIR":str(tmp_path),"BUSINESAIOS_HOME":str(tmp_path/"home"),
+        "RUNTIME_DIR":str(tmp_path/"runtime"),"TENANT_ID":"parent-tenant","BUSINESAIOS_ALLOW_NETWORK":"0",
+        "BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH":str(tmp_path/"master.key"),"API_CONTROL_PLANE_API_KEY_PEPPER":"isolated-proof-pepper",
+        "BUSINESAIOS_API_IDEMPOTENCY_PATH":str(tmp_path/"api-idem.db"),"BUSINESAIOS_API_KEY_STORE_PATH":str(tmp_path/"keys.json"),
+        "BUSINESAIOS_TENANT_REGISTRY_PATH":str(tmp_path/"tenants.json"),"BAI_LEAD_WORK_ENABLED":"1","BAI_BUSINESS_ROLE_BINDINGS_ENABLED":"1",
+        "PYTHONPATH":str(Path(__file__).resolve().parents[2])}
+    result = subprocess.run([sys.executable,__file__],env=env,capture_output=True,text=True,timeout=240)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "CRM_OWNER_WORK_VERIFIED" in result.stdout
+
+
+def _run():
+    from fastapi.testclient import TestClient
+
+    from application.lead.registry import LeadRegistry
+    from application.organization.registry import OrganizationRegistry
+    from bootstrap.platform_boot_surface import build_platform_boot_surface
+    from crm.customer_registry import CustomerRegistry
+    from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
+    from governance.rbac_contract import RoleId
+    from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
+    from runtime.messaging.conversation_registry import ConversationRegistry
+    from security.secret_vault import build_default_secret_vault
+
+    surface = build_platform_boot_surface()
+    store = surface.dependency_container.canonical_business_event_store()
+    claims = SQLiteIdempotencyStore(Path(os.environ["DATA_DIR"])/"work-claims.sqlite")
+    org = OrganizationRegistry(event_store=store,idempotency_store=claims)
+    customers = CustomerRegistry(event_store=store,idempotency_store=claims,pii_vault=build_default_secret_vault())
+    conversations = ConversationRegistry(event_store=store,idempotency_store=claims,customer_registry=customers)
+    leads = LeadRegistry(event_store=store,idempotency_store=claims)
+    tenant,business,actor = "tenant-a","business-a","owner"
+    scope = {"tenant_id":tenant,"business_id":business}
+    def role(bid,enabled=True):
+        store.append_event({"tenant_id":tenant,"event_type":"admin_role_set","user_id":"admin","timestamp_ms":int(time.time()*1000),
+            "payload":{"business_id":bid,"target_user_id":actor,"role":"owner","enabled":enabled}})
+    for bid in (business,"foreign"):
+        org.create(tenant_id=tenant,business_id=bid,organization_id=bid,idempotency_key=bid)
+        role(bid)
+    def create(bid,lid,stage):
+        sc={"tenant_id":tenant,"business_id":bid}
+        customer=customers.ensure_customer_identity(**sc,channel="telegram",external_subject=lid).customer
+        conv=conversations.ensure_ingress(**sc,customer_id=customer.customer_id,channel="telegram",route_ref="chat:"+lid,contact_id="msg:"+lid)
+        return leads.create(**sc,lead_id=lid,idempotency_key=lid,customer_id=customer.customer_id,conversation_id=conv.conversation_id,
+            channel="telegram",status=stage)
+    lead=create(business,"lead-primary","qualified")
+    create(business,"lead-unknown","lost")
+    create("foreign","lead-other","lost")
+    key_store=PersistentApiKeyStore(pepper="isolated-proof-pepper")
+    keys=ApiKeyPolicy(store=key_store)
+    def session(bid,who=actor):
+        return {"x-api-key":keys.issue_owner_session(tenant_id=tenant,business_id=bid,subject=who)[1]}
+    owner,foreign=session(business),session("foreign")
+    other_actor="owner-two"
+    store.append_event({"tenant_id":tenant,"event_type":"admin_role_set","user_id":"admin","timestamp_ms":int(time.time()*1000),"payload":{"business_id":business,"target_user_id":other_actor,"role":"owner","enabled":True}})
+    other_owner=session(business,other_actor)
+    service={"x-api-key":key_store.issue(tenant_id=tenant,subject=actor,actor_id=actor,roles=(RoleId.OWNER,),scopes=("provider_control_plane",),metadata={"business_id":business,"principal_kind":"service"})[1]}
+    for uid,bid in (("current-staff",business),("foreign-staff","foreign"),("revoked-staff",business)):
+        store.append_event({"tenant_id":tenant,"event_type":"admin_role_set","user_id":"admin","timestamp_ms":int(time.time()*1000),
+            "payload":{"business_id":bid,"target_user_id":uid,"role":"operator","enabled":True}})
+    store.append_event({"tenant_id":tenant,"event_type":"admin_role_set","user_id":"admin","timestamp_ms":int(time.time()*1000),
+        "payload":{"business_id":business,"target_user_id":"revoked-staff","role":"operator","enabled":False}})
+    with TestClient(surface.http_app,base_url="https://testserver") as client:
+        url="/business-workspace/commercial/leads"
+        def report(headers=owner):
+            r=client.get(url,headers=headers)
+            assert r.status_code==200,r.text
+            return r.json()
+        def lead_row(headers=owner):
+            return next(row for row in report(headers)["leads"] if row["lead_id"]==lead.lead_id)
+        def post(op,key,values,*,headers=owner,bid=business,revision=None):
+            data={"lead_id":lead.lead_id,"expected_updated_at_ms":leads.get(**scope,lead_id=lead.lead_id).updated_at_ms if revision is None else revision,**values}
+            body={"action_type":"sales_pipeline@v1","payload":{**scope,"business_id":bid,"user_id":actor,"channel":"web","op":op,"arg":json.dumps(data)}}
+            auth={**headers,"x-action-id":key,"x-idempotency-key":key}
+            r=client.post("/actions/execute",json=body,headers=auth)
+            return r,body,auth
+        def verified(op,key,values):
+            r,body,auth=post(op,key,values)
+            assert r.status_code==200 and r.json()["status"]=="verified",r.text
+            assert client.post("/actions/execute",json=body,headers=auth).json()==r.json()
+            return r.json()
+        take,take_body,take_auth=post("crm_take","take",{})
+        assert take.json()["status"]=="verified",take.text
+        assert client.post("/actions/execute",json=take_body,headers=take_auth).json()==take.json()
+        cross={**take_body,"payload":{**take_body["payload"],"user_id":other_actor}}
+        cross_auth={**other_owner,"x-action-id":"take","x-idempotency-key":"take"}
+        r=client.post("/actions/execute",json=cross,headers=cross_auth).json()
+        assert r["status"]=="blocked" and r["reason"]=="idempotency_authenticated_request_mismatch" and r["details"] in ({},{"details":{}}),r
+        changed={**take_body,"payload":{**take_body["payload"],"arg":json.dumps({"lead_id":"lead-unknown","expected_updated_at_ms":leads.get(**scope,lead_id=lead.lead_id).updated_at_ms})}}
+        r=client.post("/actions/execute",json=changed,headers=take_auth).json()
+        assert r["status"]=="blocked" and r["reason"]=="idempotency_authenticated_request_mismatch" and r["details"] in ({},{"details":{}}),r
+        assert lead_row()["assignee"]==actor
+        assert set(report()["work"]["assignees"])=={actor,other_actor,"current-staff"}
+        assert "foreign-staff" not in json.dumps(report())
+        assert "notes" not in lead_row(service)
+        first=lead_row()["updated_at_ms"]
+        for r,_,_ in (post("crm_assign","foreign-member",{"assignee":"foreign-staff"}),
+                      post("crm_assign","revoked-member",{"assignee":"revoked-staff"}),
+                      post("crm_assign","service",{"assignee":"current-staff"},headers=service),
+                      post("crm_assign","foreign-business",{"assignee":actor},headers=foreign,bid="foreign"),
+                      post("crm_assign","extra",{"assignee":"current-staff","text":"not outbound"})):
+            assert r.status_code in {403,422} or r.json().get("status") not in {"ok","verified"}, r.text
+        assert lead_row()["assignee"]==actor and lead_row()["updated_at_ms"]==first
+        verified("crm_assign","assign",{"assignee":"current-staff"})
+        stale_take=client.post("/actions/execute",json=take_body,headers=take_auth).json()
+        assert stale_take["status"]=="unverified" and not stale_take["details"]
+        assert lead_row()["assignee"]=="current-staff"
+        stale,_,_=post("crm_assign","stale-clear",{"assignee":""},revision=first)
+        assert stale.json().get("status") not in {"ok","verified"},stale.text
+        verified("crm_assign","clear",{"assignee":""})
+        assert lead_row()["assignee"] is None
+        note="Позвонить  после обеда"
+        nr,note_body,note_auth=post("crm_note","safe-note",{"note":note});result=nr.json()
+        assert result["status"]=="verified",nr.text
+        assert client.post("/actions/execute",json=note_body,headers=note_auth).json()==result
+        assert note not in json.dumps(result,ensure_ascii=False) and "Позвонить после обеда" not in json.dumps(result,ensure_ascii=False) and "engine" not in result["details"]["verification"]
+        [saved]=lead_row()["notes"]
+        assert saved["text"]=="Позвонить после обеда" and saved["by"]==actor
+        for key,text in (("private-contact","private@example.org"),("secret-note","token: secret_value"),("private-phone","+7 (999) 123-45-67")):
+            r,_,_=post("crm_note",key,{"note":text})
+            assert r.status_code==422 and text not in r.text
+        assert lead_row()["notes"]==[saved]
+        stale_note,_,_=post("crm_note","stale-note",{"note":"Не записывать"},revision=first)
+        assert stale_note.json().get("status") not in {"ok","verified"}
+        assert lead_row()["notes"]==[saved]
+
+        # Legacy CRM next also has exact replay binding; changing the current revision invalidates old readback.
+        next_body={"action_type":"sales_pipeline@v1","payload":{**scope,"user_id":actor,"channel":"web","op":"crm_next","arg":json.dumps({"lead_id":lead.lead_id,"next_contact_at_ms":int(time.time()*1000)+3600000})}}
+        next_auth={**owner,"x-action-id":"next-one","x-idempotency-key":"next-one"}
+        next_response=client.post("/actions/execute",json=next_body,headers=next_auth).json();assert next_response["status"]=="verified",next_response
+        assert client.post("/actions/execute",json=next_body,headers=next_auth).json()==next_response
+        stale_note_receipt=client.post("/actions/execute",json=note_body,headers=note_auth).json()
+        assert stale_note_receipt["status"]=="unverified" and not stale_note_receipt["details"]
+        # Historical unsafe note remains durable but is not returned as plaintext by the new owner read path.
+        leads.record_work(**scope,lead_id=lead.lead_id,actor_id=actor,idempotency_key="historical",note="legacy@example.org")
+        displaced=client.post("/actions/execute",json=next_body,headers=next_auth).json()
+        assert displaced["status"]=="unverified" and not displaced["details"]
+        assert "legacy@example.org" not in json.dumps(report()) and "<redacted>" in lead_row()["notes"][0]["text"]
+        store.append_event({"tenant_id":tenant,"event_type":"admin_role_set","user_id":"admin","timestamp_ms":int(time.time()*1000),
+            "payload":{"business_id":business,"target_user_id":"current-staff","role":"operator","enabled":False}})
+        assert "current-staff" not in report()["work"]["assignees"]
+        r,_,_=post("crm_assign","staff-revoked-now",{"assignee":"current-staff"})
+        assert r.json().get("status") not in {"ok","verified"}
+        assert lead_row()["assignee"] is None
+        assert all(row["lead_id"]!=lead.lead_id for row in report(foreign)["leads"])
+        role(business,False)
+        assert client.get(url,headers=owner).status_code==403
+        assert post("crm_take","revoked-owner",{})[0].status_code==403
+        assert client.post("/actions/execute",json=note_body,headers=note_auth).status_code==403
+    print("CRM_OWNER_WORK_VERIFIED")
+
+
+if __name__=="__main__":
+    _run()
+
+
+def test_generic_action_audit_does_not_store_owner_note():
+    from entrypoints.api.action_models import ExecuteActionRequest
+    from entrypoints.api.execute_action_audit_payload import build_execute_action_audit_payload
+
+    secret="Private commercial follow-up plan"
+    request=ExecuteActionRequest(action_type="sales_pipeline@v1",payload={"op":"crm_note","arg":json.dumps({"note":secret})})
+    payload=build_execute_action_audit_payload(request=request,stage="test",extra_payload={"error_message":secret,"error_type":"ValueError"})
+    assert secret not in json.dumps(payload) and payload["request_payload"]["arg"]=="<crm-note-redacted>"
+    assert payload["error_type"]=="ValueError"

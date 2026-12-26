@@ -12,16 +12,13 @@ from runtime.experiments.cost_semantics import resolve_execution_cost
 from runtime.experiments.live_canary import source_event_evidence_ref
 from runtime.experiments.proof_semantics import resolve_action_proof_success
 from runtime.proofs import ACTION_PROOF_EVENT
+from shared.types import mapping_or_empty as _safe_mapping
 
 log = logging.getLogger(__name__)
 
 
 def _coordinator(decision_core: Any) -> Any | None:
     return getattr(decision_core, "_live_canary", None)
-
-
-def _safe_mapping(value: Any) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _event_data(event: Any) -> dict[str, Any]:

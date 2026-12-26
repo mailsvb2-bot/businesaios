@@ -1,21 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping
+from typing import Any
 
-from app.web.components import PolicyOverrideCard
-from app.web.components import QuotaUsageCard
-from app.web.components import TenantSelector
+from app.web.components import PolicyOverrideCard, QuotaUsageCard, TenantSelector
+from app.web.payload_builder import enum_value as _enum_value
 from core.tenancy.normalization import normalize_tenant_id, require_tenant_id
 from shared.kinded_payloads import build_kinded_payload
 from tenancy.tenant_policy_store import TenantPolicyBundle
 
-
 CANON_WEB_TENANTS_PAGE = True
-
-
-def _enum_value(value: Any) -> str:
-    return str(getattr(value, 'value', value) or '').strip()
 
 
 def _bundle_dict(policy_bundle: TenantPolicyBundle | None) -> dict[str, Any]:

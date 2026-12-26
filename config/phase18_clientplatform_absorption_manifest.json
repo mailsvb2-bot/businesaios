@@ -270,7 +270,7 @@
       "pr472_claimed_runtime_dependency_removed": false,
       "integration_missing_evidence": [
         "clientplatform/application/sales_ai_orchestration.py",
-        "owner cockpit triage shows consent-bound pending, completed and uncertain source; opaque attempt fact verified before inference",
+        "owner cockpit and CRM customer card triage shows consent-bound pending, completed and uncertain source; signed explicit web draft command uses same opaque attempt, existing draft execution and exact readback; test-only provider response proof",
         "donor durable automatic scheduling requires delegated service actor, canonical production queue consumer and consent barrier; full messenger parity remains"
       ]
     },
@@ -439,7 +439,7 @@
       "pr472_claimed_status": "inventory",
       "pr472_claimed_runtime_dependency_removed": false,
       "integration_missing_evidence": [
-        "scoped readiness preview and two independent self-authenticated account-control confirmations implemented; production employee credential issuance, proof of one person's ownership of both accounts, canonical account-alias/apply authority and dependent-record migration remain unavailable"
+        "scoped readiness preview and two independent self-authenticated account-control confirmations implemented with active exact-business owner role and initiator grant revision binding; production employee credential issuance, proof of one person's ownership of both accounts, canonical account-alias/apply authority and dependent-record migration remain unavailable"
       ]
     },
     {

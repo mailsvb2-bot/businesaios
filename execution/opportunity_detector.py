@@ -7,24 +7,10 @@ from typing import Any
 from application.memory.business_operating_memory import project_business_memory_state_context
 from shared.numbers import legacy_float as _safe_float
 from shared.numbers import legacy_int as _safe_int
+from shared.types import legacy_sequence_list as _safe_list
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_OPPORTUNITY_DETECTOR = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
-def _safe_list(value: object) -> list[Any]:
-    if isinstance(value, list):
-        return list(value)
-    if isinstance(value, tuple):
-        return list(value)
-    if isinstance(value, set):
-        return list(value)
-    return []
 
 
 @dataclass(frozen=True, slots=True)

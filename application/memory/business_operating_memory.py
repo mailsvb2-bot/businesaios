@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -31,7 +31,7 @@ from execution.business_memory_store_support import (
     anti_pattern_from_row as _anti_pattern_from_row_owner,
 )
 from execution.business_memory_store_support import (
-    dedupe as _dedupe_owner,
+    dedupe as _dedupe,
 )
 from execution.business_memory_store_support import (
     dedupe_recent_runs as _dedupe_recent_runs_owner,
@@ -43,7 +43,7 @@ from execution.business_memory_store_support import (
     migrate_business_memory_payload as _migrate_business_memory_payload_owner,
 )
 from execution.business_memory_store_support import (
-    normalize_pattern_rows as _normalize_pattern_rows_owner,
+    normalize_pattern_rows as _normalize_pattern_rows,
 )
 from execution.business_memory_store_support import (
     pattern_from_row as _pattern_from_row_owner,
@@ -52,25 +52,19 @@ from execution.business_memory_store_support import (
     run_record_from_row as _run_record_from_row_owner,
 )
 from execution.business_memory_store_support import (
-    safe_float as _safe_float_owner,
+    safe_float as _safe_float,
 )
 from execution.business_memory_store_support import (
-    safe_int as _safe_int_owner,
+    safe_int as _safe_int,
 )
 from execution.business_memory_store_support import (
-    safe_key as _safe_key_owner,
-)
-from execution.business_memory_store_support import (
-    safe_mapping as _safe_mapping_owner,
-)
-from execution.business_memory_store_support import (
-    safe_rows as _safe_rows_owner,
+    safe_key as _safe_key,
 )
 from execution.business_memory_store_support import (
     signal_record_from_row as _signal_record_from_row_owner,
 )
 from execution.business_memory_store_support import (
-    text as _text_owner,
+    text as _text,
 )
 from execution.business_memory_store_support import (
     trend_from_row as _trend_from_row_owner,
@@ -78,30 +72,6 @@ from execution.business_memory_store_support import (
 from execution.canonical_persistence_vocabulary import canonical_memory_record
 
 CANON_PERSISTENT_BUSINESS_OPERATING_MEMORY = True
-
-def _text(value: object) -> str:
-    return _text_owner(value)
-
-def _safe_key(value: object, *, fallback: str) -> str:
-    return _safe_key_owner(value, fallback=fallback)
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    return _safe_int_owner(value, default=default)
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    return _safe_float_owner(value, default=default)
-
-def _dedupe(values: Iterable[str]) -> list[str]:
-    return _dedupe_owner(values)
-
-def _safe_mapping(value: object) -> dict[str, Any]:
-    return _safe_mapping_owner(value)
-
-def _safe_rows(value: object) -> list[dict[str, Any]]:
-    return _safe_rows_owner(value)
-
-def _normalize_pattern_rows(rows: object) -> list[Any]:
-    return _normalize_pattern_rows_owner(rows)
 
 def canonicalize_business_memory_payload(
     payload: Mapping[str, Any] | None,
@@ -1111,7 +1081,7 @@ def transition_memory(
     updated_at: str | None = None,
 ) -> BusinessOperatingMemory:
     action = str(transition or "").strip()
-    if not isinstance(provenance, (list, tuple)) or any(not isinstance(item, str) for item in provenance):
+    if not isinstance(provenance, list | tuple) or any(not isinstance(item, str) for item in provenance):
         raise ValueError("transition provenance must be a list or tuple of strings")
     rows = list(memory.durable_memory)
     index = next((i for i, item in enumerate(rows) if item.memory_id == _text(memory_id)[:128]), None)

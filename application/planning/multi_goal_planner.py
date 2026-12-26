@@ -13,40 +13,14 @@ from execution.goal_family_classifier import GoalFamilyClassifier
 from execution.multi_goal_policy import MultiGoalPolicy
 from execution.strategy import StrategicPlanner
 from execution.strategy_support_policy import StrategySupportPolicy
+from shared.numbers import legacy_float as _safe_float
+from shared.numbers import legacy_int as _safe_int
+from shared.types import legacy_storage_key as _safe_key
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_MULTI_GOAL_PLANNER = True
 MULTI_GOAL_SCHEMA_VERSION = 1
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
-
-
-def _safe_key(value: object, *, fallback: str) -> str:
-    token = _text(value)
-    if not token:
-        return fallback
-    return token.replace("\\", "_").replace("/", "_").replace(":", "_").replace(" ", "_")
 
 
 @dataclass(frozen=True)

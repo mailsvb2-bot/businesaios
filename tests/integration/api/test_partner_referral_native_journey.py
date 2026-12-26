@@ -159,7 +159,8 @@ def test_real_telegram_referral_visits_and_booking_result_are_scoped(tmp_path, m
 
 
 @pytest.mark.parametrize("channel", ["vk", "max"])
-def test_signed_native_referral_booking_and_receipt(channel, tmp_path, monkeypatch):
+@pytest.mark.parametrize("canonical_ingress", [False, True])
+def test_signed_native_referral_booking_and_receipt(channel, canonical_ingress, tmp_path, monkeypatch):
     """Real signed HTTP, native policy and persisted CRM/booking, offline vendor boundary."""
     import json
 
@@ -234,8 +235,13 @@ def test_signed_native_referral_booking_and_receipt(channel, tmp_path, monkeypat
         class Executor:
             def execute(self, envelope):
                 return handle_bookings(envelope.decision.payload, fx, envelope, event_store=store, now_ms=now)
+        from application.lead.registry import LeadRegistry
+        from runtime.messaging.conversation_registry import ConversationRegistry
+        from runtime.messaging.message_registry import MessageRegistry
+        leads = LeadRegistry(event_store=store,idempotency_store=claims)
+        canonical = {"lead_registry":leads,"conversation_registry":ConversationRegistry(event_store=store,idempotency_store=claims,customer_registry=crm),"message_registry":MessageRegistry(event_store=store,idempotency_store=claims)} if canonical_ingress else {}
         svc = ProviderInboundWebhookService(webhook_runtime=ProviderWebhookRuntime(vault),
-            replay_guard=ProviderWebhookReplayGuard(claims), customer_registry=crm,
+            replay_guard=ProviderWebhookReplayGuard(claims), customer_registry=crm, **canonical,
             inbound_processor=ProviderWebhookInboundProcessor(decision_core=Core(), executor=Executor()))
         class Handler:
             def ingest_provider_webhook(self, *, payload):
@@ -319,9 +325,15 @@ def test_signed_native_referral_booking_and_receipt(channel, tmp_path, monkeypat
             assert post("/cancel_booking 1").status_code == 200
             with pytest.raises(RuntimeError):
                 bk.validate_approved_reminder(store, "t", "a", provider.provider_key, payload, context, notice=True)
-        lead, = [f for f in facts("sales_pipeline@v1") if f["step"] == "lead_inbound"]
         visit, = [f for f in facts("bookings@v1") if f["step"] == "partner_referral_opened"]
-        assert lead["customer_id"] == visit["crm_customer_id"] and lead["source"] == channel
+        if canonical_ingress:
+            lead, = [lead for lead in leads.list_for_business(tenant_id="t",business_id="a") if lead.customer_id==visit["crm_customer_id"]]
+            assert lead.channel==channel and visit["crm_lead_id"]==lead.lead_id
+            assert not [f for f in facts("sales_pipeline@v1") if f["step"]=="lead_inbound"]
+            assert next(f for f in facts("bookings@v1") if f["step"]=="booked")["crm_lead_id"]==lead.lead_id
+        else:
+            lead, = [f for f in facts("sales_pipeline@v1") if f["step"] == "lead_inbound"]
+            assert lead["customer_id"] == visit["crm_customer_id"] and lead["source"] == channel
         assert crm.active_identity_owner(store, tenant_id="t", business_id="a", channel=channel,
             external_subject="300", provider_account_id=account) == visit["crm_customer_id"]
         assert bk.replay(facts("bookings@v1", "b"))["same"].status == "open"

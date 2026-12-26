@@ -3,16 +3,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from application.capability.capability_operator_view import normalize_capability_view
 from core.tenancy.normalization import normalize_tenant_id, require_tenant_id
 from shared.kinded_payloads import build_kinded_payload
-from application.capability.capability_operator_view import normalize_capability_view
-
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_WEB_CAPABILITY_DIAGNOSTICS_CARD = True
-
-
-def _safe_dict(value: Any) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _safe_tuple(value: Any) -> tuple[Any, ...]:

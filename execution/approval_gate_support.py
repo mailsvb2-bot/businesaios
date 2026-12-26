@@ -13,11 +13,9 @@ from execution.approval_policy_engine import ApprovalPolicyDecision
 from execution.canonical_operator_handoff import canonical_operator_handoff
 from governance.approval_contract import ApprovalRecord, ApprovalRequest
 from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_APPROVAL_GATE_SUPPORT = True
-def _text(value: object, *, default: str = '') -> str:
-    text = str(value or '').strip()
-    return text or default
 def build_approval_request_fingerprint(*, tenant_id: str, subject_fingerprint: str, required_role_groups: tuple[tuple[Any, ...], ...], min_distinct_approvers: int) -> str:
     raw = json.dumps(
         {

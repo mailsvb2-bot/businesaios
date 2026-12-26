@@ -278,6 +278,14 @@ def budget_state(event_store, tenant_id, business_id):
     return key, raw, state
 
 
+def current_budget_revision(event_store, payload):
+    """Read-only authenticated admission; actual mutation remains under the same CAS."""
+    try:
+        revision = json.loads(payload["arg"])["revision"]
+        return type(revision) is int and revision == budget_state(event_store,payload["tenant_id"],payload["business_id"])[2]["revision"]
+    except (ValueError, KeyError, TypeError, RuntimeError, OSError):
+        return False
+
 def update_budget(event_store, scope, revision, change):
     key, raw, state = budget_state(event_store, scope.tenant_id, scope.business_id)
     if type(revision) is not int or revision != state["revision"]:
@@ -424,15 +432,15 @@ def verify_budget_change(store, tenant_id, business_id, op, arg, result):
         params = json.loads(arg)
         scope = budget_scope(store, tenant_id, business_id, params["scope"])
         _, _, state = budget_state(store, tenant_id, business_id)
-        if result["revision"] != state["revision"] or state["revision"] != params["revision"] + 1:
+        if type(result["revision"]) is not int or type(params["revision"]) is not int or result["revision"] != state["revision"] or state["revision"] != params["revision"] + 1:
             return False
         if op == "ad_budget_set":
-            return result["new"] == state["policies"][_budget_keys(scope)[-1]] and result["new"][ad_signal.BUDGET_PERIOD_TIMEZONE_FIELD] == business_timezone(store, tenant_id=tenant_id, business_id=business_id) and all(result["new"][k] == params[k] for k in ("currency", "limits", ad_signal.BUDGET_PERIOD_TIMEZONE_FIELD, "emergency_stop"))
+            return _sha(result["new"]) == _sha(state["policies"][_budget_keys(scope)[-1]]) and result["new"][ad_signal.BUDGET_PERIOD_TIMEZONE_FIELD] == business_timezone(store, tenant_id=tenant_id, business_id=business_id) and all(_sha(result["new"][k]) == _sha(params[k]) for k in ("currency", "limits", ad_signal.BUDGET_PERIOD_TIMEZONE_FIELD, "emergency_stop"))
         if op == "ad_budget_sync":
             r = result["receipt"]
             key = _sha(["yandex_direct", r["client_id"], params["campaign_id"], params["report_date"]])
-            return r == state["provider_costs"][key] and r["account_id"] == params["account_id"]
+            return _sha(r) == _sha(state["provider_costs"][key]) and all(_sha(r[k]) == _sha(params[k]) for k in ("account_id","campaign_id","report_date"))
         r = result["reservation"]
-        return r == state["reservations"][params["reservation_id"]] and (r["status"] == "released" if op == "ad_budget_release" else r["status"] == "held" and r["amount_minor"] == params["amount_minor"] and r["currency"] == params["currency"] and all(p[ad_signal.BUDGET_PERIOD_TIMEZONE_FIELD] == business_timezone(store, tenant_id=tenant_id, business_id=business_id) for p in state["policies"].values()))
+        return _sha(r) == _sha(state["reservations"][params["reservation_id"]]) and (r["keys"] == list(_budget_keys(scope)) or op == "ad_budget_release" and scope.scope_type == "BUSINESS") and (r["status"] == "released" if op == "ad_budget_release" else r["status"] == "held" and _sha(r["amount_minor"]) == _sha(params["amount_minor"]) and r["currency"] == params["currency"] and all(p[ad_signal.BUDGET_PERIOD_TIMEZONE_FIELD] == business_timezone(store, tenant_id=tenant_id, business_id=business_id) for p in state["policies"].values()))
     except (ValueError, KeyError, TypeError, RuntimeError):
         return False

@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from entrypoints.api.headless_runtime_provider import HeadlessRuntimeProvider, build_default_headless_runtime_provider
+from shared.types import mapping_or_empty as _mapping
+from shared.types import text_or_empty as _text
 
 CANON_OWNER_ACTION_DRAFT_PROJECTION = True
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
@@ -21,20 +23,12 @@ class OwnerActionDraftError(ValueError):
         self.status_code = int(status_code)
 
 
-def _text(value: object) -> str:
-    return str(value or "").strip()
-
-
 def _safe_recipient(value: object) -> str:
     recipient = _text(value)
     lowered = recipient.casefold()
     if lowered in _PLACEHOLDERS or (recipient.startswith("{") and recipient.endswith("}")):
         return ""
     return recipient
-
-
-def _mapping(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 @dataclass(frozen=True)

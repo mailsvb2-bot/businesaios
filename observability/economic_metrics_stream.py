@@ -5,25 +5,14 @@ CANON_COMPAT_SHIM = True
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Protocol
 
+from shared.numbers import legacy_bool as _safe_bool
+from shared.numbers import legacy_float as _safe_float
 from shared.types import mapping_or_empty as _safe_dict
 from shared.types import text_or_empty as _text
 
 CANON_ECONOMIC_METRICS_STREAM = True
 
 
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _safe_bool(value: object) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes", "on"}
-    return bool(value)
 
 
 def _metric_key(name: str, **tags: object) -> str:

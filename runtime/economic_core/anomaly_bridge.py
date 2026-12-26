@@ -4,12 +4,9 @@ from collections.abc import Mapping
 from typing import Any
 
 from economics.contracts import TruthFragment
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_RUNTIME_ECONOMIC_CORE_ANOMALY_BRIDGE = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def build_anomaly_truth_snapshot(

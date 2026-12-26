@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from shared.types import mapping_or_empty as _safe_dict
+
 if TYPE_CHECKING:  # pragma: no cover
     from contracts.action_result import ActionResult
     from contracts.executable_action import ExecutableAction
@@ -15,10 +17,6 @@ else:
     ClosedLoopOrchestrator = Any  # type: ignore[misc,assignment]
 
 CANON_HEADLESS_CLOSED_LOOP = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 @dataclass(frozen=True, slots=True)

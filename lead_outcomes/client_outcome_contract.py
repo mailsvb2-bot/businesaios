@@ -5,16 +5,10 @@ from datetime import datetime, timedelta
 from typing import Any, Mapping
 
 from core.finance.money import legacy_float, money_decimal, rate_decimal
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_CLIENT_OUTCOME_CONTRACT = True
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 @dataclass(frozen=True, slots=True)

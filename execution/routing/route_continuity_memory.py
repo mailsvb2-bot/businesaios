@@ -1,12 +1,12 @@
 from __future__ import annotations
+
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from collections.abc import Mapping
+
+from shared.types import mapping_or_empty as _safe_dict
+
 CANON_ROUTE_CONTINUITY_MEMORY = True
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 @dataclass(frozen=True)
 class RouteContinuitySignal:
     route_key: str

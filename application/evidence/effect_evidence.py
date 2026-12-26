@@ -6,6 +6,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 from application.effects.effect_outcome_vocabulary import normalize_outcome_status
+from kernel.numbers import legacy_float as _safe_float
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 from shared.types import utc_now as _utc_now
 
 CANON_EFFECT_EVIDENCE = True
@@ -22,23 +25,6 @@ def _parse_observed_at(value: object) -> datetime | None:
         return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
     except ValueError:
         return None
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _normalize_status(value: object, *, default: str = "unknown") -> str:

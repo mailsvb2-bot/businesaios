@@ -300,8 +300,21 @@ def advertising_budget_op(body, effects, env, event_store, tenant_id, op, arg, d
                         and current_execution_business_id() == business and "owner" in rr.roles_for_user(event_store, tenant_id=tenant_id, user_id=actor, business_id=business, strict_business=True)
                         and _bind_publication_business(body, event_store, tenant_id, explicit=True, permission="payments"))
 
-            if not owner() or not arg:
+            if not owner() or not arg and op!="ad_targets":
                 raise ValueError("advertising_owner_required")
+            if op=="ad_targets":
+                from contracts.action_budget import direct_target_coordinates
+                direct=registered_ad_provider_transport(tenant_id)
+                coords=direct_target_coordinates(arg)
+                if direct is None:
+                    raise PermissionError("direct_connection_missing")
+                versions=ad_proposals.inventory_versions(direct,tenant_id,business)
+                if coords is None or coords and not any((r["account_id"],r["campaign_id"])==coords for r in ad_proposals.live_direct_inventory(event_store,tenant_id,business,versions).get((),{}).get("payload",{}).get("campaigns",[])):
+                    raise ValueError("direct_campaign_unverified")
+                _, fact=_direct_ad_op(body,effects,env,{}, {},op,arg)
+                if not fact or not owner() or versions!=ad_proposals.inventory_versions(direct,tenant_id,business):
+                    raise PermissionError("direct_inventory_unverified")
+                return ad_proposals.record_direct_inventory(event_store,tenant_id,business,actor,env.decision.decision_id,env.decision.correlation_id,fact,versions)
             if op == "ad_funding_handoff":
                 params = json.loads(arg)
                 selection = params.pop("scope")
@@ -366,7 +379,7 @@ def advertising_budget_op(body, effects, env, event_store, tenant_id, op, arg, d
         return done("Локальная политика/резерв или отчёт сохранены, деньги не списаны: " + json.dumps(result, ensure_ascii=False))
     except (ValueError, KeyError, TypeError, RuntimeError, PermissionError, OSError) as exc:
         if op in AD_FUNDING_READBACK_OPS:
-            return {"ok":False,"status":"blocked","reason":"direct_balance_unverified" if op=="ad_balance" else "funding_handoff_blocked"}
+            return {"ok":False,"status":"blocked","reason":"direct_inventory_unverified" if op=="ad_targets" else "direct_balance_unverified" if op=="ad_balance" else "funding_handoff_blocked"}
         return {**({} if web else done(f"Бюджет не изменён: {exc}")), "ok": False, "reason": "advertising_budget_rejected"}
 
 
@@ -383,7 +396,7 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
     Web callers (channel=web) get a structured result, Telegram callers a short reply.
     """
 
-    from application.lead.registry import LeadRegistry, parse_lead_work
+    from application.lead.registry import LeadRegistry, crm_assignable_members, owner_note_text, parse_lead_work
     from reliability.idempotency_store import JsonlIdempotencyStore
 
     tenant_id, actor = required_str(body, "tenant_id"), required_str(body, "user_id")
@@ -401,10 +414,13 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
         return result(False, "business_scope_required")
     if getattr(env.decision, "policy_id", "") == "authenticated-api-command@v1":
         from application.decisioning.authenticated_command import durable_experiment_owner
-        from contracts.action_budget import crm_next_coordinates
-        if crm_next_coordinates("sales_pipeline@v1", body) is None or not durable_experiment_owner(event_store, tenant_id, business_id, actor):
-            return result(False, "crm_next_owner_required")
-    members = set(rr.team_roles_snapshot(event_store, tenant_id=tenant_id)) | {actor}
+        from contracts.action_budget import crm_owner_work_coordinates
+        coords = crm_owner_work_coordinates("sales_pipeline@v1", body)
+        if coords is None or not durable_experiment_owner(event_store, tenant_id, business_id, actor):
+            return result(False, op + "_owner_required")
+        if op == "crm_note" and owner_note_text(coords["note"]) is None:
+            return result(False, "crm_note_sensitive_or_invalid")
+    members = set(crm_assignable_members(event_store, tenant_id, business_id)) | {actor}
     try:
         lead_id, change = parse_lead_work(op, arg, actor=actor, members=members)
         registry = LeadRegistry(event_store=event_store, idempotency_store=JsonlIdempotencyStore(Path(lead_idempotency_path)))
@@ -451,13 +467,14 @@ def _direct_ad_op(body, effects, env, drafts, approvals, op, arg):
                 return ("🗂 Кампании кабинета:\n" + "\n".join(f"• {r['account_id']} | {r['campaign_id']} — {r['name']} ({r['state']}/{r['status']})"
                                                          for r in rows) + "\nВалюты кабинетов: " + ", ".join(f"{acc}: {cur or 'не подтверждена'}" for acc, cur in currencies.items()) + "\nГруппы: /ad_targets логин | ID кампании",
                         {"step": "ad_cabinet_campaigns", "business_id": business, "campaigns": rows,
-                         "account_currencies": currencies, "currency_observed_at": out.get("currency_observed_at")})
+                         "account_currencies": currencies, "currency_observed_at": out.get("currency_observed_at"), "credential_versions":out.get("credential_versions"),"observed_at":out.get("currency_observed_at")})
             if len(parts) != 2 or not parts[1].isdecimal():
                 raise ValueError("формат: /ad_targets логин | ID кампании")
-            groups = read("list_ad_groups", {"account_id": parts[0], "campaign_id": parts[1]})["ad_groups"]
+            out = read("list_ad_groups", {"account_id": parts[0], "campaign_id": parts[1]})
+            groups=out["ad_groups"]
             return ("🗂 Группы кампании:\n" + "\n".join(f"• {g['ad_group_id']} — {g['name']} ({g['status']})" for g in groups)
                     + "\nВыбрать: /ad_target N | логин | ID кампании | ID группы",
-                    {"step": "ad_cabinet_groups", "business_id": business, "account_id": parts[0], "campaign_id": parts[1], "ad_groups": groups})
+                    {"step": "ad_cabinet_groups", "business_id": business, "account_id": parts[0], "campaign_id": parts[1], "ad_groups": groups, "credential_versions":out.get("credential_versions"),"observed_at":out.get("observed_at")})
         if op == "ad_target":
             parts = [x.strip() for x in arg.split("|")]
             groups = read("list_ad_groups", {"account_id": parts[1], "campaign_id": parts[2]})["ad_groups"] if len(parts) == 4 and parts[2].isdecimal() else []
@@ -788,7 +805,7 @@ def native_account_review(event_store, *, tenant_id: str, actor_id: str, arg: st
         action = parts[1] if len(parts) == 3 else "participant_status"
         plan = review_account_consolidation(event_store, tenant_id=tenant_id, business_id=business_id, actor_id=actor_id,
             action=action, body={"review_id": parts[0], "preview_fingerprint": parts[2] if len(parts) == 3 else ""})
-    except (KeyError, ValueError):
+    except (KeyError, ValueError, PermissionError):
         return unavailable, False
     if not plan["review_valid"]:
         return ("Подтверждение отозвано.", True) if actor_id in plan["withdrawn_account_ids"] else (unavailable, False)

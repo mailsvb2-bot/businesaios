@@ -100,13 +100,24 @@ class ExecuteActionWithGuards:
         # The existing idempotency key is tenant-scoped; actual self-setting
         # receipts must additionally bind the actor and exact request.
         binding = None
-        from contracts.action_budget import EXPERIMENT_DRAFT_ACTIONS
-        if request.action_type in EXPERIMENT_DRAFT_ACTIONS | {"set_user_setting@v1"} and request_context is not None:
+        from contracts.action_budget import (
+            AD_BUDGET_WRITE_OPS,
+            AD_FUNDING_READBACK_OPS,
+            CRM_OWNER_WORK_FIELDS,
+            EXPERIMENT_DRAFT_ACTIONS,
+            OWNER_PUBLICATION_OPS,
+        )
+        funding = request.action_type == "business_admin@v1" and isinstance(request.payload.get("op"), str) and request.payload["op"] in AD_BUDGET_WRITE_OPS | AD_FUNDING_READBACK_OPS | OWNER_PUBLICATION_OPS
+        crm=request.action_type=="sales_pipeline@v1" and request.payload.get("op") in ("crm_next","crm_ai_draft",*CRM_OWNER_WORK_FIELDS)
+        if (funding or crm or request.action_type in EXPERIMENT_DRAFT_ACTIONS | {"set_user_setting@v1", "growth_strategy_generate@v1","bookings@v1"}) and request_context is not None:
             canonical = {
                 "tenant": tenant_id, "actor": request_context.actor_id, "subject": request_context.subject,
                 "roles": sorted(request_context.metadata.get("principal_roles", ())), "business": request_context.metadata.get("authenticated_business_id"),
                 "action_id": resolved_action_id, "payload": request.payload,
             }
+            if crm: canonical["principal_kind"]=request_context.metadata.get("authenticated_principal_kind")
+            if request.action_type not in EXPERIMENT_DRAFT_ACTIONS | {"set_user_setting@v1"}:
+                canonical["action_type"] = request.action_type
             binding = hashlib.sha256(json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
         def dispatch():
@@ -237,7 +248,7 @@ class ExecuteActionWithGuards:
             )
             raise
 
-        if binding and response.details.get("authenticated_request_binding") != binding:
+        if response.details.get("authenticated_request_binding") != binding:
             response = present_blocked_execute_action_response(
                 action_type=request.action_type, reason="idempotency_authenticated_request_mismatch")
         # Legacy boot accepted identifier-only envelopes without dispatch.

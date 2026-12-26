@@ -89,6 +89,35 @@ class OpportunityProjector:
 
 
 
+    def _research_view(self, rows, *, tenant_id, business_id, opportunity_id):
+        source = rows[0]["provenance"] if rows else {}
+        if source.get("ingress") != "public_market_owner_qualification" or source.get("owner_confirmed") is not True:
+            raise OpportunityNotFound("public_market_candidate_not_found")
+        opportunity = self.project(rows, tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
+        if opportunity.source_kind != "public_repository_activity" or opportunity.expected_value_minor is not None or opportunity.currency is not None:
+            raise OpportunityHistoryInvariantViolation("public market opportunity source invalid")
+        latest = rows[-1]
+        review = latest["provenance"] if latest["provenance"].get("ingress") == "public_market_owner_review" else None
+        return opportunity, {"opportunity": asdict(opportunity), "source": source, "revision": latest["fact_id"], "review": review}
+
+    def public_market_candidates(self, *, tenant_id: str, business_id: str) -> list[dict[str, Any]]:
+        # One canonical history scan; never infer commercial demand from research.
+        result = []
+        for identity, rows in self.histories(tenant_id=tenant_id, business_id=business_id):
+            try:
+                _, view = self._research_view(rows, tenant_id=tenant_id, business_id=business_id, opportunity_id=identity)
+            except OpportunityNotFound:
+                continue
+            result.append(view)
+        return sorted(result, key=lambda row: (row["opportunity"]["lifecycle_status"] == "archived",
+            row["opportunity"]["stage_key"] != "research_prioritized", row["opportunity"]["opportunity_id"]))
+
+    def public_market_candidate(self, *, tenant_id, business_id, opportunity_id):
+        scope = dict(tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
+        return self._research_view(self._facts(**scope), **scope)[1]
+
+
+
 class OpportunityRegistry:
     def __init__(self, *, event_store: Any, idempotency_store: IdempotencyStore) -> None:
         self._projector = OpportunityProjector(event_store)
@@ -186,33 +215,13 @@ class OpportunityRegistry:
     def list_for_business(self, *, tenant_id: str, business_id: str) -> tuple[Opportunity, ...]:
         return self._projector.list_for_business(tenant_id=tenant_id, business_id=business_id)
 
-    def _research_view(self, rows, *, tenant_id, business_id, opportunity_id):
-        source = rows[0]["provenance"] if rows else {}
-        if source.get("ingress") != "public_market_owner_qualification" or source.get("owner_confirmed") is not True:
-            raise OpportunityNotFound("public_market_candidate_not_found")
-        opportunity = self._projector.project(rows, tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
-        if opportunity.source_kind != "public_repository_activity" or opportunity.expected_value_minor is not None or opportunity.currency is not None:
-            raise OpportunityHistoryInvariantViolation("public market opportunity source invalid")
-        latest = rows[-1]
-        review = latest["provenance"] if latest["provenance"].get("ingress") == "public_market_owner_review" else None
-        return opportunity, {"opportunity": asdict(opportunity), "source": source, "revision": latest["fact_id"], "review": review}
-
     def public_market_candidates(self, *, tenant_id: str, business_id: str) -> list[dict[str, Any]]:
-        # One canonical history scan; never infer commercial demand from research.
-        result = []
-        for identity, rows in self._projector.histories(tenant_id=tenant_id, business_id=business_id):
-            try:
-                _, view = self._research_view(rows, tenant_id=tenant_id, business_id=business_id, opportunity_id=identity)
-            except OpportunityNotFound:
-                continue
-            result.append(view)
-        return sorted(result, key=lambda row: (row["opportunity"]["lifecycle_status"] == "archived",
-            row["opportunity"]["stage_key"] != "research_prioritized", row["opportunity"]["opportunity_id"]))
+        return self._projector.public_market_candidates(tenant_id=tenant_id, business_id=business_id)
 
     def review_public_market_candidate(self, *, tenant_id, business_id, opportunity_id, actor_id, expected_revision, review_decision):
         scope = dict(tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
         rows = self._projector._facts(**scope)
-        current, view = self._research_view(rows, **scope)
+        current, view = self._projector._research_view(rows, **scope)
         if review_decision not in {"prioritize", "archive"}:
             raise ValueError("market_review_decision_invalid")
         receipt = {"ingress": "public_market_owner_review", "expected_revision": expected_revision,
@@ -236,7 +245,7 @@ class OpportunityRegistry:
             {"lifecycle_status": OpportunityLifecycleStatus.ARCHIVED, "archived_at_ms": when} if operation == "archive" else
             {"stage_key": "research_prioritized"}))
         self._mutate(candidate, current, operation, fact_type, {} if operation == "archive" else self._payload(candidate), key, metadata)
-        _, saved = self._research_view(self._projector._facts(**scope), **scope)
+        _, saved = self._projector._research_view(self._projector._facts(**scope), **scope)
         if saved["review"] != receipt:
             raise ValueError("market_review_readback_conflict")
         return saved

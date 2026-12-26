@@ -12,34 +12,17 @@ from execution.business_operating_memory_types import (
     PatternEvidence,
     SignalMemoryRecord,
 )
+from kernel.numbers import legacy_float, legacy_int
+from shared.types import legacy_storage_key
 
+safe_key = legacy_storage_key
+safe_float, safe_int = legacy_float, legacy_int
 BUSINESS_MEMORY_SCHEMA_VERSION = 3
 CANON_BUSINESS_MEMORY_STORE_SUPPORT = True
 
 
 def text(value: object) -> str:
     return str(value or "").strip()
-
-
-def safe_key(value: object, *, fallback: str) -> str:
-    normalized = text(value)
-    if not normalized:
-        return fallback
-    return normalized.replace("\\", "_").replace("/", "_").replace(":", "_").replace(" ", "_")
-
-
-def safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
-
-
-def safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
 
 
 def dedupe(values: Iterable[str]) -> list[str]:
@@ -62,7 +45,7 @@ def safe_mapping(value: object) -> dict[str, Any]:
 
 
 def safe_rows(value: object) -> list[dict[str, Any]]:
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list | tuple):
         return [dict(item) for item in value if isinstance(item, Mapping)]
     return []
 

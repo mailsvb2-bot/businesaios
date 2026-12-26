@@ -4,12 +4,9 @@ from collections.abc import Mapping
 from typing import Any
 
 from economics.contracts import TruthFragment
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_CLIENT_OUTCOME_ECONOMIC_CORE_BRIDGE = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _safe_float(value: object) -> float | None:
