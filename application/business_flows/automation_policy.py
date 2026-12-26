@@ -17,7 +17,8 @@ from zoneinfo import ZoneInfo
 
 from application.business_flows import admin as ad
 from application.business_flows.projection import stable_id
-from contracts.ad_signal import DIRECT_COST_VERIFICATION_CONTRACT
+from application.organization.registry import business_timezone
+from contracts import ad_signal
 
 DAY_MS = 86_400_000
 MONEY_ACTIONS = frozenset({"ads", "discount", "refund", "payment"})
@@ -292,6 +293,8 @@ def set_budget_policy(event_store, scope, *, revision, currency, limits, timezon
     from core.finance.money import minor_unit_exponent
 
     minor_unit_exponent(currency)
+    if timezone != business_timezone(event_store, tenant_id=scope.tenant_id, business_id=scope.business_id):
+        raise SpendInvariantViolation("advertising_budget_timezone_mismatch")
     ZoneInfo(timezone)
     if currency != currency.upper() or set(limits) != set(_BUDGET_LIMITS) or not any(v is not None for v in limits.values()) or any(
             v is not None and (type(v) is not int or not 0 <= v <= 10**12) for v in limits.values()) or type(emergency_stop) is not bool:
@@ -300,10 +303,10 @@ def set_budget_policy(event_store, scope, *, revision, currency, limits, timezon
         policies, key = state["policies"], _budget_keys(scope)[-1]
         if key != "BUSINESS:" and "BUSINESS:" not in policies:
             raise SpendInvariantViolation("advertising_business_budget_required")
-        if any((p["currency"], p["timezone"]) != (currency, timezone) for p in policies.values()):
+        if any((p["currency"], p[ad_signal.BUDGET_PERIOD_TIMEZONE_FIELD]) != (currency, timezone) for p in policies.values()):
             raise SpendInvariantViolation("advertising_budget_currency_or_timezone_mismatch")
         old = policies.get(key)
-        new = policies[key] = {"currency": currency, "limits": limits, "timezone": timezone, "emergency_stop": emergency_stop,
+        new = policies[key] = {"currency": currency, "limits": limits, ad_signal.BUDGET_PERIOD_TIMEZONE_FIELD: timezone, "emergency_stop": emergency_stop,
                                "version": (old or {}).get("version", 0) + 1}
         return {"old": old, "new": new}
     return update_budget(event_store, scope, revision, change)
@@ -313,12 +316,14 @@ def _held(state, key):
     return sum(r["amount_minor"] for r in state["reservations"].values() if key in r["keys"] and r["status"] != "released")
 
 
-def _check_budget(state, keys, currency, additional):
+def _check_budget(state, keys, currency, additional, timezone):
     if "BUSINESS:" not in state["policies"]:
         raise SpendInvariantViolation("advertising_business_budget_required")
     for key in keys:
         if key in state["policies"]:
             p = state["policies"][key]
+            if p[ad_signal.BUDGET_PERIOD_TIMEZONE_FIELD] != timezone:
+                raise SpendInvariantViolation("advertising_budget_timezone_mismatch")
             if p["emergency_stop"] or p["currency"] != currency or any(
                     cap is not None and _held(state, key) + additional > cap for cap in p["limits"].values()):
                 raise SpendInvariantViolation("advertising_budget_exceeded_or_stopped")
@@ -328,15 +333,15 @@ def record_provider_cost(event_store, scope, *, revision, report, account_id, ca
     """Only executor read-back may supply this receipt; owner input cannot supply amount/currency."""
     from core.finance.money import minor_unit_exponent
 
-    if report.get("verification_contract") != DIRECT_COST_VERIFICATION_CONTRACT or scope.scope_type != "BUSINESS" or (report.get("status"), report.get("provider"), report.get("timezone"),
+    if report.get("verification_contract") != ad_signal.DIRECT_COST_VERIFICATION_CONTRACT or scope.scope_type != "BUSINESS" or (report.get("status"), report.get("provider"), report.get(ad_signal.DIRECT_REPORT_TIMEZONE_FIELD),
             report.get("account_id"), report.get("campaign_id"), report.get("report_date"), report.get("tenant_id"), report.get("business_id")) != (
-            "verified", "yandex_direct", "Europe/Moscow", account_id, campaign_id, report_date, scope.tenant_id, scope.business_id):
+            "verified", "yandex_direct", ad_signal.DIRECT_REPORT_TIMEZONE, account_id, campaign_id, report_date, scope.tenant_id, scope.business_id):
         raise SpendInvariantViolation("advertising_cost_scope_mismatch")
     if not isinstance(report["observed_at"], str) or not report["observed_at"] or type(campaign_id) is not int or campaign_id <= 0:
         raise SpendInvariantViolation("advertising_cost_receipt_invalid")
     micros, client, observed = report["cost_micros"], report["client_id"], ts(report["observed_at"])
     day = date.fromisoformat(report_date)
-    if type(micros) is not int or micros < 0 or micros >= 10**18 or type(client) is not int or client <= 0 or not -5 <= (ts(now) - observed).total_seconds() <= 60 or day > observed.astimezone(ZoneInfo("Europe/Moscow")).date():
+    if type(micros) is not int or micros < 0 or micros >= 10**18 or type(client) is not int or client <= 0 or not -5 <= (ts(now) - observed).total_seconds() <= 60 or day > observed.astimezone(ZoneInfo(ad_signal.DIRECT_REPORT_TIMEZONE)).date():
         raise SpendInvariantViolation("advertising_cost_receipt_invalid")
     minor_unit_exponent(report["currency"])
     if report["currency"] != report["currency"].upper():
@@ -348,13 +353,13 @@ def record_provider_cost(event_store, scope, *, revision, report, account_id, ca
                 ts(reports[key]["observed_at"]) >= observed or reports[key]["currency"] != report["currency"]):
             raise SpendInvariantViolation("advertising_cost_stale_or_limit")
         receipt = reports[key] = {k: report[k] for k in ("account_id", "client_id", "campaign_id", "report_date",
-            "currency", "cost_micros", "observed_at", "provider", "timezone", "verification_contract")}
+            "currency", "cost_micros", "observed_at", "provider", ad_signal.DIRECT_REPORT_TIMEZONE_FIELD, "verification_contract")}
         return {"receipt": receipt}
     return update_budget(event_store, scope, revision, change)
 
 
 def _cost_periods(state, now):
-    day = ts(now).astimezone(ZoneInfo("Europe/Moscow")).date()
+    day = ts(now).astimezone(ZoneInfo(ad_signal.DIRECT_REPORT_TIMEZONE)).date()
     starts = {"daily": day, "weekly": day - timedelta(days=day.weekday()), "monthly": day.replace(day=1), "total": date.min}
     totals: dict[str, dict[str, int]] = {}
     for report in state.get("provider_costs", {}).values():
@@ -372,12 +377,14 @@ def budget_view(event_store, tenant_id, business_id, *, now=None):
     _, _, state = budget_state(event_store, tenant_id, business_id)
     observed = _cost_periods(state, now)
     policy = state["policies"].get("BUSINESS:", {})
-    comparable = observed.get(policy.get("currency"), {}) if policy.get("timezone") == "Europe/Moscow" else {}
+    timezone = business_timezone(event_store, tenant_id=tenant_id, business_id=business_id)
+    drift = any(p[ad_signal.BUDGET_PERIOD_TIMEZONE_FIELD] != timezone for p in state["policies"].values())
+    comparable = observed.get(policy.get("currency"), {}) if not drift and timezone == ad_signal.DIRECT_REPORT_TIMEZONE else {}
     exceeded = [k for k, v in comparable.items() if policy["limits"][k] is not None
                 and int(v) * 10**minor_unit_exponent(policy["currency"]) > policy["limits"][k] * 10**6]
     return {"revision": state["revision"], "reservations": state["reservations"], "policies": {k: {**v, "held_minor": _held(state, k)} for k, v in state["policies"].items()},
             "provider_costs": {k: {**r, "cost_micros": str(r["cost_micros"]), "client_id": str(r["client_id"]), "campaign_id": str(r["campaign_id"])} for k, r in state.get("provider_costs", {}).items()},
-            "observed_cost_micros": observed, "observed_cost_exceeds_business_limits": exceeded, "cost_coverage_complete": False,
+            "budget_timezone": timezone, "budget_timezone_mismatch": drift, "observed_cost_periods_comparable": bool(policy) and not drift and timezone == ad_signal.DIRECT_REPORT_TIMEZONE, "observed_cost_micros": observed, "observed_cost_exceeds_business_limits": exceeded, "cost_coverage_complete": False,
             "confirmed_expenses_minor": None, "available_minor": None, "provider_spending_enabled": False}
 
 
@@ -389,7 +396,7 @@ def hold_budget(event_store, scope, *, revision, reservation_id, amount_minor, c
         reservations, keys = state["reservations"], _budget_keys(scope)
         if len(reservations) >= 5000 or reservation_id in reservations:
             raise SpendInvariantViolation("advertising_budget_reservation_exists")
-        _check_budget(state, keys, currency, amount_minor)
+        _check_budget(state, keys, currency, amount_minor, business_timezone(event_store, tenant_id=scope.tenant_id, business_id=scope.business_id))
         receipt = reservations[reservation_id] = {"keys": list(keys), "currency": currency, "amount_minor": amount_minor,
                                                   "at": ts(now).isoformat(), "status": "held"}
         return {"reservation": receipt}
@@ -405,7 +412,7 @@ def transition_budget_hold(event_store, scope, *, revision, reservation_id, stat
         if not receipt or receipt["status"] != "held" or (receipt["keys"] != list(_budget_keys(scope)) and not (status == "released" and scope.scope_type == "BUSINESS")):
             raise SpendInvariantViolation("advertising_budget_reservation_not_releasable")
         if status == "unknown":
-            _check_budget(state, receipt["keys"], receipt["currency"], 0)
+            _check_budget(state, receipt["keys"], receipt["currency"], 0, business_timezone(event_store, tenant_id=scope.tenant_id, business_id=scope.business_id))
         receipt["status"] = status
         return {"reservation": receipt}
     return update_budget(event_store, scope, revision, change)
@@ -420,12 +427,12 @@ def verify_budget_change(store, tenant_id, business_id, op, arg, result):
         if result["revision"] != state["revision"] or state["revision"] != params["revision"] + 1:
             return False
         if op == "ad_budget_set":
-            return result["new"] == state["policies"][_budget_keys(scope)[-1]] and all(result["new"][k] == params[k] for k in ("currency", "limits", "timezone", "emergency_stop"))
+            return result["new"] == state["policies"][_budget_keys(scope)[-1]] and result["new"][ad_signal.BUDGET_PERIOD_TIMEZONE_FIELD] == business_timezone(store, tenant_id=tenant_id, business_id=business_id) and all(result["new"][k] == params[k] for k in ("currency", "limits", ad_signal.BUDGET_PERIOD_TIMEZONE_FIELD, "emergency_stop"))
         if op == "ad_budget_sync":
             r = result["receipt"]
             key = _sha(["yandex_direct", r["client_id"], params["campaign_id"], params["report_date"]])
             return r == state["provider_costs"][key] and r["account_id"] == params["account_id"]
         r = result["reservation"]
-        return r == state["reservations"][params["reservation_id"]] and (r["status"] == "released" if op == "ad_budget_release" else r["status"] == "held" and r["amount_minor"] == params["amount_minor"] and r["currency"] == params["currency"])
+        return r == state["reservations"][params["reservation_id"]] and (r["status"] == "released" if op == "ad_budget_release" else r["status"] == "held" and r["amount_minor"] == params["amount_minor"] and r["currency"] == params["currency"] and all(p[ad_signal.BUDGET_PERIOD_TIMEZONE_FIELD] == business_timezone(store, tenant_id=tenant_id, business_id=business_id) for p in state["policies"].values()))
     except (ValueError, KeyError, TypeError, RuntimeError):
         return False

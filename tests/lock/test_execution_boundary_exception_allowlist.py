@@ -6,7 +6,7 @@ from pathlib import Path
 ROOTS = (Path('runtime/execution'), Path('execution'))
 ALLOWED = {
     ('runtime/execution/executor_audit.py', 275): 'retry_reconcile_or_reraise',
-    ('runtime/execution/executor_stages.py', 236): 'fail_closed_dispatch_reraise',
+    ('runtime/execution/executor_stages.py', 225): 'fail_closed_dispatch_reraise',
     ('runtime/execution/executor_observability.py', 53): 'best_effort_decision_trace',
     ('runtime/execution/executor_observability.py', 80): 'best_effort_action_audit',
     ('runtime/execution/executor_observability.py', 109): 'best_effort_inference_trace',
@@ -20,8 +20,8 @@ ALLOWED = {
     ('runtime/execution/executor_trace_runtime.py', 212): 'fail_closed_core_flow_reraise',
     ('runtime/execution/executor_trace_runtime.py', 235): 'best_effort_secondary_checkpoint',
     ('runtime/execution/world_model_pin_runtime.py', 42): 'best_effort_pin_check_event',
-    ('execution/evidence_persistence_reliability.py', 127): 'best_effort_secondary_failure_marker',
-    ('execution/evidence_persistence_reliability.py', 245): 'fail_closed_persistence_reraise',
+    ('execution/evidence_persistence_reliability.py', 121): 'best_effort_secondary_failure_marker',
+    ('execution/evidence_persistence_reliability.py', 239): 'fail_closed_persistence_reraise',
     ('execution/closed_loop_orchestrator.py', 468): 'fail_closed_cycle_audit_reraise',
     ('execution/inference_dispatch_orchestrator.py', 159): 'provider_breaker_record_then_reraise',
     ('execution/inference_dispatch_orchestrator.py', 207): 'bounded_provider_failover',

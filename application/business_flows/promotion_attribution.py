@@ -9,7 +9,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from application.business_flows.customer_timeline_sources import parse_timestamp
-from contracts.ad_signal import DIRECT_COST_VERIFICATION_CONTRACT
+from contracts import ad_signal
 from contracts.product_contract import CommercialScope
 
 CANON_PROMOTION_ATTRIBUTION = True
@@ -191,7 +191,7 @@ def advertising_result_reconciliation(admin_rows, booking_rows, provider_costs, 
     from core.finance.money import minor_unit_exponent
 
     scope = {"tenant_id": tenant_id, "business_id": business_id}
-    zone = ZoneInfo("Europe/Moscow")
+    zone = ZoneInfo(ad_signal.DIRECT_REPORT_TIMEZONE)
     try:
         publications = _publication_candidates(admin_rows, booking_rows, scope, base_url)
         mapping_available = True
@@ -199,12 +199,12 @@ def advertising_result_reconciliation(admin_rows, booking_rows, provider_costs, 
         publications, mapping_available = {}, False
     totals, legacy, out = defaultdict(int), defaultdict(int), []
     for receipt_id, r in provider_costs.items():
-        fields = ("provider", "client_id", "campaign_id", "report_date", "account_id", "timezone", "currency", "cost_micros", "observed_at")
-        if set(r) - {"verification_contract"} != set(fields) or r.get("verification_contract") not in (None, DIRECT_COST_VERIFICATION_CONTRACT) or any(type(r[k]) is not str for k in fields) or any(not r[k].isascii() or not r[k].isdecimal() or len(r[k]) > (18 if k == "cost_micros" else 19) or r[k] != str(int(r[k])) for k in ("client_id", "campaign_id", "cost_micros")):
+        fields = ("provider", "client_id", "campaign_id", "report_date", "account_id", ad_signal.DIRECT_REPORT_TIMEZONE_FIELD, "currency", "cost_micros", "observed_at")
+        if set(r) - {"verification_contract"} != set(fields) or r.get("verification_contract") not in (None, ad_signal.DIRECT_COST_VERIFICATION_CONTRACT) or any(type(r[k]) is not str for k in fields) or any(not r[k].isascii() or not r[k].isdecimal() or len(r[k]) > (18 if k == "cost_micros" else 19) or r[k] != str(int(r[k])) for k in ("client_id", "campaign_id", "cost_micros")):
             raise ValueError("provider_cost_receipt_invalid")
         day, observed = date.fromisoformat(r["report_date"]), parse_timestamp(r["observed_at"], field="observed_at")
         client, campaign, amount = (int(r[k]) for k in ("client_id", "campaign_id", "cost_micros"))
-        if not (r["provider"] == "yandex_direct" and r["timezone"] == str(zone) and 0 < client < 2**63 and 0 < campaign < 2**63 and receipt_id == _sha(["yandex_direct", client, campaign, day.isoformat()]) and day.isoformat() == r["report_date"] and day <= observed.astimezone(zone).date() and isinstance(r["account_id"], str) and r["account_id"].strip() == r["account_id"] and 0 < len(r["account_id"]) <= 180 and r["currency"] == r["currency"].upper()):
+        if not (r["provider"] == "yandex_direct" and r[ad_signal.DIRECT_REPORT_TIMEZONE_FIELD] == str(zone) and 0 < client < 2**63 and 0 < campaign < 2**63 and receipt_id == _sha(["yandex_direct", client, campaign, day.isoformat()]) and day.isoformat() == r["report_date"] and day <= observed.astimezone(zone).date() and isinstance(r["account_id"], str) and r["account_id"].strip() == r["account_id"] and 0 < len(r["account_id"]) <= 180 and r["currency"] == r["currency"].upper()):
             raise ValueError("provider_cost_receipt_conflict")
         minor_unit_exponent(r["currency"])
         cutoff = min(int(observed.timestamp()*1000), int(datetime.combine(day+timedelta(days=1), time.min, tzinfo=zone).timestamp()*1000)-1)
@@ -218,7 +218,7 @@ def advertising_result_reconciliation(admin_rows, booking_rows, provider_costs, 
             mapped.append(valid)
         status = ("mapping_unavailable" if not mapping_available else "unmapped" if not candidates else
                   "unique_observed_publication_candidate" if len(candidates) == 1 and all(mapped) and all(candidates.values()) else "ambiguous_or_partial")
-        strict = r.get("verification_contract") == DIRECT_COST_VERIFICATION_CONTRACT
+        strict = r.get("verification_contract") == ad_signal.DIRECT_COST_VERIFICATION_CONTRACT
         if not strict:
             status, candidates = "legacy_provenance_unverified", {}
         (totals if strict else legacy)[r["currency"]] += amount

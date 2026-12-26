@@ -16,10 +16,10 @@ D = CommercialScope("t1", "b1", "DIRECTION", direction_id="d1")
 O = CommercialScope("t1", "b1", "OFFERING", direction_id="d1", offering_id="o1")
 
 
-def policy(store, scope, revision, cap, *, stop=False, currency="RUB"):
+def policy(store, scope, revision, cap, *, stop=False, currency="RUB", timezone="Europe/Moscow"):
     return sg.set_budget_policy(store, scope, revision=revision, currency=currency,
         limits={"daily": cap, "weekly": cap*2, "monthly": cap*3, "total": cap*4},
-        timezone="Europe/Moscow", emergency_stop=stop)
+        timezone=timezone, emergency_stop=stop)
 
 
 def hold(store, scope, revision, amount, reference="claim1", now=NOW, currency="RUB"):
@@ -50,6 +50,39 @@ def test_atomic_hierarchy_exact_scope_currency_and_revisions(tmp_path):
         hold(store, foreign, 1, 200, currency="USD")
         assert sg.budget_view(store, "t1", "b2")["policies"]["BUSINESS:"]["held_minor"] == 200
         assert sg.budget_view(store, "t2", "b1")["policies"] == {}
+
+
+def test_budget_period_uses_exact_business_owner_and_drift_blocks_new_spend(tmp_path, monkeypatch):
+    from application.organization.registry import OrganizationRegistry, set_business_timezone
+    from reliability.idempotency_store import InMemoryIdempotencyStore
+
+    monkeypatch.setenv("BAI_BUSINESS_TIMEZONE_CANONICAL_ENABLED", "1")
+    with SqliteEventStore(str(tmp_path/"zones.sqlite")) as store:
+        reg=OrganizationRegistry(event_store=store,idempotency_store=InMemoryIdempotencyStore())
+        def set_zone(business, zone, key):
+            set_business_timezone(reg, tenant_id="t1", business_id=business, timezone_name=zone,
+                                  idempotency_key=key, event_metadata={"actor_id":"42"})
+        other=CommercialScope("t1","b2","BUSINESS")
+        set_zone("b1","Asia/Tomsk","zone1")
+        set_zone("b2","Europe/Moscow","zone2")
+        with pytest.raises(sg.SpendInvariantViolation, match="timezone_mismatch"):
+            policy(store,B,0,100)
+        policy(store,B,0,100,timezone="Asia/Tomsk")
+        policy(store,other,0,100)
+        assert sg.budget_view(store,"t1","b1")["budget_timezone"]=="Asia/Tomsk"
+        assert sg.budget_view(store,"t1","b2")["budget_timezone"]=="Europe/Moscow"
+        hold(store,B,1,80)
+        set_zone("b1","Europe/Moscow","zone3")
+        view=sg.budget_view(store,"t1","b1")
+        assert view["budget_timezone_mismatch"] and view["policies"]["BUSINESS:"]["timezone"]=="Asia/Tomsk"
+        with pytest.raises(sg.SpendInvariantViolation, match="timezone_mismatch"):
+            hold(store,B,2,1,"other")
+        with pytest.raises(sg.SpendInvariantViolation, match="timezone_mismatch"):
+            sg.transition_budget_hold(store,B,revision=2,reservation_id="claim1",status="unknown")
+        with pytest.raises(sg.SpendInvariantViolation, match="timezone_mismatch"):
+            policy(store,B,2,100)
+        assert sg.transition_budget_hold(store,B,revision=2,reservation_id="claim1",status="released")["reservation"]["status"]=="released"
+        hold(store,other,1,100)
 
 
 def test_parallel_claim_is_atomic_and_unknown_survives_restart_and_rollover(tmp_path):
@@ -140,11 +173,12 @@ def test_actual_signed_policy_handler_and_owner_http_readback(tmp_path, monkeypa
     schema=build_schema_registry()
     events=EventLog(MemoryEventStore(),tenant="t1")
     core=DecisionCore(PolicySelector(preg),keyring,schema,MemorySnapshotStore(),events)
-    args={"scope":"BUSINESS:","revision":0,"currency":"RUB","timezone":"Europe/Moscow",
+    monkeypatch.setenv("BAI_BUSINESS_TIMEZONE_CANONICAL_ENABLED","1")
+    args={"scope":"BUSINESS:","revision":0,"currency":"RUB","timezone":"Asia/Tomsk",
           "limits":{"daily":100,"weekly":200,"monthly":300,"total":400},"emergency_stop":False}
     owner="42"
     with SqliteEventStore(path) as store, SqliteLedger(str(tmp_path/"ledger.sqlite")) as ledger:
-        store.append_event(BusinessFactV1("org-b1","t1","b1","organization.created","b1",1,1,"test",{"name":"b1"}).as_event())
+        store.append_event(BusinessFactV1("org-b1","t1","b1","organization.created","b1",1,1,"test",{"name":"b1","timezone_name":"Asia/Tomsk"}).as_event())
         def grant(enabled):
             store.append_event({"tenant_id":"t1","user_id":"admin","source":"test","event_type":"admin_role_set",
                 "timestamp_ms":2 if enabled else 3,"payload":{"target_user_id":owner,"role":"owner","business_id":"b1","enabled":enabled}})
@@ -207,6 +241,9 @@ def test_actual_signed_policy_handler_and_owner_http_readback(tmp_path, monkeypa
         assert client.get(url,headers={"X-API-Key":foreign}).status_code==403
         view=client.get(url,headers={"X-API-Key":key}).json()
         assert view["policies"]["BUSINESS:"]["limits"]["daily"]==100
+        assert view["budget_timezone"]=="Asia/Tomsk" and not view["budget_timezone_mismatch"]
+        assert view["observed_cost_exceeds_business_limits"]==[] and not view["observed_cost_periods_comparable"]
+        assert next(iter(view["provider_costs"].values()))["timezone"]=="Europe/Moscow"
         assert view["observed_cost_micros"]["RUB"]["daily"]=="123456789"
         assert not view["cost_coverage_complete"] and "secret-token" not in repr(view)
         report=client.get("/business-workspace/commercial/funnel-metrics",headers={"X-API-Key":key}).json()["advertising_reconciliation"]

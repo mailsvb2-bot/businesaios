@@ -288,7 +288,6 @@ export function AdvertisingBudget({load, onExecute}) {
   const [snapshot, setSnapshot] = useState(null);
   const [selection, setSelection] = useState("BUSINESS:");
   const [currency, setCurrency] = useState("RUB");
-  const [timezone, setTimezone] = useState("Europe/Moscow");
   const [limits, setLimits] = useState({daily: "", weekly: "", monthly: "", total: ""});
   const [stop, setStop] = useState(false);
   const [report, setReport] = useState({account_id:"", campaign_id:"", report_date:""});
@@ -301,7 +300,6 @@ export function AdvertisingBudget({load, onExecute}) {
     const old = source?.policies?.[value];
     const base = source?.policies?.["BUSINESS:"];
     setCurrency(old?.currency || base?.currency || "RUB");
-    setTimezone(old?.timezone || base?.timezone || "Europe/Moscow");
     setLimits(Object.fromEntries(Object.keys(BUDGET_PERIODS).map(key => [key, String(old?.limits?.[key] ?? "")])));
     setStop(!!old?.emergency_stop);
   };
@@ -330,7 +328,7 @@ export function AdvertisingBudget({load, onExecute}) {
   const save = () => {
     const next = Object.fromEntries(Object.entries(limits).map(([k, v]) => [k, v === "" ? null : Number(v)]));
     if (window.confirm(`Изменить ${selection} (${currency})? Старые лимиты: ${JSON.stringify(old?.limits || {})}. Новые: ${JSON.stringify(next)}. Резерв: ${old?.held_minor ?? 0}. Фактические расходы и доступный остаток неизвестны. Аварийный стоп: ${stop ? "да" : "нет"}. Деньги не списываются.`))
-      submit("ad_budget_set", {scope: selection, currency, timezone, limits: next, emergency_stop: stop});
+      submit("ad_budget_set", {scope: selection, currency, timezone: snapshot.budget_timezone, limits: next, emergency_stop: stop});
   };
   return <section aria-label="Локальные рекламные бюджеты">
     <h4>Локальные рекламные бюджеты · ревизия {snapshot.revision}</h4>
@@ -338,6 +336,7 @@ export function AdvertisingBudget({load, onExecute}) {
     <h5>Наблюдаемые отчёты расходов Директа</h5>
     <p>Отдельные отчёты по кампаниям и дням, с НДС, московское время. Суммы для консервативного контроля лимитов включают исторические наблюдения без строгого доказательства источника; раздельная сверка доступна в отчёте продаж. Провайдер может корректировать статистику. Данные не распределены между направлениями и товарами и не составляют полный расход бизнеса.</p>
     {Object.entries(snapshot.observed_cost_micros || {}).map(([cur, periods])=><p key={cur}>{cur}: {Object.entries(BUDGET_PERIODS).map(([k, title])=>title+": "+(periods[k] == null ? "нет отчётов" : (BigInt(periods[k])/1000000n).toString()+" "+cur+" + "+(BigInt(periods[k])%1000000n).toString()+" микроед.")).join("; ")}</p>)}
+    {snapshot.observed_cost_periods_comparable === false ? <p>Периоды отчётов Директа нельзя сопоставить с лимитами бизнеса.</p> : null}
     {snapshot.observed_cost_exceeds_business_limits?.length ? <p role="alert">Даже неполные отчёты превышают лимиты бизнеса: {snapshot.observed_cost_exceeds_business_limits.map(k=>BUDGET_PERIODS[k]).join(", ")}.</p> : null}
     <label>Логин подтверждённого рекламного кабинета<input value={report.account_id} onChange={e=>setReport({...report,account_id:e.target.value})}/></label>
     <label>ID рекламной кампании<input inputMode="numeric" value={report.campaign_id} onChange={e=>setReport({...report,campaign_id:e.target.value})}/></label>
@@ -353,15 +352,16 @@ export function AdvertisingBudget({load, onExecute}) {
     </div>)}
     <label>Область бюджета (BUSINESS:, DIRECTION:ID или OFFERING:ID)<input value={selection} onChange={e=>select(e.target.value)} /></label>
     <label>Валюта ISO<input value={currency} onChange={e=>setCurrency(e.target.value.toUpperCase())} /></label>
-    <label>Часовой пояс IANA<input value={timezone} onChange={e=>setTimezone(e.target.value)} /></label>
+    <label>Часовой пояс бизнеса IANA<input value={snapshot.budget_timezone || ""} readOnly /></label>
+    {snapshot.budget_timezone_mismatch ? <p role="alert">Часовой пояс изменился. Новые лимиты и резервы заблокированы; прежние периоды не пересчитываются.</p> : null}
     {Object.entries(BUDGET_PERIODS).map(([key, title])=><label key={key}>{title} (в минимальных денежных единицах; пусто = не задано)
       <input inputMode="numeric" value={limits[key]} onChange={e=>setLimits({...limits,[key]:e.target.value})} /></label>)}
     <label><input type="checkbox" checked={stop} onChange={e=>setStop(e.target.checked)} />Аварийный стоп новых расходов</label>
-    <button type="button" className="primary" disabled={!valid || busy} onClick={save}>Подтвердить изменение локального лимита</button>
+    <button type="button" className="primary" disabled={!valid || busy || !snapshot.budget_timezone || snapshot.budget_timezone_mismatch} onClick={save}>Подтвердить изменение локального лимита</button>
     <h5>Внутренний резерв (не списание)</h5>
     <label>Уникальный номер резерва<input value={reservationId} onChange={e=>setReservationId(e.target.value)} /></label>
     <label>Сумма резерва в минимальных денежных единицах<input inputMode="numeric" value={reserveAmount} onChange={e=>setReserveAmount(e.target.value)} /></label>
-    <button type="button" className="ghost" disabled={busy || !/^[A-Za-z0-9_.:-]{1,128}$/.test(reservationId) || !/^\d+$/.test(reserveAmount) || Number(reserveAmount)<=0 || !Number.isSafeInteger(Number(reserveAmount))}
+    <button type="button" className="ghost" disabled={busy || !snapshot.budget_timezone || snapshot.budget_timezone_mismatch || !/^[A-Za-z0-9_.:-]{1,128}$/.test(reservationId) || !/^\d+$/.test(reserveAmount) || Number(reserveAmount)<=0 || !Number.isSafeInteger(Number(reserveAmount))}
       onClick={()=>window.confirm(`Создать только внутренний резерв ${reservationId}: ${reserveAmount} ${currency}? Деньги не списываются.`) && submit("ad_budget_hold",{scope:selection,reservation_id:reservationId,currency,amount_minor:Number(reserveAmount)})}>Подтвердить внутренний резерв</button>
     {Object.entries(snapshot.reservations).filter(([,r])=>r.status!=="released").map(([id,r])=><p key={id}>{id}: {r.amount_minor} {r.currency} · {r.status === "unknown" ? "неопределённый результат, требуется сверка" : "зарезервировано локально"}
       {r.status==="held" ? <button type="button" disabled={busy} className="ghost" onClick={()=>window.confirm(`Освободить неподтверждённый провайдером локальный резерв ${id}?`) && submit("ad_budget_release",{scope:"BUSINESS:",reservation_id:id})}>Освободить резерв</button> : null}</p>)}
