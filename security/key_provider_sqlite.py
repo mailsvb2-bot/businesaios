@@ -2,15 +2,30 @@ from __future__ import annotations
 
 import json
 import secrets
-import threading
 from dataclasses import replace
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import Any, cast
 
+from runtime.platform.security_sqlite_backends.common import (
+    CredentialSqliteStore,
+)
+from runtime.platform.security_sqlite_backends.common import (
+    denormalize_scope_token as _denormalize_scope_token,
+)
+from runtime.platform.security_sqlite_backends.common import (
+    from_iso as _from_iso,
+)
+from runtime.platform.security_sqlite_backends.common import (
+    normalize_scope_token as _normalize_scope_token,
+)
+from runtime.platform.security_sqlite_backends.common import (
+    require_aware as _require_aware,
+)
+from runtime.platform.security_sqlite_backends.common import (
+    to_iso as _to_iso,
+)
 from security.key_envelope import unwrap_key_material, wrap_key_material
 from security.key_management_contract import KeyMaterialRecord, KeyPurpose, KeyStatus, utc_now
-from security.key_provider_contracts import KeyProvider
 from security.key_provider_backend import (
     KeyProviderBackend,
     KeyQuery,
@@ -20,43 +35,9 @@ from security.key_provider_backend import (
     build_rotation_candidate,
     select_best_active_key,
 )
-
+from security.key_provider_contracts import KeyProvider
 
 CANON_KEY_PROVIDER_SQLITE = True
-
-
-def _sqlite3() -> Any:
-    return __import__("sqlite3")
-
-
-def _require_aware(value: datetime, *, field_name: str) -> None:
-    if value.tzinfo is None:
-        raise ValueError(f"{field_name} must be timezone-aware")
-
-
-def _to_iso(value: datetime | None) -> str | None:
-    if value is None:
-        return None
-    _require_aware(value, field_name="datetime")
-    return value.isoformat()
-
-
-def _from_iso(value: str | None) -> datetime | None:
-    if value in {None, ""}:
-        return None
-    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    _require_aware(parsed, field_name="parsed datetime")
-    return parsed
-
-
-def _normalize_scope_token(value: str | None) -> str:
-    token = str(value or "").strip()
-    return token if token else "-"
-
-
-def _denormalize_scope_token(value: str | None) -> str | None:
-    token = str(value or "").strip()
-    return None if token in {"", "-"} else token
 
 
 def _record_to_row(record: KeyMaterialRecord) -> dict[str, object]:
@@ -114,28 +95,7 @@ def _row_to_record(row: Any) -> KeyMaterialRecord:
     return record
 
 
-class SqliteKeyProviderBackend(KeyProviderBackend):
-    def __init__(self, path: str | Path, *, busy_timeout_ms: int = 5000) -> None:
-        self._path = Path(path)
-        self._busy_timeout_ms = max(0, int(busy_timeout_ms))
-        self._lock = threading.RLock()
-        self._init_db()
-
-    @property
-    def path(self) -> Path:
-        return self._path
-
-    def _connect(self) -> Any:
-        sqlite3 = _sqlite3()
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self._path), timeout=max(1.0, self._busy_timeout_ms / 1000.0), check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=FULL;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        conn.execute(f"PRAGMA busy_timeout={self._busy_timeout_ms};")
-        return conn
-
+class SqliteKeyProviderBackend(CredentialSqliteStore, KeyProviderBackend):
     def _init_db(self) -> None:
         with self._lock, self._connect() as conn:
             conn.execute(

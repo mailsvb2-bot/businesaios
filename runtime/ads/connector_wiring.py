@@ -9,75 +9,50 @@ Client secret comes from a SecretVault reference, never from config text.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
-import time
+import secrets
 from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from interfaces.ads.base import AdsPlatform
 from interfaces.ads.oauth.authorize_builder import OAuthAuthorizeParams, build_authorize_url
 from interfaces.ads.oauth_exchange import OAuthClientConfig, YandexOAuthExchanger
-from interfaces.ads.oauth_state import build_state, parse_state
 from interfaces.ads.registry import CONNECTORS
+from reliability.idempotency_contract import IdempotencyKey, IdempotencyResolution
+from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
 
 CANON_ADS_CONNECTOR_WIRING = True
 YANDEX_AUTHORIZE_URL = "https://oauth.yandex.ru/authorize"
 YANDEX_TOKEN_URL = "https://oauth.yandex.ru/token"
 STATE_MAX_AGE_SEC = 900
-REUSABLE_OAUTH_CODE_ERRORS = frozenset({"provider_invalid_grant", "provider_bad_verification_code"})
+
+def _oauth_key(tenant_id: str, state: str, context: tuple[str, ...], redirect_uri: str, env: Mapping[str, str]) -> IdempotencyKey:
+    if len(context) != 5 or not all(context) or len(state) != 43 or not redirect_uri.startswith("https://"):
+        raise PermissionError("oauth_state_invalid")
+    scope = (*context, env["YANDEX_DIRECT_CLIENT_ID"], env["YANDEX_DIRECT_CLIENT_SECRET_REF"], redirect_uri)
+    return IdempotencyKey(tenant_id, "ads_oauth", "yandex_direct", hashlib.sha256(state.encode()).hexdigest(),
+                          hashlib.sha256(json.dumps(scope).encode()).hexdigest())
 
 
-def oauth_state_digest(state: str) -> str:
-    """Only the digest of an OAuth state is ever persisted, never the state itself."""
-    return hashlib.sha256(str(state).encode()).hexdigest()
-
-
-class InMemoryOAuthStateStore:
-    """Single-use bookkeeping for stateless OAuth states (reserve -> consume | release).
-
-    In-process reference/fake implementation of the store port; production wiring injects a durable one.
-    """
-
-    def __init__(self) -> None:
-        self.consumed: dict[str, str] = {}
-        self.reserved: set[str] = set()
-
-    def reserve(self, digest: str) -> bool:
-        if digest in self.consumed or digest in self.reserved:
-            return False
-        self.reserved.add(digest)
-        return True
-
-    def release(self, digest: str) -> None:
-        self.reserved.discard(digest)
-
-    def consume(self, digest: str, reason: str = "completed") -> bool:
-        self.reserved.discard(digest)
-        if digest in self.consumed:
-            return False
-        self.consumed[digest] = reason
-        return True
-
-
-def _checked_state(tenant_id: str, state: str, now: float | None) -> None:
-    parsed = parse_state(state)
-    age = (now or time.time()) - (parsed.issued_at_ts if parsed else 0)
-    if parsed is None or parsed.tenant_id != tenant_id or not 0 <= age <= STATE_MAX_AGE_SEC:
+def _claim_oauth_state(*, store: Any, key: IdempotencyKey, now: datetime, reason: str) -> None:
+    record = store.get(key=key)
+    if record is None or not record.idempotency_key.same_scope(key) or not 0 <= (now - record.first_seen_at).total_seconds() < STATE_MAX_AGE_SEC:
+        raise PermissionError("oauth_state_invalid")
+    try:
+        # Atomic terminal transition before exchange. Never retry a possibly consumed provider code.
+        store.mark_completed(key=key, owner_id=key.scope_hash, now=now, result_ref=reason)
+    except (RuntimeError, KeyError) as exc:
+        raise PermissionError("oauth_state_consumed") from exc
+    if (datetime.now(UTC) - record.first_seen_at).total_seconds() >= STATE_MAX_AGE_SEC:
         raise PermissionError("oauth_state_invalid")
 
 
-def cancel_yandex_direct_oauth(*, tenant_id: str, state: str, oauth_store: Any, now: float | None = None) -> bool:
-    """Consume an outstanding OAuth state without contacting the provider (donor cancel). True = newly cancelled."""
-    _checked_state(tenant_id, state, now)
-    return bool(oauth_store.consume(oauth_state_digest(state), "cancelled"))
-
-
-def settle_failed_oauth_completion(*, oauth_store: Any, digest: str, reusable: bool) -> None:
-    """After a failed code exchange: a provider-reported reusable error releases the state, anything else burns it."""
-    if reusable:
-        oauth_store.release(digest)
-    else:
-        oauth_store.consume(digest, "failed")
+def cancel_yandex_direct_oauth(*, tenant_id: str, state: str, oauth_store: Any, context: tuple[str, ...],
+                              redirect_uri: str, env: Mapping[str, str] | None = None) -> None:
+    key = _oauth_key(tenant_id, state, context, redirect_uri, env if env is not None else os.environ)
+    _claim_oauth_state(store=oauth_store, key=key, now=datetime.now(UTC), reason="cancelled")
 
 
 def per_connection_readiness_enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -146,7 +121,9 @@ async def direct_connection_readiness(
                 campaign_id=campaign_id, ad_group_id=ad_group_id,
             ):
                 received[endpoint] = await read(account_id=account_id, service=endpoint, request=request)
-            rights = _required_direct_row(received["clients"], "Clients").get("Grants")
+            client = _required_direct_row(received["clients"], "Clients")
+            checks.append(("provider_account_matches", client.get("Login") == account_id))
+            rights = client.get("Grants")
             checks.append(("edit_campaigns_grant", isinstance(rights, list) and any(
                 isinstance(item, Mapping) and item.get("Privilege") == "EDIT_CAMPAIGNS"
                 and item.get("Value") == "YES" for item in rights
@@ -173,24 +150,29 @@ async def direct_connection_readiness(
 
 
 def ad_connections_enabled(env: Mapping[str, str] | None = None) -> bool:
-    return str((env or os.environ).get("BUSINESAIOS_AD_CONNECTIONS", "0")).strip().lower() in {"1", "true", "yes"}
+    return str((env if env is not None else os.environ).get("BUSINESAIOS_AD_CONNECTIONS", "0")).strip().lower() in {"1", "true", "yes"}
 
 
 def yandex_direct_configured(env: Mapping[str, str] | None = None) -> bool:
-    e = env or os.environ
+    e = env if env is not None else os.environ
     return bool(e.get("YANDEX_DIRECT_CLIENT_ID") and e.get("YANDEX_DIRECT_CLIENT_SECRET_REF"))
 
 
-def start_yandex_direct_oauth(*, tenant_id: str, redirect_uri: str, env: Mapping[str, str] | None = None) -> str:
-    e = env or os.environ
-    if not ad_connections_enabled(e) or not yandex_direct_configured(e):
+def start_yandex_direct_oauth(*, tenant_id: str, redirect_uri: str, context: tuple[str, ...], oauth_store: Any,
+                             env: Mapping[str, str] | None = None) -> str:
+    e = env if env is not None else os.environ
+    if not ad_connections_enabled(e) or not yandex_direct_configured(e) or not per_connection_readiness_enabled():
         raise PermissionError("ad_connections_disabled")
+    state = secrets.token_urlsafe(32)
+    key = _oauth_key(tenant_id, state, context, redirect_uri, e)
+    if oauth_store.reserve(key=key, owner_id=key.scope_hash, lease_ttl_seconds=STATE_MAX_AGE_SEC).resolution != IdempotencyResolution.ACCEPTED:
+        raise PermissionError("oauth_state_invalid")
     params = OAuthAuthorizeParams(
         base_url=YANDEX_AUTHORIZE_URL,
         client_id=e["YANDEX_DIRECT_CLIENT_ID"],
         redirect_uri=redirect_uri,
         scope="direct:api",
-        state=build_state(tenant_id=tenant_id),
+        state=state,
     )
     return build_authorize_url(params).url
 
@@ -203,46 +185,41 @@ async def complete_yandex_direct_oauth(
     redirect_uri: str,
     account_id: str,
     http: Any,
+    account_http: Any,
     vault: Any,
     token_store: Any,
     env: Mapping[str, str] | None = None,
-    now: float | None = None,
-    oauth_store: Any = None,
-    business_id: str | None = None,
+    context: tuple[str, ...],
+    oauth_store: Any,
+    business_id: str,
 ) -> dict[str, Any]:
-    """Validate state (tenant + age), exchange the code, store the token; returns no token material.
+    """Consume the exact issued attempt before provider exchange; on failure start a new authorization."""
+    e = env if env is not None else os.environ
+    if not ad_connections_enabled(e) or not yandex_direct_configured(e) or not context or context[0] != business_id:
+        raise PermissionError("ad_connections_disabled")
+    if not per_connection_readiness_enabled():
+        raise PermissionError("direct_connection_business_scope_required")
+    token_key = direct_connection_key(business_id=business_id, account_id=account_id)
+    key = _oauth_key(tenant_id, state, context, redirect_uri, e)
+    _claim_oauth_state(store=oauth_store, key=key, now=datetime.now(UTC), reason="exchange_claimed")
+    cfg = OAuthClientConfig(token_url=YANDEX_TOKEN_URL, client_id=e["YANDEX_DIRECT_CLIENT_ID"],
+                            client_secret=vault.get_secret(e["YANDEX_DIRECT_CLIENT_SECRET_REF"]))
+    result = await YandexOAuthExchanger(http=http, cfg=cfg).exchange(code=code, redirect_uri=redirect_uri)
+    from interfaces.ads.yandex_direct_governed_execution import DIRECT_API_BASE
 
-    With ``oauth_store`` the state is single-use: a cancelled/used state is rejected and a failed exchange
-    releases (reusable provider error) or burns the state.
-    """
-    e = env or os.environ
-    _checked_state(tenant_id, state, now)
-    token_key = _token_key(business_id=business_id, account_id=account_id)
-    digest = oauth_state_digest(state)
-    if oauth_store is not None and not oauth_store.reserve(digest):
-        raise PermissionError("oauth_state_consumed")
-    try:
-        cfg = OAuthClientConfig(
-            token_url=YANDEX_TOKEN_URL,
-            client_id=e["YANDEX_DIRECT_CLIENT_ID"],
-            client_secret=vault.get_secret(e["YANDEX_DIRECT_CLIENT_SECRET_REF"]),
-        )
-        result = await YandexOAuthExchanger(http=http, cfg=cfg).exchange(code=code, redirect_uri=redirect_uri)
-    except Exception as exc:
-        if oauth_store is not None:
-            settle_failed_oauth_completion(
-                oauth_store=oauth_store, digest=digest, reusable=getattr(exc, "code", "") in REUSABLE_OAUTH_CODE_ERRORS
-            )
-        raise
+    # Own-account discovery without user-selected Client-Login or delegated agency access.
+    own = _required_direct_row(await account_http.post(DIRECT_API_BASE + "clients",
+        headers={"Authorization": f"Bearer {result.access_token}", "Accept-Language": "ru"},
+        data={"method": "get", "params": {"FieldNames": ["Login", "ClientId"]}}), "Clients")
+    if own.get("Login") != account_id or type(own.get("ClientId")) is not int or own["ClientId"] <= 0:
+        raise PermissionError("direct_account_unverified")
     token = {
         "access_token": result.access_token,
         "refresh_token": result.refresh_token,
-        "expires_in": result.expires_in,
+        "expires_at_iso": (datetime.now(UTC) + timedelta(seconds=result.expires_in)).isoformat() if result.expires_in is not None else None,
     }
     await token_store.put(tenant_id=tenant_id, platform=AdsPlatform.YANDEX_DIRECT,
                           account_id=token_key, token=token)
-    if oauth_store is not None:
-        oauth_store.consume(digest, "completed")
     result = {"platform": "yandex_direct", "account_id": account_id, "connected": True}
     return {**result, "business_id": business_id} if token_key != account_id else result
 
@@ -355,7 +332,7 @@ class DirectAdProviderTransport:
         self.read, self.gateway, self.tokens, self.http = read_service, gateway, tokens, http
         self.idempotency_store, self.staging_dir, self.oauth_http = idempotency_store, Path(staging_dir), oauth_http
         self.oauth_vault = oauth_vault  # built by bootstrap (the sanctioned vault instantiator)
-        self.oauth_store = InMemoryOAuthStateStore()  # process-local single-use OAuth states
+        self.oauth_store = SQLiteIdempotencyStore(self.staging_dir.with_suffix(".oauth.sqlite3"))
 
     def transport_for(self, *, tenant_id: str, business_id: str) -> Any:
         from interfaces.ads.yandex_direct_governed_execution import DirectSealedTransport

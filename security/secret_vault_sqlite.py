@@ -3,12 +3,25 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
-import threading
 from dataclasses import replace
 from datetime import datetime
-from pathlib import Path
 from typing import Any, cast
 
+from runtime.platform.security_sqlite_backends.common import (
+    CredentialSqliteStore,
+)
+from runtime.platform.security_sqlite_backends.common import (
+    denormalize_scope_token as _denorm,
+)
+from runtime.platform.security_sqlite_backends.common import (
+    from_iso as _from_iso,
+)
+from runtime.platform.security_sqlite_backends.common import (
+    normalize_scope_token as _norm,
+)
+from runtime.platform.security_sqlite_backends.common import (
+    to_iso as _to_iso,
+)
 from security.secret_contract import SecretRecord, SecretRef, SecretSource, SecretState, utc_now
 from security.secret_vault_backend import (
     SecretEnvelope,
@@ -18,42 +31,7 @@ from security.secret_vault_backend import (
     to_metadata_with_key_binding,
 )
 
-
 CANON_SECRET_VAULT_SQLITE = True
-
-
-def _sqlite3() -> Any:
-    return __import__("sqlite3")
-
-
-def _require_aware(value: datetime, *, field_name: str) -> None:
-    if value.tzinfo is None:
-        raise ValueError(f"{field_name} must be timezone-aware")
-
-
-def _to_iso(value: datetime | None) -> str | None:
-    if value is None:
-        return None
-    _require_aware(value, field_name="datetime")
-    return value.isoformat()
-
-
-def _from_iso(value: str | None) -> datetime | None:
-    if value in {None, ""}:
-        return None
-    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    _require_aware(parsed, field_name="parsed datetime")
-    return parsed
-
-
-def _norm(value: str | None) -> str:
-    token = str(value or "").strip()
-    return token if token else "-"
-
-
-def _denorm(value: str | None) -> str | None:
-    token = str(value or "").strip()
-    return None if token in {"", "-"} else token
 
 
 def _ref_identity(ref: SecretRef) -> tuple[str, str, str, str, str]:
@@ -134,28 +112,7 @@ def _envelope_to_params(envelope: SecretEnvelope) -> dict[str, object]:
     }
 
 
-class SqliteSecretVaultBackend(SecretVaultBackend):
-    def __init__(self, path: str | Path, *, busy_timeout_ms: int = 5000) -> None:
-        self._path = Path(path)
-        self._busy_timeout_ms = max(0, int(busy_timeout_ms))
-        self._lock = threading.RLock()
-        self._init_db()
-
-    @property
-    def path(self) -> Path:
-        return self._path
-
-    def _connect(self) -> Any:
-        sqlite3 = _sqlite3()
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self._path), timeout=max(1.0, self._busy_timeout_ms / 1000.0), check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=FULL;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        conn.execute(f"PRAGMA busy_timeout={self._busy_timeout_ms};")
-        return conn
-
+class SqliteSecretVaultBackend(CredentialSqliteStore, SecretVaultBackend):
     def _init_db(self) -> None:
         with self._lock, self._connect() as conn:
             conn.execute(

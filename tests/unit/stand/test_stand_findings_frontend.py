@@ -26,4 +26,12 @@ def test_direct_cabinet_explains_missing_transport_and_hides_connect():
     planner = (MODEL.parent / "AcquisitionPlanner.jsx").read_text(encoding="utf-8")
     assert 'reason?.message === "direct_connection_disabled"' in planner
     assert "не зарегистрирован транспорт исполнителя" in planner
-    assert ': unavailable ? null : <button type="button" className="ghost" onClick={connect}>Подключить кабинет</button>}' in planner
+    # Both connection actions must stay unavailable until the load confirms the transport.
+    assert 'const [unavailable, setUnavailable] = useState(true)' in planner
+    assert 'setView(await direct.load()); setUnavailable(false)' in planner
+    assert 'setUnavailable(true); setView(null)' in planner
+    assert 'if (unavailable || !view?.action) return' in planner
+    assert 'if (unavailable || pending) return' in planner
+    assert 'if (unavailable || connecting || !pending) return' in planner
+    assert '{!unavailable && !pending ? <button type="button" className="ghost" onClick={connect}>Подключить кабинет</button> : null}' in planner
+    assert 'disabled={unavailable || !login.trim() || connecting} onClick={complete}' in planner

@@ -7,19 +7,12 @@ business decisions; they only normalize connector I/O.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .base import AdsConnectorError, AdsPlatform, ConnectedAccount
 from .connector_oauth_helpers import build_connected_account
-
-
-def _first_present(raw: Mapping[str, Any], keys: Iterable[str]) -> Any:
-    for key in keys:
-        value = raw.get(key)
-        if value not in (None, "", [], ()):  # keep 0 valid if it ever appears
-            return value
-    return None
+from .connector_shared import _first_present
 
 
 def extract_access_token(*, raw: Mapping[str, Any], candidate_keys: Sequence[str], connector_name: str) -> str:
@@ -40,12 +33,16 @@ async def persist_connected_account(
     scope: str,
     display_name: str,
     tokens_put: Any,
+    expires_in: int | None = None,
+    refresh_token: str | None = None,
 ) -> ConnectedAccount:
     await tokens_put(
         tenant_id=tenant_id,
         account_id=str(account_id),
         access_token=str(access_token),
         scope=scope,
+        **({"expires_in": expires_in} if expires_in is not None else {}),
+        **({"refresh_token": refresh_token} if refresh_token is not None else {}),
     )
     return build_connected_account(
         platform=platform,

@@ -41,6 +41,8 @@ class Http:
         service = url.rsplit("/", 1)[1]
         self.calls.append((service, data["method"], headers.get("Client-Login"), headers.get("Authorization")))
         if service == "clients":
+            if headers.get("Client-Login") is None:
+                return {"result": {"Clients": [{"Login": "acc2", "ClientId": 10}]}}
             return {"result": {"Clients": [{"Login": "acc", "Grants": [{"Privilege": "EDIT_CAMPAIGNS", "Value": "YES"}]}]}}
         if service == "campaigns":
             ids = (data["params"]["SelectionCriteria"] or {}).get("Ids")
@@ -198,7 +200,7 @@ def test_marketing_actions_and_flags():
 
 @pytest.fixture
 def client(direct, monkeypatch):
-    monkeypatch.setattr(routes, "business_owner_scope", lambda **_: (SimpleNamespace(actor_id="owner"), "t1", "b1"))
+    monkeypatch.setattr(routes, "business_owner_scope", lambda **_: (SimpleNamespace(actor_id="owner", subject="owner", session_id="session", metadata={"auth_type":"jwt"}), "t1", "b1"))
     router = APIRouter()
     routes.register_business_workspace_acquisition_routes(router=router, auth_bundle=None, event_store=None)
     app = FastAPI()
@@ -226,9 +228,13 @@ def test_web_routes_bind_to_the_current_business(client, direct, monkeypatch):
     monkeypatch.setenv("BAI_DOMAIN", "ws.example")
     monkeypatch.setenv("YANDEX_DIRECT_CLIENT_SECRET_REF", "ref")
     monkeypatch.setenv("ref", "secret")
-    from interfaces.ads.oauth_state import build_state
+    from urllib.parse import parse_qs, urlparse
+    monkeypatch.setenv("BUSINESAIOS_AD_CONNECTIONS", "1")
+    start = client.post("/business-workspace/ads/yandex-direct/connect")
+    assert start.status_code == 200
+    state = parse_qs(urlparse(start.json()["authorize_url"]).query)["state"][0]
     done = client.post("/business-workspace/ads/yandex-direct/connect/complete",
-                       json={"state": build_state(tenant_id="t1"), "code": "c", "account_id": "acc2"})
+                       json={"state": state, "code": "c", "account_id": "acc2"})
     assert done.status_code == 200 and done.json()["business_id"] == "b1"
     assert ("t1", "yandex_direct", "b1::acc2") in direct.tokens.rows
     assert "new-token" not in done.text

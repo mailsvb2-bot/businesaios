@@ -50,7 +50,8 @@ async def test_yandex_direct_rights_and_group_must_match_selected_business(monke
 
 
 @pytest.mark.asyncio
-async def test_yandex_direct_fails_closed_on_mismatched_ad_group(monkeypatch):
+@pytest.mark.parametrize("login,reason", [("a", "ad_group_in_campaign"), ("foreign", "provider_account_matches")])
+async def test_yandex_direct_fails_closed_on_mismatched_ad_group(monkeypatch, login, reason):
     monkeypatch.setenv("BAI_ADS_PER_CONNECTION_READINESS_ENABLED", "1")
 
     class Tokens:
@@ -59,7 +60,7 @@ async def test_yandex_direct_fails_closed_on_mismatched_ad_group(monkeypatch):
 
     async def read(*, service, **_):
         return {
-            "clients": {"result": {"Clients": [{"Grants": [
+            "clients": {"result": {"Clients": [{"Login": login, "Grants": [
                 {"Privilege": "EDIT_CAMPAIGNS", "Value": "YES"}]}]}},
             "campaigns": {"result": {"Campaigns": [{"Id": 11, "State": "ON", "Status": "ACCEPTED"}]}},
             "adgroups": {"result": {"AdGroups": [{"Id": 22, "CampaignId": 999}]}},
@@ -68,7 +69,7 @@ async def test_yandex_direct_fails_closed_on_mismatched_ad_group(monkeypatch):
     status = await direct_connection_readiness(
         tenant_id="t", business_id="b", account_id="a", campaign_id=11,
         ad_group_id=22, token_store=Tokens(), read=read, writes_enabled=True)
-    assert status["ready"] is False and status["reason"] == "ad_group_in_campaign"
+    assert status["ready"] is False and status["reason"] == reason
 
 
 def test_connection_readiness_flag_is_default_off(monkeypatch):

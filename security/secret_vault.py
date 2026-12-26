@@ -30,7 +30,7 @@ from security.secret_contract import (
     SecretState,
     utc_now,
 )
-from security.secret_vault_backend import SecretEnvelope
+from security.secret_vault_backend import SecretEnvelope, to_metadata_with_key_binding
 
 CANON_SECRET_VAULT = True
 
@@ -352,8 +352,35 @@ class SecretVault(ABC):
     def delete(self, ref: SecretRef) -> SecretRecord:
         return self.deactivate(ref)
 
+    def persistent_credential_storage(self) -> bool:
+        """Whether durable, tenant-bound encrypted credential storage is supported."""
+        return False
 
-class InMemorySecretVault(SecretVault):
+
+class _EncryptedVault(SecretVault):
+    """Shared sealing and seeding; persistence and lifecycle remain backend-owned."""
+
+    def persistent_credential_storage(self) -> bool:
+        from security.key_provider_sqlite import SqliteKeyProvider, SqliteKeyProviderBackend
+        from security.secret_vault_sqlite import SqliteSecretVaultBackend
+
+        provider = self._key_provider
+        durable_key = type(provider) is FileKeyProvider or (
+            type(provider) is SqliteKeyProvider and type(provider._backend) is SqliteKeyProviderBackend
+            and str(provider._backend.path) != ":memory:")
+        durable_vault = type(self) is FileSecretVault or (
+            type(self) is SqliteSecretVault and type(self._backend) is SqliteSecretVaultBackend
+            and str(self._backend.path) != ":memory:")
+        return bool(durable_key and durable_vault and self._policy.algorithm is EncryptionAlgorithm.SEALED_BOX_V1
+                    and self._policy.require_encryption_at_rest and self._policy.require_tenant_binding)
+
+    def _get_or_issue_key(self, ref: SecretRef):
+        return _key_provider_for_ref(self._key_provider, ref)
+
+    _resolve_encryption_key = _get_or_issue_key
+
+
+class InMemorySecretVault(_EncryptedVault):
 
     def __init__(
         self,
@@ -394,11 +421,7 @@ class InMemorySecretVault(SecretVault):
         )
         version_nonce = prior_nonce or secrets.token_hex(16)
         rotated_at = now if existing is not None else record.rotated_at
-        metadata = {
-            **dict(record.metadata or {}),
-            "encryption_key_id": key.key_id,
-            "version_nonce": version_nonce,
-        }
+        metadata = to_metadata_with_key_binding(record.metadata, encryption_key_id=key.key_id, version_nonce=version_nonce)
         stored = replace(
             record,
             ciphertext=ciphertext,
@@ -452,9 +475,6 @@ class InMemorySecretVault(SecretVault):
         if key_id:
             return key_id
         return self._get_or_issue_key(ref).key_id
-
-    def _get_or_issue_key(self, ref: SecretRef):
-        return _key_provider_for_ref(self._key_provider, ref)
 
     @staticmethod
     def _derive_key(master_key: bytes, label: bytes) -> bytes:
@@ -596,7 +616,7 @@ class FileSecretVault(InMemorySecretVault):
         self._disk_signature = (st.st_mtime_ns, st.st_size, st.st_ino)
 
 
-class SqliteSecretVault(SecretVault):
+class SqliteSecretVault(_EncryptedVault):
 
     def __init__(
         self,
@@ -640,11 +660,7 @@ class SqliteSecretVault(SecretVault):
             updated_at=now,
             rotated_at=now if existing is not None else record.rotated_at,
             state=SecretState.ACTIVE,
-            metadata={
-                **dict(record.metadata or {}),
-                "encryption_key_id": key.key_id,
-                "version_nonce": version_nonce,
-            },
+            metadata=to_metadata_with_key_binding(record.metadata, encryption_key_id=key.key_id, version_nonce=version_nonce),
         )
         envelope = SecretEnvelope(
             record=stored_record,
@@ -685,8 +701,7 @@ class SqliteSecretVault(SecretVault):
     def delete(self, ref: SecretRef) -> SecretRecord:
         return self._backend.soft_delete(ref).record
 
-    def _resolve_encryption_key(self, ref: SecretRef):
-        return _key_provider_for_ref(self._key_provider, ref)
+
 
 
 def secret_vault_sqlite_path() -> Path:

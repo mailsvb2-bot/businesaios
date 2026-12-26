@@ -49,6 +49,18 @@ def _direct_redirect_uri() -> str:
     return uri
 
 
+def _oauth_context(request: Request, auth_bundle, principal, business_id: str) -> tuple[str, ...]:
+    session = principal.session_id or principal.metadata.get("key_id")
+    if principal.metadata.get("session_kind") == "owner_onboarding":
+        from adapters.api.fastapi.public_site_routes import verified_owner_oauth_session
+
+        policy = getattr(getattr(auth_bundle, "auth_policy", None), "api_key_policy", None)
+        session = verified_owner_oauth_session(request=request, policy=policy, principal=principal,
+                                               business_id=business_id) or session
+    return (business_id, str(principal.subject or ""), str(principal.actor_id or principal.subject or ""),
+            str(principal.metadata.get("auth_type") or ""), str(session or ""))
+
+
 def direct_cabinet_view(payloads: list[dict[str, Any]], *, business_id: str) -> dict[str, Any]:
     """Latest cabinet read-back of this business (recorded by the executor) + per-draft target/creative/status."""
     from application.business_flows import ad_proposals as ap
@@ -98,11 +110,11 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
     async def direct_connect(request: Request) -> dict[str, Any]:
         from runtime.ads.connector_wiring import start_yandex_direct_oauth
 
-        _, tenant_id, business_id = business_owner_scope(request=request, auth_bundle=auth_bundle)
-        _direct(tenant_id)
+        principal, tenant_id, business_id = business_owner_scope(request=request, auth_bundle=auth_bundle, required_scope="provider_control_plane")
+        direct = _direct(tenant_id)
         redirect_uri = _direct_redirect_uri()
         try:
-            return {'authorize_url': start_yandex_direct_oauth(tenant_id=tenant_id, redirect_uri=redirect_uri), 'business_id': business_id}
+            return {'authorize_url': start_yandex_direct_oauth(tenant_id=tenant_id, redirect_uri=redirect_uri, context=_oauth_context(request, auth_bundle, principal, business_id), oauth_store=direct.oauth_store), 'business_id': business_id}
         except PermissionError as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
@@ -111,7 +123,7 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
         """Owner returns from Yandex OAuth: bind the token to THIS business (verified scope, never the provider)."""
         from runtime.ads.connector_wiring import complete_yandex_direct_oauth, direct_connection_key
 
-        _, tenant_id, business_id = business_owner_scope(request=request, auth_bundle=auth_bundle)
+        principal, tenant_id, business_id = business_owner_scope(request=request, auth_bundle=auth_bundle, required_scope="provider_control_plane")
         direct = _direct(tenant_id)
         body = await json_body(request)
         if not isinstance(body, dict) or set(body) != {'state', 'code', 'account_id'}:
@@ -120,8 +132,9 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
             direct_connection_key(business_id=business_id, account_id=str(body['account_id']))
             return await complete_yandex_direct_oauth(
                 tenant_id=tenant_id, state=str(body['state']), code=str(body['code']), account_id=str(body['account_id']),
-                redirect_uri=_direct_redirect_uri(), http=direct.oauth_http, vault=direct.oauth_vault,
-                token_store=direct.tokens, oauth_store=direct.oauth_store, business_id=business_id)
+                redirect_uri=_direct_redirect_uri(), http=direct.oauth_http, account_http=direct.http, vault=direct.oauth_vault,
+                token_store=direct.tokens, oauth_store=direct.oauth_store, business_id=business_id,
+                context=_oauth_context(request, auth_bundle, principal, business_id))
         except PermissionError as exc:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
         except Exception as exc:

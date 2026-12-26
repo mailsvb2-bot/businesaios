@@ -51,10 +51,12 @@ def build_ads_runtime(*, tenant_paths: TenantPaths, event_store: Any, event_log:
     via connector skeleton modules.
     """
 
+    from security.secret_vault import build_default_secret_vault
+
     vault = EnvSecretVault()
 
     token_db = tenant_paths.db_path("ads_oauth_tokens")
-    sync_tokens = SqliteAdsTokenStore(token_db)
+    sync_tokens = SqliteAdsTokenStore(token_db, vault=build_default_secret_vault)
     tokens = AsyncTokenStoreAdapter(sync_tokens)
 
     http = EffectsHTTPClient()

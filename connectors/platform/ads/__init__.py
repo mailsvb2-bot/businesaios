@@ -7,6 +7,15 @@ This package contains infrastructure concerns for Ads connectors:
 Core/business logic lives under `core/growth/*`.
 """
 
-from .token_store import OAuthToken, AdsTokenStore, SecretVault
-from .sqlite_token_store import SqliteAdsTokenStore
+from .token_store import AdsTokenStore, OAuthToken, SecretVault
 from .vault_env import EnvSecretVault
+
+__all__ = ["AdsTokenStore", "OAuthToken", "SecretVault", "SqliteAdsTokenStore", "EnvSecretVault"]
+
+
+def __getattr__(name: str):
+    if name == "SqliteAdsTokenStore":
+        from .sqlite_token_store import SqliteAdsTokenStore
+
+        return SqliteAdsTokenStore
+    raise AttributeError(name)
