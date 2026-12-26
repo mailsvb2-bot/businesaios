@@ -11,12 +11,17 @@ def test_multi_decisioncore_triggers_safe_mode_and_exit():
     c1 = object.__new__(DecisionCore)
     c2 = object.__new__(DecisionCore)
 
-    ai.set_decision_core_singleton(c1)
-    try:
-        ai.set_decision_core_singleton(c2)
-        assert False, "Expected SystemExit on MULTI_DECISIONCORE"
-    except SystemExit as e:
-        assert "MULTI_DECISIONCORE" in str(e)
-
     sm = importlib.import_module("core.runtime.safe_mode")
-    assert sm.is_safe_mode()
+    try:
+        ai.set_decision_core_singleton(c1)
+        try:
+            ai.set_decision_core_singleton(c2)
+            assert False, "Expected SystemExit on MULTI_DECISIONCORE"
+        except SystemExit as e:
+            assert "MULTI_DECISIONCORE" in str(e)
+
+        assert sm.is_safe_mode()
+        assert sm.reason() == "MULTI_DECISIONCORE"
+    finally:
+        # The real architecture violation must not poison subsequent independent tests.
+        sm.reset_for_tests()

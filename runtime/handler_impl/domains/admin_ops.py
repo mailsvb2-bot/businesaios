@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
+from config.env_flags import env_bool
 from contracts.action_budget import ADMIN_ANALYTICS_ROUTES
 from core.admin import read_model
 from core.admin import roles_read_model as rr
@@ -29,13 +31,12 @@ def _role_business_scope(payload, *, event_store) -> tuple[dict[str, str], dict[
     """P5-5: optional business_id binds the role to ONE active Organization of the tenant (canonical list).
     Admin stays tenant-wide; flag off -> business-scoped grants are rejected (pre-P5 contract)."""
     from application.organization.registry import active_businesses
-    from core.admin.roles_read_model import business_role_bindings_enabled
 
     business = str(payload.get("business_id") or "").strip()
     if not business:
         return {}, None
     reject = lambda reason: ({}, {"ok": False, "status": "rejected", "reason": reason})  # noqa: E731
-    if not business_role_bindings_enabled():
+    if not rr.business_role_bindings_enabled():
         return reject("business_role_bindings_disabled")
     if str(payload.get("role") or "").strip().lower() == "admin":
         return reject("admin_role_is_tenant_wide")
@@ -232,9 +233,8 @@ def member_businesses(event_store, *, tenant_id: str, actor: str) -> dict[str, s
     """Active Organizations of the tenant this actor may work in (P5-5 role bindings over admin_role_set;
     tenant owners keep all). The one access list for every business-scoped gate (sales, bookings)."""
     from application.organization.registry import active_businesses
-    from core.admin.roles_read_model import allowed_businesses, platform_admin
 
-    return allowed_businesses(event_store, tenant_id=tenant_id, user_id=actor, is_platform_admin=platform_admin(actor),
+    return rr.allowed_businesses(event_store, tenant_id=tenant_id, user_id=actor, is_platform_admin=rr.platform_admin(actor),
                               active=dict(active_businesses(event_store, tenant_id=tenant_id)))
 
 
@@ -382,10 +382,8 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
     Default-OFF (BAI_LEAD_WORK_ENABLED); this executor op is the registry's only caller.
     Web callers (channel=web) get a structured result, Telegram callers a short reply.
     """
-    from pathlib import Path
 
     from application.lead.registry import LeadRegistry, parse_lead_work
-    from config.env_flags import env_bool
     from reliability.idempotency_store import JsonlIdempotencyStore
 
     tenant_id, actor = required_str(body, "tenant_id"), required_str(body, "user_id")
@@ -503,7 +501,6 @@ def _tz_scope(body, event_store, idempotency_path, env):
     def write(value):
         if not business_id or not idempotency_path:
             raise ValueError("выберите бизнес: часовой пояс хранится в карточке организации")
-        from pathlib import Path
 
         from reliability.idempotency_store import JsonlIdempotencyStore
 
@@ -608,10 +605,9 @@ def _bookings_business_gate(body, effects, env, *, event_store, op, send):
 def _bookings_quarantine_note(raw, unscoped: bool, *, tenant_id, actor, event_store) -> str:
     """P5-7: legacy bookings without a business are hidden from every business; only tenant owners see the count."""
     from application.business_flows.projection import bookings_quarantine
-    from core.admin.roles_read_model import tenant_owner
 
     legacy = [] if unscoped else bookings_quarantine(raw)
-    return f"\n🗄 Старых слотов без бизнеса в карантине: {len(legacy)}" if legacy and tenant_owner(event_store, tenant_id=tenant_id, user_id=actor) else ""
+    return f"\n🗄 Старых слотов без бизнеса в карантине: {len(legacy)}" if legacy and rr.tenant_owner(event_store, tenant_id=tenant_id, user_id=actor) else ""
 
 
 def _external_products(done, op, arg, facts_, *, tenant_id, body, now_ms, vault=None):
@@ -732,7 +728,6 @@ def customer_program_reply(body, op, arg, env, *, event_store, idempotency_path,
     from application.business_flows import catalog, projection
     from application.business_flows.cockpit import markup
     from application.organization.registry import active_businesses
-    from config.env_flags import env_bool
     from runtime.handler_impl.domains.business_catalog_ops import _program_completion_registry
 
     scope = str(body.get("business_id") or "")
@@ -778,8 +773,6 @@ def customer_program_reply(body, op, arg, env, *, event_store, idempotency_path,
 
 def native_account_review(event_store, *, tenant_id: str, actor_id: str, arg: str, bound_business_id: str) -> tuple[str, bool]:
     from application.organization.account_review import review_account_consolidation
-    from config.env_flags import env_bool
-    from core.admin.roles_read_model import account_review_business
     from runtime.safety import verified_primary_telegram_actor
 
     unavailable = "Проверка недоступна для этого аккаунта или устарела."
@@ -789,7 +782,7 @@ def native_account_review(event_store, *, tenant_id: str, actor_id: str, arg: st
     if not parts or (len(parts) != 1 and (len(parts) != 3 or parts[1] not in ("confirm", "withdraw"))):
         return "Введите /accountreview КОД из кабинета владельца.", False
     try:
-        business_id = account_review_business(event_store, tenant_id=tenant_id, review_id=parts[0])
+        business_id = rr.account_review_business(event_store, tenant_id=tenant_id, review_id=parts[0])
         if bound_business_id and bound_business_id != business_id:
             return unavailable, False
         action = parts[1] if len(parts) == 3 else "participant_status"
