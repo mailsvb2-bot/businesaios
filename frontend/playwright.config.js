@@ -70,14 +70,13 @@ export default defineConfig({
   timeout: 90_000,
   expect: { timeout: 10_000 },
   fullyParallel: false,
-  // Run at most one worker per browser project (WebKit's heavy owner journey
-  // exceeds its deadline if two same-project browsers compete); run two
-  // distinct project lanes against the canonical API and PostgreSQL instance.
-  // Matrix order starts slow desktop WebKit first; the other lane handles
-  // Chromium and Firefox before starting Mobile Safari, rather than leaving
-  // that slow project alone at the end of the suite.
-  // Retain every original reporter, suite and per-journey deadline.
-  workers: 2,
+  // Keep one worker per project so the same WebKit project never competes
+  // with itself. On a CI host reporting at least four available CPUs, allow a
+  // third distinct browser project lane; the 70-journey matrix otherwise
+  // exceeded the suite deadline despite passing each completed journey.
+  // Smaller/local hosts retain two lanes. All reporters and the existing
+  // suite/per-journey deadlines and zero retries remain mandatory.
+  workers: process.env.CI === "1" && os.availableParallelism() >= 4 ? 3 : 2,
   retries: 0,
   reporter: [
     ["list"],

@@ -166,7 +166,8 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
     assert 'canonicalHash.test(sourceSha256)' in config
     assert "browserName: entry.engine" in config and 'trace: "off"' in config
     assert "globalTimeout: 540_000" in config and "timeout: 90_000" in config
-    assert "fullyParallel: false" in config and "workers: 2" in config and "retries: 0" in config
+    assert "fullyParallel: false" in config and "retries: 0" in config
+    assert 'workers: process.env.CI === "1" && os.availableParallelism() >= 4 ? 3 : 2' in config
     assert "name: entry.name, workers: 1" in config
     assert 'const runtimeMode = process.env.BAIOS_E2E_RUNTIME_MODE || "development"' in config
     assert 'const production = runtimeMode === "production"' in config
