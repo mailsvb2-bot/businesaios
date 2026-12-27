@@ -171,28 +171,50 @@ test("owner reads scoped public market evidence without inventing buyer demand",
         window.__marketInputTrace.push({type, target:event.target.closest('button')?.textContent?.trim() || event.target.tagName});
       }, true);
     });
-    await button.scrollIntoViewIfNeeded();
-    const before = await button.boundingBox();
-    expect(before).toBeTruthy();
-    const x = before.x + before.width / 2, y = before.y + before.height / 2;
-    // A real physical drag outside the initial hit must not submit or retry.
-    await page.mouse.move(x, y); await page.mouse.down();
-    await page.mouse.move(x, y + before.height + 16);
-    await page.mouse.up();
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    expect(requests).toBe(1);
-    await page.evaluate(() => { window.__marketInputTrace = []; });
-    await page.mouse.move(x, y); await page.mouse.down();
-    try {
+    const pointerTarget = "Получить рыночные наблюдения";
+    const hitAt = ({x,y}) => page.evaluate(({x,y}) => document.elementFromPoint(x,y)?.closest('button')?.textContent?.trim() || "other", {x,y});
+    // Each independent physical gesture must first acquire its own actionable,
+    // stable hit. Coordinates measured before an earlier drag are not valid.
+    const acquirePointer = async () => {
+      await button.scrollIntoViewIfNeeded();
+      await button.click({trial:true, timeout:10000}); // actionability only, no click
+      const box = await button.boundingBox();
+      expect(box).toBeTruthy();
+      const point = {x:box.x + box.width / 2, y:box.y + box.height / 2};
+      await page.mouse.move(point.x, point.y);
+      expect(await hitAt(point), JSON.stringify({box,point})).toBe(pointerTarget);
+      return {box, ...point};
+    };
+    const expectPointerDown = async (geometry) => {
       const trace = await page.evaluate(() => window.__marketInputTrace);
-      expect(trace.at(-1)).toEqual({type:"pointerdown", target:"Получить рыночные наблюдения"});
+      expect(trace.at(-1), JSON.stringify(geometry)).toEqual({type:"pointerdown", target:pointerTarget});
+    };
+    try {
+      // A real physical drag outside the initial hit must not submit or retry.
+      const drag = await acquirePointer();
+      await page.mouse.down();
+      await expectPointerDown({drag});
+      await page.mouse.move(drag.x, drag.y + drag.box.height + 16);
+      await page.mouse.up();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      expect(requests).toBe(1);
+      const dragEvents = await page.evaluate(() => window.__marketInputTrace);
+      expect(dragEvents.filter(event => event.type === "submit")).toHaveLength(0);
+      const afterDrag = await button.boundingBox();
+      expect(afterDrag).toBeTruthy();
+      // Natural scrolling, focus and layout can move the target between
+      // independent gestures. Record the old hit, but reacquire regardless.
+      const previousHit = await hitAt(drag);
+      await page.evaluate(() => { window.__marketInputTrace = []; });
+      const {box:before,x,y} = await acquirePointer();
+      await page.mouse.down();
+      await expectPointerDown({drag,afterDrag,previousHit,replay:{box:before,x,y}});
       expect(requests).toBe(1); // pointerdown alone never executes a request
       releaseAnalytics();
       await expect(loading).toHaveCount(0);
       const after = await button.boundingBox();
-      expect(Math.abs(after.y-before.y)).toBeGreaterThan(1);
-      const hit = await page.evaluate(({x,y}) => document.elementFromPoint(x,y)?.closest('button')?.textContent?.trim() || "other", {x,y});
-      expect(hit).not.toBe("Получить рыночные наблюдения");
+      expect(Math.abs(after.y-before.y), JSON.stringify({before,after})).toBeGreaterThan(1);
+      expect(await hitAt({x,y})).not.toBe(pointerTarget);
       const replay = page.waitForResponse(r => r.url().endsWith("/api/business-workspace/discovery/public-market-observations") && r.request().method() === "POST", {timeout:10000});
       await page.mouse.up();
       const [receipt] = await Promise.all([replay, expect(card.getByText(/сохранённый результат/)).toBeVisible()]);
