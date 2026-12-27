@@ -243,6 +243,17 @@ def build_canonical_program_commerce(*, event_store, idempotency_store, canonica
     return canonical_programs, commercial_purchases, commercial_checkout, commercial_settlement, commercial_paid_access
 
 
+def read_historical_order_cost_binding(event_store, **scope):
+    from application.commerce.phase18_commercial_access import historical_cost_binding
+    from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
+    from billing.invoice_registry import InvoiceProjector
+    from lead_outcomes.client_outcome_order_store import OrderStore
+    from runtime.platform.client_outcome_persistence import ClientOutcomePersistenceOwner
+
+    orders=OrderStore(backend=ClientOutcomePersistenceOwner.default().registry("order"),event_store=event_store,require_event_spine=True)
+    return historical_cost_binding(orders,InvoiceProjector(event_store),ProgramPublicationRegistry(event_store=event_store,idempotency_store=None),event_store,**scope)
+
+
 def read_stored_owner_visual_image(*, job_id: str, tenant_id: str) -> tuple[bytes, str]:
     from runtime.executor import read_stored_owner_visual_image as read
 

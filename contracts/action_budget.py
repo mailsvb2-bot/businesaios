@@ -79,11 +79,22 @@ def market_growth_review_key(goal):
     return None
 
 
-def allowed_market_growth_command(action, payload):
+def mature_growth_review_key(goal):
+    fp = goal.get("mature_qualification_fingerprint") if isinstance(goal, dict) else None
+    if isinstance(fp, str) and re.fullmatch(r"[0-9a-f]{64}", fp) and set(goal) == {"mature_qualification_fingerprint", "constraints"} and goal["constraints"] == ["mature-qualification:" + fp]:
+        return "mature-qualification-" + fp
+    return None
+
+
+def owner_growth_review_key(goal):
+    return market_growth_review_key(goal) or mature_growth_review_key(goal)
+
+
+def allowed_growth_advisory_command(action, payload):
     meta, goal = payload.get("meta") or {}, payload.get("goal")
     proof = meta.get("authenticated_command") if isinstance(meta, dict) else None
-    key = market_growth_review_key(goal)
-    return (isinstance(proof, dict) and action == "growth_strategy_generate@v1" and payload.get("channel") == "web"
+    key = owner_growth_review_key(goal)
+    return (isinstance(proof, dict) and (not mature_growth_review_key(goal) or proof.get("principal_kind") == "user") and action == "growth_strategy_generate@v1" and payload.get("channel") == "web"
             and not set(payload) - _DRAFT_SCOPE_FIELDS - {"user_id", "channel", "goal"}
             and payload.get("actor_id") == payload.get("user_id") == meta.get("actor_id") == proof.get("subject") and bool(payload.get("user_id"))
             and payload.get("business_id") == proof.get("business_id") and proof.get("source") == "authenticated_api"
@@ -169,6 +180,36 @@ def allowed_owner_publication_command(action,payload):
     return owner_publication_coordinates(action,payload) is not None and _owner_web_identity(payload) and payload["meta"]["authenticated_command"].get("principal_kind")=="user"
 
 
+ORDER_COST_CATEGORIES = ("acquisition", "fulfilment", "psp_fee", "tax", "overhead", "other")
+
+def valid_order_cost_request(row):
+    try:
+        def opaque(value): return isinstance(value,str) and re.fullmatch(r"[A-Za-z0-9._:-]{1,200}",value) is not None
+        if (not isinstance(row,dict) or set(row)!={"order_id","anchor","expected_statement_id","costs","confirmed"} or not opaque(row["order_id"])
+                or not isinstance(row["anchor"],str) or not re.fullmatch(r"[a-f0-9]{64}",row["anchor"]) or row["confirmed"] is not True
+                or row["expected_statement_id"] is not None and not opaque(row["expected_statement_id"]) or not isinstance(row["costs"],dict) or set(row["costs"])!=set(ORDER_COST_CATEGORIES)):
+            return False
+        for entries in row["costs"].values():
+            if entries is None: continue
+            if not isinstance(entries,list) or len(entries)>10: return False
+            for item in entries:
+                if not isinstance(item,dict) or not (set(item)=={"expense_id"} and opaque(item["expense_id"]) or set(item)=={"receipt_ref","amount_minor"} and opaque(item["receipt_ref"]) and type(item["amount_minor"]) is int and 0<item["amount_minor"]<10**12): return False
+        return True
+    except (ValueError,TypeError,KeyError,AttributeError): return False
+
+
+def owner_cost_coordinates(action, payload):
+    if action != "business_admin@v1" or payload.get("op") != "order_cost_statement" or payload.get("channel") != "web" or not isinstance(payload.get("arg"),str) or len(payload["arg"])>16000: return None
+    try:
+        row=json.loads(payload["arg"])
+        return row if valid_order_cost_request(row) else None
+    except ValueError: return None
+
+
+def allowed_owner_cost_command(action,payload):
+    return owner_cost_coordinates(action,payload) is not None and _owner_web_identity(payload) and payload["meta"]["authenticated_command"].get("principal_kind")=="user"
+
+
 def _owner_sales_arg(action, payload, op):
     meta, arg = payload.get("meta"), payload.get("arg")
     proof = meta.get("authenticated_command") if isinstance(meta, dict) else None
@@ -188,9 +229,26 @@ def _owner_sales_arg(action, payload, op):
 
 def crm_next_coordinates(action, payload):
     """Authenticated owner-local scheduling command only; no messaging or other CRM mutation."""
+    from contracts.lead import CRM_NEXT_ACTIONS
+
     row = _owner_sales_arg(action, payload, "crm_next")
-    if row and set(row) == {"lead_id", "next_contact_at_ms"} and isinstance(row["lead_id"], str) and 0 < len(row["lead_id"]) <= 200 and row["lead_id"] == row["lead_id"].strip() and (row["next_contact_at_ms"] is None or type(row["next_contact_at_ms"]) is int and 0 < row["next_contact_at_ms"] <= 253402300799999):
-        return row
+    required = {"lead_id", "expected_updated_at_ms"}
+    if not (row and payload["meta"]["authenticated_command"].get("principal_kind") == "user" and required <= set(row)
+            and isinstance(row["lead_id"], str) and 0 < len(row["lead_id"]) <= 200 and row["lead_id"] == row["lead_id"].strip()
+            and type(row["expected_updated_at_ms"]) is int and 0 <= row["expected_updated_at_ms"] <= 253402300799999):
+        return None
+    if set(row) == required | {"next_contact_at_ms"}:
+        at = row["next_contact_at_ms"]
+        return row if at is None or type(at) is int and 0 < at <= 253402300799999 else None
+    local_fields = required | {"local_start", "timezone", "next_contact_action"}
+    if "growth_review" in row:
+        if not (set(row) == local_fields | {"growth_review"} and isinstance(row["growth_review"], str) and re.fullmatch(r"[0-9a-f]{64}",row["growth_review"]) and row["next_contact_action"] == "clarify_need" and row["local_start"] is not None):
+            return None
+        local_fields.add("growth_review")
+    if set(row) == local_fields and isinstance(row["timezone"], str) and 0 < len(row["timezone"]) <= 100:
+        start, purpose = row["local_start"], row["next_contact_action"]
+        if start is None and purpose is None or isinstance(start, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}", start) and isinstance(purpose, str) and purpose in CRM_NEXT_ACTIONS:
+            return row
     return None
 
 

@@ -6,7 +6,7 @@ from typing import Any
 
 from application.lead.facts import LEAD_ARCHIVED, LEAD_CREATED, LEAD_FACT_TYPES, LEAD_UPDATED
 from application.ontology import read_event_fact_rows, unique_initial_creation
-from contracts.lead import Lead, LeadLifecycleStatus, LeadNotFound
+from contracts.lead import CRM_TERMINAL_STAGES, Lead, LeadLifecycleStatus, LeadNotFound
 
 CANON_LEAD_PROJECTOR = True
 
@@ -19,15 +19,20 @@ class LeadProjector:
     def __init__(self, event_store: Any) -> None:
         self._events = event_store
 
-    def _facts(self, *, tenant_id: str, business_id: str, lead_id: str | None = None) -> list[dict[str, object]]:
+    def _facts(self, *, tenant_id: str, business_id: str, lead_id: str | None = None, include_explicit_times=False) -> list[dict[str, object]]:
         return read_event_fact_rows(self._events, tenant_id=tenant_id, business_id=business_id,
-            fact_types=LEAD_FACT_TYPES, entity_id=lead_id,
+            fact_types=LEAD_FACT_TYPES, entity_id=lead_id, include_recorded=True, include_provenance=True, include_evidence=True, include_command=True, include_explicit_times=include_explicit_times,
             source_contract=("lead_registry", LeadHistoryInvariantViolation, "lead fact has noncanonical source"),
         )
 
     def get(self, *, tenant_id: str, business_id: str, lead_id: str) -> Lead:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
         return self._project(facts, tenant_id, business_id, lead_id)[0]
+
+    @staticmethod
+    def _stage_evidence(row):
+        when, observed, recorded = (row[k] for k in ("event_time_ms", "observed_at_ms", "recorded_at_ms"))
+        return (row["fact_id"], recorded) if row["fact_id"] and 0 < when <= observed <= recorded else None
 
     @staticmethod
     def _project(facts, tenant_id, business_id, lead_id):
@@ -43,6 +48,8 @@ class LeadProjector:
             channel=payload.get("channel"),
             created_at_ms=int(created["event_time_ms"]), updated_at_ms=int(created["event_time_ms"]),
         )
+        creation = LeadProjector._stage_evidence(created)
+        qualified = [creation] if lead.status == "qualified" and creation else []
         stage_fact = created["fact_id"]
         through = max(int(created["event_time_ms"]), int(created["observed_at_ms"]))
         loss = ("unknown", None, stage_fact, int(created["event_time_ms"]), through)
@@ -61,22 +68,26 @@ class LeadProjector:
                     raise LeadHistoryInvariantViolation("commercial lead binding cannot be rewritten")
                 next_status = update.get("status", lead.status)
                 if next_status != lead.status:
+                    if next_status == "qualified" and (receipt := LeadProjector._stage_evidence(row)):
+                        qualified.append(receipt)
                     if next_status == "lost":
                         prior = lead.status if lead.status in {"new", "contacted", "qualified", "offer_presented"} and stage_fact else "unknown"
                         loss = (prior, stage_fact if prior != "unknown" else None, row["fact_id"], when, through)
                     stage_fact = row["fact_id"]
+                next_at = None if next_status in CRM_TERMINAL_STAGES else update.get("next_contact_at_ms", lead.next_contact_at_ms)
+                next_action = update.get("next_contact_action", None if "next_contact_at_ms" in update else lead.next_contact_action) if next_at is not None else None
                 lead = replace(
                     lead, source=next_source, status=next_status,
                     assignee=update.get("assignee", lead.assignee) or None,
-                    next_contact_at_ms=update.get("next_contact_at_ms", lead.next_contact_at_ms),
+                    next_contact_at_ms=next_at, next_contact_action=next_action,
                     updated_at_ms=max(lead.updated_at_ms, when),
                 )
             elif row["fact_type"] == LEAD_ARCHIVED:
                 lead = replace(
-                    lead, lifecycle_status=LeadLifecycleStatus.ARCHIVED,
+                    lead, lifecycle_status=LeadLifecycleStatus.ARCHIVED, next_contact_at_ms=None, next_contact_action=None,
                     updated_at_ms=max(lead.updated_at_ms, when), archived_at_ms=when,
                 )
-        return lead, loss if lead.status == "lost" else None
+        return lead, loss if lead.status == "lost" else None, (creation, tuple(qualified))
 
     def notes(self, *, tenant_id: str, business_id: str, lead_id: str, limit: int = 20) -> list[dict[str, object]]:
         """D1: owner/staff notes recorded on lead.updated facts (newest first)."""
@@ -90,10 +101,51 @@ class LeadProjector:
 
     def list_with_loss_stage(self, *, tenant_id: str, business_id: str):
         """One scoped fact snapshot, including the last actual transition into loss."""
+        return tuple(row[:2] for row in self.commercial_history(tenant_id=tenant_id, business_id=business_id))
+
+    def commercial_history(self, *, tenant_id: str, business_id: str, include_known_creation=False):
+        """Same projection with exact creation/qualified facts for a mature cohort."""
         grouped = defaultdict(list)
-        for row in self._facts(tenant_id=tenant_id, business_id=business_id):
+        for row in self._facts(tenant_id=tenant_id, business_id=business_id, include_explicit_times=include_known_creation):
             grouped[str(row["entity_id"])].append(row)
-        return tuple(self._project(grouped[value], tenant_id, business_id, value) for value in sorted(grouped))
+        history = tuple(self._project(grouped[value], tenant_id, business_id, value) for value in sorted(grouped))
+        return (history, {rows[0]["fact_id"] for rows in grouped.values() if rows[0].get("explicit_times") is True}) if include_known_creation else history
+
+
+    def growth_review_history(self, *, tenant_id, business_id, actor, commercial_history, orders, now_ms):
+        """Owner-confirmed CRM review tasks with later chronological facts, never causal attribution."""
+        from collections import Counter
+
+        from application.decisioning.authenticated_command import mature_work_binding
+
+        rows = self._facts(tenant_id=tenant_id,business_id=business_id)
+        facts = {row["fact_id"]:row for row in rows}
+        leads = {lead.lead_id:(lead,qual) for lead,_,(_,qual) in commercial_history}
+        invoices = Counter(order["invoice_id"] for order in orders)
+        result, seen = [], set()
+        for row in rows:
+            fp = row["provenance"].get("growth_review")
+            lead_id = row["entity_id"]
+            if not fp or row["actor_id"]!=actor or row["fact_type"]!=LEAD_UPDATED or row["payload"].get("next_contact_action")!="clarify_need" or not self._stage_evidence(row):
+                continue
+            binding = mature_work_binding(self._events,tenant_id,business_id,actor,fp,lead_id)
+            work_at = row["recorded_at_ms"]
+            if (not binding or row["provenance"]!=binding or row["evidence_ids"]!=(binding["generation_event_id"],)
+                    or not str(row["decision_id"] or "").startswith("api-command:"+tenant_id+":") or not binding["plan_created_ms"]<work_at<=now_ms
+                    or (fp,lead_id) in seen or lead_id not in leads):
+                continue
+            seen.add((fp,lead_id))
+            lead, qualifiers = leads[lead_id]
+            cutoff = min(now_ms,work_at+30*86_400_000)
+            qualified = min((q for q in qualifiers if work_at<facts[q[0]]["event_time_ms"]<=q[1]<=cutoff),key=lambda q:q[1],default=None)
+            captures = [o for o in orders if qualified and o["lead_id"]==lead_id and o["customer_id"]==lead.customer_id and invoices[o["invoice_id"]]==1
+                and o["strict_capture_verified"] is True and o["provider_verified"] is True and type(o["payment_proof_observed_at_ms"]) is int
+                and qualified[1]<o["order_created_at_ms"]<=o["payment_proof_observed_at_ms"]<=cutoff]
+            result.append({**binding,"lead_id":lead_id,"work_fact_id":row["fact_id"],"work_at_ms":work_at,"window_end_ms":work_at+30*86_400_000,
+                "qualification_fact_id":qualified[0] if qualified else None,"qualification_at_ms":qualified[1] if qualified else None,
+                "captured_orders":len(captures),"currently_eligible_orders":sum(o["current_payment_eligible"] is True for o in captures)})
+        result.sort(key=lambda row:(row["work_at_ms"],row["work_fact_id"]),reverse=True)
+        return {"tenant_id":tenant_id,"business_id":business_id,"causality_proven":False,"outreach_sent":False,"rows":result[:50],"limited":len(result)>50}
 
 
 __all__ = ["CANON_LEAD_PROJECTOR", "LeadHistoryInvariantViolation", "LeadProjector"]

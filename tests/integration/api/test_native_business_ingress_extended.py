@@ -37,6 +37,7 @@ from runtime.business_autonomy.distributed_state import FileDistributedDocumentS
 from runtime.business_autonomy.provider_activation_store import FileProviderActivationStore
 from runtime.business_autonomy.provider_webhook_inbound_processor import ProviderWebhookInboundProcessor
 from runtime.business_autonomy.provider_webhook_runtime import ProviderWebhookRuntime
+from runtime.execution.context import execution_business_scope
 from runtime.handler_impl.domains.business_flow_ops import handle_bookings, handle_sales_pipeline
 from runtime.messaging.conversation_registry import ConversationRegistry
 from runtime.messaging.message_registry import MessageRegistry
@@ -147,7 +148,8 @@ def test_signed_native_account_scopes_sales_fact_and_prevents_telegram_fallback(
         class Effects:
             def track_event(self, **kw):
                 effects_calls.append(kw)
-                EventLog(store, tenant="t").emit(**kw, source="tracking", timestamp_ms=1790000000000)
+                at = int(time.time()*1000) if kw.get("payload",{}).get("step") == "promotion_opened" else 1790000000000
+                EventLog(store, tenant="t").emit(**kw, source="tracking", timestamp_ms=at)
                 return {"ok": True}
 
             def send_message(self, **kw):
@@ -162,7 +164,8 @@ def test_signed_native_account_scopes_sales_fact_and_prevents_telegram_fallback(
         class Executor:
             def execute(self, envelope):
                 handler = handle_bookings if envelope.action == "bookings@v1" else handle_sales_pipeline
-                return handler(envelope.payload, Effects(), envelope, event_store=store)
+                with execution_business_scope(envelope.payload.get("business_id")):
+                    return handler(envelope.payload, Effects(), envelope, event_store=store)
 
         service = ProviderAdminService(onboarding_service=None, secret_vault=vault,
             connector_secret_scope=ConnectorSecretScope(), activation_store=activation,
@@ -240,13 +243,19 @@ def test_signed_native_account_scopes_sales_fact_and_prevents_telegram_fallback(
                 scoped, _ = pm.scope_for_slot(catalogue, "t", "business-a", off.offering_id)
                 slot = {**bk.parse_slot("2027-01-21 15:00 60 Service A", now_ms=1790000000000),
                         "offering_id": off.offering_id}
-                saved = pm.save({}, slot_id=slot["slot_id"], channel=channel,
-                                brief=pm.Brief("A", "service", "Service A", "description", "2027-01-21", 60),
-                                new_token="fixtureToken123", commercial_scope=scoped)
+                # Use the actual existing owner promotion sub-dispatch so
+                # its product scope is registered by the same code as production.
                 for offset, (event_type, fact) in enumerate((("business_admin@v1", direction), ("business_admin@v1", offering),
-                                         ("bookings@v1", slot), ("bookings@v1", saved))):
+                                         ("bookings@v1", slot))):
                     EventLog(store, tenant="t").emit(event_type=event_type, source="fixture-owner", user_id="owner",
                         timestamp_ms=1790000000000 + offset, payload={**fact, "tenant_id": "t", "business_id": "business-a"})
+                from runtime.handler_impl.domains.business_promotion_ops import _promotions
+                saved = _promotions(lambda text, change: change, bk, "promote", "1 "+channel, 1790000000000,
+                    bk.replay([slot]), [slot], user_id="owner", tenant_id="t", event_store=store, tz="UTC", business_id="business-a")
+                assert saved["offering_id"] == off.offering_id and saved["direction_id"] == off.direction_id
+                assert saved["commercial_scope"] == pm.scope_fact(scoped)["commercial_scope"]
+                EventLog(store, tenant="t").emit(event_type="bookings@v1", source="fixture-owner", user_id="owner",
+                    timestamp_ms=1790000000003, payload={**saved, "tenant_id": "t", "business_id": "business-a"})
                 # Same token, correctly signed for the other business, is not
                 # attributed; no native sender/context remapping occurs.
                 text = "/start cpa_" + saved["source_token"]
@@ -258,6 +267,42 @@ def test_signed_native_account_scopes_sales_fact_and_prevents_telegram_fallback(
                 touch, = touches
                 assert touch["commercial_scope"]["offering_id"] == off.offering_id
                 assert touch["customer_id"] == f"{channel}:{account_a}:{USER}"
+                assert not projection.flow_payloads(store, tenant_id="t", event_type="bookings@v1", business_id="business-b")
+                assert "crm_origin" not in touch  # existing lead predates the promotion
+                # A genuinely first native inquiry can bind the canonical origin;
+                # a replay is still one touch, not another buyer or lead.
+                first = _body(provider_key, account_a, "first-promo", text=text)
+                if channel == "vk":
+                    first["object"]["message"].update(from_id=778, peer_id=778)
+                else:
+                    first["message"]["sender"]["user_id"] = 778
+                    first["message"]["recipient"]["chat_id"] = 171718
+                assert post("business-a", first).status_code == 200
+                assert post("business-a", first).status_code == 200
+                opened = [f for f in projection.flow_payloads(store, tenant_id="t", event_type="bookings@v1", business_id="business-a") if f.get("step") == "promotion_opened"]
+                assert len(opened) == 2
+                [bound] = [f for f in opened if f.get("crm_origin")]
+                scope = {"tenant_id":"t","business_id":"business-a"}
+                origin = bound["crm_origin"]
+                lead = leads.get(**scope,lead_id=origin["lead_id"])
+                assert (lead.origin_message_id,lead.customer_id,lead.channel) == (origin["message_id"],origin["customer_id"],channel)
+                assert bound["customer_id"] == f"{channel}:{account_a}:778"
+                from application.business_flows.promotion_attribution import verified_promotion_funnel
+                from application.commerce.phase18_commercial_context import CommercialJourneyContextReader
+                reader = CommercialJourneyContextReader(leads=leads,customers=customers,conversations=conversations,messages=messages,programs=None,orders=None,invoices=None)
+                report=verified_promotion_funnel(projection.flow_rows(store,event_type="bookings@v1",strict=True,**scope),leads.commercial_history(**scope),[],
+                    now_ms=int(time.time()*1000),origin_reader=reader.inquiry_origin,event_store=store,proof_available=False,scope=scope)
+                assert report["verified_first_inquiries"] == report["unallocated_opens"] == 1
+                # An otherwise valid historical origin copied to a different
+                # native sender/account is not another current verified inquiry.
+                rows=projection.flow_rows(store,event_type="bookings@v1",strict=True,**scope)
+                mismatched={**bound,"customer_id":f"{channel}:{account_b}:778"}
+                checked=verified_promotion_funnel([*rows,(int(time.time()*1000),mismatched)],leads.commercial_history(**scope),[],
+                    now_ms=int(time.time()*1000),origin_reader=reader.inquiry_origin,event_store=store,proof_available=False,scope=scope)
+                assert checked["verified_first_inquiries"]==1 and checked["unallocated_opens"]==2
+                [row]=report["rows"]
+                assert row["campaign_id"] == saved["promotion_id"] and row["channel"] == channel
+                assert row["review"]["primary_review_stage"] is None and not report["causality_proven"] and not report["outreach_authorized"]
                 assert not projection.flow_payloads(store, tenant_id="t", event_type="bookings@v1", business_id="business-b")
 
         for business, account in (("business-a", account_a), ("business-b", account_b)):

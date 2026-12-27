@@ -50,11 +50,23 @@ const ORDER_REVIEW_TITLE = {
   payment_authority_unconfigured: "Проверка актуальности оплаты недоступна",
   payment_reversed_or_disputed: "Актуальность оплаты не подтверждена (возврат, спор или проверка)",
   party_or_program_not_active: "Клиент, обращение или программа неактивны",
-  invoice_not_paid: "Счёт не подтверждён полностью", order_not_active: "Заказ неактивен",
+  invoice_recovery_required: "Исходный счёт не завершён", invoice_not_paid: "Счёт не подтверждён полностью", order_not_active: "Заказ неактивен",
   psp_not_verified: "Оплата не подтверждена PSP"
 };
 const STAGE_TITLE = { new: "новый", discovered: "новый", engaged: "контакт подтверждён", need_known: "потребность зафиксирована", checkout: "переход к оплате", contacted: "связались", qualified: "квалифицирован", offer_presented: "предложение отправлено",
   won: "сделка", lost: "отказ", do_not_contact: "не беспокоить" };
+const MATURE_FUNNEL_STAGES = {impression_to_click:"Показы → переходы", click_to_bot_start:"Переходы → запуск бота", bot_start_to_lead:"Запуск бота → обращение", lead_to_qualification:"Обращение → квалификация", qualification_to_order:"Квалификация → заказ", order_to_payment:"Заказ → подтверждённая оплата", payment_to_repeat:"Оплата → повторная продажа"};
+const MATURE_FUNNEL_REASONS = {exact_stage_binding_unavailable:"Нет точной связи событий", qualification_not_recorded:"Квалификация не зафиксирована", prior_qualified_order_not_recorded:"Нет заказа после подтверждённой квалификации", ambiguous_invoice_binding:"Неоднозначная связь со счётом", capture_proof_unavailable:"Не хватает доказательств оплаты", capture_not_recorded_in_window:"Подтверждённая оплата не зафиксирована в окне"};
+const MATURE_FUNNEL_DIAGNOSTICS = {creation_evidence_unavailable:"Обращения без пригодного доказательства создания (исключены)", order_without_prior_qualification:"Заказы без подтверждённой квалификации до создания", ambiguous_invoice_binding:"Заказы с неоднозначной связью счёта"};
+const NEXT_ACTION_TITLE = {review: "Разобрать обращение", clarify_need: "Уточнить потребность", prepare_offer: "Подготовить предложение", review_order: "Проверить заказ", manual_contact: "Ручной контакт"};
+const TERMINAL_LEAD = new Set(["won", "lost", "do_not_contact", "closed"]);
+const leadLocalStart = (ms, timeZone) => {
+  if (!Number.isSafeInteger(ms) || !ms || !timeZone) return "";
+  try {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {timeZone, year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(ms).map(p=>[p.type,p.value]));
+    return parts.year+"-"+parts.month+"-"+parts.day+"T"+parts.hour+":"+parts.minute;
+  } catch { return ""; }
+};
 const qualificationCounts = (row) => [row.older_leads, row.older_captures, row.recent_leads, row.recent_captures, row.unverified_money_leads]
   .every(v => Number.isSafeInteger(v) && v >= 0) && row.older_captures <= row.older_leads && row.recent_captures <= row.recent_leads;
 const qualificationProposalsValid = (q, tenant, business) => Array.isArray(q.experiment_proposals) &&
@@ -80,6 +92,69 @@ const qualificationValid = (q) => q?.basis === "canonical_lead_verified_capture_
       Math.abs(row.older_captures / row.older_leads - row.recent_captures / row.recent_leads) <= 0.2000001 &&
       Number.isFinite(row.historical_capture_rate) && Math.abs(row.historical_capture_rate - row.recent_captures / row.recent_leads) <= 0.000051)));
 
+
+const CALIBRATION_REASONS = {
+  payment_proof_unavailable: "Недоступны подтверждения платёжной системы",
+  creation_evidence_unavailable: "Не подтверждено своевременное создание части обращений",
+  duplicate_customer_or_lead: "Повторяющиеся клиенты, обращения или разговоры нарушают независимость выборки",
+  ambiguous_capture_evidence: "Есть неоднозначные оплаты или поздно полученные доказательства",
+  sample_too_small: "Недостаточно зрелых обращений",
+  class_balance_insufficient: "Недостаточно наблюдений обоих исходов",
+  calibration_unstable: "Контрольная выборка не подтверждает устойчивость группового ориентира"
+};
+const calibrationValid = (q, observed) => {
+  const c=q.calibration_readiness, h=30*86400000;
+  if (c == null) return true; // Older readbacks are displayed as unavailable, never ready.
+  if (!Number.isSafeInteger(observed)||observed<=4*h||c.basis!=="purged_group_verified_capture_30d" || c.observed_at_ms!==observed || c.horizon_days!==30 ||
+      JSON.stringify(c.windows_ms)!==JSON.stringify([[observed-4*h,observed-3*h],[observed-2*h,observed-h]]) ||
+      c.train_min!==100 || c.holdout_min!==50 || c.class_min!==10 || c.max_creation_delay_ms!==86400000 ||
+      c.max_calibration_gap!==0.1 || c.max_interval_width!==0.2 || c.individual_prediction!==false ||
+      c.outreach_authorized!==false || c.causality_proven!==false || c.prospective_validation!==false ||
+      ![null,"creation_history_unavailable","scope_unverified"].includes(c.unavailable_reason) ||
+      !Array.isArray(c.channels) || (c.unavailable_reason!==null && c.channels.length!==0) ||
+      new Set(c.channels.map(row=>row?.channel)).size!==c.channels.length) return false;
+  return c.channels.every(row=>{
+    if (!row || typeof row.channel!=="string" || !row.channel || !Array.isArray(row.reasons) ||
+        new Set(row.reasons).size!==row.reasons.length || !row.reasons.every(r=>Object.hasOwn(CALIBRATION_REASONS,r))) return false;
+    const a=row.train_captures, n=row.train_leads, b=row.holdout_captures, m=row.holdout_leads;
+    if (![a,n,b,m].every(x=>Number.isSafeInteger(x)&&x>=0)||a>n||b>m||
+        row.reasons.includes("sample_too_small")!==(n<c.train_min||m<c.holdout_min)||
+        row.reasons.includes("class_balance_insufficient")!==(Math.min(a,n-a,b,m-b)<c.class_min)||
+        row.reasons.includes("payment_proof_unavailable")!==!q.proof_available) return false;
+    const abstain=row.reasons.length>0;
+    if (row.status!==(abstain?"abstain":"ready_for_group_validation")) return false;
+    if (row.reasons.some(r=>r!=="calibration_unstable")) return [row.training_rate,row.holdout_rate,row.brier,row.calibration_gap,row.holdout_wilson_95,row.group_reference_rate].every(v=>v===null);
+    const p=a/n, actual=b/m, z=1.959963984540054, denom=1+z*z/m;
+    const center=actual+z*z/(2*m), margin=z*Math.sqrt((actual*(1-actual)+z*z/(4*m))/m);
+    const lower=(center-margin)/denom, upper=(center+margin)/denom;
+    const same=(x,y)=>Number.isFinite(x)&&Math.abs(x-y)<=1e-10;
+    const interval=row.holdout_wilson_95;
+    const unstable=Math.abs(p-actual)>c.max_calibration_gap||upper-lower>c.max_interval_width||p<lower||p>upper;
+    return row.reasons.includes("calibration_unstable")===unstable && same(row.training_rate,p) && same(row.holdout_rate,actual) &&
+      same(row.brier,actual*(1-p)**2+(1-actual)*p*p) && same(row.calibration_gap,Math.abs(p-actual)) &&
+      Array.isArray(interval)&&interval.length===2&&interval.every(Number.isFinite)&&Math.abs(interval[0]-lower)<=0.000050000001&&Math.abs(interval[1]-upper)<=0.000050000001&&
+      (abstain?row.group_reference_rate===null:same(row.group_reference_rate,p));
+  });
+};
+
+function QualificationCalibration({proof}) {
+  const pct=v=>Math.round(v*1000)/10+"%";
+  const date=ms=>new Date(ms).toISOString().slice(0,10);
+  return <section aria-label="Калибровочная проверка группового ориентира">
+    <h4>Калибровочная проверка группового ориентира</h4>
+    <p>Проверяем только группы обращений по каналу, а не вероятность покупки конкретного клиента. Не считаем отсутствие подтверждённой оплаты отказом. Никаких сообщений, рекламных расходов или автоматических решений.</p>
+    {!proof || proof.unavailable_reason ? <p>Проверенные хронологические данные недоступны; ориентир не рассчитывается.</p> : <>
+      <small>Обучающий период: {date(proof.windows_ms[0][0])} — {date(proof.windows_ms[0][1])} UTC; контрольный: {date(proof.windows_ms[1][0])} — {date(proof.windows_ms[1][1])} UTC. Между периодами 30 дней для завершения первых оплат. Минимумы выборки — инженерные ограничения, не гарантия качества.</small>
+      {!proof.channels.length && <p>Нет зрелых групп для проверки.</p>}
+      {proof.channels.map(row=><article className="timeline-row" key={row.channel}>
+        <strong>{row.channel}</strong>
+        <span>Обучение: {row.train_captures} из {row.train_leads}; контроль: {row.holdout_captures} из {row.holdout_leads} подтверждённых оплат.</span>
+        {row.brier!==null && <small>Частота в обучении: {pct(row.training_rate)}; в контроле: {pct(row.holdout_rate)}; ошибка Брайера {row.brier.toFixed(4)}; расхождение {pct(row.calibration_gap)}; 95% интервал наблюдаемой частоты: {pct(row.holdout_wilson_95[0])} — {pct(row.holdout_wilson_95[1])}.</small>}
+        {row.status==="ready_for_group_validation" ? <span>Групповой ориентир для последующей проверки: {pct(row.group_reference_rate)}. Проспективная проверка ещё не выполнена.</span> : <span>Оценка не выдаётся: {row.reasons.map(reason=>CALIBRATION_REASONS[reason]).join("; ")}.</span>}
+      </article>)}
+    </>}
+  </section>;
+}
 
 const draftStatus = {draft: "Черновик", active: "Активен", paused: "Приостановлен",
   evaluated: "Оценён", completed: "Завершён", blocked: "Заблокирован", discarded: "Отменён"};
@@ -272,7 +347,7 @@ function workKey() {
 }
 
 /** D1: lead work through DecisionCore + executor (sales_pipeline@v1 crm_* ops) into LeadRegistry. */
-function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFollowupApproval, readbackBlocked }) {
+function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, onUncertain, findFollowupApproval, readbackBlocked, growthSelection }) {
   const [assignee, setAssignee] = useState(lead.assignee && Object.hasOwn(work.assignees || {}, lead.assignee) ? lead.assignee : "");
   const [note, setNote] = useState("");
   const [followup, setFollowup] = useState("");
@@ -286,7 +361,8 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFol
     } catch { return null; }
   });
   const [stage, setStage] = useState(lead.sales_stage || "new");
-  const [nextAt, setNextAt] = useState("");
+  const [nextAt, setNextAt] = useState(() => leadLocalStart(lead.next_contact_at_ms, work.business_timezone));
+  const [nextAction, setNextAction] = useState(growthSelection ? "clarify_need" : lead.next_contact_action || "review");
   const [status, setStatus] = useState(recovery ? "Предыдущую команду нужно сверить. Не создавайте повторно." : "");
   const [canPrepareNew, setCanPrepareNew] = useState(false);
   const pending = useRef(null);
@@ -337,7 +413,7 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFol
     if (sending.current) return;
     if (readbackBlocked) { setStatus("Дождитесь актуального состояния лида или повторите чтение."); return; }
     sending.current = true;
-    const revisionWork = ["crm_take", "crm_assign", "crm_note", "crm_stage"].includes(op);
+    const revisionWork = ["crm_take", "crm_assign", "crm_note", "crm_stage", "crm_next"].includes(op);
     if (revisionWork) data = {...data, expected_updated_at_ms: lead.updated_at_ms};
     const signature = JSON.stringify([op, lead.lead_id, data]);
     const isFollowup = op === "crm_followup";
@@ -370,14 +446,25 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFol
       }
       const receipt = outcome?.details?.lead;
       const expected = op === "crm_take" ? receipt?.assignee === work.actor_id : op === "crm_assign" ? receipt?.assignee === (data.assignee || null) :
-        op === "crm_stage" ? receipt?.sales_stage === data.stage : op === "crm_note" ? true : receipt?.next_contact_at_ms === data.next_contact_at_ms;
+        op === "crm_stage" ? receipt?.sales_stage === data.stage : op === "crm_note" ? true :
+        (data.local_start === null ? receipt?.next_contact_at_ms === null : leadLocalStart(receipt?.next_contact_at_ms, data.timezone) === data.local_start) && receipt?.next_contact_action === data.next_contact_action;
       const verifiedWork = resultStatus === "verified" && receipt?.lead_id === lead.lead_id && Number.isSafeInteger(receipt.updated_at_ms) &&
         expected && (!revisionWork || receipt.updated_at_ms > data.expected_updated_at_ms);
-      const ok = verifiedWork;
-      setStatus(ok ? "Сохранено." : `Не сохранено: ${outcome?.reason || outcome?.status || "отказ"}`);
-      if (ok) slot.current = null;
-      if (ok) onDone();
-      return ok;
+      if (verifiedWork) {
+        slot.current = null;
+        setStatus("Сохранено.");
+        onDone();
+        return true;
+      }
+      if (revisionWork && !["blocked", "rejected"].includes(resultStatus)) {
+        // A worker can persist the lead and lose its response. Never label that
+        // outcome as "not saved", or issue a second write to recover it.
+        setStatus("Результат команды неизвестен. Сверяем текущую карточку.");
+        onUncertain();
+      } else {
+        setStatus(`Не сохранено: ${outcome?.reason || outcome?.status || "отказ"}`);
+      }
+      return false;
     } catch (reason) {
       if (!mounted.current) return;
       // Only a definitive rejection on the first attempt can clear its key.
@@ -385,6 +472,9 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFol
       if (isFollowup && !recovery && reason?.serverResponded === true && [400, 401, 403, 422].includes(http)) {
         if (saveRecovery(null)) slot.current = null;
         setStatus("Команда отклонена сервером. Внешнее действие не подтверждено.");
+      } else if (revisionWork) {
+        setStatus("Результат команды неизвестен. Сверяем текущую карточку.");
+        onUncertain();
       } else setStatus("Результат неизвестен: " + (reason?.message || "ошибка сети") + ". Повтор использует тот же ключ.");
     } finally { sending.current = false; }
   };
@@ -402,7 +492,7 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFol
         </form>
       ) : null}
       {work.ops.includes("crm_take") ? <>
-      <p>Ответственный: {lead.assignee || "не назначен"} · Следующий контакт: {lead.next_contact_at_ms ? new Date(lead.next_contact_at_ms).toLocaleString("ru-RU") : "не задан"}</p>
+      <p>Ответственный: {lead.assignee || "не назначен"} · Следующий контакт: {leadLocalStart(lead.next_contact_at_ms, work.business_timezone).replace("T", " ") || "не задан"} {lead.next_contact_at_ms ? "("+work.business_timezone+") · "+(NEXT_ACTION_TITLE[lead.next_contact_action] || "Действие не указано") : ""}</p>
       <button type="button" className="primary" onClick={() => void run("crm_take", {})}>Взять в работу</button>
       <form onSubmit={(e) => { e.preventDefault(); void run("crm_assign", { assignee: assignee.trim() }); }}>
         <label>Ответственный сотрудник<select value={assignee} onChange={(e) => setAssignee(e.target.value)}>
@@ -418,15 +508,61 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, findFol
       <label>Этап<select value={stage} onChange={(e) => setStage(e.target.value)}>
         {work.stages.map((s) => <option key={s} value={s}>{STAGE_TITLE[s] || s}</option>)}</select></label>
       <button type="button" className="ghost" onClick={() => void run("crm_stage", { stage })}>Сменить этап</button>
-      <form onSubmit={(e) => { e.preventDefault(); void run("crm_next", { next_contact_at_ms: nextAt ? new Date(nextAt).getTime() : null }); }}>
-        <label>Следующий контакт<input type="datetime-local" value={nextAt} onChange={(e) => setNextAt(e.target.value)} /></label>
-        <button type="submit" className="ghost">{nextAt ? "Запланировать" : "Снять"}</button>
-      </form>
+      {TERMINAL_LEAD.has(lead.sales_stage) ? <p>План следующего контакта закрыт. Чтобы запланировать новое действие, сначала откройте обращение.</p> :
+      <form onSubmit={(e) => { e.preventDefault(); if(nextAt) void run("crm_next", { local_start: nextAt, timezone: work.business_timezone, next_contact_action: nextAction, ...(growthSelection ? {growth_review:growthSelection} : {}) }); }}>
+        <label>Следующий контакт ({work.business_timezone || "часовой пояс недоступен"})<input type="datetime-local" value={nextAt} onChange={(e) => setNextAt(e.target.value)} /></label>
+        {growthSelection && <p>Планирование разбора по сохранённой гипотезе. Сообщение клиенту не отправляется.</p>}
+        <label>Что сделать<select value={nextAction} disabled={Boolean(growthSelection)} onChange={e=>setNextAction(e.target.value)}>{Object.entries(NEXT_ACTION_TITLE).map(([id,title])=><option key={id} value={id}>{title}</option>)}</select></label>
+        <button type="submit" className="ghost" disabled={!nextAt || !work.business_timezone || readbackBlocked}>{growthSelection ? "Запланировать по гипотезе" : "Запланировать"}</button>
+        <button type="button" className="ghost" disabled={!lead.next_contact_at_ms || !work.business_timezone || readbackBlocked} onClick={()=>void run("crm_next",{local_start:null,timezone:work.business_timezone,next_contact_action:null})}>Снять план</button>
+        <small>Это локальный план владельца. Сообщение не отправляется автоматически.</small>
+      </form>}
       {(lead.notes || []).length ? <ul>{lead.notes.map((n, i) => <li key={i}><small>{new Date(n.at_ms).toLocaleString("ru-RU")} · {n.by || "—"}:</small> {n.text}</li>)}</ul> : null}
       </> : null}
       {status ? <p role="status">{status}</p> : null}
     </div>
   );
+}
+
+const ORDER_COST_LABELS = {acquisition:"Привлечение клиента",fulfilment:"Исполнение заказа",psp_fee:"Комиссия оплаты",tax:"Налоги по заказу",overhead:"Распределённые общие расходы",other:"Другие расходы"};
+const COST_EXPENSE_TYPES = {acquisition:["marketing"],fulfilment:["operations","payroll"],psp_fee:["operations"],tax:["tax"],overhead:["operations","payroll","tools"],other:["other"]};
+const COST_KEYS=Object.keys(ORDER_COST_LABELS);
+const validOwnerCostStatement = (v,row,order,tenantId,businessId) => {
+  if(v===undefined)return true;
+  if(!v || v.action?.tenant_id!==tenantId || v.action?.business_id!==businessId || typeof v.action.actor_id!=="string" || !v.action.actor_id || v.independent_profit_verified!==false || typeof v.current!=="boolean" ||
+    !(v.anchor===null || /^[a-f0-9]{64}$/.test(v.anchor)) || !(v.statement_id===null&&v.statement_decision_id===null&&v.inputs===null || typeof v.statement_id==="string"&&!!v.statement_id&&typeof v.statement_decision_id==="string"&&v.statement_decision_id.startsWith("api-command:"+tenantId+":")) || !Array.isArray(v.available_expenses)||v.available_expenses.length>100) return false;
+  if(!v.available_expenses.every(e=>typeof e.expense_id==="string"&&!!e.expense_id&&typeof e.category==="string"&&typeof e.currency==="string"&&typeof e.amount==="string"&&/^\d+(?:\.\d+)?$/.test(e.amount)))return false;
+  if(v.inputs===null)return !v.current&&v.owner_cost_minor===null&&v.owner_attested_contribution_minor===null;
+  const ids=new Set();let total=0;
+  if(Object.keys(v.inputs).length!==COST_KEYS.length||!COST_KEYS.every(k=>Object.hasOwn(v.inputs,k)&&(v.inputs[k]===null||Array.isArray(v.inputs[k])&&v.inputs[k].length<=10&&v.inputs[k].every(e=>{if(typeof e.expense_id!=="string"||!e.expense_id||ids.has(e.expense_id)||!Number.isSafeInteger(e.amount_minor)||e.amount_minor<=0||!Number.isSafeInteger(e.updated_at_ms))return false;ids.add(e.expense_id);total+=e.amount_minor;return true;}))))return false;
+  const costs=v.current&&COST_KEYS.every(k=>v.inputs[k]!==null)?total:null;
+  return v.owner_cost_minor===costs&&v.owner_attested_contribution_minor===(row.current_payment_eligible&&row.verified&&costs!==null?order.amount_minor-costs:null);
+};
+function OwnerCostStatementPanel({statement,order,money,busy,onConfirm}){
+  const [draft,setDraft]=useState(()=>Object.fromEntries(COST_KEYS.map(k=>[k,statement.inputs?.[k]===null||!statement.inputs?null:statement.inputs[k].map(x=>({expense_id:x.expense_id}))])));
+  const [prepared,setPrepared]=useState(false);
+  const change=(k,value)=>{setPrepared(false);setDraft(x=>({...x,[k]:value}));};
+  const rowChange=(k,i,value)=>change(k,draft[k].map((x,j)=>i===j?value:x));
+  const minor=(text)=>{if(typeof text!=="string"||!(order.currency==="XTR"?/^\d{1,12}$/:/^\d{1,10}(?:[.,]\d{1,2})?$/).test(text))return null;const [whole,fraction=""]=text.replace(",",".").split(".");const value=order.currency==="XTR"?Number(whole):Number(whole)*100+Number(fraction.padEnd(2,"0"));return value>0&&value<1e12?value:null;};
+  const normalize=()=>Object.fromEntries(COST_KEYS.map(k=>[k,draft[k]===null?null:draft[k].map(x=>x.expense_id?{expense_id:x.expense_id}:{receipt_ref:x.receipt_ref,amount_minor:minor(x.amount)})]));
+  const valid=COST_KEYS.every(k=>draft[k]===null||draft[k].every(x=>x.expense_id||typeof x.receipt_ref==="string"&&/^[A-Za-z0-9._:-]{1,200}$/.test(x.receipt_ref)&&minor(x.amount)!==null));
+  return <section className="conversion-readiness" aria-label="Расходы по заказу и оценка маржи">
+    <h4>Расходы по заказу и оценка маржи</h4><p>Здесь только классификация фактических расходов владельцем. Деньги не списываются. Независимая прибыль не подтверждена.</p>
+    {statement.statement_id&&<p>{statement.current?"Состав расходов сохранён.":"Запись сохранена как история, текущие доказательства изменились."}</p>}
+    <p>Подтверждённая владельцем сумма расходов: {statement.owner_cost_minor===null?"не установлена":money(statement.owner_cost_minor,order.currency)}.</p>
+    <p>Маржа по подтверждённым владельцем затратам: {statement.owner_attested_contribution_minor===null?"не установлена":money(statement.owner_attested_contribution_minor,order.currency)}. Не независимая прибыль.</p>
+    {statement.inputs&&<ul>{COST_KEYS.map(k=><li key={k}>{ORDER_COST_LABELS[k]}: {statement.inputs[k]===null?"неизвестно":statement.inputs[k].length?money(statement.inputs[k].reduce((n,x)=>n+x.amount_minor,0),order.currency):"явно 0"}</li>)}</ul>}
+    {!statement.anchor?<p>Нет точного факта оплаты и исполнения для новой классификации.</p>:<form onSubmit={e=>{e.preventDefault();if(!valid||busy)return;if(!prepared){setPrepared(true);return;}void onConfirm({order_id:order.order_id,anchor:statement.anchor,expected_statement_id:statement.statement_id,costs:normalize(),confirmed:true});}}>
+      {COST_KEYS.map(k=><fieldset key={k} disabled={busy}><legend>{ORDER_COST_LABELS[k]}</legend><label>Состояние затрат<select value={draft[k]===null?"unknown":draft[k].length?"evidence":"zero"} onChange={e=>change(k,e.target.value==="unknown"?null:e.target.value==="zero"?[]:[{}])}><option value="unknown">Не знаю</option><option value="zero">Точно 0, подтверждаю</option><option value="evidence">Есть фактические расходы</option></select></label>
+        {draft[k]?.map((entry,i)=>{const available=statement.available_expenses.filter(e=>e.currency===order.currency&&COST_EXPENSE_TYPES[k].includes(e.category));const previous=statement.inputs?.[k]?.find(x=>x.expense_id===entry.expense_id);return <div key={i}><label>Запись расхода<select value={entry.expense_id|| (entry.receipt_ref!==undefined?"new":"")} onChange={e=>rowChange(k,i,e.target.value==="new"?{receipt_ref:"",amount:""}:e.target.value?{expense_id:e.target.value}:{})}><option value="">Выберите запись</option><option value="new">Записать фактический расход</option>{previous&&!available.some(e=>e.expense_id===previous.expense_id)&&<option value={previous.expense_id}>{previous.expense_id} · {money(previous.amount_minor,order.currency)}</option>}{available.map(e=><option key={e.expense_id} value={e.expense_id}>{e.expense_id} · {e.amount} {e.currency}</option>)}</select></label>
+          {entry.receipt_ref!==undefined&&<><label>Идентификатор документа (без персональных данных)<input value={entry.receipt_ref} onChange={e=>rowChange(k,i,{...entry,receipt_ref:e.target.value})} maxLength={200}/></label><label>Сумма {order.currency}<input inputMode="decimal" value={entry.amount} onChange={e=>rowChange(k,i,{...entry,amount:e.target.value})}/></label></>}
+          {draft[k].length>1&&<button type="button" className="ghost" onClick={()=>change(k,draft[k].filter((_,j)=>j!==i))}>Убрать запись</button>}</div>;})}
+        {!!draft[k]?.length&&draft[k].length<10&&<button type="button" className="ghost" onClick={()=>change(k,[...draft[k],{}])}>Добавить запись</button>}
+      </fieldset>)}
+      {prepared&&<p>Подтверждение фиксирует только заявленную классификацию. «Не знаю» не считается нулём.</p>}
+      <button type="submit" disabled={busy||!valid}>{prepared?"Подтвердить расходы по заказу":"Подготовить подтверждение расходов"}</button>
+    </form>}
+  </section>;
 }
 
 /** Owner-side read/write journey; every money and delivery statement comes from canonical server owners. */
@@ -481,6 +617,8 @@ export function CommercialSalesWorkspace({
     }
   };
   const [growthReview, setGrowthReview] = useState(null);
+  const [matureConfirm, setMatureConfirm] = useState("");
+  const [growthSelection, setGrowthSelection] = useState(null);
   const reviewGeneration = useRef(0);
   const [leads, setLeads] = useState([]);
   const [leadWork, setLeadWork] = useState(null);
@@ -625,7 +763,7 @@ export function CommercialSalesWorkspace({
     order.customer_id === liveLead.customer_id &&
     (quote.offering_id ? order.offering_id === quote.offering_id : order.program_id === selectedProgram) && order.offer_id === quote.offer_id &&
     order.status === "active" &&
-    ["issued", "partially_paid", "paid"].includes(order.invoice_status)));
+    (["issued", "partially_paid", "paid"].includes(order.invoice_status) || (order.offering_id && ["not_created","draft"].includes(order.invoice_status)))));
   const money = (minor, currency) => !Number.isSafeInteger(minor) ? "Сумма не подтверждена" :
     currency === "XTR" ? minor.toLocaleString("ru-RU") + " XTR" : (minor / 100).toLocaleString("ru-RU", {
       minimumFractionDigits: 2, maximumFractionDigits: 2
@@ -634,6 +772,25 @@ export function CommercialSalesWorkspace({
     () => orders.find((item) => item.order_id === selectedId) || null,
     [orders, selectedId]
   );
+  const validConversionPlan = (transfer, row) => {
+    // Older compatible servers may return only the blocked external transfer.
+    // Never infer a first-party ready candidate from that legacy response.
+    if (transfer.first_party_candidate === undefined) return true;
+    const candidate = transfer.first_party_candidate;
+    const blockers = ["interaction", "customer", "conversion", "payment", "outcome"].filter(key => !row.chain?.[key]).map(key => "missing_" + key);
+    if (!row.current_payment_eligible) blockers.push("payment_not_currently_eligible");
+    if (!row.verified && !blockers.length) blockers.push("outcome_not_verified");
+    const hash = value => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+    const destination = transfer.destination, providers = destination?.provider_contracts;
+    return candidate?.kind === "fulfilled_purchase_v1" && JSON.stringify(candidate.blockers) === JSON.stringify(blockers)
+      && (blockers.length ? candidate.status === "blocked" && candidate.dedup_key === null && candidate.evidence_fingerprint === null
+        : candidate.status === "verified_first_party" && hash(candidate.dedup_key) && hash(candidate.evidence_fingerprint))
+      && transfer.consent?.purpose === "advertising_conversion_export" && transfer.consent?.status === "authority_unavailable"
+      && transfer.provider_identity?.status === "unverified" && destination?.status === "transport_contract_unavailable"
+      && destination.account_scope_verified === false && Array.isArray(providers) && providers.length > 0
+      && new Set(providers.map(p => p?.provider)).size === providers.length
+      && providers.every(p => typeof p?.provider === "string" && p.provider && typeof p.connector_status === "string" && p.connector_status && p.conversion_export_supported === false);
+  };
   const exactOriginAndMoney = (row, order) => {
     const origin = row.first_party_origin, financial = row.financial_evidence, transfer = row.conversion_export;
     const verified = origin?.status === "verified_first_party";
@@ -650,10 +807,11 @@ export function CommercialSalesWorkspace({
       && financial.verified_acquisition_cost_minor === null && financial.profit_minor === null
       && transfer?.status === "blocked" && transfer.sent === false
       && Array.isArray(transfer.missing) && ["verified_provider_click_identity", "conversion_export_consent", "configured_conversion_export_destination"]
-        .every(reason => transfer.missing.includes(reason));
+        .every(reason => transfer.missing.includes(reason)) && validConversionPlan(transfer, row) && validOwnerCostStatement(row.owner_cost_statement,row,order,tenantId,businessId);
   };
   const reviewGrowth = async (orderId = null) => {
     const generation = ++reviewGeneration.current;
+    setMatureConfirm("");
     setGrowthReview({ orderId, pending: true });
     const exactScope = (row) => row?.tenant_id === tenantId && row?.business_id === businessId;
     const validAmounts = (row) => row && typeof row === "object" && !Array.isArray(row) &&
@@ -706,10 +864,80 @@ export function CommercialSalesWorkspace({
           Object.hasOwn(result.overdue_followup_by_stage,row.stage) &&
           typeof row.channel === "string" && row.channel && Number.isSafeInteger(row.due_at_ms) &&
           row.due_at_ms >= 0 && row.due_at_ms <= result.observed_at_ms &&
+          (row.next_contact_action == null || Object.hasOwn(NEXT_ACTION_TITLE,row.next_contact_action)) &&
           ["verified_first_party","legacy_origin_unbound","identity_conflict","lead_unavailable","message_unavailable","unavailable"].includes(row.origin_status) &&
           Array.isArray(row.product_refs_from_orders) && row.product_refs_from_orders.every(ref => ["program","offering"].includes(ref?.kind) && typeof ref.id === "string" && ref.id) &&
           row.review_only === true && row.outreach_authorized === false);
     };
+    const validMatureFunnel = (row, observed) => {
+      if (!row || !exactScope(row.scope) || row.scope.scope_type !== "BUSINESS" || row.scope.direction_id!==null || row.scope.offering_id!==null || !Array.isArray(row.scope.offering_ids) || row.scope.offering_ids.length || row.basis !== "canonical_mature_lead_30d" ||
+          row.horizon_days !== 30 || row.observed_at_ms !== observed || row.cohort_start_ms !== observed-90*86400000 ||
+          row.cohort_end_ms !== observed-30*86400000 || row.causality_proven !== false || row.outreach_authorized !== false ||
+          !validAmounts(row.diagnostic_counts) || Object.keys(row.diagnostic_counts).some(k=>!Object.hasOwn(MATURE_FUNNEL_DIAGNOSTICS,k)) ||
+          !Array.isArray(row.stages) || row.stages.length !== Object.keys(MATURE_FUNNEL_STAGES).length) return false;
+      const stages = row.stages, keys = Object.keys(MATURE_FUNNEL_STAGES);
+      if (!stages.every((v,i)=> {
+        if (!v || v.stage_id !== keys[i] || v.review_only !== true || !Array.isArray(v.potential_causes) ||
+            !v.potential_causes.every(k=>Object.hasOwn(MATURE_FUNNEL_REASONS,k)) ||
+            !Array.isArray(v.evidence_refs) || !Array.isArray(v.review_lead_ids) || !Number.isSafeInteger(v.evidence_ref_count) ||
+            v.evidence_ref_count < 0 || v.evidence_refs.length !== Math.min(v.evidence_ref_count,40) ||
+            new Set(v.evidence_refs).size!==v.evidence_refs.length || !v.evidence_refs.every(x=>typeof x==="string" && /^(lead_fact|order|invoice):.+/.test(x)) ||
+            !v.review_lead_ids.every(x=>typeof x==="string" && x) || new Set(v.review_lead_ids).size!==v.review_lead_ids.length) return false;
+        if (i<3 || i===6) return v.previous_stage_count===null && v.current_stage_count===null && v.unknown_count===null && v.observed_loss_rate===null &&
+          v.evidence_ref_count===0 && v.review_lead_ids.length===0 && v.potential_causes.length===1 && v.potential_causes[0]==="exact_stage_binding_unavailable";
+        const a=v.previous_stage_count,b=v.current_stage_count,u=v.unknown_count;
+        return [a,b,u].every(x=>Number.isSafeInteger(x)&&x>=0) && b<=a && u<=a-b && (i===3 || a===stages[i-1].current_stage_count) &&
+          v.review_lead_ids.length===Math.min(a-b,20) && (a===0 || v.evidence_ref_count>0) &&
+          (a && !u ? typeof v.observed_loss_rate==="number" && v.observed_loss_rate>=0 && v.observed_loss_rate<=1 && Math.abs(v.observed_loss_rate-(a-b)/a)<=0.000050000001 : v.observed_loss_rate===null) &&
+          (a===b ? v.potential_causes.length===0 : v.potential_causes.length===1 && v.potential_causes[0]!=="exact_stage_binding_unavailable");
+      })) return false;
+      const priority=stages.filter(s=>s.observed_loss_rate!==null && s.previous_stage_count>s.current_stage_count).sort((a,b)=>(b.previous_stage_count-b.current_stage_count)-(a.previous_stage_count-a.current_stage_count))[0]?.stage_id || null;
+      return row.primary_review_stage===priority;
+    };
+    const validPromotionFunnel = (report, observed, leadCount) => {
+      if (!exactScope(report) || report.basis!=="verified_native_first_promotion_inquiry_90d" ||
+          report.causality_proven!==false || report.outreach_authorized!==false ||
+          ![report.verified_first_inquiries,report.unallocated_opens,report.group_count].every(v=>Number.isSafeInteger(v)&&v>=0) ||
+          report.verified_first_inquiries>leadCount || report.group_count>report.verified_first_inquiries ||
+          report.limited!==(report.group_count>30) || !Array.isArray(report.rows) || report.rows.length!==Math.min(report.group_count,30)) return false;
+      const keys=new Set();
+      let total=0;
+      for(const row of report.rows){
+        if(!row || typeof row.campaign_id!=="string" || !row.campaign_id || row.campaign_id.length>128 || !["vk","max"].includes(row.channel) ||
+            !Number.isSafeInteger(row.verified_first_inquiries) || row.verified_first_inquiries<=0 ||
+            !validMatureFunnel(row.review,observed) || row.review.stages[3].previous_stage_count>row.verified_first_inquiries) return false;
+        const key=JSON.stringify([row.campaign_id,row.channel]);
+        if(keys.has(key)) return false;
+        keys.add(key);total+=row.verified_first_inquiries;
+      }
+      return report.limited ? total<report.verified_first_inquiries : total===report.verified_first_inquiries;
+    };
+    const validMatureAdvisory = (a, row) => {
+      const fp = row?.qualification_fingerprint, h = a?.hypothesis, hints = h?.action_hints, stage = row?.stages?.[3];
+      return /^[0-9a-f]{64}$/.test(fp || "") && typeof a.actor_id === "string" && !!a.actor_id &&
+        a.action_id === "mature-qualification-"+fp && Object.keys(a.goal || {}).length===2 &&
+        a.goal?.mature_qualification_fingerprint===fp && JSON.stringify(a.goal.constraints)===JSON.stringify(["mature-qualification:"+fp]) &&
+        typeof h?.title==="string" && typeof h.mechanism==="string" && typeof h.expected_impact==="string" && h.metric==="canonical_mature_lead_qualification_30d" && h.horizon_days===30 &&
+        hints?.mature_qualification_fingerprint===fp && hints.review_key==="mature-qualification:"+fp && hints.scope==="BUSINESS" &&
+        hints.advisory_only===true && hints.external_writes===false && hints.causality_proven===false && hints.budget_minor===0 && hints.minimum_sample===30 &&
+        stage?.previous_stage_count>=30 && stage.previous_stage_count-stage.current_stage_count>=10 && hints.lead_count===stage.previous_stage_count && hints.qualified_count===stage.current_stage_count &&
+        hints.evidence_ref_count===stage.evidence_ref_count && JSON.stringify(hints.evidence_refs)===JSON.stringify(stage.evidence_refs) &&
+        JSON.stringify(hints.review_lead_ids)===JSON.stringify(stage.review_lead_ids) &&
+        Array.isArray(a.saved_hypothesis_ids) && a.saved_hypothesis_ids.length<=1 && a.saved_hypothesis_ids.every(x=>typeof x==="string"&&!!x);
+    };
+    const validGrowthWork = (row, observed) => exactScope(row) && row.causality_proven===false && row.outreach_sent===false &&
+      typeof row.limited==="boolean" && Array.isArray(row.rows) && row.rows.length<=50 && new Set(row.rows.map(r=>r.work_fact_id)).size===row.rows.length &&
+      row.rows.every(r=>/^[0-9a-f]{64}$/.test(r.growth_review) && [r.hypothesis_id,r.generation_event_id,r.lead_id,r.work_fact_id].every(id=>typeof id==="string"&&!!id) &&
+        [r.plan_created_ms,r.work_at_ms,r.window_end_ms,r.captured_orders,r.currently_eligible_orders].every(v=>Number.isSafeInteger(v)&&v>=0) &&
+        r.plan_created_ms<r.work_at_ms && r.work_at_ms<=observed && r.window_end_ms===r.work_at_ms+30*86400000 && r.currently_eligible_orders<=r.captured_orders &&
+        (r.qualification_fact_id===null ? r.qualification_at_ms===null && r.captured_orders===0 : typeof r.qualification_fact_id==="string" && !!r.qualification_fact_id &&
+          Number.isSafeInteger(r.qualification_at_ms) && r.work_at_ms<r.qualification_at_ms && r.qualification_at_ms<=Math.min(observed,r.window_end_ms)));
+    const validPartnerCaptures = row => exactScope(row) && row.basis === "canonical_referral_lead_customer_pre_order_30d" &&
+      row.gross_only === true && row.profit_minor === null && row.external_conversion_sent === false &&
+      Number.isSafeInteger(row.strict_order_count) && validAmounts(row.unallocated_by_reason) && validAmounts(row.unallocated_gross_minor_by_currency) &&
+      Array.isArray(row.rows) && row.rows.every(item => typeof item.partner_id === "string" && item.partner_id && typeof item.channel === "string" &&
+        Number.isSafeInteger(item.captured_orders) && Number.isSafeInteger(item.current_eligible_orders) &&
+        validAmounts(item.verified_gross_minor_by_currency) && validAmounts(item.current_eligible_minor_by_currency));
     try {
       const result = await getJson(endpoint + (orderId ? "/orders/" + encodeURIComponent(orderId) + "/attribution" : "/funnel-metrics"), auth);
       if (generation !== reviewGeneration.current) return;
@@ -720,19 +948,50 @@ export function CommercialSalesWorkspace({
             typeof row.learning_eligible !== "boolean" || typeof row.current_payment_eligible !== "boolean" ||
             !exactOriginAndMoney(row, orders.find(order => order.order_id === orderId))) throw Error("Несовпадение доказательств заказа");
         setGrowthReview({ orderId, attribution: row });
+        return row;
       } else {
         if (!exactScope(result) || !Number.isSafeInteger(result.lead_count) || !Number.isSafeInteger(result.order_count) ||
             !Number.isSafeInteger(result.externally_verified_order_count) || !Number.isSafeInteger(result.currently_eligible_order_count) ||
             !validAmounts(result.verified_gross_captured_minor_by_currency) || !validAmounts(result.current_eligible_minor_by_currency) ||
             !Number.isSafeInteger(result.legacy_payment_provenance_unknown_order_count) || !validAmounts(result.legacy_payment_provenance_unknown_minor_by_currency) || !validAmounts(result.current_legacy_eligible_minor_by_currency) ||
             !validAmounts(result.overdue_followup_by_stage) || !Array.isArray(result.priority_review_stages) || !validReview(result) || !validLeadReview(result) || !validLossReview(result) ||
-            result.net_revenue_not_computed !== true || !qualificationValid(result.buyer_qualification) ||
+            (result.verified_partner_referral_captures != null && !validPartnerCaptures(result.verified_partner_referral_captures)) ||
+            (result.mature_funnel_loss != null && !validMatureFunnel(result.mature_funnel_loss,result.observed_at_ms)) ||
+            (result.verified_promotion_funnel != null && !validPromotionFunnel(result.verified_promotion_funnel,result.observed_at_ms,result.lead_count)) ||
+            (result.mature_qualification_advisory != null && !validMatureAdvisory(result.mature_qualification_advisory,result.mature_funnel_loss)) ||
+            (result.mature_growth_work != null && !validGrowthWork(result.mature_growth_work,result.observed_at_ms)) ||
+            result.net_revenue_not_computed !== true || !qualificationValid(result.buyer_qualification) || !calibrationValid(result.buyer_qualification,result.observed_at_ms) ||
             !qualificationProposalsValid(result.buyer_qualification, result.tenant_id, result.business_id)) throw Error("Сервер не подтвердил показатели");
         setGrowthReview({ orderId, metrics: result });
+        return result;
       }
     } catch (reason) {
       if (generation === reviewGeneration.current) setGrowthReview({ orderId, error: "Данные не подтверждены: " + (reason?.message || "ошибка сервера") });
     }
+  };
+  const saveMature = async (a) => {
+    if (busy || matureConfirm!==a.action_id || a.saved_hypothesis_ids.length) return;
+    setBusy(true); setMatureConfirm(""); setNotice("Сохраняем только гипотезу, без запуска эксперимента…");
+    try {
+      try {
+        await postJson(apiBase.replace(/\/$/, "") + "/actions/execute", {action_type:"growth_strategy_generate@v1",
+          payload:{tenant_id:tenantId,business_id:businessId,user_id:a.actor_id,channel:"web",goal:a.goal}},
+          {...auth,"X-Action-ID":a.action_id,"X-Idempotency-Key":a.action_id});
+      } catch (_) { /* A missing acknowledgment is not permission to repeat a command. */ }
+      const current = (await reviewGrowth())?.mature_qualification_advisory;
+      setNotice(current?.action_id===a.action_id && current.saved_hypothesis_ids.length===1 ?
+        "Гипотеза сохранена и подтверждена сервером. Эксперимент не запущен." : "Сохранение не подтверждено или выборка изменилась. Сначала обновите показатели.");
+    } finally {setBusy(false);}
+  };
+  const saveOrderCosts=async(order,statement,request)=>{
+    if(busy||!statement.anchor||request.anchor!==statement.anchor)return;
+    const generation=reviewGeneration.current,key="order-cost-"+crypto.randomUUID();setBusy(true);setNotice("Сохраняем только классификацию расходов…");
+    try{
+      try{await postJson(apiBase.replace(/\/$/,"")+"/actions/execute",{action_type:"business_admin@v1",payload:{tenant_id:tenantId,business_id:businessId,user_id:statement.action.actor_id,channel:"web",op:"order_cost_statement",arg:JSON.stringify(request)}},{...auth,"X-Action-ID":key,"X-Idempotency-Key":key});}catch(_){}
+      if(generation!==reviewGeneration.current)return;
+      const next=(await reviewGrowth(order.order_id))?.owner_cost_statement;
+      if(reviewGeneration.current===generation+1)setNotice(next?.statement_decision_id==="api-command:"+tenantId+":"+key&&next.current?"Расходы сохранены и подтверждены сервером.":"Сохранение не подтверждено. Обновите атрибуцию перед новым действием.");
+    }finally{if(reviewGeneration.current===generation||reviewGeneration.current===generation+1)setBusy(false);}
   };
   const displayAmounts = (values) => Object.entries(values).map(([currency, minor]) => money(minor, currency)).join("; ") || "нет подтверждённых сумм";
   const paymentText = (o) => {
@@ -749,13 +1008,15 @@ export function CommercialSalesWorkspace({
     }
     if (o.invoice_status === "partially_paid") return "Частично оплачен";
     if (o.invoice_status === "issued") return "Счёт выставлен, оплата не подтверждена";
+    if (["not_created","draft"].includes(o.invoice_status)) return "Исходный счёт не завершён";
     return "Статус счёта: " + (o.invoice_status || "неизвестен");
   };
 
-  const showLeadContext = async (leadId) => {
+  const showLeadContext = async (leadId, hypothesis = null) => {
     if (!loaded || busy) return;
     const generation = ++contextGeneration.current;
-    if (leadId === focusedLead) {
+    setGrowthSelection(hypothesis ? {leadId,fingerprint:hypothesis} : null);
+    if (leadId === focusedLead && !hypothesis) {
       setFocusedLead("");
       setLeadContext(null);
       setLeadContextError("");
@@ -824,6 +1085,29 @@ export function CommercialSalesWorkspace({
     }
   };
 
+  const recoverOfferingInvoice = async (order) => {
+    if (busy || !order.offering_id || order.status !== "active" || !["not_created","draft"].includes(order.invoice_status)) return;
+    if (!window.confirm("Восстановить исходный счёт по сохранённой цене? Новый заказ не создаётся, оплата не проводится.")) return;
+    const generation = refreshGeneration.current;
+    const url = endpoint + "/orders/" + encodeURIComponent(order.order_id);
+    setBusy(true); setError(""); setNotice("");
+    try {
+      try { await postJson(url + "/recover-invoice", {}, auth); } catch { /* Read back the exact durable order; never repeat an unknown write. */ }
+      if (generation !== refreshGeneration.current) return;
+      const saved = await getJson(url, auth);
+      if (generation !== refreshGeneration.current) return;
+      if (!receiptIsOrder(saved) || saved.order_id!==order.order_id || saved.invoice_id!==order.invoice_id ||
+          saved.offering_id!==order.offering_id || saved.lead_id!==order.lead_id || saved.customer_id!==order.customer_id ||
+          saved.amount_minor!==order.amount_minor || saved.currency!==order.currency || saved.invoice_status!=="issued" || saved.paid_minor!==0 ||
+          saved.provider_verified!==false || saved.current_payment_eligible!==false || saved.checkout_supported!==false || saved.fulfilment_supported!==false)
+        throw new Error("Сохранение исходного счёта не подтверждено");
+      await refresh();
+      if (refreshGeneration.current===generation+1) {setReconciliation(null); setNotice("Исходный счёт восстановлен. Оплата не подтверждена.");}
+    } catch (reason) {
+      if (generation===refreshGeneration.current) setError("Восстановление не подтверждено: " + (reason?.message || "ошибка сети") + ". Обновите список перед повтором.");
+    } finally { if (generation===refreshGeneration.current) setBusy(false); }
+  };
+
   const startCheckout = async (order) => {
     if (!apiKey || busy || !receiptIsOrder(order) || order.checkout_supported === false || order.status !== "active" ||
         order.invoice_status !== "issued" || order.paid_minor !== 0) return;
@@ -868,6 +1152,7 @@ export function CommercialSalesWorkspace({
   const reconcilePayment = async (order) => {
     if (!apiKey || busy || !receiptIsOrder(order) ||
         (!checkoutLinks[order.order_id] && order.provider_verified !== true)) return;
+    ++reviewGeneration.current; setGrowthReview(null);
     setBusy(true);
     setError("");
     setNotice("");
@@ -963,17 +1248,90 @@ export function CommercialSalesWorkspace({
           <p>Приоритет проверки просроченных контактов: {growthReview.metrics.priority_review_stages.map(stage =>
             (STAGE_TITLE[stage] || stage) + " — " + growthReview.metrics.overdue_followup_by_stage[stage]).join("; ") || "нет просроченных назначений"}.</p>
           <small>Это очередь проверки, не доказанная причина потери. Чистая выручка, маржа и прибыль не рассчитаны.</small>
+          {growthReview.metrics.verified_partner_referral_captures && <section aria-label="Подтверждённые оплаты по партнёрским рекомендациям">
+            <h4>Подтверждённые оплаты по партнёрским рекомендациям</h4>
+            <small>Точная связь с обращением до заказа в течение 30 дней. Валовые оплаты, не доказанная причинность, чистая выручка или прибыль. Конверсии наружу не отправлялись.</small>
+            {growthReview.metrics.verified_partner_referral_captures.rows.map(row => <article key={row.partner_id + ":" + row.channel} className="timeline-row">
+              <strong>Партнёр {row.partner_id} · {row.channel}</strong>
+              <span>{row.captured_orders} оплат: {displayAmounts(row.verified_gross_minor_by_currency)}</span>
+              <span>Актуальная готовность: {row.current_eligible_orders}; {displayAmounts(row.current_eligible_minor_by_currency)}</span>
+            </article>)}
+            <p>Не распределено: {displayAmounts(growthReview.metrics.verified_partner_referral_captures.unallocated_gross_minor_by_currency)}; заказов: {Object.values(growthReview.metrics.verified_partner_referral_captures.unallocated_by_reason).reduce((a,b)=>a+b,0)}.</p>
+          </section>}
           <div aria-label="Очередь проверки обращений">
             <h4>Просроченные действия владельца</h4>
             <small>Приоритет по наблюдаемому числу просрочек этапа, затем сроку. Это не прогноз покупки, не доказанная причина потери и не разрешение на сообщение.</small>
             {growthReview.metrics.overdue_lead_review_limited && <p>Показаны первые 20 обращений.</p>}
             {growthReview.metrics.overdue_lead_review.map(row => <article key={row.lead_id} className="timeline-row">
               <strong>{STAGE_TITLE[row.stage]} · {row.channel}</strong>
+              <span>Следующее действие: {NEXT_ACTION_TITLE[row.next_contact_action] || "не указано"}; срок {leadLocalStart(row.due_at_ms, leadWork?.business_timezone).replace("T"," ") || "сверьте карточку"}.</span>
               <span>{row.origin_status === "verified_first_party" ? "Исходное обращение подтверждено" : "Исходное обращение не подтверждено"}; {row.product_refs_from_orders.length ? "Есть связанный заказ" : "Товар или услуга не установлены"}.</span>
               <button type="button" className="ghost" disabled={!leads.some(lead=>lead.lead_id===row.lead_id)}
                 onClick={() => { if (focusedLead!==row.lead_id) void showLeadContext(row.lead_id); }}>Открыть обращение № {row.lead_id.slice(-8)}</button>
             </article>)}
           </div>
+          {growthReview.metrics.verified_promotion_funnel && (() => {
+            const report=growthReview.metrics.verified_promotion_funnel;
+            return <section aria-label="Первые обращения по промоссылкам">
+              <h4>Первые обращения по промоссылкам</h4>
+              <p>Подтверждённые первые обращения VK/MAX за 90 дней: {report.verified_first_inquiries}. Открытия зарегистрированных ссылок без подтверждённой связи с первым обращением: {report.unallocated_opens}.</p>
+              <small>Это последующие результаты CRM-групп по всему бизнесу, включая другие продукты, а не рекламные показы, клики, причина продажи или атрибуция выручки кампании. Переходы считаются для зрелых обращений за первые 30 дней. Рассылка не разрешена.</small>
+              {report.limited && <p>Показаны 30 крупнейших групп из {report.group_count}.</p>}
+              {report.rows.map(group=><article key={JSON.stringify([group.campaign_id,group.channel])} className="timeline-row">
+                <strong>Кампания {group.campaign_id} · {group.channel}</strong>
+                <span>Подтверждено первых обращений: {group.verified_first_inquiries}.</span>
+                {group.review.primary_review_stage && <p>Приоритет разбора: {MATURE_FUNNEL_STAGES[group.review.primary_review_stage]}.</p>}
+                {group.review.stages.filter(row=>row.previous_stage_count!==null).map(row=><details key={row.stage_id}>
+                  <summary>{MATURE_FUNNEL_STAGES[row.stage_id]}: {row.current_stage_count} из {row.previous_stage_count}</summary>
+                  {row.unknown_count>0 && <p>Результат не подтверждён: {row.unknown_count}; доля не рассчитана.</p>}
+                  {row.review_lead_ids.map(id=><button type="button" className="ghost" key={id} disabled={!leads.some(lead=>lead.lead_id===id)}
+                    onClick={()=>{if(focusedLead!==id) void showLeadContext(id);}}>Разобрать обращение № {id.slice(-8)}</button>)}
+                  {row.previous_stage_count-row.current_stage_count>row.review_lead_ids.length && <small>Показаны первые 20 обращений.</small>}
+                </details>)}
+              </article>)}
+            </section>;
+          })()}
+          {growthReview.metrics.mature_funnel_loss && <section aria-label="Диагностика переходов зрелых обращений">
+            <h4>Диагностика переходов зрелых обращений</h4>
+            <small>Только обращения, созданные 30–90 дней назад. Для каждого проверяем подтверждённые переходы за первые 30 дней; это не количество потерянных клиентов, не доказанная причина отказа и не разрешение на рассылку. Повторные заказы не удваивают обращения.</small>
+            {growthReview.metrics.mature_funnel_loss.primary_review_stage && <p>Приоритет разбора по числу неподтверждённых переходов: {MATURE_FUNNEL_STAGES[growthReview.metrics.mature_funnel_loss.primary_review_stage]}.</p>}
+            {Object.entries(growthReview.metrics.mature_funnel_loss.diagnostic_counts).map(([k,v])=><p key={k}>{MATURE_FUNNEL_DIAGNOSTICS[k]}: {v}.</p>)}
+            {growthReview.metrics.mature_funnel_loss.stages.map(row=><details key={row.stage_id}>
+              <summary>{MATURE_FUNNEL_STAGES[row.stage_id]}: {row.previous_stage_count===null ? "не измерено" : row.current_stage_count+" из "+row.previous_stage_count}</summary>
+              {row.previous_stage_count===null ? <p>Нет точной связи событий, переход не рассчитан.</p> : <>
+                <p>{row.observed_loss_rate===null ? (row.unknown_count ? "Часть результатов недоступна: "+row.unknown_count+"; доля не рассчитана." : "Нет наблюдений для расчёта доли.") : "Доля без подтверждённого перехода: "+(row.observed_loss_rate*100).toLocaleString("ru-RU",{maximumFractionDigits:2})+"%."}</p>
+                {row.potential_causes.map(reason=><p key={reason}>{MATURE_FUNNEL_REASONS[reason]} — требует проверки владельца.</p>)}
+                <p>Ссылок на факты, заказы и счета: {row.evidence_ref_count}; показано {row.evidence_refs.length}.</p>
+                {row.evidence_refs.length>0 && <details><summary>Посмотреть идентификаторы доказательств</summary><ul>{row.evidence_refs.map(ref=><li key={ref}><small>{ref}</small></li>)}</ul></details>}
+                {row.review_lead_ids.map(id=><button type="button" className="ghost" key={id} disabled={!leads.some(lead=>lead.lead_id===id)} onClick={()=>{if(focusedLead!==id) void showLeadContext(id);}}>Разобрать обращение № {id.slice(-8)}</button>)}
+                {row.previous_stage_count-row.current_stage_count>row.review_lead_ids.length && <small>Показаны первые 20 обращений.</small>}
+              </>}
+            </details>)}
+            {growthReview.metrics.mature_qualification_advisory && (()=>{
+              const a=growthReview.metrics.mature_qualification_advisory;
+              return <article aria-label="Гипотеза квалификации по зрелым обращениям"><h4>{a.hypothesis.title}</h4>
+                <p>{a.hypothesis.mechanism}</p><p>{a.hypothesis.expected_impact}</p>
+                <small>Только гипотеза в существующем плане роста. Бюджет 0, рассылка и эксперимент не запущены.</small>
+                {a.saved_hypothesis_ids.length ? <><p>Сохранено в плане роста.</p>
+                  {a.hypothesis.action_hints.review_lead_ids.filter(id=>!growthReview.metrics.mature_growth_work?.rows.some(r=>r.lead_id===id && r.growth_review===a.goal.mature_qualification_fingerprint)).map(id=>
+                    <button type="button" className="ghost" key={id} disabled={!leads.some(l=>l.lead_id===id && l.lifecycle_status==="active" && ["new","contacted"].includes(l.sales_stage))} onClick={()=>void showLeadContext(id,a.goal.mature_qualification_fingerprint)}>Разобрать по гипотезе № {id.slice(-8)}</button>)}</> : matureConfirm===a.action_id ?
+                  <button type="button" disabled={busy} onClick={()=>void saveMature(a)}>Подтвердить сохранение гипотезы</button> :
+                  <button type="button" disabled={busy} onClick={()=>setMatureConfirm(a.action_id)}>Подготовить сохранение гипотезы</button>}
+              </article>;
+            })()}
+          </section>}
+          {growthReview.metrics.mature_growth_work && <section aria-label="История действий по гипотезам роста">
+            <h4>История действий по гипотезам роста</h4>
+            <small>Запланированные владельцем уточнения потребности и последующие подтверждённые факты в течение 30 дней. Это не доказанная причина продажи, не эксперимент и не рассылка.</small>
+            {!growthReview.metrics.mature_growth_work.rows.length && <p>Пока нет записанных действий по сохранённым гипотезам.</p>}
+            {growthReview.metrics.mature_growth_work.rows.map(r=><article key={r.work_fact_id} className="timeline-row">
+              <strong>Обращение № {r.lead_id.slice(-8)}</strong><p>Разбор запланирован. {r.qualification_fact_id ? "Последующая квалификация подтверждена." : "Последующая квалификация не зафиксирована в окне."}</p>
+              <p>Последующих подтверждённых оплат: {r.captured_orders}; актуально подтверждённых заказов: {r.currently_eligible_orders}.</p>
+              <small>Гипотеза: {r.hypothesis_id}. Факт работы: {r.work_fact_id}. {r.qualification_fact_id ? "Факт квалификации: "+r.qualification_fact_id : ""}</small>
+              <button type="button" className="ghost" disabled={!leads.some(l=>l.lead_id===r.lead_id)} onClick={()=>void showLeadContext(r.lead_id)}>Открыть обращение из истории</button>
+            </article>)}
+            {growthReview.metrics.mature_growth_work.limited && <small>Показаны последние 50 действий.</small>}
+          </section>}
           <div aria-label="Фактически зафиксированные потери обращений">
             <h4>Последний этап перед потерей</h4>
             <small>Только текущие обращения со статусом «потерян» в CRM. Показан последний фактически записанный этап перед переходом, не причина отказа и не потерянные деньги. После возобновления обращения оно исключается из этой группы.</small>
@@ -1011,6 +1369,7 @@ export function CommercialSalesWorkspace({
               <span>{row.historical_capture_rate === null ? "Данных недостаточно или история неустойчива; оценки нет." : `Контрольный исторический ориентир: ${Math.round(row.historical_capture_rate * 100)}%.`}</span>
               {row.unverified_money_leads > 0 ? <small>Не подтверждено платёжной системой: {row.unverified_money_leads} обращений. Не считаем отказами.</small> : null}
             </article>)}
+            <QualificationCalibration proof={growthReview.metrics.buyer_qualification.calibration_readiness} />
             <QualificationDrafts apiBase={apiBase} apiKey={apiKey} tenantId={tenantId} businessId={businessId}
               qualification={growthReview.metrics.buyer_qualification} getJson={getJson} postJson={postJson} />
             {!growthReview.metrics.buyer_qualification.channels.length ? <p>Исторических связанных обращений пока нет.</p> : null}
@@ -1123,10 +1482,12 @@ export function CommercialSalesWorkspace({
                 {lead.channel} · {lead.sales_stage || "этап не определён"} ·
                 {" "}{lead.lifecycle_status === "archived" ? "закрыт" : "активен"}
               </button>
-              <small> Клиент: {lead.customer_id} · Диалог: {lead.conversation_id}</small>
+              <small className="commercial-lead-identity"> Клиент: {lead.customer_id} · Диалог: {lead.conversation_id}</small>
               {leadWork && lead.lifecycle_status === "active" && focusedLead === lead.lead_id ? (
-                <LeadWorkControls lead={lead} work={leadWork} apiBase={apiBase} auth={auth} postJson={postJson} readbackBlocked={!loaded || busy}
-                  onDone={() => { ++reviewGeneration.current; ++contextGeneration.current; setGrowthReview(null); setFocusedLead(""); setLeadContext(null); setLeadContextError(""); void refresh(); }} findFollowupApproval={findFollowupApproval} />
+                <LeadWorkControls key={lead.lead_id+":"+lead.updated_at_ms+":"+leadWork.business_timezone+":"+(growthSelection?.fingerprint||"")} growthSelection={growthSelection?.leadId===lead.lead_id ? growthSelection.fingerprint:null} lead={lead} work={leadWork} apiBase={apiBase} auth={auth} postJson={postJson} readbackBlocked={!loaded || busy}
+                  onDone={() => { ++reviewGeneration.current; ++contextGeneration.current; setGrowthReview(null); setGrowthSelection(null); setFocusedLead(""); setLeadContext(null); setLeadContextError(""); setNotice("Изменение подтверждено сервером."); void refresh(); }}
+                  onUncertain={() => { setNotice("Результат команды не подтверждён. Сверяем текущую карточку с сервером; повторно команду не отправляли. После чтения откройте обращение снова."); setGrowthSelection(null); setFocusedLead(""); setLeadContextError(""); void refresh(); }}
+                  findFollowupApproval={findFollowupApproval} />
               ) : null}
               {focusedLead === lead.lead_id && leadContextError ? (
                 <div className="error-box inline-error" role="alert">{leadContextError}</div>
@@ -1164,7 +1525,7 @@ export function CommercialSalesWorkspace({
             }}>Сверить счета с платёжной системой</button>
             {reconciliation ? (reconciliation.error ? <p role="alert">Сверка не выполнена: {reconciliation.error}</p>
               : reconciliation.clean ? <p role="status">Расхождений нет. Проверено счетов: {reconciliation.invoices_checked}.</p>
-              : <ul role="status">{reconciliation.drifts.map((d, i) => <li key={d.drift_key + (d.invoice_id || i)}>{DRIFT_LABELS[d.drift_key] || d.drift_key}: {money(Math.abs(d.delta_minor), orders[0]?.currency || "RUB")}</li>)}</ul>) : null}
+              : <ul role="status">{reconciliation.incomplete_order_ids?.length>0 ? <li>Незавершённых исходных счетов: {reconciliation.incomplete_order_ids.length}. Восстановите их в сохранённых заказах.</li> : null}{reconciliation.drifts.map((d, i) => <li key={d.drift_key + (d.invoice_id || i)}>{DRIFT_LABELS[d.drift_key] || d.drift_key}: {money(Math.abs(d.delta_minor), orders[0]?.currency || "RUB")}</li>)}</ul>) : null}
           </div> : null}
           <h3>Сохранённые заказы</h3>
           <p className="muted-text">Заказов: {orders.length}. Это не количество оплаченных продаж.</p>
@@ -1181,11 +1542,12 @@ export function CommercialSalesWorkspace({
               {selected?.order_id === order.order_id ? (
                 <div className="recovery-box">
                   <p><strong>Заказ:</strong> {order.order_id}</p>
-                  <p><strong>Счёт:</strong> {order.invoice_id}</p>
+                  <p><strong>{order.invoice_status==="not_created" ? "Ожидаемый счёт:" : "Счёт:"}</strong> {order.invoice_id}</p>
                   <p><strong>Предложение:</strong> {order.offering_title || order.offer_id}</p>
                   <p><strong>Учтено в Billing:</strong> {money(order.paid_minor, order.currency)}</p>
+                  {order.offering_id && order.status==="active" && ["not_created","draft"].includes(order.invoice_status) ? <button type="button" disabled={busy} onClick={()=>void recoverOfferingInvoice(order)}>Восстановить исходный счёт</button> : null}
                   <div aria-label="Доказательства коммерческого результата">
-                    <button type="button" className="ghost" disabled={busy || growthReview?.pending} onClick={() => void reviewGrowth(order.order_id)}>Проверить атрибуцию</button>
+                    <button type="button" className="ghost" disabled={busy || growthReview?.pending || (order.offering_id && ["not_created","draft"].includes(order.invoice_status))} onClick={() => void reviewGrowth(order.order_id)}>Проверить атрибуцию</button>
                     {growthReview?.orderId === order.order_id && growthReview.error ? <p role="alert">{growthReview.error}</p> : null}
                     {growthReview?.orderId === order.order_id && growthReview.attribution ? <>
                       <p>{growthReview.attribution.verified && growthReview.attribution.current_payment_eligible ? "Оплата и исполнение подтверждены" : "Полный актуальный результат не подтверждён"}.</p>
@@ -1198,7 +1560,15 @@ export function CommercialSalesWorkspace({
                       {growthReview.attribution.financial_evidence.verified_capture_minor !== null &&
                         growthReview.attribution.financial_evidence.current_eligible_minor === null
                         ? <p>Историческая сумма не подтверждает текущую пригодность оплаты; проверка возврата или статуса обязательна.</p> : null}
-                      <p>Расходы по этому обращению не подтверждены. Маржа и прибыль не рассчитаны.</p>
+                      {growthReview.attribution.owner_cost_statement ? <OwnerCostStatementPanel key={growthReview.attribution.owner_cost_statement.statement_id||growthReview.attribution.owner_cost_statement.anchor||"unknown"} statement={growthReview.attribution.owner_cost_statement} order={order} money={money} busy={busy} onConfirm={request=>saveOrderCosts(order,growthReview.attribution.owner_cost_statement,request)}/> : <p>Расходы по этому обращению не подтверждены. Маржа и прибыль не рассчитаны.</p>}
+                      {growthReview.attribution.conversion_export.first_party_candidate ? <div className="conversion-readiness" aria-label="Готовность подтверждённой конверсии">
+                        <p>{growthReview.attribution.conversion_export.first_party_candidate.status === "verified_first_party"
+                          ? "Внутренний результат подтверждён: кандидат на передачу, без разрешения отправки."
+                          : "Внутренний результат пока не готов к передаче."}</p>
+                        {growthReview.attribution.conversion_export.first_party_candidate.blockers.length ? <ul>{growthReview.attribution.conversion_export.first_party_candidate.blockers.map(reason => <li key={reason}>{({missing_interaction:"Не подтверждено исходное обращение",missing_customer:"Не подтверждён клиент",missing_conversion:"Не подтверждён заказ",missing_payment:"Нет подтверждённой оплаты",missing_outcome:"Нет подтверждённого исполнения",payment_not_currently_eligible:"Актуальность оплаты не подтверждена",outcome_not_verified:"Итог не подтверждён"})[reason]}</li>)}</ul> : <p>Ключ результата: <code>{growthReview.attribution.conversion_export.first_party_candidate.dedup_key}</code></p>}
+                        <p>Отдельное согласие на передачу рекламной системе и рекламный идентификатор не подтверждены. Подключение рекламного кабинета само по себе не даёт разрешения; транспорт конверсий в доступных коннекторах отсутствует.</p>
+                        <details><summary>Доступность передачи по площадкам</summary><p>Конкретный рекламный аккаунт для получения конверсий не верифицирован.</p><ul>{growthReview.attribution.conversion_export.destination.provider_contracts.map(provider => <li key={provider.provider}>{provider.provider}: {provider.connector_status === "implemented" ? "коннектор реализован" : "коннектор не реализован"}; передача конверсий не поддерживается.</li>)}</ul></details>
+                      </div> : null}
                       <p>Конверсия не отправлена в рекламный кабинет: нет проверенного рекламного идентификатора, согласия на передачу и настроенного получателя.</p>
                       <p>Уровень доказательства: {growthReview.attribution.causality_level === "correlated" ? "корреляция, не причинная связь" : growthReview.attribution.causality_level}.</p>
                       <p>Недостающие звенья: {growthReview.attribution.missing_chain.join(", ") || "нет"}.</p>

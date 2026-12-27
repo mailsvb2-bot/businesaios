@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -44,9 +43,6 @@ class GigaChatClient(LLMClient):
             usage=_extract_usage(raw),
             raw=(raw if isinstance(raw, dict) else None),
         )
-
-    async def generate(self, req: LLMRequest) -> LLMResponse:
-        return await asyncio.to_thread(self.generate_sync, req)
 
 
 def _extract_text(raw: dict[str, Any]) -> str:

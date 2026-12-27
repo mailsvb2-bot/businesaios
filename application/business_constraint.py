@@ -194,21 +194,12 @@ class BusinessConstraintRegistry:
                 business_id=business_id,
                 constraint_id=constraint_id,
             )
-        try:
-            current = self._projector.get(tenant_id=tenant_id, business_id=business_id, constraint_id=constraint_id)
-        except LookupError:
-            current = None
-        if current is not None and self._payload(current) != payload:
-            raise ValueError("business constraint already exists with different identity metadata")
-        self._writer.append_initial_or_repair(
-            existing=current is not None,
-            tenant_id=tenant_id, business_id=business_id, entity_id=constraint_id,
-            operation="create", idempotency_key=idempotency_key, fact_type=CONSTRAINT_CREATED,
-            payload=payload, occurred_at_ms=when, event_metadata=event_metadata,
+        return self._writer.record_initial_entity(
+            read=lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, constraint_id=constraint_id),
+            missing=LookupError, immutable_payload=self._payload, mismatch="business constraint already exists with different identity metadata",
+            tenant_id=tenant_id, business_id=business_id, entity_id=constraint_id, operation="create",
+            idempotency_key=idempotency_key, fact_type=CONSTRAINT_CREATED, payload=payload, occurred_at_ms=when, event_metadata=event_metadata,
         )
-        if current is not None:
-            return current
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, constraint_id=constraint_id)
 
     def update(
         self,
@@ -253,20 +244,12 @@ class BusinessConstraintRegistry:
         if current.lifecycle_status is ConstraintLifecycleStatus.ARCHIVED:
             raise ValueError("archived business constraint cannot be updated")
         payload = self._payload(candidate)
-        if payload == self._payload(current):
-            self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=constraint_id,
-                operation="update", idempotency_key=idempotency_key, fact_type=CONSTRAINT_UPDATED,
-                payload=payload, event_metadata=event_metadata,
-            )
-            return current
-        self._writer.append_transition_once(
-            tenant_id=tenant_id, business_id=business_id, entity_id=constraint_id,
-            expected_state_token=self._state_token(current), operation="update",
-            idempotency_key=idempotency_key, fact_type=CONSTRAINT_UPDATED, payload=payload, occurred_at_ms=when,
-            event_metadata=event_metadata,
+        return self._writer.transition_entity(
+            current=current, read=lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, constraint_id=constraint_id),
+            replay=payload == self._payload(current), transition=lambda: (self._state_token(current), when),
+            tenant_id=tenant_id, business_id=business_id, entity_id=constraint_id, operation="update",
+            idempotency_key=idempotency_key, fact_type=CONSTRAINT_UPDATED, payload=payload, event_metadata=event_metadata,
         )
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, constraint_id=constraint_id)
 
     def archive(
         self,
@@ -278,23 +261,15 @@ class BusinessConstraintRegistry:
         occurred_at_ms: int | None = None,
         event_metadata: dict[str, object] | None = None,
     ) -> BusinessConstraint:
-        current = self._projector.get(tenant_id=tenant_id, business_id=business_id, constraint_id=constraint_id)
-        if current.lifecycle_status is ConstraintLifecycleStatus.ARCHIVED:
-            self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=constraint_id,
-                operation="archive", idempotency_key=idempotency_key, fact_type=CONSTRAINT_ARCHIVED,
-                payload={"schema_version": BUSINESS_CONSTRAINT_SCHEMA_VERSION}, event_metadata=event_metadata,
-            )
-            return current
-        when = max(current.updated_at_ms, self._time(occurred_at_ms))
-        self._writer.append_transition_once(
-            tenant_id=tenant_id, business_id=business_id, entity_id=constraint_id,
-            expected_state_token=self._state_token(current), operation="archive",
-            idempotency_key=idempotency_key, fact_type=CONSTRAINT_ARCHIVED,
-            payload={"schema_version": BUSINESS_CONSTRAINT_SCHEMA_VERSION}, occurred_at_ms=when,
+        read = lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, constraint_id=constraint_id)  # noqa: E731
+        current = read()
+        return self._writer.transition_entity(
+            current=current, read=read, replay=current.lifecycle_status is ConstraintLifecycleStatus.ARCHIVED,
+            transition=lambda: (self._state_token(current), max(current.updated_at_ms, self._time(occurred_at_ms))),
+            tenant_id=tenant_id, business_id=business_id, entity_id=constraint_id, operation="archive",
+            idempotency_key=idempotency_key, fact_type=CONSTRAINT_ARCHIVED, payload={"schema_version": BUSINESS_CONSTRAINT_SCHEMA_VERSION},
             event_metadata=event_metadata,
         )
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, constraint_id=constraint_id)
 
     def get(self, *, tenant_id: str, business_id: str, constraint_id: str) -> BusinessConstraint:
         return self._projector.get(tenant_id=tenant_id, business_id=business_id, constraint_id=constraint_id)

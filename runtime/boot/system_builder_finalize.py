@@ -2,14 +2,13 @@ from __future__ import annotations
 
 from bootstrap.finalize_runtime_args import FinalizeRuntimeArgs
 from runtime.platform.app_paths import runtime_data_dir
-from runtime.platform.config.env_flags import env_path
+from runtime.platform.config.env_flags import env_bool, env_path
 
 CANON_BOOT_WIRING_ONLY = True
 
 def finalize_runtime_system(*, args: FinalizeRuntimeArgs):
     from bootstrap.world_model_self_check import run_world_model_self_check
     from runtime.boot.boot_core_assembly import build_core_assembly
-    from runtime.boot.boot_ml_job import build_ml_job
     from runtime.boot.core_assembly_args import CoreAssemblyArgs
     from runtime.boot.web.runtime_web_attach import attach_runtime_web_bundle
     from runtime.platform.outbox.delivery_state import open_delivery_state
@@ -43,17 +42,20 @@ def finalize_runtime_system(*, args: FinalizeRuntimeArgs):
         api_security_owner_bundle=getattr(args.runtime_infra, "api_security_owner_bundle", None),
     )
 
-    from demand_os.demand_os_boot import build_runtime_demand_os
-    from runtime.platform.config.env_flags import env_bool
+    if args.explicit_command_only:
+        return asm.core, asm.executor, args.runtime_infra.payment_outbox, args.stack, None
+    if env_bool('BAI_DEMAND_OS_ENABLED', False):
+        from demand_os.demand_os_boot import build_runtime_demand_os
 
-    if not args.explicit_command_only and env_bool('BAI_DEMAND_OS_ENABLED', False):
         asm.executor.demand_os = build_runtime_demand_os(
             core=asm.core, executor=asm.executor, event_store=args.event_store,
             tenant_id=args.event_log.tenant_id,
             state_snapshot_store=asm.world_model.state_snapshot_store,
         )
 
-    learning_job = None if args.explicit_command_only else build_ml_job(
+    from runtime.boot.boot_ml_job import build_ml_job
+
+    learning_job = build_ml_job(
         event_store=args.event_store,
         core=asm.core,
         executor=asm.executor,

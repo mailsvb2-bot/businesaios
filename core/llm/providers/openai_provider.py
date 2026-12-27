@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -66,15 +65,6 @@ class OpenAICompatClient(LLMClient):
         payload = self._payload_for(req)
         timeout_s = int(max(3.0, float(req.timeout_s)))
         data = self._cfg.transport(self._cfg.base_url, self._cfg.api_key, payload, timeout_s)
-        return self._response_from(data)
-
-    async def generate(self, req: LLMRequest) -> LLMResponse:
-        if self._cfg.transport is None:
-            raise RuntimeError("llm_transport_missing")
-
-        payload = self._payload_for(req)
-        timeout_s = int(max(3.0, float(req.timeout_s)))
-        data = await asyncio.to_thread(self._cfg.transport, self._cfg.base_url, self._cfg.api_key, payload, timeout_s)
         return self._response_from(data)
 
 

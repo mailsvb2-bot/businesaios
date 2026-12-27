@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
+from urllib.parse import quote, urlencode
 
 from application.campaign.projector import CAMPAIGN_ARCHIVED, CAMPAIGN_CREATED, CAMPAIGN_UPDATED, CampaignProjector
 from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms
@@ -8,6 +10,13 @@ from contracts.campaign import Campaign, CampaignLifecycleStatus
 from reliability.idempotency_contract import IdempotencyStore
 
 CANON_CAMPAIGN_LIFECYCLE_OWNER = True
+
+def event_advertising_destination(tenant_id: str, business_id: str, state: Any, *, webinar_available: bool = True) -> str | None:
+    """Canonical read-only, scope-derived public destination; never publication authority."""
+    if not state.is_published or not webinar_available:
+        return None
+    path = "/public-site/events/" + "/".join(quote(part, safe="") for part in (tenant_id, business_id, state.event_id))
+    return path + "?" + urlencode({"source": "ads", "campaign_ref": f"event:{state.event_id}"})
 
 
 class CampaignRegistry:
@@ -21,23 +30,12 @@ class CampaignRegistry:
 
     @staticmethod
     def _payload(campaign: Campaign) -> dict[str, object]:
-        return {
-            "channel_key": campaign.channel_key,
-            "objective_key": campaign.objective_key,
-            "budget_minor": campaign.budget_minor,
-            "currency": campaign.currency,
-        }
+        return {key: getattr(campaign, key) for key in ("channel_key", "objective_key", "budget_minor", "currency")}
 
     @staticmethod
     def _state_token(campaign: Campaign) -> str:
-        return "|".join((
-            campaign.lifecycle_status.value,
-            str(campaign.updated_at_ms),
-            campaign.channel_key or "",
-            campaign.objective_key or "",
-            "" if campaign.budget_minor is None else str(campaign.budget_minor),
-            campaign.currency or "",
-        ))
+        fields = ("" if value is None else str(value) for value in CampaignRegistry._payload(campaign).values())
+        return "|".join((campaign.lifecycle_status.value, str(campaign.updated_at_ms), *fields))
 
     def create(
         self,
@@ -65,28 +63,10 @@ class CampaignRegistry:
             created_at_ms=when,
             updated_at_ms=when,
         )
-        payload = self._payload(candidate)
-        try:
-            current = self._projector.get(tenant_id=tenant_id, business_id=business_id, campaign_id=campaign_id)
-        except LookupError:
-            current = None
-        if current is not None and self._payload(current) != payload:
-            raise ValueError("campaign already exists with different identity metadata")
-        self._writer.append_initial_or_repair(
-            existing=current is not None,
-            tenant_id=tenant_id,
-            business_id=business_id,
-            entity_id=campaign_id,
-            operation="create",
-            idempotency_key=idempotency_key,
-            fact_type=CAMPAIGN_CREATED,
-            payload=payload,
-            occurred_at_ms=when,
-            event_metadata=event_metadata,
-        )
-        if current is not None:
-            return current
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, campaign_id=campaign_id)
+        return self._writer.record_initial_entity(read=lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, campaign_id=campaign_id), missing=LookupError,
+            immutable_payload=self._payload, mismatch="campaign already exists with different identity metadata", payload=self._payload(candidate), occurred_at_ms=when,
+            tenant_id=tenant_id, business_id=business_id, entity_id=campaign_id, operation="create", idempotency_key=idempotency_key,
+            fact_type=CAMPAIGN_CREATED, event_metadata=event_metadata)
 
     def update(
         self,
@@ -106,47 +86,18 @@ class CampaignRegistry:
         if current.lifecycle_status is CampaignLifecycleStatus.ARCHIVED:
             raise ValueError("archived campaign cannot be updated")
         when = max(current.updated_at_ms, self._time(occurred_at_ms))
-        candidate = Campaign(
-            campaign_id=current.campaign_id,
-            tenant_id=current.tenant_id,
-            business_id=current.business_id,
-            channel_key=current.channel_key if channel_key is None else channel_key,
-            objective_key=current.objective_key if objective_key is None else objective_key,
-            budget_minor=current.budget_minor if budget_minor is None else budget_minor,
-            currency=current.currency if currency is None else currency,
-            created_at_ms=current.created_at_ms,
-            updated_at_ms=when,
-        )
+        candidate = replace(current, updated_at_ms=when,
+            **{key: value for key, value in (("channel_key", channel_key), ("objective_key", objective_key),
+                ("budget_minor", budget_minor), ("currency", currency)) if value is not None})
         if current.channel_key is not None and candidate.channel_key != current.channel_key:
             raise ValueError("campaign channel cannot be rewritten")
         if current.currency is not None and candidate.currency != current.currency:
             raise ValueError("campaign currency cannot be rewritten")
         payload = self._payload(candidate)
-        if payload == self._payload(current):
-            self._writer.repair_existing(
-                tenant_id=tenant_id,
-                business_id=business_id,
-                entity_id=campaign_id,
-                operation="update",
-                idempotency_key=idempotency_key,
-                fact_type=CAMPAIGN_UPDATED,
-                payload=payload,
-                event_metadata=event_metadata,
-            )
-            return current
-        self._writer.append_transition_once(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            entity_id=campaign_id,
-            expected_state_token=self._state_token(current),
-            operation="update",
-            idempotency_key=idempotency_key,
-            fact_type=CAMPAIGN_UPDATED,
-            payload=payload,
-            occurred_at_ms=when,
-            event_metadata=event_metadata,
-        )
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, campaign_id=campaign_id)
+        return self._writer.transition_entity(current=current, read=lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, campaign_id=campaign_id),
+            replay=payload == self._payload(current), transition=lambda: (self._state_token(current), when),
+            tenant_id=tenant_id, business_id=business_id, entity_id=campaign_id, operation="update", idempotency_key=idempotency_key,
+            fact_type=CAMPAIGN_UPDATED, payload=payload, event_metadata=event_metadata)
 
     def archive(
         self,
@@ -159,32 +110,10 @@ class CampaignRegistry:
         event_metadata: dict[str, object] | None = None,
     ) -> Campaign:
         current = self._projector.get(tenant_id=tenant_id, business_id=business_id, campaign_id=campaign_id)
-        if current.lifecycle_status is CampaignLifecycleStatus.ARCHIVED:
-            self._writer.repair_existing(
-                tenant_id=tenant_id,
-                business_id=business_id,
-                entity_id=campaign_id,
-                operation="archive",
-                idempotency_key=idempotency_key,
-                fact_type=CAMPAIGN_ARCHIVED,
-                payload={},
-                event_metadata=event_metadata,
-            )
-            return current
-        when = max(current.updated_at_ms, self._time(occurred_at_ms))
-        self._writer.append_transition_once(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            entity_id=campaign_id,
-            expected_state_token=self._state_token(current),
-            operation="archive",
-            idempotency_key=idempotency_key,
-            fact_type=CAMPAIGN_ARCHIVED,
-            payload={},
-            occurred_at_ms=when,
-            event_metadata=event_metadata,
-        )
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, campaign_id=campaign_id)
+        return self._writer.transition_entity(current=current, read=lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, campaign_id=campaign_id),
+            replay=current.lifecycle_status is CampaignLifecycleStatus.ARCHIVED, transition=lambda: (self._state_token(current), max(current.updated_at_ms, self._time(occurred_at_ms))),
+            tenant_id=tenant_id, business_id=business_id, entity_id=campaign_id, operation="archive", idempotency_key=idempotency_key,
+            fact_type=CAMPAIGN_ARCHIVED, payload={}, event_metadata=event_metadata)
 
     def get(self, *, tenant_id: str, business_id: str, campaign_id: str) -> Campaign:
         return self._projector.get(tenant_id=tenant_id, business_id=business_id, campaign_id=campaign_id)

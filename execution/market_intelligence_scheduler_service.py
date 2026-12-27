@@ -9,6 +9,7 @@ from execution.market_intelligence_orchestration import MarketIntelligenceOrches
 from execution.market_intelligence_provider_matrix import ACTION_TO_FAMILY
 from execution.market_intelligence_schedule_lease import PersistentMarketIntelligenceScheduleLeaseStore
 from execution.market_intelligence_scheduler_coordination import MarketIntelligenceSchedulerCoordination
+from execution.market_intelligence_tenancy_scope import MarketIntelligenceTenancyScope
 from reliability.distributed_lock import DistributedLock
 from reliability.leader_election import LeaderElection
 
@@ -41,7 +42,10 @@ class MarketIntelligenceSchedulerService:
     def register_schedule(self, *, name: str, schedule: SyncSchedule) -> None:
         self.orchestration.register(name, schedule)
 
-    def run_due(self, *, tenant_id: str = 'default', active_campaign_tags: tuple[str, ...] = ()) -> tuple[dict[str, Any], ...]:
+    def run_due(self, *, tenant_id: str = 'default', active_campaign_tags: tuple[str, ...] = (), tenancy_scope: MarketIntelligenceTenancyScope | None = None) -> tuple[dict[str, Any], ...]:
+        if tenancy_scope is not None and tenancy_scope.tenant_id != tenant_id:
+            raise ValueError("tenant scope mismatch")
+        business = tenancy_scope.business_id if tenancy_scope is not None else None
         results: list[dict[str, Any]] = []
         leadership = self.coordination.campaign_or_heartbeat(tenant_id=tenant_id) if self.coordination is not None else None
         if leadership is not None and not leadership.is_leader:
@@ -52,9 +56,14 @@ class MarketIntelligenceSchedulerService:
                 'tenant_id': tenant_id,
                 'owner_id': self.owner_id,
             },)
-        for run in self.orchestration.due_runs(active_campaign_tags=active_campaign_tags, tenant_id=tenant_id):
-            lease_key = f"{tenant_id}:{run['name']}"
-            distributed_lease = self.coordination.acquire_schedule_lease(tenant_id=tenant_id, schedule_name=str(run['name'])) if self.coordination is not None else None
+        for run in self.orchestration.due_runs(active_campaign_tags=active_campaign_tags, tenant_id=tenant_id, business_id=business):
+            metadata = run["metadata"]
+            if metadata.get("business_id") != business or metadata.get("tenant_id", tenant_id) != tenant_id or (business and metadata.get("tenant_id") != tenant_id):
+                results.append({"ok": False, "executed": False, "code": "schedule_scope_mismatch", "schedule_name": run["name"]})
+                continue
+            schedule_name = self.orchestration._schedule_key(str(run["name"]), tenant_id, business) if business else str(run["name"])
+            lease_key = f"{tenant_id}:{schedule_name}"
+            distributed_lease = self.coordination.acquire_schedule_lease(tenant_id=tenant_id, schedule_name=schedule_name) if self.coordination is not None else None
             acquired = distributed_lease is not None
             # Never fall back to local lease when a distributed coordinator exists.
             if not acquired and self.coordination is None:
@@ -79,9 +88,9 @@ class MarketIntelligenceSchedulerService:
                     region=run.get('region'),
                     locale=run.get('locale'),
                     limit=int(run.get('limit') or 25),
-                    metadata={**dict(run.get('metadata') or {}), 'schedule_occurrence': str(run['occurrence'])},
+                    metadata={**{k: v for k, v in metadata.items() if not (business and k == 'tenant_id')}, 'schedule_occurrence': str(run['occurrence'])},
                 )
-                result = self.loop.run(request)
+                result = self.loop.run(request, tenancy_scope=tenancy_scope)
                 result = dict(result)
                 result['schedule_name'] = run['name']
                 result['scheduler_leadership'] = {
@@ -89,7 +98,7 @@ class MarketIntelligenceSchedulerService:
                     'fencing_token': (leadership.fencing_token if leadership is not None else None),
                 }
                 results.append(result)
-                self.orchestration.mark_run(str(run['name']), tenant_id=tenant_id)
+                self.orchestration.mark_run(str(run['name']), tenant_id=tenant_id, business_id=business)
             finally:
                 if self.coordination is not None:
                     self.coordination.release_schedule_lease(lease=distributed_lease)

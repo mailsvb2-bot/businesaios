@@ -745,7 +745,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     return { ...row, can_request_write: canRequest, missing_live_credentials: missing, status: canRequest ? "ready_for_approval" : !row.connected ? "connect_provider_first" : missing.length ? "live_credentials_missing" : row.approval_required !== true ? "approval_not_required" : "write_not_ready" };
   });
   const readyOperationProviders = operationProviders.filter((row) => row.can_request_write);
-  const activeOperationProvider = readyOperationProviders.find((row) => row.provider_key === operationProviderKey) || readyOperationProviders[0] || null;
+  const activeOperationProvider = operationProviderKey ? readyOperationProviders.find((row) => row.provider_key === operationProviderKey) || null : operationOrigin ? null : readyOperationProviders[0] || null;
   const operationRecipientCopy = recipientFieldCopy(activeOperationProvider?.provider_key);
   const pendingApprovals = Array.isArray(operations.approvals) ? operations.approvals : [];
   const serverResumeCandidates = Array.isArray(operations.resumeCandidates) ? operations.resumeCandidates : [];
@@ -790,6 +790,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     }
     setOperationProviderKey(provider.provider_key);
     setOperationRecipient(String(identity.external_subject || ""));
+    setOperationWhatsappOptIn(false); setOperationWhatsappWindow(false);
     setOperationSubject("");
     setOperationDraftKey(crypto.randomUUID());
     setOperationError("");
@@ -1313,20 +1314,18 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     if (!goalResult?.run_id || !step?.decision_id || !step?.action_id) throw new Error("decision_draft_identity_missing");
     const draft = await postJson(decisionDraftUrl, { run_id: goalResult.run_id, decision_id: step.decision_id, action_id: step.action_id }, authHeaders);
     const suggestedProvider = readyOperationProviders.find((row) => row.provider_key === draft.suggested_provider_key) || null;
-    const customerMatches = (selectedCustomer?.identities || []).map((identity) => ({ identity, provider: readyIdentityProvider(identity) })).filter((item) => item.provider);
-    const customerMatch = customerMatches.length === 1 ? customerMatches[0] : null;
-    const provider = suggestedProvider || customerMatch?.provider || readyOperationProviders[0] || null;
-    const recipient = suggestedProvider && draft.recipient ? String(draft.recipient) : String(customerMatch?.identity?.external_subject || "");
-    setOperationProviderKey(provider?.provider_key || "");
+    const recipient = suggestedProvider && draft.recipient ? String(draft.recipient) : "";
+    setOperationProviderKey(suggestedProvider?.provider_key || "");
     setOperationRecipient(recipient);
-    setOperationSubject(provider?.provider_key === "email_connector" ? String(draft.subject || "") : "");
+    setOperationWhatsappOptIn(false); setOperationWhatsappWindow(false);
+    setOperationSubject(suggestedProvider?.provider_key === "email_connector" ? String(draft.subject || "") : "");
     setOperationText(String(draft.text || ""));
     setOperationOrigin(draft);
     setOperationDraftKey(crypto.randomUUID());
     setOperationError(recipient ? "" : "Черновик DecisionCore перенесён. Перед подготовкой выберите клиента или укажите получателя — " + PUBLIC_BRAND + " не подставляет неизвестный адресат.");
     revealSection("business-operations-title");
     return draft;
-  }, [apiKey, authHeaders, decisionDraftUrl, operationQueueStale, pendingProgramLesson, readyOperationProviders, selectedCustomer]);
+  }, [apiKey, authHeaders, decisionDraftUrl, operationQueueStale, pendingProgramLesson, readyOperationProviders]);
 
   const prepareProgramLesson = async ({ programId, enrollmentId, lessonPosition, channel }) => {
     if (!apiKey) throw new Error("owner_session_required");
@@ -1349,6 +1348,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     }
     setOperationProviderKey(provider.provider_key);
     setOperationRecipient(plan.recipient);
+    setOperationWhatsappOptIn(false); setOperationWhatsappWindow(false);
     setOperationSubject(provider.provider_key === "email_connector" ? "Материал программы" : "");
     setOperationText(plan.text);
     setOperationOrigin(null);
@@ -1802,12 +1802,12 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
             {readyOperationProviders.length ? (
               <>
                 {pendingProgramLesson ? <div className="recovery-box"><strong>Защищённый черновик урока</strong><small>Получатель и материал связаны сервером. Для другого сообщения сначала отмените этот черновик.</small><button type="button" className="ghost small" disabled={operationQueueStale || Boolean(operationBusy)} onClick={() => { setPendingProgramLesson(null); setOperationText(""); setOperationRecipient(""); setOperationSubject(""); setOperationDraftKey(crypto.randomUUID()); }}>Отменить черновик урока</button></div> : null}
-                <label>Канал<select aria-label="Канал для действия" disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={activeOperationProvider?.provider_key || ""} onChange={(event) => { setOperationProviderKey(event.target.value); setOperationRecipient(""); setOperationSubject(""); setOperationWhatsappOptIn(false); setOperationWhatsappWindow(false); setOperationDraftKey(crypto.randomUUID()); }}>{readyOperationProviders.map((item) => <option value={item.provider_key} key={item.provider_key}>{item.title}</option>)}</select></label>
-                <label>{operationRecipientCopy.label}<input disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={operationRecipient} onChange={(event) => { setOperationRecipient(event.target.value); setOperationDraftKey(crypto.randomUUID()); }} placeholder={operationRecipientCopy.placeholder} /></label>
+                <label>Канал<select aria-label="Канал для действия" disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={activeOperationProvider?.provider_key || ""} onChange={(event) => { setOperationProviderKey(event.target.value); setOperationRecipient(""); setOperationSubject(""); setOperationWhatsappOptIn(false); setOperationWhatsappWindow(false); setOperationDraftKey(crypto.randomUUID()); }}>{!activeOperationProvider ? <option value="" disabled>Выберите готовый канал</option> : null}{readyOperationProviders.map((item) => <option value={item.provider_key} key={item.provider_key}>{item.title}</option>)}</select></label>
+                <label>{operationRecipientCopy.label}<input disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={operationRecipient} onChange={(event) => { if (activeOperationProvider) setOperationProviderKey(activeOperationProvider.provider_key); setOperationRecipient(event.target.value); setOperationWhatsappOptIn(false); setOperationWhatsappWindow(false); setOperationDraftKey(crypto.randomUUID()); }} placeholder={operationRecipientCopy.placeholder} /></label>
                 {activeOperationProvider?.provider_key === "email_connector" ? <label>Тема<input disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={operationSubject} onChange={(event) => { setOperationSubject(event.target.value); setOperationDraftKey(crypto.randomUUID()); }} placeholder="Тема письма" /></label> : null}
                 {activeOperationProvider?.provider_key === "whatsapp_cloud" ? <div className="recovery-box"><strong>Условия WhatsApp plain-text</strong><label><input type="checkbox" disabled={operationQueueStale} checked={operationWhatsappOptIn} onChange={(event) => { setOperationWhatsappOptIn(event.target.checked); if (!pendingProgramLesson) setOperationDraftKey(crypto.randomUUID()); }} /> Получатель дал согласие на сообщения</label><label><input type="checkbox" disabled={operationQueueStale} checked={operationWhatsappWindow} onChange={(event) => { setOperationWhatsappWindow(event.target.checked); if (!pendingProgramLesson) setOperationDraftKey(crypto.randomUUID()); }} /> Диалог находится в допустимом 24-часовом customer-service window</label><small className="helper-text">Подтверждения войдут в approval fingerprint и не отправляются в Meta API. Template messages в этом контуре не включены.</small></div> : null}
                 <label>Сообщение<textarea disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={operationText} onChange={(event) => { setOperationText(event.target.value); setOperationDraftKey(crypto.randomUUID()); }} placeholder={"Что " + PUBLIC_BRAND + " должен подготовить для отправки"} /></label>
-                <button type="button" className="primary" disabled={Boolean(operationBusy) || operationQueueStale} onClick={prepareMessage}>{operationBusy === "message_send" ? "Готовим…" : "Подготовить к отправке"}</button>
+                <button type="button" className="primary" disabled={Boolean(operationBusy) || operationQueueStale || !activeOperationProvider} onClick={prepareMessage}>{operationBusy === "message_send" ? "Готовим…" : "Подготовить к отправке"}</button>
                 <small className="helper-text">Это только создаёт действие для проверки. Нажатие этой кнопки само по себе ничего внешнему получателю не отправляет.</small>
               </>
             ) : <div className="recovery-box"><p>Сначала завершите подключение канала. Форма станет доступна только когда {PUBLIC_BRAND} видит готовый путь внешнего действия.</p></div>}
@@ -1867,7 +1867,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       <div className="route-group" data-route="ads" style={routeStyle("ads")}>
       <AdvertisingStudioWorkspace key={`ads:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} postJson={postJson} getJson={getJson} />
 
-      <AcquisitionPlanner enabled={Boolean(apiKey)} key={`acquisition:${data.tenant_id}:${data.business_id}`} marketObservation={{tenantId:data.tenant_id,businessId:data.business_id,sessionKey:apiKey,load:()=>getJson(`${baseApi}/business-workspace/acquisition/market-observations`,authHeaders)}} onEvaluate={(payload) => postJson(acquisitionUrl, payload, authHeaders)}
+      <AcquisitionPlanner enabled={Boolean(apiKey)} key={`acquisition:${data.tenant_id}:${data.business_id}`} eventLandings={{tenantId:data.tenant_id,businessId:data.business_id,sessionKey:apiKey,load:()=>getJson(`${baseApi}/business-workspace/event-landings`,authHeaders)}} marketObservation={{tenantId:data.tenant_id,businessId:data.business_id,sessionKey:apiKey,load:()=>getJson(`${baseApi}/business-workspace/acquisition/market-observations`,authHeaders)}} onEvaluate={(payload) => postJson(acquisitionUrl, payload, authHeaders)}
         onLaunch={(payload) => postJson(`${acquisitionUrl}/launch`, payload, authHeaders)}
         onExecute={(body, key) => postJson(actionExecuteUrl, body, { ...authHeaders, "X-Idempotency-Key": key, "X-Action-ID": key })}
         loadBudget={() => getJson(`${baseApi}/business-workspace/ads/budget`, authHeaders)}

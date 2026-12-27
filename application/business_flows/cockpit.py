@@ -310,7 +310,7 @@ def customers(slots: list[Any], archived: set[str] = frozenset(), query: str = "
         if cid and cid not in archived and q in cid:
             counts.setdefault(cid, 0)
     for lead in (getattr(sales, "leads", None) or {}).values():
-        cid = getattr(lead, "customer_id", "")
+        cid = ct.lead_customer_key(lead)
         if cid and cid not in archived and q in cid:
             counts.setdefault(cid, 0)
     return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))

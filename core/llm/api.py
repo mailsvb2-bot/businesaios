@@ -2,19 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any
-
 from config.llm_provider_policy import DEFAULT_LLM_PROVIDER_POLICY, LLMProviderPolicy
 
 from .contracts import LLMClient
 from .providers.anthropic import AnthropicClient, AnthropicTransport, build_anthropic
 from .providers.gigachat import GigaChatClient, GigaChatTransport, build_gigachat
 from .providers.mock import MockLLMClient
-from .providers.openai_provider import OpenAICompatClient, OpenAICompatConfig
+from .providers.openai_provider import OpenAICompatClient, OpenAICompatConfig, OpenAICompatTransport
 from .providers.yandexgpt import YandexGPTClient, YandexGPTTransport, build_yandexgpt
-
-OpenAICompatTransport = Callable[[str, str, dict[str, Any], int], dict[str, Any]]
 
 
 def build_openai_compat(*, base_url: str, api_key: str, default_model: str | None = None, transport: OpenAICompatTransport | None = None, policy: LLMProviderPolicy = DEFAULT_LLM_PROVIDER_POLICY) -> LLMClient:

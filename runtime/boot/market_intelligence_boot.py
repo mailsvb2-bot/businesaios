@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from contracts.platforms.market_intelligence_provider_catalog import public_market_profile
 from execution.market_intelligence_loop import MarketIntelligenceLoop
 from execution.market_intelligence_orchestration import MarketIntelligenceOrchestration, SyncSchedule
 from execution.market_intelligence_scheduler_service import MarketIntelligenceSchedulerService
@@ -118,7 +119,7 @@ def build_public_market_read_loop(*, evidence_store: EvidenceStore) -> MarketInt
     router = MarketIntelligenceEffectorRouter()
 
     def execute(action: str, payload: Mapping[str, Any]) -> Mapping[str, Any]:
-        if action != "sync_content_publications" or payload.get("provider") != "github_open_products":
+        if action != "sync_content_publications" or not public_market_profile(payload.get("provider")):
             raise ValueError("public_market_source_not_allowed")
         receipt = router.build(action_type=action).execute({"payload": payload})
         return {**dict(receipt.payload.get("connector_payload") or {}),

@@ -58,6 +58,15 @@ def verified_primary_telegram_actor(tenant_id: str, actor_id: str) -> bool:
                 scope == (tenant_id, "telegram", actor_id, scope[3], actor_id, _execution_owner(), "primary"))
 
 
+def verified_native_inbound_coordinates(tenant_id: str, channel: str, user_id: str):
+    """Read the actual native transport coordinates within the verified execution owner."""
+    scope = _VERIFIED_INGRESS.get()
+    if (scope and scope[:3] == (tenant_id, channel, user_id) and scope[5] == _execution_owner()
+            and isinstance(scope[3], str) and scope[3] and scope[4]):
+        return scope[3], scope[4]
+    return None
+
+
 def _proof_mac(proof: Mapping[str, Any], secret: bytes) -> str:
     material = json.dumps([proof.get(field) for field in _PROOF_FIELDS],
                           separators=(",", ":"), ensure_ascii=False).encode()

@@ -412,27 +412,36 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
         return result(False, "lead_work_disabled")
     if not business_id or not lead_idempotency_path:
         return result(False, "business_scope_required")
-    if getattr(env.decision, "policy_id", "") == "authenticated-api-command@v1":
-        from application.decisioning.authenticated_command import durable_experiment_owner
-        from contracts.action_budget import crm_owner_work_coordinates
-        coords = crm_owner_work_coordinates("sales_pipeline@v1", body)
-        if coords is None or not durable_experiment_owner(event_store, tenant_id, business_id, actor):
-            return result(False, op + "_owner_required")
-        if op == "crm_note" and owner_note_text(coords["note"]) is None:
-            return result(False, "crm_note_sensitive_or_invalid")
-    members = set(crm_assignable_members(event_store, tenant_id, business_id)) | {actor}
+    from contextlib import nullcontext
+
+    from application.business_flows.sales_ai import authorization_serialization
+    from application.decisioning.authenticated_command import durable_experiment_owner
+    from application.organization.registry import business_timezone
+    from contracts.action_budget import crm_owner_work_coordinates
+
+    signed = getattr(env.decision, "policy_id", "") == "authenticated-api-command@v1"
+    if signed and not callable(getattr(event_store, "serialized_effect", None)):
+        return result(False, op + "_owner_required")
     try:
-        lead_id, change = parse_lead_work(op, arg, actor=actor, members=members)
-        registry = LeadRegistry(event_store=event_store, idempotency_store=JsonlIdempotencyStore(Path(lead_idempotency_path)))
-        lead = registry.record_work(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id, actor_id=actor,
-                                    idempotency_key=f"lead-work:{env.decision.decision_id}",
-                                    event_metadata={"decision_id": str(env.decision.decision_id)}, **change)
+        with authorization_serialization(event_store, tenant_id, shared=True) if signed else nullcontext():
+            if signed:
+                coords = crm_owner_work_coordinates("sales_pipeline@v1", body)
+                if coords is None or not durable_experiment_owner(event_store, tenant_id, business_id, actor):
+                    raise ValueError(op + "_owner_required")
+                if op == "crm_note" and owner_note_text(coords["note"]) is None:
+                    raise ValueError("crm_note_sensitive_or_invalid")
+            members = set(crm_assignable_members(event_store, tenant_id, business_id)) | {actor}
+            lead_id, change = parse_lead_work(op, arg, actor=actor, members=members, tz=business_timezone(event_store, tenant_id=tenant_id, business_id=business_id) if op == "crm_next" else None)
+            registry = LeadRegistry(event_store=event_store, idempotency_store=JsonlIdempotencyStore(Path(lead_idempotency_path)))
+            lead = registry.record_work(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id, actor_id=actor,
+                                        idempotency_key=f"lead-work:{env.decision.decision_id}",
+                                        event_metadata={"decision_id": str(env.decision.decision_id)}, growth_review=coords.get("growth_review") if signed else None, **change)
     except LookupError:
         return result(False, "lead_not_found")
-    except (ValueError, RuntimeError) as exc:
+    except (ValueError, OverflowError, RuntimeError) as exc:
         return result(False, str(exc)[:120] or "lead_work_rejected")
     return result(True, lead={"lead_id": lead.lead_id, "sales_stage": lead.status, "assignee": lead.assignee,
-                              "next_contact_at_ms": lead.next_contact_at_ms, "updated_at_ms": lead.updated_at_ms})
+                              "next_contact_at_ms": lead.next_contact_at_ms, "next_contact_action": lead.next_contact_action, "updated_at_ms": lead.updated_at_ms})
 
 
 def _direct_ad_op(body, effects, env, drafts, approvals, op, arg):

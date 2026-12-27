@@ -2,18 +2,7 @@ from __future__ import annotations
 
 from interfaces.web.debug.common.html_escape import esc
 from interfaces.web.debug.common.http_response import HttpResponse
-
-
-def _alert_to_dict(item) -> dict:
-    return {
-        "code": item.code,
-        "level": item.level,
-        "title": item.title,
-        "detail": item.detail,
-        "metric_name": item.metric_name,
-        "metric_value": item.metric_value,
-        "threshold_value": item.threshold_value,
-    }
+from interfaces.web.debug.messaging_policy_alerts.json_controller import _alert_to_dict
 
 
 def _build_rows(items) -> str:

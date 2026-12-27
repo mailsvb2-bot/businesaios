@@ -10,7 +10,11 @@ from contracts.platforms.market_intelligence_contract import (
     MarketIntelligenceTarget,
 )
 from contracts.platforms.market_intelligence_provider_catalog import FAMILY_OPERATIONS as _OPERATION_MAP
-from contracts.platforms.market_intelligence_provider_catalog import PROVIDER_FAMILY_MAP
+from contracts.platforms.market_intelligence_provider_catalog import (
+    PROVIDER_CATALOG,
+    PROVIDER_FAMILY_MAP,
+    public_market_profile,
+)
 from interfaces.common.auth_session import AuthSession
 from interfaces.common.base_connector import BaseConnector
 from interfaces.common.connector_capabilities import ConnectorCapabilities
@@ -416,11 +420,11 @@ class MarketIntelConnectorBase(BaseConnector):
                     currency=_safe_text(item.get('currency')),
                     evidence=_safe_dict(item.get('evidence')),
                     metadata={**_safe_dict(item.get('metadata')),
-                              **({'source_payload': dict(item)} if self.provider_key != 'github_open_products' else {})},
+                              **({'source_payload': dict(item)} if not public_market_profile(self.provider_key) else {})},
                     tags=_normalize_tags(item.get('tags'), defaults=(self.source_family, self.provider_key)),
                 )
             )
-        if not records and self.provider_key != 'github_open_products':
+        if not records and not public_market_profile(self.provider_key):
             records.append(
                 MarketIntelligenceRecord(
                     source_family=self.source_family,
@@ -443,7 +447,7 @@ class MarketIntelConnectorBase(BaseConnector):
             summary={'records_count': len(records), 'provider_status': str(normalized_raw.get('status') or 'ok'), 'requested_limit': target.limit},
             metadata={'source_payload_keys': sorted(str(key) for key in payload), 'provider_metadata': _safe_dict(normalized_raw.get('metadata')),
                       **({'observation_replayed': normalized_raw.get('code') == 'replay_hit',
-                          'page_metadata': _safe_list(normalized_raw.get('page_metadata'))} if self.provider_key == 'github_open_products' else {})},
+                          'page_metadata': _safe_list(normalized_raw.get('page_metadata'))} if public_market_profile(self.provider_key) else {})},
         )
 
     def _to_result(
@@ -462,7 +466,8 @@ class MarketIntelConnectorBase(BaseConnector):
         return ConnectorResult(ok=bool(ok), code=str(code), message=str(message), payload=payload)
 
     def _operation_names(self) -> tuple[str, ...]:
-        return tuple(_OPERATION_MAP[self.source_family])
+        entry = PROVIDER_CATALOG.get(self.provider_key)
+        return tuple((entry.metadata or {}).get("operations", _OPERATION_MAP[self.source_family])) if entry else tuple(_OPERATION_MAP[self.source_family])
 
 
 __all__ = ['CANON_MARKET_INTELLIGENCE_BASE', 'MarketIntelConnectorBase', 'ProviderClientProtocol']

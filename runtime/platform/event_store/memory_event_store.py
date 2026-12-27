@@ -40,6 +40,8 @@ class MemoryEventStore(list):
         if not tid:
             raise ValueError("tenant_id is required (strict)")
         self.append(e)
+    def serialized_effect(self, _resource: str, *, shared: bool = False):
+        return self._settings_lock
     def latest_append_seq(self, *, tenant_id: str) -> int:
         tid = str(tenant_id or "").strip()
         if not tid:

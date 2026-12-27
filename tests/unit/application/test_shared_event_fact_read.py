@@ -29,7 +29,7 @@ def test_shared_chronology_preserves_scope_type_timestamp_and_durable_append_tie
     ])
     result = read_event_fact_rows(rows, tenant_id='tenant-a', business_id='business-a',
                                   fact_types=frozenset({'unit.created'}), entity_id='entity-a')
-    assert rows.requests == [{'tenant_id': 'tenant-a', 'start_ms': 0, 'event_type': BUSINESS_FACT_EVENT_TYPE, 'after_append_seq': 0}]
+    assert rows.requests == [{'tenant_id': 'tenant-a', 'start_ms': 0, 'end_ms': 2**63 - 1, 'event_type': BUSINESS_FACT_EVENT_TYPE, 'after_append_seq': 0}]
     assert [row['fact_id'] for row in result] == ['first', 'z', 'a', 'latest']
     assert [row['append_order'] for row in result] == [5, 0, 4, 6]
     assert result[1] == dict(fact_id='z', fact_type='unit.created', entity_id='entity-a',
@@ -113,7 +113,7 @@ def test_person_projection_remains_payload_minimal_and_customer_projection_retai
     store = FactRows([event('foreign', business='other', fact='customer.created'), customer,
                      event('wrong-type', fact='customerish.created')])
     rows = CustomerRegistry._read_facts(store, tenant_id=42, business_id='business-a')
-    assert store.requests == [{'tenant_id': 42, 'start_ms': 0, 'event_type': BUSINESS_FACT_EVENT_TYPE, 'after_append_seq': 0}]
+    assert store.requests == [{'tenant_id': 42, 'start_ms': 0, 'end_ms': 2**63 - 1, 'event_type': BUSINESS_FACT_EVENT_TYPE, 'after_append_seq': 0}]
     assert rows == [{'fact_id': 'customer', 'fact_type': 'customer.future_extension', 'entity_id': 'entity-a',
                      'event_time_ms': 10, 'observed_at_ms': 10, 'append_order': 1,
                      'payload': {'id': 'customer'}, 'correlation_id': 'correlation-42'}]

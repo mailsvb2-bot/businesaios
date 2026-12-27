@@ -9,13 +9,16 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from bootstrap.boot_helpers import _env, _mask
 from bootstrap.boot_observability import emit_boot_diagnostic_lines
 from runtime.boot import Keyring, require_signing_secret_is_safe
 from runtime.boot.boot_context import BootConfigError
-from runtime.events import EventLog
 from runtime.platform.config.env_flags import env_path, env_str
+
+if TYPE_CHECKING:
+    from runtime.events import EventLog
 
 CANON_BOOT_PHASES_FINAL_OWNER = True
 CANON_BOOT_WIRING_ONLY = True

@@ -240,7 +240,6 @@ def stop_converted_followups(event_store, scope, effects, env):
                 swallow(__name__, "booking_followup_cancel")  # Booking is durable; subsequent delivery rechecks its evidence.
 
 
-
 class FollowupOutsideSendWindow(RuntimeError):
     def __init__(self, delay_seconds: int):
         super().__init__('sales_followup_outside_send_window')
@@ -291,15 +290,16 @@ FOLLOWUP_OPS = frozenset({"followup", "followup_plan", "followup_cancel", "optou
 
 
 def _recorded_lead(event_store, scope, record, change, actor):
-    saved = record(change["lead_id"], change["followup_id"], actor, change)
-    if not isinstance(saved, dict) or saved.get("ok") is not True:
-        return None
-    return booking_conversion_projection(event_store, scope, sl.replay(flow_payloads(event_store, **scope, event_type="sales_pipeline@v1"))).leads.get(change["lead_id"])
+    saved = record(change["lead_id"], change.get("followup_id", ""), actor, change)
+    if isinstance(saved, dict) and saved.get("ok") is True:
+        return booking_conversion_projection(event_store, scope, sl.replay([p for _, p in flow_rows(event_store, **scope, event_type="sales_pipeline@v1", strict=True)])).leads.get(change["lead_id"])
 
 
 def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id="", dispatch, record, actor):
     from application.business_flows import automation_policy as ap
+    from application.business_flows import sales_ai as sa
     from application.business_flows import sales_followups as sf
+    coords = {"tenant_id": tenant_id, "business_id": business_id or None}
     tz = business_timezone(event_store, tenant_id=tenant_id, business_id=business_id)
     try:
         if op == "followup":
@@ -309,7 +309,7 @@ def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id=""
             return done(f"✉️ Напоминание клиенту {lead.name}\n\n{sf.status(lead)}")
         if op in {"followup_plan", "followup_cancel"}:
             change = (sf.plan(st, arg, now_ms=now, tz=tz) if op == "followup_plan" else sf.cancel(st, arg))
-            current = _recorded_lead(event_store, {"tenant_id": tenant_id, "business_id": business_id or None}, record, change, actor)
+            current = _recorded_lead(event_store, coords, record, change, actor)
             if current is None:
                 return done("⚠️ Изменение напоминания не подтверждено: откройте карточку лида.")
             if op == "followup_plan":
@@ -321,8 +321,9 @@ def _followups(done, st, op, arg, now, *, tenant_id, event_store, business_id=""
             return done("✖️ Напоминание отменено" + ("; предыдущая отправка требует сверки." if current.followup_pending_id else ""))
         if op == "optout":
             change = sf.optout(st, arg)
-            saved = record(change["lead_id"], "", actor, change)
-            return done("🚫 Клиенту больше не пишем по этому каналу" if isinstance(saved, dict) and saved.get("ok") is True
+            with sa.consent_serialization(event_store, tenant_id, business_id):
+                current = _recorded_lead(event_store, coords, record, change, actor)
+            return done("🚫 Клиенту больше не пишем по этому каналу" if current and current.followup_suppressed
                         else "⚠️ Запрет не подтверждён: повторите команду.")
     except ValueError as exc:
         return done(f"⚠️ Не получилось: {exc}")

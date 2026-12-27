@@ -2,15 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from interfaces.web.debug.common.query_utils import register_fastapi_debug_window
+
 
 def register_fastapi_routes(*, app: Any, bundle) -> None:
-    @app.get("/api/debug/messaging-policy-alerts")
-    def debug_messaging_policy_alerts_json(tenant_id: str = "default", user_id: str = "", date_from: str = "", date_to: str = "", limit: int = 500):
-        res = bundle.json(tenant_id=tenant_id, user_id=user_id, date_from=date_from, date_to=date_to, limit=limit)
-        return res.body
-
-    @app.get("/debug/messaging-policy-alerts")
-    def debug_messaging_policy_alerts_html(tenant_id: str = "default", user_id: str = "", date_from: str = "", date_to: str = "", limit: int = 500):
-        res = bundle.html(tenant_id=tenant_id, user_id=user_id, date_from=date_from, date_to=date_to, limit=limit)
-        from fastapi.responses import HTMLResponse
-        return HTMLResponse(content=res.body, status_code=res.status_code)
+    register_fastapi_debug_window(app, bundle, "alerts", 500)

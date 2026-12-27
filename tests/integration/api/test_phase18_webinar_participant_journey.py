@@ -10,6 +10,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 from adapters.api.fastapi.auth_dependencies import AuthDependencyBundle, CompositeAuthPolicy
+from adapters.api.fastapi.business_workspace_acquisition_routes import register_business_workspace_acquisition_routes
 from adapters.api.fastapi.business_workspace_event_landing_routes import (
     register_business_workspace_event_landing_routes,
 )
@@ -120,6 +121,7 @@ def test_bot_owner_to_landing_to_participant_and_back(tmp_path, monkeypatch, fin
         registry = EventLandingRegistry(event_store=store, idempotency_store=claims, lead_registry=leads, pii_vault=vault)
         app, router = FastAPI(), APIRouter()
         register_business_workspace_event_landing_routes(router=router, auth_bundle=auth, event_landing_registry=registry)
+        register_business_workspace_acquisition_routes(router=router, auth_bundle=auth, event_landing_registry=registry, event_store=store)
         register_public_site_routes(router=router, enforce_public_security=lambda **kw: audit.append(kw), event_landing_registry=registry)
         app.include_router(router)
         base = "/business-workspace/event-landings"
@@ -138,6 +140,14 @@ def test_bot_owner_to_landing_to_participant_and_back(tmp_path, monkeypatch, fin
             assert client.get(public).status_code == 404
             assert client.post(edit, headers=owner, json={"action": "publish", "expected_revision": 1,
                                                         "idempotency_key": "publish"}).is_success
+            promotion_path = "/business-workspace/acquisition-plan"
+            promotion_input = {"target_customers": 10, "total_budget": 300, "daily_budget": 20, "target_days": 30,
+                               "cost_per_entry": 10, "gross_margin_ltv": 300, "expected_monthly_margin_per_customer": 50,
+                               "stages": [{"name": "lead_to_customer", "conversion_rate": .5, "avg_stage_days": 3, "touchpoints": 1}],
+                               "event_selection": {"event_id": event.event_id, "revision": client.get(edit, headers=owner).json()["revision"]}}
+            promotion = client.post(promotion_path, headers=owner, json=promotion_input)
+            assert promotion.status_code == 200 and promotion.json()["event_destination"]["event_id"] == event.event_id
+            assert client.post(promotion_path, headers=other, json=promotion_input).status_code == 404
             landing = client.get(public)
             assert "example.org" not in landing.text and event.slug not in landing.text
             secret = secrets.token_hex(32)
@@ -209,6 +219,7 @@ def test_bot_owner_to_landing_to_participant_and_back(tmp_path, monkeypatch, fin
                 assert client.get(public).status_code == 404
                 owner_page = client.get(edit, headers=owner).json()
                 assert owner_page["webinar_available"] is False and owner_page["advertising_destination"] is None
+                assert client.post(promotion_path, headers=owner, json=promotion_input).status_code == 409
             assert use("view").status_code == use("offer").status_code == use("join", position=1).status_code == 404
             if finish != "withdraw":
                 assert use("settings").json() == {"status": "registered", "reminders": True}

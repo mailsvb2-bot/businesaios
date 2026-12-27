@@ -2,11 +2,11 @@ from __future__ import annotations
 
 CANON_COMPAT_SHIM = True
 
-import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Protocol
 
+from observability.storage_coordination import append_strict_jsonl, iter_strict_jsonl
 from shared.types import mapping_or_empty as _safe_dict
 
 CANON_ECONOMIC_POLICY_SNAPSHOT_STORE = True
@@ -74,10 +74,7 @@ class JsonlEconomicPolicySnapshotStore:
         return self._path
 
     def append(self, row: EconomicPolicySnapshotRecord) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        with self._path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(row.to_dict(), ensure_ascii=False, sort_keys=True))
-            handle.write("\n")
+        append_strict_jsonl(self._path, row.to_dict())
 
     def append_payload(self, payload: Mapping[str, Any]) -> EconomicPolicySnapshotRecord:
         row = EconomicPolicySnapshotRecord(payload=dict(payload))
@@ -85,24 +82,15 @@ class JsonlEconomicPolicySnapshotStore:
         return row
 
     def list_rows(self) -> tuple[EconomicPolicySnapshotRecord, ...]:
-        if not self._path.exists():
-            return ()
         rows: list[EconomicPolicySnapshotRecord] = []
-        with self._path.open('r', encoding='utf-8') as handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                rows.append(EconomicPolicySnapshotRecord(payload=_safe_dict(json.loads(line))))
+        for raw in iter_strict_jsonl(self._path):
+            payload = _safe_dict(raw)
+            rows.append(EconomicPolicySnapshotRecord(payload=payload))
         dedup: dict[str, EconomicPolicySnapshotRecord] = {}
-        order: list[str] = []
         for row in rows:
-            snapshot_id = str(row.payload.get('snapshot_id') or '')
-            key = snapshot_id or str(len(order))
-            if key not in dedup:
-                order.append(key)
+            key = str(row.payload.get('snapshot_id') or '') or str(len(dedup))
             dedup[key] = row
-        return tuple(dedup[key] for key in order if key in dedup)
+        return tuple(dedup.values())
 
 
 __all__ = [

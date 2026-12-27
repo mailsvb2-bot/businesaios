@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
@@ -13,6 +12,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from application.business_autonomy.provider_catalog import BRIDGE_MESSAGING_PROVIDER_KEYS, provider_map
 from application.business_autonomy.provider_truth_matrix import provider_truth_map
+from shared.file_lock import process_file_lock
 
 CANON_PUBLIC_SITE_CTA_INTAKE = True
 CANON_PUBLIC_SITE_USER_ONBOARDING_VIEW = True
@@ -93,31 +93,9 @@ def public_integration_marketplace() -> tuple[dict[str, object], ...]:
 
 
 
-@contextmanager
 def _intake_lock(path: Path):
     """Serialize CTA and settings appends across API workers on the same ledger."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    guard_path = path.with_name(path.name + ".lock")
-    with guard_path.open("a+b") as guard:
-        if os.name == "nt":
-            import msvcrt
-            guard.seek(0, os.SEEK_END)
-            if guard.tell() == 0:
-                guard.write(b"\x00")
-                guard.flush()
-            guard.seek(0)
-            msvcrt.locking(guard.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(guard.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            if os.name == "nt":
-                guard.seek(0)
-                msvcrt.locking(guard.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(guard.fileno(), fcntl.LOCK_UN)
+    return process_file_lock(path.with_name(path.name + ".lock"))
 
 
 def _append_intake_row(path: Path, row: dict[str, object]) -> None:

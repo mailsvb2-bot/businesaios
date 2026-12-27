@@ -54,29 +54,13 @@ class DocumentRegistry:
             "document_kind": candidate.document_kind,
             "title": candidate.title,
         }
-        try:
-            current = self._projector.get(
-                tenant_id=tenant_id, business_id=business_id, document_id=document_id
-            )
-        except LookupError:
-            current = None
-        if current is not None and (
-            current.artifact_id != candidate.artifact_id
-            or current.document_kind != candidate.document_kind
-            or current.title != candidate.title
-        ):
-            raise ValueError("document already exists with different identity metadata")
-        self._writer.append_initial_or_repair(
-            existing=current is not None, missing_repair_error=ValueError('document already exists and create idempotency key does not match'),
-            tenant_id=tenant_id, business_id=business_id, entity_id=document_id,
-            operation="create", idempotency_key=idempotency_key,
-            fact_type=DOCUMENT_CREATED, payload=payload, occurred_at_ms=when,
-            event_metadata=event_metadata,
-        )
-        if current is not None:
-            return current
-        return self._projector.get(
-            tenant_id=tenant_id, business_id=business_id, document_id=document_id
+        read = lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, document_id=document_id)
+        return self._writer.record_initial_entity(
+            read=read, missing=LookupError, immutable_payload=lambda current: {key: getattr(current, key) for key in payload},
+            mismatch="document already exists with different identity metadata", payload=payload, occurred_at_ms=when,
+            missing_repair_error=ValueError("document already exists and create idempotency key does not match"),
+            tenant_id=tenant_id, business_id=business_id, entity_id=document_id, operation="create",
+            idempotency_key=idempotency_key, fact_type=DOCUMENT_CREATED, event_metadata=event_metadata,
         )
 
     def revise(
@@ -93,31 +77,13 @@ class DocumentRegistry:
             tenant_id=tenant_id, business_id=business_id, artifact_id=artifact_id
         )
         payload = {"artifact_id": bound_artifact}
-        if current.artifact_id == bound_artifact:
-            repaired = self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=document_id,
-                operation="revise", idempotency_key=idempotency_key,
-                fact_type=DOCUMENT_REVISED, payload=payload,
-                event_metadata=event_metadata,
-            )
-            if repaired:
-                return current
-            raise ValueError("document already references artifact with another revision key")
-        when = max(current.updated_at_ms, self._time(occurred_at_ms))
-        self._writer.append_transition_once(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            entity_id=document_id,
-            expected_state_token=f"active:{current.revision}:{current.artifact_id}:{current.updated_at_ms}",
-            operation="revise",
-            idempotency_key=idempotency_key,
-            fact_type=DOCUMENT_REVISED,
-            payload=payload,
-            occurred_at_ms=when,
-            event_metadata=event_metadata,
-        )
-        return self._projector.get(
-            tenant_id=tenant_id, business_id=business_id, document_id=document_id
+        return self._writer.transition_entity(
+            current=current, read=lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, document_id=document_id),
+            replay=current.artifact_id == bound_artifact,
+            transition=lambda: (f"active:{current.revision}:{current.artifact_id}:{current.updated_at_ms}", max(current.updated_at_ms, self._time(occurred_at_ms))),
+            missing_repair_error=ValueError("document already references artifact with another revision key"),
+            tenant_id=tenant_id, business_id=business_id, entity_id=document_id, operation="revise",
+            idempotency_key=idempotency_key, fact_type=DOCUMENT_REVISED, payload=payload, event_metadata=event_metadata,
         )
 
     def archive(
@@ -125,34 +91,14 @@ class DocumentRegistry:
         occurred_at_ms: int | None = None,
         event_metadata: dict[str, object] | None = None,
     ) -> Document:
-        current = self._projector.get(
-            tenant_id=tenant_id, business_id=business_id, document_id=document_id
-        )
-        if current.status is DocumentStatus.ARCHIVED:
-            repaired = self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=document_id,
-                operation="archive", idempotency_key=idempotency_key,
-                fact_type=DOCUMENT_ARCHIVED, payload={},
-                event_metadata=event_metadata,
-            )
-            if not repaired:
-                raise ValueError("document already archived with another idempotency key")
-            return current
-        when = max(current.updated_at_ms, self._time(occurred_at_ms))
-        self._writer.append_transition_once(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            entity_id=document_id,
-            expected_state_token=f"active:{current.revision}:{current.artifact_id}:{current.updated_at_ms}",
-            operation="archive",
-            idempotency_key=idempotency_key,
-            fact_type=DOCUMENT_ARCHIVED,
-            payload={},
-            occurred_at_ms=when,
-            event_metadata=event_metadata,
-        )
-        return self._projector.get(
-            tenant_id=tenant_id, business_id=business_id, document_id=document_id
+        read = lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, document_id=document_id)
+        current = read()
+        return self._writer.transition_entity(
+            current=current, read=read, replay=current.status is DocumentStatus.ARCHIVED,
+            transition=lambda: (f"active:{current.revision}:{current.artifact_id}:{current.updated_at_ms}", max(current.updated_at_ms, self._time(occurred_at_ms))),
+            missing_repair_error=ValueError("document already archived with another idempotency key"),
+            tenant_id=tenant_id, business_id=business_id, entity_id=document_id, operation="archive",
+            idempotency_key=idempotency_key, fact_type=DOCUMENT_ARCHIVED, payload={}, event_metadata=event_metadata,
         )
 
     def get(self, *, tenant_id: str, business_id: str, document_id: str) -> Document:

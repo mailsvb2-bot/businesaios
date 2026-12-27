@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -49,9 +48,6 @@ class AnthropicClient(LLMClient):
             raw=(raw if isinstance(raw, dict) else None),
         )
 
-    async def generate(self, req: LLMRequest) -> LLMResponse:
-        return await asyncio.to_thread(self.generate_sync, req)
-
 
 def _system_prompt(messages: list[LLMMessage]) -> str:
     for message in messages:
@@ -61,11 +57,8 @@ def _system_prompt(messages: list[LLMMessage]) -> str:
 
 
 def _anthropic_messages(messages: list[LLMMessage]) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    for message in messages:
-        if message.role == "system":
-            continue
-        out.append({"role": message.role, "content": str(message.content or DEFAULT_ANTHROPIC_PROVIDER_POLICY.empty_content)[: DEFAULT_ANTHROPIC_PROVIDER_POLICY.content_preview_limit]})
+    out = [{"role": m.role, "content": str(m.content or DEFAULT_ANTHROPIC_PROVIDER_POLICY.empty_content)[:DEFAULT_ANTHROPIC_PROVIDER_POLICY.content_preview_limit]}
+           for m in messages if m.role != "system"]
     return out or [{"role": DEFAULT_ANTHROPIC_PROVIDER_POLICY.default_user_role, "content": DEFAULT_ANTHROPIC_PROVIDER_POLICY.empty_content}]
 
 

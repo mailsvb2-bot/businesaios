@@ -7,16 +7,12 @@ import sys
 import time
 from contextlib import redirect_stdout
 
-from application.decisioning.authenticated_command import authorize_authenticated_command
-from boot.runtime_service_contracts import execute_authenticated_runtime_action
 from bootstrap.boot_phases import boot_phase_20_keyring
 from kernel.decision_crypto import (
     decision_envelope_from_recovery_snapshot,
     load_keyring_secret,
     verify_signed_material,
 )
-from main import build_system
-from runtime.business_autonomy.ontology_runtime import build_canonical_ontology_event_store
 from runtime.wiring import resolve_storage_config
 
 
@@ -31,6 +27,11 @@ def main():
                                           secret=load_keyring_secret(keyring=keyring, kid=envelope.kid))):
         raise RuntimeError("authenticated tenant dispatch rejected")
     with redirect_stdout(sys.stderr):
+        from application.decisioning.authenticated_command import authorize_authenticated_command
+        from boot.runtime_service_contracts import execute_authenticated_runtime_action
+        from main import build_system
+        from runtime.business_autonomy.ontology_runtime import build_canonical_ontology_event_store
+
         store, store_stack = build_canonical_ontology_event_store(None)
         try:
             _, executor, _, execution_store, _, stack, _ = build_system(event_store=store, explicit_command_only=True)

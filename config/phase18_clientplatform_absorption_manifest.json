@@ -43,12 +43,17 @@
       "canonical_owner": "crm",
       "source_of_truth": "Business Event Spine + crm.CustomerRegistry",
       "evidence": [
-        "docs/migrations/unified_customer_timeline_matrix.md"
+        "docs/migrations/unified_customer_timeline_matrix.md",
+        "application/business_flows/customer_timeline.py",
+        "application/business_flows/customer_timeline_sources.py",
+        "tests/unit/business_flows/test_customer_timeline_live.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
       "pr472_claimed_runtime_dependency_removed": true,
-      "integration_missing_evidence": []
+      "integration_missing_evidence": [
+        "Native customer card, history, lead backlinks and recommended action now use exact provider-scoped booking or isolated lead identity; real persisted scoped owner journey proven. Explicit cross-channel canonical CRM identity linking and unified Web/native chronology of all commercial events, donor parity and cutover remain open."
+      ]
     },
     {
       "id": "messaging.telegram_vk_max",
@@ -93,13 +98,15 @@
     },
     {
       "id": "event.landing.presentation_contract",
-      "status": "mapped",
+      "status": "implemented",
       "canonical_owner": "application.public_site",
       "source_of_truth": "canonical event facts + public-site presentation contract",
       "evidence": [
         "application/public_site/landing_content.py",
         "contracts/landing_page.py",
-        "tests/unit/application/public_site/test_event_landing_phase18.py"
+        "tests/unit/application/public_site/test_event_landing_phase18.py",
+        "tests/integration/api/test_phase18_webinar_participant_journey.py",
+        "frontend/e2e/event-landing-journey.spec.js"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
@@ -108,7 +115,7 @@
     },
     {
       "id": "event.landing.lifecycle",
-      "status": "mapped",
+      "status": "implemented",
       "canonical_owner": "application.public_site.EventLandingRegistry",
       "source_of_truth": "Business Event Spine and EventFactLifecycleWriter for pages and web registrations. Linked webinars read the same business's event_series@v1 schedule, room, offer and cancellation as the bot.",
       "evidence": [
@@ -119,7 +126,9 @@
         "application/business_flows/event_consent.py",
         "runtime/handler_impl/domains/public_event_ops.py",
         "tests/integration/api/test_phase18_webinar_participant_journey.py",
-        "tests/unit/application/public_site/test_event_landing_registry_phase18.py"
+        "tests/unit/application/public_site/test_event_landing_registry_phase18.py",
+        "tests/unit/application/public_site/test_event_landing_phase18.py",
+        "frontend/e2e/event-landing-journey.spec.js"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
@@ -128,7 +137,7 @@
     },
     {
       "id": "event.landing.owner_preview_publish",
-      "status": "mapped",
+      "status": "implemented",
       "canonical_owner": "application.public_site + authenticated owner Business Workspace",
       "source_of_truth": "One EventLandingRegistry projects to authenticated owner routes, a read-only public snapshot and ticket-scoped registration actions. Web reminder consent is separate from commercial delivery.",
       "evidence": [
@@ -142,7 +151,9 @@
         "frontend/src/EventLandingWorkspace.css",
         "frontend/e2e/event-landing-journey.spec.js",
         "frontend/src/main.jsx",
-        "tests/unit/application/test_frontend_owner_workspace_contract.py"
+        "tests/unit/application/test_frontend_owner_workspace_contract.py",
+        "tests/unit/application/public_site/test_event_landing_phase18.py",
+        "tests/integration/api/test_phase18_webinar_participant_journey.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
@@ -151,36 +162,38 @@
     },
     {
       "id": "event.promotion.destination_identity",
-      "status": "mapped",
+      "status": "implemented",
       "canonical_owner": "application.campaign + canonical public event route",
       "source_of_truth": "authenticated tenant/business/event identity projected to /public-site/events/{tenant_id}/{business_id}/{event_id}",
       "evidence": [
         "application/campaign/registry.py",
-        "adapters/api/fastapi/public_site_routes.py"
+        "adapters/api/fastapi/public_site_routes.py",
+        "tests/unit/application/test_event_promotion_phase18.py",
+        "tests/integration/api/test_phase18_webinar_participant_journey.py",
+        "frontend/e2e/event-promotion-journey.spec.js"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
       "pr472_claimed_runtime_dependency_removed": true,
-      "integration_missing_evidence": [
-        "tests/unit/application/test_event_promotion_phase18.py"
-      ]
+      "integration_missing_evidence": []
     },
     {
       "id": "event.promotion.owner_workspace",
-      "status": "mapped",
+      "status": "implemented",
       "canonical_owner": "authenticated Business Workspace acquisition surface + application.campaign",
       "source_of_truth": "owner-scoped read-only destination projection to canonical public event route",
       "evidence": [
         "adapters/api/fastapi/business_workspace_acquisition_routes.py",
         "application/campaign/registry.py",
-        "tests/unit/adapters/api/fastapi/test_business_workspace_acquisition_routes.py"
+        "tests/unit/adapters/api/fastapi/test_business_workspace_acquisition_routes.py",
+        "tests/unit/application/test_event_promotion_phase18.py",
+        "tests/integration/api/test_phase18_webinar_participant_journey.py",
+        "frontend/e2e/event-promotion-journey.spec.js"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
       "pr472_claimed_runtime_dependency_removed": true,
-      "integration_missing_evidence": [
-        "tests/unit/application/test_event_promotion_phase18.py"
-      ]
+      "integration_missing_evidence": []
     },
     {
       "id": "sales.ai_observation_contract",
@@ -199,7 +212,7 @@
     },
     {
       "id": "sales.ai_consent_egress",
-      "status": "mapped",
+      "status": "implemented",
       "canonical_owner": "config.llm_provider_policy + runtime.llm_completion_support",
       "source_of_truth": "business-scoped versioned consent + canonical sealed LLM runtime",
       "evidence": [
@@ -210,13 +223,18 @@
         "application/business_flows/sales_ai.py",
         "application/business_flows/sales_ai_execution.py",
         "tests/unit/business_flows/test_sales_ai.py",
-        "tests/integration/api/test_phase18_sales_ai_freshness_http.py"
+        "tests/integration/api/test_phase18_sales_ai_freshness_http.py",
+        "tests/unit/runtime/test_sales_ai_llm_egress_phase18.py",
+        "tests/api/test_sales_ai_source_owner_journey.py",
+        "tests/unit/telegram_p1b/test_p1_25_26_unified_settings.py",
+        "tests/integration/api/test_sales_ai_consent_serialization.py",
+        "runtime/_internal/effects_domains/admin_state_support.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
       "pr472_claimed_runtime_dependency_removed": true,
       "integration_missing_evidence": [
-        "tests/unit/runtime/test_sales_ai_llm_egress_phase18.py"
+        "Exact target, explicit consent, lead opt-out, and canonical owner-role revocation ordered against provider dispatch on independent SQLite/PostgreSQL stores; actual isolated signed source journey passed with synthetic provider result and original 100s deadline. Distributed connection loss, external provider acceptance and full ClientPlatform parity remain open."
       ]
     },
     {
@@ -239,19 +257,24 @@
     },
     {
       "id": "sales.ai_owner_review_draft",
-      "status": "mapped",
+      "status": "implemented",
       "canonical_owner": "DecisionCore + entrypoints.api.owner_action_draft + authenticated Business Workspace",
       "source_of_truth": "persisted canonical DecisionCore send_message step projected to editable owner draft; execution remains /actions/execute",
       "evidence": [
         "entrypoints/api/owner_action_draft.py",
         "adapters/api/fastapi/business_workspace_decision_routes.py",
         "tests/unit/api/test_owner_action_draft_projector.py",
-        "tests/unit/adapters/api/fastapi/test_business_workspace_decision_routes.py"
+        "tests/unit/adapters/api/fastapi/test_business_workspace_decision_routes.py",
+        "frontend/src/App.jsx",
+        "frontend/e2e/decision-draft-messenger-journey.spec.js",
+        "tests/unit/api/test_owner_action_provenance_binding.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
       "pr472_claimed_runtime_dependency_removed": true,
-      "integration_missing_evidence": []
+      "integration_missing_evidence": [
+        "Live external provider receipt and full ClientPlatform cutover/parity remain unproven; browser uses real scoped ledger projection and synthetic upstream fixture, no messages sent."
+      ]
     },
     {
       "id": "sales.ai_ingress_side_channel",
@@ -287,13 +310,18 @@
         "application/business_flows/sales_ai.py",
         "application/business_flows/sales_ai_execution.py",
         "tests/unit/business_flows/test_sales_ai.py",
-        "tests/integration/api/test_phase18_sales_ai_freshness_http.py"
+        "tests/integration/api/test_phase18_sales_ai_freshness_http.py",
+        "tests/unit/runtime/test_sales_ai_llm_egress_phase18.py",
+        "tests/api/test_sales_ai_source_owner_journey.py",
+        "tests/unit/telegram_p1b/test_p1_25_26_unified_settings.py",
+        "tests/integration/api/test_sales_ai_consent_serialization.py",
+        "runtime/_internal/effects_domains/admin_state_support.py"
       ],
       "runtime_dependency_removed": false,
       "pr472_claimed_status": "implemented",
       "pr472_claimed_runtime_dependency_removed": true,
       "integration_missing_evidence": [
-        "tests/unit/runtime/test_sales_ai_llm_egress_phase18.py"
+        "Exact target, explicit consent, lead opt-out, and canonical owner-role revocation ordered against provider dispatch on independent SQLite/PostgreSQL stores; actual isolated signed source journey passed with synthetic provider result and original 100s deadline. Distributed connection loss, external provider acceptance and full ClientPlatform parity remain open."
       ]
     },
     {

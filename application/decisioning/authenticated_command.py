@@ -13,7 +13,7 @@ import json
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from application.decisioning.decision_command import DecisionCommand
@@ -21,20 +21,26 @@ from contracts.action_budget import (
     CRM_OWNER_WORK_FIELDS,
     allowed_ad_funding_command,
     allowed_experiment_command,
-    allowed_market_growth_command,
+    allowed_growth_advisory_command,
     allowed_owner_booking_command,
+    allowed_owner_cost_command,
     allowed_owner_publication_command,
     crm_owner_work_coordinates,
     market_growth_review_key,
+    mature_growth_review_key,
+    owner_cost_coordinates,
+    owner_growth_review_key,
     owner_publication_coordinates,
     program_completion_coordinates,
     qualification_draft_requested,
     sales_ai_source_coordinates,
 )
 from core.users.read_model import USER_TIMEZONE_SETTING_KEY
-from entrypoints.api.request_context import RequestContext
 from kernel.decisioning.route_contract import EXPECTED_ISSUER_ID, DecisionRouteViolation
 from kernel.world_state import WorldStateV1
+
+if TYPE_CHECKING:
+    from entrypoints.api.request_context import RequestContext
 
 CANON_AUTHENTICATED_DECISION_COMMAND_BINDING = True
 CANON_AUTHENTICATED_COMMAND_NO_SELECTION = True
@@ -130,7 +136,7 @@ class AuthenticatedDecisionCommandBinding:
                 "correlation_id": correlation_id,
             },
         })
-        if action == "sales_pipeline@v1" and command_payload.get("op") in ("crm_ai_draft", *CRM_OWNER_WORK_FIELDS) or owner_publication_coordinates(action,command_payload):
+        if action == "sales_pipeline@v1" and command_payload.get("op") in ("crm_next", "crm_ai_draft", *CRM_OWNER_WORK_FIELDS) or owner_publication_coordinates(action,command_payload) or owner_cost_coordinates(action,command_payload) or mature_growth_review_key(command_payload.get("goal")):
             meta["authenticated_command"]["principal_kind"] = request_context.metadata.get("authenticated_principal_kind")
         business = str(request_context.metadata.get("authenticated_business_id") or "").strip()
         if business:
@@ -197,16 +203,20 @@ def authorize_authenticated_command(decision, *, event_store=None):
     proof = meta.get("authenticated_command") or {}
     actor, business = body.get("actor_id"), body.get("business_id")
     return (decision.policy_id == "authenticated-api-command@v1"
-            and (allowed_experiment_command(decision.action, body) or allowed_market_growth_command(decision.action, body) or allowed_ad_funding_command(decision.action, body) or allowed_owner_booking_command(decision.action,body) or allowed_owner_publication_command(decision.action,body) or crm_owner_work_coordinates(decision.action, body) is not None or sales_ai_source_coordinates(decision.action, body) is not None or (program_completion_coordinates(decision.action, body) is not None and body.get("user_id") == actor))
+            and (allowed_experiment_command(decision.action, body) or allowed_growth_advisory_command(decision.action, body) or allowed_ad_funding_command(decision.action, body) or allowed_owner_booking_command(decision.action,body) or allowed_owner_publication_command(decision.action,body) or allowed_owner_cost_command(decision.action,body) or crm_owner_work_coordinates(decision.action, body) is not None or sales_ai_source_coordinates(decision.action, body) is not None or (program_completion_coordinates(decision.action, body) is not None and body.get("user_id") == actor))
             and actor == meta.get("actor_id") == proof.get("subject") and proof.get("source") == "authenticated_api"
             and business == proof.get("business_id") and "owner" in meta.get("role_ids", [])
             and durable_experiment_owner(event_store, body.get("tenant_id"), business, actor))
 
 
-def current_market_growth_hint(store, tenant, business, goal):
+def current_growth_advisory_hint(store, tenant, business, goal):
     from core.growth.strategy.service import market_funnel_hypothesis
     from storage.evidence_wiring import build_canonical_evidence_store
 
+    if mature_growth_review_key(goal):
+        from core.growth.strategy.service import current_mature_qualification_hint
+        hint = current_mature_qualification_hint(store, tenant, business)
+        return hint if hint and isinstance(goal, dict) and goal.get("constraints") == [hint.action_hints["review_key"]] else None
     if not market_growth_review_key(goal):
         return None
     record = build_canonical_evidence_store().get(tenant_id=tenant, evidence_id=goal["market_evidence_id"])
@@ -215,29 +225,67 @@ def current_market_growth_hint(store, tenant, business, goal):
     return hint if hint and goal["constraints"] == [hint.action_hints["review_key"]] else None
 
 
-def verify_market_growth(store, tenant, business, actor, body, details):
-    from core.events.log import EventLog
+def sealed_growth_advisory(store, tenant, business, goal):
     from core.growth.strategy.backlog_store import load_generated_plan_for_decision
-    from core.growth.strategy.event_types import GROWTH_STRATEGY_GENERATED, GROWTH_STRATEGY_PLAN_MANIFEST
     from core.growth.strategy.plan_manifest import load_plan_manifest
-    scope = dict(tenant_id=tenant, business_id=business)
+    key = owner_growth_review_key(goal)
+    if not key:
+        return None
+    scope = dict(tenant_id=tenant, business_id=business, decision_id=f"api-command:{tenant}:{key}")
+    manifest, completed = load_plan_manifest(store, **scope), load_generated_plan_for_decision(store, **scope)
+    if (manifest and completed and len(manifest[0].top_hypotheses) == 1
+            and json.dumps(asdict(manifest[0]), sort_keys=True) == json.dumps(asdict(completed[0]), sort_keys=True)
+            and tuple(goal["constraints"]) == manifest[0].goal.constraints):
+        return manifest, completed
+    return None
+
+
+def saved_growth_advisory(store, tenant, business, goal, hint):
+    saved = sealed_growth_advisory(store, tenant, business, goal) if hint and goal["constraints"] == [hint.action_hints["review_key"]] else None
+    if saved is not None:
+        hints = saved[0][0].top_hypotheses[0].action_hints
+        if {k:v for k,v in hints.items() if k != "window_end_ms"} == {k:v for k,v in hint.action_hints.items() if k != "window_end_ms"}:
+            return saved
+    return None
+
+
+def mature_work_binding(store, tenant, business, actor, fingerprint, lead_id):
+    from core.events.log import EventLog
+    from core.growth.strategy.event_types import GROWTH_STRATEGY_GENERATED, GROWTH_STRATEGY_PLAN_MANIFEST
+    if not isinstance(fingerprint, str):
+        return None
+    goal = {"mature_qualification_fingerprint":fingerprint,"constraints":["mature-qualification:"+fingerprint]}
+    saved = sealed_growth_advisory(store, tenant, business, goal)
+    if saved is None:
+        return None
+    manifest, completed = saved
+    plan, hint = manifest[0], manifest[0].top_hypotheses[0]
+    if (hint.metric != "canonical_mature_lead_qualification_30d" or "mature_qualification_evidence_only" not in plan.notes
+            or hint.action_hints.get("mature_qualification_fingerprint") != fingerprint or lead_id not in hint.action_hints.get("review_lead_ids", [])
+            or hint.action_hints.get("external_writes") is not False or hint.action_hints.get("budget_minor") != 0):
+        return None
+    decision, log = f"api-command:{tenant}:{owner_growth_review_key(goal)}", EventLog(store,tenant=tenant)
+    if not all(any(e.get("event_id")==ref and e.get("user_id")==actor and e.get("source")=="growth_strategy" for e in log.get_events(decision,kind))
+               for kind,ref in ((GROWTH_STRATEGY_PLAN_MANIFEST,manifest[1]),(GROWTH_STRATEGY_GENERATED,completed[1]))):
+        return None
+    return {"growth_review":fingerprint,"hypothesis_id":hint.hypothesis_id,"generation_event_id":completed[1],"plan_created_ms":plan.created_ms}
+
+
+def verify_growth_advisory(store, tenant, business, actor, body, details):
+    from core.events.log import EventLog
+    from core.growth.strategy.event_types import GROWTH_STRATEGY_GENERATED, GROWTH_STRATEGY_PLAN_MANIFEST
     goal, decision = body.get("goal"), details.get("decision_id")
-    key = market_growth_review_key(goal)
+    key = owner_growth_review_key(goal)
     if not durable_experiment_owner(store, tenant, business, actor) or not key or decision != f"api-command:{tenant}:{key}":
         return False
-    hint = current_market_growth_hint(store, tenant, business, goal)
-    manifest = load_plan_manifest(store, **scope, decision_id=decision)
-    completed = load_generated_plan_for_decision(store, **scope, decision_id=decision)
-    if not (hint and manifest and completed and len(manifest[0].top_hypotheses) == 1
-            and json.dumps(asdict(manifest[0]), sort_keys=True) == json.dumps(asdict(completed[0]), sort_keys=True)
-            and tuple(goal["constraints"]) == manifest[0].goal.constraints == (hint.action_hints["review_key"],)):
+    saved = saved_growth_advisory(store, tenant, business, goal, current_growth_advisory_hint(store,tenant,business,goal))
+    if saved is None:
         return False
-    saved = manifest[0].top_hypotheses[0].action_hints
+    manifest, completed = saved
     log = EventLog(store, tenant=tenant)
     return ((details.get("verification") or {}).get("external_refs") == [completed[1]]
             and all(any(event.get("event_id") == event_id and event.get("user_id") == actor and event.get("correlation_id") == details.get("correlation_id")
-                        for event in log.get_events(decision, kind)) for kind, event_id in ((GROWTH_STRATEGY_GENERATED, completed[1]), (GROWTH_STRATEGY_PLAN_MANIFEST, manifest[1])))
-            and {key: value for key, value in saved.items() if key != "window_end_ms"} == {key: value for key, value in hint.action_hints.items() if key != "window_end_ms"})
+                        for event in log.get_events(decision, kind)) for kind, event_id in ((GROWTH_STRATEGY_GENERATED, completed[1]), (GROWTH_STRATEGY_PLAN_MANIFEST, manifest[1]))))
 
 
 def verify_crm_next(store, tenant, business, actor, body, details):
@@ -262,14 +310,37 @@ def verify_crm_next(store, tenant, business, actor, body, details):
             from application.lead.registry import crm_assignable_members
             assignee = actor if op == "crm_take" else coordinates["assignee"] or None
             matched = lead.assignee == assignee and (not assignee or assignee in crm_assignable_members(store, tenant, business))
+        elif op == "crm_stage":
+            matched = lead.status == coordinates["stage"]
         else:
-            matched = lead.status == coordinates["stage"] if op == "crm_stage" else lead.next_contact_at_ms == coordinates["next_contact_at_ms"]
+            from application.lead.registry import parse_lead_work
+            from application.organization.registry import business_timezone
+
+            _, change = parse_lead_work(op, body["arg"], actor=actor, members=set(), tz=business_timezone(store, tenant_id=tenant, business_id=business))
+            matched = (lead.next_contact_at_ms, lead.next_contact_action) == (change.get("next_contact_at_ms"), change.get("next_contact_action"))
+        if fp := coordinates.get("growth_review"):
+            binding = mature_work_binding(store, tenant, business, actor, fp, lead.lead_id)
+            matched = matched and binding is not None and any(row["decision_id"] == details.get("decision_id") and row["actor_id"] == actor and row["provenance"] == binding
+                and row["event_time_ms"] == lead.updated_at_ms and row["evidence_ids"] == (binding["generation_event_id"],) for row in projector._facts(**scope))
         matched = matched and lead.updated_at_ms > coordinates.get("expected_updated_at_ms", -1)
         return matched and details.get("lead") == {
             "lead_id":lead.lead_id, "sales_stage":lead.status, "assignee":lead.assignee,
-            "next_contact_at_ms":lead.next_contact_at_ms, "updated_at_ms":lead.updated_at_ms}
-    except (LookupError, ValueError, RuntimeError):
+            "next_contact_at_ms":lead.next_contact_at_ms, "next_contact_action":lead.next_contact_action, "updated_at_ms":lead.updated_at_ms}
+    except (LookupError, ValueError, OverflowError, RuntimeError):
         return False
+
+def verify_owner_cost_statement(store,tenant,business,actor,body,details):
+    from application.expense import ExpenseProjector, cost_digest
+    from runtime.executor_api_support import read_historical_order_cost_binding
+    req=owner_cost_coordinates("business_admin@v1",body)
+    if req is None or not durable_experiment_owner(store,tenant,business,actor): return False
+    try:
+        scope=dict(tenant_id=tenant,business_id=business,order_id=req["order_id"])
+        binding=read_historical_order_cost_binding(store,**scope)
+        if binding is None or cost_digest(binding)!=req["anchor"]: return False
+        return ExpenseProjector(store).verify_cost_statement(binding,req,actor,details)
+    except (LookupError,ValueError,TypeError,RuntimeError): return False
+
 
 def verify_program_completion(store, tenant, business, actor, body, details):
     from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry

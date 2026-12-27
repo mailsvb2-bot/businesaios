@@ -16,7 +16,8 @@ from application.decisioning.authenticated_command import (
     authorize_authenticated_command,
     verify_crm_next,
     verify_experiment_draft,
-    verify_market_growth,
+    verify_growth_advisory,
+    verify_owner_cost_statement,
     verify_program_completion,
 )
 from bootstrap.boot_phases import boot_phase_10_resolve_storage_and_paths, boot_phase_20_keyring
@@ -77,12 +78,14 @@ class AuthenticatedTenantRuntimeDispatch:
             assert_envelope_signature_surface(envelope)
             decision=envelope.decision
             keyring=boot_phase_20_keyring(resolve_storage_config().env)
-            return (decision.action=="sales_pipeline@v1" and decision.decision_id==details["decision_id"] and decision.correlation_id==details["correlation_id"]
+            cost=body.get("op")=="order_cost_statement"
+            verify=verify_owner_cost_statement if cost else verify_crm_next
+            return (decision.action==("business_admin@v1" if cost else "sales_pipeline@v1") and decision.decision_id==details["decision_id"] and decision.correlation_id==details["correlation_id"]
                     and decision.payload.get("actor_id")==actor and decision.payload.get("tenant_id")==tenant and decision.payload.get("business_id")==business
                     and all(decision.payload.get(k)==v for k,v in body.items()) and authorize_authenticated_command(decision,event_store=self.event_store)
                     and verify_signed_material(decision=decision,payload_hash_value=envelope.payload_hash,signature=envelope.signature,kid=envelope.kid,secret=load_keyring_secret(keyring=keyring,kid=envelope.kid))
                     and any(e.get("user_id")==actor and e.get("source")=="runtime_executor" and e.get("correlation_id")==decision.correlation_id and e.get("payload",{}).get("action")==decision.action for e in EventLog(self.event_store,tenant=tenant).get_events(decision.decision_id,"decision_executed"))
-                    and verify_crm_next(self.event_store,tenant,business,actor,decision.payload,details)
+                    and verify(self.event_store,tenant,business,actor,decision.payload,details)
                     and authorize_authenticated_command(decision,event_store=self.event_store))
         except (AttributeError,KeyError,ValueError,TypeError,RuntimeError,OSError): return False
 
@@ -104,13 +107,14 @@ class AuthenticatedTenantRuntimeDispatch:
             from contracts.action_budget import (
                 EXPERIMENT_DRAFT_ACTIONS,
                 allowed_ad_funding_command,
+                allowed_owner_cost_command,
                 allowed_owner_publication_command,
             )
             if decision.action in EXPERIMENT_DRAFT_ACTIONS:
                 verified = verify_experiment_draft(self.event_store, tenant, decision.payload["business_id"],
                     decision.payload["actor_id"], decision.payload, details, action=decision.action)
             elif decision.action == "growth_strategy_generate@v1":
-                verified = verify_market_growth(self.event_store, tenant, decision.payload["business_id"], decision.payload["actor_id"], decision.payload, details)
+                verified = verify_growth_advisory(self.event_store, tenant, decision.payload["business_id"], decision.payload["actor_id"], decision.payload, details)
             elif decision.action == "sales_pipeline@v1":
                 verified = verify_crm_next(self.event_store, tenant, decision.payload["business_id"], decision.payload["actor_id"], decision.payload, details)
             elif allowed_ad_funding_command(decision.action, decision.payload):
@@ -122,6 +126,8 @@ class AuthenticatedTenantRuntimeDispatch:
             elif allowed_owner_publication_command(decision.action,decision.payload):
                 from application.business_flows.publications import verify_owner_publication
                 verified=verify_owner_publication(self.event_store,tenant,decision.payload["business_id"],decision.payload["actor_id"],decision.payload,details)
+            elif allowed_owner_cost_command(decision.action,decision.payload):
+                verified=verify_owner_cost_statement(self.event_store,tenant,decision.payload["business_id"],decision.payload["actor_id"],decision.payload,details)
             elif decision.action == "business_admin@v1":
                 verified = verify_program_completion(self.event_store, tenant, decision.payload["business_id"], decision.payload["actor_id"], decision.payload, details)
             else:

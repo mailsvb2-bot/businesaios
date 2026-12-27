@@ -151,6 +151,20 @@
       "file": "confirmed-ad-spend-journey.spec.js",
       "proof_mode": "source_locked_execution",
       "source_sha256": "b5e0f4319c2ecf4ef9e3d0abf1d6f6664b94d3b95bc96e6a6125990c82cb43e9"
+    },
+    {
+      "id": "event_promotion_owner_read_only",
+      "title": "owner calculates promotion for the exact published event without launching an ad",
+      "file": "event-promotion-journey.spec.js",
+      "proof_mode": "source_locked_execution",
+      "source_sha256": "5eef3823c5937ba05e5b3b0678aaf44c677c6f1be194a76a4a76c21c73a483a7"
+    },
+    {
+      "id": "owner_decision_draft_messenger_scope",
+      "title": "owner reviews exact messenger draft without silently substituting another recipient",
+      "file": "decision-draft-messenger-journey.spec.js",
+      "proof_mode": "source_locked_execution",
+      "source_sha256": "6aceb7b7f40b9b96fcafbd12388b1a6eafb284d2566fd6d44b4e0b6aba023593"
     }
   ]
 }

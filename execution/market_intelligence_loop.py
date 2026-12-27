@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from application.evidence.market_intelligence_evidence import persist_market_intelligence_derived_evidence
+from contracts.platforms.market_intelligence_provider_catalog import public_market_profile
 from execution.market_intelligence_business_memory_bridge import MarketIntelligenceBusinessMemoryBridge
 from execution.market_intelligence_circuit_breaker import MarketIntelligenceCircuitBreaker
 from execution.market_intelligence_compliance_boundary import MarketIntelligenceComplianceBoundary
@@ -128,7 +129,7 @@ class MarketIntelligenceLoop:
                 result.setdefault('action_type', scoped.action_type)
                 result.setdefault('tenant_id', scoped.tenant_id)
                 result['business_id'] = str(scoped.metadata.get('business_id') or '').strip() or 'unknown'
-                if scoped.provider == 'github_open_products':
+                if public_market_profile(scoped.provider):
                     result['query'] = scoped.query
                     result['observation_id'] = idempotency_key
 

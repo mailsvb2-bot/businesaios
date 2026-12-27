@@ -75,6 +75,7 @@ class LLMEffectsMixin:
         system: str,
         user: str,
         model: str | None = None,
+        expected_target: str | None = None,
     ) -> dict:
         assert_called_from_executor()
         provider, configured_model = read_provider_and_model(provider_override=None, model_override=model)
@@ -87,7 +88,7 @@ class LLMEffectsMixin:
                 {
                     "provider": provider, "system": system, "user": user,
                     "model": model or configured_model, "admin_id": str(admin_id),
-                    "decision_id": str(decision_id),
+                    "decision_id": str(decision_id), "expected_target": expected_target,
                 },
             )
             if result.get("ok"):

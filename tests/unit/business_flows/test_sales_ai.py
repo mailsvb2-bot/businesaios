@@ -22,6 +22,11 @@ GOOD = {
 }
 
 
+@pytest.fixture(autouse=True)
+def synthetic_yandex_folder(monkeypatch):
+    monkeypatch.setenv("YANDEXGPT_FOLDER_ID", "synthetic-folder")
+
+
 def _setup(flow, monkeypatch, answer, provider="yandexgpt"):
     monkeypatch.setenv("LLM_PROVIDER", provider)
     calls = []
@@ -192,8 +197,8 @@ def test_latest_inbound_never_falls_back_to_old_consent_or_owner_note():
     facts=[{"step":"lead_inbound","lead_id":"a","note":"💬 old customer text"},
            {"step":"lead_note","lead_id":"a","text":"owner note"},
            {"step":"lead_inbound","lead_id":"b","note":"💬 other customer"}]
-    assert sa.latest_customer_excerpt(facts,"a")=="old customer text"
-    assert sa.latest_customer_excerpt([*facts,{"step":"lead_inbound","lead_id":"a"}],"a")==""
+    assert sa.latest_customer_evidence(facts,"a")[0]=="old customer text"
+    assert sa.latest_customer_evidence([*facts,{"step":"lead_inbound","lead_id":"a"}],"a")[0]==""
     assert sa.normalize_setting("sales_ai","TRUE")=="on"
     with pytest.raises(ValueError):
         sa.normalize_setting("sales_ai_mode","unrestricted")
@@ -581,3 +586,37 @@ def test_same_native_delivery_route_alias_optout_invalidates_current_ai_context(
     assert "отказался" in flow.run(handler, op="ai", arg=lead_ids[1], business_id="a")[1]
     assert "Черновик" not in flow.run(handler, op="card", arg=lead_ids[1], business_id="a")[1]
     assert len(calls) == 1
+
+
+def test_sales_ai_same_brand_target_change_requires_new_consent_and_revocation_survives_failed_ack(flow, monkeypatch):
+    monkeypatch.setenv("MARKETING_LLM_PROVIDER", "gigachat")
+    monkeypatch.setenv("GIGACHAT_BASE_URL", "https://gigachat.devices.sberbank.ru/api/v1")
+    calls = _setup(flow, monkeypatch, json.dumps(GOOD), provider="gigachat")
+    flow.run(handle_business_admin, op="setting", arg="sales_ai = on")
+    _, consent = sa.read_snapshot(flow.store, "t1", None)
+    old = sa.capture_context(consent, None, "gigachat")
+    assert old and sa.consent_target(consent, None) == sa.provider_target("gigachat")
+    assert "не отправлен клиенту" in flow.run(handle_sales_pipeline, op="ai", arg="1 | Привет")[1]
+    assert len(calls) == 1 and calls[0]["expected_target"] == sa.provider_target("gigachat")
+    monkeypatch.setenv("GIGACHAT_BASE_URL", "https://other.sberbank.ru/api/v1")
+    assert not sa.capture_context(consent, None, "gigachat")
+    assert "Повторно включите" in flow.run(handle_sales_pipeline, op="ai", arg="1 | Привет")[1]
+    assert len(calls) == 1
+    flow.env.decision.decision_id = "new-explicit-consent"
+    flow.run(handle_business_admin, op="setting", arg="sales_ai = on")
+    _, consent = sa.read_snapshot(flow.store, "t1", None)
+    assert (new := sa.capture_context(consent, None, "gigachat")) and new != old
+    assert "не отправлен клиенту" in flow.run(handle_sales_pipeline, op="ai", arg="1 | Привет")[1]
+    assert len(calls) == 2 and calls[-1]["expected_target"] != calls[0]["expected_target"]
+    assert not sa.capture_context([{"step":"setting_set","key":"sales_ai","value":"on"}], None, "gigachat")
+    def failed_ack(**kwargs):
+        assert kwargs["track_event_type"] is None
+        return {"ok": False, "reason": "synthetic_transport_unavailable"}
+    monkeypatch.setattr(flow.effects, "send_message", failed_ack)
+    flow.env.decision.decision_id = "explicit-revoke"
+    result = handle_business_admin({"tenant_id":"t1","user_id":"u1","op":"setting","arg":"sales_ai = off"}, flow.effects, flow.env, event_store=flow.store)
+    assert not result["ok"]
+    _, consent = sa.read_snapshot(flow.store, "t1", None)
+    assert sa.scoped_settings(consent, None)["sales_ai"] == "off"
+    assert not sa.capture_context(consent, None, "gigachat")
+    assert len(calls) == 2

@@ -16,7 +16,7 @@ from application.commerce.phase18_commercial_access import commercial_payment_pr
 from application.commerce.phase18_commercial_order import (
     COMMERCIAL_ORDER_KINDS,
     OFFERING_ORDER_KIND,
-    bound_order_invoice,
+    commercial_invoice_snapshot,
     priced_business_offering,
 )
 from config.env_flags import env_bool
@@ -53,7 +53,7 @@ def _partner_candidate(business, row):
     return PartnerOpportunity(business_id=business, **{**row, "topics": tuple(row.get("topics") or ())})
 
 
-def qualification_history(purchases, checkout, paid_access, tenant, business, *, now_ms=None, leads=None, orders=None):
+def qualification_history(purchases, checkout, paid_access, tenant, business, *, now_ms=None, leads=None, orders=None, calibration_history=None):
     """Same canonical, read-only qualification evidence used by preview and draft admission."""
     from advisory.funnel_intelligence.advisory import buyer_qualification_history
 
@@ -62,7 +62,7 @@ def qualification_history(purchases, checkout, paid_access, tenant, business, *,
     if orders is None:
         orders = _commercial_order_rows(purchases, tenant, business, checkout=checkout, paid_access=paid_access)
     return buyer_qualification_history(leads, [{**o, "provider_verified": o["strict_capture_verified"]} for o in orders], now_ms=now_ms if now_ms is not None else time.time_ns() // 1_000_000,
-        proof_available=checkout is not None, scope={"tenant_id": tenant, "business_id": business})
+        proof_available=checkout is not None, scope={"tenant_id": tenant, "business_id": business}, calibration_history=calibration_history)
 
 
 def qualification_draft_current(purchases, checkout, tenant, business, payload):
@@ -232,10 +232,12 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 raise HTTPException(status_code=404, detail="visual_receipt_not_found")
 
         def read_current():
-            verify_receipt()
-            result = visual_asset_reader(job_id=receipt.source_job_id, tenant_id=tenant)
-            verify_receipt()
-            return result
+            from application.business_flows.sales_ai import authorization_serialization
+            with authorization_serialization(event_store, tenant, shared=True):
+                verify_receipt()
+                result = visual_asset_reader(job_id=receipt.source_job_id, tenant_id=tenant)
+                verify_receipt()
+                return result
         try:
             data, mime = await asyncio.to_thread(read_current)
         except (ValueError, RuntimeError, OSError, TimeoutError) as exc:
@@ -286,7 +288,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 "sales_stage": lead.status,
                 "lifecycle_status": lead.lifecycle_status.value,
                 "updated_at_ms": lead.updated_at_ms,
-                **({"assignee": lead.assignee, "next_contact_at_ms": lead.next_contact_at_ms,
+                **({"assignee": lead.assignee, "next_contact_at_ms": lead.next_contact_at_ms, "next_contact_action": lead.next_contact_action,
                     "notes": safe_notes(lead)} if work else {}),
             }
             for lead in leads
@@ -295,11 +297,13 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         can_followup = provider_handlers is not None and "provider_control_plane" in tuple(getattr(principal, "scopes", ()) or ())
         if work or can_followup:
             from application.lead.registry import crm_assignable_members
+            from application.organization.registry import business_timezone
             payload["work"] = {"endpoint": "/actions/execute", "action_type": "sales_pipeline@v1", "tenant_id": tenant,
                                "business_id": business, "actor_id": str(getattr(principal, "actor_id", "") or getattr(principal, "subject", "") or ""),
                                "ops": (["crm_take", "crm_assign", "crm_note", "crm_stage", "crm_next"] if work else []) + (["crm_followup"] if can_followup else []),
                                "stages": ["new", "contacted", "qualified", "offer_presented", "won", "lost", "do_not_contact"],
-                               "assignees": crm_assignable_members(event_store, tenant, business) if work else {}}
+                               "assignees": crm_assignable_members(event_store, tenant, business) if work else {},
+                               "business_timezone": business_timezone(event_store, tenant_id=tenant, business_id=business) if work else None}
         if work:
             require_current_owner(principal, tenant, business)
         return payload
@@ -409,11 +413,13 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         if event_store is not None:
             require_current_owner(principal, tenant, business)
-        history = purchases.leads.list_with_loss_stage(tenant_id=tenant, business_id=business)
-        leads, losses = [lead for lead, _ in history], {}
+        from advisory.funnel_intelligence.advisory import mature_funnel_loss
+
+        history, known_births = purchases.leads.commercial_history(tenant_id=tenant, business_id=business, include_known_creation=True)
+        leads, losses = [lead for lead, _, _ in history], {}
         statuses: dict[str, int] = {}
         due, due_leads, now_ms = {}, [], time.time_ns() // 1_000_000
-        for lead, loss in history:
+        for lead, loss, _ in history:
             if lead.customer_id and lead.conversation_id and lead.channel:
                 stage = str(lead.status or "new")
                 if loss:
@@ -436,7 +442,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             products = sorted({(kind, order[key]) for order in orders if order["lead_id"] == lead.lead_id and order["customer_id"] == lead.customer_id
                 for kind, key in (("program", "program_id"), ("offering", "offering_id")) if isinstance(order.get(key), str) and order[key]})
             lead_reviews.append({"lead_id": lead.lead_id, "stage": lead.status or "new", "channel": lead.channel,
-                "due_at_ms": lead.next_contact_at_ms, "origin_status": origin.get("status", "unavailable"),
+                "due_at_ms": lead.next_contact_at_ms, "next_contact_action": lead.next_contact_action, "origin_status": origin.get("status", "unavailable"),
                 "product_refs_from_orders": [{"kind":kind,"id":identifier} for kind,identifier in products], "review_only": True, "outreach_authorized": False})
         verified = {order["invoice_id"]: order for order in orders if order["provider_verified"]}.values()
         gross, legacy, eligible, legacy_eligible = {}, {}, {}, {}
@@ -447,7 +453,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             if order["status"] not in {"active", "fulfilled"} or order["invoice_status"] in {"void", "credited", "uncollectible"}:
                 reason = "closed_order_or_invoice"
             elif not order["provider_verified"]:
-                reason = "payment_unverified" if order["paid_minor"] else "payment_pending"
+                reason = order["payment_readiness_reason"] if order["payment_readiness_reason"]=="invoice_recovery_required" else "payment_unverified" if order["paid_minor"] else "payment_pending"
             else:
                 reason = order["payment_readiness_reason"]
             group = review.setdefault(reason, {"order_ids": [], "verified_minor_by_currency": {}})
@@ -461,21 +467,39 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             bucket[currency] = bucket.get(currency, 0) + order["paid_minor"]
             if order["current_payment_eligible"]:
                 active[currency] = active.get(currency, 0) + order["paid_minor"]
-        first_party = advertising_reconciliation = None
+        first_party = advertising_reconciliation = partner_captures = promotion_funnel = None
         if event_store is not None:
             from application.business_flows import ad_spend_guard, projection, promotion_attribution, promotions
             from config.env_flags import env_str
             facts = lambda event_type: projection.flow_rows(event_store, tenant_id=tenant, business_id=business, event_type=event_type, strict=True)  # noqa: E731
             admin_rows, booking_rows = facts("business_admin@v1"), facts("bookings@v1")
             first_party = promotions.first_party_sales_report(admin_rows, booking_rows, tenant_id=tenant, business_id=business)
+            partner_captures = promotion_attribution.verified_partner_referral_captures(facts("partners@v1"), booking_rows, leads=leads, orders=orders, tenant_id=tenant, business_id=business)
+            promotion_funnel = promotion_attribution.verified_promotion_funnel(booking_rows, history, orders, now_ms=now_ms, origin_reader=getattr(context_reader,"inquiry_origin",None), event_store=event_store, proof_available=checkout is not None, scope={"tenant_id":tenant,"business_id":business})
             try:
                 budget = ad_spend_guard.budget_view(event_store, tenant, business)
                 advertising_reconciliation = promotion_attribution.advertising_result_reconciliation(admin_rows, booking_rows, budget["provider_costs"], tenant_id=tenant, business_id=business, base_url=env_str("PUBLIC_BASE_URL", ""))
             except (TypeError, ValueError, KeyError, RuntimeError, OSError):
                 advertising_reconciliation = None
             require_current_owner(principal, tenant, business)
+        diagnosis = mature_funnel_loss(history, orders, now_ms=now_ms, proof_available=checkout is not None, scope={"tenant_id":tenant,"business_id":business})
+        advisory, growth_work = None, None
+        if event_store is not None and principal.actor_id == principal.subject and principal.metadata.get("principal_kind") == "user":
+            from application.decisioning.authenticated_command import durable_experiment_owner, saved_growth_advisory
+            from contracts.action_budget import mature_growth_review_key
+            from core.growth.strategy.service import mature_qualification_hypothesis
+
+            if durable_experiment_owner(event_store, tenant, business, principal.actor_id):
+                from application.lead.projector import LeadProjector
+                growth_work = LeadProjector(event_store).growth_review_history(tenant_id=tenant,business_id=business,actor=principal.actor_id,commercial_history=history,orders=orders,now_ms=now_ms)
+                if hint := mature_qualification_hypothesis(diagnosis):
+                    goal = {"mature_qualification_fingerprint":diagnosis["qualification_fingerprint"], "constraints":[hint.action_hints["review_key"]]}
+                    saved = saved_growth_advisory(event_store, tenant, business, goal, hint)
+                    advisory = {"actor_id":principal.actor_id, "goal":goal, "action_id":mature_growth_review_key(goal), "hypothesis":asdict(hint),
+                                "saved_hypothesis_ids":[h.hypothesis_id for h in saved[0][0].top_hypotheses] if saved else []}
         return {
             "first_party_attribution": first_party,
+            "verified_partner_referral_captures": partner_captures, "verified_promotion_funnel": promotion_funnel,
             "advertising_reconciliation": advertising_reconciliation,
             "provider_capture_attribution": "unassigned_without_verified_offering_and_source_binding",
             "profit_minor": None, "roas": None,
@@ -483,7 +507,8 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             "business_id": business,
             "lead_count": sum(statuses.values()),
             "stages": statuses, "observed_at_ms": now_ms, "loss_stage_review": losses,
-            "buyer_qualification": qualification_history(purchases, checkout, paid_access, tenant, business, now_ms=now_ms, leads=leads, orders=orders),
+            "buyer_qualification": qualification_history(purchases, checkout, paid_access, tenant, business, now_ms=now_ms, leads=leads, orders=orders, calibration_history=(history, known_births)),
+            "mature_funnel_loss": diagnosis, "mature_qualification_advisory": advisory, "mature_growth_work": growth_work,
             "overdue_lead_review": lead_reviews, "overdue_lead_review_limited": len(priority) > len(lead_reviews),
             "overdue_followup_by_stage": due, "priority_review_stages": sorted(k for k, v in due.items() if v == max(due.values())),
             "current_eligible_minor_by_currency": eligible, "current_legacy_eligible_minor_by_currency": legacy_eligible,
@@ -624,7 +649,8 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         if offering and event_store is None:
             require_current_owner(principal, tenant, business)
         with _commercial_scope_errors("commercial_order_party_not_found", conflict=True):
-            return asdict(purchases.prepare_purchase(tenant_id=tenant, business_id=business, **body))
+            guard = {"scope_check":lambda: scope(request, current_owner=True, order_bound=True)} if offering else {}
+            return asdict(purchases.prepare_purchase(tenant_id=tenant, business_id=business, **body, **guard))
 
     @router.get("/business-workspace/commercial/orders", tags=["business-workspace"])
     async def list_orders(request: Request):
@@ -639,18 +665,32 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         if not env_bool("BAI_COMMERCIAL_RECONCILIATION_ENABLED", False):  # default OFF
             raise HTTPException(status_code=404, detail="commercial_reconciliation_disabled")
         tenant, business = scope(request, order_bound=True)
-        invoices, verified = [], []
+        invoices, verified, incomplete = [], [], []
         for row in _commercial_order_rows(purchases, tenant, business, checkout=checkout, paid_access=paid_access):
+            if row["payment_readiness_reason"] == "invoice_recovery_required":
+                incomplete.append(row["order_id"])
+                if row["invoice_status"] == "not_created":
+                    continue
             invoices.append(purchases.invoices.get(tenant_id=tenant, business_id=business, invoice_id=row["invoice_id"]))
             if row["provider_verified"]:
                 verified.append(row["invoice_id"])
         report = BillingReconciliationService().reconcile_commercial(
             tenant_id=tenant, business_id=business, invoices=invoices, psp_verified_invoice_ids=verified)
-        return {"tenant_id": tenant, "business_id": business, "clean": report.is_clean, "invoices_checked": len(invoices),
+        return {"tenant_id": tenant, "business_id": business, "clean": report.is_clean and not incomplete, "incomplete_order_ids": incomplete, "invoices_checked": len(invoices),
                 "psp_verified": len(verified), "ledger_source": "billing.invoice_registry",
                 "drifts": [{"drift_key": d.drift_key, "expected_minor": d.expected_minor, "observed_minor": d.observed_minor,
                             "delta_minor": d.delta_minor, "severity": d.severity, "invoice_id": d.details.get("invoice_id")}
                            for d in report.drifts]}
+
+    @router.post("/business-workspace/commercial/orders/{order_id}/recover-invoice", tags=["business-workspace"])
+    async def recover_invoice(order_id: str, request: Request):
+        tenant, business = scope(request, current_owner=True, order_bound=True)
+        if await json_body(request):
+            raise HTTPException(422, "commercial_recovery_accepts_no_claimed_fields")
+        with _commercial_scope_errors("commercial_order_not_found", conflict=True):
+            purchases.recover_offering_invoice(tenant_id=tenant, business_id=business, order_id=order_id,
+                scope_check=lambda: scope(request, current_owner=True, order_bound=True))
+            return _order_status(purchases, tenant, business, order_id, checkout=checkout, paid_access=paid_access)
 
     @router.get("/business-workspace/commercial/orders/{order_id}", tags=["business-workspace"])
     async def get_order(order_id: str, request: Request):
@@ -664,11 +704,25 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     @router.get("/business-workspace/commercial/orders/{order_id}/attribution", tags=["business-workspace"])
     async def read_order_attribution(order_id: str, request: Request):
-        tenant, business = scope(request, order_bound=True)
-        if paid_access is None:
+        tenant, business = scope(request, current_owner=True, order_bound=True)
+        if paid_access is None or event_store is None:
             raise HTTPException(status_code=503, detail="commercial_attribution_authority_unconfigured")
         with _commercial_scope_errors("commercial_order_not_found"):
-            return order_attribution(tenant, business, order_id)
+            projection = order_attribution(tenant, business, order_id)
+            from application.commerce.phase18_commercial_access import historical_cost_binding
+            from application.decisioning.authenticated_command import durable_experiment_owner
+            from application.expense import ExpenseProjector
+            principal,_,_=business_owner_scope(request=request,auth_bundle=auth_bundle)
+            actor=principal.actor_id
+            if principal.metadata.get("principal_kind")=="user" and actor==principal.subject and durable_experiment_owner(event_store,tenant,business,actor):
+                coords=dict(tenant_id=tenant,business_id=business,order_id=order_id)
+                anchor=historical_cost_binding(purchases.orders,purchases.invoices,purchases.programs,event_store,**coords)
+                payload=projection["payload"]
+                payload["owner_cost_statement"]={**ExpenseProjector(event_store).cost_view(**coords,anchor=anchor,eligible=payload["current_payment_eligible"] is True and payload["verified"] is True),
+                    "action":{"tenant_id":tenant,"business_id":business,"actor_id":actor}}
+                if not durable_experiment_owner(event_store,tenant,business,actor): raise HTTPException(403,"commercial_cost_owner_required")
+        scope(request, current_owner=True, order_bound=True)
+        return projection
 
     @router.post("/business-workspace/commercial/orders/{order_id}/checkout", tags=["business-workspace"])
     async def open_checkout(order_id: str, request: Request):
@@ -693,7 +747,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 tenant_id=tenant, business_id=business, order_id=order_id, scope_check=lambda: scope(request, current_owner=True, order_bound=True),
             )
             response = asdict(receipt)
-            if paid_access is not None:
+            if paid_access is not None and event_store is not None:
                 response["outcome_attribution"] = order_attribution(tenant, business, order_id)
             if receipt.provider_verified and receipt.evidence_id:
                 from attribution.catalog import AttributionEngine
@@ -714,30 +768,30 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
 def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_access=None):
     order, link = purchases._read(tenant_id=tenant, business_id=business, order_id=order_id)
-    invoice = bound_order_invoice(purchases.invoices, order, link)
+    invoice, summary = commercial_invoice_snapshot(purchases.invoices, order, link)
     opened, verified, current_eligible, readiness_reason, observed_at_ms = commercial_payment_projection(
         invoices=purchases.invoices, checkouts=checkout, paid_access=paid_access, order=order, invoice=invoice)
     saved = checkout._saved(tenant_id=tenant, business_id=business, order_id=order_id) if verified and checkout is not None else None
-    strict_capture = bool(saved and purchases.invoices.verified_commercial_payment_id(
-        tenant_id=tenant, business_id=business, invoice_id=invoice.invoice_id,
-        provider_name=saved.provider_name, external_reference=saved.external_reference, require_live_merchant=True))
+    strict_proof = purchases.invoices.verified_commercial_payment_proof(
+        tenant_id=tenant, business_id=business, invoice_id=summary["invoice_id"],
+        provider_name=saved.provider_name, external_reference=saved.external_reference, require_live_merchant=True, include_known_at=True) if saved else None
+    strict_capture = strict_proof is not None
     story = {}
     if env_bool("BAI_ORDER_PAYMENT_STORY_ENABLED", False):
-        story = {"story": _order_story(order_status=order.lifecycle_status.value, invoice_status=invoice.status.value,
-                                       amount_minor=invoice.total_minor, paid_minor=invoice.paid_minor,
+        story = {"story": _order_story(order_status=order.lifecycle_status.value, invoice_status=summary["invoice_status"],
+                                       amount_minor=summary["amount_minor"], paid_minor=summary["paid_minor"],
                                        checkout_opened=opened, provider_verified=strict_capture,
                                        current_eligible=current_eligible, readiness_reason="legacy_mode_unknown" if verified and not strict_capture else readiness_reason)}
     return {
         **story,
-        "order_id": order_id, "status": order.lifecycle_status.value,
-        "invoice_id": invoice.invoice_id, "invoice_status": invoice.status.value,
-        "amount_minor": invoice.total_minor, "paid_minor": invoice.paid_minor,
-        "currency": invoice.currency, "offer_id": link["offer_id"],
+        "order_id": order_id, "status": order.lifecycle_status.value, "order_created_at_ms": order.created_at_ms,
+        **summary, "offer_id": link["offer_id"],
         "lead_id": link["lead_id"], "customer_id": link["customer_id"],
         "program_id": link.get("program_id"),
         **({"offering_id": link["offering_id"], "offering_title": link["offering_title"], "checkout_supported": False, "fulfilment_supported": False}
            if order.order_kind == OFFERING_ORDER_KIND else {}),
         "provider_verified": verified, "strict_capture_verified": strict_capture, "payment_proof_observed_at_ms": observed_at_ms,
+        "payment_proof_known_at_ms": strict_proof[2] if strict_proof and len(strict_proof) == 3 else None,
         "current_payment_eligible": current_eligible,
         "payment_readiness_reason": readiness_reason,
     }

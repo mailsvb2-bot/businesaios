@@ -45,6 +45,7 @@ from interfaces.market_intelligence.shopify_store import ShopifyStoreConnector
 from interfaces.market_intelligence.similarweb import SimilarwebConnector
 from interfaces.market_intelligence.substack_newsletters import SubstackNewslettersConnector
 from interfaces.market_intelligence.substack_publications import SubstackPublicationsConnector
+from interfaces.market_intelligence.ted_public_procurement import TedPublicProcurementConnector
 from interfaces.market_intelligence.tiktok_ads_library import TiktokAdsLibraryConnector
 from interfaces.market_intelligence.trustpilot import TrustpilotConnector
 from interfaces.market_intelligence.twitch import TwitchConnector
@@ -89,6 +90,7 @@ _CONNECTOR_SPECS = (
     ('substack_publications', 'substack', 30, 'content_platform', SubstackPublicationsConnector),
     ('notion_public_docs', 'notion', 30, 'content_platform', NotionPublicDocsConnector),
     ('github_open_products', 'github', 30, 'content_platform', GithubOpenProductsConnector),
+    ('ted_public_procurement', 'ted_public_procurement', 30, 'content_platform', TedPublicProcurementConnector),
     ('google_play', 'google', 20, 'app_store', GooglePlayConnector),
     ('app_store', 'apple', 20, 'app_store', AppStoreConnector),
     ('apple_app_store', 'apple_app_store', 20, 'app_store', AppleAppStoreConnector),

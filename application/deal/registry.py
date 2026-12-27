@@ -112,22 +112,10 @@ class DealRegistry:
             pipeline_key=pipeline_key, stage_key=stage_key, amount_minor=amount_minor, currency=currency,
             created_at_ms=when, updated_at_ms=when,
         )
-        payload = self._payload(candidate)
-        try:
-            current = self._projector.get(tenant_id=tenant_id, business_id=business_id, deal_id=deal_id)
-        except LookupError:
-            current = None
-        if current is not None and self._payload(current) != payload:
-            raise ValueError("deal already exists with different identity metadata")
-        self._writer.append_initial_or_repair(
-            existing=current is not None,
-            tenant_id=tenant_id, business_id=business_id, entity_id=deal_id,
-            operation="create", idempotency_key=idempotency_key, fact_type=DEAL_CREATED,
-            payload=payload, occurred_at_ms=when, event_metadata=event_metadata,
-        )
-        if current is not None:
-            return current
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, deal_id=deal_id)
+        return self._writer.record_initial_entity(read=lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, deal_id=deal_id), missing=LookupError,
+            immutable_payload=self._payload, mismatch="deal already exists with different identity metadata", payload=self._payload(candidate), occurred_at_ms=when,
+            tenant_id=tenant_id, business_id=business_id, entity_id=deal_id, operation="create", idempotency_key=idempotency_key,
+            fact_type=DEAL_CREATED, event_metadata=event_metadata)
 
     def update(
         self, *, tenant_id: str, business_id: str, deal_id: str, idempotency_key: str,
@@ -153,20 +141,10 @@ class DealRegistry:
         if current.currency is not None and candidate.currency != current.currency:
             raise ValueError("deal currency cannot be rewritten")
         payload = self._payload(candidate)
-        if payload == self._payload(current):
-            self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=deal_id,
-                operation="update", idempotency_key=idempotency_key, fact_type=DEAL_UPDATED,
-                payload=payload, event_metadata=event_metadata,
-            )
-            return current
-        self._writer.append_transition_once(
-            tenant_id=tenant_id, business_id=business_id, entity_id=deal_id,
-            expected_state_token=self._state_token(current), operation="update",
-            idempotency_key=idempotency_key, fact_type=DEAL_UPDATED, payload=payload,
-            occurred_at_ms=when, event_metadata=event_metadata,
-        )
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, deal_id=deal_id)
+        return self._writer.transition_entity(current=current, read=lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, deal_id=deal_id),
+            replay=payload == self._payload(current), transition=lambda: (self._state_token(current), when),
+            tenant_id=tenant_id, business_id=business_id, entity_id=deal_id, operation="update", idempotency_key=idempotency_key,
+            fact_type=DEAL_UPDATED, payload=payload, event_metadata=event_metadata)
 
     def archive(
         self, *, tenant_id: str, business_id: str, deal_id: str, idempotency_key: str,
@@ -174,21 +152,10 @@ class DealRegistry:
         event_metadata: dict[str, object] | None = None,
     ) -> Deal:
         current = self._projector.get(tenant_id=tenant_id, business_id=business_id, deal_id=deal_id)
-        if current.lifecycle_status is DealLifecycleStatus.ARCHIVED:
-            self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=deal_id,
-                operation="archive", idempotency_key=idempotency_key, fact_type=DEAL_ARCHIVED,
-                payload={}, event_metadata=event_metadata,
-            )
-            return current
-        when = max(current.updated_at_ms, self._time(occurred_at_ms))
-        self._writer.append_transition_once(
-            tenant_id=tenant_id, business_id=business_id, entity_id=deal_id,
-            expected_state_token=self._state_token(current), operation="archive",
-            idempotency_key=idempotency_key, fact_type=DEAL_ARCHIVED, payload={}, occurred_at_ms=when,
-            event_metadata=event_metadata,
-        )
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, deal_id=deal_id)
+        return self._writer.transition_entity(current=current, read=lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, deal_id=deal_id),
+            replay=current.lifecycle_status is DealLifecycleStatus.ARCHIVED, transition=lambda: (self._state_token(current), max(current.updated_at_ms, self._time(occurred_at_ms))),
+            tenant_id=tenant_id, business_id=business_id, entity_id=deal_id, operation="archive", idempotency_key=idempotency_key,
+            fact_type=DEAL_ARCHIVED, payload={}, event_metadata=event_metadata)
 
     def get(self, *, tenant_id: str, business_id: str, deal_id: str) -> Deal:
         return self._projector.get(tenant_id=tenant_id, business_id=business_id, deal_id=deal_id)

@@ -2,16 +2,20 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from contracts.platforms.market_intelligence_advanced_contract import ProviderCursor
 from contracts.platforms.market_intelligence_contract import market_text as _text
-from contracts.platforms.market_intelligence_provider_catalog import PROVIDER_ALIASES
+from contracts.platforms.market_intelligence_provider_catalog import public_market_profile
 from runtime._internal.market_intelligence.cursor_store import FileProviderCursorStore
 from runtime._internal.market_intelligence.http_transport import CanonicalHttpTransport, HttpRequest
 from runtime._internal.market_intelligence.pagination import PageCursor, PageResult, PaginationWindow, normalize_items
-from runtime._internal.market_intelligence.provider_runtime import ProviderRuntimeError, ProviderRuntimeFactory
+from runtime._internal.market_intelligence.provider_runtime import (
+    ProviderRuntimeError,
+    ProviderRuntimeFactory,
+    _bounded_positive_int,
+)
 from runtime._internal.market_intelligence.recovery import MarketIntelligenceRecoveryController
 from runtime._internal.market_intelligence.state_store import SqliteMarketIntelligenceStateStore, SyncCheckpoint
 
@@ -69,7 +73,7 @@ class MarketIntelligenceProviderClient:
             self.recovery.state_store = self.state_store
 
     def execute_market_intelligence(self, *, provider: str, source_family: str, operation: str, payload: Mapping[str, Any], dry_run: bool) -> Mapping[str, Any]:
-        if PROVIDER_ALIASES.get(provider, provider) != 'github_open_products' and self.plan_registry.has(provider=provider, source_family=source_family, operation=operation):
+        if not public_market_profile(provider) and self.plan_registry.has(provider=provider, source_family=source_family, operation=operation):
             return self._execute_legacy_plan(provider=provider, source_family=source_family, operation=operation, payload=payload, dry_run=dry_run)
         return self._execute_enterprise_plan(provider=provider, source_family=source_family, operation=operation, payload=payload, dry_run=dry_run)
 
@@ -133,7 +137,7 @@ class MarketIntelligenceProviderClient:
     def _execute_enterprise_plan(self, *, provider: str, source_family: str, operation: str, payload: Mapping[str, Any], dry_run: bool) -> Mapping[str, Any]:
         tenant_id = _text(payload.get('tenant_id'), default='default')
         scope_key = self._scope_key(payload)
-        request_fingerprint = self._request_fingerprint({**payload, '_operation': operation} if PROVIDER_ALIASES.get(provider, provider) == 'github_open_products' else payload)
+        request_fingerprint = self._request_fingerprint({**payload, '_operation': operation} if public_market_profile(provider) else payload)
         preflight = self.recovery.preflight(
             tenant_id=tenant_id,
             provider=provider,
@@ -148,7 +152,7 @@ class MarketIntelligenceProviderClient:
             checkpoint = self.state_store.load_checkpoint(tenant_id=tenant_id, provider=provider, source_family=source_family, scope_key=scope_key)
             observation: list[dict[str, Any]] = []
             page_metadata: list[dict[str, Any]] = []
-            if PROVIDER_ALIASES.get(provider, provider) == 'github_open_products':
+            if public_market_profile(provider):
                 recorded = self.state_store.load_successful_replay_checkpoint(tenant_id=tenant_id, provider=provider, source_family=source_family, scope_key=scope_key, replay_key=preflight.replay_key)
                 details = dict(recorded.metadata or {}) if recorded else {}
                 if not isinstance(details.get('public_observation'), list):
@@ -228,7 +232,7 @@ class MarketIntelligenceProviderClient:
                     'records_count': len(normalized_rows),
                     'request_fingerprint': request_fingerprint,
                     'manifest_version': plan.version,
-                    **({'public_observation': normalized_rows, 'page_metadata': [dict(item) for item in summary.page_metadata]} if plan.provider == 'github_open_products' else {}),
+                    **({'public_observation': normalized_rows, 'page_metadata': [dict(item) for item in summary.page_metadata]} if public_market_profile(plan.provider) else {}),
                 },
             )
             self.state_store.save_checkpoint(checkpoint_after)
@@ -271,88 +275,66 @@ class MarketIntelligenceProviderClient:
                 raise
             raise mapped from exc
 
-    def _fetch_page(self, *, plan: ProviderRequestPlan, payload: Mapping[str, Any], cursor: PageCursor | None, requested_page_limit: int) -> PageResult:
-        params = dict(plan.params)
-        params.setdefault(plan.page_size_param, requested_page_limit)
+    def _fetch_response(self, plan, request, cursor, page_limit):
+        params = dict(request.params)
+        if plan.provider != 'ted_public_procurement':
+            params.setdefault(plan.page_size_param, page_limit)
         if cursor and cursor.token:
             params[plan.cursor_param] = cursor.token
-        response = self.transport.execute(
-            plan.provider,
-            HttpRequest(
-                method=plan.method,
-                url=plan.url,
-                params=params,
-                headers=plan.headers,
-                body=plan.body,
-                timeout_seconds=float(payload.get('timeout_seconds') or 20.0),
-            ),
-        )
+        return self.transport.execute(plan.provider, replace(request, params=params))
+
+    def _page_result(self, response, plan, cursor):
         items = self._extract_items(response.json_payload, plan.item_path)
         next_token = self._extract_scalar(response.json_payload, plan.next_cursor_path)
         return PageResult(items=normalize_items(items), next_cursor=PageCursor(token=next_token, page_number=(cursor.page_number + 1 if cursor else 2)) if next_token else None, exhausted=not bool(next_token), metadata={'status_code': response.status_code, 'next_cursor_token': next_token})
 
+    def _fetch_page(self, *, plan: ProviderRequestPlan, payload: Mapping[str, Any], cursor: PageCursor | None, requested_page_limit: int) -> PageResult:
+        request = HttpRequest(method=plan.method, url=plan.url, params=plan.params, headers=plan.headers, body=plan.body,
+                              timeout_seconds=float(payload.get('timeout_seconds') or 20.0))
+        return self._page_result(self._fetch_response(plan, request, cursor, requested_page_limit), plan, cursor)
+
     def _fetch_page_runtime(self, *, plan: Any, payload: Mapping[str, Any], cursor: PageCursor | None, page_limit: int) -> PageResult:
         req = plan.request
-        params = dict(req.params)
-        params.setdefault(plan.page_size_param, page_limit)
-        if cursor and cursor.token:
-            params[plan.cursor_param] = cursor.token
-        response = self.transport.execute(
-            plan.provider,
-            req.__class__(
-                method=req.method,
-                url=req.url,
-                params=params,
-                headers=req.headers,
-                body=req.body,
-                timeout_seconds=req.timeout_seconds,
-                accept_json=req.accept_json,
-            ),
-        )
+        response = self._fetch_response(plan, req, cursor, page_limit)
         json_payload = response.json_payload
-        if plan.provider == 'github_open_products':
-            if (response.status_code != 200 or not isinstance(json_payload, Mapping) or json_payload.get('incomplete_results') is not False
-                    or type(json_payload.get('total_count')) is not int or json_payload['total_count'] < 0
-                    or not isinstance(json_payload.get('items'), list)
-                    or len(json_payload['items']) > int(req.params['per_page'])
-                    or len(json_payload['items']) > json_payload['total_count']
-                    or any(not isinstance(row, Mapping) for row in json_payload['items'])):
-                raise ProviderRuntimeError('invalid_response', 'incomplete or invalid public repository search response', provider=plan.provider)
-            rows = tuple({**dict(row), '_observed_at': response.requested_at} for row in json_payload['items'])
+        profile = public_market_profile(plan.provider)
+        if profile:
+            ted = plan.provider == 'ted_public_procurement'
+            count, items, incomplete = ('totalNoticeCount', 'notices', 'timedOut') if ted else ('total_count', 'items', 'incomplete_results')
+            limit = req.body['limit'] if ted else int(req.params['per_page'])
+            if (response.status_code != 200 or not isinstance(json_payload, Mapping) or json_payload.get(incomplete) is not False
+                    or (ted and json_payload.get('iterationNextToken') is not None)
+                    or type(json_payload.get(count)) is not int or json_payload[count] < 0
+                    or not isinstance(json_payload.get(items), list)
+                    or (ted and not json_payload[items] and json_payload[count] > 0)
+                    or len(json_payload[items]) > limit
+                    or len(json_payload[items]) > json_payload[count]
+                    or any(not isinstance(row, Mapping) for row in json_payload[items])):
+                raise ProviderRuntimeError('invalid_response', 'incomplete or invalid public search response', provider=plan.provider)
+            rows = tuple({**dict(row), '_observed_at': response.requested_at} for row in json_payload[items])
             return PageResult(items=rows, exhausted=True, metadata={
-                'status_code': response.status_code, 'sample_limited': json_payload['total_count'] > len(rows),
-                'matching_public_repositories': json_payload['total_count'], 'observed_at': response.requested_at,
-                'evidence_kind': 'public_repository_activity',
+                'status_code': response.status_code, 'sample_limited': json_payload[count] > len(rows),
+                profile['count_key']: json_payload[count], 'observed_at': response.requested_at,
+                'evidence_kind': profile['evidence_kind'],
             })
-        items = self._extract_items(json_payload, plan.item_path)
-        next_token = self._extract_scalar(json_payload, plan.next_cursor_path)
-        return PageResult(items=normalize_items(items), next_cursor=PageCursor(token=next_token, page_number=(cursor.page_number + 1 if cursor else 2)) if next_token else None, exhausted=not bool(next_token), metadata={'status_code': response.status_code, 'next_cursor_token': next_token})
+        return self._page_result(response, plan, cursor)
 
-    def _extract_items(self, payload: object, path: str) -> object:
-        if path in {'', '.', '$'}:
-            return payload
-        current: object = payload
+    @staticmethod
+    def _walk_path(payload: object, path: str, missing: object) -> object:
+        current = payload
         for token in str(path).split('.'):
             if token in {'', '$'}:
                 continue
             if not isinstance(current, Mapping):
-                return []
+                return missing
             current = current.get(token)
         return current
 
+    def _extract_items(self, payload: object, path: str) -> object:
+        return self._walk_path(payload, path, [])
+
     def _extract_scalar(self, payload: object, path: str) -> str | None:
-        if path in {'', '.', '$'}:
-            text = _text(payload)
-            return text or None
-        current: object = payload
-        for token in str(path).split('.'):
-            if token in {'', '$'}:
-                continue
-            if not isinstance(current, Mapping):
-                return None
-            current = current.get(token)
-        text = _text(current)
-        return text or None
+        return _text(self._walk_path(payload, path, None)) or None
 
     def _scope_key(self, payload: Mapping[str, Any]) -> str:
         pieces = [_text(payload.get('query')), _text(payload.get('subject_url')), _text(payload.get('account_ref')), _text(payload.get('region')), _text(payload.get('locale'))]
@@ -369,17 +351,17 @@ class MarketIntelligenceProviderClient:
         safe = {str(key): value for key, value in payload.items() if str(key) not in {'idempotency_key', 'risk'}}
         return hashlib.sha256(repr(sorted(safe.items(), key=lambda item: item[0])).encode('utf-8')).hexdigest()
 
-    def _last_record_token(self, rows: tuple[dict[str, Any], ...]) -> str | None:
+    @staticmethod
+    def _last_nonempty(rows, keys):
         if not rows:
             return None
-        last = rows[-1]
-        return _text(last.get('cursor') or last.get('record_id') or last.get('external_id') or last.get('id')) or None
+        return _text(next((rows[-1].get(key) for key in keys if rows[-1].get(key)), None)) or None
+
+    def _last_record_token(self, rows: tuple[dict[str, Any], ...]) -> str | None:
+        return self._last_nonempty(rows, ('cursor', 'record_id', 'external_id', 'id'))
 
     def _last_seen_at(self, rows: tuple[dict[str, Any], ...]) -> str | None:
-        if not rows:
-            return None
-        last = rows[-1]
-        return _text(last.get('updated_at') or last.get('published_at') or last.get('observed_at')) or None
+        return self._last_nonempty(rows, ('updated_at', 'published_at', 'observed_at'))
 
     def _checksum(self, rows: tuple[dict[str, Any], ...] | tuple[()]) -> str:
         digest = hashlib.sha256()
@@ -387,12 +369,7 @@ class MarketIntelligenceProviderClient:
             digest.update(repr(sorted(dict(row).items())).encode('utf-8', errors='replace'))
         return digest.hexdigest()
 
-    def _bounded_int(self, value: object, *, default: int, upper: int) -> int:
-        try:
-            number = int(value)
-        except (TypeError, ValueError):
-            number = int(default)
-        return max(1, min(number, int(upper)))
+    _bounded_int = staticmethod(_bounded_positive_int)
 
 
 __all__ = [

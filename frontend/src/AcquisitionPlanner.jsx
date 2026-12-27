@@ -241,11 +241,13 @@ function MarketObservations({ enabled, load, tenantId, businessId, onExecute }) 
           new Set(result.opportunities.map(row => row.action_hints?.market_opportunity_id)).size !== result.opportunities.length ||
           result.opportunities.some(row => typeof row.action_hints?.market_opportunity_id !== "string" || !row.action_hints.market_opportunity_id || typeof row.action_hints.market_review_revision !== "string") ||
           result.observations.some(row => typeof row.evidence_id !== "string" || typeof row.query !== "string" ||
-            row.summary?.evidence_kind !== "public_repository_activity" || !row.summary.observed_at ||
+            !row.summary?.observed_at || (row.summary.evidence_kind === "public_procurement_notice" ? (
+            !Number.isSafeInteger(row.summary.matching_public_notices) || row.summary.matching_public_notices < 0 || !Array.isArray(row.notices) || row.notices.length > 10 || row.notices.some(notice => !/^[0-9]{1,8}-[0-9]{4}$/.test(notice.external_id) || notice.title !== "TED №" + notice.external_id || notice.url !== "https://ted.europa.eu/en/notice/" + notice.external_id + "/html" || notice.evidence?.not_customer_count !== true || typeof notice.evidence.publication_date !== "string")) : (
+            row.summary.evidence_kind !== "public_repository_activity" ||
             !Number.isSafeInteger(row.summary.matching_public_repositories) || row.summary.matching_public_repositories < 0 ||
             !Array.isArray(row.repositories) || row.repositories.some(repo => typeof repo.title !== "string" ||
               !/^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(repo.title) || repo.url !== "https://github.com/" + repo.title ||
-              repo.evidence?.not_customer_count !== true || ["stars", "forks", "open_issues"].some(k => !Number.isSafeInteger(repo.evidence[k]) || repo.evidence[k] < 0)))) {
+              repo.evidence?.not_customer_count !== true || ["stars", "forks", "open_issues"].some(k => !Number.isSafeInteger(repo.evidence[k]) || repo.evidence[k] < 0)))))) {
         throw new Error("Сервер не подтвердил происхождение данных.");
       }
       setSnapshot(result);
@@ -260,7 +262,7 @@ function MarketObservations({ enabled, load, tenantId, businessId, onExecute }) 
     hints?.buyer_demand_verified === false && hints?.scope === "BUSINESS" && typeof hints?.review_key === "string" &&
     Number.isSafeInteger(hints?.loss_count) && Number.isSafeInteger(hints?.lead_count) && hints.loss_count <= hints.lead_count &&
     typeof hints.market_review_revision === "string" && hints.market_opportunity_id === selected &&
-    snapshot?.observations?.some(row => row.evidence_id === hints.market_evidence_id && row.repositories.some(repo => repo.url === hints.market_source_url)) && Array.isArray(opportunity?.saved_hypothesis_ids);
+    snapshot?.observations?.some(row => row.evidence_id === hints.market_evidence_id && row.repositories?.some(repo => repo.url === hints.market_source_url)) && Array.isArray(opportunity?.saved_hypothesis_ids);
   const save = async () => {
     if (!safe || saving || !opportunity.actor_id || !onExecute || opportunity.saved_hypothesis_ids.length) return;
     setSaving(true); setError("");
@@ -307,11 +309,16 @@ function MarketObservations({ enabled, load, tenantId, businessId, onExecute }) 
       {snapshot.observations.map(row => <article key={row.evidence_id}>
         <h4>{row.query}</h4>
         <p>Дата наблюдения: {row.summary.observed_at}</p>
+        {row.summary.evidence_kind === "public_procurement_notice" ? <>
+        <p>TED · опубликованных извещений: {row.summary.matching_public_notices}; в выборке {row.notices.length}{row.summary.sample_limited ? " (ограниченная выборка)" : ""}.</p>
+        <ul>{row.notices.map(notice => <li key={notice.external_id}><a href={notice.url} target="_blank" rel="noopener noreferrer">{notice.title}</a> · опубликовано {notice.evidence.publication_date}</li>)}</ul>
+        <p>Активные извещения могут быть давними. Не доказательство спроса, продаж или права на участие; только исследование.</p>
+        </> : <>
         <p>Совпадений открытых репозиториев: {row.summary.matching_public_repositories}; в выборке {row.repositories.length}{row.summary.sample_limited ? " (ограниченная выборка)" : ""}.</p>
         <details><summary>Посмотреть источники</summary><ul>{row.repositories.map(repo => <li key={repo.external_id}>
           <a href={repo.url} target="_blank" rel="noopener noreferrer">{repo.title}</a>: звёзды {repo.evidence.stars}, форки {repo.evidence.forks}, открытые вопросы {repo.evidence.open_issues}
         </li>)}</ul></details>
-        <p>Следующий шаг исследования: проверить, кто решает аналогичную задачу и есть ли независимые подтверждения потребности клиентов.</p>
+        <p>Следующий шаг исследования: проверить, кто решает аналогичную задачу и есть ли независимые подтверждения потребности клиентов.</p></>}
         <small>Доказательство: {row.evidence_id.slice(-12)}</small>
       </article>)}
     </> : null}
@@ -420,7 +427,7 @@ export function AdvertisingBudget({load, onExecute, refreshEpoch=0, fundingPendi
   </section>;
 }
 
-export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, direct, marketObservation, loadBudget }) {
+export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, direct, marketObservation, loadBudget, eventLandings }) {
   const [directChoice, setDirectChoice] = useState(null);
   const [fundingPending,setFundingPending]=useState(0);
   const [budgetEpoch,setBudgetEpoch]=useState(0);
@@ -439,15 +446,35 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, d
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [eventChoices, setEventChoices] = useState([]);
+  const [eventSelection, setEventSelection] = useState(null);
+  const eventSequence = useRef(0);
+  const evaluationSequence = useRef(0);
+  const resetPlan = () => { setResult(null); setLaunch(null); setLastPayload(null); setApplyPlan(null); setError(""); };
+  useEffect(() => {
+    eventSequence.current++; evaluationSequence.current++;
+    setEventChoices([]); setEventSelection(null); setBusy(false); resetPlan();
+    return () => { eventSequence.current++; evaluationSequence.current++; };
+  }, [eventLandings?.sessionKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const loadEventChoices = async () => {
+    const seq = ++eventSequence.current;
+    setEventChoices([]); setEventSelection(null); resetPlan();
+    try {
+      const fresh = await eventLandings.load();
+      if (seq !== eventSequence.current) return;
+      if (fresh.tenant_id !== eventLandings.tenantId || fresh.business_id !== eventLandings.businessId || !Array.isArray(fresh.items)) throw new Error("event_scope");
+      setEventChoices(fresh.items.filter(row => row?.status === "published" && typeof row.event_id === "string" && row.event_id && Number.isInteger(row.revision)));
+    } catch { if (seq === eventSequence.current) setError("События этого бизнеса временно недоступны."); }
+  };
+  const selectEvent = (id) => {
+    const row = eventChoices.find(item => item.event_id === id);
+    setEventSelection(row ? {event_id:row.event_id, revision:row.revision} : null); resetPlan();
+  };
   const validationFields = showAdvanced ? ACQUISITION_FIELDS : ACQUISITION_PRIMARY_FIELDS;
   const valid = isAcquisitionFormValid(form, validationFields);
   const update = (key) => (event) => {
     setForm((previous) => ({ ...previous, [key]: event.target.value }));
-    setResult(null);
-    setLaunch(null);
-    setLastPayload(null);
-    setApplyPlan(null);
-    setError("");
+    resetPlan();
   };
 
   const evaluate = async () => {
@@ -456,9 +483,9 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, d
       setError("Проверьте значения: все поля должны быть заполнены и попадать в допустимый диапазон.");
       return;
     }
+    const sequence = ++evaluationSequence.current;
     setBusy(true);
-    setError("");
-    setResult(null);
+    resetPlan();
     try {
       const effectiveForm = showAdvanced ? form : {
         ...ACQUISITION_DEFAULTS,
@@ -467,19 +494,23 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, d
         target_days: form.target_days,
         daily_budget: Number(form.target_days) > 0 ? Number(form.total_budget) / Number(form.target_days) : 0
       };
-      const payload = acquisitionPayload(effectiveForm);
-      setLastPayload(payload);
-      setLaunch(null);
-      setResult(await onEvaluate(payload));
+      const payload = {...acquisitionPayload(effectiveForm), ...(eventSelection ? {event_selection:eventSelection} : {})};
+      const response = await onEvaluate(payload);
+      if (sequence !== evaluationSequence.current) return;
+      if (eventSelection && (response.tenant_id !== eventLandings.tenantId || response.business_id !== eventLandings.businessId ||
+          response.event_destination?.event_id !== eventSelection.event_id || response.event_destination?.revision !== eventSelection.revision ||
+          !Number.isInteger(response.event_destination?.published_revision) || typeof response.event_destination?.url !== "string" ||
+          !response.event_destination.url.startsWith("/public-site/events/") || response.write_actions_enabled !== false)) throw new Error("event_scope");
+      setLastPayload(payload); setResult(response);
     } catch {
-      setError("Не удалось посчитать сценарий. Проверьте соединение и повторите попытку.");
+      if (sequence === evaluationSequence.current) setError(eventSelection ? "Событие недоступно или изменилось. Обновите список событий и повторите расчёт." : "Не удалось посчитать сценарий. Проверьте соединение и повторите попытку.");
     } finally {
-      setBusy(false);
+      if (sequence === evaluationSequence.current) setBusy(false);
     }
   };
 
   const dryRunLaunch = async () => {
-    if (!PROMOTION_LAUNCH_ENABLED || !onLaunch || !lastPayload || busy) return;
+    if (!PROMOTION_LAUNCH_ENABLED || !onLaunch || !lastPayload || busy || eventSelection) return;
     setBusy(true); setError("");
     try {
       const preview = await onLaunch({ plan_input: lastPayload, mode: "dry_run", provider: "yandex_direct" });
@@ -495,7 +526,7 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, d
   };
 
   const prepareApply = async () => {
-    if (!PROMOTION_APPLY_ENABLED || !onLaunch || !lastPayload || busy || !launch?.apply_possible) return;
+    if (!PROMOTION_APPLY_ENABLED || !onLaunch || !lastPayload || busy || eventSelection || !launch?.apply_possible) return;
     setBusy(true);
     setError("");
     try {
@@ -548,6 +579,15 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, d
         {error ? <div className="planner-error" role="alert">{error}</div> : null}
         {enabled && loadBudget ? <AdvertisingBudget load={loadBudget} onExecute={onExecute} refreshEpoch={budgetEpoch} fundingPending={fundingPending} /> : null}
         {enabled ? <DirectCabinet direct={direct} onExecute={executeDirect} onSelect={setDirectChoice} /> : null}
+        {eventLandings ? <section aria-label="Продвижение опубликованного события">
+          <h3>Продвижение события — предварительный расчёт</h3>
+          <button type="button" className="ghost" disabled={!enabled || busy} onClick={loadEventChoices}>Обновить опубликованные события</button>
+          <label>Опубликованное событие<select disabled={!enabled || busy} value={eventSelection?.event_id || ""} onChange={e=>selectEvent(e.target.value)}>
+            <option value="">Не связывать с событием</option>
+            {eventChoices.map(row=><option key={row.event_id} value={row.event_id}>{row.title || row.event_id}</option>)}
+          </select></label>
+          {eventSelection ? <p>Проверяется адрес опубликованной версии. Запуск и расход средств для этого сценария недоступны.</p> : null}
+        </section> : null}
         <div className="planner-form planner-primary-form">{renderFields(ACQUISITION_PRIMARY_FIELDS, form, update, !enabled || busy, valid)}</div>
         <button type="button" className="ghost planner-advanced-toggle" onClick={() => setShowAdvanced((value) => !value)} disabled={!enabled || busy} aria-expanded={showAdvanced}>
           {showAdvanced ? "Скрыть дополнительные параметры" : "Уточнить расчёт вручную"}
@@ -567,7 +607,8 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, d
           <div className="planner-metrics"><div><small>Достижимо клиентов</small><strong>{fmt(plan.achievable_customers, 0)}</strong></div><div><small>Нужный бюджет</small><strong>{fmt(plan.required_budget)}</strong></div><div><small>Бюджет в день</small><strong>{fmt(plan.recommended_daily_budget)}</strong></div><div><small>Оценочный срок</small><strong>{plan.estimated_days === null ? "—" : `${fmt(plan.estimated_days, 1)} дн.`}</strong></div><div><small>Дефицит клиентов</small><strong>{fmt(plan.customer_gap, 0)}</strong></div><div><small>Дефицит бюджета</small><strong>{fmt(plan.budget_gap)}</strong></div></div>
           {economics ? <div className="planner-economics"><span>Стоимость клиента <strong>{fmt(economics.blended_cac)}</strong></span><span>Ценность / стоимость <strong>{fmt(economics.ltv_to_cac_ratio, 2)}</strong></span><span>Окупаемость <strong>{fmt(economics.payback_months, 1)} мес.</strong></span><span>Экономика <strong>{economics.sustainable ? "устойчивая" : "требует правки"}</strong></span></div> : null}
           {Array.isArray(plan.recommendations) && plan.recommendations.length ? <div className="planner-recommendations"><h4>Что изменить</h4>{plan.recommendations.slice(0, 3).map((item) => <div key={`${item.kind}-${item.priority}`}><strong>{item.title}</strong><p>{item.description}</p></div>)}</div> : null}
-          {PROMOTION_LAUNCH_ENABLED ? <div className="planner-launch">
+          {result?.event_destination ? <div role="status"><strong>Подтверждённое назначение события</strong><p>{result.event_destination.url}</p><p>Опубликованная ревизия: {result.event_destination.published_revision}. Только расчёт, без запуска рекламы.</p></div> : null}
+          {PROMOTION_LAUNCH_ENABLED && !eventSelection ? <div className="planner-launch">
             <button type="button" className="primary" onClick={dryRunLaunch} disabled={!enabled || busy || !onLaunch}>Проверить запуск продвижения</button>
             {launch ? <div role="status">
               <p>Пробная проверка без расходов. Недельный предел: {fmt(launch.weekly_cap_minor / 100)} ₽.</p>

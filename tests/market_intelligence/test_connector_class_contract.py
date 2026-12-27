@@ -28,8 +28,11 @@ def _snapshot():
     classes = list(market_intelligence_connector_catalog().values())
     families = sorted({cls.__bases__[0] for cls in classes}, key=lambda cls: cls.__module__)
     actions = [getattr(effectors, name) for name in sorted(effectors.__all__)]
-    assert len(classes) == 48 and len(families) == len(actions) == 12
-    return [_class_row(cls) for cls in [*classes, *families, *actions]]
+    assert len(classes) == 49 and len(families) == len(actions) == 12
+    ted = market_intelligence_connector_catalog()["ted_public_procurement"]
+    assert hashlib.sha256(json.dumps([_class_row(ted)], ensure_ascii=False, separators=(",", ":")).encode()).hexdigest() == "1d3daffe122fe77d68e204180743a334be97ba934fd3179f3f194a9fdc2938e0"
+    assert ted()._operation_names() == ("sync_publications",)
+    return [_class_row(cls) for cls in [*(cls for cls in classes if cls is not ted), *families, *actions]]
 
 
 def test_catalog_class_contract_preserved():

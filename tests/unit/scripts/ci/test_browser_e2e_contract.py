@@ -60,11 +60,18 @@ PUBLIC_MARKET_SOURCE_SHA = "52b02677dc8824411048d205759348c14126632e11ceda033915
 SPEND_TITLE = "owner sees partial cabinet spend, rereads without spending and recovers"
 SPEND_SPEC = "confirmed-ad-spend-journey.spec.js"
 SPEND_SOURCE_SHA = "b5e0f4319c2ecf4ef9e3d0abf1d6f6664b94d3b95bc96e6a6125990c82cb43e9"
+EVENT_PROMOTION_TITLE = "owner calculates promotion for the exact published event without launching an ad"
+EVENT_PROMOTION_SPEC = "event-promotion-journey.spec.js"
+EVENT_PROMOTION_SOURCE_SHA = "5eef3823c5937ba05e5b3b0678aaf44c677c6f1be194a76a4a76c21c73a483a7"
+DRAFT_MESSENGER_TITLE = "owner reviews exact messenger draft without silently substituting another recipient"
+DRAFT_MESSENGER_SPEC = "decision-draft-messenger-journey.spec.js"
+DRAFT_MESSENGER_SOURCE_SHA = "6aceb7b7f40b9b96fcafbd12388b1a6eafb284d2566fd6d44b4e0b6aba023593"
 BROWSER_SCENARIOS = (
     (TITLE, SPEC), (NO_PROVIDER_TITLE, SPEC), (EVENT_TITLE, EVENT_SPEC), (SUPPORT_TITLE, SUPPORT_SPEC),
     (PROGRAM_TITLE, PROGRAM_SPEC), *((case[1], COMMERCIAL_SPEC) for case in COMMERCIAL_CASES), (DIRECTORY_TITLE, DIRECTORY_SPEC),
     (RECOVERY_TITLE, RECOVERY_SPEC), (CALENDAR_TITLE, CALENDAR_SPEC), (ACCOUNT_REVIEW_TITLE, ACCOUNT_REVIEW_SPEC), (CUSTOMER_HISTORY_TITLE, CUSTOMER_HISTORY_SPEC),
     (PUBLIC_MARKET_TITLE, PUBLIC_MARKET_SPEC), (SPEND_TITLE, SPEND_SPEC),
+    (EVENT_PROMOTION_TITLE, EVENT_PROMOTION_SPEC), (DRAFT_MESSENGER_TITLE, DRAFT_MESSENGER_SPEC),
 )
 STEP_SHAPE = json.loads(Path("tests/fixtures/playwright/onboarding-step-shape.json").read_text(encoding="utf-8"))
 MATRIX = [
@@ -119,6 +126,12 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
         }, {
             "id": "confirmed_ad_spend_refresh_owner", "title": SPEND_TITLE, "file": SPEND_SPEC,
             "proof_mode": "source_locked_execution", "source_sha256": SPEND_SOURCE_SHA,
+        }, {
+            "id": "event_promotion_owner_read_only", "title": EVENT_PROMOTION_TITLE, "file": EVENT_PROMOTION_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": EVENT_PROMOTION_SOURCE_SHA,
+        }, {
+            "id": "owner_decision_draft_messenger_scope", "title": DRAFT_MESSENGER_TITLE, "file": DRAFT_MESSENGER_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": DRAFT_MESSENGER_SOURCE_SHA,
         }],
     }
     assert browser_evidence.browser_project_names() == tuple(item["name"] for item in MATRIX)
@@ -155,6 +168,11 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
     spend_spec = Path("frontend/e2e") / SPEND_SPEC
     assert hashlib.sha256(spend_spec.read_bytes()).hexdigest() == SPEND_SOURCE_SHA
     assert f'test("{SPEND_TITLE}"' in spend_spec.read_text(encoding="utf-8")
+    for spec, title, source_sha in ((EVENT_PROMOTION_SPEC, EVENT_PROMOTION_TITLE, EVENT_PROMOTION_SOURCE_SHA),
+                                    (DRAFT_MESSENGER_SPEC, DRAFT_MESSENGER_TITLE, DRAFT_MESSENGER_SOURCE_SHA)):
+        path = Path("frontend/e2e") / spec
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == source_sha
+        assert f'test("{title}"' in path.read_text(encoding="utf-8")
     assert 'test("support console rejects owner credentials' in operator_spec.read_text(encoding="utf-8")
     assert 'await page.getByRole("button", { name: "Взять в работу" }).click()' in operator_spec.read_text(encoding="utf-8")
     assert 'test("event landing owner journey: draft stays private' in Path("frontend/e2e/event-landing-journey.spec.js").read_text(encoding="utf-8")

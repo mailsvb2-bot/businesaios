@@ -94,7 +94,7 @@ class OpportunityProjector:
         if source.get("ingress") != "public_market_owner_qualification" or source.get("owner_confirmed") is not True:
             raise OpportunityNotFound("public_market_candidate_not_found")
         opportunity = self.project(rows, tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
-        if opportunity.source_kind != "public_repository_activity" or opportunity.expected_value_minor is not None or opportunity.currency is not None:
+        if opportunity.source_kind not in {"public_repository_activity", "public_procurement_notice"} or opportunity.expected_value_minor is not None or opportunity.currency is not None:
             raise OpportunityHistoryInvariantViolation("public market opportunity source invalid")
         latest = rows[-1]
         review = latest["provenance"] if latest["provenance"].get("ingress") == "public_market_owner_review" else None

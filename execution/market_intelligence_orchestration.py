@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+from contracts.platforms.market_intelligence_provider_catalog import public_market_profile
 from execution.market_intelligence_schedule_store import PersistentMarketIntelligenceScheduleStore
 from shared.types import utc_now as _utc_now
 
@@ -44,26 +45,30 @@ class MarketIntelligenceOrchestration:
 
     def register(self, name: str, schedule: SyncSchedule) -> None:
         normalized_name = str(name)
+        if normalized_name.startswith("@business:"):
+            raise ValueError("reserved business schedule prefix")
         self.schedules[normalized_name] = schedule
         self._registered_this_process.add(normalized_name)
 
     @staticmethod
-    def _schedule_key(name: str, tenant_id: str | None) -> str:
+    def _schedule_key(name: str, tenant_id: str | None, business_id: str | None = None) -> str:
+        if business_id is not None:
+            return f"@business:{len(tenant_id or '')}:{tenant_id}:{len(business_id)}:{business_id}:{name}"
         # Legacy unscoped state belonged to the default runtime supervisor.
         if tenant_id is None or tenant_id == 'tenant-default':
             return str(name)
         return f'@{len(tenant_id)}:{tenant_id}:{name}'
 
-    def due_runs(self, *, active_campaign_tags: tuple[str, ...] = (), tenant_id: str | None = None) -> list[dict[str, Any]]:
+    def due_runs(self, *, active_campaign_tags: tuple[str, ...] = (), tenant_id: str | None = None, business_id: str | None = None) -> list[dict[str, Any]]:
         now = _utc_now()
         due: list[dict[str, Any]] = []
         for name, schedule in self.schedules.items():
-            key = self._schedule_key(name, tenant_id)
+            key = self._schedule_key(name, tenant_id, business_id)
             last_raw = self.last_run_at.get(key)
             last = self._parse_dt(last_raw)
             # Do not mistake restarting a process for a new market sample.
             startup_catch_up = bool(schedule.catch_up_enabled) and name in self._registered_this_process and (
-                last is None or schedule.provider != 'github_open_products'
+                last is None or not public_market_profile(schedule.provider)
             )
             if not startup_catch_up and last is not None and now < last + timedelta(minutes=schedule.cooldown_minutes):
                 continue
@@ -71,7 +76,7 @@ class MarketIntelligenceOrchestration:
                 continue
             if schedule.seasonal_window_tags and not (set(schedule.seasonal_window_tags) & set(active_campaign_tags)):
                 continue
-            dependency_blocked = any(self._schedule_key(dep, tenant_id) not in self.last_run_at for dep in schedule.dependencies)
+            dependency_blocked = any(self._schedule_key(dep, tenant_id, business_id) not in self.last_run_at for dep in schedule.dependencies)
             if dependency_blocked:
                 continue
             due.append(
@@ -79,7 +84,7 @@ class MarketIntelligenceOrchestration:
                     'name': name,
                     # Same occurrence on retries/restarts; next completed
                     # cadence creates a distinct provider request.
-                    'occurrence': hashlib.sha256(f'{tenant_id}|{name}|{last_raw or "initial"}'.encode()).hexdigest(),
+                    'occurrence': hashlib.sha256(f'{tenant_id}|{key if business_id else name}|{last_raw or "initial"}'.encode()).hexdigest(),
                     'provider': schedule.provider,
                     'source_family': schedule.source_family,
                     'priority': schedule.priority,
@@ -96,8 +101,8 @@ class MarketIntelligenceOrchestration:
             )
         return sorted(due, key=lambda row: int(row['priority']))
 
-    def mark_run(self, name: str, *, tenant_id: str | None = None) -> None:
-        self.last_run_at[self._schedule_key(name, tenant_id)] = _utc_now().isoformat()
+    def mark_run(self, name: str, *, tenant_id: str | None = None, business_id: str | None = None) -> None:
+        self.last_run_at[self._schedule_key(name, tenant_id, business_id)] = _utc_now().isoformat()
         self._registered_this_process.discard(str(name))
         self.store.save_last_run_at(self.last_run_at)
 

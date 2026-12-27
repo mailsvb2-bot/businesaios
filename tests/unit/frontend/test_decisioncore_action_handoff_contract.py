@@ -40,7 +40,10 @@ def test_unknown_decisioncore_recipient_requires_customer_selection_instead_of_p
     app = _read("App.jsx")
     assert "BusinessAIOS не подставляет неизвестный адресат" in app
     assert "Выбрать клиента" in app
-    assert "customerMatches.length === 1" in app
+    assert 'const recipient = suggestedProvider && draft.recipient ? String(draft.recipient) : "";' in app
+    assert "customerMatches" not in app
+    assert 'setOperationProviderKey(suggestedProvider?.provider_key || "");' in app
+    assert 'operationProviderKey ? readyOperationProviders.find' in app
 
 
 def test_action_center_shows_server_linked_decisioncore_result_without_overclaiming_delivery() -> None:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 from collections.abc import Callable, Mapping
@@ -57,15 +56,11 @@ def normalize_provider(provider: str | None) -> str:
     value = str(provider or "yandexgpt").strip().lower()
     aliases = {
         "openai": "openai_compat",
-        "openai_compat": "openai_compat",
-        "anthropic": "anthropic",
         "claude": "anthropic",
         "google": "gemini",
         "alibaba": "qwen",
         "giga": "gigachat",
-        "gigachat": "gigachat",
         "yandex": "yandexgpt",
-        "yandexgpt": "yandexgpt",
     }
     return aliases.get(value, value or "yandexgpt")
 
@@ -102,11 +97,26 @@ def resolve_runtime_llm_settings(
         api_key = str(read_value(legacy_key, api_key) or "").strip() or api_key
         model = str(model_override or read_value(legacy_model, model) or "").strip() or model
 
-    anthropic_version = (
-        str(read_value("ANTHROPIC_VERSION", "2023-06-01") or "").strip()
-        or "2023-06-01"
-    )
+    anthropic_version = str(read_value("ANTHROPIC_VERSION", "2023-06-01") or "").strip() or "2023-06-01"
     return normalized, base_url, api_key, model, anthropic_version
+
+
+def resolve_runtime_llm_model(provider: str, model: str) -> str:
+    if provider == "yandexgpt" and not model.startswith("gpt://"):
+        folder = env_str("YANDEXGPT_FOLDER_ID", "").strip() or env_str("YANDEX_FOLDER_ID", "").strip()
+        if not folder:
+            raise RuntimeError("llm_yandex_folder_id_missing")
+        return f"gpt://{folder}/{model.removesuffix('/latest')}/latest"
+    return model
+
+
+def marketing_target_fingerprint(provider: str, base_url: str, model: str) -> str:
+    """Credential-free consent identity for an exact resolved sales LLM target."""
+    if provider not in {"yandexgpt", "gigachat"} or not model:
+        return ""
+    validate_llm_endpoint(provider=provider, url=base_url)
+    endpoint = base_url.rstrip("/") if provider == "gigachat" else base_url
+    return hashlib.sha256(json.dumps([provider, endpoint, resolve_runtime_llm_model(provider, model)], separators=(",", ":")).encode()).hexdigest()
 
 
 def llm_deployment_profile() -> str:
@@ -180,45 +190,30 @@ def build_runtime_llm_client(
     if not default_model:
         raise RuntimeError("llm_model_missing")
     validate_llm_endpoint(provider=normalized, url=base)
-    if normalized == "yandexgpt" and not default_model.startswith("gpt://"):
-        folder = env_str("YANDEXGPT_FOLDER_ID", "").strip() or env_str("YANDEX_FOLDER_ID", "").strip()
-        if not folder:
-            raise RuntimeError("llm_yandex_folder_id_missing")
-        default_model = f"gpt://{folder}/{default_model.removesuffix('/latest')}/latest"
+    default_model = resolve_runtime_llm_model(normalized, default_model)
 
+    client_settings = {"base_url": base, "api_key": key, "default_model": default_model}
     if normalized in {"openai_compat", "gemini", "deepseek", "qwen"}:
         if normalized != "openai_compat" and not base.rstrip("/").endswith("/chat/completions"):
             raise RuntimeError("llm_chat_endpoint_required")
         if openai_transport is None:
             raise RuntimeError("llm_transport_missing:openai_compat")
-        return build_openai_compat(
-            base_url=base,
-            api_key=key,
-            default_model=default_model,
-            transport=openai_transport,
-        )
+        return build_openai_compat(**client_settings, transport=openai_transport)
     if normalized == "anthropic":
         if anthropic_transport is None:
             raise RuntimeError("llm_transport_missing:anthropic")
-        return build_anthropic_client(
-            base_url=base,
-            api_key=key,
-            default_model=default_model,
-            transport=anthropic_transport,
-            anthropic_version=anthropic_version,
-            timeout_s=int(timeout_s or 20),
-        )
+        return build_anthropic_client(**client_settings, transport=anthropic_transport,
+                                      anthropic_version=anthropic_version, timeout_s=int(timeout_s or 20))
     if normalized in {"gigachat", "yandexgpt"}:
         transport = gigachat_transport if normalized == "gigachat" else yandexgpt_transport
         if transport is None:
             raise RuntimeError(f"llm_transport_missing:{normalized}")
         factory = build_gigachat_client if normalized == "gigachat" else build_yandexgpt_client
-        return factory(base_url=base, api_key=key, default_model=default_model,
-                       transport=transport, timeout_s=int(timeout_s or 20))
+        return factory(**client_settings, transport=transport, timeout_s=int(timeout_s or 20))
     raise RuntimeError(f"llm_provider_unsupported:{normalized}")
 
 
-class RoutedLLMClient:
+class RoutedLLMClient(LLMClient):
     """Runtime adapter: pure core routing plus the actual provider call."""
 
     def __init__(
@@ -318,10 +313,6 @@ class RoutedLLMClient:
             self._breaker.record_success(decision.profile.provider)
         return self._response_with_route(response, decision)
 
-    async def generate(self, req: LLMRequest) -> LLMResponse:
-        return await asyncio.to_thread(self.generate_sync, req)
-
-
 def build_routed_gateway(*, read_value, build_client, event_store, budget):
     raw = read_value("LLM_MODEL_PROFILES_JSON", "").strip()
     rows = json.loads(raw)
@@ -356,7 +347,6 @@ def build_routed_gateway(*, read_value, build_client, event_store, budget):
     )
 
 
-
 __all__ = [
     "CANON_RUNTIME_LLM_NAMESPACE",
     "LLMClient",
@@ -380,6 +370,8 @@ __all__ = [
     "llm_deployment_profile",
     "validate_llm_endpoint",
     "resolve_runtime_llm_settings",
+    "marketing_target_fingerprint",
+    "resolve_runtime_llm_model",
     "build_runtime_llm_client",
     "build_routed_gateway",
     "has_durable_budget_store",

@@ -16,7 +16,7 @@ PROVIDERS_BY_FAMILY: dict[str, tuple[str, ...]] = {
     'competitor_analytics': ('similarweb', 'ahrefs', 'semrush', 'ubersuggest'),
     'search_intelligence': ('google', 'google_search', 'bing', 'bing_search', 'duckduckgo', 'duckduckgo_search', 'google_trends'),
     'professional_network': ('linkedin', 'x', 'reddit', 'quora'),
-    'content_platform': ('medium', 'substack', 'substack_publications', 'notion', 'notion_public_docs', 'github', 'github_open_products'),
+    'content_platform': ('medium', 'substack', 'substack_publications', 'notion', 'notion_public_docs', 'github', 'github_open_products', 'ted_public_procurement'),
     'app_store': ('google', 'google_play', 'apple', 'apple_app_store', 'app_store'),
     'review_platform': ('trustpilot', 'g2', 'capterra', 'yelp'),
     'landing_intelligence': ('web', 'public_web', 'public_landing_pages'),

@@ -40,7 +40,7 @@ def partner_contact_scope(body, store, active, op, arg):
 
 
 
-def _referral_canonical_lead(store, tenant, business, channel, chat, crm_id):
+def _referral_canonical_lead(store, tenant, business, channel, chat, crm_id, *, return_record=False):
     from application.commerce.phase18_commercial_ingress import CommercialIngressCoordinator
     from application.lead.projector import LeadProjector
     from runtime.messaging.conversation_registry import ConversationNotFound, ConversationProjector, conversation_id_for
@@ -55,7 +55,7 @@ def _referral_canonical_lead(store, tenant, business, channel, chat, crm_id):
     lead = LeadProjector(store).get(**scope, lead_id=CommercialIngressCoordinator.lead_identity(**scope, customer_id=crm_id, conversation_id=conversation_id))
     if (conversation.customer_id, conversation.channel, conversation.lifecycle_status.value, lead.customer_id, lead.channel, lead.conversation_id, lead.lifecycle_status.value) != (crm_id, channel, "open", crm_id, channel, conversation_id, "active"):
         raise ValueError("referral_canonical_lead_unverified")
-    return lead.lead_id
+    return lead if return_record else lead.lead_id
 
 
 def partner_referral_landing(body, effects, env, store, op, arg, now, *, send, booking_reply):

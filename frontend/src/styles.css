@@ -120,6 +120,8 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px soli
 .loading-box { padding: 18px; border: 1px dashed #d8dfe8; border-radius: 14px; color: #718095; text-align: center; margin-bottom: 14px; }
 .recovery-box { display: grid; gap: 10px; justify-items: start; padding: 16px; margin-bottom: 14px; border: 1px solid #f0d7d7; border-radius: 14px; background: #fff8f8; color: #8f3f3f; }
 .recovery-box p { margin: 0; }
+.conversion-readiness { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.commercial-lead-identity { overflow-wrap: anywhere; }
 .field-error { display: block; margin-top: 6px; color: #a63d3d; font-size: .78rem; line-height: 1.35; }
 
 .autonomy-grid { display: grid; gap: 12px; }

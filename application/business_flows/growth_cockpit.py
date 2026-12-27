@@ -14,6 +14,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from application.business_flows import sales as sl
+from application.business_flows.customer_timeline import lead_customer_key
 from core.finance.money import minor_unit_exponent as minor_unit_exponent
 
 CANON_GROWTH_COCKPIT = True
@@ -51,7 +52,7 @@ def customer_action(s: Any, customer_id: str) -> Action | None:
     leads = {x.lead_id: x for x in sl.ordered(st)} if st is not None else {}
     for a in customer_work_actions(s):
         lead = leads.get(a.cmd.rsplit(":", 1)[-1])
-        if lead is not None and lead.customer_id == customer_id:
+        if lead is not None and lead_customer_key(lead) == customer_id:
             return a
     att = getattr(s.series, "attendance", {}) or {}
     if any(

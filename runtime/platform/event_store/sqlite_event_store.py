@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 import sqlite3
 from contextlib import contextmanager
+from hashlib import sha256
+from pathlib import Path
 
 from runtime.platform.event_store import sqlite_read_queries as _rq
 from runtime.platform.event_store.sqlite_event_store_query_api import SqliteEventStoreQueryApi
@@ -17,6 +19,7 @@ from runtime.platform.event_store.sqlite_event_store_settings_api import SqliteE
 from runtime.platform.event_store.sqlite_event_store_write_api import SqliteEventStoreWriteApi
 from runtime.platform.event_store.sqlite_schema import backfill_legacy_tenant_ids, init_schema
 from runtime.platform.outbox.sqlite_pragmas import configure_sqlite, is_prod_env
+from shared.file_lock import process_file_lock
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +62,12 @@ class SqliteEventStore(
             return True
         except Exception:
             return False
+
+    def serialized_effect(self, resource: str, *, shared: bool = False):
+        if not self.supports_durable_llm_budget:
+            raise RuntimeError("SQLITE_EFFECT_SCOPE_REQUIRES_DURABLE_STORE")
+        path = Path(self._path).resolve()
+        return process_file_lock(path.with_name(path.name + ".effect-" + sha256(resource.encode()).hexdigest() + ".lock"), shared=shared)
 
     @contextmanager
     def atomic_write(self):

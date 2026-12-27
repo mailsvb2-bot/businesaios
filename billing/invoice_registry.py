@@ -132,9 +132,9 @@ class InvoiceProjector:
     def __init__(self, event_store: Any) -> None:
         self._events = event_store
 
-    def _facts(self, *, tenant_id: str, business_id: str, invoice_id: str | None = None, fact_types: frozenset[str] = INVOICE_FACT_TYPES) -> list[dict[str, object]]:
+    def _facts(self, *, tenant_id: str, business_id: str, invoice_id: str | None = None, fact_types: frozenset[str] = INVOICE_FACT_TYPES, include_recorded=False) -> list[dict[str, object]]:
         return read_event_fact_rows(self._events, tenant_id=tenant_id, business_id=business_id,
-            fact_types=fact_types, entity_id=invoice_id, include_provenance=True, include_evidence=True)
+            fact_types=fact_types, entity_id=invoice_id, include_provenance=True, include_evidence=True, include_recorded=include_recorded, include_explicit_times=include_recorded)
 
     def get(self, *, tenant_id: str, business_id: str, invoice_id: str) -> CommercialInvoiceEnvelope:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id)
@@ -190,7 +190,7 @@ class InvoiceProjector:
 
     def verified_commercial_payment_proof(self, *, tenant_id: str, business_id: str, invoice_id: str,
                                           provider_name: str, external_reference: str, include_credited: bool = True,
-                                          merchant_digest: str | None = None, require_live_merchant: bool = False) -> tuple[str, int] | None:
+                                          merchant_digest: str | None = None, require_live_merchant: bool = False, include_known_at: bool = False) -> tuple[str, int] | tuple[str, int, int | None] | None:
         """Verify a *whole* commercial invoice from canonical immutable facts.
 
         A CREDITED invoice retains an original proven capture; credit itself
@@ -210,7 +210,7 @@ class InvoiceProjector:
         digest = sha256(external_reference.encode("utf-8")).hexdigest()
         payments = [
             fact for fact in self._facts(
-                tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+                tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id, include_recorded=include_known_at,
             ) if fact["fact_type"] == INVOICE_PAYMENT_RECORDED
         ]
         if len(payments) != 1:
@@ -233,13 +233,21 @@ class InvoiceProjector:
         )
         if not valid:
             return None
+        def known_at(row):
+            when, observed, recorded = (row.get(k) for k in ("event_time_ms", "observed_at_ms", "recorded_at_ms"))
+            return recorded if row.get("explicit_times") is True and 0 < when <= observed <= recorded else None
+        known = known_at(fact) if include_known_at else None
         if require_live_merchant and provider_name == "yookassa" and provenance.get("live_merchant_verified") is not True:
             expected = _live_observation_payload(invoice, evidence_ids[0], provenance["merchant_digest"], digest)
             observed = self._facts(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
-                                   fact_types=frozenset({INVOICE_LIVE_MERCHANT_VERIFIED}))
+                                   fact_types=frozenset({INVOICE_LIVE_MERCHANT_VERIFIED}), include_recorded=include_known_at)
             if len(observed) != 1 or observed[0]["source"] != "invoice_registry" or observed[0]["payload"] != expected or observed[0]["evidence_ids"] != evidence_ids or observed[0]["provenance"].get("authority") != "verified_psp_live_merchant":
                 return None
-        return evidence_ids[0], int(fact["observed_at_ms"])
+            if include_known_at:
+                live_known = known_at(observed[0])
+                known = max(known, live_known) if known is not None and live_known is not None else None
+        result = evidence_ids[0], int(fact["observed_at_ms"])
+        return (*result, known) if include_known_at else result
 
     def list_for_business(self, *, tenant_id: str, business_id: str) -> tuple[CommercialInvoiceEnvelope, ...]:
         ids = sorted({str(row["entity_id"]) for row in self._facts(tenant_id=tenant_id, business_id=business_id)})
@@ -316,39 +324,12 @@ class InvoiceRegistry:
             raise ValueError("invoice business_id does not match canonical fact scope")
         if not invoice.business_id:
             invoice = replace(invoice, business_id=business_id)
-        payload = _payload(invoice)
-        try:
-            current = self._projector.get(
-                tenant_id=invoice.tenant_id, business_id=business_id, invoice_id=invoice.invoice_id
-            )
-        except InvoiceNotFound:
-            current = None
-        if current is not None:
-            if _payload(current) != payload:
-                raise ValueError("invoice already exists with different canonical state")
-            self._writer.repair_existing(
-                tenant_id=invoice.tenant_id,
-                business_id=business_id,
-                entity_id=invoice.invoice_id,
-                operation="create",
-                idempotency_key=idempotency_key,
-                fact_type=INVOICE_CREATED,
-                payload=payload,
-                event_metadata=event_metadata,
-            )
-            return current
-        self._writer.append_once(
-            tenant_id=invoice.tenant_id,
-            business_id=business_id,
-            entity_id=invoice.invoice_id,
-            operation="create",
-            idempotency_key=idempotency_key,
-            fact_type=INVOICE_CREATED,
-            payload=payload,
-            occurred_at_ms=_time_ms(occurred_at_ms),
-            event_metadata=event_metadata,
-        )
-        return self.get(tenant_id=invoice.tenant_id, business_id=business_id, invoice_id=invoice.invoice_id)
+        return self._writer.record_initial_entity(
+            read=lambda: self._projector.get(tenant_id=invoice.tenant_id, business_id=business_id, invoice_id=invoice.invoice_id),
+            missing=InvoiceNotFound, immutable_payload=_payload, mismatch="invoice already exists with different canonical state",
+            payload=_payload(invoice), occurred_at_ms=lambda: _time_ms(occurred_at_ms), tenant_id=invoice.tenant_id,
+            business_id=business_id, entity_id=invoice.invoice_id, operation="create", idempotency_key=idempotency_key,
+            fact_type=INVOICE_CREATED, event_metadata=event_metadata)
 
     def _existing_transition(
         self,
@@ -450,35 +431,13 @@ class InvoiceRegistry:
         occurred_at_ms: int | None = None,
         event_metadata: dict[str, object] | None = None,
     ) -> CommercialInvoiceEnvelope:
-        business_id = self._business_id(business_id)
-        replay = self._existing_transition(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            invoice_id=invoice_id,
-            operation="issue",
-            idempotency_key=idempotency_key,
-            fact_type=INVOICE_ISSUED,
-            event_metadata=event_metadata,
-        )
-        if replay is not None:
-            before, durable = replay
-            expected = self._lifecycle.issue(
-                before,
-                issued_at=durable.issued_at if issued_at is None else issued_at,
-                due_at=due_at,
-            )
-            return self._assert_replay_result(expected=expected, durable=durable)
-        current = self.get(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id)
-        candidate = self._lifecycle.issue(current, issued_at=issued_at, due_at=due_at)
-        return self._transition(
-            business_id=business_id,
-            current=current,
-            candidate=candidate,
-            idempotency_key=idempotency_key,
-            operation="issue",
-            fact_type=INVOICE_ISSUED,
-            occurred_at_ms=occurred_at_ms,
-            event_metadata=event_metadata,
+        return self._lifecycle_transition(
+            tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+            idempotency_key=idempotency_key, operation="issue", fact_type=INVOICE_ISSUED,
+            transform=lambda current: self._lifecycle.issue(current, issued_at=issued_at, due_at=due_at),
+            replay_transform=lambda before, durable: self._lifecycle.issue(
+                before, issued_at=durable.issued_at if issued_at is None else issued_at, due_at=due_at),
+            occurred_at_ms=occurred_at_ms, event_metadata=event_metadata,
         )
 
     def record_payment(
@@ -493,37 +452,17 @@ class InvoiceRegistry:
         occurred_at_ms: int | None = None,
         event_metadata: dict[str, object] | None = None,
     ) -> CommercialInvoiceEnvelope:
-        business_id = self._business_id(business_id)
-        replay = self._existing_transition(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            invoice_id=invoice_id,
-            operation="record_payment",
-            idempotency_key=idempotency_key,
-            fact_type=INVOICE_PAYMENT_RECORDED,
-            event_metadata=event_metadata,
-        )
-        if replay is not None:
-            before, durable = replay
-            expected = self._lifecycle.record_payment(before, amount_minor=amount_minor, paid_at=paid_at)
-            return self._assert_replay_result(expected=expected, durable=durable)
-        current = self.get(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id)
-        candidate = self._lifecycle.record_payment(current, amount_minor=amount_minor, paid_at=paid_at)
-        return self._transition(
-            business_id=business_id,
-            current=current,
-            candidate=candidate,
-            idempotency_key=idempotency_key,
-            operation="record_payment",
-            fact_type=INVOICE_PAYMENT_RECORDED,
-            occurred_at_ms=occurred_at_ms,
-            event_metadata=event_metadata,
+        return self._lifecycle_transition(
+            tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
+            idempotency_key=idempotency_key, operation="record_payment", fact_type=INVOICE_PAYMENT_RECORDED,
+            transform=lambda current: self._lifecycle.record_payment(current, amount_minor=amount_minor, paid_at=paid_at),
+            occurred_at_ms=occurred_at_ms, event_metadata=event_metadata,
         )
 
-    def _terminal_transition(
+    def _lifecycle_transition(
         self, *, tenant_id: str, business_id: str, invoice_id: str,
         idempotency_key: str, operation: str, fact_type: str, transform: Any,
-        occurred_at_ms: int | None, event_metadata: dict[str, object] | None,
+        occurred_at_ms: int | None, event_metadata: dict[str, object] | None, replay_transform: Any = None,
     ) -> CommercialInvoiceEnvelope:
         business_id = self._business_id(business_id)
         replay = self._existing_transition(
@@ -533,7 +472,7 @@ class InvoiceRegistry:
         )
         if replay is not None:
             before, durable = replay
-            return self._assert_replay_result(expected=transform(before), durable=durable)
+            return self._assert_replay_result(expected=replay_transform(before, durable) if replay_transform else transform(before), durable=durable)
         current = self.get(tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id)
         return self._transition(
             business_id=business_id, current=current, candidate=transform(current),
@@ -551,7 +490,7 @@ class InvoiceRegistry:
         occurred_at_ms: int | None = None,
         event_metadata: dict[str, object] | None = None,
     ) -> CommercialInvoiceEnvelope:
-        return self._terminal_transition(
+        return self._lifecycle_transition(
             tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
             idempotency_key=idempotency_key, operation="void", fact_type=INVOICE_VOIDED,
             transform=self._lifecycle.void, occurred_at_ms=occurred_at_ms, event_metadata=event_metadata,
@@ -567,7 +506,7 @@ class InvoiceRegistry:
         occurred_at_ms: int | None = None,
         event_metadata: dict[str, object] | None = None,
     ) -> CommercialInvoiceEnvelope:
-        return self._terminal_transition(
+        return self._lifecycle_transition(
             tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
             idempotency_key=idempotency_key, operation="credit", fact_type=INVOICE_CREDITED,
             transform=self._lifecycle.credit, occurred_at_ms=occurred_at_ms, event_metadata=event_metadata,
@@ -583,7 +522,7 @@ class InvoiceRegistry:
         occurred_at_ms: int | None = None,
         event_metadata: dict[str, object] | None = None,
     ) -> CommercialInvoiceEnvelope:
-        return self._terminal_transition(
+        return self._lifecycle_transition(
             tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
             idempotency_key=idempotency_key, operation="mark_uncollectible", fact_type=INVOICE_UNCOLLECTIBLE,
             transform=self._lifecycle.mark_uncollectible, occurred_at_ms=occurred_at_ms, event_metadata=event_metadata,
@@ -633,7 +572,7 @@ class InvoiceRegistry:
         if self.verified_commercial_payment_id(**scope, require_live_merchant=True) != evidence_id:
             raise RuntimeError("live_merchant_observation_readback_missing")
 
-    def verified_commercial_payment_proof(self, **scope) -> tuple[str, int] | None:
+    def verified_commercial_payment_proof(self, **scope) -> tuple[str, int] | tuple[str, int, int | None] | None:
         return self._projector.verified_commercial_payment_proof(**scope)
 
     def list_for_business(self, *, tenant_id: str, business_id: str) -> tuple[CommercialInvoiceEnvelope, ...]:

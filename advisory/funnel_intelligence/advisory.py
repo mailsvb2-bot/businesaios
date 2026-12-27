@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from collections import Counter
+from dataclasses import asdict
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from contracts.product_contract import CommercialScope
 from core.actions.names import ACTION_CREATE_EXPERIMENT_V1
+from core.experiments.evaluators.live_canary_statistics import wilson_interval
 from core.utils.canonical import payload_hash
 
 from .contracts import (
@@ -58,8 +62,77 @@ def derive_conversation_stage(evidence: CommercialEvidence) -> DerivedConversati
     return DerivedConversationStage.DISCOVERED
 
 
-def buyer_qualification_history(leads, orders, *, now_ms: int, proof_available: bool, scope: dict | None = None) -> dict:
+def _group_calibration(calibration_history, orders, *, now_ms, proof_available, scope):
+    """Purged chronological constant-group backtest, never an individual score."""
+    day = 86_400_000
+    horizon = 30 * day
+    windows = ((now_ms-4*horizon, now_ms-3*horizon), (now_ms-2*horizon, now_ms-horizon))
+    output = {"basis": "purged_group_verified_capture_30d", "windows_ms": [list(w) for w in windows],
+              "observed_at_ms": now_ms, "horizon_days": 30, "train_min": 100, "holdout_min": 50, "class_min": 10,
+              "max_calibration_gap": 0.1, "max_interval_width": 0.2, "max_creation_delay_ms": day,
+              "individual_prediction": False, "outreach_authorized": False, "causality_proven": False, "prospective_validation": False, "channels": []}
+    if calibration_history is None or not scope:
+        return {**output, "unavailable_reason": "creation_history_unavailable"}
+    history, known_births = calibration_history
+    if any((lead.tenant_id, lead.business_id) != (scope["tenant_id"], scope["business_id"]) for lead, _, _ in history):
+        return {**output, "unavailable_reason": "scope_unverified"}
+    entries = [(lead, birth, group) for lead, _, (birth, _) in history for group, (start, end) in enumerate(windows)
+               if 0 < lead.created_at_ms and start <= lead.created_at_ms < end]
+    rows = {lead.lead_id: (lead, birth, group) for lead, birth, group in entries}
+    customers, conversations, identities = (Counter(getattr(lead, field) for lead, _, _ in entries)
+                                            for field in ("customer_id", "conversation_id", "lead_id"))
+    duplicate = {lead.lead_id for lead, _, _ in entries if customers[lead.customer_id] > 1 or conversations[lead.conversation_id] > 1 or identities[lead.lead_id] > 1}
+    missing = {lead.lead_id for lead, birth, group in entries if not all((lead.customer_id, lead.conversation_id, lead.channel, birth))
+               or birth[0] not in known_births or not lead.created_at_ms <= birth[1] <= lead.created_at_ms+day or birth[1] >= windows[group][1]}
+    paid, ambiguous = set(), set()
+    invoices = Counter(order.get("invoice_id") for order in orders)
+    for order in orders:
+        lid = order.get("lead_id")
+        if lid not in rows:
+            continue
+        lead, birth, _ = rows[lid]
+        at, cutoff = order.get("order_created_at_ms"), lead.created_at_ms+horizon
+        if type(at) is int and at > cutoff:
+            continue
+        observed, known = order.get("payment_proof_observed_at_ms"), order.get("payment_proof_known_at_ms")
+        if (order.get("customer_id") != lead.customer_id or not order.get("invoice_id") or invoices[order.get("invoice_id")] != 1
+                or type(at) is not int or at < (birth[1] if birth else lead.created_at_ms)):
+            ambiguous.add(lid)
+        elif order.get("provider_verified") is True:
+            if type(observed) is not int or type(known) is not int or not at <= observed <= known <= now_ms or known > cutoff:
+                ambiguous.add(lid)
+            else:
+                paid.add(lid)
+        elif type(order.get("paid_minor")) is not int or order["paid_minor"] != 0 or order.get("payment_readiness_reason") in {
+                "offering_payment_and_fulfilment_authority_unconfigured", "payment_authority_unconfigured", "invoice_recovery_required"}:
+            ambiguous.add(lid)
+    for channel in sorted({lead.channel for lead, _, _ in entries if lead.channel}):
+        groups = [{lead.lead_id for lead, _, i in entries if i == group and lead.channel == channel} for group in range(2)]
+        train, holdout = (len(g) for g in groups)
+        a, b = (len(g & paid) for g in groups)
+        cohort = groups[0] | groups[1]
+        reasons = [reason for blocked, reason in ((not proof_available, "payment_proof_unavailable"),
+            (bool(cohort & missing) or any(not lead.channel for lead, _, _ in entries), "creation_evidence_unavailable"),
+            (bool(cohort & duplicate), "duplicate_customer_or_lead"), (bool(cohort & ambiguous), "ambiguous_capture_evidence"),
+            (train < output["train_min"] or holdout < output["holdout_min"], "sample_too_small"), (min(a, train-a, b, holdout-b) < output["class_min"], "class_balance_insufficient")) if blocked]
+        p = q = brier = gap = interval = None
+        if not reasons:
+            p, q = a/train, b/holdout
+            lower, upper = wilson_interval(b, holdout)
+            interval = [round(lower, 4), round(upper, 4)]
+            brier, gap = q*(1-p)**2 + (1-q)*p*p, abs(p-q)
+            if gap > output["max_calibration_gap"] or upper-lower > output["max_interval_width"] or not lower <= p <= upper:
+                reasons.append("calibration_unstable")
+        output["channels"].append({"channel": channel, "train_leads": train, "train_captures": a,
+            "holdout_leads": holdout, "holdout_captures": b, "status": "abstain" if reasons else "ready_for_group_validation",
+            "reasons": reasons, "training_rate": p, "holdout_rate": q, "brier": brier, "calibration_gap": gap,
+            "holdout_wilson_95": interval, "group_reference_rate": None if reasons else p})
+    return {**output, "unavailable_reason": None}
+
+
+def buyer_qualification_history(leads, orders, *, now_ms: int, proof_available: bool, scope: dict | None = None, calibration_history=None) -> dict:
     """Time-split 30-day lead capture baseline; not an individual propensity or causal result."""
+    orders = tuple(orders)
     horizon = 30 * 86_400_000
     by_lead = {lead.lead_id: lead for lead in leads if lead.customer_id and lead.conversation_id and lead.channel}
     paid, unknown = set(), set()
@@ -97,7 +170,81 @@ def buyer_qualification_history(leads, orders, *, now_ms: int, proof_available: 
                                   "minimum_sample_size": 100, "duration_days": 60, "overlap_keys": ["lead_qualification:" + channel],
                                   "metadata": {"historical_cohort_fingerprint": evidence, "sample_basis": "operational_floor_not_power_calculation"}}})
     return {"basis": "canonical_lead_verified_capture_30d", "horizon_days": 30, "proof_available": proof_available,
-            "channels": results, "experiment_proposals": proposals}
+            "channels": results, "experiment_proposals": proposals,
+            "calibration_readiness": _group_calibration(calibration_history, orders, now_ms=now_ms, proof_available=proof_available, scope=scope)}
+
+
+FUNNEL_STAGES = ("impression_to_click", "click_to_bot_start", "bot_start_to_lead", "lead_to_qualification",
+                 "qualification_to_order", "order_to_payment", "payment_to_repeat")
+
+
+def mature_funnel_loss(history, orders, *, now_ms, proof_available, scope):
+    """Nested distinct-lead cohort: observed transitions within 30 days, not causal losses."""
+    horizon = 30 * 86_400_000
+    start, end = now_ms - 3*horizon, now_ms - horizon
+    cohort, qualified, ordered, captured, unknown, unknown_order = {}, {}, {}, {}, set(), set()
+    diagnostics = Counter()
+    for lead, _, (birth, stages) in history:
+        if (lead.tenant_id, lead.business_id) != (scope["tenant_id"], scope["business_id"]) or not all((lead.customer_id, lead.conversation_id, lead.channel)):
+            continue
+        at, lid = lead.created_at_ms, lead.lead_id
+        if not (0 < at and start <= at <= end):
+            continue
+        if not birth or not at <= birth[1] <= at + horizon:
+            diagnostics["creation_evidence_unavailable"] += 1
+            continue
+        cohort[lid] = (lead, birth)
+        eligible = [(fid, recorded) for fid, recorded in stages if birth[1] <= recorded <= at+horizon]
+        if eligible:
+            qualified[lid] = min(eligible, key=lambda x: (x[1], x[0]))
+    invoice_counts = Counter(o["invoice_id"] for o in orders)
+    for o in orders:
+        lid = o["lead_id"]
+        if lid not in cohort or o["customer_id"] != cohort[lid][0].customer_id:
+            continue
+        lead, _ = cohort[lid]
+        at = o["order_created_at_ms"]
+        if type(at) is not int or not lead.created_at_ms <= at <= lead.created_at_ms+horizon:
+            continue
+        if lid not in qualified or not qualified[lid][1] < at:
+            diagnostics["order_without_prior_qualification"] += 1
+            continue
+        if invoice_counts[o["invoice_id"]] != 1:
+            diagnostics["ambiguous_invoice_binding"] += 1
+            unknown_order.add(lid)
+            continue
+        ordered.setdefault(lid, set()).add("order:" + o["order_id"])
+        observed = o.get("payment_proof_observed_at_ms")
+        if proof_available and o["strict_capture_verified"] is True and type(observed) is int and at <= observed <= lead.created_at_ms+horizon:
+            captured.setdefault(lid, set()).add("invoice:" + o["invoice_id"])
+        elif (not proof_available or o.get("payment_readiness_reason") in {"offering_payment_and_fulfilment_authority_unconfigured", "payment_authority_unconfigured"}
+              or (o["strict_capture_verified"] is True and (type(observed) is not int or not at <= observed <= now_ms))
+              or (o["paid_minor"] > 0 and not o["strict_capture_verified"])):
+            unknown.add(lid)
+    unknown -= captured.keys()
+    unknown_order -= ordered.keys()
+    sources = ({lid: {"lead_fact:"+birth[0]} for lid, (_,birth) in cohort.items()},
+               {lid: {"lead_fact:"+fact} for lid,(fact,_) in qualified.items()}, ordered, captured)
+    def row(stage, prev, cur, *, missing=0, reasons=()):
+        gap = prev.keys() - cur.keys()
+        refs = sorted({ref for values in (*prev.values(), *cur.values()) for ref in values})
+        return {"stage_id": stage, "previous_stage_count": len(prev), "current_stage_count": len(cur),
+                "unknown_count": missing, "observed_loss_rate": round(len(gap)/len(prev),4) if prev and not missing else None,
+                "potential_causes": list(reasons) if gap else [], "evidence_refs": refs[:40], "evidence_ref_count": len(refs),
+                "review_lead_ids": sorted(gap)[:20], "review_only": True}
+    rows = {stage: {"stage_id":stage, "previous_stage_count":None,"current_stage_count":None,"unknown_count":None,
+             "observed_loss_rate":None,"potential_causes":["exact_stage_binding_unavailable"],"evidence_refs":[],
+             "evidence_ref_count":0,"review_lead_ids":[],"review_only":True} for stage in FUNNEL_STAGES}
+    rows[FUNNEL_STAGES[3]] = row(FUNNEL_STAGES[3], *sources[:2], reasons=("qualification_not_recorded",))
+    rows[FUNNEL_STAGES[4]] = row(FUNNEL_STAGES[4], *sources[1:3], missing=len(unknown_order), reasons=("ambiguous_invoice_binding",) if unknown_order else ("prior_qualified_order_not_recorded",))
+    rows[FUNNEL_STAGES[5]] = row(FUNNEL_STAGES[5], *sources[2:], missing=len(unknown), reasons=("capture_proof_unavailable",) if unknown else ("capture_not_recorded_in_window",))
+    measurable = [r for r in rows.values() if r["observed_loss_rate"] is not None and r["previous_stage_count"] > r["current_stage_count"]]
+    priority = max(measurable, key=lambda r: r["previous_stage_count"]-r["current_stage_count"])["stage_id"] if measurable else None
+    fingerprint = payload_hash({**scope, "horizon_days":30, "leads": sorted((lid, lead.created_at_ms, lead.customer_id, lead.conversation_id, lead.channel, birth) for lid,(lead,birth) in cohort.items()),
+        "qualified":sorted(qualified.items()), "excluded_creations":diagnostics.get("creation_evidence_unavailable",0)})
+    return {"scope": asdict(CommercialScope(scope["tenant_id"], scope["business_id"], "BUSINESS")), "basis":"canonical_mature_lead_30d", "horizon_days":30, "qualification_fingerprint":fingerprint,
+            "cohort_start_ms":start, "cohort_end_ms":end, "observed_at_ms":now_ms, "causality_proven":False,
+            "outreach_authorized":False, "diagnostic_counts":dict(diagnostics), "primary_review_stage":priority, "stages":list(rows.values())}
 
 
 def assess_offer_evidence(
