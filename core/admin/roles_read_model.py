@@ -18,7 +18,7 @@ ROLE_MARKETING = "marketing"
 def _iter(event_store: Any, *, tenant_id: str, event_type: str) -> Iterable[dict[str, Any]]:
     if event_store is None or not hasattr(event_store, "iter_events"):
         return []
-    return event_store.iter_events(tenant_id=str(tenant_id), start_ms=0, end_ms=None, event_type=str(event_type))
+    return event_store.iter_events(tenant_id=str(tenant_id), start_ms=0, end_ms=None, event_type=str(event_type), after_append_seq=0)
 
 
 def role_grants(event_store: Any, *, tenant_id: str) -> dict[str, dict[tuple[str, str], bool]]:
