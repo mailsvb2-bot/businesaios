@@ -383,8 +383,17 @@ def test_owner_bootstrap_coalesces_only_same_scope_pending_initial_gets_and_keep
     assert 'async (signal, initial = false) =>' in commercial
     assert 'if (apiKey) void refresh(controller.signal, true);' in commercial
     assert commercial.count('await refresh();') >= 2 and 'onClick={() => void refresh()}' in commercial
-    assert 'Promise.all([initialGetJson(url, headers), getJson(draftUrl, headers)])' in programs
-    assert 'Promise.all([getJson(url, headers), getJson(draftUrl, headers)])' in programs
+    assert 'void readCatalog("programs", initialGetJson, () => active);' in programs
+    assert 'void readCatalog("drafts", getJson, () => active);' in programs
+    assert 'await Promise.all([readCatalog("programs", getJson), readCatalog("drafts", getJson)])' in programs
+    assert 'catalogMounted.current && !catalogDenied.current && stillActive() && generation === catalogGeneration.current[kind]' in programs
+    assert 'const target = kind === "programs" ? url : draftUrl;' in programs
+    assert 'const result = await read(target, headers);' in programs
+    assert 'if (!current()) return;' in programs
+    assert 'row.tenant_id !== tenantId' in programs and 'row.business_id !== businessId' in programs
+    assert 'if ([401, 403].includes(reason?.httpStatus))' in programs
+    assert 'catalogDenied.current = true;' in programs
+    assert '++catalogGeneration.current.programs;' in programs and '++catalogGeneration.current.drafts;' in programs
     assert '(revision === 0 ? initialGetJson : getJson)' in services
     assert 'setRevision(n=>n+1)' in services
     assert '(initial === true ? initialGetJson : getJson)(url, headers)' in control

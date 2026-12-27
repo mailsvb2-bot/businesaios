@@ -44,7 +44,7 @@ DIRECTORY_SPEC = "platform-directory-journey.spec.js"
 DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
 RECOVERY_TITLE = "owner recovers an existing lesson approval without browser-local IDs or a duplicate send"
 RECOVERY_SPEC = "program-lesson-recovery.spec.js"
-RECOVERY_SOURCE_SHA = "b0dc235c9b11b119d1855d748f514033b039af862aa17a790d2dd29d3628160f"
+RECOVERY_SOURCE_SHA = "7d5d27020b3f2d9ed1ab3ec4757efcfc4e8fd3956745b449db5463a71b843efd"
 CALENDAR_TITLE = "owner publication calendar distinguishes unprovisioned accounts and manual status"
 CALENDAR_SPEC = "publication-calendar-journey.spec.js"
 CALENDAR_SOURCE_SHA = "77359b2ae3f2af4c4cdbaea4ea93e382616bf2b37307736f8d4f9937be226805"
@@ -65,7 +65,7 @@ EVENT_PROMOTION_SPEC = "event-promotion-journey.spec.js"
 EVENT_PROMOTION_SOURCE_SHA = "5eef3823c5937ba05e5b3b0678aaf44c677c6f1be194a76a4a76c21c73a483a7"
 DRAFT_MESSENGER_TITLE = "owner reviews exact messenger draft without silently substituting another recipient"
 DRAFT_MESSENGER_SPEC = "decision-draft-messenger-journey.spec.js"
-DRAFT_MESSENGER_SOURCE_SHA = "6aceb7b7f40b9b96fcafbd12388b1a6eafb284d2566fd6d44b4e0b6aba023593"
+DRAFT_MESSENGER_SOURCE_SHA = "ff71f5f2a1850a1602f14c9eb544fcca137caf813f8513fd3c15b79e12bcf882"
 BROWSER_SCENARIOS = (
     (TITLE, SPEC), (NO_PROVIDER_TITLE, SPEC), (EVENT_TITLE, EVENT_SPEC), (SUPPORT_TITLE, SUPPORT_SPEC),
     (PROGRAM_TITLE, PROGRAM_SPEC), *((case[1], COMMERCIAL_SPEC) for case in COMMERCIAL_CASES), (DIRECTORY_TITLE, DIRECTORY_SPEC),

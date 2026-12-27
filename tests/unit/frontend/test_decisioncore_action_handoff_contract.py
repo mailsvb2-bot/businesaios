@@ -40,7 +40,12 @@ def test_unknown_decisioncore_recipient_requires_customer_selection_instead_of_p
     app = _read("App.jsx")
     assert "BusinessAIOS не подставляет неизвестный адресат" in app
     assert "Выбрать клиента" in app
-    assert 'const recipient = suggestedProvider && draft.recipient ? String(draft.recipient) : "";' in app
+    handoff = app.split("const prepareDecisionAction = useCallback", 1)[1].split("const prepareProgramLesson", 1)[0]
+    assert 'const recipient = suggestedProvider && typeof draft.recipient === "string" ? draft.recipient : "";' in handoff
+    assert 'catalogReadRef.current === read && read.scope === customerScope && stillCurrent()' in handoff
+    assert 'row.can_request_write && row.provider_key === draft.suggested_provider_key' in handoff
+    assert handoff.index('if (!stillCurrent()) throw new Error("decision_draft_superseded");', handoff.index("let suggestedProvider")) < handoff.index("setOperationRecipient(recipient)")
+    assert "setOperationRecipient(recipient)" in handoff
     assert "customerMatches" not in app
     assert 'setOperationProviderKey(suggestedProvider?.provider_key || "");' in app
     assert 'operationProviderKey ? readyOperationProviders.find' in app
