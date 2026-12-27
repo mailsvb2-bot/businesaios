@@ -224,6 +224,34 @@ def test_private_booking_text_and_delayed_delivery(channel, referral, tmp_path, 
                 store.append({"tenant_id":"t","event_type":"partners@v1","user_id":"owner","timestamp_ms":now+1000,"payload":{**withdrawal,"partner_id":partner_id,"business_id":"b1"}})
                 assert post(fresh).status_code==200 and bk.replay(facts())["shared"].status=="open"
             assert pt.verified_referral_counts(facts(),partner_id)==(1,1,1)
+        # Positive provider receipt on the same canonical native scheduler/queue, with read-only owner projection.
+        from application.business_flows.owner_booking_journey import booking_reminder_review
+        from runtime.business_autonomy.provider_sync_history import ProviderSyncHistory
+        fact("b1",{"step":"slot_opened","slot_id":"accepted","title":"Accepted service","duration_min":60,"starts_at_ms":now+4*3600000})
+        assert post("/slots").status_code==200
+        accepted_code=re.search(r"bk:book:[a-f0-9]{20}",fx.sent[-1]["text"])[0]
+        assert post(accepted_code).status_code==200
+        accepted_slot=bk.replay(facts())["accepted"]
+        assert accepted_slot.status=="booked"
+        assert post("/my_bookings").status_code==200 and "Напоминание" in fx.sent[-1]["text"]
+        _,accepted_payload,accepted_binding=request_delivery(fx.sent[-1])
+        accepted_job=enqueue(accepted_payload,accepted_binding)
+        assert accepted_job.queued and accepted_job.job_id==bk.native_reminder_job(accepted_slot,1440,"t","b1")[1]
+        def review(slot):
+            [row]=booking_reminder_review(store,"t","b1",[slot],facts(),now_ms=int(time.time()*1000),
+                read_history=ProviderSyncHistory().find_for_queue_jobs)
+            return row
+        before=review(accepted_slot)
+        assert before["offsets"][0]["status"] in {"unconfirmed","local_recorded"}
+        queue.tick(provider_registry=provider_map(),tenant_id="t",job_id=accepted_job.job_id)
+        assert len(wire_calls)==3
+        after=review(accepted_slot)
+        assert after["offsets"][0]["status"]=="provider_accepted" and after["channel"]==channel
+        assert after["offsets"][1]["status"]=="future" and after["offsets"][2]["status"]=="future"
+        assert set(after)=={"slot_id","revision","channel","route_available","offsets"}
+        assert all(set(o)=={"minutes","due_at_ms","status"} for o in after["offsets"])
+        assert after==review(accepted_slot) and len(wire_calls)==3
+
         # A due reminder is bound to the exact same current CRM/private account; an archived customer
         # between approval and queue execution must suppress the provider call, without freeing the slot.
         fact("b1",{"step":"slot_opened","slot_id":"due","title":"Due service","duration_min":60,"starts_at_ms":now+2*3600000})
@@ -237,8 +265,10 @@ def test_private_booking_text_and_delayed_delivery(channel, referral, tmp_path, 
         reminder_job=enqueue(reminder_payload,reminder_binding);assert reminder_job.queued,reminder_job
         customers.archive_customer(**SCOPE,customer_id=customer)
         queue.tick(provider_registry=provider_map(),tenant_id="t",job_id=reminder_job.job_id)
-        assert len(wire_calls)==2 and bk.replay(facts())["due"].status=="booked"
+        assert len(wire_calls)==3 and bk.replay(facts())["due"].status=="booked"
         assert "due" in bk.inactive_imported_booking_routes(facts(),store,"t","b1",now)
+        assert {o["status"] for o in review(bk.replay(facts())["due"])["offsets"]}=={"route_unavailable"}
+        assert not review(bk.replay(facts())["due"])["route_available"]
         if referral:
             another=pt.parse_partner("Second fixture partner | services | 1 | existing | @fixture")
             store.append({"tenant_id":"t","event_type":"partners@v1","user_id":"owner","timestamp_ms":now+2000,"payload":{**another,"business_id":"b1"}})

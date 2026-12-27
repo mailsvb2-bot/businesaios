@@ -9,6 +9,9 @@ from interfaces.web.debug.messaging_policy_observability_nav.json_controller imp
 from interfaces.web.debug.messaging_policy_observability_nav.page_presenter import default_tenant_id
 
 
+OBSERVABILITY_NAV_JSON_PATH = "/api/debug/messaging-policy-observability"
+
+
 class MessagingPolicyObservabilityNavRouteBundle:
     def __init__(self):
         self._json = MessagingPolicyObservabilityNavJsonController()

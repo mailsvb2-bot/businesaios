@@ -33,7 +33,8 @@ def parse_messaging_policy_query(
     }
 
 
-def register_flask_debug_pair(app, bundle, slug, defaults):
+def register_flask_debug_pair(app, bundle, api_path, defaults):
+    slug = api_path.removeprefix("/api/debug/messaging-policy-")
     def make(kind):
         def view():
             from flask import request
@@ -41,8 +42,8 @@ def register_flask_debug_pair(app, bundle, slug, defaults):
             return (res.body, res.status_code) if kind == "json" else (res.body, res.status_code, {"content-type": res.content_type})
         view.__name__ = "debug_messaging_policy_" + slug.replace("-", "_") + "_" + kind
         return view
-    app.get("/api/debug/messaging-policy-" + slug)(make("json"))
-    app.get("/debug/messaging-policy-" + slug)(make("html"))
+    app.get(api_path)(make("json"))
+    app.get(api_path.removeprefix("/api"))(make("html"))
 
 
 def register_fastapi_debug_window(app, bundle, slug, limit_default):

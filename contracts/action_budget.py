@@ -128,7 +128,7 @@ def allowed_ad_funding_command(action, payload):
 OWNER_BOOKING_OPS=frozenset({"add_slot","edit_slot","reschedule_slot","close_slot"})
 
 def owner_request_timezone_matches(coordinates, canonical_timezone):
-    return bool(coordinates and coordinates["timezone"] == canonical_timezone)
+    return bool(coordinates and canonical_timezone is not None and coordinates.get("timezone") == canonical_timezone)
 
 def owner_booking_coordinates(action,payload):
     op=payload.get("op")

@@ -30,7 +30,8 @@ def _snapshot():
     actions = [getattr(effectors, name) for name in sorted(effectors.__all__)]
     assert len(classes) == 49 and len(families) == len(actions) == 12
     ted = market_intelligence_connector_catalog()["ted_public_procurement"]
-    assert hashlib.sha256(json.dumps([_class_row(ted)], ensure_ascii=False, separators=(",", ":")).encode()).hexdigest() == "1d3daffe122fe77d68e204180743a334be97ba934fd3179f3f194a9fdc2938e0"
+    assert ted.__module__ == ted.__bases__[0].__module__ == "interfaces.market_intelligence.content_platform_family"
+    assert hashlib.sha256(json.dumps([_class_row(ted)], ensure_ascii=False, separators=(",", ":")).encode()).hexdigest() == "84dec7befb906dbf29b4fc6c175c7e0751158c952b92addefb9a104f40dfa1f4"
     assert ted()._operation_names() == ("sync_publications",)
     return [_class_row(cls) for cls in [*(cls for cls in classes if cls is not ted), *families, *actions]]
 

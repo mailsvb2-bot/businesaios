@@ -244,3 +244,25 @@ def test_explicit_creation_receipts_do_not_modify_legacy_mature_tuple():
     del events.events[0]["payload"]["observed_at_ms"]
     assert registry.commercial_history(**scope)==history
     assert registry.commercial_history(**scope,include_known_creation=True)==(history,set())
+
+
+def test_lead_next_command_uses_canonical_timezone_request_fence():
+    import json
+    from datetime import UTC, datetime
+
+    from application.lead.registry import parse_lead_work
+    from contracts.action_budget import owner_request_timezone_matches
+
+    payload = {"lead_id": "lead", "local_start": "2030-01-20T10:00"}
+    for requested in ({}, {"timezone": None}, {"timezone": "Europe/Moscow"}):
+        data = {**payload, **requested}
+        assert not owner_request_timezone_matches(data, "Europe/Berlin")
+        with pytest.raises(ValueError, match="lead_next_timezone_changed"):
+            parse_lead_work("crm_next", json.dumps(data), actor="owner", members=set(), tz="Europe/Berlin")
+    data = {**payload, "timezone": "Europe/Berlin"}
+    assert owner_request_timezone_matches(data, "Europe/Berlin")
+    assert not owner_request_timezone_matches(data, None)
+    with pytest.raises(ValueError, match="lead_next_timezone_changed"):
+        parse_lead_work("crm_next", json.dumps(data), actor="owner", members=set())
+    lead, change = parse_lead_work("crm_next", json.dumps(data), actor="owner", members=set(), tz="Europe/Berlin")
+    assert lead == "lead" and change["next_contact_at_ms"] == int(datetime(2030, 1, 20, 9, tzinfo=UTC).timestamp() * 1000)

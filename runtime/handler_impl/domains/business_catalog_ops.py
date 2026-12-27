@@ -543,24 +543,18 @@ def reconcile_native_reminders(body, effects, env, slots, facts, now, customer_i
     grouped = {}
     recovered = []
     for slot, minutes, _ in bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts)):
-        route = bk.booking_native_route(slot.customer_id)
-        if not route or (customer_id is not None and slot.customer_id != customer_id):
+        job = bk.native_reminder_job(slot, minutes, tenant, business)
+        if job is None or (customer_id is not None and slot.customer_id != customer_id):
             continue
-        channel, account, recipient = route
-        provider = channel + "_messaging"
-        context = dict(slot_id=slot.slot_id, customer_id=slot.customer_id, revision=slot.revision, minutes=minutes, recipient=recipient)
-        job_id = f"provider-sync-{provider}-{bk.booking_message_identity(tenant, business, provider, account, context)[:32]}"
+        provider, job_id, context = job
         grouped.setdefault(provider, {})[job_id] = context
     history = ProviderSyncHistory() if grouped else None
     for provider, pending in grouped.items():
         rows = history.find_for_queue_jobs(tenant_id=tenant, business_id=business, provider_key=provider, queue_job_ids=tuple(pending))
         for job_id, context in pending.items():
             row = rows.get(job_id, {})
-            parsed = row.get("parsed_response")
-            ref = str(parsed.get("resource_id") or "").strip() if isinstance(parsed, dict) else ""
-            if not (row.get("queue_job_id") == job_id and row.get("tenant_id") == tenant and row.get("business_id") == business
-                    and row.get("provider_key") == provider and row.get("operation") == "message_send" and row.get("mode") == "live"
-                    and row.get("status") == "live_executed" and row.get("accepted") is True and ref and ref != job_id):
+            ref = bk.accepted_reminder_receipt(row, tenant_id=tenant, business_id=business, provider=provider, job_id=job_id)
+            if ref is None:
                 continue
             fact = {**context, "step": "reminder_sent", "tenant_id": tenant, "business_id": business,
                     "provider_receipt_ref": ref, "receipt_state": "provider_accepted"}

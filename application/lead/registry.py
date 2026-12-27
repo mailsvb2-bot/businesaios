@@ -9,6 +9,7 @@ from application.lead.facts import LEAD_ARCHIVED, LEAD_CREATED, LEAD_UPDATED
 from application.lead.projector import LeadProjector
 from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms
 from contracts import _required_text
+from contracts.action_budget import owner_request_timezone_matches
 from contracts.lead import CRM_LEAD_STAGES, CRM_NEXT_ACTIONS, CRM_TERMINAL_STAGES, Lead, LeadLifecycleStatus
 from reliability.idempotency_contract import IdempotencyStore
 
@@ -237,7 +238,7 @@ def parse_lead_work(op: str, arg: str, *, actor: str, members: set[str], tz: str
 
             from application.business_flows.sales import local_to_utc
 
-            if tz is None or data.get("timezone") != tz:
+            if not owner_request_timezone_matches(data, tz):
                 raise ValueError("lead_next_timezone_changed")
             local = data["local_start"]
             if (local is not None and not isinstance(local, str) or "next_contact_at_ms" in data

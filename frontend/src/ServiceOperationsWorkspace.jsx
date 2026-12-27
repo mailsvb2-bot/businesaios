@@ -2,6 +2,22 @@ import { useEffect, useState } from "react";
 
 // Uses the same catalog and appointment projections as the existing messenger owner.
 const FORMAT = {individual: "Индивидуально", group: "Группа", event: "Мероприятие", online: "Онлайн", course: "Курс"};
+const REMINDER_STATUS = {future:"Запланировано",unconfirmed:"Нет подтверждения",local_recorded:"Локальная запись, доставка не подтверждена",provider_accepted:"Принято провайдером, доставка не подтверждена",delivery_verified:"Доставка подтверждена",history_unavailable:"История провайдера недоступна",route_unavailable:"Маршрут записи недоступен"};
+const REMINDER_CHANNELS = ["telegram","vk","max","line","viber","instagram","messenger","slack"];
+function validReminderReview(rows, slots) {
+  if (!Array.isArray(rows) || rows.length!==slots.filter(s=>s.status==="booked").length) return false;
+  const seen=new Set();
+  for(const row of rows) {
+    const slot=slots.find(s=>s.id===row?.slot_id && s.status==="booked" && s.revision===row.revision);
+    if(!slot || seen.has(slot.id) || typeof row.route_available!=="boolean" ||
+        !(REMINDER_CHANNELS.includes(row.channel) || row.channel===null && !row.route_available) ||
+        !Array.isArray(row.offsets) || row.offsets.length!==3 ||
+        ![1440,180,15].every(minutes=>row.offsets.some(o=>o?.minutes===minutes && o.due_at_ms===slot.starts_at_ms-minutes*60000 &&
+          Object.hasOwn(REMINDER_STATUS,o.status) && (o.status==="route_unavailable")===!row.route_available))) return false;
+    seen.add(slot.id);
+  }
+  return true;
+}
 
 export function ServiceOperationsWorkspace({apiBase, apiKey, tenantId, businessId, getJson, initialGetJson = getJson, postJson}) {
   const [revision, setRevision] = useState(0);
@@ -27,6 +43,7 @@ export function ServiceOperationsWorkspace({apiBase, apiKey, tenantId, businessI
         if (result?.tenant_id !== tenantId || result?.business_id !== businessId || !Array.isArray(result.offerings) || !Array.isArray(result.slots)) throw new Error("service_scope");
         new Intl.DateTimeFormat("ru-RU", {timeZone: result.booking_time_zone}).format(new Date());
         if (!result.booking_time_zone || ![result.offers_total, result.slots_total, result.booked_total].every(value => Number.isInteger(value) && value >= 0) || result.slots.some(slot => !["open", "booked"].includes(slot.status) || !Number.isFinite(slot.starts_at_ms))) throw new Error("service_data");
+        if (result.reminder_review !== undefined && !validReminderReview(result.reminder_review,result.slots)) throw new Error("reminder_scope");
         setSnapshot(result);
       }).catch(reason => {if (active) setError(reason?.message === "commercial_scope_access_denied" ? "activation" : "unavailable");});
     return () => {active = false;};
@@ -58,6 +75,14 @@ export function ServiceOperationsWorkspace({apiBase, apiKey, tenantId, businessI
         <div><h3>Каталог предложений</h3>{snapshot.offerings.length ? <ul>{snapshot.offerings.map(offer => <li key={offer.id}>{offer.title} · {FORMAT[offer.format] || offer.format}</li>)}</ul> : <p>Пока нет активных предложений.</p>}{snapshot.offers_total > snapshot.offerings.length && <small>Показаны первые {snapshot.offerings.length}.</small>}</div>
         <div><h3>Предстоящее расписание</h3>{snapshot.slots.length ? <ul>{snapshot.slots.map(slot => <li key={slot.id}><strong>{slot.title}</strong><br/>{localTime(slot.starts_at_ms)} · {slot.duration_min} мин · {slot.status === "booked" ? "Занято" : "Свободно"}</li>)}</ul> : <p>Предстоящих записей нет.</p>}{snapshot.slots_total > snapshot.slots.length && <small>Показаны первые {snapshot.slots.length}.</small>}</div>
       </div>
+      {snapshot.reminder_review?.length ? <section aria-label="Напоминания по записям">
+        <h3>Напоминания по записям</h3>
+        <p>Основной маршрут записи. Отсутствие подтверждения не означает, что сообщение не доставлено. Дополнительные связанные каналы здесь не проверяются.</p>
+        {snapshot.reminder_review.map(row=><details key={row.slot_id}><summary>{snapshot.slots.find(s=>s.id===row.slot_id).title} · {row.channel || "канал не подтверждён"}</summary>
+          <ul>{row.offsets.map(item=><li key={item.minutes}>{localTime(item.due_at_ms)}: {REMINDER_STATUS[item.status]}</li>)}</ul>
+          {!row.route_available && <p>Текущая привязка маршрута недоступна; запись остаётся занятой.</p>}
+        </details>)}
+      </section> : null}
       {postJson && snapshot.action ? <section aria-label="Управление свободным временем">
         <h3>Открыть время для предложения</h3>
         <label>Предложение<select value={offer} onChange={e=>setOffer(e.target.value)}><option value="">Выберите предложение</option>{snapshot.offerings.map(o=><option key={o.id} value={o.id}>{o.title}</option>)}</select></label>

@@ -82,6 +82,57 @@ def booking_slot_view(slot,facts):
             "offering_id":next((p.get("offering_id") for p in facts if p.get("step")=="slot_opened" and p.get("slot_id")==slot.slot_id),None)}
 
 
+def booking_reminder_review(store, tenant_id, business_id, slots, facts, *, now_ms, read_history):
+    """Bounded primary-route status from existing facts/history, never dispatch or infer delivery."""
+    from application.business_autonomy.provider_delivery_truth import provider_approval_completion_truth
+
+    slots = [slot for slot in slots if slot.status == "booked" and slot.starts_at_ms > now_ms]
+    if not slots:
+        return []
+    blocked = bk.inactive_imported_booking_routes(facts, store, tenant_id, business_id, now_ms, slot_ids={s.slot_id for s in slots})
+    recorded = {(p["slot_id"], p["customer_id"], p["revision"], p["minutes"]) for p in facts
+                if p.get("step") == "reminder_sent" and all(isinstance(p.get(k), str) for k in ("slot_id", "customer_id"))
+                and all(type(p.get(k)) is int for k in ("revision", "minutes"))}
+    rows, jobs = [], {}
+    for slot in slots:
+        route = bk.booking_native_route(slot.customer_id)
+        available = bool(slot.customer_id and slot.slot_id not in blocked and (route or not slot.customer_id.startswith(("vk:", "max:", "cp:", "private:"))))
+        offsets = []
+        rows.append({"slot_id": slot.slot_id, "revision": slot.revision, "channel": route[0] if route else "telegram" if available else None,
+                     "route_available": available, "offsets": offsets})
+        for minutes, _ in bk.REMINDER_OFFSETS_MIN:
+            due = slot.starts_at_ms - minutes * 60_000
+            status = "route_unavailable" if not available else "future" if due > now_ms else "local_recorded" if (
+                slot.slot_id, slot.customer_id, slot.revision, minutes) in recorded else "unconfirmed"
+            row = {"minutes": minutes, "due_at_ms": due, "status": status}
+            offsets.append(row)
+            if available and route and due <= now_ms:
+                provider, job_id, _ = bk.native_reminder_job(slot, minutes, tenant_id, business_id)
+                jobs.setdefault(provider, {})[job_id] = row
+    for provider, pending in jobs.items():
+        try:
+            history = read_history(tenant_id=tenant_id, business_id=business_id, provider_key=provider, queue_job_ids=tuple(pending))
+            if not isinstance(history, dict):
+                raise ValueError("reminder_history_invalid")
+        except (RuntimeError, OSError, TypeError, ValueError, AttributeError):
+            for row in pending.values():
+                if row["status"] == "unconfirmed":
+                    row["status"] = "history_unavailable"
+            continue
+        for job_id, row in pending.items():
+            receipt = history.get(job_id)
+            parsed = receipt.get("parsed_response") if isinstance(receipt, dict) else None
+            if (isinstance(parsed, dict) and isinstance(parsed.get("resource_id"), str)
+                    and bk.accepted_reminder_receipt(receipt, tenant_id=tenant_id, business_id=business_id, provider=provider, job_id=job_id)):
+                row["status"] = "provider_accepted"
+                try:
+                    if provider_approval_completion_truth(provider_key=provider, result=receipt)[0]:
+                        row["status"] = "delivery_verified"
+                except (TypeError, ValueError):
+                    pass
+    return rows
+
+
 def _local_time(text,tz):
     from datetime import UTC, datetime
     from zoneinfo import ZoneInfo
