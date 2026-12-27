@@ -78,9 +78,12 @@ def test_business_ontology_runtime_wires_invoice_registry_to_existing_stores() -
 
 
 def test_billing_public_surface_exports_invoice_registry_without_second_invoice_model() -> None:
-    package = (ROOT / "billing/__init__.py").read_text(encoding="utf-8")
-    assert "from billing.invoice_registry import InvoiceRegistry" in package
-    assert "'InvoiceRegistry'" in package
+    import billing
+    from billing.invoice_registry import InvoiceRegistry
+
+    assert billing.InvoiceRegistry is InvoiceRegistry
+    assert billing._EXPORT_OWNERS["InvoiceRegistry"] == "billing.invoice_registry"
+    assert "InvoiceRegistry" in billing.__all__
     assert "class CommercialInvoiceEnvelope" not in (ROOT / OWNER).read_text(encoding="utf-8")
 
 
