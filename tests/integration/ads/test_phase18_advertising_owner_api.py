@@ -8,23 +8,44 @@ from fastapi.testclient import TestClient
 from adapters.api.fastapi import business_workspace_commercial_routes as module
 
 
-@pytest.mark.parametrize("kind", ["image", "video"])
-def test_owner_advertising_prepare_requires_scope_and_never_spends(monkeypatch, kind):
-    def authorize(*, request, auth_bundle):
-        assert request.headers.get("x-api-key") == "owner-key"
-        return ("owner-1", "tenant-one", "business-one")
+def _grant_creative_owner(events, tenant, business, subject, enabled=True):
+    events.append_event({"tenant_id": tenant, "user_id": "fixture", "event_type": "admin_role_set",
+        "payload": {"tenant_id": tenant, "business_id": business, "target_user_id": subject,
+                    "role": "owner", "enabled": enabled}})
 
-    monkeypatch.setattr(module, "business_owner_scope", authorize)
+
+def _signed_creative_owner(tmp_path, *, tenant="tenant-one", business="business-one", subject="owner-1"):
+    from adapters.api.fastapi.auth_dependencies import AuthDependencyBundle, CompositeAuthPolicy
+    from application.organization.registry import OrganizationRegistry
+    from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
+    from entrypoints.api.security_owner_bundle import ApiSecurityOwnerBundle
+    from reliability.idempotency_store import InMemoryIdempotencyStore
+    from runtime.platform.event_store.memory_event_store import MemoryEventStore
+
+    policy = ApiKeyPolicy(store=PersistentApiKeyStore(path=tmp_path / "creative-keys.json", pepper="fixture"))
+    key = policy.issue_owner_session(tenant_id=tenant, business_id=business, subject=subject)[1]
+    auth = AuthDependencyBundle(auth_policy=CompositeAuthPolicy(api_key_policy=policy),
+        security_guard=ApiSecurityOwnerBundle.default(audit_path=tmp_path / "creative-audit.jsonl").api_surface_guard)
+    events = MemoryEventStore()
+    OrganizationRegistry(event_store=events, idempotency_store=InMemoryIdempotencyStore()).create(
+        tenant_id=tenant, business_id=business, organization_id=business, name="Business", idempotency_key="create")
+    _grant_creative_owner(events, tenant, business, subject)
+    return auth, events, {"X-API-Key": key}
+
+
+@pytest.mark.parametrize("kind", ["image", "video"])
+def test_owner_advertising_prepare_requires_scope_and_never_spends(tmp_path, kind):
+    auth, events, headers = _signed_creative_owner(tmp_path)
     app = FastAPI()
     from fastapi import APIRouter
     router = APIRouter()
     module.register_business_workspace_commercial_routes(
-        router=router, auth_bundle=object(), purchases=object(),
+        router=router, auth_bundle=auth, purchases=object(), event_store=events,
     )
     app.include_router(router)
-    response = TestClient(app).post(
+    response = TestClient(app, base_url="https://testserver").post(
         "/business-workspace/commercial/advertising/creatives/prepare",
-        headers={"X-API-Key": "owner-key"},
+        headers=headers,
         json={"campaign_id": "campaign-1", "headline": "Consultation",
               "description": "Book a meeting", "brand_context": "Blue brand",
               "campaign_goal": "Appointments", "kind": kind,
@@ -58,12 +79,12 @@ def test_owner_advertising_rejects_extra_provider_controls(monkeypatch):
     assert response.status_code == 422
 
 
-def test_owner_advertising_prepare_uses_art_director_with_safe_rule_fallback(monkeypatch):
+def test_owner_advertising_prepare_never_invokes_unaccounted_scene_agent(tmp_path):
     from types import SimpleNamespace
 
     from fastapi import APIRouter
 
-    monkeypatch.setattr(module, "business_owner_scope", lambda **kwargs: ("owner", "tenant", "business"))
+    auth, events, headers = _signed_creative_owner(tmp_path)
     calls = []
 
     class Agent:
@@ -75,23 +96,28 @@ def test_owner_advertising_prepare_uses_art_director_with_safe_rule_fallback(mon
             "brand_context": "Бренд", "campaign_goal": "Заявки", "kind": "image", "formats": ["square"]}
     for agent, expected, requested, status in (
         (Agent(), None, False, "not_requested"),
-        (Agent(), "мастер чистит диван", True, "requested"),
         (None, None, True, "unavailable"),
+        (Agent(), None, True, "unavailable"),
     ):
         router = APIRouter()
         module.register_business_workspace_commercial_routes(
-            router=router, auth_bundle=None, purchases=None, scene_agent=agent,
+            router=router, auth_bundle=auth, purchases=None, scene_agent=agent, event_store=events,
         )
         app = FastAPI()
         app.include_router(router)
-        response = TestClient(app).post("/business-workspace/commercial/advertising/creatives/prepare", json={**body, "use_ai": requested})
+        client = TestClient(app, base_url="https://testserver")
+        response = client.post("/business-workspace/commercial/advertising/creatives/prepare", headers=headers, json={**body, "use_ai": requested})
         assert response.status_code == 200, response.text
         assert response.json()["ai_scene_status"] == status
         assert response.json()["generation_submitted"] is False
         creatives = response.json()["creatives"]
         direction = dict(creatives[0]["visual_direction"])
         assert direction.get("action") == expected and direction["subject"]
-    assert calls == [("ads.visual.scene", "tenant", "Химчистка. Чистим диваны")]
+    _grant_creative_owner(events, "tenant-one", "business-one", "owner-1", False)
+    for want_ai in (True, False):
+        response = client.post("/business-workspace/commercial/advertising/creatives/prepare", headers=headers, json={**body, "use_ai": want_ai})
+        assert response.status_code == 403 and "creatives" not in response.json()
+    assert calls == []
 
 
 def test_existing_generation_download_uses_signed_scope_and_canonical_receipt(tmp_path, monkeypatch):
@@ -115,6 +141,14 @@ def test_existing_generation_download_uses_signed_scope_and_canonical_receipt(tm
     auth = AuthDependencyBundle(auth_policy=CompositeAuthPolicy(api_key_policy=policy),
         security_guard=ApiSecurityOwnerBundle.default(audit_path=tmp_path / "security-audit.jsonl").api_surface_guard)
     events = MemoryEventStore()
+    from application.organization.registry import OrganizationRegistry
+    from reliability.idempotency_store import InMemoryIdempotencyStore
+
+    registry = OrganizationRegistry(event_store=events, idempotency_store=InMemoryIdempotencyStore())
+    for tenant, business in (("tenant-a", "business-a"), ("tenant-a", "business-b"), ("tenant-b", "business-a")):
+        registry.create(tenant_id=tenant, business_id=business, organization_id=business, name="Business", idempotency_key=f"{tenant}:{business}")
+        _grant_creative_owner(events, tenant, business, "owner-a")
+    _grant_creative_owner(events, "tenant-a", "business-a", "owner-b")
     receipt, prepared = vc.gen_prepare(vc.GenLedger(), "owner-a", request_text="Approved image", brand_context="",
         country_code="RU", provider_payload_json='{"kind":"image"}', now_ms=1000, business_id="business-a")
     ledger = vc.gen_replay(prepared)
@@ -176,7 +210,19 @@ def test_existing_generation_download_uses_signed_scope_and_canonical_receipt(tm
         status[field]=old
     monkeypatch.setattr(visual_gateway_client, "visual_image_bytes", lambda *args: b"<svg>unsafe</svg>")
     assert api.get(path,headers=headers(owner)).status_code==409
-    # Owner revocation after the read must invalidate the in-flight response.
+    # Revocation of the live durable role, despite a still-valid signed key.
+    _grant_creative_owner(events, "tenant-a", "business-a", "owner-a", False)
+    reads.clear()
+    assert api.get(base,headers=headers(owner)).status_code==403
+    assert api.get(path,headers=headers(owner)).status_code==403 and not reads
+    _grant_creative_owner(events, "tenant-a", "business-a", "owner-a")
+    def revoke_role(job,tenant,transport):
+        _grant_creative_owner(events, "tenant-a", "business-a", "owner-a", False)
+        return raw
+    monkeypatch.setattr(visual_gateway_client, "visual_image_bytes", revoke_role)
+    assert api.get(path,headers=headers(owner)).status_code==403
+    _grant_creative_owner(events, "tenant-a", "business-a", "owner-a")
+    # Receipt deletion after the read must also invalidate the response.
     def revoke(job,tenant,transport):
         record([{"step":"gen_deleted","id":receipt.id}])
         return raw
