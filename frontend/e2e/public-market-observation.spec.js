@@ -165,7 +165,6 @@ test("owner reads scoped public market evidence without inventing buyer demand",
     await expect(loading).toBeVisible();
     await expect(button).toBeEnabled();
     await page.evaluate(() => {
-      document.documentElement.style.overflowAnchor = "none";
       window.__marketInputTrace = [];
       for (const type of ["pointerdown", "pointerup", "click", "submit"]) document.addEventListener(type, event => {
         window.__marketInputTrace.push({type, target:event.target.closest('button')?.textContent?.trim() || event.target.tagName});
@@ -189,6 +188,7 @@ test("owner reads scoped public market evidence without inventing buyer demand",
       const trace = await page.evaluate(() => window.__marketInputTrace);
       expect(trace.at(-1), JSON.stringify(geometry)).toEqual({type:"pointerdown", target:pointerTarget});
     };
+    let previousOverflowAnchor = null;
     try {
       // A real physical drag outside the initial hit must not submit or retry.
       const drag = await acquirePointer();
@@ -210,6 +210,14 @@ test("owner reads scoped public market evidence without inventing buyer demand",
       await page.mouse.down();
       await expectPointerDown({drag,afterDrag,previousHit,replay:{box:before,x,y}});
       expect(requests).toBe(1); // pointerdown alone never executes a request
+      // Native anchoring keeps the viewport stable while unrelated owner reads
+      // finish. Disable it only for the deliberately held, post-down layout shift.
+      previousOverflowAnchor = await page.evaluate(() => {
+        const style = document.documentElement.style;
+        const previous = {value:style.getPropertyValue("overflow-anchor"), priority:style.getPropertyPriority("overflow-anchor")};
+        style.setProperty("overflow-anchor", "none");
+        return previous;
+      });
       releaseAnalytics();
       await expect(loading).toHaveCount(0);
       const after = await button.boundingBox();
@@ -227,6 +235,13 @@ test("owner reads scoped public market evidence without inventing buyer demand",
       expect(events.filter(event => event.type === "submit" && event.target === "FORM")).toHaveLength(1);
     } finally {
       releaseAnalytics();
+      if (previousOverflowAnchor !== null && !page.isClosed()) {
+        await page.evaluate(previous => {
+          const style = document.documentElement.style;
+          if (previous.value) style.setProperty("overflow-anchor", previous.value, previous.priority);
+          else style.removeProperty("overflow-anchor");
+        }, previousOverflowAnchor);
+      }
       // The deliberately held analytics read belongs only to the replay
       // gesture. Later independent reload must use the ordinary API route.
       await page.unroute("**/api/analytics/dashboard/**");
