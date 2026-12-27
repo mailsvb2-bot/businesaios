@@ -206,7 +206,21 @@ def test_owner_workspace_surfaces_canonical_capabilities_and_does_not_permanentl
     assert 'openCapabilityProvider' in app and 'id="connections-panel"' in app
     assert 'if (!item?.connectable) return { label: "Готовится", className: "roadmap", provider: null };' in app
     assert 'item.connectable && (item.userState.provider?.connected || item.userState.provider?.customer_selectable)' in app
-    assert 'rows.filter((row) => row.connected).map((row) => loadHistory(row.provider_key))' in app
+    # All connected providers still load history, independent of selection;
+    # only a still-current authenticated bootstrap may publish those results.
+    bootstrap = app.split("refreshCatalog(active)", 1)[1].split("const providers = catalog", 1)[0]
+    assert 'rows.filter((row) => row.connected).map((row) => loadHistory(row.provider_key, active))' in bootstrap
+    assert 'if (!active()) return;' in bootstrap
+    assert 'await settleOwnerBootstrapReads([' in bootstrap
+    assert bootstrap.index('if (!active()) return;') < bootstrap.index('loadHistory(row.provider_key, active)')
+    assert 'refreshOperations("", active), refreshCustomers(), refreshSalesSources("", active), refreshCommunications(active)' in bootstrap
+    history = app.split('const loadHistory = async (providerKey, active = null) =>', 1)[1].split('useEffect(() =>', 1)[0]
+    assert 'beginOwnerRead(`history:${providerKey}`, active || undefined)' in history
+    assert 'getJson(`${workspaceUrl}?provider_key=${encodeURIComponent(providerKey)}`, authHeaders)' in history
+    assert 'if (!current()) { if (active) return []; throw Error("owner_read_superseded"); }' in history
+    assert history.index('verifyOwnerRead(payload)') < history.index('setHistoryByProvider(')
+    assert 'if (active()) setWorkspaceLoading(false);' in bootstrap
+    assert 'return () => { cancelled = true; };' in bootstrap
     assert 'selectedKeys.has(row.provider_key) && row.connected' not in app
     assert all(selector in styles for selector in (".capabilities-panel", ".capability-summary", ".capability-grid", ".capability-card", ".capability-roadmap"))
     assert '.capabilities-panel .panel-title-row { flex-direction: column; }' in styles
@@ -294,7 +308,13 @@ def test_owner_operational_cockpit_never_writes_directly_from_browser() -> None:
     assert 'bound.channel === pending.binding.channel && bound.recipient === pending.recipient' in app
     assert 'matchedApprovals.length === 1 && approvalMatchesProtectedLesson' in app
 
-    refresh_operations_block = app.split('const refreshOperations = async (approvalId = \"\") =>', 1)[1].split('const refreshCustomers = async () =>', 1)[0]
+    refresh_operations_block = app.split('const refreshOperations = async (approvalId = "", active = null) =>', 1)[1].split('const refreshCustomers = async () =>', 1)[0]
+    assert 'beginOwnerRead("operations", active || undefined)' in refresh_operations_block
+    assert 'await getJson(`${approvalsUrl}${approvalId ? `&approval_id=${encodeURIComponent(approvalId)}` : ""}`, authHeaders)' in refresh_operations_block
+    assert 'if (!current()) { if (active) return null; throw Error("owner_read_superseded"); }' in refresh_operations_block
+    assert refresh_operations_block.index('if (!current())') < refresh_operations_block.index('verifyOwnerRead(payload, false)') < refresh_operations_block.index('setOperations(next)')
+    assert 'initialOwnerRead' not in refresh_operations_block
+    assert 'await refreshOperations(recovery.kind === "draft" ? "" : recovery.approvalId)' in refresh_block
     assert 'setOperationQueueStale(false)' not in refresh_operations_block
     assert 'clearOperationStale()' in refresh_block and 'markOperationStale(' in refresh_block
     assert 'recovery.kind === "decision"' in refresh_block and 'recovery.kind === "resume"' in refresh_block
@@ -333,3 +353,42 @@ def test_owner_workspace_sales_center_uses_confirmed_hubspot_history_without_fak
     ))
     assert all(token not in app for token in ("open_deals=0", "won_deals_last_30d=0", "stalled_deals=0"))
     assert all(selector in styles for selector in (".sales-panel", ".sales-metrics", ".sales-truth-grid", ".sales-activity-row", ".sales-actions"))
+
+
+def test_owner_bootstrap_coalesces_only_same_scope_pending_initial_gets_and_keeps_explicit_readback_fresh() -> None:
+    app = _read("App.jsx")
+    helper = _read("initialOwnerReads.js")
+    commercial = _read("CommercialSalesWorkspace.jsx")
+    programs = _read("ProgramPublicationWorkspace.jsx")
+    services = _read("ServiceOperationsWorkspace.jsx")
+    control = _read("OwnerControlWorkspace.jsx")
+    intelligence = _read("BusinessIntelligencePanel.jsx")
+    assert 'createInitialOwnerRead(getJson, apiKey), [apiKey, baseApi, data.tenant_id, data.business_id]' in app
+    assert 'createOwnerReadGeneration(() => customerScopeRef.current === customerScope), [customerScope]' in app
+    assert 'customerScopeRef.current = null' in app
+    assert 'if (!ownerKey || !headers || Object.keys(headers).length !== 1 || headers["X-API-Key"] !== ownerKey)' in helper
+    assert 'if (pending.has(url)) return pending.get(url);' in helper
+    assert 'if (pending.get(url) === request) pending.delete(url);' in helper
+    assert 'request.then(forget, forget);' in helper
+    assert 'Promise.allSettled(reads)' in helper and 'if (failure) throw failure.reason;' in helper
+    assert 'scopeCurrent() && stillActive() && generations.get(resource) === generation' in helper
+    assert 'Object.hasOwn(payload, key) ? payload[key] === expected : !requireDeclared' in helper
+    assert 'matches("tenant_id", tenantId) && matches("business_id", businessId)' in helper
+    assert 'postJson' not in helper and 'localStorage' not in helper and 'sessionStorage' not in helper
+    # The affirmative bootstrap flag is supplied only by the initial effect;
+    # mutations and user refreshes continue to call the normal reader.
+    mutation = app.split('const runWorkspaceAction = async', 1)[1].split('const activateProvider = async', 1)[0]
+    assert mutation.index('await postJson(workspaceUrl') < mutation.index('await refreshCatalog();') < mutation.index('await refreshOperations().catch(() => null);')
+    assert 'await loadHistory(providerKey);' in mutation and 'refreshCatalog(active)' not in mutation
+    assert 'async (signal, initial = false) =>' in commercial
+    assert 'if (apiKey) void refresh(controller.signal, true);' in commercial
+    assert commercial.count('await refresh();') >= 2 and 'onClick={() => void refresh()}' in commercial
+    assert 'Promise.all([initialGetJson(url, headers), getJson(draftUrl, headers)])' in programs
+    assert 'Promise.all([getJson(url, headers), getJson(draftUrl, headers)])' in programs
+    assert '(revision === 0 ? initialGetJson : getJson)' in services
+    assert 'setRevision(n=>n+1)' in services
+    assert '(initial === true ? initialGetJson : getJson)(url, headers)' in control
+    assert 'reload(true);' in control and 'await reload();' in control
+    assert '(initial === true ? initialOwnerRead : getJson)(analyticsUrl, authHeaders)' in app
+    assert 'void refresh(true);' in intelligence and 'onLoad(initial === true)' in intelligence
+    assert 'onClick={refresh}' in intelligence
