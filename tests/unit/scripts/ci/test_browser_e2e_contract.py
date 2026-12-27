@@ -30,10 +30,15 @@ SUPPORT_SOURCE_SHA = "b4a134166583e33787ba3ad2695dfc0bdf3cc851cdd687a69cd13b9591
 PROGRAM_TITLE = "owner creates and publishes a multi-lesson program through the canonical catalog"
 PROGRAM_SPEC = "program-publication-journey.spec.js"
 PROGRAM_SOURCE_SHA = "945f1101d5f3a14dc573cfe2b510e68e05f34663c907e5f11c15ef2756a93152"
-COMMERCIAL_REJECTED_TITLE = "owner can quote, create and recover a canonical sale without inventing payment: rejected follow-up"
-COMMERCIAL_DELIVERED_TITLE = "owner can quote, create and recover a canonical sale without inventing payment: confirmed follow-up delivery"
+COMMERCIAL_CASES = (
+    ("commercial_qualification_draft_verified", "owner validates commercial evidence and creates, cancels and replaces a confirmed experiment draft", "rejected", "experiment"),
+    ("commercial_qualification_draft_ambiguous", "owner recovers ambiguous experiment save and cancellation without duplicate execution", "delivered", "experiment"),
+    ("commercial_crm_followup_rejected", "owner reconciles rejected CRM follow-up before preparing a distinct request", "rejected", "followup"),
+    ("commercial_crm_followup_delivered", "owner reconciles provider-confirmed CRM follow-up without claiming recipient delivery", "delivered", "followup"),
+    ("commercial_order_psp_recovery", "owner quotes, creates and recovers a canonical sale through PSP and refund without inventing revenue", "rejected", "payment"),
+)
 COMMERCIAL_SPEC = "commercial-sale-journey.spec.js"
-COMMERCIAL_SOURCE_SHA = "5798e55cc9123d60955387bf0e6d943b8dd21cf089974b626be3fadd96ff9f72"
+COMMERCIAL_SOURCE_SHA = "4995e038d6ac2e6f376bd750e040986b1553bc7e4f6d99e45f1c570e8a9b7cc1"
 DIRECTORY_TITLE = "platform directory search is scoped, audited and cleared on revocation"
 DIRECTORY_SPEC = "platform-directory-journey.spec.js"
 DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
@@ -48,7 +53,7 @@ ACCOUNT_REVIEW_SPEC = "account-review-journey.spec.js"
 ACCOUNT_REVIEW_SOURCE_SHA = "76f782a5e1224e0626740b3f9727b68a463664d3716b04bbc36b7d274435590b"
 CUSTOMER_HISTORY_TITLE = "owner sees imported history only for the selected customer without overwriting current work"
 CUSTOMER_HISTORY_SPEC = "customer-imported-history.spec.js"
-CUSTOMER_HISTORY_SOURCE_SHA = "eedb8941737750d834b22c3d2acf057c0ec07afeed44ad516311334caa701167"
+CUSTOMER_HISTORY_SOURCE_SHA = "44ba92b370ebf0fc6f9511677c1963e058fb4627fa0fc694898bd6aeb8080ac3"
 PUBLIC_MARKET_TITLE = "owner reads scoped public market evidence without inventing buyer demand"
 PUBLIC_MARKET_SPEC = "public-market-observation.spec.js"
 PUBLIC_MARKET_SOURCE_SHA = "2661b7475c6fa3d3f1f5d7c9b2c083fdb1a921a523393940e77e6179e2c8e54b"
@@ -57,17 +62,17 @@ SPEND_SPEC = "confirmed-ad-spend-journey.spec.js"
 SPEND_SOURCE_SHA = "b5e0f4319c2ecf4ef9e3d0abf1d6f6664b94d3b95bc96e6a6125990c82cb43e9"
 BROWSER_SCENARIOS = (
     (TITLE, SPEC), (NO_PROVIDER_TITLE, SPEC), (EVENT_TITLE, EVENT_SPEC), (SUPPORT_TITLE, SUPPORT_SPEC),
-    (PROGRAM_TITLE, PROGRAM_SPEC), (COMMERCIAL_REJECTED_TITLE, COMMERCIAL_SPEC), (COMMERCIAL_DELIVERED_TITLE, COMMERCIAL_SPEC), (DIRECTORY_TITLE, DIRECTORY_SPEC),
+    (PROGRAM_TITLE, PROGRAM_SPEC), *((case[1], COMMERCIAL_SPEC) for case in COMMERCIAL_CASES), (DIRECTORY_TITLE, DIRECTORY_SPEC),
     (RECOVERY_TITLE, RECOVERY_SPEC), (CALENDAR_TITLE, CALENDAR_SPEC), (ACCOUNT_REVIEW_TITLE, ACCOUNT_REVIEW_SPEC), (CUSTOMER_HISTORY_TITLE, CUSTOMER_HISTORY_SPEC),
     (PUBLIC_MARKET_TITLE, PUBLIC_MARKET_SPEC), (SPEND_TITLE, SPEND_SPEC),
 )
 STEP_SHAPE = json.loads(Path("tests/fixtures/playwright/onboarding-step-shape.json").read_text(encoding="utf-8"))
 MATRIX = [
-    {"name": "webkit", "device": "Desktop Safari", "engine": "webkit", "surface": "desktop"},
-    {"name": "chromium", "device": "Desktop Chrome", "engine": "chromium", "surface": "desktop"},
-    {"name": "firefox", "device": "Desktop Firefox", "engine": "firefox", "surface": "desktop"},
     {"name": "Mobile Safari", "device": "iPhone 12", "engine": "webkit", "surface": "mobile"},
+    {"name": "webkit", "device": "Desktop Safari", "engine": "webkit", "surface": "desktop"},
     {"name": "Mobile Chrome", "device": "Pixel 5", "engine": "chromium", "surface": "mobile"},
+    {"name": "firefox", "device": "Desktop Firefox", "engine": "firefox", "surface": "desktop"},
+    {"name": "chromium", "device": "Desktop Chrome", "engine": "chromium", "surface": "desktop"},
 ]
 
 
@@ -91,13 +96,9 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
         }, {
             "id": "program_publication_owner_journey", "title": PROGRAM_TITLE, "file": PROGRAM_SPEC,
             "proof_mode": "source_locked_execution", "source_sha256": PROGRAM_SOURCE_SHA,
-        }, {
-            "id": "commercial_owner_sale_checkout_rejected", "title": COMMERCIAL_REJECTED_TITLE, "file": COMMERCIAL_SPEC,
+        }, *({"id": case[0], "title": case[1], "file": COMMERCIAL_SPEC,
             "proof_mode": "source_locked_execution", "source_sha256": COMMERCIAL_SOURCE_SHA,
-        }, {
-            "id": "commercial_owner_sale_checkout_delivered", "title": COMMERCIAL_DELIVERED_TITLE, "file": COMMERCIAL_SPEC,
-            "proof_mode": "source_locked_execution", "source_sha256": COMMERCIAL_SOURCE_SHA,
-        }, {
+        } for case in COMMERCIAL_CASES), {
             "id": "platform_directory_access_review", "title": DIRECTORY_TITLE, "file": DIRECTORY_SPEC,
             "proof_mode": "source_locked_execution", "source_sha256": DIRECTORY_SOURCE_SHA,
         }, {
@@ -132,10 +133,9 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
     commercial_spec = Path("frontend/e2e") / COMMERCIAL_SPEC
     assert hashlib.sha256(commercial_spec.read_bytes()).hexdigest() == COMMERCIAL_SOURCE_SHA
     commercial_source = commercial_spec.read_text(encoding="utf-8")
-    assert f'test("{COMMERCIAL_REJECTED_TITLE}"' in commercial_source
-    assert f'test("{COMMERCIAL_DELIVERED_TITLE}"' in commercial_source
-    assert commercial_source.count('await exerciseSale(page, info, "rejected");') == 1
-    assert commercial_source.count('await exerciseSale(page, info, "delivered");') == 1
+    for _, title, mode, phase in COMMERCIAL_CASES:
+        assert f'test("{title}"' in commercial_source
+        assert commercial_source.count(f'await exerciseSale(page, info, "{mode}", "{phase}");') == 1
     directory_spec = Path("frontend/e2e") / DIRECTORY_SPEC
     assert hashlib.sha256(directory_spec.read_bytes()).hexdigest() == DIRECTORY_SOURCE_SHA
     assert f'test("{DIRECTORY_TITLE}"' in directory_spec.read_text(encoding="utf-8")
@@ -167,6 +167,9 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
     assert "browserName: entry.engine" in config and 'trace: "off"' in config
     assert "globalTimeout: 540_000" in config and "timeout: 90_000" in config
     assert "fullyParallel: false" in config and "retries: 0" in config
+    assert 'screenshot: "only-on-failure"' in config
+    assert 'video: process.env.CI === "1" ? "off" : "retain-on-failure"' in config
+    assert all(f'["{reporter}"' in config for reporter in ("junit", "json", "html"))
     assert 'workers: process.env.CI === "1" && os.availableParallelism() >= 4 ? 3 : 2' in config
     assert "name: entry.name, workers: 1" in config
     assert 'const runtimeMode = process.env.BAIOS_E2E_RUNTIME_MODE || "development"' in config

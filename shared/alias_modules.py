@@ -133,3 +133,23 @@ def install_public_api_alias(module_name: str, *, expose_attribute: bool = True)
         if current not in (None, alias_target):
             raise RuntimeError(f'public api attribute collision: {nested_alias}')
         alias_target.public_api = alias_target
+
+
+def install_canonical_module_aliases(package_name: str, aliases: Mapping[str, str], public_attrs: Mapping[str, tuple[str, str]]):
+    """Preserve historical eager module aliases and lazily cached package exports."""
+    package = sys.modules[package_name]
+    for alias, target in aliases.items():
+        module = import_module(target)
+        sys.modules[f"{package_name}.{alias}"] = module
+        setattr(package, alias, module)
+
+    def resolve(name: str):
+        target = public_attrs.get(name)
+        if target is None:
+            raise AttributeError(name)
+        module_name, attr_name = target
+        value = getattr(import_module(module_name), attr_name)
+        setattr(package, name, value)
+        return value
+
+    return resolve

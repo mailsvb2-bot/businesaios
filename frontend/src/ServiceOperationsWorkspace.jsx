@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 // Uses the same catalog and appointment projections as the existing messenger owner.
 const FORMAT = {individual: "Индивидуально", group: "Группа", event: "Мероприятие", online: "Онлайн", course: "Курс"};
 
-export function ServiceOperationsWorkspace({apiBase, apiKey, tenantId, businessId, getJson, postJson}) {
+export function ServiceOperationsWorkspace({apiBase, apiKey, tenantId, businessId, getJson, initialGetJson = getJson, postJson}) {
   const [revision, setRevision] = useState(0);
   const [snapshot, setSnapshot] = useState(null);
   const [error, setError] = useState("");
@@ -21,7 +21,7 @@ export function ServiceOperationsWorkspace({apiBase, apiKey, tenantId, businessI
     setSnapshot(null);
     setError("");
     if (!apiKey) return () => {active = false;};
-    getJson(`${apiBase.replace(/\/$/, "")}/business-workspace/commercial/services`, {"X-API-Key": apiKey})
+    (revision === 0 ? initialGetJson : getJson)(`${apiBase.replace(/\/$/, "")}/business-workspace/commercial/services`, {"X-API-Key": apiKey})
       .then(result => {
         if (!active) return;
         if (result?.tenant_id !== tenantId || result?.business_id !== businessId || !Array.isArray(result.offerings) || !Array.isArray(result.slots)) throw new Error("service_scope");
@@ -30,7 +30,7 @@ export function ServiceOperationsWorkspace({apiBase, apiKey, tenantId, businessI
         setSnapshot(result);
       }).catch(reason => {if (active) setError(reason?.message === "commercial_scope_access_denied" ? "activation" : "unavailable");});
     return () => {active = false;};
-  }, [apiBase, apiKey, tenantId, businessId, revision, getJson]);
+  }, [apiBase, apiKey, tenantId, businessId, revision, getJson, initialGetJson]);
   const offered=snapshot?.offerings.find(row=>row.id===offer);
   const slot=snapshot?.slots.find(row=>row.id===selected && row.status==="open" && row.web_editable===true && Number.isInteger(row.revision));
   const canWrite=!!postJson && !!snapshot?.action && !busy;

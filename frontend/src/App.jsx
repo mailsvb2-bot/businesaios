@@ -11,6 +11,7 @@ import { OwnerControlWorkspace } from "./OwnerControlWorkspace.jsx";
 import { SupportCasesWorkspace } from "./SupportCasesWorkspace.jsx";
 import { ProgramPublicationWorkspace, PROVIDER_FOR_CHANNEL } from "./ProgramPublicationWorkspace.jsx";
 import { CommercialSalesWorkspace } from "./CommercialSalesWorkspace.jsx";
+import { createInitialOwnerRead, settleOwnerBootstrapReads, createOwnerReadGeneration, responseMatchesOwnerScope } from "./initialOwnerReads.js";
 import { DiscoverBuildMeasurePanel } from "./DiscoverBuildMeasurePanel.jsx";
 import { openNextStepWorkflow } from "./intelligenceNextSteps.js";
 import { rememberDirectOAuthIntake, readDirectOAuthIntake, forgetDirectOAuthIntake } from "./directOAuthNavigation.js";
@@ -441,6 +442,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const processBlueprintsUrl = `${baseApi}/business-workspace/process-blueprints`;
   const discoveryUrl = `${baseApi}/business-workspace/discovery`;
   const authHeaders = useMemo(() => (apiKey ? { "X-API-Key": apiKey } : {}), [apiKey]);
+  const initialOwnerRead = useMemo(() => createInitialOwnerRead(getJson, apiKey), [apiKey, baseApi, data.tenant_id, data.business_id]);
   const selectedKeys = useMemo(() => new Set(integrations.map((item) => item.provider_key)), [integrations]);
   const [integrationStatuses, setIntegrationStatuses] = useState([]);
   const [webChatDelivery, setWebChatDelivery] = useState(null);
@@ -485,6 +487,8 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const customerBusy = customerListBusy || customerDetailBusy;
   const customerScope = useMemo(() => ({}), [apiKey, data.tenant_id, data.business_id, customersUrl]);
   const customerScopeRef = useRef(customerScope);
+  const beginOwnerRead = useMemo(() => createOwnerReadGeneration(() => customerScopeRef.current === customerScope), [customerScope]);
+  const verifyOwnerRead = (payload, requireDeclared = true) => { if (!responseMatchesOwnerScope(payload, data.tenant_id, data.business_id, requireDeclared)) throw Error("owner_read_scope_mismatch"); };
   const customerSelectedRef=useRef(selectedCustomerId);customerSelectedRef.current=selectedCustomerId;
   const customerListOwner = useRef(null);
   const customerListRequest = useRef(0);
@@ -505,9 +509,12 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const markOperationStale = (recovery) => { setOperationRecovery(recovery); setOperationQueueStale(true); };
   const clearOperationStale = () => { setOperationRecovery(null); setOperationQueueStale(false); };
 
-  const refreshCatalog = async () => {
+  const refreshCatalog = async (active = null) => {
     if (!apiKey) return [];
+    const current = beginOwnerRead("catalog", active || undefined);
     const payload = await getJson(workspaceUrl, authHeaders);
+    if (!current()) { if (active) return []; throw Error("owner_read_superseded"); }
+    verifyOwnerRead(payload);
     const rows = Array.isArray(payload.providers) ? payload.providers : [];
     setCatalog(rows);
     setWebChatDelivery(payload.web_chat_delivery && typeof payload.web_chat_delivery === "object" ? payload.web_chat_delivery : null);
@@ -523,9 +530,14 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     return rows;
   };
 
-  const refreshOperations = async (approvalId = "") => {
+  const refreshOperations = async (approvalId = "", active = null) => {
     if (!apiKey) { setOperations({ approvals: [], resumeCandidates: [] }); return { approvals: [], resumeCandidates: [], lookup: null }; }
+    const current = beginOwnerRead("operations", active || undefined);
     const payload = await getJson(`${approvalsUrl}${approvalId ? `&approval_id=${encodeURIComponent(approvalId)}` : ""}`, authHeaders);
+    if (!current()) { if (active) return null; throw Error("owner_read_superseded"); }
+    // Approval collection is already business-bound by its endpoint and each
+    // item below; unlike catalog/history it has no mandatory envelope scope.
+    verifyOwnerRead(payload, false);
     const approvals = (Array.isArray(payload.records) ? payload.records : []).filter((row) => {
       const action = String(row?.metadata?.action_name || "");
       const businessId = String(row?.metadata?.approval_resume_context?.business_id || row?.metadata?.business_id || "");
@@ -572,28 +584,34 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     }
   };
 
-  const refreshSalesSources = async (source = "") => {
+  const refreshSalesSources = async (source = "", active = null) => {
     if (!apiKey) { setSalesSources(null); return null; }
+    const current = beginOwnerRead("sales-sources", active || undefined);
     try {
       const payload = await getJson(`${salesSourcesUrl}${source ? `?source=${encodeURIComponent(source)}` : ""}`, authHeaders);
+      if (!current()) return null;
+      verifyOwnerRead(payload);
       const view = Array.isArray(payload.sources) ? payload : null;
       setSalesSources(view);
       return view;
     } catch {
-      setSalesSources(null); // feature off (404) or unavailable: the HubSpot-only view stays as before
+      if (current()) setSalesSources(null); // feature off (404) or unavailable: the HubSpot-only view stays as before
       return null;
     }
   };
 
-  const refreshCommunications = async () => {
+  const refreshCommunications = async (active = null) => {
     if (!apiKey) { setCommunications(null); return null; }
+    const current = beginOwnerRead("communications", active || undefined);
     try {
       const payload = await getJson(communicationsUrl, authHeaders);
+      if (!current()) return null;
+      verifyOwnerRead(payload);
       const view = payload && payload.counts ? payload : null;
       setCommunications(view);
       return view;
     } catch {
-      setCommunications(null); // feature off (404) or unavailable: section hidden
+      if (current()) setCommunications(null); // feature off (404) or unavailable: section hidden
       return null;
     }
   };
@@ -642,9 +660,12 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     }
   };
 
-  const loadHistory = async (providerKey) => {
+  const loadHistory = async (providerKey, active = null) => {
     if (!apiKey || !providerKey) return [];
+    const current = beginOwnerRead(`history:${providerKey}`, active || undefined);
     const payload = await getJson(`${workspaceUrl}?provider_key=${encodeURIComponent(providerKey)}`, authHeaders);
+    if (!current()) { if (active) return []; throw Error("owner_read_superseded"); }
+    verifyOwnerRead(payload);
     const rows = Array.isArray(payload.history) ? payload.history : [];
     setHistoryByProvider((previous) => ({ ...previous, [providerKey]: rows }));
     return rows;
@@ -656,20 +677,23 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       return;
     }
     let cancelled = false;
+    const active = () => !cancelled && customerScopeRef.current === customerScope;
     setWorkspaceLoading(true);
-    refreshCatalog()
+    refreshCatalog(active)
       .then(async (rows) => {
-        await Promise.all(rows.filter((row) => row.connected).map((row) => loadHistory(row.provider_key)));
-        await refreshOperations();
-        await refreshCustomers();
-        await refreshSalesSources();
-        await refreshCommunications();
+        if (!active()) return;
+        // The catalog grants the scope for history; the remaining reads use
+        // only the authenticated owner and do not consume each other's data.
+        await settleOwnerBootstrapReads([
+          ...rows.filter((row) => row.connected).map((row) => loadHistory(row.provider_key, active)),
+          refreshOperations("", active), refreshCustomers(), refreshSalesSources("", active), refreshCommunications(active)
+        ]);
       })
       .catch(() => {
-        if (!cancelled) setWorkspaceError("Не удалось открыть защищённый список подключений. Проверьте соединение и повторите попытку.");
+        if (active()) setWorkspaceError("Не удалось открыть защищённый список подключений. Проверьте соединение и повторите попытку.");
       })
       .finally(() => {
-        if (!cancelled) setWorkspaceLoading(false);
+        if (active()) setWorkspaceLoading(false);
       });
     return () => { cancelled = true; };
   }, [apiKey, customerScope]);
@@ -1171,11 +1195,11 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     select();
   };
 
-  const loadBusinessIntelligence = useCallback(async () => {
+  const loadBusinessIntelligence = useCallback(async (initial = false) => {
     if (!apiKey) return { analytics: null, memory: null, recentRuns: [], errors: ["session"] };
     const ownerScope = { tenant_id: data.tenant_id, business_id: data.business_id };
     const [analytics, memory, recent] = await Promise.allSettled([
-      getJson(analyticsUrl, authHeaders),
+      (initial === true ? initialOwnerRead : getJson)(analyticsUrl, authHeaders),
       postJson(memorySummaryUrl, ownerScope, authHeaders),
       postJson(memoryRecentUrl, { ...ownerScope, limit: 5 }, authHeaders)
     ]);
@@ -1185,7 +1209,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       recentRuns: recent.status === "fulfilled" && Array.isArray(recent.value?.runs) ? recent.value.runs : [],
       errors: [analytics, memory, recent].map((item, index) => item.status === "rejected" ? ["analytics", "memory", "recent_runs"][index] : null).filter(Boolean)
     };
-  }, [apiKey, analyticsUrl, authHeaders, data.business_id, data.tenant_id, memoryRecentUrl, memorySummaryUrl]);
+  }, [apiKey, analyticsUrl, authHeaders, data.business_id, data.tenant_id, memoryRecentUrl, memorySummaryUrl, initialOwnerRead]);
 
   const openWorkspaceSection = (sectionId) => revealSection(sectionId);
   // P2-39: next steps hand off to the canonical workflow with its readiness state (no execution here).
@@ -1196,16 +1220,17 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     crmReady: Boolean(salesSources?.canonical_source || hubspotCanRefreshSales)
   };
   const loadProcessSuggestions = useCallback(() => getJson(`${processObservationsUrl}/suggestions`, authHeaders), [authHeaders, processObservationsUrl]);
-  const loadOwnerStart = useCallback(async () => {
+  const loadOwnerStart = useCallback(async (initial = false) => {
     if (!apiKey) return { analytics: null, aiBudget: null };
-    const [analytics, aiBudget, adSpend, lessons] = await Promise.allSettled([getJson(analyticsUrl, authHeaders), getJson(`${baseApi}/business-workspace/ai-budget`, authHeaders),
+    const read = initial === true ? initialOwnerRead : getJson;
+    const [analytics, aiBudget, adSpend, lessons] = await Promise.allSettled([read(analyticsUrl, authHeaders), read(`${baseApi}/business-workspace/ai-budget`, authHeaders),
       // P3-38/44: confirmed ad spend (cabinet readouts) and canonical lesson completions (default OFF)
       CONFIRMED_AD_SPEND ? getJson(`${baseApi}/business-workspace/commercial/ad-spend/confirmed`, authHeaders) : Promise.resolve(null),
       LESSON_COMPLETION ? getJson(`${baseApi}/business-workspace/programs/lesson-completions/summary`, authHeaders) : Promise.resolve(null)]);
     const value = (row) => (row.status === "fulfilled" ? row.value : null);
     const spend = value(adSpend);
     return { analytics: value(analytics)?.payload || null, aiBudget: value(aiBudget), adSpend: spend?.tenant_id === data.tenant_id && spend?.business_id === data.business_id ? spend : null, lessons: value(lessons) };
-  }, [apiKey, analyticsUrl, authHeaders, baseApi, data.tenant_id, data.business_id]);
+  }, [apiKey, analyticsUrl, authHeaders, baseApi, data.tenant_id, data.business_id, initialOwnerRead]);
   const syncAdSpend = useCallback(async (action) => {
     const key = `ad-spend-sync-${Date.now()}`;
     return postJson(actionExecuteUrl, { action_type: action.action_type, payload: { tenant_id: action.tenant_id, user_id: action.actor_id,
@@ -1791,14 +1816,14 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         {operationResult ? <details className="technical-inline"><summary>Технические детали последнего действия</summary><pre>{JSON.stringify(operationResult, null, 2)}</pre></details> : null}
       </section>
 
-      <ServiceOperationsWorkspace key={`services:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id} businessId={data.business_id} getJson={getJson} postJson={postJson} />
+      <ServiceOperationsWorkspace key={`services:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id} businessId={data.business_id} getJson={getJson} initialGetJson={initialOwnerRead} postJson={postJson} />
       <PublicationCalendarWorkspace key={`publication:${data.tenant_id}:${data.business_id}`} baseApi={baseApi} apiKey={apiKey} tenantId={data.tenant_id} businessId={data.business_id} getJson={getJson} postJson={postJson} />
       <EventLandingWorkspace key={`${data.tenant_id}:${data.business_id}`} apiBase={baseApi} tenantId={data.tenant_id} businessId={data.business_id} apiKey={apiKey} getJson={getJson} postJson={postJson} />
       </div>
 
       <div className="route-group" data-route="settings" style={routeStyle("settings")}>
       <BusinessSettingsWorkspace key={`settings:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} getJson={getJson} postJson={postJson} onSaved={(value) => { setBusinessName(value.business_name); onBusinessRenamed?.(data.business_id, value.business_name); }} />
-      {apiKey ? <OwnerControlWorkspace baseApi={baseApi} headers={authHeaders} getJson={getJson} postJson={postJson} businessId={data.business_id} /> : null}
+      {apiKey ? <OwnerControlWorkspace baseApi={baseApi} headers={authHeaders} getJson={getJson} initialGetJson={initialOwnerRead} postJson={postJson} businessId={data.business_id} /> : null}
       </div>
 
       <div className="route-group" data-route="customers" style={routeStyle("customers")}>
@@ -1808,7 +1833,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       <div className="route-group" data-route="finance" style={routeStyle("finance")}>
       <CommercialSalesWorkspace key={"commercial:" + data.tenant_id + ":" + data.business_id}
         apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id}
-        businessId={data.business_id} getJson={getJson} postJson={postJson}
+        businessId={data.business_id} getJson={getJson} initialGetJson={initialOwnerRead} postJson={postJson}
         findFollowupApproval={async (actionId, leadId, approvalId, channel) => {
           const snapshot = await refreshOperations(approvalId);
           const provider = { telegram: "telegram_bot", vk: "vk_messaging", max: "max_messaging" }[channel];
@@ -1831,7 +1856,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       <div className="route-group" data-route="sales" style={routeStyle("sales")}>
       <ProgramPublicationWorkspace key={`programs:${data.tenant_id}:${data.business_id}`}
         apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id}
-        businessId={data.business_id} getJson={getJson} postJson={postJson}
+        businessId={data.business_id} getJson={getJson} initialGetJson={initialOwnerRead} postJson={postJson}
         customers={customers} onRefreshCustomers={refreshCustomers}
         sendableProviders={readyOperationProviders.map((provider) => provider.provider_key)}
         onPrepareLessonSend={prepareProgramLesson}

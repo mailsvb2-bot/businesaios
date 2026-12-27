@@ -31,13 +31,8 @@ from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
 from runtime.handler_impl.domains.business_flow_ops import handle_event_series
 from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
 from security.secret_vault import InMemorySecretVault
+from tests.support.owner_access import owner_access
 from tests.unit.telegram_p1a._support import make_ctx, validate_proposal_binding
-
-
-def owner_access(store, tenant, business, enabled, actor="owner-a"):
-    store.append_event({"tenant_id": tenant, "user_id": "workspace-admin", "event_type": "admin_role_set",
-                        "payload": {"tenant_id": tenant, "target_user_id": actor, "business_id": business,
-                                    "role": "owner", "enabled": enabled}})
 
 
 def owner_commands(store, claims, tenant, business, actor="owner-a", *, capture=None, archive=None):

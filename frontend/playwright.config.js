@@ -72,8 +72,10 @@ export default defineConfig({
   fullyParallel: false,
   // Keep one worker per project so the same WebKit project never competes
   // with itself. On a CI host reporting at least four available CPUs, allow a
-  // third distinct browser project lane; the 70-journey matrix otherwise
-  // exceeded the suite deadline despite passing each completed journey.
+  // third distinct browser project lane; the full matrix otherwise exceeded
+  // its deadline. The source-pinned project order starts the measured longest
+  // lanes first (both Safari surfaces, then mobile Chromium), rather than
+  // making the mobile Safari queue wait until the fastest desktop completes.
   // Smaller/local hosts retain two lanes. All reporters and the existing
   // suite/per-journey deadlines and zero retries remain mandatory.
   workers: process.env.CI === "1" && os.availableParallelism() >= 4 ? 3 : 2,
@@ -89,7 +91,12 @@ export default defineConfig({
     baseURL: uiTarget,
     trace: "off",
     screenshot: "only-on-failure",
-    video: "retain-on-failure"
+    // retain-on-failure still starts an encoder in every browser context;
+    // only its retention is decided after the test. In the concurrent CI
+    // matrix this competes with the browser and API under the fixed budget.
+    // CI keeps failure screenshots/error context and all three proof reporters;
+    // interactive/local debugging retains the existing video recording.
+    video: process.env.CI === "1" ? "off" : "retain-on-failure"
   },
   projects,
   webServer: [

@@ -3,24 +3,52 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 // Browser contract fixture only. The canonical payment/store HTTP implementation
 // is independently covered by Python integration tests; this is NOT live PSP proof.
-async function exerciseSale(page, info, finalApproval) {
-  const suffix = info.project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-" + finalApproval;
-  await page.goto("/");
-  await page.getByLabel("Название бизнеса").fill("Commercial E2E " + suffix);
-  await page.getByLabel("Email владельца").fill("sales-" + suffix + "@example.test");
-  await page.getByLabel("Сфера").fill("education");
-  await page.getByLabel("Город").fill("Amsterdam");
-  await page.getByRole("button", { name: /Продолжить/ }).click();
-  await page.getByRole("button", { name: /Больше клиентов/ }).click();
-  await page.getByRole("button", { name: /Продолжить/ }).click();
-  await page.locator("button.integration-card:not([disabled])").first().click();
-  await page.getByRole("button", { name: /Продолжить/ }).click();
-  await page.getByRole("button", { name: /Советник/ }).click();
+async function exerciseSale(page, info, finalApproval, phase) {
+  const suffix = info.project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-" + finalApproval + "-" + phase;
+  let preparedOwner = null;
+  if (phase === "experiment") {
+    await page.goto("/");
+    await page.getByLabel("Название бизнеса").fill("Commercial E2E " + suffix);
+    await page.getByLabel("Email владельца").fill("sales-" + suffix + "@example.test");
+    await page.getByLabel("Сфера").fill("education");
+    await page.getByLabel("Город").fill("Amsterdam");
+    await page.getByRole("button", { name: /Продолжить/ }).click();
+    await page.getByRole("button", { name: /Больше клиентов/ }).click();
+    await page.getByRole("button", { name: /Продолжить/ }).click();
+    await page.locator("button.integration-card:not([disabled])").first().click();
+    await page.getByRole("button", { name: /Продолжить/ }).click();
+    await page.getByRole("button", { name: /Советник/ }).click();
+  } else {
+    // CRM and checkout are returning-owner operations, not onboarding tests.
+    // Provision through the real isolated CTA API and retain the actual
+    // HttpOnly cookies in this fresh browser context. Never inject an API
+    // key into the page or manually invent a workspace/session.
+    const catalog = await page.request.get("/api/public-site/integrations");
+    expect(catalog.status()).toBe(200);
+    const provider = (await catalog.json()).items.find((item) => item.selectable);
+    expect(provider?.provider_key).toBeTruthy();
+    const registered = await page.request.post("/api/public-site/cta/start", {data: {
+      business_name: "Commercial E2E " + suffix, email: "sales-" + suffix + "@example.test",
+      industry: "education", city: "Amsterdam", website: "", business_model: "services",
+      goal: "growth", autonomy_mode: "advisor", selected_providers: [provider.provider_key],
+      intent: "growth", source: "businessaios_product_onboarding", requested_surface: "business_workspace"
+    }});
+    expect(registered.status()).toBe(200);
+    preparedOwner = await registered.json();
+    expect(preparedOwner.owner_session?.api_key).toBeTruthy();
+    expect(preparedOwner.intake_id).toBeTruthy();
+    const cookies = await page.context().cookies();
+    for (const name of ["businessaios_owner_resume", "businessaios_owner_account"]) {
+      const cookie = cookies.find((row) => row.name === name);
+      expect(cookie?.httpOnly).toBe(true);
+      expect(cookie.value).not.toBe(preparedOwner.owner_session.api_key);
+    }
+  }
   // One owner path also verifies a real earlier-panel expansion cannot steal
   // the source selector's click before the scoped read is sent.
   let releaseDiscovery = () => {};
   let discoveryReady;
-  if (finalApproval === "rejected") {
+  if (finalApproval === "rejected" && phase === "experiment") {
     const held = new Promise((resolve) => { releaseDiscovery = resolve; });
     let fetched;
     discoveryReady = new Promise((resolve) => { fetched = resolve; });
@@ -31,13 +59,20 @@ async function exerciseSale(page, info, finalApproval) {
       await route.fulfill({ response });
     });
   }
-  const registration = page.waitForResponse((response) =>
-    response.url().includes("/api/public-site/cta/start") &&
-    response.request().method() === "POST");
+  const registration = page.waitForResponse((response) => preparedOwner
+    ? new URL(response.url()).pathname === `/api/public-site/cta/${preparedOwner.intake_id}` && response.request().method() === "GET"
+    : response.url().includes("/api/public-site/cta/start") && response.request().method() === "POST");
   const ownerReady = registration.then(async (result) => {
     expect(result.status()).toBe(200);
     const owner = await result.json();
     expect(owner.owner_session?.api_key).toBeTruthy();
+    if (preparedOwner) {
+      expect(owner.tenant_id).toBe(preparedOwner.tenant_id);
+      expect(owner.business_id).toBe(preparedOwner.business_id);
+      expect(owner.user_id).toBe(preparedOwner.user_id);
+      expect(owner.intake_id).toBe(preparedOwner.intake_id);
+      expect(owner.owner_session.api_key).not.toBe(preparedOwner.owner_session.api_key);
+    }
     return owner;
   });
 
@@ -314,7 +349,8 @@ async function exerciseSale(page, info, finalApproval) {
     }
     return json(route, { detail: "fixture_unhandled_route" }, 404);
   });
-  await page.getByRole("button", { name: /Создать мой ClientPlatform/ }).click();
+  if (preparedOwner) await page.goto(`/?intake_id=${encodeURIComponent(preparedOwner.intake_id)}`);
+  else await page.getByRole("button", { name: /Создать мой ClientPlatform/ }).click();
   const actualOwner = await ownerReady;
   // Playwright APIRequestContext bypasses the page's provider fixture routes.
   const provisional = await page.request.get("/api/business-workspace/commercial/funnel-metrics", {
@@ -338,180 +374,200 @@ async function exerciseSale(page, info, finalApproval) {
   expect(actualBody.overdue_lead_review).toEqual([]);
   const salesLink = page.getByRole("link", { name: "Продажи", exact: true });
   if (await salesLink.isVisible()) await salesLink.click();
-  const funnel = page.getByLabel("Воронка продаж");
-  await expect(funnel.getByText(/Приоритет проверки:.*3 закрытых отказов/)).toBeVisible();
-  await expect(funnel.getByText(/не доказанная причина потери/)).toBeVisible();
-  const sourceButton = page.getByRole("button", { name: "Показать этот источник" });
-  if (discoveryReady) {
-    try {
-      expect(await discoveryReady).toBe(200);
-      await expect(page.getByText("Восстанавливаем кабинет и проверяем подключения…")).toHaveCount(0);
-      await expect(page.locator('section[aria-labelledby="owner-start-title"]').getByText("Только подтверждённые факты")).toBeVisible();
-      await page.evaluate(() => { document.documentElement.style.overflowAnchor = "none"; });
-      await sourceButton.scrollIntoViewIfNeeded();
-      const before = await sourceButton.boundingBox();
-      expect(before).toBeTruthy();
-      const x = before.x + before.width / 2, y = before.y + before.height / 2;
-      await page.evaluate(() => { window.__sourceDown = ""; document.addEventListener("pointerdown", (event) => { window.__sourceDown = event.target.closest("button")?.textContent?.trim() || ""; }, { once: true, capture: true }); });
-      await page.mouse.move(x, y);
-      await page.mouse.down();
-      expect(await page.evaluate(() => window.__sourceDown)).toBe("Показать этот источник");
-      releaseDiscovery();
-      await expect(page.locator("[data-discovery-field-key]").first()).toBeVisible();
-      const after = await sourceButton.boundingBox();
-      expect(Math.abs(after.y - before.y)).toBeGreaterThan(1);
-      const sourceRead = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/business-workspace/sales-sources") && new URL(response.url()).searchParams.get("source") === "second" && response.request().method() === "GET");
-      await page.mouse.up();
-      expect((await sourceRead).status()).toBe(200);
-    } finally { releaseDiscovery(); }
-  } else {
-    await sourceButton.click();
+  if (phase === "experiment") {
+    const funnel = page.getByLabel("Воронка продаж");
+    await expect(funnel.getByText(/Приоритет проверки:.*3 закрытых отказов/)).toBeVisible();
+    await expect(funnel.getByText(/не доказанная причина потери/)).toBeVisible();
+    const sourceButton = page.getByRole("button", { name: "Показать этот источник" });
+    if (discoveryReady) {
+      try {
+        expect(await discoveryReady).toBe(200);
+        await expect(page.getByText("Восстанавливаем кабинет и проверяем подключения…")).toHaveCount(0);
+        await expect(page.locator('section[aria-labelledby="owner-start-title"]').getByText("Только подтверждённые факты")).toBeVisible();
+        await page.evaluate(() => { document.documentElement.style.overflowAnchor = "none"; });
+        await sourceButton.scrollIntoViewIfNeeded();
+        const before = await sourceButton.boundingBox();
+        expect(before).toBeTruthy();
+        const x = before.x + before.width / 2, y = before.y + before.height / 2;
+        await page.evaluate(() => { window.__sourceDown = ""; document.addEventListener("pointerdown", (event) => { window.__sourceDown = event.target.closest("button")?.textContent?.trim() || ""; }, { once: true, capture: true }); });
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        expect(await page.evaluate(() => window.__sourceDown)).toBe("Показать этот источник");
+        releaseDiscovery();
+        await expect(page.locator("[data-discovery-field-key]").first()).toBeVisible();
+        const after = await sourceButton.boundingBox();
+        expect(Math.abs(after.y - before.y)).toBeGreaterThan(1);
+        const sourceRead = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/business-workspace/sales-sources") && new URL(response.url()).searchParams.get("source") === "second" && response.request().method() === "GET");
+        await page.mouse.up();
+        expect((await sourceRead).status()).toBe(200);
+      } finally { releaseDiscovery(); }
+    } else {
+      await sourceButton.click();
+    }
+    await expect(funnel.getByText("Убедительного ключевого этапа пока нет.")).toBeVisible();
+    await expect(funnel.getByText(/Приоритет проверки/)).toHaveCount(0);
   }
-  await expect(funnel.getByText("Убедительного ключевого этапа пока нет.")).toBeVisible();
-  await expect(funnel.getByText(/Приоритет проверки/)).toHaveCount(0);
   const panel = page.getByRole("region", { name: "Заказы и платежи" });
   await expect(panel.getByLabel("Обращение клиента").locator("option", { hasText: lead.customer_id })).toHaveCount(1);
   await panel.getByRole("button", { name: "Обновить" }).click();
   const metrics = panel.getByLabel("Подтверждённые коммерческие показатели");
-  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
-  await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
-  metricsForeign = false;
-  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
-  await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
-  reviewMalformed = false;
-  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
-  await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
-  qualificationMalformed = false;
-  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
-  await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
-  proposalMalformed = false;
-  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
-  await expect(metrics.getByText("Нет обращений, отмеченных потерянными.")).toBeVisible();
-  lossMalformed = true;
-  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
-  await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
-  lossMalformed = false;
-  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
-  await expect(metrics.getByText("Приоритет проверки просроченных контактов: новый — 1.")).toBeVisible();
-  const qualification = metrics.getByLabel("Историческая проверка квалификации");
-  await expect(qualification.getByText("Контрольный исторический ориентир: 10%.")).toBeVisible();
-  await expect(qualification.getByText(/Данных недостаточно или история неустойчива/)).toBeVisible();
-  await expect(qualification.getByText(/не вероятность покупки конкретного клиента/)).toBeVisible();
-  await qualification.getByText("Проект эксперимента: telegram").click();
-  await expect(qualification.getByText(/Не запущен: требуется проверка назначения вариантов/)).toBeVisible();
-  await expect(qualification.getByText(/Текущий сценарий — 50%/)).toBeVisible();
-  await expect(qualification.getByText("Проект эксперимента: vk")).toHaveCount(0);
-  expect(followupKeys).toHaveLength(0);
-  expect(draftKeys).toHaveLength(0);
-  const draftPanel = qualification.getByLabel("Черновики экспериментов квалификации");
-  await expect(draftPanel.getByText("Сохранённых экспериментов нет.")).toBeVisible();
-  await draftPanel.getByRole("button", {name: "Подготовить сохранение черновика"}).click();
-  await expect(draftPanel.getByText("Сохранить этот проект без запуска и расходов?")).toBeVisible();
-  await draftPanel.getByRole("button", {name: "Отмена"}).click();
-  expect(draftKeys).toHaveLength(0);
-  await draftPanel.getByRole("button", {name: "Подготовить сохранение черновика"}).click();
-  await draftPanel.getByRole("button", {name: "Подтвердить сохранение черновика"}).click();
-  if (finalApproval === "delivered") {
-    // Same ID and status are not sufficient: after an ambiguous response the
-    // immutable plan must agree with the confirmed proposal, before claiming a saved draft.
-    await expect(draftPanel.getByRole("status")).toContainText("Сохранение не подтверждено");
-    await expect(draftPanel.getByText("Сохранённый черновик (не запущен)")).toHaveCount(0);
-    await expect(draftPanel.getByRole("button", {name: "Подготовить сохранение черновика"})).toBeDisabled();
-    forgedDraftReadback = false;
-  } else {
+  if (phase === "experiment") {
+    await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+    await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
+    metricsForeign = false;
+    await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+    await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
+    reviewMalformed = false;
+    await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+    await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
+    qualificationMalformed = false;
+    await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+    await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
+    proposalMalformed = false;
+    await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+    await expect(metrics.getByText("Нет обращений, отмеченных потерянными.")).toBeVisible();
+    lossMalformed = true;
+    await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+    await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
+    lossMalformed = false;
+    await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+    await expect(metrics.getByText("Приоритет проверки просроченных контактов: новый — 1.")).toBeVisible();
+    const qualification = metrics.getByLabel("Историческая проверка квалификации");
+    await expect(qualification.getByText("Контрольный исторический ориентир: 10%.")).toBeVisible();
+    await expect(qualification.getByText(/Данных недостаточно или история неустойчива/)).toBeVisible();
+    await expect(qualification.getByText(/не вероятность покупки конкретного клиента/)).toBeVisible();
+    await qualification.getByText("Проект эксперимента: telegram").click();
+    await expect(qualification.getByText(/Не запущен: требуется проверка назначения вариантов/)).toBeVisible();
+    await expect(qualification.getByText(/Текущий сценарий — 50%/)).toBeVisible();
+    await expect(qualification.getByText("Проект эксперимента: vk")).toHaveCount(0);
+    expect(followupKeys).toHaveLength(0);
+    expect(draftKeys).toHaveLength(0);
+    const draftPanel = qualification.getByLabel("Черновики экспериментов квалификации");
+    await expect(draftPanel.getByText("Сохранённых экспериментов нет.")).toBeVisible();
+    await draftPanel.getByRole("button", {name: "Подготовить сохранение черновика"}).click();
+    await expect(draftPanel.getByText("Сохранить этот проект без запуска и расходов?")).toBeVisible();
+    await draftPanel.getByRole("button", {name: "Отмена"}).click();
+    expect(draftKeys).toHaveLength(0);
+    await draftPanel.getByRole("button", {name: "Подготовить сохранение черновика"}).click();
+    await draftPanel.getByRole("button", {name: "Подтвердить сохранение черновика"}).click();
+    if (finalApproval === "delivered") {
+      // Same ID and status are not sufficient: after an ambiguous response the
+      // immutable plan must agree with the confirmed proposal, before claiming a saved draft.
+      await expect(draftPanel.getByRole("status")).toContainText("Сохранение не подтверждено");
+      await expect(draftPanel.getByText("Сохранённый черновик (не запущен)")).toHaveCount(0);
+      await expect(draftPanel.getByRole("button", {name: "Подготовить сохранение черновика"})).toBeDisabled();
+      forgedDraftReadback = false;
+    } else {
+      await expect(draftPanel.getByText("Сохранённый черновик (не запущен)")).toBeVisible();
+      await expect(draftPanel.getByRole("status")).toContainText("Черновик сохранён и подтверждён сервером");
+    }
+    expect(draftKeys).toHaveLength(1);
+    await metrics.getByRole("button", {name: "Проверить показатели"}).click();
     await expect(draftPanel.getByText("Сохранённый черновик (не запущен)")).toBeVisible();
-    await expect(draftPanel.getByRole("status")).toContainText("Черновик сохранён и подтверждён сервером");
+    await draftPanel.getByText("Проверить сохранённый план").click();
+    await expect(draftPanel.getByText(/Подтверждённых записей о назначении вариантов: 0; записей результатов: 0/)).toBeVisible();
+    await expect(draftPanel.getByText(/Исторический набор совпал/)).toBeVisible();
+    await draftPanel.getByText("Проект эксперимента: telegram").click();
+    await expect(draftPanel.getByRole("button", {name: "Подготовить сохранение черновика"})).toHaveCount(0);
+    // A new cohort must not create another overlapping draft or relabel the old evidence.
+    proposalFingerprint = "c".repeat(64);
+    draftRows[0].current_cohort = false;
+    await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+    await draftPanel.getByText("Проверить сохранённый план").click();
+    await expect(draftPanel.getByText(/Исторический набор изменился/)).toBeVisible();
+    await draftPanel.getByText("Проект эксперимента: telegram").click();
+    await expect(draftPanel.getByText(/Новый черновик заблокирован до его штатного завершения/)).toBeVisible();
+    await expect(draftPanel.getByRole("button", {name: "Подготовить сохранение черновика"})).toHaveCount(0);
+    expect(draftKeys).toHaveLength(1);
+    await draftPanel.getByRole("button",{name:"Подготовить отмену черновика"}).click();
+    await expect(draftPanel.getByText(/Отменить этот неисполненный черновик/)).toBeVisible();
+    await draftPanel.getByRole("button",{name:"Не отменять"}).click();
+    expect(discardKeys).toHaveLength(0);
+    await draftPanel.getByRole("button",{name:"Подготовить отмену черновика"}).click();
+    await draftPanel.getByRole("button",{name:"Подтвердить отмену черновика"}).click();
+    await expect(draftPanel.getByText("Текущий статус: Отменён")).toBeVisible();
+    await expect(draftPanel.getByRole("status")).toContainText(finalApproval === "delivered" ? "Отмена найдена в реестре" : "Черновик отменён и проверен в реестре");
+    await expect(draftPanel.getByText(/Отменённый черновик нельзя запустить/)).toBeVisible();
+    await expect(draftPanel.getByRole("button",{name:"Подготовить отмену черновика"})).toHaveCount(0);
+    expect(discardKeys).toHaveLength(1);
+    await draftPanel.getByRole("button",{name:"Подготовить сохранение черновика"}).click();
+    await draftPanel.getByRole("button",{name:"Подтвердить сохранение черновика"}).click();
+    await expect(draftPanel.getByText("Сохранённый черновик (не запущен)")).toBeVisible();
+    await expect(draftPanel.getByText("Текущий статус: Отменён")).toBeVisible();
+    expect(draftKeys).toEqual(["qualification-draft-"+"a".repeat(64),"qualification-draft-"+"c".repeat(64)+"-after-discard-1"]);
+    await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+    await expect(draftPanel.getByText("Сохранённый черновик (не запущен)")).toBeVisible();
+    await expect(draftPanel.getByText("Текущий статус: Отменён")).toBeVisible();
+    expect(discardKeys).toHaveLength(1);
+    await expect(metrics.getByText(/маржа и прибыль не рассчитаны/)).toBeVisible();
+    return;
   }
-  expect(draftKeys).toHaveLength(1);
-  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
-  await expect(draftPanel.getByText("Сохранённый черновик (не запущен)")).toBeVisible();
-  await draftPanel.getByText("Проверить сохранённый план").click();
-  await expect(draftPanel.getByText(/Подтверждённых записей о назначении вариантов: 0; записей результатов: 0/)).toBeVisible();
-  await expect(draftPanel.getByText(/Исторический набор совпал/)).toBeVisible();
-  await draftPanel.getByText("Проект эксперимента: telegram").click();
-  await expect(draftPanel.getByRole("button", {name: "Подготовить сохранение черновика"})).toHaveCount(0);
-  // A new cohort must not create another overlapping draft or relabel the old evidence.
-  proposalFingerprint = "c".repeat(64);
-  draftRows[0].current_cohort = false;
-  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
-  await draftPanel.getByText("Проверить сохранённый план").click();
-  await expect(draftPanel.getByText(/Исторический набор изменился/)).toBeVisible();
-  await draftPanel.getByText("Проект эксперимента: telegram").click();
-  await expect(draftPanel.getByText(/Новый черновик заблокирован до его штатного завершения/)).toBeVisible();
-  await expect(draftPanel.getByRole("button", {name: "Подготовить сохранение черновика"})).toHaveCount(0);
-  expect(draftKeys).toHaveLength(1);
-  await draftPanel.getByRole("button",{name:"Подготовить отмену черновика"}).click();
-  await expect(draftPanel.getByText(/Отменить этот неисполненный черновик/)).toBeVisible();
-  await draftPanel.getByRole("button",{name:"Не отменять"}).click();
-  expect(discardKeys).toHaveLength(0);
-  await draftPanel.getByRole("button",{name:"Подготовить отмену черновика"}).click();
-  await draftPanel.getByRole("button",{name:"Подтвердить отмену черновика"}).click();
-  await expect(draftPanel.getByText("Текущий статус: Отменён")).toBeVisible();
-  await expect(draftPanel.getByRole("status")).toContainText(finalApproval === "delivered" ? "Отмена найдена в реестре" : "Черновик отменён и проверен в реестре");
-  await expect(draftPanel.getByText(/Отменённый черновик нельзя запустить/)).toBeVisible();
-  await expect(draftPanel.getByRole("button",{name:"Подготовить отмену черновика"})).toHaveCount(0);
-  expect(discardKeys).toHaveLength(1);
-  await draftPanel.getByRole("button",{name:"Подготовить сохранение черновика"}).click();
-  await draftPanel.getByRole("button",{name:"Подтвердить сохранение черновика"}).click();
-  await expect(draftPanel.getByText("Сохранённый черновик (не запущен)")).toBeVisible();
-  await expect(draftPanel.getByText("Текущий статус: Отменён")).toBeVisible();
-  expect(draftKeys).toEqual(["qualification-draft-"+"a".repeat(64),"qualification-draft-"+"c".repeat(64)+"-after-discard-1"]);
-  await metrics.getByRole("button", {name: "Проверить показатели"}).click();
-  await expect(draftPanel.getByText("Сохранённый черновик (не запущен)")).toBeVisible();
-  await expect(draftPanel.getByText("Текущий статус: Отменён")).toBeVisible();
-  expect(discardKeys).toHaveLength(1);
-  await expect(metrics.getByText(/маржа и прибыль не рассчитаны/)).toBeVisible();
-  const leadButton = panel.getByRole("button", { name: /telegram · new/ });
-  await metrics.getByRole("button", {name: /Открыть обращение №/}).click();
-  await expect(panel.getByRole("alert")).toContainText("единый актуальный контекст");
-  await leadButton.click();
-  advisoryStale = false;
-  await leadButton.click();
-  await expect(panel.getByText("Этап по подтверждённой истории: контакт подтверждён.")).toBeVisible();
-  const work = panel.getByLabel("Работа с лидом");
-  await work.getByLabel("Сообщение в исходный диалог").fill("Уточнить удобное время");
-  const approve = work.getByRole("button", { name: "Запросить согласование" });
-  await approve.click();
-  await expect(work.getByRole("status")).toContainText("Результат неизвестен");
-  await approve.click();
-  await expect(work.getByRole("status")).toContainText("Сообщение не отправлено");
-  expect(followupKeys).toEqual([followupKeys[0], followupKeys[0]]);
-  expect(followupKeys[0]).toBeTruthy();
-  expect(await page.evaluate(() => Object.values(sessionStorage).some((value) => value.includes("Уточнить удобное время")))).toBe(false);
-  // Closing and reopening the lead must reconcile the previous request,
-  // not create a new command. No message content is persisted in the browser.
-  await leadButton.click();
-  await expect(work).toHaveCount(0);
-  await leadButton.click();
-  await expect(work.getByLabel("Сообщение в исходный диалог")).toHaveValue("");
-  await expect(approve).toBeDisabled();
-  approvalStatus = finalApproval === "delivered" ? "approved" : "rejected";
-  lookupForeign = true;
-  await work.getByRole("button", { name: "Проверить очередь" }).click();
-  await expect(work.getByRole("status")).toContainText("согласование пока не подтверждено");
-  lookupForeign = false;
-  await work.getByRole("button", { name: "Проверить очередь" }).click();
-  if (finalApproval === "delivered") {
-    await expect(work.getByRole("status")).toContainText("Провайдер подтвердил приём сообщения");
-    await expect(approve).toBeDisabled();
-    await work.getByRole("button", { name: "Подготовить новое сообщение" }).click();
-    await expect(work.getByLabel("Сообщение в исходный диалог")).toBeEnabled();
-  } else {
-    await expect(work.getByRole("status")).toContainText("Согласование завершено без одобрения");
-    await expect(approve).toBeDisabled();
-    await work.getByRole("button", { name: "Подготовить новое сообщение" }).click();
-    await expect(work.getByLabel("Сообщение в исходный диалог")).toHaveValue("");
-    await expect(work.getByLabel("Сообщение в исходный диалог")).toBeEnabled();
-    expect(followupKeys).toHaveLength(2); // Preparing is not a send or approval.
-    await work.getByLabel("Сообщение в исходный диалог").fill("Новая явная заявка");
+  // The validity/admission sequence above is proved by both experiment cases.
+  // Independent CRM and payment journeys begin with the same valid fixture,
+  // never with a prior draft or message/approval state.
+  metricsForeign = reviewMalformed = qualificationMalformed = proposalMalformed = false;
+  if (phase === "followup") {
+    await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+    const leadButton = panel.getByRole("button", { name: /telegram · new/ });
+    await metrics.getByRole("button", {name: /Открыть обращение №/}).click();
+    await expect(panel.getByRole("alert")).toContainText("единый актуальный контекст");
+    await leadButton.click();
+    advisoryStale = false;
+    await leadButton.click();
+    await expect(panel.getByText("Этап по подтверждённой истории: контакт подтверждён.")).toBeVisible();
+    const work = panel.getByLabel("Работа с лидом");
+    await work.getByLabel("Сообщение в исходный диалог").fill("Уточнить удобное время");
+    const approve = work.getByRole("button", { name: "Запросить согласование" });
+    await approve.click();
+    await expect(work.getByRole("status")).toContainText("Результат неизвестен");
     await approve.click();
     await expect(work.getByRole("status")).toContainText("Сообщение не отправлено");
-    expect(followupKeys).toHaveLength(3);
-    expect(followupKeys[2]).not.toBe(followupKeys[0]);
+    expect(followupKeys).toEqual([followupKeys[0], followupKeys[0]]);
+    expect(followupKeys[0]).toBeTruthy();
+    expect(await page.evaluate(() => Object.values(sessionStorage).some((value) => value.includes("Уточнить удобное время")))).toBe(false);
+    // Closing and reopening the lead must reconcile the previous request,
+    // not create a new command. No message content is persisted in the browser.
+    await leadButton.click();
+    await expect(work).toHaveCount(0);
+    await leadButton.click();
+    await expect(work.getByLabel("Сообщение в исходный диалог")).toHaveValue("");
+    await expect(approve).toBeDisabled();
+    approvalStatus = finalApproval === "delivered" ? "approved" : "rejected";
+    lookupForeign = true;
+    await work.getByRole("button", { name: "Проверить очередь" }).click();
+    await expect(work.getByRole("status")).toContainText("согласование пока не подтверждено");
+    lookupForeign = false;
+    await work.getByRole("button", { name: "Проверить очередь" }).click();
+    if (finalApproval === "delivered") {
+      await expect(work.getByRole("status")).toContainText("Провайдер подтвердил приём сообщения");
+      await expect(approve).toBeDisabled();
+      await work.getByRole("button", { name: "Подготовить новое сообщение" }).click();
+      await expect(work.getByLabel("Сообщение в исходный диалог")).toBeEnabled();
+    } else {
+      await expect(work.getByRole("status")).toContainText("Согласование завершено без одобрения");
+      await expect(approve).toBeDisabled();
+      await work.getByRole("button", { name: "Подготовить новое сообщение" }).click();
+      await expect(work.getByLabel("Сообщение в исходный диалог")).toHaveValue("");
+      await expect(work.getByLabel("Сообщение в исходный диалог")).toBeEnabled();
+      expect(followupKeys).toHaveLength(2); // Preparing is not a send or approval.
+      await work.getByLabel("Сообщение в исходный диалог").fill("Новая явная заявка");
+      await approve.click();
+      await expect(work.getByRole("status")).toContainText("Сообщение не отправлено");
+      expect(followupKeys).toHaveLength(3);
+      expect(followupKeys[2]).not.toBe(followupKeys[0]);
+    }
+    expect(followupKeys).toHaveLength(finalApproval === "delivered" ? 2 : 3);
+    return;
   }
-  expect(followupKeys).toHaveLength(finalApproval === "delivered" ? 2 : 3);
-  if (finalApproval === "delivered") return;
+  expect(followupKeys).toHaveLength(0);
+  expect(draftKeys).toHaveLength(0);
+  expect(created).toHaveLength(0);
+  advisoryStale = false;
+  const leadButton = panel.getByRole("button", { name: /telegram · new/ });
   await leadButton.click();
+  await expect(panel.getByText("Этап по подтверждённой истории: контакт подтверждён.")).toBeVisible();
+  await leadButton.click();
+  await expect(panel.getByLabel("Работа с лидом")).toHaveCount(0);
   const submit = panel.getByRole("button", { name: "Создать заказ и счёт" });
   await expect(submit).toBeDisabled();
   await panel.getByLabel("Обращение клиента").selectOption(lead.lead_id);
@@ -623,13 +679,20 @@ async function exerciseSale(page, info, finalApproval) {
       .some(([key, value]) => (key + value).includes("ak_")));
   expect(leaked).toBe(false);
 }
-// Each owner starts from a fresh signed browser context of its own. Both
-// terminal branches execute the complete helper (including all safety, lost
-// acknowledgement, reread and payment assertions) on every browser. They are
-// independent end-to-end journeys, not successive steps of one owner case.
-test("owner can quote, create and recover a canonical sale without inventing payment: rejected follow-up", async ({ page }, info) => {
-  await exerciseSale(page, info, "rejected");
+// Separate owner operations each start from a fresh signed context. No test
+// depends on another test, and each stateful operation retains its full sequence.
+test("owner validates commercial evidence and creates, cancels and replaces a confirmed experiment draft", async ({ page }, info) => {
+  await exerciseSale(page, info, "rejected", "experiment");
 });
-test("owner can quote, create and recover a canonical sale without inventing payment: confirmed follow-up delivery", async ({ page }, info) => {
-  await exerciseSale(page, info, "delivered");
+test("owner recovers ambiguous experiment save and cancellation without duplicate execution", async ({ page }, info) => {
+  await exerciseSale(page, info, "delivered", "experiment");
+});
+test("owner reconciles rejected CRM follow-up before preparing a distinct request", async ({ page }, info) => {
+  await exerciseSale(page, info, "rejected", "followup");
+});
+test("owner reconciles provider-confirmed CRM follow-up without claiming recipient delivery", async ({ page }, info) => {
+  await exerciseSale(page, info, "delivered", "followup");
+});
+test("owner quotes, creates and recovers a canonical sale through PSP and refund without inventing revenue", async ({ page }, info) => {
+  await exerciseSale(page, info, "rejected", "payment");
 });

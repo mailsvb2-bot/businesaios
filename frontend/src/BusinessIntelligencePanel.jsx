@@ -308,12 +308,12 @@ export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunG
   };
 
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (initial = false) => {
     if (!enabled || !onLoad) return;
     setLoading(true);
     setLoadError("");
     try {
-      const next = await onLoad();
+      const next = await onLoad(initial === true);
       setSnapshot({ analytics: next?.analytics || null, memory: next?.memory || null, recentRuns: Array.isArray(next?.recentRuns) ? next.recentRuns : [], errors: Array.isArray(next?.errors) ? next.errors : [] });
     } catch {
       setLoadError("Не удалось обновить анализ. Остальные функции кабинета продолжают работать.");
@@ -322,7 +322,7 @@ export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunG
     }
   }, [enabled, onLoad]);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { void refresh(true); }, [refresh]);
 
   const dashboard = snapshot.analytics?.dashboard || {};
   const business = snapshot.analytics?.business || {};
@@ -488,7 +488,7 @@ export function OwnerStartDashboard({ enabled, onLoad, inquiries, pendingApprova
     let cancelled = false;
     if (!enabled || !onLoad) { setLoading(false); return undefined; }
     setLoading(true);
-    Promise.resolve(onLoad()).then((next) => { if (!cancelled) setFacts({ analytics: next?.analytics || null, aiBudget: next?.aiBudget || null, adSpend: next?.adSpend || null, lessons: next?.lessons || null }); })
+    Promise.resolve(onLoad(readRevision === 0)).then((next) => { if (!cancelled) setFacts({ analytics: next?.analytics || null, aiBudget: next?.aiBudget || null, adSpend: next?.adSpend || null, lessons: next?.lessons || null }); })
       .catch(() => { if (!cancelled) setFacts({ analytics: null, aiBudget: null }); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };

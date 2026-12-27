@@ -11,19 +11,19 @@ function newKey(prefix) {
   return prefix + "-" + Array.from(nonce, (v) => v.toString(16).padStart(2, "0")).join("");
 }
 
-function useGatedView(url, headers, getJson) {
+function useGatedView(url, headers, getJson, initialGetJson = getJson) {
   const [view, setView] = useState(null);
   const [error, setError] = useState("");
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (initial = false) => {
     try {
-      setView(await getJson(url, headers));
+      setView(await (initial === true ? initialGetJson : getJson)(url, headers));
       setError("");
     } catch (reason) {
       setView(null);
       if (reason.httpStatus !== 404) setError("Не удалось загрузить: " + reason.message);
     }
-  }, [url, headers, getJson]);
-  useEffect(() => { if (headers["X-API-Key"]) reload(); }, [reload, headers]);
+  }, [url, headers, getJson, initialGetJson]);
+  useEffect(() => { if (headers["X-API-Key"]) reload(true); }, [reload, headers]);
   return [view, error, reload];
 }
 
@@ -168,8 +168,8 @@ const PERIOD_TITLE = { day: "Сегодня", week: "Неделя", month: "Ме
 const LLM_ERROR_TITLE = { llm_failed: "Ошибки провайдера", llm_budget_blocked: "Остановлено бюджетом", llm_skipped: "Пропущено (лимиты)", llm_circuit_open: "Провайдер отключён (circuit)" };
 const fmt = (n) => (n == null ? "нет данных" : Number(n).toLocaleString("ru-RU"));
 
-function AiBudgetSection({ baseApi, headers, getJson }) {
-  const [view, error, reload] = useGatedView(`${baseApi}/business-workspace/ai-budget`, headers, getJson);
+function AiBudgetSection({ baseApi, headers, getJson, initialGetJson }) {
+  const [view, error, reload] = useGatedView(`${baseApi}/business-workspace/ai-budget`, headers, getJson, initialGetJson);
   if (!view && !error) return null;
   return (
     <section className="panel" aria-labelledby="ai-budget-title">
@@ -333,13 +333,13 @@ function LearningReviewSection({ baseApi, headers, getJson }) {
   </section>;
 }
 
-export function OwnerControlWorkspace({ baseApi, headers, getJson, postJson, businessId }) {
+export function OwnerControlWorkspace({ baseApi, headers, getJson, initialGetJson = getJson, postJson, businessId }) {
   return (
     <>
       <DecisionInboxSection baseApi={baseApi} headers={headers} getJson={getJson} postJson={postJson} businessId={businessId} />
       <TeamSection baseApi={baseApi} headers={headers} getJson={getJson} postJson={postJson} />
       <TariffHistorySection baseApi={baseApi} headers={headers} getJson={getJson} />
-      <AiBudgetSection baseApi={baseApi} headers={headers} getJson={getJson} />
+      <AiBudgetSection baseApi={baseApi} headers={headers} getJson={getJson} initialGetJson={initialGetJson} />
       <RecoverySection baseApi={baseApi} headers={headers} getJson={getJson} />
       <LearningReviewSection key={businessId} baseApi={baseApi} headers={headers} getJson={getJson} />
     </>

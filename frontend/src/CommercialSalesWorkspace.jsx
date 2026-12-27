@@ -457,7 +457,7 @@ function AdvertisingReconciliation({report, tenantId, businessId}) {
 }
 
 export function CommercialSalesWorkspace({
-  apiBase, apiKey, tenantId, businessId, getJson, postJson, findFollowupApproval
+  apiBase, apiKey, tenantId, businessId, getJson, initialGetJson = getJson, postJson, findFollowupApproval
 }) {
   const endpoint = apiBase.replace(/\/$/, "") + commercialPath;
   const auth = useMemo(() => headersFor(apiKey), [apiKey]);
@@ -507,7 +507,7 @@ export function CommercialSalesWorkspace({
   // Concurrent initial load and explicit refresh must not overwrite newer verified server data.
   const refreshGeneration = useRef(0);
 
-  const refresh = useCallback(async (signal) => {
+  const refresh = useCallback(async (signal, initial = false) => {
     if (!apiKey) return;
     const generation = ++refreshGeneration.current;
     ++reviewGeneration.current;
@@ -521,8 +521,8 @@ export function CommercialSalesWorkspace({
       const [data, leadResponse, programResponse, serviceResponse] = await Promise.all([
         getJson(endpoint + "/orders", auth),
         getJson(endpoint + "/leads", auth),
-        getJson(apiBase.replace(/\/$/, "") + "/business-workspace/programs", auth).catch(() => null),
-        getJson(endpoint + "/services", auth).catch(() => null),
+        (initial ? initialGetJson : getJson)(apiBase.replace(/\/$/, "") + "/business-workspace/programs", auth).catch(() => null),
+        (initial ? initialGetJson : getJson)(endpoint + "/services", auth).catch(() => null),
       ]);
       if (!isCurrent()) return;
       if (!Array.isArray(data?.orders) || !data.orders.every(receiptIsOrder)) {
@@ -554,7 +554,7 @@ export function CommercialSalesWorkspace({
     } finally {
       if (isCurrent()) setBusy(false);
     }
-  }, [apiBase, apiKey, auth, endpoint, getJson, tenantId, businessId]);
+  }, [apiBase, apiKey, auth, endpoint, getJson, initialGetJson, tenantId, businessId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -576,7 +576,7 @@ export function CommercialSalesWorkspace({
     setLeadContextError("");
     setLoaded(false);
     pendingRequest.current = null;
-    if (apiKey) void refresh(controller.signal);
+    if (apiKey) void refresh(controller.signal, true);
     return () => {
       reportGeneration.current++;
       controller.abort();
