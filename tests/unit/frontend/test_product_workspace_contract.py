@@ -392,3 +392,23 @@ def test_owner_bootstrap_coalesces_only_same_scope_pending_initial_gets_and_keep
     assert '(initial === true ? initialOwnerRead : getJson)(analyticsUrl, authHeaders)' in app
     assert 'void refresh(true);' in intelligence and 'onLoad(initial === true)' in intelligence
     assert 'onClick={refresh}' in intelligence
+
+
+def test_market_replay_uses_the_canonical_read_selection_gesture_without_submitting_at_pointerdown() -> None:
+    app = _read("App.jsx")
+    panel = _read("BusinessIntelligencePanel.jsx")
+    assert 'readSelection: { begin: beginReadSelection, move: trackReadSelection, cancel: cancelReadSelection, finish: finishReadSelection }' in app
+    begin = app.split('const beginReadSelection = (event) =>', 1)[1].split('const trackReadSelection', 1)[0]
+    assert 'event.pointerType !== "mouse" || event.button !== 0' in begin
+    assert 'row.setPointerCapture(event.pointerId)' in begin
+    assert 'submit' not in begin and 'postJson' not in begin and 'select()' not in begin
+    track = app.split('const trackReadSelection = (event) =>', 1)[1].split('const cancelReadSelection', 1)[0]
+    assert 'gesture.cancelled = true' in track and 'releasePointerCapture(event.pointerId)' in track
+    finish = app.split('const finishReadSelection = (event, select) =>', 1)[1].split('const loadBusinessIntelligence', 1)[0]
+    assert 'event.detail !== 0 && gesture' in finish and 'return false;' in finish
+    assert 'select?.();' in finish and 'return true;' in finish
+    market = panel.split('export function PublicMarketObservationPanel', 1)[1].split('export function BusinessIntelligencePanel', 1)[0]
+    assert '<form className="public-market-form" onSubmit={submit}>' in market
+    assert 'type="submit" disabled={!enabled || !confirmed || busy || candidateBusy' in market
+    assert 'onPointerDown={readSelection?.begin} onPointerMove={readSelection?.move} onPointerCancel={readSelection?.cancel}' in market
+    assert 'onClick={event => { if (readSelection && !readSelection.finish(event)) event.preventDefault(); }}' in market

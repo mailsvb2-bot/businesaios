@@ -140,7 +140,7 @@ def read_event_fact_rows(
 ) -> list[dict[str, Any]]:
     """Shared, read-only durable fact chronology; domain projectors own meaning and vocabulary.
 
-    Append-order projectors deliberately do not interpret observation timestamps.
+    Read durable append order first; timestamp projectors use it only to break ties.
     Some strict registries reject a noncanonical source anywhere in their business
     scope before entity selection. Preserve those existing history invariants.
     """
@@ -149,7 +149,7 @@ def read_event_fact_rows(
     rows: list[dict[str, Any]] = []
     for append_order, event in enumerate(event_store.iter_events(
         tenant_id=str(tenant_id) if normalize_tenant_scope else tenant_id,
-        start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE,
+        start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE, after_append_seq=0,
     )):
         envelope = dict(event.get("payload") or {})
         if str(envelope.get("business_id") or "") != str(business_id):

@@ -7,6 +7,24 @@ import path from "node:path";
 // provider HTTP transport substituted; no paid or live commercial action.
 test("owner reads scoped public market evidence without inventing buyer demand", async ({ page }, info) => {
   const slug = info.project.name.replace(/[^a-z0-9]/gi, "-").toLowerCase();
+  // Hold a real authenticated analytics read while the replay is prepared.
+  // Its loading banner can move the market form between mouse down and up.
+  // The actual API response is not altered; the existing market fixture still
+  // controls only its own synthetic transport outcomes.
+  let releaseAnalytics = () => {}, analyticsFetched = Promise.resolve();
+  if (process.env.BAIOS_MARKET_REAL_GROWTH !== "1" && process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") {
+    let fetchedAnalytics;
+    const analyticsGate = new Promise(resolve => { releaseAnalytics = resolve; });
+    analyticsFetched = new Promise(resolve => { fetchedAnalytics = resolve; });
+    await page.route("**/api/analytics/dashboard/**", async route => {
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      fetchedAnalytics();
+      await analyticsGate;
+      await route.fulfill({response});
+    });
+    page.on('close', releaseAnalytics);
+  }
   await page.goto("/");
   await page.getByLabel("Название бизнеса").fill("Market observation " + slug);
   await page.getByLabel("Email владельца").fill("market-" + slug + "@example.test");
@@ -141,8 +159,56 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") {
     await expect(card.getByRole("alert")).toContainText("Повтор проверит тот же запрос");
     await expect(card.locator(".public-market-result")).toHaveCount(0);
-    await button.click();
-    await expect(card.getByText(/сохранённый результат/)).toBeVisible();
+    expect(requests).toBe(1);
+    await analyticsFetched;
+    const loading = page.getByText("Собираем факты из канонических данных бизнеса…");
+    await expect(loading).toBeVisible();
+    await expect(button).toBeEnabled();
+    await page.evaluate(() => {
+      document.documentElement.style.overflowAnchor = "none";
+      window.__marketInputTrace = [];
+      for (const type of ["pointerdown", "pointerup", "click", "submit"]) document.addEventListener(type, event => {
+        window.__marketInputTrace.push({type, target:event.target.closest('button')?.textContent?.trim() || event.target.tagName});
+      }, true);
+    });
+    await button.scrollIntoViewIfNeeded();
+    const before = await button.boundingBox();
+    expect(before).toBeTruthy();
+    const x = before.x + before.width / 2, y = before.y + before.height / 2;
+    // A real physical drag outside the initial hit must not submit or retry.
+    await page.mouse.move(x, y); await page.mouse.down();
+    await page.mouse.move(x, y + before.height + 16);
+    await page.mouse.up();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(requests).toBe(1);
+    await page.evaluate(() => { window.__marketInputTrace = []; });
+    await page.mouse.move(x, y); await page.mouse.down();
+    try {
+      const trace = await page.evaluate(() => window.__marketInputTrace);
+      expect(trace.at(-1)).toEqual({type:"pointerdown", target:"Получить рыночные наблюдения"});
+      expect(requests).toBe(1); // pointerdown alone never executes a request
+      releaseAnalytics();
+      await expect(loading).toHaveCount(0);
+      const after = await button.boundingBox();
+      expect(Math.abs(after.y-before.y)).toBeGreaterThan(1);
+      const hit = await page.evaluate(({x,y}) => document.elementFromPoint(x,y)?.closest('button')?.textContent?.trim() || "other", {x,y});
+      expect(hit).not.toBe("Получить рыночные наблюдения");
+      const replay = page.waitForResponse(r => r.url().endsWith("/api/business-workspace/discovery/public-market-observations") && r.request().method() === "POST", {timeout:10000});
+      await page.mouse.up();
+      const [receipt] = await Promise.all([replay, expect(card.getByText(/сохранённый результат/)).toBeVisible()]);
+      expect(receipt.status()).toBe(200);
+      expect(receipt.request().headers()["x-idempotency-key"]).toBe(firstKey);
+      expect((await receipt.json()).summary.observation_replayed).toBe(true);
+      expect(requests).toBe(2);
+      const events = await page.evaluate(() => window.__marketInputTrace);
+      expect(events.filter(event => event.type === "click" && event.target === "Получить рыночные наблюдения")).toHaveLength(1);
+      expect(events.filter(event => event.type === "submit" && event.target === "FORM")).toHaveLength(1);
+    } finally {
+      releaseAnalytics();
+      // The deliberately held analytics read belongs only to the replay
+      // gesture. Later independent reload must use the ordinary API route.
+      await page.unroute("**/api/analytics/dashboard/**");
+    }
   }
   await expect(card.getByText("Подтверждённое наблюдение · GitHub")).toBeVisible();
   await expect(card.getByRole("link", { name: "example/appointments" })).toHaveAttribute("href", "https://github.com/example/appointments");
@@ -220,11 +286,12 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   await expect(card.getByText("Сохранённые темы для проверки")).toBeVisible();
   await expect(button).toBeDisabled();
   await confirm.check();
-  await button.click();
+  await button.focus(); await button.press("Enter");
   await expect(card.getByText(/Источник подтвердил пустую выборку/)).toBeVisible();
   await input.fill("unavailable public project");
   await confirm.check();
-  await button.click();
+  if (info.project.name.startsWith("Mobile ")) await button.tap();
+  else await button.click();
   await expect(card.getByRole("alert")).toContainText("Источник не подтвердил наблюдение");
   await expect(card.getByText("Подтверждённое наблюдение · GitHub")).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);

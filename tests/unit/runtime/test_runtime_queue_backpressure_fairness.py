@@ -4,6 +4,9 @@ from datetime import timedelta
 
 import pytest
 
+from application.task.registry import DurableTaskRegistry, TaskConflictController, TaskQueuePreemptionCoordinator
+from reliability.distributed_lock import InMemoryDistributedLock
+from reliability.idempotency_store import InMemoryIdempotencyStore
 from runtime.queue.backpressure_monitor import BackpressureMonitor
 from runtime.queue.backpressure_policy import BackpressurePolicy
 from runtime.queue.capability_throttle_policy import CapabilityThrottlePolicy, CapabilityThrottleRule
@@ -13,9 +16,6 @@ from runtime.queue.job_scheduler import JobScheduler
 from runtime.queue.job_store import InMemoryJobStore
 from runtime.queue.queue_observability import QueueObservabilityRegistry
 from runtime.queue.tenant_fair_scheduler import TenantFairScheduler, TenantQueuePressure
-from application.task.registry import DurableTaskRegistry, TaskConflictController, TaskQueuePreemptionCoordinator
-from reliability.distributed_lock import InMemoryDistributedLock
-from reliability.idempotency_store import InMemoryIdempotencyStore
 from tenancy.tenant_audit_scope import TenantAuditScope
 from tenancy.tenant_billing_scope import TenantBillingScope
 from tenancy.tenant_connector_scope import TenantConnectorScope
@@ -160,7 +160,8 @@ def test_job_scheduler_requests_preemption_and_keeps_high_priority_job_pending()
         def append_event(self, event: dict) -> None:
             self.events.append(dict(event))
 
-        def iter_events(self, *, tenant_id, start_ms, end_ms=None, user_id=None, event_type=None):
+        def iter_events(self, *, tenant_id, start_ms, end_ms=None, user_id=None, event_type=None, after_append_seq=None):
+            assert after_append_seq in (None, 0)  # test store enumerates append order
             del end_ms, user_id
             for event in self.events:
                 if event.get("tenant_id") == tenant_id and event.get("timestamp_ms", 0) >= start_ms:
@@ -268,7 +269,8 @@ def test_task_preemption_coordinator_rejects_tampered_task_priority_and_conflict
         def append_event(self, event: dict) -> None:
             self.events.append(dict(event))
 
-        def iter_events(self, *, tenant_id, start_ms, end_ms=None, user_id=None, event_type=None):
+        def iter_events(self, *, tenant_id, start_ms, end_ms=None, user_id=None, event_type=None, after_append_seq=None):
+            assert after_append_seq in (None, 0)  # test store enumerates append order
             del end_ms, user_id
             for event in self.events:
                 if event.get("tenant_id") == tenant_id and event.get("timestamp_ms", 0) >= start_ms:

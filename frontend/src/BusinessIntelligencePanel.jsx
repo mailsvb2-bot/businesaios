@@ -83,7 +83,7 @@ const RESEARCH_FOCUS = {
   integration_feasibility: "Проверка возможности интеграции",
   competitive_features: "Сравнение функций продукта"
 };
-export function PublicMarketObservationPanel({ enabled, tenantId, businessId, sessionKey, onObserve, onQualify, onListCandidates }) {
+export function PublicMarketObservationPanel({ enabled, tenantId, businessId, sessionKey, readSelection, onObserve, onQualify, onListCandidates }) {
   const [query, setQuery] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -232,7 +232,9 @@ export function PublicMarketObservationPanel({ enabled, tenantId, businessId, se
     <form className="public-market-form" onSubmit={submit}>
       <label>Публичная тема поиска<input value={query} onChange={changeQuery} maxLength={120} placeholder="Например, appointment scheduling" disabled={!enabled || busy || candidateBusy} /></label>
       <label className="public-market-confirm"><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} disabled={!enabled || busy} /> В теме нет персональных данных или конфиденциальной информации бизнеса.</label>
-      <button className="primary small" type="submit" disabled={!enabled || !confirmed || busy || candidateBusy || query.trim().length < 3}>{busy ? "Читаем источник…" : "Получить рыночные наблюдения"}</button>
+      <button className="primary small" type="submit" disabled={!enabled || !confirmed || busy || candidateBusy || query.trim().length < 3}
+        onPointerDown={readSelection?.begin} onPointerMove={readSelection?.move} onPointerCancel={readSelection?.cancel}
+        onClick={event => { if (readSelection && !readSelection.finish(event)) event.preventDefault(); }}>{busy ? "Читаем источник…" : "Получить рыночные наблюдения"}</button>
     </form>
     {error ? <p className="error-box inline-error" role="alert">{error}</p> : null}
     {result ? <div className="public-market-result" aria-live="polite">

@@ -1191,8 +1191,9 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     readSelectionPointer.current = null;
     // WebKit can dispatch a click to the former capture target even after a
     // drag releases capture. Reject that click rather than selecting a row.
-    if (event.detail !== 0 && gesture && (gesture.cancelled || gesture.row !== event.currentTarget || outsideSelectionHit(event, gesture.rect))) return;
-    select();
+    if (event.detail !== 0 && gesture && (gesture.cancelled || gesture.row !== event.currentTarget || outsideSelectionHit(event, gesture.rect))) return false;
+    select?.();
+    return true;
   };
 
   const loadBusinessIntelligence = useCallback(async (initial = false) => {
@@ -1894,6 +1895,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         key={`${data.tenant_id}:${data.business_id}:${data.user_id}`}
         enabled={Boolean(apiKey)}
         marketObservation={{ tenantId: data.tenant_id, businessId: data.business_id, sessionKey: apiKey,
+          readSelection: { begin: beginReadSelection, move: trackReadSelection, cancel: cancelReadSelection, finish: finishReadSelection },
           onObserve: (body, key) => postJson(`${discoveryUrl}/public-market-observations`, body, { ...authHeaders, "X-Idempotency-Key": key }),
           onQualify: body => postJson(`${discoveryUrl}/public-market-candidates`, body, authHeaders),
           onListCandidates: () => getJson(`${discoveryUrl}/public-market-candidates`, authHeaders) }}

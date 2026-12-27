@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from threading import RLock
+
 import pytest
 
 from application.lead import LeadHistoryInvariantViolation, LeadProjector, LeadRegistry
@@ -11,11 +13,16 @@ from reliability.idempotency_store import InMemoryIdempotencyStore
 class MemoryEventStore:
     def __init__(self) -> None:
         self.events: list[dict] = []
+        self._lock = RLock()
+
+    def serialized_effect(self, resource):
+        return self._lock
 
     def append_event(self, event: dict) -> None:
         self.events.append(dict(event))
 
-    def iter_events(self, *, tenant_id: str, start_ms: int, end_ms=None, user_id=None, event_type=None):
+    def iter_events(self, *, tenant_id: str, start_ms: int, end_ms=None, user_id=None, event_type=None, after_append_seq=None):
+        assert after_append_seq in (None, 0)  # test store enumerates append order
         for event in self.events:
             if str(event.get("tenant_id") or "") != str(tenant_id):
                 continue
@@ -209,3 +216,20 @@ def test_loss_history_uses_exact_last_transition_and_never_guesses_stage():
     assert registry.list_with_loss_stage(**scope)[1][1][:2]==("unknown",None)
     assert registry.list_with_loss_stage(tenant_id="tenant-1",business_id="other")==()
     assert registry.list_for_business(**scope)==tuple(x[0] for x in registry.list_with_loss_stage(**scope))
+
+
+def test_commercial_history_never_uses_backdated_qualification_before_recorded_time():
+    registry, events = _registry()
+    scope = {"tenant_id":"tenant","business_id":"business","lead_id":"lead"}
+    registry.create(**scope,idempotency_key="create",status="new",occurred_at_ms=100)
+    registry.record_work(**scope,actor_id="owner",idempotency_key="q",status="qualified",occurred_at_ms=200,
+        event_metadata={"recorded_at_ms":500})
+    registry.record_work(**scope,actor_id="owner",idempotency_key="note",status="qualified",note="not another transition",occurred_at_ms=600)
+    lead, loss, (birth, qualified) = registry.commercial_history(tenant_id="tenant",business_id="business")[0]
+    assert lead.status=="qualified" and loss is None
+    assert birth==(events.events[0]["event_id"],100) and qualified==((events.events[1]["event_id"],500),)
+    registry.record_work(**scope,actor_id="owner",idempotency_key="reopen",status="contacted",occurred_at_ms=700)
+    registry.record_work(**scope,actor_id="owner",idempotency_key="bad-time",status="qualified",occurred_at_ms=800,
+        event_metadata={"recorded_at_ms":750})
+    assert registry.commercial_history(tenant_id="tenant",business_id="business")[0][2][1]==qualified
+    assert registry.list_with_loss_stage(tenant_id="tenant",business_id="business")[0][1] is None

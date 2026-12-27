@@ -20,7 +20,7 @@ class MemoryEventStore:
     def append_event(self, event: dict) -> None:
         self.events.append(dict(event))
 
-    def iter_events(self, *, tenant_id: str, start_ms: int, end_ms=None, user_id=None, event_type=None):
+    def iter_events(self, *, tenant_id: str, start_ms: int, end_ms=None, user_id=None, event_type=None, after_append_seq=None):
         del user_id
         for event in self.events:
             if str(event.get("tenant_id") or "") != str(tenant_id):
