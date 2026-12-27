@@ -115,7 +115,7 @@
       "title": "owner recovers an existing lesson approval without browser-local IDs or a duplicate send",
       "file": "program-lesson-recovery.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "b0dc235c9b11b119d1855d748f514033b039af862aa17a790d2dd29d3628160f"
+      "source_sha256": "7d5d27020b3f2d9ed1ab3ec4757efcfc4e8fd3956745b449db5463a71b843efd"
     },
     {
       "id": "owner_publication_calendar",
@@ -164,7 +164,7 @@
       "title": "owner reviews exact messenger draft without silently substituting another recipient",
       "file": "decision-draft-messenger-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "6aceb7b7f40b9b96fcafbd12388b1a6eafb284d2566fd6d44b4e0b6aba023593"
+      "source_sha256": "ff71f5f2a1850a1602f14c9eb544fcca137caf813f8513fd3c15b79e12bcf882"
     }
   ]
 }

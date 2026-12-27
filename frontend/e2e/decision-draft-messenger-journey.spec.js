@@ -11,13 +11,19 @@ test("owner reviews exact messenger draft without silently substituting another 
   const ledgerRoot = path.resolve(runtimeRoot,"runtime");
   if (process.env.BUSINESAIOS_HEADLESS_ROOT && path.resolve(process.env.BUSINESAIOS_HEADLESS_ROOT) !== ledgerRoot) throw Error("headless fixture must remain in isolated runtime");
   const python = process.env.BAIOS_E2E_PYTHON || "python";
-  let owner, draftMode = "line", sequence = 0, writes = 0;
+  let owner, draftMode = "line", sequence = 0, writes = 0, catalogRequests = 0;
+  let releaseCatalog, markCatalogHeld;
+  const catalogGate = new Promise(resolve => { releaseCatalog = resolve; });
+  const catalogHeld = new Promise(resolve => { markCatalogHeld = resolve; });
   const target = {line:{channel:"line",to:"U-exact-fixture"},unknown:{channel:"wechat",recipient:"not-a-telegram-id"},whatsapp:{channel:"whatsapp",to:"79990000001"}};
   const persist = (runId, business, payload) => execFileSync(python,["-c",`import json,sys; from pathlib import Path; from execution.headless_ledger import FileHeadlessLedger, LedgerRecord; root,run,tenant,business,payload=sys.argv[1:]; FileHeadlessLedger(Path(root)/'headless_ledger').write(LedgerRecord(run,run,business,tenant,'fixture',False,'blocked_by_policy',1,{}, {}, {'step_artifacts':[{'decision_id':'decision-1','action_id':'action-1','action_type':'send_message@v1','status':'blocked_by_policy','operator_required':True,'executed':False,'verified':False,'payload':json.loads(payload)}]}))`,ledgerRoot,runId,owner.tenant_id,business,JSON.stringify({...payload,text:"Черновик для проверки"})],{cwd:path.resolve(".."),timeout:15000});
   await page.route("**/api/business-workspace/providers", async route => {
+    const initial = ++catalogRequests === 1;
     const response = await route.fetch(); const data = await response.json();
     data.providers = data.providers.map(row=>["telegram_bot","line_messaging","whatsapp_cloud"].includes(row.provider_key)
       ? {...row,connected:true,write_supported:true,approval_required:true,bound_secret_fields:row.transport_binding?.live_required_secrets||[]} : row);
+    // Guarantee the signed handoff starts before its initial catalog is ready.
+    if (initial) { markCatalogHeld(); await catalogGate; }
     return route.fulfill({json:data});
   });
   await page.route("**/api/business-workspace/customers**", route=>route.fulfill({json:{customers:[{customer_id:"unrelated",display_name:"Другой клиент",status:"active",identities:[{channel:"telegram",status:"active",external_subject:"99999"}]}]}}));
@@ -39,6 +45,7 @@ test("owner reviews exact messenger draft without silently substituting another 
   const registration = page.waitForResponse(r=>r.url().includes("/api/public-site/cta/start")&&r.request().method()==="POST");
   await page.getByRole("button",{name:/Создать мой ClientPlatform/}).click();
   const registered=await registration; expect(registered.status()).toBe(200); owner=await registered.json();
+  await catalogHeld;
   const headings = page.getByRole("button",{name:"Перейти к анализу и памяти"});
   const goal = page.getByRole("button",{name:"Разобрать цель",exact:true});
   const actionCenter = page.getByRole("region",{name:"Центр действий"});
@@ -53,12 +60,14 @@ test("owner reviews exact messenger draft without silently substituting another 
     await page.getByRole("button",{name:"Передать как черновик в Центр действий"}).click();
     const response=await projected; expect(response.status()).toBe(200);
     const data=await response.json(); expect(data.execution_allowed).toBe(false);
+    if (mode === "line") { expect(catalogRequests).toBe(1); releaseCatalog(); }
     await expect(actionCenter).toBeVisible(); return data;
   };
-  const line=await handoff("line");
+  const line=await handoff("line").finally(releaseCatalog);
   expect(line).toMatchObject({suggested_provider_key:"line_messaging",recipient:"U-exact-fixture"});
   await expect(actionCenter.getByLabel("Канал для действия")).toHaveValue("line_messaging");
   await expect(actionCenter.getByLabel("ID получателя",{exact:true})).toHaveValue("U-exact-fixture");
+  expect(catalogRequests).toBe(1);
   const unknown=await handoff("unknown"); expect(unknown.requires_recipient).toBe(true);
   await expect(actionCenter.getByLabel("Канал для действия")).toHaveValue("");
   await expect(actionCenter.getByLabel("Получатель",{exact:true})).toHaveValue("");

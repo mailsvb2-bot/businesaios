@@ -392,6 +392,17 @@ function evidenceTimeLabel(row) {
   return Number.isNaN(timestamp.getTime()) ? "Время не указано" : timestamp.toLocaleString("ru-RU");
 }
 
+// Both the Action Center and a signed draft handoff use the same readiness rule.
+function operationProvidersFor(catalog) {
+  return catalog.filter((row) => row.write_supported).map((row) => {
+    const required = Array.isArray(row.transport_binding?.live_required_secrets) ? row.transport_binding.live_required_secrets : [];
+    const bound = new Set(Array.isArray(row.bound_secret_fields) ? row.bound_secret_fields : []);
+    const missing = required.filter((name) => !bound.has(name));
+    const canRequest = Boolean(row.connected && row.write_supported && row.approval_required === true && missing.length === 0);
+    return { ...row, can_request_write: canRequest, missing_live_credentials: missing, status: canRequest ? "ready_for_approval" : !row.connected ? "connect_provider_first" : missing.length ? "live_credentials_missing" : row.approval_required !== true ? "approval_not_required" : "write_not_ready" };
+  });
+}
+
 function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwitchBusiness, onBusinessRenamed }) {
   const profile = data.business_profile || {};
   const [businessName, setBusinessName] = useState(profile.name || "");
@@ -447,6 +458,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const [integrationStatuses, setIntegrationStatuses] = useState([]);
   const [webChatDelivery, setWebChatDelivery] = useState(null);
   const [catalog, setCatalog] = useState([]);
+  const catalogReadRef = useRef(null);
   const [capabilities, setCapabilities] = useState([]);
   const [recipientChecklist, setRecipientChecklist] = useState([]);
   const [activeKey, setActiveKey] = useState("");
@@ -475,6 +487,8 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const [operationDraftKey, setOperationDraftKey] = useState(() => crypto.randomUUID());
   const [operationOrigin, setOperationOrigin] = useState(null);
   const [pendingProgramLesson, setPendingProgramLesson] = useState(null);
+  const operationHandoffGuard = useRef(null);
+  operationHandoffGuard.current = { draftKey: operationDraftKey, queueStale: operationQueueStale, protectedLesson: pendingProgramLesson, busy: operationBusy };
   const [programApprovalIds, setProgramApprovalIds] = useState({});
   const [customers, setCustomers] = useState([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState("");
@@ -509,25 +523,30 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const markOperationStale = (recovery) => { setOperationRecovery(recovery); setOperationQueueStale(true); };
   const clearOperationStale = () => { setOperationRecovery(null); setOperationQueueStale(false); };
 
-  const refreshCatalog = async (active = null) => {
-    if (!apiKey) return [];
+  const refreshCatalog = (active = null) => {
+    if (!apiKey) return Promise.resolve([]);
     const current = beginOwnerRead("catalog", active || undefined);
-    const payload = await getJson(workspaceUrl, authHeaders);
-    if (!current()) { if (active) return []; throw Error("owner_read_superseded"); }
-    verifyOwnerRead(payload);
-    const rows = Array.isArray(payload.providers) ? payload.providers : [];
-    setCatalog(rows);
-    setWebChatDelivery(payload.web_chat_delivery && typeof payload.web_chat_delivery === "object" ? payload.web_chat_delivery : null);
-    setRecipientChecklist(Array.isArray(payload.webhook_recipient_checklist) ? payload.webhook_recipient_checklist : []);
-    setIntegrationStatuses(UNIFIED_INTEGRATION_STATUS && Array.isArray(payload.integration_statuses) ? payload.integration_statuses : []);
-    setCapabilities(Array.isArray(payload.capabilities) ? payload.capabilities : []);
-    setActiveKey((current) => {
-      if (current && rows.some((row) => row.provider_key === current)) return current;
-      return rows.find((row) => selectedKeys.has(row.provider_key) && row.customer_selectable)?.provider_key
-        || rows.find((row) => row.customer_selectable)?.provider_key
-        || "";
-    });
-    return rows;
+    const read = { scope: customerScope };
+    read.promise = (async () => {
+      const payload = await getJson(workspaceUrl, authHeaders);
+      if (!current()) { if (active) return []; throw Error("owner_read_superseded"); }
+      verifyOwnerRead(payload);
+      const rows = Array.isArray(payload.providers) ? payload.providers : [];
+      setCatalog(rows);
+      setWebChatDelivery(payload.web_chat_delivery && typeof payload.web_chat_delivery === "object" ? payload.web_chat_delivery : null);
+      setRecipientChecklist(Array.isArray(payload.webhook_recipient_checklist) ? payload.webhook_recipient_checklist : []);
+      setIntegrationStatuses(UNIFIED_INTEGRATION_STATUS && Array.isArray(payload.integration_statuses) ? payload.integration_statuses : []);
+      setCapabilities(Array.isArray(payload.capabilities) ? payload.capabilities : []);
+      setActiveKey((current) => {
+        if (current && rows.some((row) => row.provider_key === current)) return current;
+        return rows.find((row) => selectedKeys.has(row.provider_key) && row.customer_selectable)?.provider_key
+          || rows.find((row) => row.customer_selectable)?.provider_key
+          || "";
+      });
+      return rows;
+    })();
+    catalogReadRef.current = read;
+    return read.promise;
   };
 
   const refreshOperations = async (approvalId = "", active = null) => {
@@ -737,13 +756,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const hubspotCanRefreshSales = Boolean(hubspotProvider?.connected && hubspotReadOperations.has("contact_sync") && hubspotReadOperations.has("deal_sync"));
   const hubspotRecentReads = hubspotHistory.filter((row) => ["contact_sync", "deal_sync"].includes(String(row?.operation || ""))).slice(0, 4);
 
-  const operationProviders = catalog.filter((row) => row.write_supported).map((row) => {
-    const required = Array.isArray(row.transport_binding?.live_required_secrets) ? row.transport_binding.live_required_secrets : [];
-    const bound = new Set(Array.isArray(row.bound_secret_fields) ? row.bound_secret_fields : []);
-    const missing = required.filter((name) => !bound.has(name));
-    const canRequest = Boolean(row.connected && row.write_supported && row.approval_required === true && missing.length === 0);
-    return { ...row, can_request_write: canRequest, missing_live_credentials: missing, status: canRequest ? "ready_for_approval" : !row.connected ? "connect_provider_first" : missing.length ? "live_credentials_missing" : row.approval_required !== true ? "approval_not_required" : "write_not_ready" };
-  });
+  const operationProviders = operationProvidersFor(catalog);
   const readyOperationProviders = operationProviders.filter((row) => row.can_request_write);
   const activeOperationProvider = operationProviderKey ? readyOperationProviders.find((row) => row.provider_key === operationProviderKey) || null : operationOrigin ? null : readyOperationProviders[0] || null;
   const operationRecipientCopy = recipientFieldCopy(activeOperationProvider?.provider_key);
@@ -1309,12 +1322,36 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
 
   const prepareDecisionAction = useCallback(async (goalResult) => {
     if (!apiKey) throw new Error("owner_session_required");
-    if (operationQueueStale || pendingProgramLesson) throw new Error("action_queue_stale_or_protected_lesson");
+    const guard = operationHandoffGuard.current;
+    if (guard.queueStale || guard.protectedLesson || guard.busy) throw new Error("action_queue_stale_or_protected_lesson");
     const step = Array.isArray(goalResult?.steps) ? goalResult.steps[0] : null;
     if (!goalResult?.run_id || !step?.decision_id || !step?.action_id) throw new Error("decision_draft_identity_missing");
+    const current = beginOwnerRead("decision-draft");
+    const stillCurrent = () => {
+      const now = operationHandoffGuard.current;
+      return current() && now.draftKey === guard.draftKey && !now.queueStale && !now.protectedLesson && !now.busy;
+    };
     const draft = await postJson(decisionDraftUrl, { run_id: goalResult.run_id, decision_id: step.decision_id, action_id: step.action_id }, authHeaders);
-    const suggestedProvider = readyOperationProviders.find((row) => row.provider_key === draft.suggested_provider_key) || null;
-    const recipient = suggestedProvider && draft.recipient ? String(draft.recipient) : "";
+    if (!stillCurrent()) throw new Error("decision_draft_superseded");
+    if (draft?.source !== "decision_core_ledger" || draft.run_id !== goalResult.run_id ||
+        draft.decision_id !== step.decision_id || draft.action_id !== step.action_id || draft.execution_allowed !== false) {
+      throw new Error("decision_draft_identity_mismatch");
+    }
+    let suggestedProvider = null;
+    if (draft.suggested_provider_key) {
+      // The signed origin can arrive before initial discovery. Reuse the
+      // validated current owner catalog request, not the render-time closure.
+      if (catalogReadRef.current?.scope !== customerScope) void refreshCatalog();
+      const read = catalogReadRef.current;
+      try {
+        const rows = await read.promise;
+        if (catalogReadRef.current === read && read.scope === customerScope && stillCurrent()) {
+          suggestedProvider = operationProvidersFor(rows).find(row => row.can_request_write && row.provider_key === draft.suggested_provider_key) || null;
+        }
+      } catch { /* Missing/unverified catalog never supplies a recipient. */ }
+    }
+    if (!stillCurrent()) throw new Error("decision_draft_superseded");
+    const recipient = suggestedProvider && typeof draft.recipient === "string" ? draft.recipient : "";
     setOperationProviderKey(suggestedProvider?.provider_key || "");
     setOperationRecipient(recipient);
     setOperationWhatsappOptIn(false); setOperationWhatsappWindow(false);
@@ -1325,7 +1362,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     setOperationError(recipient ? "" : "Черновик DecisionCore перенесён. Перед подготовкой выберите клиента или укажите получателя — " + PUBLIC_BRAND + " не подставляет неизвестный адресат.");
     revealSection("business-operations-title");
     return draft;
-  }, [apiKey, authHeaders, decisionDraftUrl, operationQueueStale, pendingProgramLesson, readyOperationProviders]);
+  }, [apiKey, authHeaders, decisionDraftUrl, beginOwnerRead, customerScope, refreshCatalog]);
 
   const prepareProgramLesson = async ({ programId, enrollmentId, lessonPosition, channel }) => {
     if (!apiKey) throw new Error("owner_session_required");
