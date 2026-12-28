@@ -17,25 +17,12 @@ from execution.verification.verification_engine import (
 from execution.verification.verification_engine import (
     router_evidence as verification_router_evidence,
 )
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import normalized_text_list as _safe_list
+from shared.types import text_or_empty as _text
 
 CANON_EVIDENCE_VERIFIER = True
 
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
-def _safe_list(value: object) -> list[str]:
-    if isinstance(value, list | tuple | set):
-        return [str(item).strip() for item in value if str(item).strip()]
-    text = _text(value)
-    return [text] if text else []
 
 
 def _coerce_bool(value: object) -> bool | None:

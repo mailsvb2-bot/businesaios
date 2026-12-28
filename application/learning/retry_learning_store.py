@@ -9,16 +9,10 @@ from pathlib import Path
 from typing import Any
 
 from shared.numbers import legacy_int as _safe_int
+from shared.types import legacy_storage_key as _safe_key
 from shared.types import text_or_empty as _text
 
 CANON_RETRY_LEARNING_STORE = True
-
-
-def _safe_key(value: object, *, fallback: str) -> str:
-    token = _text(value)
-    if not token:
-        return fallback
-    return token.replace('\\', '_').replace('/', '_').replace(':', '_').replace(' ', '_')
 
 
 @dataclass(frozen=True)

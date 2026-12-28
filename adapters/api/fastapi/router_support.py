@@ -1,6 +1,6 @@
-from __future__ import annotations
-
 """Final owner: adapters.api.fastapi.router_support."""
+
+from __future__ import annotations
 
 import json
 from typing import Any
@@ -18,7 +18,6 @@ from governance.rbac_contract import RoleId
 from observability.metrics import InMemoryMetrics
 from security.key_provider import build_default_key_provider
 from security.webhook_signature_verifier import WebhookSignatureVerifier
-
 
 CANON_FASTAPI_ROUTER_SUPPORT_FINAL_OWNER = True
 
@@ -43,6 +42,7 @@ def authorize_request(*, request: Request, auth_bundle: AuthDependencyBundle):
         'auth_level': auth_type or 'authenticated',
         'authenticated_principal': True,
         'principal_roles': tuple(role.value for role in principal.roles),
+        'authenticated_principal_kind': str(principal.metadata.get('principal_kind') or '').strip().lower(),
     }
     if auth_type == 'api_key':
         proof['api_key_verified'] = True

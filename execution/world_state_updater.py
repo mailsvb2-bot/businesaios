@@ -5,23 +5,10 @@ from dataclasses import dataclass, field, is_dataclass, replace
 from typing import Any
 
 from application.effects.canonical_execution_feedback import canonical_execution_feedback, canonical_world_state_row
+from shared.types import mapping_or_empty as _safe_dict
 from shared.types import utc_now as _utc_now
 
 CANON_WORLD_STATE_UPDATER = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
-def _ensure_mapping(value: object) -> dict[str, Any]:
-    if isinstance(value, MutableMapping):
-        return dict(value)
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _get_meta(world_state: object) -> dict[str, Any]:
@@ -29,7 +16,7 @@ def _get_meta(world_state: object) -> dict[str, Any]:
 
 
 def _safe_list(value: object, *, limit: int = 8) -> list[str]:
-    if isinstance(value, (list, tuple, set)):
+    if isinstance(value, list | tuple | set):
         items = [str(item).strip() for item in value if str(item).strip()]
         return items[:limit]
     text = str(value or '').strip()
@@ -151,7 +138,7 @@ class WorldStateUpdater:
     def apply(self, *, world_state: Any, update: WorldStateUpdate) -> Any:
         if isinstance(world_state, MutableMapping):
             state = dict(world_state)
-            meta = _ensure_mapping(state.get("meta"))
+            meta = _safe_dict(state.get("meta"))
             state["meta"] = self._apply_meta(meta, update)
             return state
         if is_dataclass(world_state):
@@ -160,7 +147,7 @@ class WorldStateUpdater:
 
     def _apply_meta(self, meta: dict[str, Any], update: WorldStateUpdate) -> dict[str, Any]:
         current = dict(meta)
-        execution_closed_loop = _ensure_mapping(current.get("execution_closed_loop"))
+        execution_closed_loop = _safe_dict(current.get("execution_closed_loop"))
         patch = _safe_dict(update.meta_patch.get("execution_closed_loop"))
         new_row = _sanitize_history_row(_safe_dict(patch.get("append_history")), updated_at=update.updated_at) if patch.get("append_history") else {}
         history = [dict(item or {}) for item in execution_closed_loop.get("execution_history") or []]

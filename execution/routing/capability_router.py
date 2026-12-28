@@ -1,23 +1,23 @@
 from __future__ import annotations
+
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from collections.abc import Mapping
+
+from config.decision_safety_policy import DEFAULT_CAPABILITY_ROUTING_POLICY
 from execution.action_capability_matrix import get_action_capability
 from execution.routing.capability_cost_model import CapabilityCostModel
 from execution.routing.capability_latency_model import CapabilityLatencyModel
 from execution.routing.capability_probe import CapabilityProbe
 from execution.routing.capability_proofability_score import CapabilityProofabilityScore
 from execution.routing.capability_quarantine import CapabilityQuarantine
-from execution.routing.route_continuity_memory import RouteContinuityMemory
 from execution.routing.capability_registry import CapabilityRegistry, CapabilityRoute
 from execution.routing.fallback_tree import FallbackTree
+from execution.routing.route_continuity_memory import RouteContinuityMemory
 from execution.routing.route_explainer import RouteExplanation
-from config.decision_safety_policy import DEFAULT_CAPABILITY_ROUTING_POLICY
+from shared.types import mapping_or_empty as _safe_dict
+
 CANON_CAPABILITY_ROUTER = True
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 @dataclass(frozen=True)
 class RoutingDecision:
     selected_route: CapabilityRoute | None

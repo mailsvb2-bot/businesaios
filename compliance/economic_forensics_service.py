@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from compliance.economic_forensics_contract import EconomicForensicsEvent, EconomicForensicsExportBundle
 from compliance.economic_forensics_store import EconomicForensicsStore, NoOpEconomicForensicsStore
+from shared.types import text_or_empty as _text
 from shared.types import utc_now_iso as _utc_now
 
 CANON_ECONOMIC_FORENSICS_SERVICE = True
@@ -19,10 +21,6 @@ def _stable_json(value: object) -> str:
 
 def _safe_dict(value: object) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 class EconomicForensicsService:

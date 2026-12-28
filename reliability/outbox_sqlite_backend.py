@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import importlib
+import json
+from collections.abc import Mapping
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, Mapping
-import json
+from typing import Any
+
+from shared.types import datetime_json_default as _json_default
+
 sqlite3 = importlib.import_module("sqlite3")
 import threading
 from collections.abc import Iterator
@@ -26,14 +30,7 @@ from reliability.outbox_backend import (
 )
 from reliability.outbox_store import OutboxMessage, canonical_payload_digest
 
-
 CANON_OUTBOX_SQLITE_BACKEND = True
-
-
-def _json_default(value: Any) -> Any:
-    if isinstance(value, datetime):
-        return value.isoformat()
-    raise TypeError(f"unsupported json value: {type(value)!r}")
 
 
 def _canonical_payload_json(payload: Mapping[str, Any]) -> str:

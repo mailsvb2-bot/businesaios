@@ -154,6 +154,16 @@ class DirectSealedTransport:
             raise PermissionError("direct_connection_changed")
         return headers
 
+    async def inventory(self, *, account_id, service, request):
+        if service not in {"campaigns","adgroups"} or request.get("method")!="get":
+            raise PermissionError("direct_inventory_read_only")
+        headers=await self._headers(account_id)
+        result=_exact_direct_json(await self._http.post_exact(DIRECT_API_BASE+service,headers=headers,data=request))
+        if headers!=await self._headers(account_id):
+            raise PermissionError("direct_connection_changed")
+        rows=_required_inventory_rows(result,"Campaigns" if service=="campaigns" else "AdGroups")
+        return rows
+
     async def account_currency(self, *, account_id: str, credential_version: str) -> Mapping[str, Any]:
         """Strict HTTP/JSON identity read; no redirects, ambiguous duplicate keys or non-success envelope."""
         headers = await self._bound_headers(account_id, credential_version)
@@ -286,6 +296,15 @@ def _result_rows(response: object, key: str) -> list[Mapping[str, Any]]:
     return rows
 
 
+def _required_inventory_rows(response, key):
+    result=response.get("result")
+    if not isinstance(result,Mapping) or result.get("LimitedBy") is not None or any(response.get(k) is not None for k in ("error","error_code")) or key not in result:
+        raise ValueError("direct_inventory_incomplete")
+    rows=_result_rows(response,key)
+    if any(type(r.get("Id")) is not int or not 0<r["Id"]<2**63 or not isinstance(r.get("Name"),str) or not 0<len(r["Name"])<=255 or not isinstance(r.get("Status"),str) or r.get("Errors") for r in rows) or len({r["Id"] for r in rows})!=len(rows):
+        raise ValueError("direct_inventory_invalid")
+    return rows
+
 def prepare_adimages_add(*, image_b64: str, name: str) -> dict[str, object]:
     return {"method": "add", "params": {"AdImages": [{"ImageData": image_b64, "Name": name[:255]}]}}
 
@@ -335,16 +354,20 @@ class YandexDirectReadConnector:
         from interfaces.ads.base import AdsObjectRef, Campaign
 
         transport, login = self._split(tenant_id, account_id)
-        rows = _result_rows(await transport.read(account_id=login, service="campaigns", request={
-            "method": "get", "params": {"SelectionCriteria": {}, "FieldNames": ["Id", "Name", "State", "Status"]}}), "Campaigns")
+        rows = await transport.inventory(account_id=login, service="campaigns", request={
+            "method": "get", "params": {"SelectionCriteria": {}, "FieldNames": ["Id", "Name", "State", "Status"]}})
+        if any(not isinstance(r.get("State"),str) for r in rows):
+            raise ValueError("direct_campaign_state_invalid")
         return [Campaign(ref=AdsObjectRef(platform=self.platform, account_id=login, object_type="campaign", object_id=str(r.get("Id"))),
                          name=str(r.get("Name") or ""), status=f"{r.get('State')}/{r.get('Status')}", objective=None, raw=dict(r))
                 for r in rows]
 
     async def list_ad_groups(self, *, tenant_id: str, account_id: str, campaign_id: int) -> list[dict[str, Any]]:
         transport, login = self._split(tenant_id, account_id)
-        rows = _result_rows(await transport.read(account_id=login, service="adgroups", request={
+        rows = await transport.inventory(account_id=login, service="adgroups", request={
             "method": "get", "params": {"SelectionCriteria": {"CampaignIds": [int(campaign_id)]},
-                                        "FieldNames": ["Id", "Name", "CampaignId", "Status"]}}), "AdGroups")
+                                        "FieldNames": ["Id", "Name", "CampaignId", "Status"]}})
+        if any(type(r.get("CampaignId")) is not int or r["CampaignId"]!=campaign_id for r in rows):
+            raise ValueError("direct_group_campaign_mismatch")
         return [{"ad_group_id": str(r.get("Id")), "name": str(r.get("Name") or ""), "campaign_id": str(r.get("CampaignId")),
                  "status": str(r.get("Status") or "")} for r in rows]

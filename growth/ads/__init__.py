@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import importlib
-import sys
-from typing import Any
+from shared.alias_modules import install_canonical_module_aliases
 
 CANON_GROWTH_ADS_ALIAS_NAMESPACE = True
 
@@ -43,26 +41,7 @@ _PUBLIC_ATTRS = {
 }
 
 
-def _install_aliases() -> None:
-    package = sys.modules[__name__]
-    for alias_name, target in _ALIAS_MAP.items():
-        module = importlib.import_module(target)
-        sys.modules[f"{__name__}.{alias_name}"] = module
-        setattr(package, alias_name, module)
-
-
-_install_aliases()
-
-
-def __getattr__(name: str) -> Any:
-    target = _PUBLIC_ATTRS.get(name)
-    if target is None:
-        raise AttributeError(name)
-    module_name, attr_name = target
-    module = importlib.import_module(module_name)
-    value = getattr(module, attr_name)
-    globals()[name] = value
-    return value
+__getattr__ = install_canonical_module_aliases(__name__, _ALIAS_MAP, _PUBLIC_ATTRS)
 
 
 __all__ = ["CANON_GROWTH_ADS_ALIAS_NAMESPACE", *sorted(_PUBLIC_ATTRS)]

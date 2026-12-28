@@ -12,6 +12,7 @@ from application.learning.failure_pattern_detector import (
 )
 from application.learning.retry_learning_store import RetryLearningSnapshot, RetryLearningStore
 from execution.error_family_classifier import ErrorFamilyClassifier
+from kernel.numbers import legacy_clamp_unit as _clamp_unit
 from shared.numbers import legacy_int as _safe_int
 from shared.types import mapping_or_empty as _safe_dict
 from shared.types import text_or_empty as _text
@@ -33,14 +34,6 @@ def _safe_bool(value: object) -> bool:
     if isinstance(value, bool):
         return value
     return _text_lower(value) in {"1", "true", "yes", "y", "on"}
-
-
-def _clamp_unit(value: float) -> float:
-    if value < 0.0:
-        return 0.0
-    if value > 1.0:
-        return 1.0
-    return float(value)
 
 
 def _severity_bonus(severity: str) -> int:

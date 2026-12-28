@@ -221,9 +221,9 @@ def verify_execution_contract(
         if not verify_program_completion(getattr(getattr(executor, "_runtime_infra", None), "event_store", None), action.get("tenant_id"), action.get("business_id"), action.get("actor_id"), env.decision.payload, normalized_output):
             raise ExecutionContractLockError("program_completion_readback_mismatch")
         action.update(action_category="internal_bookkeeping", external_confirmation_mode="not_required")
-    from contracts.action_budget import AD_BUDGET_WRITE_OPS, allowed_ad_funding_command, crm_next_coordinates
+    from contracts import action_budget
 
-    if allowed_ad_funding_command(env.decision.action, env.decision.payload) and action.get("op") in AD_BUDGET_WRITE_OPS and normalized_output.get("ok") is True:
+    if action_budget.allowed_ad_funding_command(env.decision.action, env.decision.payload) and action.get("op") in action_budget.AD_BUDGET_WRITE_OPS and normalized_output.get("ok") is True:
         from application.business_flows.automation_policy import verify_budget_change
         from application.decisioning.authenticated_command import durable_experiment_owner
 
@@ -232,12 +232,18 @@ def verify_execution_contract(
         if not durable_experiment_owner(store, tenant, business, actor) or not verify_budget_change(store, tenant, business, action["op"], env.decision.payload["arg"], normalized_output["budget_result"]):
             raise ExecutionContractLockError("advertising_budget_readback_mismatch")
         action.update(action_category="internal_bookkeeping", external_confirmation_mode="not_required")
-    if crm_next_coordinates(env.decision.action, env.decision.payload) is not None and normalized_output.get("ok") is True:
+    if (action_budget.crm_owner_work_coordinates(env.decision.action, env.decision.payload) is not None or action_budget.sales_ai_source_coordinates(env.decision.action, env.decision.payload) is not None) and normalized_output.get("ok") is True:
         from application.decisioning.authenticated_command import verify_crm_next
         if not verify_crm_next(getattr(getattr(executor, "_runtime_infra", None), "event_store", None),
                 action.get("tenant_id"), action.get("business_id"), action.get("actor_id"), env.decision.payload, normalized_output):
             raise ExecutionContractLockError("crm_next_readback_mismatch")
         action.update(action_category="internal_bookkeeping", external_confirmation_mode="not_required")
+    if action_budget.allowed_owner_booking_command(env.decision.action,env.decision.payload) or action_budget.allowed_owner_publication_command(env.decision.action,env.decision.payload):
+        from application.business_flows import owner_booking_journey, publications
+        booking=env.decision.action=="bookings@v1"
+        verify=owner_booking_journey.verify_owner_booking if booking else publications.verify_owner_publication
+        if not verify(getattr(getattr(executor,"_runtime_infra",None),"event_store",None),action.get("tenant_id"),action.get("business_id"),action.get("actor_id"),env.decision.payload,normalized_output,decision=env.decision.decision_id,correlation=env.decision.correlation_id): raise ExecutionContractLockError("booking_readback_mismatch" if booking else "publication_readback_mismatch")
+        action.update(action_category="internal_bookkeeping",external_confirmation_mode="not_required")
     hermetic_noop = offline_effect_noop(normalized_output)
     router_evidence = {} if hermetic_noop else extract_trusted_router_evidence(normalized_output)
     feedback = sanitize_feedback_payload(_extract_feedback_payload(normalized_output))

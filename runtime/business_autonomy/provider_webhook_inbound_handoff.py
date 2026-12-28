@@ -29,26 +29,11 @@ def build_provider_webhook_inbound_handoff(
     )
     world_state_input = map_inbound_to_world_state(message)
     return {
-        'inbound_message': {
-            'tenant_id': message.tenant_id,
-            'channel': message.channel,
-            'user_id': message.user_id,
-            'chat_id': str(ingress.get('chat_id') or ''),
-            'external_user_ref': message.external_user_ref,
-            'text': message.text,
-            'correlation_id': message.correlation_id,
-            'transport_message_id': message.transport_message_id,
-            'metadata': dict(message.metadata or {}),
-        },
-        'world_state_input': {
-            'tenant_id': world_state_input.tenant_id,
-            'user_id': world_state_input.user_id,
-            'channel': world_state_input.channel,
-            'message_text': world_state_input.message_text,
-            'correlation_id': world_state_input.correlation_id,
-            'transport_message_id': world_state_input.transport_message_id,
-        },
+        'inbound_message': {**{key: getattr(message, key) for key in ('tenant_id', 'channel', 'user_id', 'external_user_ref', 'text', 'correlation_id', 'transport_message_id')},
+                            'chat_id': str(ingress.get('chat_id') or ''), 'metadata': dict(message.metadata or {})},
+        'world_state_input': {key: getattr(world_state_input, key) for key in ('tenant_id', 'user_id', 'channel', 'message_text', 'correlation_id', 'transport_message_id')},
         'verified_provider_account_id': verified_provider_account_id,
+        'verified_interaction_at_ms': (route_metadata or {}).get('native_interaction_at_ms') if verified_provider_account_id and (route_metadata or {}).get('program_private_account') == verified_provider_account_id else None,
         'ingress_owner': 'runtime.messaging.inbound_entrypoint',
         'provider_key': str(provider_key),
         'business_id': str(business_id),

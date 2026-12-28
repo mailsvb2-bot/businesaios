@@ -6,14 +6,9 @@ from typing import Any
 
 from config.decision_safety_policy import DEFAULT_GOAL_EVALUATION_POLICY
 from shared.numbers import legacy_float as _safe_float
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_GOAL_EVALUATOR = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 @dataclass(frozen=True)

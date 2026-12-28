@@ -6,6 +6,7 @@ from time import time
 from typing import Any
 
 from runtime._internal.effect_types import EffectActionType, require_effect_action_type
+from shared.types import mapping_or_empty as _safe_dict
 
 
 class EffectResultStatus(StrEnum):
@@ -16,10 +17,6 @@ class EffectResultStatus(StrEnum):
 
 def _text(value: Any) -> str:
     return str(value or "").strip()
-def _safe_dict(value: Any) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 def _safe_float(value: Any) -> float | None:
     if value in {None, ""}:
         return None

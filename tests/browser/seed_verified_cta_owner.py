@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 from application.organization.registry import OrganizationRegistry
 from reliability.idempotency_store import InMemoryIdempotencyStore
 from runtime.business_autonomy.ontology_runtime import build_canonical_ontology_event_store
-from tests.integration.api.test_phase18_webinar_participant_journey import owner_access
+from tests.support.owner_access import owner_access
 
 
 def main() -> None:

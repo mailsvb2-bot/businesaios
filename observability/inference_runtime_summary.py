@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from shared.types import float_or_default as _safe_float
+
 """Read-only aggregation for inference runtime state.
 
 This module owns no decision logic. It summarizes already-recorded runtime facts so
@@ -7,17 +9,17 @@ operator/API surfaces can present the same canonical picture.
 """
 
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping
+from typing import Any
 
 from core.tenancy.normalization import require_tenant_id
 from observability.action_audit_log import ActionAuditLog
+from observability.inference_acceleration_log import InferenceAccelerationLog
 from observability.inference_budget_burn_log import InferenceBudgetBurnLog
 from observability.inference_escalation_audit_log import InferenceEscalationAuditLog
-from observability.inference_acceleration_log import InferenceAccelerationLog
-from runtime.inference.provisioning.capacity_state_store import InferenceCapacityStateStore
 from runtime.inference.providers.provider_health_monitor import InferenceProviderHealthMonitor
-
+from runtime.inference.provisioning.capacity_state_store import InferenceCapacityStateStore
 
 CANON_OBSERVABILITY_INFERENCE_RUNTIME_SUMMARY = True
 
@@ -28,13 +30,6 @@ def _safe_dict(value: Any) -> dict[str, Any]:
 
 def _safe_text(value: Any) -> str:
     return str(value or '').strip()
-
-
-def _safe_float(value: Any, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
 
 
 def _acceleration_batch_utilization_bucket(value: float) -> str:

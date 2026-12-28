@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import asdict
 from typing import Any
 
@@ -17,12 +17,9 @@ from governance.rbac_contract import ActorContext, RoleId
 from governance.tenant_policy_overrides import PersistentTenantPolicyOverrideRegistry
 from runtime.execution.governance_audit_support import _append_governance_audit
 from runtime.execution.operational_budget_runtime import build_action_execution_context
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_RUNTIME_GOVERNANCE_EXECUTION_GATE = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _approval_gate_enabled(*, payload: dict[str, Any], meta: dict[str, Any], impact: ActionImpact) -> bool:

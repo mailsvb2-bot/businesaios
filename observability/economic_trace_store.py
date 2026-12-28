@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Protocol
 
+from shared.numbers import legacy_bool as _safe_bool
+from shared.numbers import legacy_float as _safe_float
 from shared.types import mapping_or_empty as _safe_dict
 from shared.types import text_or_empty as _text
 from shared.types import utc_now_iso as _utc_now
@@ -14,19 +16,6 @@ from shared.types import utc_now_iso as _utc_now
 CANON_ECONOMIC_TRACE_STORE = True
 
 
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _safe_bool(value: object) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes", "on"}
-    return bool(value)
 
 
 @dataclass(frozen=True, slots=True)

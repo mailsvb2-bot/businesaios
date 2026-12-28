@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
 
@@ -28,3 +30,23 @@ def safe_int(value: Any, *, default: int = 0, minimum: int | None = None, maximu
     if maximum is not None:
         result = min(maximum, result)
     return result
+
+def iso_or_none(value: Any) -> str | None:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    text = str(value or '').strip()
+    return text or None
+
+def enum_value(value: Any) -> str:
+    return str(getattr(value, 'value', value) or '').strip()
+
+def safe_float(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+def mapping_copy(value: Any) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        return {}
+    return {str(k): v for k, v in value.items()}

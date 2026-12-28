@@ -198,6 +198,8 @@ def booking_conversion_projection(event_store, scope, state):
             at = rows[index][0]
             key = (channel, account, subject)
             latest[key] = max(at, latest.get(key, -1))
+            if channel in bk.PRIVATE_CUSTOMER_REPLY_RECIPIENTS and not bk.private_booking_active(event_store,scope["tenant_id"],business,after.customer_id):
+                continue
             if customer := crm(channel, subject):
                 key = (customer, channel)
                 by_customer[key] = max(at, by_customer.get(key, -1))
@@ -211,7 +213,7 @@ def booking_conversion_projection(event_store, scope, state):
                 continue
             key = (lead.source, "" if lead.source == "telegram" else lead.provider_account_id, lead.customer_id)
             customer = crm(lead.source, lead.customer_id)
-            latest_at = max(latest.get(key, -1), *(by_customer.get((customer, channel), -1) for channel in {"telegram", "vk", "max"} - {lead.source}))
+            latest_at = max(latest.get(key, -1), *(by_customer.get((customer, channel), -1) for channel in {"telegram", "vk", "max", *bk.PRIVATE_CUSTOMER_REPLY_RECIPIENTS} - {lead.source}))
             if lid not in created:
                 state.leads[lid] = replace(lead, followup_route_block="booking_evidence_unavailable")
             elif latest_at >= created[lid]:

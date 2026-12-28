@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Mapping
 from dataclasses import is_dataclass, replace
 from typing import Any
 
@@ -9,25 +9,9 @@ from execution.business_operating_memory import (
     project_business_memory_evidence,
     project_business_memory_governance_summary,
 )
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 from shared.types import utc_now as _utc_now
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
-def _ensure_mapping(value: object) -> dict[str, Any]:
-    if isinstance(value, MutableMapping):
-        return dict(value)
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 def _external_refs_fingerprint(value: object) -> str:
@@ -62,7 +46,7 @@ def apply_feedback_to_world_state(
         )
         world_state.meta = patched
         return world_state
-    state = _ensure_mapping(world_state)
+    state = _safe_dict(world_state)
     state['meta'] = _apply_feedback_to_meta(
         meta=_safe_dict(state.get('meta')),
         compact_outcome=compact_outcome,
@@ -79,8 +63,8 @@ def _apply_feedback_to_meta(
     compact_evidence: Mapping[str, Any],
     receipt: Mapping[str, Any],
 ) -> dict[str, Any]:
-    current_meta = _ensure_mapping(meta)
-    memory = _ensure_mapping(current_meta.get('business_memory_evidence'))
+    current_meta = _safe_dict(meta)
+    memory = _safe_dict(current_meta.get('business_memory_evidence'))
     outcomes = [dict(item or {}) for item in memory.get('recent_outcomes') or []]
     evidences = [dict(item or {}) for item in memory.get('recent_evidence') or []]
     now_iso = _utc_now().isoformat()

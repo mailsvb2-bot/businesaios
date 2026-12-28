@@ -424,7 +424,7 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
 }
 
 /** Phase 18: atomic course publication; actual lesson delivery is not enabled. */
-export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, businessId, getJson, postJson, customers = [], sendableProviders = [], suggestedApprovalIds = {}, onPrepareLessonSend, onRefreshCustomers }) {
+export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, businessId, getJson, initialGetJson = getJson, postJson, customers = [], sendableProviders = [], suggestedApprovalIds = {}, onPrepareLessonSend, onRefreshCustomers }) {
   const [programs, setPrograms] = useState([]);
   const [drafts, setDrafts] = useState([]);
   const [editingDraft, setEditingDraft] = useState(null);
@@ -446,7 +446,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
     let active = true;
     if (!apiKey) return () => { active = false; };
     const generation = ++catalogGeneration.current;
-    Promise.all([getJson(url, headers), getJson(draftUrl, headers)])
+    Promise.all([initialGetJson(url, headers), getJson(draftUrl, headers)])
       .then(([result, saved]) => {
         if (!active || generation !== catalogGeneration.current) return;
         if (!Array.isArray(result?.programs) || !Array.isArray(saved?.drafts)) {
@@ -459,7 +459,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
         if (active && generation === catalogGeneration.current) setError("Не удалось загрузить программы: " + (reason.message || "ошибка сети"));
       });
     return () => { active = false; };
-  }, [url, draftUrl, apiKey, getJson]);
+  }, [url, draftUrl, apiKey, getJson, initialGetJson]);
 
   const changeLesson = (index, field, value) => {
     pending.current = null;

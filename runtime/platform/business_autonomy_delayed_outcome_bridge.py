@@ -15,6 +15,7 @@ from typing import Any, TypeVar
 from uuid import uuid4
 
 from application.business_autonomy.contracts import BusinessExecutionRequest, BusinessExecutionResult
+from shared.types import mapping_or_empty as _safe_mapping
 from shared.types import utc_now as _utc_now
 
 CANON_PLATFORM_BUSINESS_AUTONOMY_DELAYED_OUTCOME_OWNER = True
@@ -141,10 +142,6 @@ def business_autonomy_delayed_outcome_action_journal_path() -> Path:
 
 def business_autonomy_delayed_outcome_action_ledger_path() -> Path:
     return business_autonomy_delayed_outcome_dir() / "delayed_outcome_action_ledger.jsonl"
-
-
-def _safe_mapping(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _append_jsonl_line(path: Path, payload: Mapping[str, Any]) -> None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import asdict
 from typing import Any
 
 from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
@@ -83,7 +84,12 @@ def handle_growth_strategy_generate(
         record = build_canonical_evidence_store().get(tenant_id=tenant_id, evidence_id=str(market_id))
         if record is None or record.business_id != business_id:
             raise PermissionError("market_strategy_evidence_scope_invalid")
-        service = GrowthStrategyService(event_store=event_store, llm=None, market_record=record)
+        selection = {key: body["goal"][key] for key in ("market_opportunity_id", "market_review_revision")}
+        from core.growth.strategy.service import market_funnel_hypothesis
+        hint = market_funnel_hypothesis(event_store, record, tenant_id=tenant_id, business_id=business_id, selection=selection)
+        if hint is None or goal.constraints != (hint.action_hints["review_key"],):
+            raise ValueError("market_funnel_evidence_insufficient_or_changed")
+        service = GrowthStrategyService(event_store=event_store, llm=None, market_record=record, market_selection=selection)
     else:
         service = GrowthStrategyService(event_store=event_store, llm=llm)
     plan, completion_event_id = service.generate_backlog_with_proof(
@@ -104,7 +110,7 @@ def handle_growth_strategy_generate(
     )
 
     if market_mode:
-        return {"ok": bool(completion_event_id), "status": "verified", "plan": plan, "completion_event_id": completion_event_id,
+        return {"ok": bool(completion_event_id), "status": "verified", "plan": asdict(plan), "completion_event_id": completion_event_id,
                 "router_evidence": generation_evidence, "feedback": {"connector_snapshots": [generation_evidence]}}
     notification = effects.send_message(
         decision_id=decision_id,

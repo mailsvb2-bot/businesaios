@@ -1,24 +1,19 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
-from enum import Enum
-from typing import Any, Mapping, Protocol
 import hashlib
 import json
 import threading
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+from enum import Enum
+from typing import Any, Protocol
 
 from core.tenancy.normalization import require_tenant_id
+from shared.types import datetime_json_default as _json_default
 from shared.types import utc_now as utc_now
 
-
 CANON_OUTBOX_STORE = True
-
-
-def _json_default(value: Any) -> Any:
-    if isinstance(value, datetime):
-        return value.isoformat()
-    raise TypeError(f"unsupported json value: {type(value)!r}")
 
 
 def canonical_payload_digest(payload: Mapping[str, Any]) -> str:

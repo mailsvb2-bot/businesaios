@@ -6,13 +6,9 @@ from typing import Any, Mapping
 from core.tenancy.normalization import require_tenant_id
 from security.payload_redaction import PayloadRedactor
 from shared.kinded_payloads import build_kinded_payload
-
+from shared.types import text_or_empty as _text
 
 CANON_WEB_INFERENCE_TIER_PANEL = True
-
-
-def _text(value: Any) -> str:
-    return str(value or '').strip()
 
 
 @dataclass(frozen=True, slots=True)

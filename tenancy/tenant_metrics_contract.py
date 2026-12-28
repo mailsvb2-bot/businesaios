@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from enum import Enum
-from datetime import datetime
 import math
-from typing import Mapping, Protocol
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from typing import Protocol
 
 from core.tenancy.normalization import require_tenant_id
+from shared.types import require_nonempty_text as _normalize_text
 from shared.types import utc_now as utc_now
-
 
 CANON_TENANT_METRICS_CONTRACT = True
 _ALLOWED_METRIC_TYPES = {"counter", "gauge", "histogram", "event"}
@@ -26,13 +27,6 @@ class TenantMetricType(str, Enum):
         if text not in _ALLOWED_METRIC_TYPES:
             raise ValueError("metric_type is invalid")
         return text
-
-
-def _normalize_text(value: object, *, field_name: str) -> str:
-    text = str(value or "").strip()
-    if not text:
-        raise ValueError(f"{field_name} is required")
-    return text
 
 
 def normalize_labels(labels: Mapping[str, str] | None) -> dict[str, str]:

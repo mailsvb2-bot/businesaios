@@ -1,18 +1,15 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from hashlib import sha256
-from typing import Mapping, Any
+from typing import Any
 
 from billing.dispute_policy import DisputeClassification, DisputePolicy
 from lead_outcomes.client_outcome_contract import BillableClientRecord
-
+from shared.types import text_or_empty as _text
 
 CANON_CLIENT_OUTCOME_DISPUTE_CLASSIFICATION_BRIDGE = True
-
-
-def _text(value: object) -> str:
-    return str(value or '').strip()
 
 
 @dataclass(frozen=True, slots=True)

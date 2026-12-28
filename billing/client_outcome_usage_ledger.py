@@ -1,16 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any
 
 from lead_outcomes.client_outcome_contract import BillableClientRecord
 from registry.base_registry import BaseRegistry, RegistryBackend
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_CLIENT_OUTCOME_USAGE_LEDGER = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 class ClientOutcomeUsageLedger(BaseRegistry):

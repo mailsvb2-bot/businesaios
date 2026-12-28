@@ -1,22 +1,16 @@
-from __future__ import annotations
-
 """Queue remediation audit card for operator views."""
 
-from dataclasses import dataclass
-from datetime import datetime
-from typing import Any, Iterable, Mapping
+from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from app.web.payload_builder import iso_or_none as _iso
 from core.tenancy.normalization import require_tenant_id
 from shared.kinded_payloads import build_kinded_payload
 
 CANON_WEB_QUEUE_REMEDIATION_AUDIT_CARD = True
-
-
-def _iso(value: Any) -> str | None:
-    if isinstance(value, datetime):
-        return value.isoformat()
-    text = str(value or '').strip()
-    return text or None
 
 
 def _has_redaction(value: Any) -> bool:

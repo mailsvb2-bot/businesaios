@@ -1,17 +1,13 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from execution.evidence.result import EvidenceResult
+from shared.types import mapping_or_empty as _dictish
 
 CANON_EVIDENCE_BASE = True
-
-
-def _dictish(value: Any) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _tuple_refs(*parts: Any) -> tuple[str, ...]:

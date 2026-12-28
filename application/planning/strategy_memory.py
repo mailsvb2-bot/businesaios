@@ -8,38 +8,15 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from shared.numbers import legacy_float as _safe_float
+from shared.numbers import legacy_int as _safe_int
+from shared.types import legacy_storage_key as _safe_key
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
+
 CANON_STRATEGY_MEMORY = True
 STRATEGY_MEMORY_SCHEMA_VERSION = 1
 _ALLOWED_HORIZONS = frozenset({"day", "week", "month", "quarter"})
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
-
-
-def _safe_key(value: object, *, fallback: str) -> str:
-    token = _text(value)
-    if not token:
-        return fallback
-    return token.replace("\\", "_").replace("/", "_").replace(":", "_").replace(" ", "_")
 
 
 def _normalize_horizon(value: object, *, default: str = "week") -> str:

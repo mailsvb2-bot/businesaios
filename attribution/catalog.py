@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 
 from shared.kinded_payloads import build_kinded_payload
+from shared.types import float_or_default as _as_float
 
 CANON_ATTRIBUTION_ENGINE = True
 CANONICAL_CAUSALITY_LEVELS = (
@@ -23,13 +24,6 @@ CANONICAL_ATTRIBUTION_CHAIN = (
     "payment",
     "outcome",
 )
-
-
-def _as_float(value: object, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
 
 
 def _stable_fingerprint(parts: Sequence[object]) -> str:

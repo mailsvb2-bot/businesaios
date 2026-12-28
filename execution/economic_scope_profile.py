@@ -5,21 +5,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_ECONOMIC_SCOPE_PROFILE = True
-
-
-def _text(value: object, *, default: str = "") -> str:
-    text = str(value or "").strip()
-    return text or default
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return int(default)
-    return max(0, int(parsed))
 
 
 @dataclass(frozen=True, slots=True)

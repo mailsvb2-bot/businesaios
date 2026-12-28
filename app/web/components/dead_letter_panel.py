@@ -11,11 +11,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from app.web.payload_builder import mapping_copy as _mapping_copy
 from app.web.payload_builder import safe_int as _safe_int
 from core.tenancy.normalization import normalize_tenant_id, require_tenant_id
 from reliability.outbox_store import OutboxState
 from security.payload_redaction import PayloadRedactor
 from shared.kinded_payloads import build_kinded_payload
+from shared.types import text_or_empty as _text
 
 CANON_WEB_DEAD_LETTER_PANEL = True
 _MAX_ROWS = 1000
@@ -23,21 +25,11 @@ _MAX_ROWS = 1000
 
 
 
-def _text(value: Any) -> str:
-    return str(value or '').strip()
-
-
 def _iso(value: Any) -> str | None:
     if isinstance(value, datetime):
         return value.isoformat()
     text = _text(value)
     return text or None
-
-
-def _mapping_copy(value: Any) -> dict[str, Any]:
-    if not isinstance(value, Mapping):
-        return {}
-    return {str(k): v for k, v in value.items()}
 
 
 def _state_text(value: Any) -> str:

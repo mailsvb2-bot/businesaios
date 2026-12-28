@@ -5,22 +5,16 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from threading import RLock
-from typing import Any
 
 from billing.commercial_cycle_contract import (
     require_aware_datetime,
     require_commercial_int,
     utc_now,
 )
+from shared.types import require_mapping_value as _require_mapping
 
 CANON_BILLING_PAYMENT_PROVIDER_HEALTH_REGISTRY = True
 CANON_PAYMENT_PROVIDER_HEALTH_FAIL_CLOSED = True
-
-
-def _require_mapping(name: str, value: Any) -> Mapping[str, object]:
-    if not isinstance(value, Mapping):
-        raise ValueError(f"{name} must be a mapping")
-    return value
 
 
 @dataclass(frozen=True)

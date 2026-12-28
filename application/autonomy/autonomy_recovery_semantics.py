@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from shared.types import mapping_or_empty as _safe_dict
+
 CANON_AUTONOMY_RECOVERY_SEMANTICS = True
 
 _SAFE_DENIAL_STATUSES = {"blocked_by_policy", "approval_required", "operator_required"}
@@ -28,12 +30,6 @@ class RecoverySemantics:
             "suggested_tier": self.suggested_tier,
             "reason": str(self.reason),
         }
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def classify_recovery_semantics(*, step: Any, safe_loop_decision: Mapping[str, Any] | None = None) -> RecoverySemantics:

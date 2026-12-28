@@ -273,7 +273,7 @@ def direct_balance_view(event_store, *, tenant_id, business_id, accounts):
     for account, entries in rows.items():
         if entries and len({p["provider_account_id"] for _, _, p in entries}) == 1:
             _, eid, last = max(entries, key=lambda row: row[:2])
-            result[account] = {**last, "state": "historical_observation", "evidence_id": eid}
+            result[account] = {**{k:v for k,v in last.items() if k != "credential_version"}, "state": "historical_observation", "evidence_id": eid}
         else:
             result[account] = {"state": "account_identity_conflict" if entries else "not_observed", "balance_minor": None}
     return result
@@ -294,13 +294,13 @@ def record_direct_balance(event_store, *, tenant_id, business_id, actor, account
             or not 0 < report["provider_account_id"] < 2**63 or type(report["balance_minor"]) is not int
             or not -2**63 < report["balance_minor"] < 2**63 or report["currency"] not in funding_capabilities("yandex_direct")["supported_account_currencies"]):
         raise ValueError("direct_balance_unverified")
-    fact = {"business_id": business_id, "step": "ad_cabinet_balance", **{k: report[k] for k in ("account_id","provider_account_id","balance_minor","currency","observed_at","provider")}}
+    fact = {"business_id": business_id, "step": "ad_cabinet_balance", **{k: report[k] for k in ("account_id","provider_account_id","balance_minor","currency","observed_at","provider","credential_version")}}
     event_id = "direct-balance:" + payload_hash([tenant_id,business_id,account,decision_id])
     append_event_strict(event_store, tenant_id=tenant_id, event={"event_id": event_id, "tenant_id": tenant_id, "user_id": actor,
         "source": "ads.direct_balance", "event_type": "business_admin@v1", "timestamp_ms": int(now.timestamp()*1000),
         "decision_id": decision_id, "correlation_id": correlation_id, "payload": fact})
     saved = direct_balance_view(event_store,tenant_id=tenant_id,business_id=business_id,accounts=[account])[account]
-    if saved.get("evidence_id") != event_id or any(saved.get(k) != v for k,v in fact.items()):
+    if saved.get("evidence_id") != event_id or any(saved.get(k) != v for k,v in fact.items() if k != "credential_version"):
         raise RuntimeError("direct_balance_evidence_unconfirmed")
     evidence = {"source":"ledger","verified":True,"status":"verified","code":"direct_balance_observed","confidence":1.0,"external_refs":[event_id]}
     return {"ok":True,"status":"verified","router_evidence":evidence,"balance":saved,"financial_write_authorized":False}
@@ -487,3 +487,114 @@ def record_funding_assessment(event_store, scope, actor, args, report, version, 
         return {}
     policy.update_budget(event_store,scope,policy.budget_state(event_store,scope.tenant_id,scope.business_id)[2]["revision"],change)
     return _funding_receipt(event_store,scope,actor,fact,decision_id,correlation_id)
+
+
+def inventory_versions(direct, tenant, business):
+    from runtime.ads.connector_wiring import _run
+    return {account:_run(direct.credential_version(tenant,business,account)) for account in _run(direct.business_accounts(tenant_id=tenant,business_id=business))}
+
+
+def live_direct_inventory(store, tenant, business, versions):
+    from application.business_flows.automation_policy import ts
+    from contracts.event_store import iter_events_strict
+    latest={}
+    for e in iter_events_strict(store,tenant_id=tenant,start_ms=0,event_type="business_admin@v1"):
+        p=e.get("payload") or {}
+        if e.get("source")=="ads.direct_inventory" and p.get("business_id")==business and p.get("step") in {"ad_cabinet_campaigns","ad_cabinet_groups"}:
+            key=() if p["step"]=="ad_cabinet_campaigns" else (p.get("account_id"),p.get("campaign_id"))
+            if key not in latest or (e["timestamp_ms"],e["event_id"])>(latest[key]["timestamp_ms"],latest[key]["event_id"]):
+                latest[key]=e
+    def current(e, expected):
+        p=e["payload"]
+        try: return bool(expected and p.get("credential_versions")==expected and 0<=(ts()-ts(p["observed_at"])).total_seconds()<=300)
+        except (ValueError,TypeError,KeyError): return False
+    campaigns=latest.get(())
+    if campaigns is None or not current(campaigns,versions):
+        return {}
+    result={():campaigns}
+    allowed={(r["account_id"],r["campaign_id"]) for r in campaigns["payload"]["campaigns"]}
+    for key in allowed & latest.keys():
+        if key[0] in versions and current(latest[key],{key[0]:versions[key[0]]}):
+            result[key]=latest[key]
+    return result
+
+
+def record_direct_inventory(store, tenant, business, actor, decision, correlation, fact, versions):
+    from application.business_flows.automation_policy import ts
+    from contracts.event_store import append_event_strict
+    from core.utils.canonical import payload_hash
+    key=() if fact["step"]=="ad_cabinet_campaigns" else (fact["account_id"],fact["campaign_id"])
+    if fact["credential_versions"]!=(versions if not key else {key[0]:versions[key[0]]}):
+        raise PermissionError("direct_connection_changed")
+    eid="direct-inventory:"+payload_hash([tenant,business,decision])
+    append_event_strict(store,tenant_id=tenant,event={"event_id":eid,"tenant_id":tenant,"user_id":actor,
+        "source":"ads.direct_inventory","event_type":"business_admin@v1","timestamp_ms":int(ts().timestamp()*1000),
+        "decision_id":decision,"correlation_id":correlation,"payload":fact})
+    saved=live_direct_inventory(store,tenant,business,versions).get(key,{})
+    if saved.get("event_id")!=eid or saved.get("payload")!=fact:
+        raise RuntimeError("direct_inventory_unverified")
+    return {"ok":True,"status":"verified","financial_write_authorized":False,"router_evidence":{"source":"ledger","verified":True,
+        "status":"verified","code":"direct_inventory_observed","confidence":1.0,"external_refs":[eid]}}
+
+
+def verify_ad_funding_readback(store, tenant, business, actor, body, details, *, direct_resolver=None):
+    """Check current owner, completed decision and exact durable advertising receipt, not a payment."""
+    import json
+
+    from application.business_flows import automation_policy as policy
+    from application.decisioning.authenticated_command import durable_experiment_owner
+    from contracts.action_budget import AD_BUDGET_WRITE_OPS
+    from core.events.log import EventLog
+    from core.utils.canonical import payload_hash
+    from runtime.ads.connector_wiring import _run, registered_ad_provider_transport
+
+    def owner():
+        return durable_experiment_owner(store, tenant, business, actor)
+
+    try:
+        log, op, arg = EventLog(store, tenant=tenant), body["op"], body["arg"]
+        decision, correlation = details["decision_id"], details["correlation_id"]
+        if not owner() or details["verification"]["verified"] is not True or not any(e.get("user_id") == actor and e.get("source") == "runtime_executor" and e.get("correlation_id") == correlation
+                and e["payload"].get("action") == "business_admin@v1" for e in log.get_events(decision, "decision_executed")):
+            return False
+        if op in AD_BUDGET_WRITE_OPS:
+            return bool(details["financial_write_authorized"] is False and policy.verify_budget_change(store, tenant, business, op, arg, details["budget_result"]) and owner())
+        if op=="ad_targets":
+            from contracts.action_budget import direct_target_coordinates
+            direct=(direct_resolver or registered_ad_provider_transport)(tenant)
+            versions=inventory_versions(direct,tenant,business)
+            row=live_direct_inventory(store,tenant,business,versions).get(direct_target_coordinates(arg),{})
+            return bool(details["financial_write_authorized"] is False and details["verification"]["external_refs"]==[row["event_id"]]
+                and row["decision_id"]==decision and row["correlation_id"]==correlation and row["user_id"]==actor
+                and versions==inventory_versions(direct,tenant,business) and owner())
+        params = json.loads(arg) if op in {"ad_funding_assess", "ad_funding_handoff"} else {"account_id": arg}
+        account, refs = params["account_id"], details["verification"]["external_refs"]
+        direct = (direct_resolver or registered_ad_provider_transport)(tenant)
+        version = _run(direct.credential_version(tenant, business, account)) if direct else None
+        if not version or not isinstance(refs, list) or len(refs) != 1:
+            return False
+        eid = refs[0]
+        def current():
+            return version == _run(direct.credential_version(tenant, business, account)) and owner()
+        if op == "ad_balance":
+            latest = direct_balance_view(store, tenant_id=tenant, business_id=business, accounts=[account])[account]
+            return (details["financial_write_authorized"] is False and latest.get("evidence_id") == eid and payload_hash(details["balance"]) == payload_hash(latest) and any(
+                e.get("event_id") == eid and e.get("source") == "ads.direct_balance" and e.get("user_id") == actor
+                and e.get("correlation_id") == correlation and e["payload"].get("business_id") == business
+                and e["payload"].get("account_id") == account and e["payload"].get("credential_version") == version for e in log.get_events(decision, "business_admin@v1")) and current())
+        if details["provider_payment_initiated"] is not False or details["credited"] is not False:
+            return False
+        scope = policy.budget_scope(store, tenant, business, "BUSINESS:")
+        fact = _funding_receipts(store, scope).get(eid, {}).get("payload", {})
+        view = funding_view(store, scope, actor, {account: version})
+        if op == "ad_funding_handoff":
+            return any(row["receipt_id"] == eid and row["step"] == "ad_funding_handoff" and row["manual_cabinet_url"] == "https://direct.yandex.ru/" and row["credited_amount_minor"] is None
+                       and all(row[k] == params[k] for k in ("account_id","amount_minor","currency","request_key")) and row["selection"] == params["scope"]
+                       for row in view["funding_history"]) and current()
+        if (fact.get("decision_id"), fact.get("correlation_id"), fact.get("actor")) != (decision, correlation, actor):
+            return False
+        row = view["funding_accounts" if op == "ad_funding_check" else "funding_assessments"].get(account, {})
+        return (row.get("receipt_id") == eid and (op == "ad_funding_check" and fact.get("step") == "ad_funding_currency" or op == "ad_funding_assess" and fact.get("step") == "ad_funding_assessment" and fact.get("currency") == params["currency"]
+                and fact.get("target_minor") == params["target_minor"]) and current())
+    except (AttributeError, KeyError, TypeError, ValueError, RuntimeError, PermissionError, OSError):
+        return False

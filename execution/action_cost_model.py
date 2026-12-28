@@ -6,6 +6,7 @@ from typing import Any
 
 from execution.action_budget_engine import ActionBudgetDecision
 from shared.types import mapping_or_empty as _safe_dict
+from shared.types import nonnegative_legacy_int as _safe_int
 from shared.types import text_or_empty as _text
 
 CANON_ACTION_COST_MODEL = True
@@ -19,14 +20,6 @@ def _safe_float(value: object, *, default: float = 0.0) -> float:
     if parsed < 0.0:
         return 0.0
     return float(parsed)
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return int(default)
-    return max(0, int(parsed))
 
 
 @dataclass(frozen=True, slots=True)

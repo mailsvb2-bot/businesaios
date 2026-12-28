@@ -7,18 +7,15 @@ from typing import Any
 
 from contracts.action_impact_contract import ActionExecutionContext, ActionImpact
 from execution.operator_override_contract import build_operator_override_subject_fingerprint
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_APPROVAL_GATE_FINGERPRINT_OWNER = True
 _FINGERPRINT_TRANSIENT_KEYS = frozenset({'trace_id', 'expires_at', 'approval_request_fingerprint', 'approval_fingerprint', 'request_id', 'timestamp', 'created_at', 'updated_at'})
 _FINGERPRINT_EXCLUDED_PAYLOAD_KEYS = frozenset({'approval_id','approval','approval_context','approval_policy','operator_override','operator_override_id','handoff'}) | _FINGERPRINT_TRANSIENT_KEYS
 _FINGERPRINT_EXCLUDED_METADATA_KEYS = frozenset({'approval_id','approval','approval_context','approval_policy','operator_override','operator_override_id','handoff','approvals','approval_completion_context'}) | _FINGERPRINT_TRANSIENT_KEYS
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 def _safe_list(value: object) -> list[Any]:
     return list(value) if isinstance(value, list | tuple) else []
-def _text(value: object, *, default: str = '') -> str:
-    text = str(value or '').strip()
-    return text or default
 def _without_transient_keys(value: object) -> object:
     if isinstance(value, Mapping):
         return {str(key): _without_transient_keys(item) for key, item in value.items() if str(key) not in _FINGERPRINT_TRANSIENT_KEYS}

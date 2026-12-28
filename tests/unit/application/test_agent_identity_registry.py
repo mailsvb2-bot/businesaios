@@ -22,6 +22,7 @@ class MemoryEventStore:
         end_ms=None,
         user_id=None,
         event_type=None,
+        after_append_seq=None,
     ):
         for event in self.events:
             if str(event.get("tenant_id") or "") != str(tenant_id):

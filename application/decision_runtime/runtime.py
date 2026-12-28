@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping as AbcMapping
-from math import isfinite
 from typing import Any
 
 from application.decision_policy.policy_stage import propose_action
@@ -14,6 +13,8 @@ from application.decision_state.world_model_metadata import (
     extract_world_model_metadata,
     summarize_pricing_world_state,
 )
+from shared.types import finite_number as _finite_number
+from shared.types import mapping_or_empty as _safe_dict
 
 
 def extract_correlation_key(state: Any) -> str | None:
@@ -23,12 +24,6 @@ def extract_correlation_key(state: Any) -> str | None:
         return str(value) if value else None
     except Exception:
         return None
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, AbcMapping):
-        return dict(value)
-    return {}
 
 
 def _extract_decision_agi_summary(state: Any) -> dict[str, Any]:
@@ -60,16 +55,6 @@ def _guard_metric_view(state: Any) -> list[dict[str, Any]]:
         for item in list(constraints.get("guard_metrics") or ())
         if isinstance(item, AbcMapping)
     ]
-
-
-def _finite_number(value: object) -> float | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if isfinite(number) else None
 
 
 def build_trace(*, state: Any, issuer_id: str, envelope_version: int) -> tuple[str, Any, dict[str, Any]]:

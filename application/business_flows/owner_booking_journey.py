@@ -77,6 +77,62 @@ def connect_storefront_customer(
     }
     return {"business_name": business_name, "customer_id": customer_id}, fact
 
+def booking_slot_view(slot,facts):
+    return {"id":slot.slot_id,"title":slot.title,"starts_at_ms":slot.starts_at_ms,"duration_min":slot.duration_min,"status":slot.status,"revision":slot.revision,"web_editable":slot.status=="open" and not any(p.get("step")=="booked" and p.get("slot_id")==slot.slot_id for p in facts),
+            "offering_id":next((p.get("offering_id") for p in facts if p.get("step")=="slot_opened" and p.get("slot_id")==slot.slot_id),None)}
+
+
+def _local_time(text,tz):
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+    local=datetime.strptime(text,"%Y-%m-%d %H:%M")
+    zone=ZoneInfo(tz)
+    first,second=(local.replace(tzinfo=zone,fold=n) for n in (0,1))
+    if local.strftime("%Y-%m-%d %H:%M")!=text or first.utcoffset()!=second.utcoffset() or first.astimezone(UTC).astimezone(zone).replace(tzinfo=None)!=local:
+        raise ValueError("booking_local_time_ambiguous")
+    return text
+
+
+def owner_web_booking_change(store,body,now_ms):
+    from application.business_flows import catalog
+    from application.business_flows.projection import flow_rows
+    from application.organization.registry import business_timezone
+    from contracts.action_budget import owner_booking_coordinates, owner_request_timezone_matches
+
+    tenant,business,op=body["tenant_id"],body["business_id"],body["op"]
+    req=owner_booking_coordinates("bookings@v1",body)
+    tz=business_timezone(store,tenant_id=tenant,business_id=business)
+    if not owner_request_timezone_matches(req,tz): raise ValueError("booking_timezone_changed")
+    def facts(kind): return [p for _,p in flow_rows(store,tenant_id=tenant,business_id=business,event_type=kind,strict=True)]
+    rows=facts("bookings@v1");slots=bk.replay(rows)
+    offers={o.offering_id:o for o in catalog.booking_offerings(catalog.replay(facts("business_admin@v1")))}
+    if op=="add_slot":
+        offer=offers.get(req["offering_id"])
+        if offer is None or offer.title!=req["offering_title"]: raise ValueError("booking_offering_changed")
+        change=bk.parse_slot(f'{_local_time(req["local_start"],tz)} {req["duration_min"]} {offer.title}',now_ms=now_ms,tz=tz)
+        if change["slot_id"] in slots: raise ValueError("booking_slot_exists")
+        return {**change,"offering_id":offer.offering_id,"owner_request":req}
+    slot=slots.get(req["slot"]["id"])
+    if not slot or slot.status!="open" or slot.starts_at_ms<=now_ms or not req["slot"]["web_editable"] or booking_slot_view(slot,rows)!=req["slot"]:
+        raise ValueError("booking_slot_changed")
+    if op!="close_slot" and req["slot"]["offering_id"] and req["slot"]["offering_id"] not in offers:
+        raise ValueError("booking_offering_changed")
+    change=(cancel_slot(slots,slot.slot_id) if op=="close_slot" else bk.edit(slot,str(req["duration_min"]),slots=slots) if op=="edit_slot" else bk.reschedule(slot,_local_time(req["local_start"],tz),now_ms=now_ms,tz=tz,slots=slots))
+    return {**change,"owner_open_guard":req["slot"],"owner_request":req}
+
+
+def owner_booking_receipt(store,tenant,business,actor,body,decision,correlation):
+    from application.business_flows.projection import exact_owner_transition
+    from contracts.action_budget import owner_booking_coordinates
+    current,facts,receipt=exact_owner_transition(store,tenant,business,actor,owner_booking_coordinates("bookings@v1",body),decision,correlation,event_type="bookings@v1",source="owner.booking_web",key="slot_id",replay=bk.replay)
+    return {"slot":booking_slot_view(current,facts),"receipt_id":receipt}
+
+
+def verify_owner_booking(store,tenant,business,actor,body,details,*,decision=None,correlation=None):
+    from application.business_flows.projection import current_owner_transition_receipt
+    return current_owner_transition_receipt(store,tenant,business,actor,body,details,event_type="bookings@v1",result_key="booking_result",read_receipt=owner_booking_receipt,decision=decision,correlation=correlation)
+
+
 
 __all__ = [
     "CANON_OWNER_BOOKING_JOURNEY", "cancel_slot", "connect_storefront_customer", "is_storefront_staff",

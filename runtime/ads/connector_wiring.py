@@ -201,7 +201,7 @@ async def complete_yandex_direct_oauth(
     env: Mapping[str, str] | None = None,
     context: tuple[str, ...],
     oauth_store: Any,
-    business_id: str,
+    business_id: str, authorize=None,
 ) -> dict[str, Any]:
     """Consume the exact issued attempt before provider exchange; on failure start a new authorization."""
     e = env if env is not None else os.environ
@@ -212,6 +212,8 @@ async def complete_yandex_direct_oauth(
     token_key = direct_connection_key(business_id=business_id, account_id=account_id)
     key = _oauth_key(tenant_id, state, context, redirect_uri, e)
     _claim_oauth_state(store=oauth_store, key=key, now=datetime.now(UTC), reason="exchange_claimed")
+    if authorize is not None and not authorize():
+        raise PermissionError("business_owner_revoked")
     cfg = OAuthClientConfig(token_url=YANDEX_TOKEN_URL, client_id=e["YANDEX_DIRECT_CLIENT_ID"],
                             client_secret=vault.get_secret(e["YANDEX_DIRECT_CLIENT_SECRET_REF"]))
     result = await YandexOAuthExchanger(http=http, cfg=cfg).exchange(code=code, redirect_uri=redirect_uri)
@@ -228,6 +230,8 @@ async def complete_yandex_direct_oauth(
         "refresh_token": result.refresh_token,
         "expires_at_iso": (datetime.now(UTC) + timedelta(seconds=result.expires_in)).isoformat() if result.expires_in is not None else None,
     }
+    if authorize is not None and not authorize():
+        raise PermissionError("business_owner_revoked")
     await token_store.put(tenant_id=tenant_id, platform=AdsPlatform.YANDEX_DIRECT,
                           account_id=token_key, token=token)
     result = {"platform": "yandex_direct", "account_id": account_id, "connected": True}
@@ -431,11 +435,12 @@ class DirectAdProviderTransport:
             if not per_connection_readiness_enabled():
                 raise PermissionError("direct_connection_business_scope_required")
             account = p["account_id"]
-            await self._exclusive_account(tenant_id, business_id, account)
-            proof = await self.transport_for(tenant_id=tenant_id, business_id=business_id).account_balance(account_id=account)
-            await self._exclusive_account(tenant_id, business_id, account)
+            version = await self.credential_version(tenant_id, business_id, account)
+            proof = await self.transport_for(tenant_id=tenant_id, business_id=business_id).account_balance(account_id=account, credential_version=version)
+            if version != await self.credential_version(tenant_id, business_id, account):
+                raise PermissionError("direct_connection_changed")
             return {"ok": True, "status": "verified", "provider": "yandex_direct", "tenant_id": tenant_id,
-                    "business_id": business_id, "observed_at": datetime.now(UTC).isoformat(), **proof}
+                    "business_id": business_id, "observed_at": datetime.now(UTC).isoformat(), "credential_version":version, **proof}
         if action == "read_account_currency":
             if not per_connection_readiness_enabled():
                 raise PermissionError("direct_account_currency_disabled")
@@ -477,22 +482,26 @@ class DirectAdProviderTransport:
             accounts = [str(p["account_id"])] if p.get("account_id") else await self.business_accounts(tenant_id=tenant_id, business_id=business_id)
             if not accounts:
                 raise PermissionError("direct_connection_missing")
-            rows, currencies = [], {}
+            rows, currencies, versions = [], {}, {}
             for acc in accounts:
-                try:
-                    _, _, currencies[acc], _ = await self._account_currency(tenant_id, business_id, acc)
-                except (ValueError, PermissionError, RuntimeError, OSError):
-                    currencies[acc] = None
+                _, _, currencies[acc], versions[acc] = await self._account_currency(tenant_id,business_id,acc,exact=True)
                 for c in await self.read.list_campaigns(tenant_id=tenant_id, platform=AdsPlatform.YANDEX_DIRECT,
                                                         account_id=direct_connection_key(business_id=business_id, account_id=acc)):
                     rows.append({"campaign_id": c.ref.object_id, "name": c.name, "state": str(c.raw.get("State") or ""),
                                  "status": str(c.raw.get("Status") or ""), "account_id": acc})
-            return {"ok": True, "status": "done", "campaigns": rows, "account_currencies": currencies,
+            for acc,version in versions.items():
+                if version!=await self.credential_version(tenant_id,business_id,acc):
+                    raise PermissionError("direct_connection_changed")
+            return {"ok": True, "status": "done", "campaigns": rows, "account_currencies": currencies, "credential_versions":versions,
                     "currency_observed_at": datetime.now(UTC).isoformat()}
         if action == "list_ad_groups":
-            groups = await self.read.list_ad_groups(tenant_id=tenant_id, platform=AdsPlatform.YANDEX_DIRECT, campaign_id=int(p["campaign_id"]),
-                                                    account_id=direct_connection_key(business_id=business_id, account_id=str(p["account_id"])))
-            return {"ok": True, "status": "done", "ad_groups": groups}
+            account, campaign = str(p["account_id"]),int(p["campaign_id"])
+            version=await self.credential_version(tenant_id,business_id,account)
+            groups = await self.read.list_ad_groups(tenant_id=tenant_id, platform=AdsPlatform.YANDEX_DIRECT, campaign_id=campaign,
+                                                    account_id=direct_connection_key(business_id=business_id, account_id=account))
+            if version!=await self.credential_version(tenant_id,business_id,account):
+                raise PermissionError("direct_connection_changed")
+            return {"ok": True, "status": "done", "ad_groups": groups, "credential_versions":{account:version}, "observed_at":datetime.now(UTC).isoformat()}
         if action == "upload_image":
             import base64
 

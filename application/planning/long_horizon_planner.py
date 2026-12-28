@@ -7,16 +7,10 @@ from typing import Any
 from application.planning.strategy_memory import StrategyMemoryService
 from execution.goal_decomposition_engine import GoalDecompositionEngine
 from execution.goal_family_classifier import GoalFamilyClassifier
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_LONG_HORIZON_PLANNER = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 @dataclass(frozen=True)

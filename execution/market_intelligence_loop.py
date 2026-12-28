@@ -130,6 +130,7 @@ class MarketIntelligenceLoop:
                 result['business_id'] = str(scoped.metadata.get('business_id') or '').strip() or 'unknown'
                 if scoped.provider == 'github_open_products':
                     result['query'] = scoped.query
+                    result['observation_id'] = idempotency_key
 
                 pre_dedup = [self.normalizer.normalize_record(item) for item in list(result.get('records') or []) if isinstance(item, Mapping)]
                 normalized_records = self.deduplicator.deduplicate(pre_dedup)

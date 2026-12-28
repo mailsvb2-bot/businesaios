@@ -164,6 +164,7 @@ def register_public_api_routes(
     # perimeter/owner-session routes also support minimal containers.
     store_accessor = getattr(dependency_container, "canonical_business_event_store", None)
     canonical_store = store_accessor() if callable(store_accessor) else None
+    direct_resolver = getattr(getattr(dependency_container, "authenticated_decision_command_binding", None), "direct_transport", None)
     qualification_guard = None
     register_public_core_routes(
         router=router,
@@ -175,7 +176,8 @@ def register_public_api_routes(
         governance_advanced_handlers=governance_advanced_handlers,
         enforce_public_security=enforce_public_security,
         owner_action_draft_projector=owner_action_draft_projector, auth_bundle=auth_bundle,
-        owner_event_store=canonical_store,
+        owner_event_store=canonical_store, direct_resolver=direct_resolver,
+        crm_replay_guard=getattr(getattr(dependency_container,"authenticated_decision_command_binding",None),"verify_crm_readback",None),
         qualification_draft_guard=lambda tenant, business, payload: bool(qualification_guard and qualification_guard(tenant, business, payload)),
     )
     if dependency_container is not None:
@@ -318,7 +320,7 @@ def register_public_api_routes(
                 event_landing_registry=event_landing_registry,
             )
         register_business_workspace_acquisition_routes(router=router, auth_bundle=auth_bundle, event_store=event_store,
-            evidence_store=getattr(dependency_container, "canonical_evidence_store", lambda: None)())
+            evidence_store=getattr(dependency_container, "canonical_evidence_store", lambda: None)(), direct_resolver=direct_resolver)
         if event_store is not None:
             from adapters.api.fastapi.business_workspace_publication_routes import register_publication_calendar
 

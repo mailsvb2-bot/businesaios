@@ -1,19 +1,11 @@
 from __future__ import annotations
 
-from typing import Any
 from collections.abc import Mapping
+from typing import Any
 
 from execution.goal_strategy_support import GoalStrategySupportBuilder
 
-
 CANON_MULTI_GOAL_POLICY = True
-
-
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
 
 
 class MultiGoalPolicy:

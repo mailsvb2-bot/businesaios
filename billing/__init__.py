@@ -1,211 +1,136 @@
-from billing.billable_event import BillableEvent
-from billing.chargeback_orchestrator import ChargebackCase, ChargebackOrchestrator, InMemoryChargebackStore
-from billing.commercial_cycle_contract import (
-    BillingCycleWindow,
-    CommercialCollectionAttempt,
-    CommercialCollectionResult,
-    DunningAction,
-    InvoiceLifecycleStatus,
-    ReconciliationDrift,
-    SpendGuardVerdict,
-    SubscriptionCommercialEnvelope,
-    SubscriptionLifecycleStatus,
-    next_cycle_window,
-)
-from billing.connector_usage_meter import ConnectorUsageMeter, ConnectorUsageRecord
-from billing.credit_balance import CreditBalance, InMemoryCreditBalanceStore
-from billing.dispute_orchestrator import (
-    DisputeCase,
-    DisputeOrchestrator,
-    DisputeStoreContract,
-    InMemoryDisputeStore,
-    SqliteDisputeStore,
-)
-from billing.dispute_policy import DisputeClassification, DisputePolicy
-from billing.dunning_orchestrator import DunningOrchestrator, InMemoryDunningScheduleStore
-from billing.dunning_policy import DunningPolicy
-from billing.invoice_builder import InvoiceBuilder
-from billing.invoice_event_mapper import InvoiceEventMapper, InvoiceLineItem
-from billing.invoice_lifecycle import CommercialInvoiceEnvelope, InvoiceLifecycleService
-from billing.invoice_registry import InvoiceRegistry
-from billing.ledger_event import LedgerEntry, LedgerPosting
-from billing.ledger_store import InMemoryLedgerStore, LedgerStoreContract
-from billing.lineage import derive_lineage_metadata, invoice_lineage_root
-from billing.monetization_adapter import BillingMonetizationAdapter
-from billing.outcome_tariff import OutcomeTariff
-from billing.payment_collection import InMemoryCollectionResultStore, PaymentCollectionOrchestrator
-from billing.payment_provider_adapter import RoutingPaymentProviderAdapter
-from billing.payment_provider_capability import PaymentProviderCapabilities
-from billing.payment_provider_contract import (
-    PaymentCheckoutRequest,
-    PaymentCheckoutSession,
-    PaymentCustomerProfile,
-    PaymentProviderContract,
-)
-from billing.payment_provider_health_registry import PaymentProviderHealthRegistry, ProviderHealthStatus
-from billing.payment_provider_registry import PaymentProviderRegistration, PaymentProviderRegistry
-from billing.payment_provider_router import PaymentProviderRouter, PaymentProviderSelection
-from billing.plan_change_policy import PlanChangePolicy, PlanChangeQuote
-from billing.plan_contract import (
-    BillingMeterKey,
-    BillingPlanBinding,
-    BillingPlanSpec,
-    PlanQuotaLimit,
-    PlanRateCardItem,
-)
-from billing.quota_enforcement import QuotaEnforcementDecision, QuotaEnforcer
-from billing.quota_policy import EffectiveQuotaPolicy, QuotaPolicyResolver
-from billing.reconciliation_service import BillingReconciliationService, ReconciliationReport
-from billing.recovery_store import (
-    ChargebackStoreContract,
-    RefundStoreContract,
-    SqliteChargebackStore,
-    SqliteRefundStore,
-)
-from billing.refund_orchestrator import InMemoryRefundStore, RefundOrchestrator, RefundRequest, RefundResult
-from billing.revenue_os_bridge import BillingRevenueOSBridge
-from billing.scheduler import (
-    BillingJobLeaseStoreContract,
-    BillingJobRun,
-    BillingJobRunStoreContract,
-    DunningRetryJob,
-    InMemoryBillingJobLeaseStore,
-    InMemoryBillingJobRunStore,
-    InvoiceIssueJob,
-    ReconciliationJob,
-    RenewalJob,
-    SqliteBillingJobLeaseStore,
-    SqliteBillingJobRunStore,
-    create_job_lease,
-)
-from billing.settlement_engine import SettlementEngine
-from billing.spend_guard import SpendGuard, SpendLimitPolicy
-from billing.sqlite_store import SqliteCollectionResultStore, SqliteLedgerStore
-from billing.subscription_lifecycle import SubscriptionLifecycleService
-from billing.tax_policy_bridge import BillingTaxCountryPolicy, BillingTaxPolicyBridge, BillingTaxPolicyRegistry
-from billing.tenant_plan_store import InMemoryTenantPlanStore, TenantPlanStoreContract
-from billing.usage_meter import InMemoryUsageMeter, UsageMeterContract, UsageRecord
-from billing.usage_rollup import UsageRollup, UsageRollupBuilder
+"""Public Billing façade; canonical owners are loaded only when requested.
 
-__all__ = [
-    'BillingQueueDispatchResult',
-    'BillingQueueDispatcherContract',
-    'BillingQueueJobSpec',
-    'CANON_BILLING_QUEUE_BRIDGE',
-    'build_billing_job_request',
-    'dispatch_billing_job',
-    'BillingCycleWindow',
-    'BillingMeterKey',
-    'BillingMonetizationAdapter',
-    'BillingPlanBinding',
-    'BillingPlanSpec',
-    'BillingReconciliationService',
-    'BillingRevenueOSBridge',
-    'RenewalJob',
-    'BillingJobLeaseStoreContract',
-    'InMemoryBillingJobLeaseStore',
-    'SqliteBillingJobLeaseStore',
-    'create_job_lease',
-    'ReconciliationJob',
-    'InvoiceIssueJob',
-    'InMemoryBillingJobRunStore',
-    'DunningRetryJob',
-    'BillingJobRun',
-    'SqliteBillingJobRunStore',
-    'BillingJobRunStoreContract',
-    'BillingTaxCountryPolicy',
-    'BillingTaxPolicyBridge',
-    'BillingTaxPolicyRegistry',
-    'BillableEvent',
-    'CommercialCollectionAttempt',
-    'CommercialCollectionResult',
-    'CommercialInvoiceEnvelope',
-    'ConnectorUsageMeter',
-    'ConnectorUsageRecord',
-    'ChargebackCase',
-    'ChargebackOrchestrator',
-    'CreditBalance',
-    'SqliteRefundStore',
-    'SqliteChargebackStore',
-    'RefundStoreContract',
-    'ChargebackStoreContract',
-    'DisputeClassification',
-    'DisputePolicy',
-    'DisputeCase',
-    'DisputeOrchestrator',
-    'DisputeStoreContract',
-    'InMemoryDisputeStore',
-    'SqliteDisputeStore',
-    'DunningAction',
-    'DunningOrchestrator',
-    'DunningPolicy',
-    'EffectiveQuotaPolicy',
-    'InMemoryCollectionResultStore',
-    'InMemoryChargebackStore',
-    'InMemoryCreditBalanceStore',
-    'InMemoryDunningScheduleStore',
-    'InMemoryLedgerStore',
-    'InMemoryTenantPlanStore',
-    'InMemoryUsageMeter',
-    'InvoiceBuilder',
-    'InvoiceEventMapper',
-    'InvoiceLifecycleService',
-    'InvoiceRegistry',
-    'InvoiceLifecycleStatus',
-    'InvoiceLineItem',
-    'LedgerEntry',
-    'LedgerPosting',
-    'LedgerStoreContract',
-    'OutcomeTariff',
-    'PaymentCollectionOrchestrator',
-    'PaymentCheckoutRequest', 'PaymentCheckoutSession', 'PaymentCustomerProfile',
-    'PaymentProviderHealthRegistry',
-    'PaymentProviderRegistration',
-    'PaymentProviderRegistry',
-    'PaymentProviderRouter',
-    'PaymentProviderSelection',
-    'PaymentProviderContract',
-    'PaymentProviderCapabilities',
-    'RoutingPaymentProviderAdapter',
-    'PlanChangePolicy',
-    'PlanChangeQuote',
-    'PlanQuotaLimit',
-    'PlanRateCardItem',
-    'QuotaEnforcementDecision',
-    'QuotaEnforcer',
-    'QuotaPolicyResolver',
-    'ReconciliationDrift',
-    'ReconciliationReport',
-    'SettlementEngine',
-    'SqliteCollectionResultStore',
-    'SqliteLedgerStore',
-    'SpendGuard',
-    'SpendGuardVerdict',
-    'SpendLimitPolicy',
-    'SubscriptionCommercialEnvelope',
-    'SubscriptionLifecycleService',
-    'SubscriptionLifecycleStatus',
-    'TenantPlanStoreContract',
-    'UsageMeterContract',
-    'ProviderHealthStatus',
-    'RefundOrchestrator',
-    'RefundRequest',
-    'RefundResult',
-    'InMemoryRefundStore',
-    'UsageRecord',
-    'UsageRollup',
-    'UsageRollupBuilder',
-    'derive_lineage_metadata',
-    'invoice_lineage_root',
-    'next_cycle_window',
-]
+Importing a Billing submodule must not eagerly initialise unrelated runtime
+stores that themselves depend on Billing's contracts.
+"""
+from importlib import import_module
+
+_EXPORT_OWNERS = {
+    'BillingQueueDispatchResult': 'billing.scheduler.queue_bridge',
+    'BillingQueueDispatcherContract': 'billing.scheduler.queue_bridge',
+    'BillingQueueJobSpec': 'billing.scheduler.queue_bridge',
+    'CANON_BILLING_QUEUE_BRIDGE': 'billing.scheduler.queue_bridge',
+    'build_billing_job_request': 'billing.scheduler.queue_bridge',
+    'dispatch_billing_job': 'billing.scheduler.queue_bridge',
+    'BillingCycleWindow': 'billing.commercial_cycle_contract',
+    'BillingMeterKey': 'billing.plan_contract',
+    'BillingMonetizationAdapter': 'billing.monetization_adapter',
+    'BillingPlanBinding': 'billing.plan_contract',
+    'BillingPlanSpec': 'billing.plan_contract',
+    'BillingReconciliationService': 'billing.reconciliation_service',
+    'BillingRevenueOSBridge': 'billing.revenue_os_bridge',
+    'RenewalJob': 'billing.scheduler',
+    'BillingJobLeaseStoreContract': 'billing.scheduler',
+    'InMemoryBillingJobLeaseStore': 'billing.scheduler',
+    'SqliteBillingJobLeaseStore': 'billing.scheduler',
+    'create_job_lease': 'billing.scheduler',
+    'ReconciliationJob': 'billing.scheduler',
+    'InvoiceIssueJob': 'billing.scheduler',
+    'InMemoryBillingJobRunStore': 'billing.scheduler',
+    'DunningRetryJob': 'billing.scheduler',
+    'BillingJobRun': 'billing.scheduler',
+    'SqliteBillingJobRunStore': 'billing.scheduler',
+    'BillingJobRunStoreContract': 'billing.scheduler',
+    'BillingTaxCountryPolicy': 'billing.tax_policy_bridge',
+    'BillingTaxPolicyBridge': 'billing.tax_policy_bridge',
+    'BillingTaxPolicyRegistry': 'billing.tax_policy_bridge',
+    'BillableEvent': 'billing.billable_event',
+    'CommercialCollectionAttempt': 'billing.commercial_cycle_contract',
+    'CommercialCollectionResult': 'billing.commercial_cycle_contract',
+    'CommercialInvoiceEnvelope': 'billing.invoice_lifecycle',
+    'ConnectorUsageMeter': 'billing.connector_usage_meter',
+    'ConnectorUsageRecord': 'billing.connector_usage_meter',
+    'ChargebackCase': 'billing.chargeback_orchestrator',
+    'ChargebackOrchestrator': 'billing.chargeback_orchestrator',
+    'CreditBalance': 'billing.credit_balance',
+    'SqliteRefundStore': 'billing.recovery_store',
+    'SqliteChargebackStore': 'billing.recovery_store',
+    'RefundStoreContract': 'billing.recovery_store',
+    'ChargebackStoreContract': 'billing.recovery_store',
+    'DisputeClassification': 'billing.dispute_policy',
+    'DisputePolicy': 'billing.dispute_policy',
+    'DisputeCase': 'billing.dispute_orchestrator',
+    'DisputeOrchestrator': 'billing.dispute_orchestrator',
+    'DisputeStoreContract': 'billing.dispute_orchestrator',
+    'InMemoryDisputeStore': 'billing.dispute_orchestrator',
+    'SqliteDisputeStore': 'billing.dispute_orchestrator',
+    'DunningAction': 'billing.commercial_cycle_contract',
+    'DunningOrchestrator': 'billing.dunning_orchestrator',
+    'DunningPolicy': 'billing.dunning_policy',
+    'EffectiveQuotaPolicy': 'billing.quota_policy',
+    'InMemoryCollectionResultStore': 'billing.payment_collection',
+    'InMemoryChargebackStore': 'billing.chargeback_orchestrator',
+    'InMemoryCreditBalanceStore': 'billing.credit_balance',
+    'InMemoryDunningScheduleStore': 'billing.dunning_orchestrator',
+    'InMemoryLedgerStore': 'billing.ledger_store',
+    'InMemoryTenantPlanStore': 'billing.tenant_plan_store',
+    'InMemoryUsageMeter': 'billing.usage_meter',
+    'InvoiceBuilder': 'billing.invoice_builder',
+    'InvoiceEventMapper': 'billing.invoice_event_mapper',
+    'InvoiceLifecycleService': 'billing.invoice_lifecycle',
+    'InvoiceRegistry': 'billing.invoice_registry',
+    'InvoiceLifecycleStatus': 'billing.commercial_cycle_contract',
+    'InvoiceLineItem': 'billing.invoice_event_mapper',
+    'LedgerEntry': 'billing.ledger_event',
+    'LedgerPosting': 'billing.ledger_event',
+    'LedgerStoreContract': 'billing.ledger_store',
+    'OutcomeTariff': 'billing.outcome_tariff',
+    'PaymentCollectionOrchestrator': 'billing.payment_collection',
+    'PaymentCheckoutRequest': 'billing.payment_provider_contract',
+    'PaymentCheckoutSession': 'billing.payment_provider_contract',
+    'PaymentCustomerProfile': 'billing.payment_provider_contract',
+    'PaymentProviderHealthRegistry': 'billing.payment_provider_health_registry',
+    'PaymentProviderRegistration': 'billing.payment_provider_registry',
+    'PaymentProviderRegistry': 'billing.payment_provider_registry',
+    'PaymentProviderRouter': 'billing.payment_provider_router',
+    'PaymentProviderSelection': 'billing.payment_provider_router',
+    'PaymentProviderContract': 'billing.payment_provider_contract',
+    'PaymentProviderCapabilities': 'billing.payment_provider_capability',
+    'RoutingPaymentProviderAdapter': 'billing.payment_provider_adapter',
+    'PlanChangePolicy': 'billing.plan_change_policy',
+    'PlanChangeQuote': 'billing.plan_change_policy',
+    'PlanQuotaLimit': 'billing.plan_contract',
+    'PlanRateCardItem': 'billing.plan_contract',
+    'QuotaEnforcementDecision': 'billing.quota_enforcement',
+    'QuotaEnforcer': 'billing.quota_enforcement',
+    'QuotaPolicyResolver': 'billing.quota_policy',
+    'ReconciliationDrift': 'billing.commercial_cycle_contract',
+    'ReconciliationReport': 'billing.reconciliation_service',
+    'SettlementEngine': 'billing.settlement_engine',
+    'SqliteCollectionResultStore': 'billing.sqlite_store',
+    'SqliteLedgerStore': 'billing.sqlite_store',
+    'SpendGuard': 'billing.spend_guard',
+    'SpendGuardVerdict': 'billing.commercial_cycle_contract',
+    'SpendLimitPolicy': 'billing.spend_guard',
+    'SubscriptionCommercialEnvelope': 'billing.commercial_cycle_contract',
+    'SubscriptionLifecycleService': 'billing.subscription_lifecycle',
+    'SubscriptionLifecycleStatus': 'billing.commercial_cycle_contract',
+    'TenantPlanStoreContract': 'billing.tenant_plan_store',
+    'UsageMeterContract': 'billing.usage_meter',
+    'ProviderHealthStatus': 'billing.payment_provider_health_registry',
+    'RefundOrchestrator': 'billing.refund_orchestrator',
+    'RefundRequest': 'billing.refund_orchestrator',
+    'RefundResult': 'billing.refund_orchestrator',
+    'InMemoryRefundStore': 'billing.refund_orchestrator',
+    'UsageRecord': 'billing.usage_meter',
+    'UsageRollup': 'billing.usage_rollup',
+    'UsageRollupBuilder': 'billing.usage_rollup',
+    'derive_lineage_metadata': 'billing.lineage',
+    'invoice_lineage_root': 'billing.lineage',
+    'next_cycle_window': 'billing.commercial_cycle_contract',
+}
+
+__all__ = list(_EXPORT_OWNERS)
 
 
-from billing.scheduler.queue_bridge import (
-    CANON_BILLING_QUEUE_BRIDGE,
-    BillingQueueDispatcherContract,
-    BillingQueueDispatchResult,
-    BillingQueueJobSpec,
-    build_billing_job_request,
-    dispatch_billing_job,
-)
+def __getattr__(name: str):
+    module = _EXPORT_OWNERS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(module), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))

@@ -25,7 +25,7 @@ from application.business_flows import admin as ad
 from application.business_flows import followup_execution
 from application.business_flows import sales as sl
 from application.business_flows import sales_ai as sa
-from application.business_flows.sales_ai_execution import draft_reply
+from application.business_flows.sales_ai_execution import draft_reply, draft_source_web
 from application.organization.registry import active_businesses
 from core.admin import roles_read_model as rr
 from core.telemetry.trace_utils import now_ms as _now_ms
@@ -44,7 +44,6 @@ from runtime.handlers.delivery_contract import delivery_kwargs
 
 # Backward-compatible import; the only implementation is native_channels.messenger_connections.
 _messenger_connections = nc.messenger_connections
-
 
 def send_tracked(body, effects, env, *, text: str, event_type: str | None, event_payload: dict[str, Any] | None, ok: bool = True,
     reason: str = "", to_user_id: str | None = None, reply_markup: dict[str, Any] | None = None,
@@ -78,10 +77,13 @@ def send_tracked(body, effects, env, *, text: str, event_type: str | None, event
     for kind in ("_program_customer_reply", "_event_participant_room"):
         if body.get(kind):
             tracked = {**(tracked or {}), kind: body[kind]}
+    if native_booking and (private := bk._private_booking_identity(str(body.get("_booking_customer_key") or ""))) and not body.get("_booking_notice") and not (tracked and tracked.get("step")=="reminder_sent"):
+        tracked={**(tracked or {}),"_program_customer_reply":{"customer_id":private[3],"account":private[1]}}
     if native_booking and body.get("_booking_notice"):
         tracked["_provider_booking_notice"] = body["_booking_notice"]
-    if tracked and tracked.get("step") == "reminder_sent" and body.get("channel") in {"vk", "max"}:
+    if tracked and tracked.get("step") == "reminder_sent" and native_booking:
         tracked["_provider_booking_reminder"] = {key: tracked[key] for key in ("slot_id", "customer_id", "minutes", "revision")}
+    text, reply_markup = bk.private_booking_plain_reply(body, text, reply_markup)
     delivery = effects.send_message(
         decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
         tenant_id=tenant_id, user_id=user_id, text=text,
@@ -110,6 +112,8 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     tenant_id, user_id = required_str(body, "tenant_id"), required_str(body, "user_id")
     op, arg, now = str(body.get("op") or "list"), str(body.get("arg") or "").strip(), now_ms or _now_ms()
     channel = str(body.get("channel") or "telegram")
+    if channel=="web":
+        return catalog_ops.owner_web_booking(body,effects,env,event_store,now)
     if op in {"referral_open", "referral_book"}:
         return partner_ops.partner_referral_landing(body, effects, env, event_store, op, arg, now,
             booking_reply=catalog_ops.booking_reply,
@@ -121,6 +125,8 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
                 raise ValueError("program_private_identity_unverified")
             body.update(_booking_native=True, channel_policy=None)
             customer_id = user_id  # only the CRM's active identity owner can resolve the actual customer
+        elif channel in PRIVATE_CUSTOMER_REPLY_RECIPIENTS and op in {"list","book","mine","cancel","home"}:
+            customer_id = catalog_ops.private_booking_customer(event_store, body, tenant_id, user_id, channel, current_execution_business_id)
         else:
             customer_id = user_id if op == "channel_verify" and channel == "telegram" else bk.booking_customer_key(user_id, channel, str(body.get("provider_account_id") or ""))
         if channel != "telegram":
@@ -142,7 +148,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     raw = flow_payloads(event_store, tenant_id=tenant_id, event_type="bookings@v1")
     facts = bookings_facts(raw, business_id=str(body.get("business_id") or ""), strict_scope=bool(body.get("business_id")))  # selected business never mixes legacy or foreign bookings
     slots = bk.replay(facts)
-    blocked = bk.inactive_imported_booking_routes(facts, event_store, tenant_id, str(body.get("business_id") or ""), now) if any(p.get("step") == "booking_customer_linked" for p in facts) else set()
+    blocked = bk.inactive_imported_booking_routes(facts, event_store, tenant_id, str(body.get("business_id") or ""), now) if any(p.get("step")=="booking_customer_linked" for p in facts) or any(s.customer_id.startswith("private:") for s in slots.values()) else set()
     deliverable = {sid: slot for sid, slot in slots.items() if sid not in blocked}
     if op in {"dispatch", "attention"} or channel != "telegram":
         facts = catalog_ops.reconcile_native_reminders(body, effects, env, deliverable, facts, now, None if op in {"dispatch", "attention"} else customer_id)
@@ -171,6 +177,8 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     from core.ux.unified_messenger_menu import customer_booking_home, customer_booking_menu
     menu = customer_booking_menu()
     ref = partial(bk.selection_ref, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""), customer_id=customer_id)
+    if body.get("_booking_plain") and op in {"book","cancel"} and not arg.startswith(("pick:","preview:")):
+        return done("Откройте актуальный список и отправьте код нужной записи.",markup=menu)
     chosen, early = catalog_ops.booking_choice(op, arg, open_slots, mine, ref=ref, menu=menu, done=done, tz=tz)
     if early is not None:
         return early
@@ -199,7 +207,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
             raw_page = arg.removeprefix("page:") if arg.startswith("page:") else "0"
             if not raw_page.isascii() or not raw_page.isdigit() or len(raw_page) > 6:
                 return done("Эта страница устарела.", markup=menu)
-            text, markup = catalog_ops.booking_page(rows, int(raw_page), mine=op == "mine", tz=tz, ref=ref)
+            text, markup = catalog_ops.booking_page(rows, int(raw_page), mine=op == "mine", tz=tz, ref=ref, plain=bool(body.get("_booking_plain")))
     except ValueError as exc:
         return done(f"📅 Не получилось: {bk.booking_error(exc)}")
     due = [d for d in bk.due_reminders(deliverable, now_ms=now, sent=bk.sent_reminders(facts)) if d[0].customer_id == customer_id]
@@ -207,16 +215,16 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
         slot, minutes, label = due[0]
         text = f"⏰ Напоминание ({label}): {bk.fmt(slot, tz)}\n\n" + text
         change = {"step": "reminder_sent", "slot_id": slot.slot_id, "customer_id": slot.customer_id, "minutes": minutes, "revision": slot.revision}
-    return done(text, change, markup)
+    return done(text.replace("/book N","bk:list:0").replace("/cancel_booking N","bk:mine:0") if body.get("_booking_plain") else text, change, markup)
 
 
 def _participant_send(body, effects, env, text, customer_id, *, event_type=None, event_payload=None, notice=None):
     route = bk.booking_native_route(customer_id)
     if route and not (projection.bookings_business_scope_required() and body.get("business_id")):
         return {"ok": False, "reason": "booking_native_scope_required"}
-    if not route and customer_id.startswith(("vk:", "max:", "cp:")):
+    if not route and customer_id.startswith(("vk:", "max:", "cp:", "private:")):
         return {"ok": False, "reason": "booking_recipient_unverified"}
-    body = {**body, "callback_query_id": None, "channel_policy": None, "_booking_notice": notice,
+    body = {**body, "callback_query_id": None, "channel_policy": None, "_booking_notice": notice, "_booking_plain":False,"_booking_customer_key":customer_id,
         **({"channel": route[0], "provider_account_id": route[1], "_booking_native": True} if route else {})}
     return send_tracked(body, effects, env, text=text, event_type=event_type, event_payload=event_payload, to_user_id=route[2] if route else customer_id)
 
@@ -431,6 +439,9 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
     body = require_mapping(payload or {})
     tenant_id = required_str(body, "tenant_id")
     op, arg = str(body.get("op") or "summary"), str(body.get("arg") or "").strip()
+    if op.startswith("post_") and body.get("channel")=="web":
+        from runtime.handler_impl.domains.business_catalog_ops import owner_web_publication
+        return owner_web_publication(body,effects,env,event_store,now_ms or _now_ms())
     if op == "account_review":
         text, ok = admin_ops.native_account_review(event_store, tenant_id=tenant_id, actor_id=required_str(body, "user_id"), arg=arg,
                                                bound_business_id=current_execution_business_id())
@@ -440,7 +451,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
 
     done = partial(_flow_send, "business_admin@v1", body, effects, env)
 
-    if op in admin_ops.AD_BUDGET_OPS:
+    if op in admin_ops.AD_BUDGET_OPS or op=="ad_targets" and body.get("channel")=="web":
         return admin_ops.advertising_budget_op(body, effects, env, event_store, tenant_id, op, arg, done)
     if op in {"pay", "refund", "price", "customer_archive", "audit"}:
         scope = _owner_view_scope(body, event_store, tenant_id, {"customer_archive": "customers", "audit": "business_manage"}.get(op, "payments"), explicit=op in {"pay", "refund", "price"})
@@ -646,6 +657,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
             if scope and arg and op != "post_add" and not arg.startswith("pub_") and not (op == "posts" and arg.startswith("page:")):
                 return done("Укажите код публикации из /posts, не порядковый номер.")
             try:
+                admin_facts=pb.facts(event_store,tenant_id,scope)
                 text, change, markup = pb.handle(op, arg, admin_facts, business_id=scope, now_ms=now_ms or _now_ms(),
                                                  tz=business_timezone(event_store, tenant_id=tenant_id, business_id=scope))
                 if change:
@@ -655,8 +667,7 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
                     receipt = effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
                         user_id=required_str(body, "user_id"), event_type="business_admin@v1",
                         payload={**change, "tenant_id": tenant_id, "user_id": body["user_id"]})
-                    actual = pb.replay([p for p in flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1")
-                                        if str(p.get("business_id") or "") == scope])
+                    actual = pb.replay(pb.facts(event_store,tenant_id,scope))
                     if not (receipt or {}).get("ok") or actual.get(change["pub_id"]) != expected[change["pub_id"]]:
                         raise ValueError("Изменение не подтверждено. Обновите календарь.")
             except ValueError as exc:
@@ -675,6 +686,7 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
     """Warm-ups before booked events and opt-in sales follow-ups after them (event_series@v1)."""
     from application.business_flows import event_series as es
     from application.business_flows import event_wizard as wz
+    from application.business_flows import public_events as pe
     from application.business_flows.cockpit import markup as _markup
 
     body = require_mapping(payload or {})
@@ -694,15 +706,15 @@ def handle_event_series(payload, effects, env, *, event_store, now_ms: int | Non
                 "business_id": str(body.get("business_id") or "")})
         recorded = False
         # Registration, withdrawal and campaign stops are durable before acknowledgement.
-        if change and op in {"pub_register", "pub_revoke", "pub_cancel_yes", "pub_leave_yes", "pub_limits", "pub_session_set", "pub_session_remove", "pub_target", "spend_sync"}:
+        if change and (op in {"pub_register", "pub_allow", "pub_revoke", "pub_cancel_yes", "pub_leave_yes", "pub_limits", "pub_session_set", "pub_session_remove", "pub_target", "spend_sync"} or change.get("step") == "event_send_started"):
             saved = bool((record() or {}).get("ok"))
+            if saved and (op == "pub_allow" or change.get("step") == "event_send_started"):
+                saved = any(all(p.get(k) == v for k, v in change.items()) for p in es.expand(facts("event_series@v1")))
             if saved and op == "pub_register":
-                from application.business_flows import public_events as pe
                 reg = pe.replay(facts("event_series@v1")).registrations.get(change["registration_id"])
                 fields = ("registered_by", "event_id", "email_hash") if change["step"] == "pub_registration" else ("customer_id",)
                 saved = bool(reg and reg.status == "registered" and all(getattr(reg, key) == change[key] for key in fields))
             if saved and op in {"pub_session_set", "pub_session_remove", "pub_target"}:
-                from application.business_flows import public_events as pe
                 board = pe.replay(facts("event_series@v1"))
                 current = board.events.get(change["event_id"])
                 saved = bool(current and current.status == "published" and current.schedule_revision == change["base_revision"] + 1
@@ -833,6 +845,8 @@ def handle_sales_pipeline(payload, effects, env, *, event_store, now_ms: int | N
     op, arg, now = str(body.get("op") or "list"), str(body.get("arg") or "").strip(), now_ms or _now_ms()
     from application.lead.registry import CRM_LEAD_OPS
 
+    if op == "crm_ai_draft":
+        return draft_source_web(body, effects, env.decision, event_store=event_store, idempotency_path=lead_idempotency_path)
     if op in CRM_LEAD_OPS:
         return admin_ops._crm_lead_work(body, effects, env, event_store=event_store, lead_idempotency_path=lead_idempotency_path, op=op, arg=arg,
                               send=send_tracked)

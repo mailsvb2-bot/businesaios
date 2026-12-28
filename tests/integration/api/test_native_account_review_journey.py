@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from adapters.api.fastapi.auth_dependencies import AuthDependencyBundle, CompositeAuthPolicy
 from adapters.api.fastapi.business_workspace_provider_routes import register_business_workspace_provider_routes
+from application.organization.registry import OrganizationRegistry
 from core.actions.catalog import build_schema_registry
 from core.events.event_types import ACCOUNT_CONSOLIDATION_REVIEW
 from core.events.log import EventLog
@@ -19,6 +20,7 @@ from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
 from entrypoints.api.provider_admin_route_handlers import ProviderAdminRouteHandlers
 from entrypoints.api.security_owner_bundle import ApiSecurityOwnerBundle
 from governance.rbac_contract import RoleId
+from reliability.idempotency_store import InMemoryIdempotencyStore
 from runtime.entrypoints.telegram_longpoll import _world_state_from_update
 from runtime.execution.context import execution_business_scope
 from runtime.handler_impl.domains.business_flow_ops import handle_business_admin
@@ -72,7 +74,12 @@ def test_private_native_review_confirms_and_withdraws_same_http_owner_record(tmp
         return reply[-1]
 
     with SqliteEventStore(event_path) as events:
+        org=OrganizationRegistry(event_store=events,idempotency_store=InMemoryIdempotencyStore())
+        for business in ("a","elsewhere"):
+            org.create(tenant_id="t",business_id=business,organization_id=business,idempotency_key=business)
         log = EventLog(events, tenant="t")
+        for actor,business in (("owner","a"),("another","elsewhere")):
+            log.emit(event_type="admin_role_set",source="admin_state",user_id="test",payload={"target_user_id":actor,"role":"owner","enabled":True,"business_id":business})
         for actor, business in (("42","a"),("43","a"),("44","elsewhere")):
             log.emit(event_type="admin_role_set", source="admin_state", user_id="owner",
                 payload={"target_user_id":actor,"role":"operator","enabled":True,"business_id":business})
@@ -115,4 +122,13 @@ def test_private_native_review_confirms_and_withdraws_same_http_owner_record(tmp
         withdrawal = post("withdraw", key=participant, preview_fingerprint=fp).json()
         assert withdrawal["self_withdrawn"] and not withdrawal["self_confirmed"] and not withdrawal["review_valid"]
         assert not post("status").json()["both_accounts_confirmed"]
-        assert len(list(events.iter_events(tenant_id="t",event_type="admin_role_set"))) == 3
+        assert len(list(events.iter_events(tenant_id="t",event_type="admin_role_set"))) == 5
+        review_id="e"*32
+        assert post("request",**pair).status_code==200
+        assert "подтверждён" in native(events,"42",f"/accountreview {review_id} confirm {fp}")
+        log=EventLog(events,tenant="t")
+        log.emit(event_type="admin_role_set",source="admin_state",user_id="test",payload={"target_user_id":"owner","role":"owner","enabled":False,"business_id":"a"})
+        assert "недоступна" in native(events,"43",f"/accountreview {review_id} confirm {fp}")
+        log.emit(event_type="admin_role_set",source="admin_state",user_id="test",payload={"target_user_id":"owner","role":"owner","enabled":True,"business_id":"a"})
+        assert "недоступна" in native(events,"43",f"/accountreview {review_id} confirm {fp}")
+        assert not post("status").json()["both_accounts_confirmed"]

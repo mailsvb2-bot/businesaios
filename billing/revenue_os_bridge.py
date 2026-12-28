@@ -2,27 +2,24 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from decimal import Decimal
 from datetime import datetime
+from decimal import Decimal
 from math import isfinite
 from typing import Any
 
 from billing.commercial_cycle_contract import require_aware_datetime
 from billing.plan_contract import BillingPlanSpec
-from runtime.monetization import RevenuePaywallVariantInput
-from runtime.monetization import RevenuePlanInput
-from runtime.monetization import RevenuePricePointInput
-from runtime.monetization import RevenueSnapshotInput
+from runtime.monetization import (
+    RevenuePaywallVariantInput,
+    RevenuePlanInput,
+    RevenuePricePointInput,
+    RevenueSnapshotInput,
+)
+from shared.types import require_strict_text as _require_text
 
 CANON_BILLING_REVENUE_OS_BRIDGE = True
 
 _BILLING_DAYS = {"weekly": 7, "monthly": 30, "yearly": 365}
-
-
-def _require_text(name: str, value: Any) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} is required")
-    return value.strip()
 
 
 def _require_bool(name: str, value: Any) -> bool:

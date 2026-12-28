@@ -4,12 +4,9 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from registry.base_registry import BaseRegistry, RegistryBackend
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_CLIENT_OUTCOME_REGISTRY = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 class ClientOutcomeRegistry(BaseRegistry):

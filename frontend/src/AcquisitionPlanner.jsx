@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ACQUISITION_ADVANCED_FIELDS,
   ACQUISITION_DEFAULTS,
@@ -81,9 +81,13 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
     }
   }, [pending]);
   const [unavailable, setUnavailable] = useState(true);
+  const directLoadSequence=useRef(0);
   const reload = async () => {
+    const sequence=++directLoadSequence.current;
     setUnavailable(true); setView(null);
-    try { setView(await direct.load()); setUnavailable(false); } catch (reason) {
+    try { const fresh=await direct.load();if(sequence!==directLoadSequence.current)return;setView(fresh);setUnavailable(false); } catch (reason) {
+      if(sequence!==directLoadSequence.current)return;
+      const next={account_id:"",campaign_id:"",ad_group_id:""};setTarget(next);onSelect?.({target:next,creative});
       // Stand finding: say WHY (no executor transport registered for this business) instead of a bare "недоступен"
       // followed by a «Подключить кабинет» button that can only fail with an OAuth hint.
       setUnavailable(true);
@@ -93,14 +97,26 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
     }
   };
   useEffect(() => { if (DIRECT_CONNECTION_ENABLED && direct) reload(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const inventoryFresh=!!view?.currency_observed_at && fundingClock>=Date.parse(view.currency_observed_at) && fundingClock-Date.parse(view.currency_observed_at)<=300000;
+  useEffect(()=>{
+    if(!view || !target.campaign_id)return;
+    const campaign=inventoryFresh && (view.campaigns||[]).some(row=>row.account_id===target.account_id && row.campaign_id===target.campaign_id);
+    const group=(view.ad_groups?.[`${target.account_id}|${target.campaign_id}`]||[]).some(row=>row.ad_group_id===target.ad_group_id);
+    if(!campaign || target.ad_group_id && !group){
+      const next=campaign?{...target,ad_group_id:""}:{account_id:"",campaign_id:"",ad_group_id:""};
+      setTarget(next);onSelect?.({target:next,creative});
+    }
+  },[view,target,creative,onSelect,inventoryFresh]);
   if (!DIRECT_CONNECTION_ENABLED || !direct) return null;
   const run = async (op, arg, requestKey) => {
     if (unavailable || !view?.action) return;
     const key = requestKey || `direct-${view.action.business_id}-${crypto.randomUUID()}`;
-    const outcome = await onExecute({ action_type: view.action.action_type, payload: { tenant_id: view.action.tenant_id, user_id: view.action.actor_id,
-      business_id: view.action.business_id, channel: "web", op, arg } }, key);
-    setNote(outcome?.status === "accepted" ? "Запрос принят. Результат появится после выполнения; обновите данные кабинета." : String(outcome?.text || outcome?.reason || outcome?.status || ""));
-    await reload();
+    try {
+      const outcome = await onExecute({ action_type: view.action.action_type, payload: { tenant_id: view.action.tenant_id, user_id: view.action.actor_id,
+        business_id: view.action.business_id, channel: "web", op, arg } }, key);
+      setNote(outcome?.status === "accepted" ? "Запрос принят. Результат появится после выполнения; обновите данные кабинета." : String(outcome?.text || outcome?.reason || outcome?.status || ""));
+    } catch { setNote("Ответ не подтверждён. Данные кабинета перечитываются; повтор автоматически не выполняется."); }
+    finally { await reload(); }
   };
   const connect = async () => {
     if (unavailable || pending) return;
@@ -123,7 +139,7 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
     } catch { setNote("Изображение не принято (PNG/JPEG/GIF до 10 МБ)."); }
   };
   const pick = (next) => { setTarget(next); onSelect?.({ target: next, creative }); };
-  const groups = view?.ad_groups?.[`${target.account_id}|${target.campaign_id}`] || [];
+  const groups = inventoryFresh ? view?.ad_groups?.[`${target.account_id}|${target.campaign_id}`] || [] : [];
   const connected = (view?.connections || []).filter((row) => row.connected);
   const fresh = p=>p && fundingClock-Date.parse(p.observed_at)<300000 && fundingClock>=Date.parse(p.observed_at);
   const candidateProof = view?.funding_accounts?.[funding.account_id];
@@ -190,12 +206,12 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
         </section>
         <button type="button" className="ghost" onClick={reload}>Обновить данные кабинета</button>
         <button type="button" className="ghost" onClick={() => run("ad_targets", "")}>Загрузить кампании из кабинета</button>
-        <select value={`${target.account_id}|${target.campaign_id}`} onChange={(e) => { const [account_id, campaign_id] = e.target.value.split("|"); pick({ account_id, campaign_id, ad_group_id: "" }); }}>
+        <select aria-label="Кампания рекламного кабинета" value={`${target.account_id}|${target.campaign_id}`} onChange={(e) => { const [account_id, campaign_id] = e.target.value.split("|"); pick({ account_id, campaign_id, ad_group_id: "" }); }}>
           <option value="|">Кампания…</option>
-          {(view?.campaigns || []).map((row) => <option key={`${row.account_id}|${row.campaign_id}`} value={`${row.account_id}|${row.campaign_id}`}>{row.name} ({row.state}/{row.status})</option>)}
+          {(inventoryFresh ? view?.campaigns || [] : []).map((row) => <option key={`${row.account_id}|${row.campaign_id}`} value={`${row.account_id}|${row.campaign_id}`}>{row.name} ({row.state}/{row.status})</option>)}
         </select>
         {target.campaign_id ? <button type="button" className="ghost" onClick={() => run("ad_targets", `${target.account_id} | ${target.campaign_id}`)}>Загрузить группы</button> : null}
-        <select value={target.ad_group_id} onChange={(e) => pick({ ...target, ad_group_id: e.target.value })}>
+        <select aria-label="Группа рекламной кампании" value={target.ad_group_id} onChange={(e) => pick({ ...target, ad_group_id: e.target.value })}>
           <option value="">Группа…</option>
           {groups.map((row) => <option key={row.ad_group_id} value={row.ad_group_id}>{row.name} ({row.status})</option>)}
         </select>
@@ -211,6 +227,7 @@ export function DirectCabinet({ direct, onExecute, onSelect }) {
 
 function MarketObservations({ enabled, load, tenantId, businessId, onExecute }) {
   const [snapshot, setSnapshot] = useState(null);
+  const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -220,7 +237,9 @@ function MarketObservations({ enabled, load, tenantId, businessId, onExecute }) 
     try {
       const result = await load();
       if (result.tenant_id !== tenantId || result.business_id !== businessId || result.buyer_demand_verified !== false ||
-          result.write_actions_enabled !== false || !Array.isArray(result.observations) ||
+          result.write_actions_enabled !== false || !Array.isArray(result.observations) || !Array.isArray(result.opportunities) ||
+          new Set(result.opportunities.map(row => row.action_hints?.market_opportunity_id)).size !== result.opportunities.length ||
+          result.opportunities.some(row => typeof row.action_hints?.market_opportunity_id !== "string" || !row.action_hints.market_opportunity_id || typeof row.action_hints.market_review_revision !== "string") ||
           result.observations.some(row => typeof row.evidence_id !== "string" || typeof row.query !== "string" ||
             row.summary?.evidence_kind !== "public_repository_activity" || !row.summary.observed_at ||
             !Number.isSafeInteger(row.summary.matching_public_repositories) || row.summary.matching_public_repositories < 0 ||
@@ -230,42 +249,59 @@ function MarketObservations({ enabled, load, tenantId, businessId, onExecute }) 
         throw new Error("Сервер не подтвердил происхождение данных.");
       }
       setSnapshot(result);
+      return result;
     } catch (reason) {
       setError("Не удалось прочитать подтверждённые наблюдения: " + (reason.message || "ошибка сети"));
     } finally { setBusy(false); }
   };
-  const opportunity = snapshot?.opportunity;
+  const opportunity = snapshot?.opportunities?.find(row => row.action_hints?.market_opportunity_id === selected);
   const hints = opportunity?.action_hints;
-  const safe = hints?.advisory_only === true && hints?.budget_minor === 0 && hints?.external_writes === false &&
+  const safe = Boolean(selected) && enabled && hints?.advisory_only === true && hints?.budget_minor === 0 && hints?.external_writes === false &&
     hints?.buyer_demand_verified === false && hints?.scope === "BUSINESS" && typeof hints?.review_key === "string" &&
     Number.isSafeInteger(hints?.loss_count) && Number.isSafeInteger(hints?.lead_count) && hints.loss_count <= hints.lead_count &&
-    snapshot?.observations?.some(row => row.evidence_id === hints.market_evidence_id) && Array.isArray(opportunity?.saved_hypothesis_ids);
+    typeof hints.market_review_revision === "string" && hints.market_opportunity_id === selected &&
+    snapshot?.observations?.some(row => row.evidence_id === hints.market_evidence_id && row.repositories.some(repo => repo.url === hints.market_source_url)) && Array.isArray(opportunity?.saved_hypothesis_ids);
   const save = async () => {
     if (!safe || saving || !opportunity.actor_id || !onExecute || opportunity.saved_hypothesis_ids.length) return;
     setSaving(true); setError("");
+    let failure = "";
     try {
       const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(hints.review_key));
       const key = "market-funnel-" + Array.from(new Uint8Array(digest), v=>v.toString(16).padStart(2,"0")).join("");
       const outcome = await onExecute({action_type:"growth_strategy_generate@v1", payload:{tenant_id:tenantId, business_id:businessId,
-        user_id:opportunity.actor_id, channel:"web", goal:{market_evidence_id:hints.market_evidence_id, constraints:[hints.review_key]}}}, key);
-      if (!["verified","ok","accepted"].includes(String(outcome?.status || "").toLowerCase())) throw Error(outcome?.reason || "операция отклонена");
-      await refresh();
-    } catch (reason) { setError("Сохранение не подтверждено. Повторная проверка использует тот же ключ: " + (reason.message || "ошибка")); }
-    finally { setSaving(false); }
+        user_id:opportunity.actor_id, channel:"web", goal:{market_evidence_id:hints.market_evidence_id, market_opportunity_id:selected, market_review_revision:hints.market_review_revision, constraints:[hints.review_key]}}}, key);
+      if (String(outcome?.status || "").toLowerCase() !== "verified") failure = outcome?.reason || "операция не подтверждена";
+    } catch (reason) {
+      failure = reason.message || "ошибка";
+    }
+    try {
+      // A response or transport loss is not evidence that the worker did not commit.
+      // Re-read the same selected revision; never automatically execute it again.
+      const fresh = await refresh();
+      const saved = fresh?.opportunities?.find(row => row.action_hints?.market_opportunity_id === selected &&
+        row.action_hints.market_review_revision === hints.market_review_revision &&
+        row.action_hints.market_evidence_id === hints.market_evidence_id && row.action_hints.review_key === hints.review_key);
+      if (!Array.isArray(saved?.saved_hypothesis_ids) || !saved.saved_hypothesis_ids.length) setError("Сохранение не подтверждено. Перечитайте состояние; повтор использует тот же ключ. " + failure);
+    } finally { setSaving(false); }
   };
   return <section aria-label="Наблюдения открытого рынка" className="panel planner-panel">
     <h3>Наблюдения открытых продуктов</h3>
     <p>Открытые репозитории и активность разработчиков помогают выбирать темы для исследования, но не подтверждают спрос, продажи или число покупателей. Реклама не запускается.</p>
-    <button className="ghost" type="button" disabled={!enabled || !load || busy} onClick={refresh}>{busy ? "Читаем…" : "Показать наблюдения"}</button>
+    <button className="ghost" type="button" disabled={!enabled || !load || busy || saving} onClick={refresh}>{busy ? "Читаем…" : "Показать наблюдения"}</button>
     {error ? <p role="alert">{error}</p> : null}
     {snapshot ? <>
+      {snapshot.opportunities.length ? <label>Выберите приоритетную тему исследования
+        <select value={selected} disabled={saving || busy} onChange={event => setSelected(event.target.value)}>
+          <option value="">Не выбрано</option>
+          {snapshot.opportunities.map(row => <option key={row.action_hints?.market_opportunity_id} value={row.action_hints?.market_opportunity_id}>{row.action_hints?.market_source_url} — {row.action_hints?.research_focus}</option>)}
+        </select></label> : null}
       {safe ? <article aria-label="Гипотеза коммерческой воронки">
-        <h4>{opportunity.title}</h4>
+        <h4>{opportunity.title}</h4><p>Выбранный источник: {hints.market_source_url}</p>
         <p>{opportunity.mechanism}</p><p>{opportunity.expected_impact}</p>
         <p>Проверять на следующих не менее {hints.minimum_sample} лидах за период сравнения. Бизнес целиком; не подтверждённый спрос конкретного продукта. Бюджет: 0. Реклама не изменяется.</p>
         {opportunity.saved_hypothesis_ids.length ? <p role="status">Гипотеза сохранена и обнаружена в каноническом backlog.</p> :
           <button type="button" className="ghost" disabled={saving || busy || !onExecute} onClick={save}>Сохранить гипотезу через DecisionCore</button>}
-      </article> : <p>Для надёжной гипотезы пока недостаточно актуальных наблюдений и однозначных потерь CRM.</p>}
+      </article> : <p>Выберите подтверждённую приоритетную тему исследования. Без неё, актуального наблюдения и однозначных потерь CRM гипотеза не сохраняется.</p>}
       {snapshot.history_limited ? <p>Отображается ограниченная часть истории.</p> : null}
       {!snapshot.observations.length ? <p>Для этого бизнеса ещё нет подтверждённых наблюдений.</p> : null}
       {snapshot.observations.map(row => <article key={row.evidence_id}>
@@ -284,7 +320,7 @@ function MarketObservations({ enabled, load, tenantId, businessId, onExecute }) 
 
 const BUDGET_PERIODS = { daily: "День", weekly: "Неделя", monthly: "Месяц", total: "Общий лимит" };
 
-export function AdvertisingBudget({load, onExecute}) {
+export function AdvertisingBudget({load, onExecute, refreshEpoch=0, fundingPending=0}) {
   const [snapshot, setSnapshot] = useState(null);
   const [selection, setSelection] = useState("BUSINESS:");
   const [currency, setCurrency] = useState("RUB");
@@ -295,6 +331,12 @@ export function AdvertisingBudget({load, onExecute}) {
   const [reserveAmount, setReserveAmount] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(true);
+  const [loadedEpoch, setLoadedEpoch] = useState(-1);
+  const loadSequence = useRef(0);
+  const epochRef=useRef(refreshEpoch);epochRef.current=refreshEpoch;
+  const initialized = useRef(false);
+  const ready = !busy && !refreshing && !fundingPending && loadedEpoch===refreshEpoch;
   const select = (value, source = snapshot) => {
     setSelection(value);
     const old = source?.policies?.[value];
@@ -304,12 +346,21 @@ export function AdvertisingBudget({load, onExecute}) {
     setStop(!!old?.emergency_stop);
   };
   const reload = async () => {
-    try { const fresh = await load(); setSnapshot(fresh); select(selection, fresh); }
-    catch { setSnapshot(null); }
+    const sequence=++loadSequence.current, epoch=epochRef.current;
+    setRefreshing(true);
+    try {
+      const fresh=await load();
+      if(sequence!==loadSequence.current || epoch!==epochRef.current) return;
+      setSnapshot(fresh);setLoadedEpoch(epoch);
+      // A funding receipt changes the shared CAS revision, not the owner's draft.
+      // Keep user inputs on every re-read; the save confirmation shows current old and proposed values.
+      if(!initialized.current){select(selection,fresh);initialized.current=true;}
+    } catch { if(sequence===loadSequence.current){setSnapshot(null);setLoadedEpoch(-1);} }
+    finally {if(sequence===loadSequence.current)setRefreshing(false);}
   };
-  useEffect(() => { reload(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { reload(); }, [refreshEpoch]); // eslint-disable-line react-hooks/exhaustive-deps
   const submit = async (op, params) => {
-    if (!snapshot?.action || busy) return;
+    if (!snapshot?.action || !ready) return;
     setBusy(true);
     try {
       const body = {action_type: "business_admin@v1", payload: {tenant_id: snapshot.action.tenant_id,
@@ -317,21 +368,21 @@ export function AdvertisingBudget({load, onExecute}) {
         op, arg: JSON.stringify({...params, revision: snapshot.revision})}};
       const answer = await onExecute(body, "budget-" + crypto.randomUUID());
       setNotice(answer?.text || answer?.reason || "Запрос передан исполнителю. Проверьте обновлённую ревизию.");
-      await reload();
-    } catch { setNotice("Изменение не подтверждено; обновите данные перед повтором."); }
-    finally { setBusy(false); }
+    } catch { setNotice("Изменение не подтверждено; данные перечитываются перед повтором."); }
+    finally { await reload();setBusy(false); }
   };
   const valid = Object.values(limits).some(Boolean) && Object.values(limits).every(value =>
     value === "" || (/^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) <= 1e12));
-  if (!snapshot) return <p>Локальные рекламные лимиты пока недоступны: требуется подтверждённый бизнес и право управления платежами.</p>;
+  if (!snapshot) return <div><p>Локальные рекламные лимиты пока недоступны: требуется подтверждённый бизнес и право управления платежами.</p><button type="button" className="ghost" disabled={refreshing} onClick={reload}>Обновить лимиты</button></div>;
   const old = snapshot.policies[selection];
   const save = () => {
     const next = Object.fromEntries(Object.entries(limits).map(([k, v]) => [k, v === "" ? null : Number(v)]));
-    if (window.confirm(`Изменить ${selection} (${currency})? Старые лимиты: ${JSON.stringify(old?.limits || {})}. Новые: ${JSON.stringify(next)}. Резерв: ${old?.held_minor ?? 0}. Фактические расходы и доступный остаток неизвестны. Аварийный стоп: ${stop ? "да" : "нет"}. Деньги не списываются.`))
+    if (ready && snapshot.budget_timezone && !snapshot.budget_timezone_mismatch && window.confirm(`Изменить ${selection} (${currency})? Старые лимиты: ${JSON.stringify(old?.limits || {})}. Новые: ${JSON.stringify(next)}. Резерв: ${old?.held_minor ?? 0}. Фактические расходы и доступный остаток неизвестны. Аварийный стоп: ${stop ? "да" : "нет"}. Деньги не списываются.`))
       submit("ad_budget_set", {scope: selection, currency, timezone: snapshot.budget_timezone, limits: next, emergency_stop: stop});
   };
   return <section aria-label="Локальные рекламные бюджеты">
     <h4>Локальные рекламные бюджеты · ревизия {snapshot.revision}</h4>
+    {!ready && !busy ? <p role="status">Актуализируем рекламные лимиты. Ваши заполненные поля сохранены.</p> : null}
     <p>Лимиты и резервы не являются средствами на банковском счёте. Полнота фактических расходов и доступный остаток не подтверждены. Запуск и увеличение расходов заблокированы до проверки провайдера.</p>
     <h5>Наблюдаемые отчёты расходов Директа</h5>
     <p>Отдельные отчёты по кампаниям и дням, с НДС, московское время. Суммы для консервативного контроля лимитов включают исторические наблюдения без строгого доказательства источника; раздельная сверка доступна в отчёте продаж. Провайдер может корректировать статистику. Данные не распределены между направлениями и товарами и не составляют полный расход бизнеса.</p>
@@ -341,7 +392,7 @@ export function AdvertisingBudget({load, onExecute}) {
     <label>Логин подтверждённого рекламного кабинета<input value={report.account_id} onChange={e=>setReport({...report,account_id:e.target.value})}/></label>
     <label>ID рекламной кампании<input inputMode="numeric" value={report.campaign_id} onChange={e=>setReport({...report,campaign_id:e.target.value})}/></label>
     <label>Дата отчёта Директа<input type="date" value={report.report_date} onChange={e=>setReport({...report,report_date:e.target.value})}/></label>
-    <button type="button" className="ghost" disabled={busy || !report.account_id.trim() || !/^\d+$/.test(report.campaign_id) || !Number.isSafeInteger(Number(report.campaign_id)) || Number(report.campaign_id)<=0 || !report.report_date}
+    <button type="button" className="ghost" disabled={!ready || !report.account_id.trim() || !/^\d+$/.test(report.campaign_id) || !Number.isSafeInteger(Number(report.campaign_id)) || Number(report.campaign_id)<=0 || !report.report_date}
       onClick={()=>window.confirm("Получить только отчёт расходов из подключённого кабинета? Реклама не изменяется и не запускается.") && submit("ad_budget_sync",{scope:"BUSINESS:",...report,campaign_id:Number(report.campaign_id)})}>Сверить расходы за выбранный день</button>
     {Object.values(snapshot.provider_costs || {}).map(r=><p key={r.client_id+"-"+r.campaign_id+"-"+r.report_date}>{r.account_id} · Кампания {r.campaign_id} · {r.report_date} · {r.cost_micros} микроед. {r.currency} · Получено {r.observed_at} · {r.verification_contract === "direct_exact_clients_tsv_v1" ? "Строгое чтение источника" : "Историческое наблюдение, строгая проверка источника не доказана"}</p>)}
     {notice ? <p role="status">{notice}</p> : null}
@@ -357,20 +408,27 @@ export function AdvertisingBudget({load, onExecute}) {
     {Object.entries(BUDGET_PERIODS).map(([key, title])=><label key={key}>{title} (в минимальных денежных единицах; пусто = не задано)
       <input inputMode="numeric" value={limits[key]} onChange={e=>setLimits({...limits,[key]:e.target.value})} /></label>)}
     <label><input type="checkbox" checked={stop} onChange={e=>setStop(e.target.checked)} />Аварийный стоп новых расходов</label>
-    <button type="button" className="primary" disabled={!valid || busy || !snapshot.budget_timezone || snapshot.budget_timezone_mismatch} onClick={save}>Подтвердить изменение локального лимита</button>
+    <button type="button" className="primary" disabled={!valid || !ready || !snapshot.budget_timezone || snapshot.budget_timezone_mismatch} onClick={save}>Подтвердить изменение локального лимита</button>
     <h5>Внутренний резерв (не списание)</h5>
     <label>Уникальный номер резерва<input value={reservationId} onChange={e=>setReservationId(e.target.value)} /></label>
     <label>Сумма резерва в минимальных денежных единицах<input inputMode="numeric" value={reserveAmount} onChange={e=>setReserveAmount(e.target.value)} /></label>
-    <button type="button" className="ghost" disabled={busy || !snapshot.budget_timezone || snapshot.budget_timezone_mismatch || !/^[A-Za-z0-9_.:-]{1,128}$/.test(reservationId) || !/^\d+$/.test(reserveAmount) || Number(reserveAmount)<=0 || !Number.isSafeInteger(Number(reserveAmount))}
+    <button type="button" className="ghost" disabled={!ready || !snapshot.budget_timezone || snapshot.budget_timezone_mismatch || !/^[A-Za-z0-9_.:-]{1,128}$/.test(reservationId) || !/^\d+$/.test(reserveAmount) || Number(reserveAmount)<=0 || !Number.isSafeInteger(Number(reserveAmount))}
       onClick={()=>window.confirm(`Создать только внутренний резерв ${reservationId}: ${reserveAmount} ${currency}? Деньги не списываются.`) && submit("ad_budget_hold",{scope:selection,reservation_id:reservationId,currency,amount_minor:Number(reserveAmount)})}>Подтвердить внутренний резерв</button>
     {Object.entries(snapshot.reservations).filter(([,r])=>r.status!=="released").map(([id,r])=><p key={id}>{id}: {r.amount_minor} {r.currency} · {r.status === "unknown" ? "неопределённый результат, требуется сверка" : "зарезервировано локально"}
-      {r.status==="held" ? <button type="button" disabled={busy} className="ghost" onClick={()=>window.confirm(`Освободить неподтверждённый провайдером локальный резерв ${id}?`) && submit("ad_budget_release",{scope:"BUSINESS:",reservation_id:id})}>Освободить резерв</button> : null}</p>)}
-    <button type="button" className="ghost" onClick={reload}>Обновить лимиты</button>
+      {r.status==="held" ? <button type="button" disabled={!ready} className="ghost" onClick={()=>window.confirm(`Освободить неподтверждённый провайдером локальный резерв ${id}?`) && submit("ad_budget_release",{scope:"BUSINESS:",reservation_id:id})}>Освободить резерв</button> : null}</p>)}
+    <button type="button" className="ghost" disabled={refreshing || busy} onClick={reload}>Обновить лимиты</button>
   </section>;
 }
 
 export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, direct, marketObservation, loadBudget }) {
   const [directChoice, setDirectChoice] = useState(null);
+  const [fundingPending,setFundingPending]=useState(0);
+  const [budgetEpoch,setBudgetEpoch]=useState(0);
+  const executeDirect=async(...args)=>{
+    setFundingPending(count=>count+1);
+    try{return await onExecute(...args);}
+    finally{setBudgetEpoch(epoch=>epoch+1);setFundingPending(count=>count-1);}
+  };
   const [launch, setLaunch] = useState(null);
   const [adForm, setAdForm] = useState({ title: "", text: "", url: "https://" });
   const [applyPlan, setApplyPlan] = useState(null);
@@ -476,7 +534,7 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, d
   const economics = result?.economics || null;
   return (
     <section className="planner-shell" aria-labelledby="acquisition-planner-title">
-      {marketObservation ? <MarketObservations enabled={enabled} {...marketObservation} onExecute={onExecute} /> : null}
+      {marketObservation ? <MarketObservations key={marketObservation.sessionKey || "no-session"} enabled={enabled} {...marketObservation} onExecute={onExecute} /> : null}
       <article className="panel planner-panel">
         <div className="planner-heading">
           <div>
@@ -488,8 +546,8 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, d
         </div>
         {!enabled ? <div className="planner-session-note">Расчёт временно недоступен, пока защищённый вход в кабинет не восстановлен. Используйте «Повторить защищённый вход» в блоке подключений выше.</div> : null}
         {error ? <div className="planner-error" role="alert">{error}</div> : null}
-        {enabled && loadBudget ? <AdvertisingBudget load={loadBudget} onExecute={onExecute} /> : null}
-        {enabled ? <DirectCabinet direct={direct} onExecute={onExecute} onSelect={setDirectChoice} /> : null}
+        {enabled && loadBudget ? <AdvertisingBudget load={loadBudget} onExecute={onExecute} refreshEpoch={budgetEpoch} fundingPending={fundingPending} /> : null}
+        {enabled ? <DirectCabinet direct={direct} onExecute={executeDirect} onSelect={setDirectChoice} /> : null}
         <div className="planner-form planner-primary-form">{renderFields(ACQUISITION_PRIMARY_FIELDS, form, update, !enabled || busy, valid)}</div>
         <button type="button" className="ghost planner-advanced-toggle" onClick={() => setShowAdvanced((value) => !value)} disabled={!enabled || busy} aria-expanded={showAdvanced}>
           {showAdvanced ? "Скрыть дополнительные параметры" : "Уточнить расчёт вручную"}

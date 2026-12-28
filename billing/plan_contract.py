@@ -3,22 +3,18 @@ from __future__ import annotations
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from decimal import Decimal
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Protocol
 
 from billing.commercial_cycle_contract import require_aware_datetime
 from billing.money import legacy_float, money_decimal, quantity_decimal, rate_decimal
 from core.tenancy.normalization import require_tenant_id
+from shared.types import require_mapping_value as _require_mapping
+from shared.types import require_strict_text as _require_text
 from tenancy.tenant_contract import TenantPlan, utc_now
 
 CANON_BILLING_PLAN_CONTRACT = True
-
-
-def _require_text(name: str, value: Any) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} is required")
-    return value.strip()
 
 
 def _require_decimal_number(
@@ -48,12 +44,6 @@ def _require_number(
 ) -> float:
     normalized = _require_decimal_number(name, value, minimum=minimum)
     return legacy_float(normalized, name=name)
-
-
-def _require_mapping(name: str, value: Any) -> Mapping[str, object]:
-    if not isinstance(value, Mapping):
-        raise ValueError(f"{name} must be a mapping")
-    return value
 
 
 class BillingMeterKey:

@@ -8,6 +8,7 @@ from typing import Any
 from attribution.catalog import CANONICAL_ATTRIBUTION_CHAIN, CANONICAL_CAUSALITY_LEVELS
 from contracts.business_outcome import BusinessOutcomeV1
 from contracts.event_store import canonical_business_event_contract
+from shared.types import mapping_or_empty as _mapping
 from storage.evidence_store import EvidenceRecord, EvidenceStore
 
 CANON_BUSINESS_OUTCOME_EVIDENCE_PROJECTION = True
@@ -25,10 +26,6 @@ class BusinessOutcomeProjectionConflict(ValueError):
 
 
 BusinessOutcomeEventProjectionConflict = BusinessOutcomeProjectionConflict
-
-
-def _mapping(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 CANON_PHASE14_EVALUATION_ENGINE = True

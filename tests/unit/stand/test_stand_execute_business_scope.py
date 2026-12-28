@@ -32,7 +32,7 @@ def _client(principal_business: str):
 
 
 def _post(client, business_id=None):
-    payload = {"tenant_id": "t1", "op": "crm_take", **({"business_id": business_id} if business_id else {})}
+    payload = {"tenant_id": "t1", "op": "list", **({"business_id": business_id} if business_id else {})}
     return client.post("/actions/execute", json={"action_type": "sales_pipeline@v1", "payload": payload})
 
 
@@ -96,4 +96,15 @@ def test_experiment_route_without_durable_owner_store_refuses_before_execution(m
         "payload":{"tenant_id":"t1","business_id":"biz-a","draft_only":True}})
     assert response.status_code == 403
     assert response.json()["detail"] == "experiment_draft_owner_required"
+    assert calls == []
+
+
+def test_crm_take_cannot_use_unbound_generic_scope(monkeypatch):
+    from adapters.api.fastapi import router_support
+
+    monkeypatch.setattr(router_support, "business_owner_scope", lambda **_: (None, "t1", "biz-a"))
+    client, calls = _client("biz-a")
+    response = client.post("/actions/execute", json={"action_type": "sales_pipeline@v1", "payload": {
+        "tenant_id": "t1", "business_id": "biz-a", "user_id": "owner", "channel": "web", "op": "crm_take", "arg": "{}"}})
+    assert response.status_code == 403 and response.json()["detail"] == "crm_take_owner_required"
     assert calls == []

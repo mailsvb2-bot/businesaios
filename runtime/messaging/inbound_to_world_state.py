@@ -37,6 +37,8 @@ def map_inbound_to_world_state(msg: InboundMessage) -> WorldStateMessageInput:
                "callback_data": callback, "callback_query_id": md.get("callback_query_id")}
     if msg.verified_business_id and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", msg.verified_provider_account_id) and (msg.channel not in {"telegram", "vk", "max"} or (msg.verified_provider_account_id.isascii() and msg.verified_provider_account_id.isdecimal())):
         session["verified_provider_account_id"] = msg.verified_provider_account_id
+        if msg.channel in {"instagram", "messenger"} and type(msg.verified_interaction_at_ms) is int and msg.verified_interaction_at_ms > 0:
+            session["verified_interaction_at_ms"] = msg.verified_interaction_at_ms
     # Provider metadata is not a tenant/business membership proof. The canonical
     # authenticated binding must supply business authority, never a webhook field.
     return WorldStateMessageInput(

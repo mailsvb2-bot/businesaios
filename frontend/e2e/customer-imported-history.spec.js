@@ -43,7 +43,7 @@ test("owner sees imported history only for the selected customer without overwri
     }
     if (route.request().method() === "POST" && ["/api/business-memory/summary", "/api/business-memory/recent-runs"].includes(path)) return reply(route, {});
     if(route.request().method() !== "GET") throw Error("Unexpected method " + route.request().method() + " " + path);
-    if (path.endsWith("/business-workspace/providers")) return reply(route, { providers: [], capabilities: [] });
+    if (path.endsWith("/business-workspace/providers")) return reply(route, { tenant_id, business_id, providers: [], capabilities: [] });
     if (path.endsWith("/control-plane/approvals/open")) return reply(route, { records: [], resume_candidates: [] });
     if (path.endsWith("/public-site/integrations")) return reply(route, { items: [] });
     // Unrelated optional surfaces are disabled in this isolated owner fixture.

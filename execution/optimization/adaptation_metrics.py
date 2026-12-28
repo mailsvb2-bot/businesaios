@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from math import sqrt
-from collections.abc import Iterable, Sequence
-from config.scoring_behavior_policy import DEFAULT_ADAPTATION_METRICS_POLICY
 
+from config.scoring_behavior_policy import DEFAULT_ADAPTATION_METRICS_POLICY
+from kernel.numbers import legacy_float as safe_float
+from kernel.numbers import legacy_int as safe_int
 
 ADAPTATION_METRICS_SCHEMA_VERSION = 2
 
@@ -19,20 +21,6 @@ def clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
     return value
 
 
-def safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
-
-
 def ewma(*, previous: float, new_value: float, alpha: float) -> float:
     alpha = clamp(alpha, 0.0, 1.0)
     return (previous * (1.0 - alpha)) + (new_value * alpha)
@@ -44,7 +32,7 @@ def weighted_mean(values: Sequence[float], weights: Sequence[float]) -> float:
     total_weight = sum(max(0.0, safe_float(weight)) for weight in weights)
     if total_weight <= 0.0:
         return 0.0
-    weighted_sum = sum(safe_float(v) * max(0.0, safe_float(w)) for v, w in zip(values, weights))
+    weighted_sum = sum(safe_float(v) * max(0.0, safe_float(w)) for v, w in zip(values, weights, strict=False))
     return weighted_sum / total_weight
 
 

@@ -135,15 +135,23 @@ class ProviderInboundWebhookService:
         event_key = str(event_key or '').strip() or f'{provider.provider_key}:{payload_digest[:24]}'
         if self.scope_guard is not None and not self.scope_guard():
             return self._reject(provider, tenant_id, business_id, event_key, topic, 'recipient_not_bound', 'webhook_recipient', 'provider activation changed', {})
+        incoming = route.get('messaging_ingress') or {}
+        private_command = provider.messaging_channel in {'line', 'slack', 'viber', 'instagram', 'messenger'} and str(incoming.get('text') or '').lstrip().startswith(('/', 'bk:', 'pev:'))
+        account = str(route.get('program_private_account') or ('' if private_command else route.get('sales_account')) or '')
+        def private_identity_allowed():
+            check = getattr(self.customer_registry, 'private_ingress_identity_allowed', None)
+            try:
+                return bool(account and (self.customer_registry is None or callable(check) and check(tenant_id=tenant_id, business_id=business_id, channel=provider.messaging_channel, external_subject=str(incoming.get('user_id') or ''), provider_account_id=account)))
+            except (ValueError, RuntimeError):
+                return False
+        if private_command and not private_identity_allowed():
+            return self._reject(provider, tenant_id, business_id, event_key, topic, 'recipient_not_bound', 'webhook_recipient', 'private command recipient is unverified', {})
         decision = self.replay_guard.reserve_event(provider=provider, tenant_id=tenant_id, business_id=business_id, event_key=event_key, payload_digest=payload_digest, topic=topic, owner_id=owner_id)
         status = 'accepted' if decision.accepted else 'replayed'
         refs = self.audit_recorder.record_webhook_event(tenant_id=tenant_id, business_id=business_id, provider_key=provider.provider_key, event_key=event_key, status=status, accepted=decision.accepted, metadata={'topic': topic, 'resolution': decision.resolution, 'scope_hash': decision.metadata.get('scope_hash')})
         export_refs = self.export_bridge.export_runtime_event(tenant_id=str(tenant_id), business_id=str(business_id), provider_key=provider.provider_key, event_kind='webhook', payload={'status': status, 'accepted': decision.accepted, 'topic': topic})
         self.observability.record_webhook(tenant_id=str(tenant_id), provider_key=provider.provider_key, status=status, accepted=decision.accepted, topic=topic)
         incident = None if decision.accepted else self.incident_registry.append({'tenant_id': str(tenant_id), 'business_id': str(business_id), 'provider_key': provider.provider_key, 'kind': 'webhook', 'status': status, 'severity': 'minor', 'category': 'webhook_replay', 'message': 'replayed webhook ignored', 'metadata': {'topic': topic, 'scope_hash': decision.metadata.get('scope_hash')}})
-        incoming = route.get('messaging_ingress') or {}
-        private_command = provider.messaging_channel in {'line', 'slack', 'viber', 'instagram', 'messenger'} and str(incoming.get('text') or '').lstrip().startswith('/')
-        account = str(route.get('program_private_account') or ('' if private_command else route.get('sales_account')) or '')
         if provider.provider_key == 'telegram_bot' and incoming.get('chat_id') == incoming.get('user_id'):
             token = self.webhook_runtime._read_secret(tenant_id=tenant_id, connector_id=provider.connector_id, business_id=business_id, secret_name=f'{provider.connector_id}.bot_token') or ''
             bot_id, sep, secret = token.partition(':')
@@ -160,6 +168,9 @@ class ProviderInboundWebhookService:
                 **({'provider_account_id': account} if account else {}),
             )
             customer_id = customer.customer.customer_id
+            if private_command and not private_identity_allowed():
+                self.complete(provider=provider, tenant_id=tenant_id, business_id=business_id, event_key=event_key, payload_digest=payload_digest, owner_id=decision.owner_id, topic=topic)
+                return self._reject(provider, tenant_id, business_id, event_key, topic, 'recipient_not_bound', 'webhook_recipient', 'private command identity changed', {})
             customer = self.customer_registry.record_contact(
                 tenant_id=str(tenant_id), business_id=str(business_id), customer_id=customer_id,
                 channel=str(inbound.get('channel') or ''), external_subject=str(inbound.get('external_user_ref') or inbound.get('user_id') or ''),

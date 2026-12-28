@@ -13,19 +13,13 @@ from application.capability.capability_health_policy import CapabilityHealthPoli
 from application.capability.capability_matrix import CapabilityMatrix
 from shared.numbers import legacy_float as _safe_float
 from shared.numbers import legacy_int as _safe_int
+from shared.types import legacy_storage_key as _safe_key
 from shared.types import mapping_or_empty as _safe_dict
 from shared.types import text_or_empty as _text
 
 CANON_CAPABILITY_HEALTH_SCORING = True
 CAPABILITY_HEALTH_SCHEMA_VERSION = 3
 
-
-
-def _safe_key(value: object, *, fallback: str) -> str:
-    token = _text(value)
-    if not token:
-        return fallback
-    return token.replace('\\', '_').replace('/', '_').replace(':', '_').replace(' ', '_')
 
 
 @dataclass(frozen=True)
@@ -191,7 +185,7 @@ def build_capability_health_scoring_service(
     root_dir: Path,
     policy: CapabilityHealthPolicy | None = None,
     matrix: CapabilityMatrix | None = None,
-) -> "CapabilityHealthScoringService":
+) -> CapabilityHealthScoringService:
     return CapabilityHealthScoringService(
         store=FileCapabilityHealthStore(root_dir=Path(root_dir)),
         policy=policy,

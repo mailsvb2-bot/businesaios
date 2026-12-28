@@ -26,11 +26,11 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
-def _direct(tenant_id: str):
+def _direct(tenant_id: str, resolver=None):
     """P4-1: the executor's Direct transport registered by build_ads_runtime (404 while the flag is off)."""
     from runtime.ads.connector_wiring import registered_ad_provider_transport
 
-    direct = registered_ad_provider_transport(tenant_id)
+    direct = (resolver or registered_ad_provider_transport)(tenant_id)
     if direct is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='direct_connection_disabled')
     return direct
@@ -79,7 +79,16 @@ def direct_cabinet_view(payloads: list[dict[str, Any]], *, business_id: str) -> 
     return {'campaigns': campaigns, 'ad_groups': groups, 'drafts': drafts, 'account_currencies': currencies, 'currency_observed_at': observed_at}
 
 
-def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bundle, event_store=None, evidence_store=None) -> None:
+def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bundle, event_store=None, evidence_store=None, direct_resolver=None) -> None:
+    def owner_current(principal, tenant, business):
+        from application.decisioning.authenticated_command import durable_experiment_owner
+        return direct_resolver is None or durable_experiment_owner(event_store, tenant, business, str(principal.actor_id or principal.subject or ""))
+
+    def direct_owner(principal, tenant, business):
+        if not owner_current(principal, tenant, business):
+            raise HTTPException(403, "business_owner_revoked")
+        return _direct(tenant, direct_resolver)
+
     @router.get('/business-workspace/acquisition/market-observations', tags=['business-workspace'])
     async def market_observations(request: Request) -> dict[str, Any]:
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
@@ -89,17 +98,28 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
         observations = [dict(evidence_id=row.evidence_id, **row.payload['payload']) for row in records
                         if row.tenant_id == tenant and row.business_id == business and row.source == 'github_open_products'
                         and row.labels.get('derived_kind') == 'public_repository_observation']
-        opportunity = None
-        if event_store is not None and observations and "owner" in roles_for_user(event_store, tenant_id=tenant, user_id=str(principal.actor_id or principal.subject or ""), business_id=business, strict_business=True):
-            from core.growth.strategy.service import GrowthStrategyService, market_funnel_hypothesis
-            row = evidence_store.get(tenant_id=tenant, evidence_id=observations[0]["evidence_id"])
-            hint = market_funnel_hypothesis(event_store, row, tenant_id=tenant, business_id=business)
-            if hint is not None:
-                saved = [h.hypothesis_id for h, _, _ in GrowthStrategyService(event_store=event_store).backlog(tenant_id=tenant, business_id=business)
-                         if h.action_hints.get("review_key") == hint.action_hints["review_key"]]
-                opportunity = {**asdict(hint), "saved_hypothesis_ids": saved, "actor_id": str(principal.actor_id or principal.subject or "")}
+        opportunities, actor, candidates = [], str(principal.actor_id or principal.subject or ""), []
+        if event_store is not None and observations:
+            from application.decisioning.authenticated_command import durable_experiment_owner
+            from application.opportunity import OpportunityProjector
+            from contracts.action_budget import market_growth_review_key
+            from core.growth.strategy.backlog_store import load_generated_plan_for_decision
+            from core.growth.strategy.service import market_funnel_hypothesis
+            if durable_experiment_owner(event_store, tenant, business, actor):
+                indexed = {row["evidence_id"] for row in observations[:30]}
+                candidates = [row for row in OpportunityProjector(event_store).public_market_candidates(tenant_id=tenant, business_id=business)
+                    if row["source"].get("evidence_id") in indexed and row["opportunity"]["stage_key"] == "research_prioritized" and row["opportunity"]["lifecycle_status"] == "active"]
+                for candidate in candidates[:30]:
+                    eid = candidate["source"].get("evidence_id")
+                    selection = {"market_opportunity_id": candidate["opportunity"]["opportunity_id"], "market_review_revision": candidate["revision"]}
+                    hint = market_funnel_hypothesis(event_store, evidence_store.get(tenant_id=tenant, evidence_id=eid), tenant_id=tenant, business_id=business, selection=selection)
+                    if hint is not None:
+                        key = market_growth_review_key({**selection, "market_evidence_id": eid, "constraints":[hint.action_hints["review_key"]]})
+                        plan = load_generated_plan_for_decision(event_store, tenant_id=tenant, business_id=business, decision_id=f"api-command:{tenant}:{key}")
+                        saved = [h.hypothesis_id for h in plan[0].top_hypotheses if h.action_hints.get("review_key") == hint.action_hints["review_key"]] if plan else []
+                        opportunities.append({**asdict(hint), "saved_hypothesis_ids": saved, "actor_id": actor})
         return {'tenant_id': tenant, 'business_id': business, 'observations': observations[:30],
-                'opportunity': opportunity, 'history_limited': len(records) == 100 or len(observations) > 30, 'buyer_demand_verified': False, 'write_actions_enabled': False}
+                'opportunities': opportunities, 'history_limited': len(records) == 100 or len(observations) > 30 or len(candidates) > 30, 'buyer_demand_verified': False, 'write_actions_enabled': False}
 
     @router.get('/business-workspace/ads/budget', tags=['business-workspace'])
     async def advertising_budget(request: Request) -> dict[str, Any]:
@@ -125,14 +145,19 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
         from runtime.ads.connector_wiring import list_ad_connections
 
         principal, tenant_id, business_id = business_owner_scope(request=request, auth_bundle=auth_bundle)
-        direct = _direct(tenant_id)
-        accounts = await direct.business_accounts(tenant_id=tenant_id, business_id=business_id)
-        connections = await list_ad_connections(tenant_id=tenant_id, account_ids=accounts, token_store=direct.tokens, business_id=business_id)
+        direct = direct_owner(principal, tenant_id, business_id)
+        try:
+            accounts = await direct.business_accounts(tenant_id=tenant_id, business_id=business_id)
+            connections = await list_ad_connections(tenant_id=tenant_id, account_ids=accounts, token_store=direct.tokens, business_id=business_id)
+        except (RuntimeError, ValueError, OSError):
+            raise HTTPException(503,"direct_credentials_unavailable") from None
         payloads = flow_payloads(event_store, tenant_id=tenant_id, event_type='business_admin@v1') if event_store is not None else []
         view = direct_cabinet_view(payloads, business_id=business_id)
-        from application.business_flows.ad_proposals import direct_balance_view, funding_view
+        from application.business_flows.ad_proposals import direct_balance_view, funding_view, live_direct_inventory
         from application.organization.registry import active_businesses
         from contracts.product_contract import CommercialScope
+        if not owner_current(principal, tenant_id, business_id):
+            raise HTTPException(403, "business_owner_revoked")
         if event_store is not None and business_id in dict(active_businesses(event_store,tenant_id=tenant_id)) and "owner" in roles_for_user(event_store,tenant_id=tenant_id,user_id=str(principal.actor_id or principal.subject or ""),business_id=business_id,strict_business=True):
             view["account_balances"] = direct_balance_view(event_store,tenant_id=tenant_id,business_id=business_id,accounts=[row["account_id"] for row in connections if row["connected"]])
             versions = {}
@@ -142,9 +167,12 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
                         versions[row["account_id"]] = await direct.credential_version(tenant_id,business_id,row["account_id"])
             if business_id not in dict(active_businesses(event_store,tenant_id=tenant_id)) or "owner" not in roles_for_user(event_store,tenant_id=tenant_id,user_id=str(principal.actor_id or principal.subject or ""),business_id=business_id,strict_business=True):
                 raise HTTPException(status_code=403,detail="business_owner_revoked")
+            inventory=direct_cabinet_view([e["payload"] for e in live_direct_inventory(event_store,tenant_id,business_id,versions).values()],business_id=business_id)
+            view.update({key:inventory[key] for key in ("campaigns","ad_groups","account_currencies","currency_observed_at")})
             from core.llm.budget import has_durable_budget_store
             if has_durable_budget_store(event_store):
                 view.update(funding_view(event_store,CommercialScope(tenant_id,business_id,"BUSINESS"),str(principal.actor_id or principal.subject or ""),versions))
+        if not owner_current(principal,tenant_id,business_id): raise HTTPException(403,"business_owner_revoked")
         view['account_currencies'] = {row['account_id']: view['account_currencies'].get(row['account_id']) for row in connections if row['connected']}
         return {'tenant_id': tenant_id, 'business_id': business_id, 'connections': connections, 'funding_capabilities': funding_capabilities('yandex_direct'),
                 'global_production_ready': bool(CONNECTORS['yandex_direct']['production_ready']),
@@ -157,12 +185,15 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
         from runtime.ads.connector_wiring import start_yandex_direct_oauth
 
         principal, tenant_id, business_id = business_owner_scope(request=request, auth_bundle=auth_bundle, required_scope="provider_control_plane")
-        direct = _direct(tenant_id)
         redirect_uri = _direct_redirect_uri()
+        direct = direct_owner(principal, tenant_id, business_id)
         try:
             return {'authorize_url': start_yandex_direct_oauth(tenant_id=tenant_id, redirect_uri=redirect_uri, context=_oauth_context(request, auth_bundle, principal, business_id), oauth_store=direct.oauth_store), 'business_id': business_id}
         except PermissionError as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        finally:
+            if direct_resolver is not None:
+                direct.oauth_store.close()
 
     @router.post('/business-workspace/ads/yandex-direct/connect/complete', tags=['business-workspace'])
     async def direct_connect_complete(request: Request) -> dict[str, Any]:
@@ -170,21 +201,25 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
         from runtime.ads.connector_wiring import complete_yandex_direct_oauth, direct_connection_key
 
         principal, tenant_id, business_id = business_owner_scope(request=request, auth_bundle=auth_bundle, required_scope="provider_control_plane")
-        direct = _direct(tenant_id)
         body = await json_body(request)
-        if not isinstance(body, dict) or set(body) != {'state', 'code', 'account_id'}:
+        if not isinstance(body, dict) or set(body) != {'state', 'code', 'account_id'} or any(not isinstance(value,str) or not value for value in body.values()):
             raise HTTPException(status_code=422, detail='direct_connect_fields_invalid')
+        direct = direct_owner(principal, tenant_id, business_id)
         try:
             direct_connection_key(business_id=business_id, account_id=str(body['account_id']))
             return await complete_yandex_direct_oauth(
                 tenant_id=tenant_id, state=str(body['state']), code=str(body['code']), account_id=str(body['account_id']),
                 redirect_uri=_direct_redirect_uri(), http=direct.oauth_http, account_http=direct.http, vault=direct.oauth_vault,
                 token_store=direct.tokens, oauth_store=direct.oauth_store, business_id=business_id,
-                context=_oauth_context(request, auth_bundle, principal, business_id))
+                context=_oauth_context(request, auth_bundle, principal, business_id),
+                authorize=lambda: owner_current(principal,tenant_id,business_id))
         except PermissionError as exc:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail='direct_oauth_exchange_failed') from exc
+        finally:
+            if direct_resolver is not None:
+                direct.oauth_store.close()
 
     @router.post('/business-workspace/ads/yandex-direct/creative', tags=['business-workspace'])
     async def direct_creative(request: Request) -> dict[str, Any]:
@@ -192,8 +227,8 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
         import base64
         import binascii
 
-        _, tenant_id, business_id = business_owner_scope(request=request, auth_bundle=auth_bundle)
-        direct = _direct(tenant_id)
+        principal, tenant_id, business_id = business_owner_scope(request=request, auth_bundle=auth_bundle)
+        direct = direct_owner(principal, tenant_id, business_id)
         body = await json_body(request)
         if not isinstance(body, dict) or set(body) != {'content_type', 'image_b64'} or len(str(body['image_b64'])) > 14_000_000:
             raise HTTPException(status_code=422, detail='direct_creative_fields_invalid')
@@ -252,7 +287,11 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         from runtime.ads.connector_wiring import registered_ad_provider_transport
 
-        direct = registered_ad_provider_transport(tenant_id) if provider == 'yandex_direct' else None
+        direct = None
+        if provider == 'yandex_direct':
+            if not owner_current(principal, tenant_id, business_id):
+                raise HTTPException(403, 'business_owner_revoked')
+            direct = (direct_resolver or registered_ad_provider_transport)(tenant_id)
         bound = bool(await direct.business_accounts(tenant_id=tenant_id, business_id=business_id)) if direct is not None else None
         preview = promotion_launch_preview(plan=asdict(view), sustainable=bool(result.cac.sustainable), provider=provider,
                                            connectors=CONNECTORS, connection_bound=bound)

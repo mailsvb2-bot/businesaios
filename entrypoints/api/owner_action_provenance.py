@@ -9,12 +9,9 @@ from contracts.owner_decision_provenance import (
 from entrypoints.api.action_models import ExecuteActionRequest
 from entrypoints.api.owner_action_draft import OwnerActionDraftProjector
 from entrypoints.api.request_context import RequestContext
+from shared.types import text_or_empty as _text
 
 CANON_OWNER_ACTION_PROVENANCE_BINDING = True
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 def bind_verified_owner_action_provenance(

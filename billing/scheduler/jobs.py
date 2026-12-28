@@ -29,14 +29,9 @@ from runtime.platform.billing_scheduler_job_store import (
     PlatformSqliteBillingJobRunStore,
     canonical_json_snapshot,
 )
+from shared.types import require_strict_text as _require_text
 
 CANON_BILLING_SCHEDULER_JOBS = True
-
-
-def _require_text(name: str, value: Any) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} is required")
-    return value.strip()
 
 
 def _require_tenant_text(value: Any) -> str:

@@ -1,24 +1,14 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from collections.abc import Mapping
 
 from execution.inference_capacity_contract import InferenceCapacityTier
-
+from shared.types import float_or_default as _safe_float
+from shared.types import text_or_empty as _safe_text
 
 CANON_INFERENCE_POLICY_GUARD = True
-
-
-def _safe_text(value: Any) -> str:
-    return str(value or '').strip()
-
-
-def _safe_float(value: Any, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
 
 
 @dataclass(frozen=True)

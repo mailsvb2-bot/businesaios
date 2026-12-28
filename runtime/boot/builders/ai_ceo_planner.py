@@ -17,6 +17,7 @@ from runtime.ai_ceo import (
 )
 from runtime.tenancy import normalize_tenant_id_or_unknown
 from runtime.world_state import WorldStateV1
+from shared.types import text_or_empty as _normalize_token
 
 CANON_BOOT_WIRING_ONLY = True
 
@@ -69,10 +70,6 @@ class RuntimeAICeoPlanner:
             intent=build_intent(objective=normalized_objective, horizon=normalized_horizon_days, risk_level="low"),
             plan_id=normalized_decision_id or normalized_correlation_id or "ai_ceo_plan",
         )
-
-
-def _normalize_token(value: str | None) -> str:
-    return str(value or "").strip()
 
 
 def _normalize_objective(value: str | None) -> str:

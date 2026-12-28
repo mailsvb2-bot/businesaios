@@ -5,33 +5,13 @@ from typing import Any
 
 from application.effects.canonical_execution_feedback import canonical_execution_feedback
 from application.effects.effect_outcome_vocabulary import normalize_outcome_status, outcome_is_verified
+from shared.types import first_nonempty_text as _first_text
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import normalized_text_list as _safe_list
+from shared.types import text_or_empty as _text
 
 CANON_EFFECT_VERIFICATION_BRIDGE = True
 
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
-def _safe_list(value: object) -> list[str]:
-    if isinstance(value, list | tuple | set):
-        return [str(item).strip() for item in value if str(item).strip()]
-    text = _text(value)
-    return [text] if text else []
-
-
-def _first_text(*values: object) -> str:
-    for value in values:
-        text = _text(value)
-        if text:
-            return text
-    return ""
 
 
 def normalize_router_evidence(payload: Mapping[str, Any] | None) -> dict[str, Any]:

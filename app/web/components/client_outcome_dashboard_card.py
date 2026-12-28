@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from app.web.payload_builder import safe_float as _safe_float
 from app.web.payload_builder import safe_int as _safe_int
 from core.tenancy.normalization import require_tenant_id
 from shared.kinded_payloads import build_kinded_payload
@@ -11,13 +12,6 @@ from shared.kinded_payloads import build_kinded_payload
 CANON_WEB_CLIENT_OUTCOME_DASHBOARD_CARD = True
 
 
-
-
-def _safe_float(value: Any) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return 0.0
 
 
 @dataclass(frozen=True, slots=True)

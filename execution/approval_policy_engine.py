@@ -9,23 +9,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
 
-from execution.autonomy_tiers import normalize_autonomy_tier
 from contracts.action_impact_contract import ActionCategory, ActionExecutionContext, ActionImpact
+from execution.autonomy_tiers import normalize_autonomy_tier
 from governance.change_control_policy import ChangeControlDecision, ChangeControlPolicy
 from governance.rbac_contract import RoleId
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_EXECUTION_APPROVAL_POLICY_ENGINE = True
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _text(value: object, *, default: str = '') -> str:
-    text = str(value or '').strip()
-    return text or default
-
 
 def _safe_bool(value: object) -> bool:
     if isinstance(value, bool):

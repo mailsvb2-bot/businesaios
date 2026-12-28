@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import json
+import os
+import threading
+from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, Mapping
-import json
-import os
-import threading
+from typing import Any
 
 from core.tenancy.normalization import require_tenant_id
 from reliability.outbox_backend import (
@@ -23,15 +24,9 @@ from reliability.outbox_backend import (
     utc_now,
 )
 from reliability.outbox_store import OutboxMessage, canonical_payload_digest
-
+from shared.types import datetime_json_default as _json_default
 
 CANON_OUTBOX_FILE_BACKEND = True
-
-
-def _json_default(value: Any) -> Any:
-    if isinstance(value, datetime):
-        return value.isoformat()
-    raise TypeError(f"unsupported json value: {type(value)!r}")
 
 
 def _canonical_payload_json(payload: Mapping[str, Any]) -> str:

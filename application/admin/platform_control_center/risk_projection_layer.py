@@ -15,6 +15,7 @@ from application.admin.platform_control_center.support import (
     RiskRecommendation,
 )
 from scripts.ci.repository_sources import read_python_source
+from shared.types import require_strict_text as _require_text
 
 CANON_PLATFORM_CONTROL_CENTER_RISK_PROJECTION_LAYER = True
 
@@ -26,12 +27,6 @@ _MAX_DEPENDENCY_ROWS = 120
 _MAX_CONFLICT_ROWS = 60
 _MAX_VISUAL_ROWS = 80
 _COMPAT_SURFACE_HINTS = {"compat", "legacy", "shim", "wrapper"}
-
-
-def _require_text(name: str, value: object) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} is required")
-    return value.strip()
 
 
 def _require_non_negative_int(name: str, value: object) -> int:

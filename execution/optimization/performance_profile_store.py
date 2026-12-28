@@ -14,22 +14,11 @@ from config.risk_evaluation_policy import DEFAULT_PERFORMANCE_PROFILE_POLICY
 from execution.optimization.noise_guard import NoiseMemory
 from shared.numbers import legacy_float as _safe_float
 from shared.numbers import legacy_int as _safe_int
+from shared.types import legacy_storage_key as _safe_key
+from shared.types import mapping_or_empty as _safe_dict
 from shared.types import text_or_empty as _text
 
 PERFORMANCE_PROFILE_SCHEMA_VERSION = 2
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
-def _safe_key(value: object, *, fallback: str) -> str:
-    token = _text(value)
-    if not token:
-        return fallback
-    return token.replace('\\', '_').replace('/', '_').replace(':', '_').replace(' ', '_')
 
 
 @dataclass(frozen=True)
@@ -42,7 +31,7 @@ class RouteAdaptationState:
     sample_count: int = 0
 
     @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> 'RouteAdaptationState':
+    def from_dict(cls, payload: Mapping[str, Any]) -> RouteAdaptationState:
         return cls(
             route_key=_text(payload.get('route_key') or 'default') or 'default',
             weight=max(DEFAULT_PERFORMANCE_PROFILE_POLICY.route_state_weight_floor, _safe_float(payload.get('weight'), default=1.0)),
@@ -60,7 +49,7 @@ class EconomicAdaptationState:
     min_expected_roi: float = 0.25
 
     @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> 'EconomicAdaptationState':
+    def from_dict(cls, payload: Mapping[str, Any]) -> EconomicAdaptationState:
         return cls(
             budget_multiplier=max(DEFAULT_PERFORMANCE_PROFILE_POLICY.budget_multiplier_floor, min(DEFAULT_PERFORMANCE_PROFILE_POLICY.budget_multiplier_ceiling, _safe_float(payload.get('budget_multiplier'), default=1.0))),
             spend_tightness=max(0.0, min(1.0, _safe_float(payload.get('spend_tightness'), default=DEFAULT_PERFORMANCE_PROFILE_POLICY.spend_tightness_default))),
@@ -75,7 +64,7 @@ class ThresholdAdaptationState:
     retry_threshold: float = 0.55
 
     @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> 'ThresholdAdaptationState':
+    def from_dict(cls, payload: Mapping[str, Any]) -> ThresholdAdaptationState:
         return cls(
             verification_threshold=max(0.0, min(1.0, _safe_float(payload.get('verification_threshold'), default=0.60))),
             escalation_threshold=max(0.0, min(1.0, _safe_float(payload.get('escalation_threshold'), default=0.35))),
@@ -92,7 +81,7 @@ class AdaptationCounters:
     achieved: int = 0
 
     @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> 'AdaptationCounters':
+    def from_dict(cls, payload: Mapping[str, Any]) -> AdaptationCounters:
         return cls(
             accepted_observations=max(0, _safe_int(payload.get('accepted_observations'))),
             rejected_observations=max(0, _safe_int(payload.get('rejected_observations'))),
@@ -134,7 +123,7 @@ class PerformanceProfile:
         }
 
     @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> 'PerformanceProfile':
+    def from_dict(cls, payload: Mapping[str, Any]) -> PerformanceProfile:
         return cls(
             schema_version=max(1, _safe_int(payload.get('schema_version'), default=PERFORMANCE_PROFILE_SCHEMA_VERSION)),
             tenant_id=_text(payload.get('tenant_id')),

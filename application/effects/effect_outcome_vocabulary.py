@@ -3,6 +3,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
+
 CANON_EFFECT_OUTCOME_VOCABULARY = True
 
 _VERIFIED_ALIASES = {
@@ -39,16 +42,6 @@ _RETRYABLE_ALIASES = {
     "transient_error",
 }
 _SKIPPED_ALIASES = {"noop", "not_required", "skipped"}
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def normalize_outcome_status(

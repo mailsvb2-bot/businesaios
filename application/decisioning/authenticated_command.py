@@ -12,18 +12,24 @@ import hashlib
 import json
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from application.decisioning.decision_command import DecisionCommand
 from contracts.action_budget import (
+    CRM_OWNER_WORK_FIELDS,
     allowed_ad_funding_command,
     allowed_experiment_command,
     allowed_market_growth_command,
-    crm_next_coordinates,
+    allowed_owner_booking_command,
+    allowed_owner_publication_command,
+    crm_owner_work_coordinates,
+    market_growth_review_key,
+    owner_publication_coordinates,
     program_completion_coordinates,
     qualification_draft_requested,
+    sales_ai_source_coordinates,
 )
 from core.users.read_model import USER_TIMEZONE_SETTING_KEY
 from entrypoints.api.request_context import RequestContext
@@ -124,6 +130,8 @@ class AuthenticatedDecisionCommandBinding:
                 "correlation_id": correlation_id,
             },
         })
+        if action == "sales_pipeline@v1" and command_payload.get("op") in ("crm_ai_draft", *CRM_OWNER_WORK_FIELDS) or owner_publication_coordinates(action,command_payload):
+            meta["authenticated_command"]["principal_kind"] = request_context.metadata.get("authenticated_principal_kind")
         business = str(request_context.metadata.get("authenticated_business_id") or "").strip()
         if business:
             if command_payload.get("business_id") not in (None, "", business):
@@ -189,20 +197,75 @@ def authorize_authenticated_command(decision, *, event_store=None):
     proof = meta.get("authenticated_command") or {}
     actor, business = body.get("actor_id"), body.get("business_id")
     return (decision.policy_id == "authenticated-api-command@v1"
-            and (allowed_experiment_command(decision.action, body) or allowed_market_growth_command(decision.action, body) or allowed_ad_funding_command(decision.action, body) or crm_next_coordinates(decision.action, body) is not None or (program_completion_coordinates(decision.action, body) is not None and body.get("user_id") == actor))
+            and (allowed_experiment_command(decision.action, body) or allowed_market_growth_command(decision.action, body) or allowed_ad_funding_command(decision.action, body) or allowed_owner_booking_command(decision.action,body) or allowed_owner_publication_command(decision.action,body) or crm_owner_work_coordinates(decision.action, body) is not None or sales_ai_source_coordinates(decision.action, body) is not None or (program_completion_coordinates(decision.action, body) is not None and body.get("user_id") == actor))
             and actor == meta.get("actor_id") == proof.get("subject") and proof.get("source") == "authenticated_api"
             and business == proof.get("business_id") and "owner" in meta.get("role_ids", [])
             and durable_experiment_owner(event_store, body.get("tenant_id"), business, actor))
 
 
+def current_market_growth_hint(store, tenant, business, goal):
+    from core.growth.strategy.service import market_funnel_hypothesis
+    from storage.evidence_wiring import build_canonical_evidence_store
+
+    if not market_growth_review_key(goal):
+        return None
+    record = build_canonical_evidence_store().get(tenant_id=tenant, evidence_id=goal["market_evidence_id"])
+    selection = {key: goal[key] for key in ("market_opportunity_id", "market_review_revision")}
+    hint = market_funnel_hypothesis(store, record, tenant_id=tenant, business_id=business, selection=selection)
+    return hint if hint and goal["constraints"] == [hint.action_hints["review_key"]] else None
+
+
+def verify_market_growth(store, tenant, business, actor, body, details):
+    from core.events.log import EventLog
+    from core.growth.strategy.backlog_store import load_generated_plan_for_decision
+    from core.growth.strategy.event_types import GROWTH_STRATEGY_GENERATED, GROWTH_STRATEGY_PLAN_MANIFEST
+    from core.growth.strategy.plan_manifest import load_plan_manifest
+    scope = dict(tenant_id=tenant, business_id=business)
+    goal, decision = body.get("goal"), details.get("decision_id")
+    key = market_growth_review_key(goal)
+    if not durable_experiment_owner(store, tenant, business, actor) or not key or decision != f"api-command:{tenant}:{key}":
+        return False
+    hint = current_market_growth_hint(store, tenant, business, goal)
+    manifest = load_plan_manifest(store, **scope, decision_id=decision)
+    completed = load_generated_plan_for_decision(store, **scope, decision_id=decision)
+    if not (hint and manifest and completed and len(manifest[0].top_hypotheses) == 1
+            and json.dumps(asdict(manifest[0]), sort_keys=True) == json.dumps(asdict(completed[0]), sort_keys=True)
+            and tuple(goal["constraints"]) == manifest[0].goal.constraints == (hint.action_hints["review_key"],)):
+        return False
+    saved = manifest[0].top_hypotheses[0].action_hints
+    log = EventLog(store, tenant=tenant)
+    return ((details.get("verification") or {}).get("external_refs") == [completed[1]]
+            and all(any(event.get("event_id") == event_id and event.get("user_id") == actor and event.get("correlation_id") == details.get("correlation_id")
+                        for event in log.get_events(decision, kind)) for kind, event_id in ((GROWTH_STRATEGY_GENERATED, completed[1]), (GROWTH_STRATEGY_PLAN_MANIFEST, manifest[1])))
+            and {key: value for key, value in saved.items() if key != "window_end_ms"} == {key: value for key, value in hint.action_hints.items() if key != "window_end_ms"})
+
+
 def verify_crm_next(store, tenant, business, actor, body, details):
     from application.lead.projector import LeadProjector
-    coordinates = crm_next_coordinates("sales_pipeline@v1", body)
+    if ai := sales_ai_source_coordinates("sales_pipeline@v1", body):
+        from application.business_flows.sales_ai import current_source_draft
+        current = current_source_draft(store, tenant, business, ai) if durable_experiment_owner(store, tenant, business, actor) else None
+        return bool(current and current.get("ai_draft_reply") and details.get("sales_ai_receipt") == current.get("ai_review_token") and details.get("customer_message_sent") is False)
+    coordinates = crm_owner_work_coordinates("sales_pipeline@v1", body)
     if coordinates is None or not durable_experiment_owner(store, tenant, business, actor):
         return False
     try:
-        lead = LeadProjector(store).get(tenant_id=tenant, business_id=business, lead_id=coordinates["lead_id"])
-        return lead.next_contact_at_ms == coordinates["next_contact_at_ms"] and details.get("lead") == {
+        projector = LeadProjector(store)
+        scope = dict(tenant_id=tenant, business_id=business, lead_id=coordinates["lead_id"])
+        lead = projector.get(**scope)
+        op = body["op"]
+        if op == "crm_note":
+            from application.lead.registry import owner_note_text
+            note = owner_note_text(coordinates["note"])
+            matched = bool(note and projector.notes(**scope, limit=1) == [{"text":note, "at_ms":lead.updated_at_ms, "by":actor}])
+        elif op in ("crm_take", "crm_assign"):
+            from application.lead.registry import crm_assignable_members
+            assignee = actor if op == "crm_take" else coordinates["assignee"] or None
+            matched = lead.assignee == assignee and (not assignee or assignee in crm_assignable_members(store, tenant, business))
+        else:
+            matched = lead.status == coordinates["stage"] if op == "crm_stage" else lead.next_contact_at_ms == coordinates["next_contact_at_ms"]
+        matched = matched and lead.updated_at_ms > coordinates.get("expected_updated_at_ms", -1)
+        return matched and details.get("lead") == {
             "lead_id":lead.lead_id, "sales_stage":lead.status, "assignee":lead.assignee,
             "next_contact_at_ms":lead.next_contact_at_ms, "updated_at_ms":lead.updated_at_ms}
     except (LookupError, ValueError, RuntimeError):

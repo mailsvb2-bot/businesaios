@@ -1,10 +1,12 @@
 from __future__ import annotations
+
 from dataclasses import dataclass, field
 from typing import Any
+
+from shared.types import text_or_empty as _normalize_text
+
 CANON_CAPABILITY_ROUTING_REGISTRY = True
 _ALLOWED_MATURITY = {'real', 'capability_shell', 'placeholder'}
-def _normalize_text(value: object) -> str:
-    return str(value or '').strip()
 @dataclass(frozen=True)
 class CapabilityRoute:
     route_key: str

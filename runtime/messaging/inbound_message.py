@@ -20,6 +20,7 @@ class InboundMessage:
     metadata: dict | None = None
     verified_business_id: str = ""
     verified_provider_account_id: str = ""
+    verified_interaction_at_ms: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "tenant_id", require_tenant_id(self.tenant_id))

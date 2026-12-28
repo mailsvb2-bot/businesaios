@@ -42,6 +42,7 @@ class ProviderWebhookInboundProcessor:
             metadata={**metadata, 'source': 'provider_webhook_handoff', 'chat_id': str(payload.get('chat_id') or '')},
             verified_business_id=business_id,
             verified_provider_account_id=str(handoff.get("verified_provider_account_id") or "") if business_id else "",
+            verified_interaction_at_ms=handoff.get("verified_interaction_at_ms") if business_id else None,
         )
         envelope = process_inbound_gateway_message(gateway=gateway, message=message)
         result = {'accepted': True, 'decision_envelope': envelope}

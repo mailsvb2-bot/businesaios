@@ -9,28 +9,14 @@ from execution.goal_family_classifier import GoalFamilyClassifier
 from execution.opportunity_detector import OpportunityDetector
 from execution.strategy.strategic_planner import StrategicPlanner
 from execution.strategy_support_policy import StrategySupportPolicy
+from shared.types import legacy_sequence_list as _safe_list
+from shared.types import mapping_or_empty as _safe_dict
 from shared.types import text_or_empty as _text
 
 CANON_AGI_REASONING_ENGINE = True
 AGI_REASONING_MAX_SIGNALS = 12
 AGI_REASONING_MAX_CANDIDATES = 8
 AGI_REASONING_MAX_HINTS = 8
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, AbcMapping):
-        return dict(value)
-    return {}
-
-
-def _safe_list(value: object) -> list[Any]:
-    if isinstance(value, list):
-        return list(value)
-    if isinstance(value, tuple):
-        return list(value)
-    if isinstance(value, set):
-        return list(value)
-    return []
 
 
 def _priority_rank(priority: str) -> int:
@@ -153,7 +139,7 @@ class AGIReasoningEngine:
                 ),
             },
             capability_context={
-                "available_capabilities": sorted(str(key) for key in capability_snapshot.keys()),
+                "available_capabilities": sorted(str(key) for key in capability_snapshot),
                 "capability_count": len(capability_snapshot),
             },
             strategy_hints=tuple(strategy_hints),

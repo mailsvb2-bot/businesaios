@@ -1,7 +1,9 @@
 from __future__ import annotations
+
 from dataclasses import dataclass
-from typing import Any
-from collections.abc import Mapping
+
+from shared.types import mapping_or_empty as _safe_dict
+
 CANON_VERIFICATION_METRICS = True
 @dataclass(frozen=True, slots=True)
 class VerificationMetrics:
@@ -26,10 +28,6 @@ class VerificationMetrics:
             "authoritative_success_count": self.authoritative_success_count,
             "average_confidence": float(self.average_confidence),
         }
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 class VerificationMetricsCollector:
     def summarize(self, decisions: list[dict] | tuple[dict, ...]) -> VerificationMetrics:
         rows = [_safe_dict(item) for item in decisions]

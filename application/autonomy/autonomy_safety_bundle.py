@@ -14,18 +14,10 @@ from execution.bounded_autonomy import BoundedAutonomyGuard
 from execution.canonical_autonomy_safety import canonical_autonomy_safety_decision
 from execution.runtime_keys import ACTION_BUDGET_KEY, KILL_SWITCH_KEY
 from execution.safe_self_driving import SafeSelfDrivingPolicy
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_AUTONOMY_SAFETY_BUNDLE = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 @dataclass(frozen=True)

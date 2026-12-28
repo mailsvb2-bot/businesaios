@@ -5,11 +5,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from shared.types import mapping_or_empty as _mapping
+
 CANON_POLICY_SEMANTICS_GUARD = True
-
-
-def _mapping(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _canonical_json(value: object) -> str:

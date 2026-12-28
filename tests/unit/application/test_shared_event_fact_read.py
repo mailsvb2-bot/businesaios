@@ -29,7 +29,7 @@ def test_shared_chronology_preserves_scope_type_timestamp_and_durable_append_tie
     ])
     result = read_event_fact_rows(rows, tenant_id='tenant-a', business_id='business-a',
                                   fact_types=frozenset({'unit.created'}), entity_id='entity-a')
-    assert rows.requests == [{'tenant_id': 'tenant-a', 'start_ms': 0, 'event_type': BUSINESS_FACT_EVENT_TYPE}]
+    assert rows.requests == [{'tenant_id': 'tenant-a', 'start_ms': 0, 'event_type': BUSINESS_FACT_EVENT_TYPE, 'after_append_seq': 0}]
     assert [row['fact_id'] for row in result] == ['first', 'z', 'a', 'latest']
     assert [row['append_order'] for row in result] == [5, 0, 4, 6]
     assert result[1] == dict(fact_id='z', fact_type='unit.created', entity_id='entity-a',
@@ -91,6 +91,7 @@ def test_append_ordered_fact_projection_does_not_read_observed_timestamp_or_sort
         store = FactRows([event('later', fact=fact, source=source, time=300, observed='invalid'),
                          event('earlier', fact=fact, source=source, time=100, observed='invalid')])
         rows = projector(store)._facts(tenant_id='tenant-a', business_id='business-a', **{entity_key: 'entity-a'})
+        assert store.requests[-1]['after_append_seq'] == 0
         assert [row['fact_id'] for row in rows] == ['later', 'earlier']
         assert all('observed_at_ms' not in row for row in rows)
         assert [row['append_order'] for row in rows] == [0, 1]
@@ -112,7 +113,7 @@ def test_person_projection_remains_payload_minimal_and_customer_projection_retai
     store = FactRows([event('foreign', business='other', fact='customer.created'), customer,
                      event('wrong-type', fact='customerish.created')])
     rows = CustomerRegistry._read_facts(store, tenant_id=42, business_id='business-a')
-    assert store.requests == [{'tenant_id': 42, 'start_ms': 0, 'event_type': BUSINESS_FACT_EVENT_TYPE}]
+    assert store.requests == [{'tenant_id': 42, 'start_ms': 0, 'event_type': BUSINESS_FACT_EVENT_TYPE, 'after_append_seq': 0}]
     assert rows == [{'fact_id': 'customer', 'fact_type': 'customer.future_extension', 'entity_id': 'entity-a',
                      'event_time_ms': 10, 'observed_at_ms': 10, 'append_order': 1,
                      'payload': {'id': 'customer'}, 'correlation_id': 'correlation-42'}]

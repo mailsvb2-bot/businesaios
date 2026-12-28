@@ -4,13 +4,10 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+from shared.types import text_or_empty as _text
 from storage.evidence_store import EvidenceRecord, EvidenceStore
 
 CANON_MARKET_INTELLIGENCE_EVIDENCE_PROJECTION = True
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 def _confidence(value: object) -> float:

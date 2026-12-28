@@ -1,32 +1,35 @@
 from __future__ import annotations
 
-from typing import Any
 from collections.abc import Mapping
+from typing import Any
 
-from execution.closed_loop_support import (
-    build_approval_handoff as _build_approval_handoff,
-    build_recovery_summary as _build_recovery_summary,
-    normalize_approval_context as _normalize_approval_context,
-)
 from execution.closed_loop_economic_state import (
     apply_economic_history_to_state as _apply_economic_history_to_state,
+)
+from execution.closed_loop_economic_state import (
     economic_event_id as _economic_event_id,
+)
+from execution.closed_loop_economic_state import (
     safe_dict as _safe_dict,
+)
+from execution.closed_loop_economic_state import (
     safe_int as _safe_int,
+)
+from execution.closed_loop_economic_state import (
     stable_reliability_trace as _stable_reliability_trace,
 )
+from execution.closed_loop_support import (
+    build_approval_handoff as _build_approval_handoff,
+)
+from execution.closed_loop_support import (
+    build_recovery_summary as _build_recovery_summary,
+)
+from execution.closed_loop_support import (
+    normalize_approval_context as _normalize_approval_context,
+)
+from shared.types import legacy_sequence_list as _safe_list
 
 CANON_CLOSED_LOOP_ORCHESTRATOR_SUPPORT = True
-
-def _safe_list(value: object) -> list[Any]:
-    if isinstance(value, list):
-        return list(value)
-    if isinstance(value, tuple):
-        return list(value)
-    if isinstance(value, set):
-        return list(value)
-    return []
-
 
 def _extract_inference_runtime_context(*, action: Mapping[str, Any], execution_receipt: Mapping[str, Any]) -> dict[str, Any]:
     for source in (execution_receipt, action):

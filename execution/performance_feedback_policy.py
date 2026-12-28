@@ -10,10 +10,6 @@ from shared.numbers import legacy_float as _safe_float
 CANON_PERFORMANCE_FEEDBACK_POLICY = True
 
 
-def _text(value: object) -> str:
-    return str(value or '').strip()
-
-
 def _ratio(numerator: float, denominator: float) -> float:
     if denominator <= 0.0:
         return 0.0

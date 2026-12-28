@@ -1,16 +1,14 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Mapping
+from typing import Any
 
 from billing.money import legacy_float, money_decimal
+from shared.types import text_or_empty as _text
 
 CANON_CLIENT_OUTCOME_REVERSAL_CONTRACT = True
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 @dataclass(frozen=True, slots=True)

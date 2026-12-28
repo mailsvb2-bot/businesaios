@@ -1,22 +1,17 @@
 from __future__ import annotations
 
+from shared.types import float_or_default as _safe_float
+
 """Quota usage card for tenant runtime/admin surfaces."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any
 
 from core.tenancy.normalization import require_tenant_id
 from shared.kinded_payloads import build_kinded_payload
 
-
 CANON_WEB_QUOTA_USAGE_CARD = True
-
-
-def _safe_float(value: Any, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
 
 
 @dataclass(frozen=True, slots=True)

@@ -9,34 +9,36 @@ executor drops not-started commercial dispatches. This module sends nothing.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable
+import time
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from application.business_autonomy.provider_messaging_binding import PRIVATE_EVENT_RECIPIENTS, line_text_message
 from application.business_flows import public_events as pe
 from application.business_flows.event_channels import PLATFORMS
 from application.business_flows.event_series import expand
 from application.business_flows.projection import flow_payloads
 from application.organization.registry import active_businesses
+from contracts.messaging_channels import private_event_recipient
 from core.admin import roles_read_model as rr
 from core.users.roles import permissions_for
+from crm.customer_registry import CustomerRegistry
 
 VERSION = "2026-09-event-commercial-v1"
 CHANNELS = ("email", "vk", "max", "telegram")
+CAMPAIGN_CHANNELS = (*PLATFORMS, *PRIVATE_EVENT_RECIPIENTS)
+META_CHANNELS = {"instagram", "messenger"}
 
 
 def normalize_channels(values: Iterable[object]) -> tuple[str, ...]:
-    out: list[str] = []
-    for raw in values:
-        v = str(raw or "").strip().lower()
-        if v and v not in CHANNELS:
-            raise ValueError("unsupported marketing channel")
-        if v and v not in out:
-            out.append(v)
+    out = tuple(dict.fromkeys(v for raw in values if (v := str(raw or "").strip().lower())))
+    if set(out) - set(CHANNELS):
+        raise ValueError("unsupported marketing channel")
     if not out:
         raise ValueError("at least one marketing channel is required")
-    return tuple(out)
+    return out
 
 
 def advertiser_label(brand_display_name: object, business_name: object) -> str | None:
@@ -77,19 +79,33 @@ def is_authorized(payloads: list[dict[str, Any]], registration_id: str, platform
     return str(platform or "").strip().lower() in active_channels(payloads, registration_id)
 
 
+def _native_window(channel, binding, now_ms):
+    stamp = binding.get("interaction_at_ms")
+    return channel not in META_CHANNELS or type(stamp) is int and type(now_ms) is int and 0 <= now_ms - stamp < 86_400_000
+
+
+def _native_matches(reg, business, channel, binding):
+    return (channel in PRIVATE_EVENT_RECIPIENTS and isinstance(binding, Mapping) and set(binding) == {"account", "recipient", "customer_id", "interaction_at_ms"}
+            and reg.customer_id == binding["customer_id"] and all(isinstance(binding[k], str) and binding[k] for k in ("account", "recipient", "customer_id"))
+            and private_event_recipient(channel, binding["recipient"], binding["account"])
+            and reg.registered_by == pe.verified_registration_subject(channel, business, binding["account"], binding["recipient"]))
+
+
 def grant(b: pe.Board, *, registration_id: str, channels: Iterable[object], label: str,
-          expected_sha256: str | None = None, now: datetime) -> dict[str, Any]:
-    chans = normalize_channels(channels)
+          expected_sha256: str | None = None, now: datetime, native_binding=None) -> dict[str, Any]:
+    chans = tuple(channels) if native_binding is not None else normalize_channels(channels)
     r = b.registrations.get(registration_id)
     if r is None or r.status != "registered":
         raise ValueError("event registration is unavailable for commercial consent")
+    if native_binding is not None and (len(chans) != 1 or not _native_matches(r, b.events[r.event_id].business_id, chans[0], native_binding) or not _native_window(chans[0], native_binding, int(now.timestamp()*1000))):
+        raise ValueError("native consent recipient or service window unverified")
     sha = text_sha256(label)
     if expected_sha256 is not None and str(expected_sha256).strip().lower() != sha:
         raise ValueError("commercial consent text changed; reload the event page")
     return {"step": "event_commercial_consent_granted",
         "registration_id": r.registration_id, "event_id": r.event_id, "channels": list(chans),
         "advertiser_label": " ".join(label.split()), "consent_text_version": VERSION, "consent_text_sha256": sha,
-        "occurred_at": pe._dt(now).isoformat()}
+        "occurred_at": pe._dt(now).isoformat(), **({"native_binding": dict(native_binding)} if native_binding is not None else {})}
 
 
 def _commercial_cancel_fact(event_id: str, registration_id: str, reason: str) -> dict[str, Any]:
@@ -100,8 +116,7 @@ def _commercial_cancel_fact(event_id: str, registration_id: str, reason: str) ->
 def revoke_by_token(b: pe.Board, payloads: list[dict[str, Any]], token: str) -> list[dict[str, Any]]:
     """Revoke all commercial channels; the registration itself stays active."""
     th = pe._h(str(token or "").strip())
-    r = next((x for x in b.registrations.values() if x.token_hash == th), None)
-    if r is None:
+    if (r := next((x for x in b.registrations.values() if x.token_hash == th), None)) is None:
         raise ValueError("event registration token is invalid")
     return revoke(r, payloads)
 
@@ -113,7 +128,7 @@ def revoke(r: pe.Registration, payloads):
     return [*revoked, _commercial_cancel_fact(r.event_id, r.registration_id, "event_commercial_consent_revoked")]
 
 
-def preference(board, history, reg, platform, op, stamp, now):
+def preference(board, history, reg, platform, op, stamp, now, native_binding=None):
     """The caller has matched this registration to the authenticated messenger subject."""
     from application.business_flows import brand_discovery, event_series
 
@@ -127,12 +142,17 @@ def preference(board, history, reg, platform, op, stamp, now):
     rows = withdraw if active else []
     revoke_hint = f"\nОтозвать по всем каналам — /event_revoke {ev.slug}"
     label = brand_discovery.load_brand(history, ev.business_id).display_name if ev.business_id else ""
-    if platform in active or not label or platform not in CHANNELS or ev.status != "published":
+    native = _native_matches(reg, ev.business_id, platform, native_binding)
+    old = _permissions(history).get(rid, {}).get(platform, (None, {}))[1]
+    current = platform in active and (not native or label and old.get("consent_text_sha256") == text_sha256(label) and _native_matches(reg, ev.business_id, platform, binding := old.get("native_binding")) and _native_window(platform, binding, int(now.timestamp()*1000)))
+    if current or not label or platform not in CHANNELS and not native or ev.status != "published":
         return "Согласие на предложения — " + (", ".join(active) or "нет") + "." + (revoke_hint if active else ""), None, rows
-    version = sum(p.get("registration_id") == rid and p.get("step") == "event_commercial_consent_revoked" for p in history)
+    version = sum(p.get("registration_id") == rid and p.get("step") in ({"event_commercial_consent_revoked", "event_commercial_consent_granted"} if native else {"event_commercial_consent_revoked"}) for p in history)
     key = pe._h(f"{rid}:{reg.registered_by}:{platform}:{version}:{VERSION}:{text_sha256(label)}")[:16]
     if op == "pub_allow" and stamp == key:
-        fact = grant(board, registration_id=rid, channels=[platform], label=label, now=now)
+        if native and not _native_window(platform, native_binding, int(now.timestamp()*1000)):
+            return "Не удалось подтвердить актуальное время сообщения. Повторите согласие в личном чате.", None, rows
+        fact = grant(board, registration_id=rid, channels=[platform], label=label, now=now, native_binding=native_binding if native else None)
         return f"Согласие сохранено для {platform}." + revoke_hint, fact, withdraw
     text = consent_text(label) + f"\nКанал — {platform}. Согласен — /event_allow {ev.slug} | {key}" + revoke_hint
     return text, None, rows + [[("Согласен получать предложения", f"pev:allow:{ev.slug}:{key}")]]
@@ -181,38 +201,47 @@ def mark(registration_id: str, what: str) -> dict[str, Any]:
     return {"step": MARKS[what], "registration_id": registration_id}
 
 
-def funnel(payloads: list[dict[str, Any]], event_id: str) -> Funnel:
-    return _audience(payloads, event_id)[0]
+def funnel(payloads: list[dict[str, Any]], event_id: str, **native_scope) -> Funnel:
+    return _audience(payloads, event_id, **native_scope)[0]
 
 
-def _audience(payloads, event_id):
+def _native_eligible(reg, business, channel, binding, *, store, tenant, now_ms, snapshot):
+    if not _native_matches(reg, business, channel, binding) or not _native_window(channel, binding, now_ms):
+        return False
+    if snapshot is not None:
+        return reg.registration_id in snapshot
+    try:
+        return store is not None and CustomerRegistry.active_identity_owner(store, tenant_id=tenant, business_id=business, channel=channel,
+            external_subject=binding["recipient"], provider_account_id=binding["account"]) == reg.customer_id
+    except (ValueError, RuntimeError, TypeError, OSError):
+        return False
+
+
+def _audience(payloads, event_id, *, store=None, tenant=None, now_ms=None, snapshot=None):
     from application.business_flows.event_channels import channels
     payloads = expand(payloads)
     board, verified = pe.replay(payloads), channels(payloads)
     regs = {r.registration_id for r in board.registrations.values()
             if r.event_id == event_id and r.status == "registered"}
-    seen: dict[str, set[str]] = {k: set() for k in MARKS}
-    paid: set[str] = set()
-    links: set[tuple[str, str]] = set()
-    rev: dict[str, int] = {}
+    seen = {key: {p["registration_id"] for p in payloads if p.get("step") == step and p.get("registration_id") in regs} for key, step in MARKS.items()}
+    # First-seen payment attribution stays within this event registration.
+    links, rev = {}, {}
     for p in payloads:
-        rid = p.get("registration_id")
-        for k, step in MARKS.items():
-            if p.get("step") == step and rid in regs:
-                seen[k].add(rid)
-        # Payment attribution must not cross event registration boundaries.
-        if (p.get("step") == "event_payment_linked" and p.get("event_id") == event_id
-                and rid in regs):
-            if (rid, p["payment_ref"]) in links:
-                continue
-            links.add((rid, p["payment_ref"]))
-            paid.add(rid)
-            if p.get("amount_minor") is not None:
-                rev[p["currency"]] = rev.get(p["currency"], 0) + int(p["amount_minor"])
+        if p.get("step") == "event_payment_linked" and p.get("event_id") == event_id and p.get("registration_id") in regs:
+            links.setdefault((p["registration_id"], p["payment_ref"]), p)
+    paid = {rid for rid, _ in links}
+    for p in links.values():
+        if p.get("amount_minor") is not None:
+            rev[p["currency"]] = rev.get(p["currency"], 0) + int(p["amount_minor"])
     # Each unpaid participant appears once, strongest observed signal first.
     eligible, permissions, groups = regs - paid, _permissions(payloads), []
     linked = {rid: (channel, subject) for (rid, cid, channel), subject in verified.items() if rid in eligible and channel in permissions.get(rid, ())
               and (reg := board.registrations[rid]).customer_id == cid and reg.registered_by == f"{channel}:{subject}"}
+    for rid in eligible:
+        reg = board.registrations[rid]
+        for channel, (_, grant) in permissions.get(rid, {}).items():
+            if _native_eligible(reg, board.events[event_id].business_id, channel, grant.get("native_binding"), store=store, tenant=tenant, now_ms=now_ms, snapshot=snapshot):
+                linked[rid] = (channel, grant["native_binding"]["recipient"])
     targets = []
     for label, signal in GROUPS.values():
         members = eligible & seen[signal] if signal else eligible
@@ -220,7 +249,7 @@ def _audience(payloads, event_id):
         for rid in sorted(members & linked.keys()):
             channel, subject = linked[rid]
             index, grant = permissions[rid][channel]
-            recipients.append((rid, channel, subject, grant.get("consent_text_version"), grant.get("consent_text_sha256"), index))
+            recipients.append((rid, channel, subject, grant.get("consent_text_version"), grant.get("consent_text_sha256"), index, ((grant.get("native_binding") or {}).get("account") if channel in PRIVATE_EVENT_RECIPIENTS else None)))
         targets.append(tuple(recipients))
         groups.append((label, len(members), len(members & permissions.keys()), len(recipients)))
         eligible.difference_update(members)
@@ -253,7 +282,7 @@ def campaign_controls(history, ev, command):
     if not ev.business_id:
         raise ValueError("Выберите бизнес для управления рассылками.")
     enabled, revision = _limits(history, ev.business_id)
-    labels = {"all": "Все рассылки", **{k: v[0] for k, v in GROUPS.items()}, "telegram": "Telegram", "vk": "VK", "max": "MAX"}
+    labels = {"all": "Все рассылки", **{k: v[0] for k, v in GROUPS.items()}, "telegram": "Telegram", "vk": "VK", "max": "MAX", **{c: c.title() for c in PRIVATE_EVENT_RECIPIENTS}}
     change, notice = None, ""
     if command:
         key, _, version = map(str.strip, command.partition("|"))
@@ -261,35 +290,37 @@ def campaign_controls(history, ev, command):
             notice = "Настройки изменились. Проверьте их ещё раз.\n"
         else:
             enabled[key] = not enabled.get(key, True)
-            if enabled.get("all", True) and not all(any(enabled.get(k, True) for k in keys) for keys in (GROUPS, PLATFORMS)):
+            if enabled.get("all", True) and not all(any(enabled.get(k, True) for k in keys) for keys in (GROUPS, CAMPAIGN_CHANNELS)):
                 raise ValueError("Оставьте хотя бы одну группу и канал или приостановите все рассылки.")
             change = {"step": "event_campaign_limit", "business_id": ev.business_id, "target": key, "enabled": enabled[key]}
             revision += 1
     buttons = {k: (("✓ " if enabled.get(k, True) else "✕ ") + label, f"pev:limits:{ev.slug}:{k}:{revision}") for k, label in labels.items()}
     rows = [[buttons["all"]], [buttons["1"], buttons["2"]], [buttons["3"], buttons["4"]],
-            [buttons[k] for k in PLATFORMS], [("К событию", f"pev:live:{ev.slug}")]]
+            [buttons[k] for k in PLATFORMS], [buttons[k] for k in PRIVATE_EVENT_RECIPIENTS], [("К событию", f"pev:live:{ev.slug}")]]
     state = "\n".join(f"{key} — {button[0]}" for key, button in buttons.items())
     return (notice + "Рассылки всех вебинаров этого бизнеса. Каждая отправка требует подтверждения.\n"
             f"✓ разрешено · ✕ приостановлено\n{state}\nИзменить — /event_limits {ev.slug} | код | {revision}", change, rows)
 
 
-def campaign(history, ev, group, message):
+def campaign(history, ev, group, message, *, native_audience=None, **native_scope):
     """Bind the preview to the advertiser, distinct verified peers and current consent evidence."""
     from application.business_flows.brand_discovery import load_brand
     history = expand(history)
     label = load_brand(history, ev.business_id).display_name if ev.business_id else ""
     if not label or not message or len(message) > 1200 or group not in GROUPS:
         raise ValueError("Проверьте бренд, номер группы и текст до 1200 символов.")
-    _, targets = _audience(history, ev.event_id)
+    _, targets = _audience(history, ev.event_id, **native_scope)
     candidates = targets[int(group) - 1]
+    if native_audience is not None:
+        native_audience.extend(row[0] for row in candidates if row[6])
     relevant = {"all", group} | {channel for _, channel, *_ in candidates}
     enabled, revision = _limits(history, ev.business_id, targets=relevant)
     if not enabled.get("all", True) or not enabled.get(group, True):
         raise ValueError("Рассылка приостановлена в настройках вебинаров.")
     selected, digest = {}, text_sha256(label)
-    for rid, channel, peer, version, sha, index in candidates:
-        if channel in PLATFORMS and enabled.get(channel, True) and version == VERSION and sha == digest and peer:
-            selected[channel, peer] = (rid, index)
+    for rid, channel, peer, version, sha, index, account in candidates:
+        if channel in CAMPAIGN_CHANNELS and enabled.get(channel, True) and version == VERSION and sha == digest and peer:
+            selected[channel, peer] = (rid, index, account) if account else (rid, index)
     offer = f"\nОткрыть предложение — /event_offer {ev.slug} | {ev.offer_stamp}" if ev.offer_url else ""
     text = f"{label} · {ev.title}\n{message}{offer}\nНастройки — /event_offers {ev.slug}\nОтозвать согласие — /event_revoke {ev.slug}"
     key = pe._h(repr((ev, group, text, revision, sorted(selected.items()))))[:20]
@@ -307,13 +338,13 @@ def campaign_preview(history, ev, key):
                  and p["event_id"] == ev.event_id and p["business_id"] == ev.business_id and p.get("user_id") == ev.creator), None)
 
 
-def campaign_current(facts, authorized, ev, group, message, key, attempt):
+def campaign_current(facts, authorized, ev, group, message, key, attempt, *, store=None, tenant=None):
     """Recheck the original confirmation, role and consent at the transport boundary."""
     fresh = facts("event_series@v1")
     first = next((p["attempt"] for p in fresh if p.get("step") == "event_send_started" and p["key"] == key), None)
     try:
         return (first == attempt and authorized(ev.creator, ev.business_id) and pe.replay(fresh).events.get(ev.event_id) == ev
-                and campaign(fresh, ev, group, message)[0] == key)
+                and campaign(fresh, ev, group, message, store=store, tenant=tenant, now_ms=int(time.time()*1000))[0] == key)
     except ValueError:
         return False
 
@@ -333,16 +364,22 @@ def validate_approved_campaign(store, tenant, business, provider, payload, conte
         original = history[:pos]
         draft = campaign_preview(original, ev, key)
         group, message = draft["group"], draft["message"]
-        approved, text, peers = campaign(original, ev, group, message)
-        _, current_text, eligible = campaign(history, ev, group, message)
-        channel, coordinate, field = {"vk_messaging": ("vk", "peer_id", "message"), "max_messaging": ("max", "user_id", "text")}[provider]
+        approved, text, peers = campaign(original, ev, group, message, now_ms=draft["at"], snapshot=draft.get("native_audience", ()))
+        _, current_text, eligible = campaign(history, ev, group, message, store=store, tenant=tenant, now_ms=int(time.time()*1000))
+        channel = provider.removesuffix("_messaging")
+        coordinate = {**PRIVATE_EVENT_RECIPIENTS, "vk": "peer_id", "max": "user_id"}[channel]
+        native = channel in PRIVATE_EVENT_RECIPIENTS
+        row = peers.get((channel, peer), ())
+        account = row[2] if native and len(row) == 3 else None
+        actual = line_text_message(payload) if channel == "line" else payload.get("message" if channel == "vk" else "text")
         _, changes = _limits(expand(history[pos + 1:]), business, targets={"all", group, channel})
         if (ev.status != "published" or not business or ev.business_id != business or key != approved or changes
                 or text != current_text or peers.get((channel, peer)) != eligible.get((channel, peer))
                 or first["attempt"] != context["attempt"] or first["event_id"] != ev.event_id or first["user_id"] != ev.creator
                 or first["business_id"] != business or first["decision_id"] != payload["_approval"]["decision_id"]
-                or (channel, peer) not in peers or payload[coordinate] != peer or payload[field] != text
-                or payload.get("chat_id") or payload.get("attachments") or not organizer_allowed(store, tenant, ev.creator, business)):
+                or not row or payload[coordinate] != private_event_recipient(channel, peer, account) or actual != text
+                or native and (not account or payload.get("provider_account_id") != account or payload.get("reply_markup") or payload.get("keyboard"))
+                or set(context) != {"key", "event_id", "attempt", "recipient"} or payload.get("chat_id") or payload.get("attachments") or not organizer_allowed(store, tenant, ev.creator, business)):
             raise RuntimeError("event_campaign_no_longer_eligible")
         if decision is not None:
             signed = decision.payload
@@ -359,12 +396,9 @@ def link_verified_payment(payloads: list[dict[str, Any]], *, event_id: str, regi
     ref = str(payment_ref or "").strip()
     if not ref or len(ref) > 512:
         raise ValueError("payment_ref must be 1..512 characters")
-    if amount_minor is not None and (
-        isinstance(amount_minor, bool) or not isinstance(amount_minor, int) or amount_minor < 0
-    ):
+    if amount_minor is not None and (isinstance(amount_minor, bool) or not isinstance(amount_minor, int) or amount_minor < 0):
         raise ValueError("amount_minor must be a non-negative integer")
-    cur = None if currency is None else str(currency).strip().upper()
-    if cur is not None and (len(cur) != 3 or not cur.isalpha()):
+    if (cur := None if currency is None else str(currency).strip().upper()) is not None and (len(cur) != 3 or not cur.isalpha()):
         raise ValueError("currency must be a three-letter code")
     if amount_minor is not None and cur is None:
         raise ValueError("currency is required when amount is present")
@@ -374,13 +408,10 @@ def link_verified_payment(payloads: list[dict[str, Any]], *, event_id: str, regi
     already_linked = any(p.get("step") == "event_payment_linked"
         and p.get("registration_id") == registration_id
         and p.get("payment_ref") == ref for p in payloads)
-    facts = []
-    if not already_linked:
-        facts.append({"step": "event_payment_linked", "event_id": event_id,
-            "registration_id": registration_id, "payment_ref": ref, "amount_minor": amount_minor, "currency": cur,
-            "occurred_at": pe._dt(occurred_at).isoformat()})
-    facts.append(_commercial_cancel_fact(event_id, registration_id, "event_offer_paid"))
-    return facts
+    facts = [] if already_linked else [{"step": "event_payment_linked", "event_id": event_id,
+        "registration_id": registration_id, "payment_ref": ref, "amount_minor": amount_minor, "currency": cur,
+        "occurred_at": pe._dt(occurred_at).isoformat()}]
+    return [*facts, _commercial_cancel_fact(event_id, registration_id, "event_offer_paid")]
 
 
 # --- acquisition attribution & ROAS (donor event_growth) ---
@@ -430,12 +461,8 @@ def acquisition_breakdown(payloads: list[dict[str, Any]], event_id: str) -> tupl
     groups: dict[tuple[str, str | None], set[str]] = {}
     for rid, key in dims.items():
         groups.setdefault(key, set()).add(rid)
-    out = []
-    for (src, camp), rids in groups.items():
-        scoped = [p for p in payloads if not p.get("registration_id") or p.get("registration_id") in rids]
-        f = funnel(scoped, event_id)
-        if f.registered:
-            out.append(AcquisitionSlice(src, camp, f))
+    out = [AcquisitionSlice(src, camp, f) for (src, camp), rids in groups.items()
+           if (f := funnel([p for p in payloads if not p.get("registration_id") or p.get("registration_id") in rids], event_id)).registered]
     return tuple(sorted(out, key=lambda s: (-s.funnel.registered, s.source, s.campaign_ref or "")))
 
 

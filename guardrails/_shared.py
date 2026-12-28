@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping
+from typing import Any
+
+from shared.types import text_or_empty as _as_text
 
 
 def _payload_view(payload: object) -> dict[str, Any]:
@@ -45,10 +48,6 @@ def _as_bool(value: object) -> bool:
         return bool(value)
     token = str(value or '').strip().lower()
     return token in {'1', 'true', 'yes', 'y', 'on'}
-
-
-def _as_text(value: object) -> str:
-    return str(value or '').strip()
 
 
 def _action_type(payload: Mapping[str, Any]) -> str:

@@ -41,7 +41,7 @@ def test_business_autonomy_agent_identity_control_plane_lifecycle() -> None:
         def append_event(self, event):
             self.events.append(dict(event))
 
-        def iter_events(self, *, tenant_id, start_ms, end_ms=None, user_id=None, event_type=None):
+        def iter_events(self, *, tenant_id, start_ms, end_ms=None, user_id=None, event_type=None, after_append_seq=None):
             del user_id
             for event in self.events:
                 if str(event.get("tenant_id") or "") != str(tenant_id):

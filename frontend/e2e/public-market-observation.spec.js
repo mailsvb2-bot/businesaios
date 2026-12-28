@@ -1,10 +1,30 @@
 import { expect, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import path from "node:path";
 
 // UI contract fixture when running the canonical five-browser matrix.
 // The same scenario can run against the actual API with only its public
 // provider HTTP transport substituted; no paid or live commercial action.
 test("owner reads scoped public market evidence without inventing buyer demand", async ({ page }, info) => {
   const slug = info.project.name.replace(/[^a-z0-9]/gi, "-").toLowerCase();
+  // Hold a real authenticated analytics read while the replay is prepared.
+  // Its loading banner can move the market form between mouse down and up.
+  // The actual API response is not altered; the existing market fixture still
+  // controls only its own synthetic transport outcomes.
+  let releaseAnalytics = () => {}, analyticsFetched = Promise.resolve();
+  if (process.env.BAIOS_MARKET_REAL_GROWTH !== "1" && process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") {
+    let fetchedAnalytics;
+    const analyticsGate = new Promise(resolve => { releaseAnalytics = resolve; });
+    analyticsFetched = new Promise(resolve => { fetchedAnalytics = resolve; });
+    await page.route("**/api/analytics/dashboard/**", async route => {
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      fetchedAnalytics();
+      await analyticsGate;
+      await route.fulfill({response});
+    });
+    page.on('close', releaseAnalytics);
+  }
   await page.goto("/");
   await page.getByLabel("Название бизнеса").fill("Market observation " + slug);
   await page.getByLabel("Email владельца").fill("market-" + slug + "@example.test");
@@ -20,6 +40,42 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   const ownerResponse = await response;
   expect(ownerResponse.status()).toBe(200);
   const owner = await ownerResponse.json();
+  const openSection = async (label) => {
+    const link = page.getByRole("navigation", {name:"Разделы кабинета"}).getByRole("link",{name:label,exact:true});
+    const button = page.getByRole("button",{name:label,exact:true});
+    if (await link.isVisible().catch(()=>false)) await link.click();
+    else if (await button.isVisible().catch(()=>false)) await button.click();
+  };
+  if (process.env.BAIOS_MARKET_REAL_GROWTH === "1") {
+    const root = process.env.BAIOS_E2E_RUNTIME_DIR;
+    const selection = JSON.parse(execFileSync(process.env.BAIOS_E2E_PYTHON || "python",
+      [path.resolve("../tests/market_intelligence/seed_browser_market_journey.py"), root, owner.tenant_id, owner.business_id, owner.user_id],
+      {env:{...process.env,PYTHONPATH:path.resolve("..")},encoding:"utf8"}).trim().split("\n").at(-1));
+    await openSection("Реклама");
+    const market = page.getByRole("region", {name:"Наблюдения открытого рынка"});
+    await market.getByRole("button", {name:"Показать наблюдения"}).click();
+    const choose = market.getByLabel("Выберите приоритетную тему исследования");
+    await expect(choose.locator("option")).toHaveCount(3);
+    await expect(market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"})).toHaveCount(0);
+    await choose.selectOption(selection.market_opportunity_id);
+    await expect(market.getByText("Выбранный источник: https://github.com/example/appointments")).toBeVisible();
+    const completed = page.waitForResponse(r => r.url().endsWith("/api/actions/execute") && r.request().postDataJSON().action_type === "growth_strategy_generate@v1");
+    await market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"}).click();
+    const receipt = await completed;
+    expect(receipt.status()).toBe(200);
+    expect((await receipt.json()).status).toBe("verified");
+    expect(receipt.request().postDataJSON().payload.goal).toMatchObject(selection);
+    await expect(market.getByRole("status")).toContainText("Гипотеза сохранена");
+    await page.reload();
+    await openSection("Реклама");
+    await market.getByRole("button",{name:"Показать наблюдения"}).click();
+    await choose.selectOption(selection.market_opportunity_id);
+    await expect(market.getByRole("status")).toContainText("Гипотеза сохранена");
+    await choose.selectOption({label:"https://github.com/example/newer — customer_need"});
+    await expect(market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"})).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
+    return;
+  }
   let requests = 0;
   let firstKey = null;
   let qualificationAttempts = 0;
@@ -103,8 +159,93 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") {
     await expect(card.getByRole("alert")).toContainText("Повтор проверит тот же запрос");
     await expect(card.locator(".public-market-result")).toHaveCount(0);
-    await button.click();
-    await expect(card.getByText(/сохранённый результат/)).toBeVisible();
+    expect(requests).toBe(1);
+    await analyticsFetched;
+    const loading = page.getByText("Собираем факты из канонических данных бизнеса…");
+    await expect(loading).toBeVisible();
+    await expect(button).toBeEnabled();
+    await page.evaluate(() => {
+      window.__marketInputTrace = [];
+      for (const type of ["pointerdown", "pointerup", "click", "submit"]) document.addEventListener(type, event => {
+        window.__marketInputTrace.push({type, target:event.target.closest('button')?.textContent?.trim() || event.target.tagName});
+      }, true);
+    });
+    const pointerTarget = "Получить рыночные наблюдения";
+    const hitAt = ({x,y}) => page.evaluate(({x,y}) => document.elementFromPoint(x,y)?.closest('button')?.textContent?.trim() || "other", {x,y});
+    // Each independent physical gesture must first acquire its own actionable,
+    // stable hit. Coordinates measured before an earlier drag are not valid.
+    const acquirePointer = async () => {
+      await button.scrollIntoViewIfNeeded();
+      await button.click({trial:true, timeout:10000}); // actionability only, no click
+      const box = await button.boundingBox();
+      expect(box).toBeTruthy();
+      const point = {x:box.x + box.width / 2, y:box.y + box.height / 2};
+      await page.mouse.move(point.x, point.y);
+      expect(await hitAt(point), JSON.stringify({box,point})).toBe(pointerTarget);
+      return {box, ...point};
+    };
+    const expectPointerDown = async (geometry) => {
+      const trace = await page.evaluate(() => window.__marketInputTrace);
+      expect(trace.at(-1), JSON.stringify(geometry)).toEqual({type:"pointerdown", target:pointerTarget});
+    };
+    let previousOverflowAnchor = null;
+    try {
+      // A real physical drag outside the initial hit must not submit or retry.
+      const drag = await acquirePointer();
+      await page.mouse.down();
+      await expectPointerDown({drag});
+      await page.mouse.move(drag.x, drag.y + drag.box.height + 16);
+      await page.mouse.up();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      expect(requests).toBe(1);
+      const dragEvents = await page.evaluate(() => window.__marketInputTrace);
+      expect(dragEvents.filter(event => event.type === "submit")).toHaveLength(0);
+      const afterDrag = await button.boundingBox();
+      expect(afterDrag).toBeTruthy();
+      // Natural scrolling, focus and layout can move the target between
+      // independent gestures. Record the old hit, but reacquire regardless.
+      const previousHit = await hitAt(drag);
+      await page.evaluate(() => { window.__marketInputTrace = []; });
+      const {box:before,x,y} = await acquirePointer();
+      await page.mouse.down();
+      await expectPointerDown({drag,afterDrag,previousHit,replay:{box:before,x,y}});
+      expect(requests).toBe(1); // pointerdown alone never executes a request
+      // Native anchoring keeps the viewport stable while unrelated owner reads
+      // finish. Disable it only for the deliberately held, post-down layout shift.
+      previousOverflowAnchor = await page.evaluate(() => {
+        const style = document.documentElement.style;
+        const previous = {value:style.getPropertyValue("overflow-anchor"), priority:style.getPropertyPriority("overflow-anchor")};
+        style.setProperty("overflow-anchor", "none");
+        return previous;
+      });
+      releaseAnalytics();
+      await expect(loading).toHaveCount(0);
+      const after = await button.boundingBox();
+      expect(Math.abs(after.y-before.y), JSON.stringify({before,after})).toBeGreaterThan(1);
+      expect(await hitAt({x,y})).not.toBe(pointerTarget);
+      const replay = page.waitForResponse(r => r.url().endsWith("/api/business-workspace/discovery/public-market-observations") && r.request().method() === "POST", {timeout:10000});
+      await page.mouse.up();
+      const [receipt] = await Promise.all([replay, expect(card.getByText(/сохранённый результат/)).toBeVisible()]);
+      expect(receipt.status()).toBe(200);
+      expect(receipt.request().headers()["x-idempotency-key"]).toBe(firstKey);
+      expect((await receipt.json()).summary.observation_replayed).toBe(true);
+      expect(requests).toBe(2);
+      const events = await page.evaluate(() => window.__marketInputTrace);
+      expect(events.filter(event => event.type === "click" && event.target === "Получить рыночные наблюдения")).toHaveLength(1);
+      expect(events.filter(event => event.type === "submit" && event.target === "FORM")).toHaveLength(1);
+    } finally {
+      releaseAnalytics();
+      if (previousOverflowAnchor !== null && !page.isClosed()) {
+        await page.evaluate(previous => {
+          const style = document.documentElement.style;
+          if (previous.value) style.setProperty("overflow-anchor", previous.value, previous.priority);
+          else style.removeProperty("overflow-anchor");
+        }, previousOverflowAnchor);
+      }
+      // The deliberately held analytics read belongs only to the replay
+      // gesture. Later independent reload must use the ordinary API route.
+      await page.unroute("**/api/analytics/dashboard/**");
+    }
   }
   await expect(card.getByText("Подтверждённое наблюдение · GitHub")).toBeVisible();
   await expect(card.getByRole("link", { name: "example/appointments" })).toHaveAttribute("href", "https://github.com/example/appointments");
@@ -132,6 +273,45 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   await expect(card.getByText("Приоритет исследования · не подтверждена коммерчески")).toBeVisible();
   await expect(card.getByText("Подтверждённое решение: В приоритет исследования")).toBeVisible();
   await expect(prioritize).toHaveCount(0);
+  if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") {
+    let saved = false, growthRequests = 0;
+    const candidates = [
+      {market_opportunity_id:"newer-research", market_review_revision:revision(3), market_evidence_id:"newer-evidence", market_source_url:"https://github.com/example/newer"},
+      {market_opportunity_id:storedCandidate.opportunity.opportunity_id, market_review_revision:storedCandidate.revision, market_evidence_id:"older-evidence", market_source_url:storedCandidate.source.url}
+    ];
+    await page.route("**/api/business-workspace/acquisition/market-observations", route => route.fulfill({json:{
+      tenant_id:owner.tenant_id,business_id:owner.business_id,buyer_demand_verified:false,write_actions_enabled:false,
+      observations:candidates.map(row => ({evidence_id:row.market_evidence_id,query:row.market_opportunity_id,
+        summary:{evidence_kind:"public_repository_activity",observed_at:"2026-12-23T21:00:00Z",matching_public_repositories:1},
+        repositories:[{external_id:row.market_evidence_id,title:row.market_source_url.slice(19),url:row.market_source_url,
+          evidence:{not_customer_count:true,stars:12,forks:3,open_issues:1}}]})),
+      opportunities:candidates.map(row => ({actor_id:owner.user_id,title:"Проверить причины потерь",mechanism:"12 из 40 лидов",expected_impact:"Эффект неизвестен",
+        saved_hypothesis_ids:saved && row.market_evidence_id==="older-evidence" ? ["canonical-hypothesis"] : [],
+        action_hints:{...row,advisory_only:true,budget_minor:0,external_writes:false,buyer_demand_verified:false,scope:"BUSINESS",loss_count:12,lead_count:40,minimum_sample:30,
+          research_focus:"customer_need",review_key:"market:"+row.market_evidence_id}}))
+    }}));
+    await page.route("**/api/actions/execute", async route => {
+      const body=route.request().postDataJSON();
+      expect(body.action_type).toBe("growth_strategy_generate@v1");
+      expect(body.payload.goal).toEqual({market_evidence_id:"older-evidence",market_opportunity_id:storedCandidate.opportunity.opportunity_id,
+        market_review_revision:storedCandidate.revision,constraints:["market:older-evidence"]});
+      expect(route.request().headers()["x-action-id"]).toBe(route.request().headers()["x-idempotency-key"]);
+      expect(route.request().headers()["x-idempotency-key"]).toMatch(/^market-funnel-[a-f0-9]{64}$/);
+      growthRequests++;
+      saved=true;
+      return route.abort("connectionreset"); // worker committed; only durable readback can confirm
+    });
+    await openSection("Реклама");
+    const market=page.getByRole("region",{name:"Наблюдения открытого рынка"});
+    await market.getByRole("button",{name:"Показать наблюдения"}).click();
+    await expect(market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"})).toHaveCount(0);
+    await market.getByLabel("Выберите приоритетную тему исследования").selectOption(storedCandidate.opportunity.opportunity_id);
+    await expect(market.getByText("Выбранный источник: https://github.com/example/appointments")).toBeVisible();
+    await market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"}).click();
+    await expect(market.getByRole("status")).toContainText("Гипотеза сохранена");
+    expect(growthRequests).toBe(1);
+    await openSection("ИИ");
+  }
   await card.getByRole("button", {name: "В архив исследования", exact: true}).click();
   await card.getByRole("button", {name: "Подтвердить решение"}).click();
   await expect(card.getByText("В архиве · не подтверждена коммерчески")).toBeVisible();
@@ -143,11 +323,12 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   await expect(card.getByText("Сохранённые темы для проверки")).toBeVisible();
   await expect(button).toBeDisabled();
   await confirm.check();
-  await button.click();
+  await button.focus(); await button.press("Enter");
   await expect(card.getByText(/Источник подтвердил пустую выборку/)).toBeVisible();
   await input.fill("unavailable public project");
   await confirm.check();
-  await button.click();
+  if (info.project.name.startsWith("Mobile ")) await button.tap();
+  else await button.click();
   await expect(card.getByRole("alert")).toContainText("Источник не подтвердил наблюдение");
   await expect(card.getByText("Подтверждённое наблюдение · GitHub")).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);

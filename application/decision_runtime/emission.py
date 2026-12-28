@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Mapping
 from typing import Any
 from uuid import UUID, uuid5
 
@@ -16,6 +15,7 @@ from core.observability.throttled_logger import exception_throttled
 from core.utils.canonical import payload_hash as canonical_payload_hash
 from governance.persistence_codec import to_jsonable
 from runtime.events.world_model_events import build_world_model_pinned_event
+from shared.types import mapping_or_empty as _mapping
 
 logger = logging.getLogger(__name__)
 
@@ -141,10 +141,6 @@ _EVENT_NAMESPACE = UUID("ed04e8a7-daa1-46a1-a6ce-cf9d3af31c7e")
 
 class DecisionEventProjectionConflict(ValueError):
     """A durable Decision Event Spine row conflicts with canonical Decision lineage."""
-
-
-def _mapping(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _required(value: object, *, field: str) -> str:

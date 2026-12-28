@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any
 
+from app.web.payload_builder import enum_value as _enum_value
+from app.web.payload_builder import iso_or_none as _iso
 from app.web.payload_builder import safe_int as _safe_int
 from core.tenancy.normalization import normalize_tenant_id, require_tenant_id
 from security.payload_redaction import PayloadRedactor
@@ -16,17 +17,6 @@ CANON_WEB_RUNTIME_ALERTS_CARD = True
 _MAX_LIMIT = 500
 
 
-
-
-def _iso(value: Any) -> str | None:
-    if isinstance(value, datetime):
-        return value.isoformat()
-    text = str(value or '').strip()
-    return text or None
-
-
-def _enum_value(value: Any) -> str:
-    return str(getattr(value, 'value', value) or '').strip()
 
 
 def _alert_row(item: Any) -> dict[str, Any]:

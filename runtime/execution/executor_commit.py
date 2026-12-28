@@ -14,10 +14,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from reliability.outbox_store import OutboxMessage, OutboxState, canonical_payload_digest
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
+from shared.types import mapping_or_empty as _safe_dict
 
 
 def _decision_payload(decision: Any) -> dict[str, Any]:

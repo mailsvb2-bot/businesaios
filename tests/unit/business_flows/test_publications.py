@@ -130,3 +130,17 @@ def test_publication_preview_button_cannot_cross_business_scope(flow, monkeypatc
     assert action.payload["business_id"] == "b"
     _, text = run(**action.payload)
     assert "Не получилось" in text and "только А" not in text
+
+
+def test_calendar_append_order_resolves_same_timestamp_revision_race(tmp_path):
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+    ts=1_790_000_000_000
+    with SqliteEventStore(str(tmp_path/"calendar.sqlite")) as store:
+        def append(change):
+            store.append_event({"tenant_id":"t","event_type":"business_admin@v1","user_id":"owner","timestamp_ms":ts,"payload":{"business_id":"b",**change}})
+        made=pb.draft({},"vk Service | Text",now_ms=ts,business_id="b");append(made)
+        pub=made["pub_id"]
+        append({"step":"pub_scheduled","pub_id":pub,"expected_revision":1,"at_ms":ts+86400000})
+        append({"step":"pub_schedule_cancelled","pub_id":pub,"expected_revision":1,"at_ms":ts})
+        current=pb.replay(pb.facts(store,"t","b"))[pub]
+        assert current.status=="scheduled" and current.revision==2 and current.scheduled_ms==ts+86400000

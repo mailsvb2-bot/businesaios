@@ -1,13 +1,14 @@
 from __future__ import annotations
+
 CANON_EXECUTE_ACTION_AUDIT_PAYLOAD_FINAL_OWNER = True
 
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 from entrypoints.api.action_models import ExecuteActionRequest
 from entrypoints.api.request_context import RequestContext
 from security.payload_redaction import PayloadRedactor
-
 
 CANON_API_EXECUTE_ACTION_AUDIT_PAYLOAD = True
 
@@ -32,6 +33,8 @@ def build_execute_action_audit_payload(
         'response_status': response_status,
         'response_reason': response_reason,
     }
+    private_note=request.action_type=="sales_pipeline@v1" and request.payload.get("op")=="crm_note"
+    if private_note: payload["request_payload"]["arg"]="<crm-note-redacted>"
     if request_context is not None:
         payload['request_context'] = request_context.redacted_dict()
     if idempotency_key is not None:
@@ -43,7 +46,9 @@ def build_execute_action_audit_payload(
     if replayed is not None:
         payload['replayed'] = bool(replayed)
     if extra_payload:
-        payload.update(dict(redactor.redact(dict(extra_payload))))
+        extras=dict(extra_payload)
+        if private_note: extras.pop("error_message",None)
+        payload.update(dict(redactor.redact(extras)))
     return payload
 
 

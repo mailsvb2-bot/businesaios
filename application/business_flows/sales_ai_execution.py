@@ -30,7 +30,7 @@ def reserve_source_draft(path, tenant_id, business_id, lead_id, receipt):
         return False
 
 
-def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_store, idempotency_path=None, authorized):
+def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_store, idempotency_path=None, authorized, expected=None):
     """/lead_ai N | текст клиента -> draft reply note + optional stage button (never sent to the customer)."""
     from application.business_flows import cockpit as cp
     from application.business_flows import cockpit_sales as cs
@@ -61,7 +61,7 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
     def stale():
         return send("Черновик ИИ устарел. Откройте актуальную карточку лида.") if authorized() else {"ok": False, "reason": "sales_ai_access_revoked"}
 
-    if current is None or not authorized():
+    if current is None or not authorized() or expected and (sep or context != expected["review_context"]):
         return stale()
     lead = current
     settings = sa.scoped_settings(consent, scope)
@@ -76,7 +76,7 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
     receipt = ""
     if not sep:
         text, receipt = sa.latest_customer_evidence(facts, lead.lead_id, capture=sa.capture_context(consent, scope, provider))
-        if not text or not receipt:
+        if not text or not receipt or expected and receipt != expected["source_digest"]:
             return send("Последнего сообщения с текущим разрешением ИИ нет. Повтор автоматически не отправляется. Введите текст: /lead_ai ID | сообщение.")
         cached = sa.prior_source_draft(facts, lead.lead_id, receipt, context)
         if cached.get("ai_draft_reply") and is_current():
@@ -130,3 +130,25 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
         return send("Черновик ИИ не подтверждён в журнале. Повтор автоматически не отправляется.")
     return send(text, None if receipt else note, review_markup(event, token)) if is_current() else stale()
 
+
+
+def draft_source_web(body, effects, decision, *, event_store, idempotency_path):
+    from application.decisioning.authenticated_command import durable_experiment_owner
+    from config.env_flags import env_bool
+    from contracts.action_budget import sales_ai_source_coordinates
+
+    tenant, scope, actor = (body.get(k) for k in ("tenant_id","business_id","actor_id"))
+    coordinates = sales_ai_source_coordinates("sales_pipeline@v1", body)
+    def authorized():
+        return bool(coordinates and env_bool("BAI_CUSTOMER_CARD_SALES_ENABLED", False) and durable_experiment_owner(event_store, tenant, scope, actor) and sa.current_source_draft(event_store, tenant, scope, coordinates) is not None)
+    if not authorized():
+        return {"ok":False,"reason":"sales_ai_source_unavailable"}
+    def result(_text, _change=None, _markup=None):
+        current = sa.current_source_draft(event_store, tenant, scope, coordinates) if authorized() else None
+        return {"ok":True,"status":"verified","sales_ai_receipt":current["ai_review_token"],"customer_message_sent":False} if current and current.get("ai_draft_reply") else {"ok":False,"reason":"sales_ai_source_unverified"}
+    facts, _ = sa.read_snapshot(event_store, tenant, scope)
+    try:
+        return draft_reply(result, body, effects, sl.replay(facts), coordinates["lead_id"], decision=decision, tenant_id=tenant,
+            event_store=event_store,idempotency_path=idempotency_path,authorized=authorized,expected=coordinates)
+    except (ValueError, LookupError, RuntimeError):
+        return {"ok":False,"reason":"sales_ai_source_unverified"}

@@ -39,16 +39,34 @@ from .signals import _sales_funnel, build_signals
 _GROWTH_ID_NAMESPACE = uuid.UUID("470d7825-fc2f-4ce9-bf89-f40954ecf226")
 
 
-def market_funnel_hypothesis(event_store, record, *, tenant_id, business_id):
+def market_funnel_hypothesis(event_store, record, *, tenant_id, business_id, selection=None):
     """Pure business-wide advisory: observed explicit CRM losses, not buyer or profit estimates."""
     from datetime import UTC, datetime, timedelta
 
     if (record is None or (record.tenant_id, record.business_id, record.source) != (tenant_id, business_id, "github_open_products")
             or record.source_type != "market_intelligence_derived" or record.verification_status != "recorded" or record.labels.get("derived_kind") != "public_repository_observation" or not record.refs):
         return None
-    payload = record.payload["payload"]
-    summary = payload["summary"]
-    at = datetime.fromisoformat(summary["observed_at"].replace("Z", "+00:00"))
+    from application.opportunity import OpportunityProjector
+    from contracts.opportunity import OpportunityNotFound
+
+    if not isinstance(selection, dict) or set(selection) != {"market_opportunity_id", "market_review_revision"}:
+        return None
+    try:
+        candidate = OpportunityProjector(event_store).public_market_candidate(tenant_id=tenant_id, business_id=business_id, opportunity_id=selection["market_opportunity_id"])
+        opportunity, source, review = candidate["opportunity"], candidate["source"], candidate["review"] or {}
+        payload = record.payload["payload"]
+        summary = payload["summary"]
+        at = datetime.fromisoformat(summary["observed_at"].replace("Z", "+00:00"))
+        if (at.tzinfo is None or opportunity["lifecycle_status"] != "active" or opportunity["stage_key"] != "research_prioritized"
+                or candidate["revision"] != selection["market_review_revision"] or review.get("review_decision") != "prioritize"
+                or source.get("research_focus") not in {"customer_need", "integration_feasibility", "competitive_features"}
+                or source.get("evidence_id") != record.evidence_id or not payload.get("observation_id")
+                or source.get("observation_id") != payload["observation_id"] or review.get("observation_id") != payload["observation_id"]
+                or source.get("query") != payload["query"] or source.get("observed_at") != summary["observed_at"]
+                or sum((row["url"], row["title"]) == (source["url"], source["title"]) for row in payload["repositories"]) != 1):
+            return None
+    except (OpportunityNotFound, KeyError, TypeError, ValueError):
+        return None
     if not datetime.now(UTC) - timedelta(days=14) <= at <= datetime.now(UTC) or not payload["repositories"]:
         return None
     funnel = _sales_funnel(event_store, tenant_id=tenant_id, business_id=business_id, now_ms=now_ms(), policy=DEFAULT_GROWTH_SIGNALS_POLICY)
@@ -62,17 +80,17 @@ def market_funnel_hypothesis(event_store, record, *, tenant_id, business_id):
                   "Открытые репозитории дают тему исследования, а не доказательство причины отказов.",
         expected_impact="Гипотеза: сравнить долю явных отказов на этапе в следующей сопоставимой выборке; эффект пока неизвестен.",
         effort="low", risk="low", metric="explicit_lost_stage_share", horizon_days=14, baseline=count / total["discovered"],
-        action_hints={"advisory_only": True, "market_evidence_id": record.evidence_id, "scope": "BUSINESS",
+        action_hints={"advisory_only": True, "market_evidence_id": record.evidence_id, **selection, "market_source_url": source["url"], "research_focus": source["research_focus"], "scope": "BUSINESS",
                       "loss_stage": stage, "loss_count": count, "lead_count": total["discovered"], "window_end_ms": funnel["end_ms"],
                       "minimum_sample": 30, "budget_minor": 0, "buyer_demand_verified": False, "external_writes": False,
-                      "review_key": f"market:{record.evidence_id}:{stage}:{count}:{total['discovered']}"})
+                      "review_key": f"market:{record.evidence_id}:{selection['market_opportunity_id']}:{candidate['revision']}:{stage}:{count}:{total['discovered']}"})
 
 
 class GrowthStrategyService:
-    def __init__(self, *, event_store: Any, llm: Any | None = None, policy: GrowthStrategyServicePolicy | None = None, market_record=None) -> None:
+    def __init__(self, *, event_store: Any, llm: Any | None = None, policy: GrowthStrategyServicePolicy | None = None, market_record=None, market_selection=None) -> None:
         self._event_store = event_store
         self._llm = llm
-        self._market_record = market_record
+        self._market_record, self._market_selection = market_record, market_selection
         self._policy = policy or DEFAULT_GROWTH_STRATEGY_SERVICE_POLICY
 
     def generate_backlog(self, *, tenant_id: str, business_id: str, user_id: str, decision_id: str, correlation_id: str, goal: GrowthGoalV1 | None = None, n: int | None = None, model: str = "") -> StrategyPlanV1:
@@ -126,7 +144,7 @@ class GrowthStrategyService:
 
     def _build_plan(self, *, tenant_id: str, business_id: str, user_id: str, decision_id: str, correlation_id: str, goal: GrowthGoalV1, n: int | None, model: str) -> StrategyPlanV1:
         if self._market_record is not None:
-            hint = market_funnel_hypothesis(self._event_store, self._market_record, tenant_id=tenant_id, business_id=business_id)
+            hint = market_funnel_hypothesis(self._event_store, self._market_record, tenant_id=tenant_id, business_id=business_id, selection=self._market_selection)
             if hint is None or goal.constraints != (hint.action_hints["review_key"],):
                 raise ValueError("market_funnel_evidence_insufficient_or_changed")
             return StrategyPlanV1(tenant_id=tenant_id, created_ms=now_ms(), goal=replace(goal, primary_stage="activation", kpi="explicit_lost_stage_share", target_delta_pct=0.0), signals=GrowthSignalV1(tenant_id=tenant_id, notes=("financial_evidence_unavailable",)),

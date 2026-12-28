@@ -57,7 +57,9 @@ class _MemoryEventStore:
         end_ms: int | None = None,
         user_id: str | None = None,
         event_type: str | None = None,
+        after_append_seq=None,
     ):
+        assert after_append_seq in (None, 0)  # test store enumerates append order
         del user_id
         for event in self.events:
             if str(event.get("tenant_id") or "") != str(tenant_id):

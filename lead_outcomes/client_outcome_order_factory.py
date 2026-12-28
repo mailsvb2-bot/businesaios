@@ -2,17 +2,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Mapping, Any
+from typing import Mapping
 from uuid import uuid4
 
 from lead_outcomes.client_outcome_contract import ClientOutcomeOrder, ClientOutcomePackage
 from lead_outcomes.client_outcome_package_catalog import ClientOutcomePackageCatalog
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_CLIENT_OUTCOME_ORDER_FACTORY = True
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 @dataclass(frozen=True, slots=True)

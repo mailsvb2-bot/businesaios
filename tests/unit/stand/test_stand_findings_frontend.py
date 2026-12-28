@@ -28,7 +28,7 @@ def test_direct_cabinet_explains_missing_transport_and_hides_connect():
     assert "не зарегистрирован транспорт исполнителя" in planner
     # Both connection actions must stay unavailable until the load confirms the transport.
     assert 'const [unavailable, setUnavailable] = useState(true)' in planner
-    assert 'setView(await direct.load()); setUnavailable(false)' in planner
+    assert 'const fresh=await direct.load();if(sequence!==directLoadSequence.current)return;setView(fresh);setUnavailable(false)' in planner
     assert 'setUnavailable(true); setView(null)' in planner
     assert 'if (unavailable || !view?.action) return' in planner
     assert 'if (unavailable || pending) return' in planner

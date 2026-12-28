@@ -8,6 +8,7 @@ from enum import StrEnum
 from typing import Any
 
 from core.tenancy.normalization import require_tenant_id
+from shared.types import require_mapping_value as _require_mapping
 from shared.types import utc_now as utc_now
 
 CANON_BILLING_COMMERCIAL_CYCLE_CONTRACT = True
@@ -36,12 +37,6 @@ def require_commercial_int(name: str, value: Any, *, minimum: int | None = None)
 def _require_bool(name: str, value: Any) -> bool:
     if not isinstance(value, bool):
         raise ValueError(f"{name} must be a boolean")
-    return value
-
-
-def _require_mapping(name: str, value: Any) -> Mapping[str, object]:
-    if not isinstance(value, Mapping):
-        raise ValueError(f"{name} must be a mapping")
     return value
 
 

@@ -18,16 +18,10 @@ from datetime import datetime
 from typing import Any, Iterator, Mapping
 
 from core.tenancy.normalization import require_tenant_id
+from shared.types import optional_normalized_text as _norm_text
 from shared.types import utc_now as _utc_now
 
 CANON_DISTRIBUTED_TRACE_CONTEXT = True
-
-
-def _norm_text(value: object | None) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
 
 
 def _norm_bool(value: object | None, *, default: bool = True) -> bool:

@@ -22,6 +22,7 @@ from interfaces.common.connector_support import (
     normalize_operation,
     normalize_payload,
 )
+from shared.types import mapping_or_empty as _safe_dict
 
 CANON_MARKET_INTELLIGENCE_BASE = True
 
@@ -49,10 +50,6 @@ class ProviderClientProtocol(Protocol):
         dry_run: bool,
     ) -> Mapping[str, Any]:
         ...
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _safe_list(value: object) -> list[dict[str, Any]]:

@@ -9,7 +9,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Any
 
 from contracts.action_impact_contract import ActionExecutionContext, ActionImpact
 from execution.approval_gate_fingerprint import build_execution_subject_fingerprint
@@ -36,20 +35,11 @@ from execution.operator_override_contract import OperatorOverrideRecord
 from governance.approval_contract import ApprovalRecord, ApprovalStatus
 from governance.approval_workflow import ApprovalWorkflow
 from governance.control_plane_audit_log import GovernanceAuditEvent, GovernanceAuditLogContract, NullGovernanceAuditLog
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 from shared.types import utc_now as _utc_now
 
 CANON_EXECUTION_APPROVAL_GATE = True
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
-
-
-def _text(value: object, *, default: str = '') -> str:
-    text = str(value or '').strip()
-    return text or default
-
 
 @dataclass(frozen=True)
 class ApprovalExecutionGateDecision:

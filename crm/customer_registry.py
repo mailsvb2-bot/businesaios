@@ -320,6 +320,13 @@ class CustomerRegistry:
         owner = next(iter(owners), None)
         return owner if owner and cls.is_active_customer(event_store, tenant_id=tenant_id, business_id=business_id, customer_id=owner) else None
 
+    def private_ingress_identity_allowed(self, *, tenant_id, business_id, channel, external_subject, provider_account_id):
+        """Unknown verified visitor may attach once; existing identities must prove the same active provider account."""
+        channel, subject = normalize_customer_subject(channel, external_subject)
+        digest = _identity_digest(tenant_id=tenant_id, business_id=business_id, channel=channel, subject=subject)
+        known = any(row["fact_type"] == _IDENTITY_ATTACHED and row["payload"].get("subject_digest") == digest for row in self._read_facts(self._events, tenant_id=tenant_id, business_id=business_id))
+        return bool(provider_account_id and (not known or self.active_identity_owner(self._events, tenant_id=tenant_id, business_id=business_id, channel=channel, external_subject=subject, provider_account_id=provider_account_id)))
+
     @classmethod
     def owns_active_identity(cls, event_store, *, tenant_id, business_id, customer_id, channel, external_subject):
         """Check the canonical scoped binding without decrypting identities."""

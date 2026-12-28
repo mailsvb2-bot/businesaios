@@ -136,6 +136,29 @@ def triage_status(lead: sl.Lead, facts: list[dict[str, Any]], consent: list[dict
     return "требуется сверка — повтора нет" if any(p.get("step") == "ai_triage_attempt" for p in previous) else "новое сообщение — ждёт Вашего решения"
 
 
+
+def source_coordinates(store, tenant, scope, customer_id, lead, facts, consent, provider):
+    from crm.customer_registry import CustomerRegistry
+
+    if not lead or not lead.customer_id or not scope or not customer_id or not eligible(lead):
+        return None
+    try:
+        if CustomerRegistry.active_identity_owner(store, tenant_id=tenant, business_id=scope, channel=lead.source, external_subject=lead.customer_id, provider_account_id=lead.provider_account_id or (None if lead.source == "telegram" else "")) != customer_id:
+            return None
+    except (LookupError, ValueError, RuntimeError):
+        return None
+    text, receipt = latest_customer_evidence(facts, lead.lead_id, capture=capture_context(consent, scope, provider))
+    context = review_context(lead, facts, consent, scope, provider)
+    return {"lead_id":lead.lead_id,"customer_id":customer_id,"source_digest":receipt,"review_context":context} if text and receipt and context else None
+
+
+def current_source_draft(store, tenant, scope, coordinates):
+    facts, consent = read_snapshot(store, tenant, scope)
+    lead, provider = sl.replay(facts).leads.get(coordinates["lead_id"]), provider_key()
+    if source_coordinates(store, tenant, scope, coordinates["customer_id"], lead, facts, consent, provider) != coordinates:
+        return None
+    return prior_source_draft(facts, coordinates["lead_id"], coordinates["source_digest"], coordinates["review_context"])
+
 def review_args(args: tuple[str, ...], facts: list[dict[str, Any]], consent_facts: list[dict[str, Any]],
                 scope: str | None, provider: str) -> tuple[str, str]:
     """Accept only the current server-persisted recommendation, never a caller-supplied event."""

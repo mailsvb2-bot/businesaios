@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from time import time
-from typing import Any
 
 from core.events.event_types import DECISION_PROPOSED
 from core.utils.canonical import payload_hash as canonical_payload_hash
@@ -16,18 +15,11 @@ from runtime.execution.distributed_execution_plane import (
     QueueSlice,
 )
 from runtime.execution.region_ownership_plane import RegionOwnershipPlane, RegionRoute
-
+from shared.types import mapping_or_empty as _mapping
+from shared.types import text_or_empty as _text
 
 CANON_EXTERNAL_DECISION_PROVENANCE = True
 _DECISION_EVENT_SOURCE = "application.decision_runtime"
-
-
-def _mapping(value: object) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 @dataclass(frozen=True)

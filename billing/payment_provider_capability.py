@@ -3,16 +3,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from typing import Any
+
+from shared.types import require_mapping_value as _require_mapping
 
 CANON_BILLING_PAYMENT_PROVIDER_CAPABILITY = True
 ALLOWED_PROVIDER_OPERATIONS = frozenset({"ensure_customer", "checkout", "status", "collect", "refund"})
-
-
-def _require_mapping(name: str, value: Any) -> Mapping[str, object]:
-    if not isinstance(value, Mapping):
-        raise ValueError(f"{name} must be a mapping")
-    return value
 
 
 def _normalized_operations(value: object) -> tuple[str, ...]:

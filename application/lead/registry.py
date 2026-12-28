@@ -6,7 +6,7 @@ from typing import Any
 from application.lead.facts import LEAD_ARCHIVED, LEAD_CREATED, LEAD_UPDATED
 from application.lead.projector import LeadProjector
 from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms
-from contracts.lead import Lead, LeadLifecycleStatus
+from contracts.lead import CRM_LEAD_STAGES, Lead, LeadLifecycleStatus
 from reliability.idempotency_contract import IdempotencyStore
 
 CANON_LEAD_LIFECYCLE_OWNER = True
@@ -85,7 +85,7 @@ class LeadRegistry:
     def record_work(
         self, *, tenant_id: str, business_id: str, lead_id: str, idempotency_key: str, actor_id: str,
         assignee: str | None = None, clear_assignee: bool = False, note: str | None = None,
-        status: str | None = None, next_contact_at_ms: int | None = None, clear_next_contact: bool = False,
+        status: str | None = None, next_contact_at_ms: int | None = None, clear_next_contact: bool = False, expected_updated_at_ms: int | None = None,
         occurred_at_ms: int | None = None, event_metadata: dict[str, object] | None = None,
     ) -> Lead:
         """D1: take/assign, note, stage and next contact as one lead.updated fact (single writer).
@@ -95,6 +95,8 @@ class LeadRegistry:
         current = self._projector.get(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
         if current.lifecycle_status is LeadLifecycleStatus.ARCHIVED:
             raise ValueError("archived lead cannot be updated")
+        if expected_updated_at_ms is not None and current.updated_at_ms != expected_updated_at_ms:
+            raise ValueError("lead_stage_stale")
         payload: dict[str, object] = {}
         if clear_assignee:
             payload["assignee"] = ""
@@ -136,9 +138,22 @@ class LeadRegistry:
     def list_for_business(self, *, tenant_id: str, business_id: str) -> tuple[Lead, ...]:
         return self._projector.list_for_business(tenant_id=tenant_id, business_id=business_id)
 
+    def list_with_loss_stage(self, *, tenant_id: str, business_id: str):
+        return self._projector.list_with_loss_stage(tenant_id=tenant_id, business_id=business_id)
+
+
+def crm_assignable_members(store, tenant_id, business_id):
+    from core.admin.roles_read_model import team_roles_snapshot
+    from core.users.roles import GRANTABLE_ROLES
+    return {uid: sorted(set(roles) & GRANTABLE_ROLES) for uid, roles in team_roles_snapshot(store, tenant_id=tenant_id, business_id=business_id).items() if set(roles) & GRANTABLE_ROLES}
+
+
+def owner_note_text(value):
+    from security.payload_redaction import PayloadRedactor
+    return " ".join(value.split()) if isinstance(value, str) and 0 < len(value) <= 500 and value.strip() and PayloadRedactor().redact(value) == value else None
+
 
 CRM_LEAD_OPS = frozenset({"crm_take", "crm_assign", "crm_note", "crm_stage", "crm_next"})
-CRM_LEAD_STAGES = frozenset({"new", "contacted", "qualified", "offer_presented", "won", "lost", "do_not_contact"})
 
 
 def parse_lead_work(op: str, arg: str, *, actor: str, members: set[str]) -> tuple[str, dict[str, Any]]:
@@ -156,6 +171,11 @@ def parse_lead_work(op: str, arg: str, *, actor: str, members: set[str]) -> tupl
     if op not in CRM_LEAD_OPS or not lead_id:
         raise ValueError("lead_work_arg_invalid")
     change: dict[str, Any] = {}
+    if "expected_updated_at_ms" in data:
+        revision = data["expected_updated_at_ms"]
+        if type(revision) is not int or revision < 0:
+            raise ValueError("lead_stage_revision_invalid")
+        change["expected_updated_at_ms"] = revision
     if op == "crm_take":
         change["assignee"] = actor
     elif op == "crm_assign":

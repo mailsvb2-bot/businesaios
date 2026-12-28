@@ -10,17 +10,9 @@ from app.web.payload_builder import safe_int as _safe_int
 from core.tenancy.normalization import require_tenant_id
 from observability.slo_contract import SLOComparator
 from shared.kinded_payloads import build_kinded_payload
+from shared.types import float_or_default as _safe_float
 
 CANON_WEB_SLO_STATUS_CARD = True
-
-
-def _safe_float(value: Any, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
-
-
 
 
 def _evaluate(definition: Any, reading: Mapping[str, Any]) -> dict[str, Any]:

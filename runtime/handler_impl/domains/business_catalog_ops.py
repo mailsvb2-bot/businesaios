@@ -1,7 +1,9 @@
 """Business admin sub-dispatch split out of business_flow_ops (catalog, ads, retention)."""
 from __future__ import annotations
 
+import time
 from dataclasses import replace
+from pathlib import Path
 
 from application.business_flows import ad_media as _ad_media
 from application.business_flows import admin as ad
@@ -16,7 +18,9 @@ from application.business_flows import projection
 from application.business_flows import promotions as pm
 from application.business_flows import sales as sl
 from application.business_flows import sales_ai as sa
+from application.business_flows.cockpit import markup
 from application.organization.registry import OrganizationRegistry, active_businesses, business_organization
+from reliability.idempotency_store import JsonlIdempotencyStore
 from runtime.messaging_policy_alert_subscriptions.settings_key import SETTING_KEY
 from runtime.messaging_policy_alert_subscriptions.settings_value_builder import canonical_alert_subscriptions_value
 from runtime.platform.config.env_flags import env_str
@@ -98,7 +102,6 @@ def _catalog(done, op, arg, facts_, now=None, *, tz, tz_write=None):
 
 
 def program_screen(body, arg, *, event_store, actor, scope, decision_id):
-    from application.business_flows.cockpit import markup
     from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
     from bootstrap.bootstrap_config_surface import build_bootstrap_config_surface
     from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
@@ -119,10 +122,7 @@ CUSTOMER_PROGRAM_OPS = frozenset({"programs_list", "program_detail", "program_co
 
 
 def _program_completion_registry(*, event_store, idempotency_path, commerce=False):
-    from pathlib import Path
-
     from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
-    from reliability.idempotency_store import JsonlIdempotencyStore
 
     claims = JsonlIdempotencyStore(Path(idempotency_path).with_name("program-completion-idempotency.jsonl"))
     if commerce:
@@ -138,7 +138,6 @@ def _program_completion_registry(*, event_store, idempotency_path, commerce=Fals
 def _program_lesson_complete(body, env, *, event_store, idempotency_path, arg):
     """P3-44: canonical "lesson completed" after DecisionCore; the program registry is the only owner."""
     import json
-    import time
 
     from config.env_flags import env_bool
     from runtime.handler_impl.core.payloads import required_str
@@ -193,7 +192,6 @@ def _creatives_text(arg):
     return "\n".join(rows)
 def _retention(done, st, op, arg, now, *, tenant_id, event_store, business_id=None):
     """/retention cohorts and /reactivate -> sales lead; never sends (retention.py)."""
-    from application.business_flows import bookings as bk
     from application.business_flows import retention as rt
     scope = str(business_id or "").strip()
     if not scope:
@@ -451,6 +449,17 @@ XP_OPS = frozenset(
 )
 
 
+def private_booking_customer(event_store, body, tenant_id, user_id, channel, execution_business):
+    from crm.customer_registry import CustomerRegistry
+    account, business = body.get("provider_account_id"), body.get("business_id")
+    crm = CustomerRegistry.active_identity_owner(event_store, tenant_id=tenant_id, business_id=business, channel=channel, external_subject=user_id, provider_account_id=account) if account and business else None
+    customer_id = bk.booking_customer_key(user_id, channel, account or "", crm_customer=crm or "")
+    if not bk.private_booking_active(event_store, tenant_id, business, customer_id) or execution_business() not in ("", None, business):
+        raise ValueError("booking_private_identity_unverified")
+    body.update(_booking_plain=True, _booking_customer_key=customer_id)
+    return customer_id
+
+
 def booking_choice(op, arg, open_slots, mine, *, ref, menu, done, tz):
     pick = {"book": open_slots, "cancel": mine}.get(op, [])
     chosen = pick[int(arg)-1] if arg.isascii() and arg.isdigit() and len(arg) <= 9 and 0 < int(arg) <= len(pick) else None
@@ -461,16 +470,13 @@ def booking_choice(op, arg, open_slots, mine, *, ref, menu, done, tz):
     if len(matches) != 1:
         return None, done("Эта запись устарела. Откройте актуальное расписание.", markup=menu)
     if mode == "preview" and op == "cancel":
-        from application.business_flows.cockpit import markup
         return None, done("Подтвердите отмену: " + bk.fmt(matches[0], tz),
                           markup=markup([[("Да, отменить", "bk:confirm:" + token)], [("Не отменять", "bk:mine:0")]]))
     return (matches[0], None) if mode == "pick" else (None, done("Эта кнопка устарела.", markup=menu))
 
 
-def booking_page(rows, page: int, *, mine: bool, tz: str, ref) -> tuple[str, dict]:
-    from application.business_flows.cockpit import markup
-
-    size = 6
+def booking_page(rows, page: int, *, mine: bool, tz: str, ref, plain=False) -> tuple[str, dict]:
+    size = 2 if plain else 6
     pages = max(1, (len(rows) + size - 1) // size)
     if not 0 <= page < pages:
         route = "mine" if mine else "list"
@@ -492,6 +498,30 @@ def booking_page(rows, page: int, *, mine: bool, tz: str, ref) -> tuple[str, dic
         text += "\n" + fallback
     return text, markup(buttons + ([nav] if nav else []) + [[("🏠 Кабинет", "bk:home")]])
 
+
+
+def _owner_web_transition(body,effects,env,store,now,*,domain,event_type,authority,change_builder,read_receipt):
+    from application.decisioning.authenticated_command import durable_experiment_owner
+    tenant,business,actor=body["tenant_id"],body.get("business_id"),body.get("actor_id")
+    if not authority(env.decision.action,body) or not durable_experiment_owner(store,tenant,business,actor): return {"ok":False,"reason":domain+"_owner_required"}
+    try:
+        change=change_builder(store,body,now)
+        decision,correlation=env.decision.decision_id,env.decision.correlation_id
+        if not durable_experiment_owner(store,tenant,business,actor) or not effects.track_event(decision_id=decision,correlation_id=correlation,user_id=actor,event_type=event_type,source=f"owner.{domain}_web",payload={**change,"tenant_id":tenant,"business_id":business}).get("ok"): raise ValueError(domain+"_not_recorded")
+        return {"ok":True,domain+"_result":read_receipt(store,tenant,business,actor,body,decision,correlation)}
+    except (ValueError,KeyError,TypeError,RuntimeError,OSError): return {"ok":False,"reason":domain+"_change_rejected"}
+
+
+def owner_web_booking(body,effects,env,store,now):
+    from application.business_flows import owner_booking_journey as owner
+    from contracts.action_budget import allowed_owner_booking_command
+    return _owner_web_transition(body,effects,env,store,now,domain="booking",event_type="bookings@v1",authority=allowed_owner_booking_command,change_builder=owner.owner_web_booking_change,read_receipt=owner.owner_booking_receipt)
+
+
+def owner_web_publication(body,effects,env,store,now):
+    from application.business_flows import publications as pb
+    from contracts.action_budget import allowed_owner_publication_command
+    return _owner_web_transition(body,effects,env,store,now,domain="publication",event_type="business_admin@v1",authority=allowed_owner_publication_command,change_builder=pb.owner_web_change,read_receipt=pb.owner_receipt)
 
 
 def booking_reply(send, body, effects, env, event_store, text, change=None, markup=None, *, moved=(), push=None, tz=None):
@@ -610,8 +640,6 @@ def channel_booking_copies(effects, env, body, facts, slot, text, context, *, ki
 
 def _trials(op, arg, facts):
     """Creative A/B trials (donor /experiments): owner-entered metrics, CAS winner apply; never touches ads."""
-    import time
-
     from application.business_flows import creative_trials as ct
     from application.business_flows import creative_winner as cw
 
@@ -798,10 +826,6 @@ def _commerce(done, body, st, op, arg, *, tenant_id, event_store):
 
 def _organization_settings(*, event_store, idempotency_path, body, tenant_id, op, arg, decision_id):
     """Use the existing organization registry, not a second Telegram-owned store."""
-    from pathlib import Path
-
-    from reliability.idempotency_store import JsonlIdempotencyStore
-
     if not idempotency_path or not str(body.get("business_id") or "").strip():
         return "🏢 Выберите бизнес; реестр недоступен без подтверждённого контекста.", None
     try:

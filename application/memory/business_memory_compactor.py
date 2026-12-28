@@ -17,13 +17,6 @@ from application.memory.business_operating_memory_types import (
 CANON_BUSINESS_MEMORY_COMPACTOR = True
 
 
-def _safe_float(value: object, *, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float(default)
-
-
 def _serialize_size_bytes(payload: object) -> int:
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return len(encoded)

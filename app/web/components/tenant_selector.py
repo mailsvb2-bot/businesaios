@@ -1,19 +1,16 @@
-from __future__ import annotations
-
 """Tenant selector for admin/operator pages."""
 
-from dataclasses import dataclass
-from typing import Any, Iterable, Mapping
+from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from app.web.payload_builder import enum_value as _enum_value
 from core.tenancy.normalization import normalize_tenant_id, require_tenant_id
 from shared.kinded_payloads import build_kinded_payload
 
-
 CANON_WEB_TENANT_SELECTOR = True
-
-
-def _enum_value(value: Any) -> str:
-    return str(getattr(value, 'value', value) or '').strip()
 
 
 def _tenant_option(record: Any) -> dict[str, object]:

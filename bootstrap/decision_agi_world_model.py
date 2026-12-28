@@ -1,38 +1,22 @@
 from __future__ import annotations
 
-CANON_BOOT_WIRING_ONLY = True
-
 from dataclasses import replace
 from typing import Any
-from collections.abc import Mapping as AbcMapping
 
+from bootstrap.canonical_decision_world_model import CanonicalDecisionWorldModel
 from core.world_model.service import WorldModelService
 from core.world_model.types import WorldModelBuildInput, WorldModelBuildResult, WorldSnapshot
 from execution.agi_reasoning_engine import AGIReasoningEngine
-from bootstrap.canonical_decision_world_model import CanonicalDecisionWorldModel
+from shared.numbers import legacy_int as _safe_int
+from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
-
+CANON_BOOT_WIRING_ONLY = True
 CANON_DECISION_AGI_WORLD_MODEL = True
+
 DECISION_AGI_WORLD_MODEL_NAME = "decision_agi_world_model@v1"
 DECISION_AGI_WORLD_MODEL_KIND = "decision_agi@v1"
 DEFAULT_BASE_WORLD_MODEL_KIND = "hybrid@v1"
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, AbcMapping):
-        return dict(value)
-    return {}
-
-
-def _safe_int(value: object, *, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
-
-
-def _text(value: object) -> str:
-    return str(value or "").strip()
 
 
 def _snapshot_to_dict(snapshot: WorldSnapshot | None) -> dict[str, Any]:

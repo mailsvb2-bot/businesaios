@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_OPERATOR_HANDOFF_CONTRACT = True
 
@@ -31,11 +32,6 @@ def _safe_list(value: object) -> list[Any]:
     if isinstance(value, tuple):
         return list(value)
     return []
-
-
-def _text(value: object, *, default: str = '') -> str:
-    text = str(value or '').strip()
-    return text or default
 
 
 def canonical_operator_handoff(

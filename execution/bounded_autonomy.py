@@ -10,13 +10,9 @@ from execution.autonomy_tiers import normalize_autonomy_tier
 from shared.numbers import legacy_float as _safe_float
 from shared.numbers import legacy_int as _safe_int
 from shared.types import mapping_or_empty as _safe_dict
+from shared.types import text_or_empty as _text
 
 CANON_BOUNDED_AUTONOMY = True
-
-
-def _text(value: object, *, default: str = "") -> str:
-    text = str(value or "").strip()
-    return text or default
 
 
 _DEFAULT_LIMITS: dict[str, dict[str, float | int]] = {

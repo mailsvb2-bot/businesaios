@@ -1,17 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from collections.abc import Mapping
 
 from application.effects.effect_outcome_vocabulary import normalize_outcome_status, outcome_is_verified
-
+from shared.types import mapping_or_empty as _dictish
 
 CANON_REVENUE_OUTCOME_PROJECTOR = True
-
-
-def _dictish(value: Any) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
 
 
 @dataclass(frozen=True)

@@ -7,15 +7,10 @@ from hashlib import sha256
 from typing import Any
 
 from execution.optimization.adaptation_metrics import clamp, safe_float
+from shared.types import mapping_or_empty as _safe_dict
 from shared.types import text_or_empty as _text
 
 FEEDBACK_PIPELINE_SCHEMA_VERSION = 2
-
-
-def _safe_dict(value: object) -> dict[str, Any]:
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {}
 
 
 def _bool(value: object) -> bool:
