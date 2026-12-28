@@ -55,9 +55,10 @@ def _observability() -> tuple[Any, Any]:
     return structured_logging.configure_structured_logging, throttled_logger.exception_throttled
 
 
-# Backward-compatible export for tests/tools. Resolved lazily to avoid heavy boot imports.
+# Signed one-shot commands use the same sovereign builder without loading Telegram transport.
 def build_system(*args: Any, **kwargs: Any) -> Any:
-    return _telegram_ep().build_system(*args, **kwargs)
+    owner = import_module("runtime.boot.system_builder") if kwargs.get("explicit_command_only") is True else _telegram_ep()
+    return owner.build_system(*args, **kwargs)
 
 
 log = logging.getLogger("businesaios.main")
@@ -135,8 +136,7 @@ def main() -> None:
         configure_structured_logging(enabled=env_bool("STRUCTURED_LOGS", False), level=env_str("LOG_LEVEL", "INFO"))
     except (ImportError, AttributeError, TypeError, ValueError, KeyError, OSError, RuntimeError) as e:
         exception_throttled(log, key="main.configure_structured_logging", msg=f"main: configure_structured_logging failed: {e}")
-        normalize_env = _canonical_env().normalize_env
-        if normalize_env(env_str("APP_ENV", env_str("ENV", "dev"))) == "prod":
+        if _canonical_env().normalize_env(env_str("APP_ENV", env_str("ENV", "dev"))) == "prod":
             raise
 
     run_mode = (env_str("RUN_MODE", "") or env_str("MODE", "demo") or "demo").strip().lower()
@@ -173,8 +173,7 @@ def main() -> None:
             tenant_id = env_str("TENANT_ID", "").strip()
         if not tenant_id:
             exception_throttled(log, key="main.tenant_id", msg="boot failure: tenant_id missing (event_log has no tenant_id and TENANT_ID env unset)")
-            normalize_env = _canonical_env().normalize_env
-            if normalize_env(env_str("APP_ENV", env_str("ENV", "dev"))) == "prod":
+            if _canonical_env().normalize_env(env_str("APP_ENV", env_str("ENV", "dev"))) == "prod":
                 raise RuntimeError("boot failure: tenant_id required")
 
         from runtime.boot.tenant_hard_gate import hard_gate

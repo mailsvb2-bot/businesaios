@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from threading import RLock
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,10 @@ class FlowStore:
 
     def __init__(self):
         self.events: list[dict] = []
+        self._effect_lock = RLock()
+
+    def serialized_effect(self, _resource, *, shared=False):
+        return self._effect_lock
 
     def iter_events(self, *, tenant_id, start_ms=0, end_ms=None, user_id=None, event_type=None, **_):
         return [

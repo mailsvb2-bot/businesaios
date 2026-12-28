@@ -20,6 +20,7 @@ from application.business_flows import public_events as pe
 from application.business_flows import visual_creatives as vc
 from contracts.messaging_channels import private_event_recipient
 from crm.customer_registry import CustomerRegistry
+from runtime.platform.config.env_flags import env_bool
 
 OWNER_EVENTS = frozenset({"pub_set_offer", "pub_limits", "pub_message", "pub_send", "pub_create", "pub_list", "pub_live", "pub_target", "pub_schedule", "pub_session_set", "pub_session_remove", "pub_cancel", "pub_cancel_yes"})
 PUB_OPS = OWNER_EVENTS | {"pub_offer", "pub_offers", "pub_allow", "pub_revoke", "pub_register", "pub_links", "pub_verify", "pub_room", "pub_leave", "pub_leave_yes"}
@@ -330,24 +331,25 @@ def _ids(body: dict[str, Any], env: Any) -> dict[str, str]:
             "tenant_id": str(body["tenant_id"])}
 
 
-def _asset_send(body, effects, env, done, asset, caption, ids):
+def _asset_send(body, effects, env, done, asset, caption, ids, generated):
     """Owner preview of a stored visual. The photo effect is executor-owned and a dry run until the flag is on."""
     if asset is None:
         raise ValueError("визуал не найден: /event_asset ev | stage | slot | image | ref")
+    ref, key = str(asset["media_reference"]), str(asset["source_ref"])
+    if asset["source"] == "generated" and asset["kind"] == "image":
+        root = os.path.realpath(os.path.join(os.environ.get("DATA_DIR") or ".runtime_data", "media", "visuals"))
+        if (not 8 <= len(key) <= 64 or key.strip("0123456789abcdef") or generated.get(key, {}).get("path") != ref
+                or os.path.realpath(ref) != os.path.join(root, key + ".jpeg")):
+            return done("🔒 Источник изображения не подтверждён.")
+    else:
+        ref = pe.event_destination(ref)
     if asset["kind"] != "image":
-        from urllib.parse import urlsplit
-        ref = asset["media_reference"]
-        url = urlsplit(ref)
-        if (url.scheme == "https" and url.hostname and url.port != 0 and "@" not in url.netloc and "\\" not in ref
-                and not any(c.isspace() or ord(c) < 32 for c in ref) and len(ref) <= 2048):
-            return done(f"🎬 Предпросмотр видео · ревизия {asset['revision']}\n{ref}")
-        return done("ℹ️ Видео хранится как ссылка; отправка видеофайла в чат не подключена (нет исполнителя send_video). "
-                    "Создать ролик: /event_video событие | описание.")
+        return done(f"🎬 Предпросмотр видео · ревизия {asset['revision']}\n{ref}")
     send = getattr(effects, "send_photo", None)
     if send is None:
         return done("🔒 Отправка фото недоступна в этом исполнителе.")
     out = send(**ids, business_id=str(body.get("business_id") or body["tenant_id"]), user_id=str(body["user_id"]),
-               path=str(asset["media_reference"]), caption=caption, channel=str(body.get("channel") or "telegram"))
+               path=ref, caption=caption, channel=str(body.get("channel") or "telegram"))
     if pending := _photo_pending(out):
         return done(pending)
     if not isinstance(out, dict) or not out.get("ok"):
@@ -465,7 +467,6 @@ def _gen_op(arg, gens, member, now_ms, put, send, poll, receive, claim):
 
 def _email_op(op, arg, *, body, effects, env, facts, done, now_ms, put):
     from application.business_flows import native_channels as nc
-    from runtime.platform.config.env_flags import env_bool
 
     conns = nc.email_replay(facts("event_series@v1"))
     if op == "email_connect":  # sender | host | port | username_ref | password_ref | ssl|starttls | name
@@ -685,12 +686,12 @@ def media_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
                 if len(p) < 5:
                     raise ValueError("формат: /event_asset ev | stage | slot | image|video | ссылка_на_файл")
                 a, fs = es.set_asset_reference(st, event_id=ev, stage=stage, slot_key=slot, kind=p[3],
-                                               media_reference=p[4], source="owner")
+                                               media_reference=pe.event_destination(p[4]), source="owner")
                 return put(f"🖼 Визуал сохранён (ревизия {a['revision']}).", fs)
             a = es.get_asset(st, ev, stage, slot)
             if op == "asset_show":
                 return put("ℹ️ Визуала нет." if a is None else f"🖼 {a['kind']}, ревизия {a['revision']}, источник {a['source']}", [])
-            return _asset_send(body, effects, env, done, a, None, _ids(body, env))
+            return _asset_send(body, effects, env, done, a, None, _ids(body, env), vc.replay(payloads).generated)
         if op == "content_mode":  # ev | stage | text|text_with_image|text_in_image
             ev, stage, mode = _parts(arg, 3)[:3]
             if mode == "text_with_video" and vc.video_generation_mode() != "motion":
@@ -857,8 +858,6 @@ def spend_op(op: str, arg: str, *, body: dict[str, Any], effects: Any, env: Any,
     if op == "spend_sync":
         # One read-only executor op: main's P4-2 cabinet refresh (campaigns + statuses + sync time or access
         # error) and P3-38 confirmed spend readouts per active authorization. Both default OFF.
-        from config.env_flags import env_bool
-
         confirmed = env_bool("BAI_CONFIRMED_AD_SPEND_ENABLED", False)
         if not sg.cabinet_refresh_enabled() and not confirmed:
             return put("Чтение рекламного кабинета выключено.", [])

@@ -12,7 +12,9 @@ from runtime.llm import LLMMessage, LLMRequest
 from runtime.llm.accounted_gateway import AccountedSyncGateway
 from runtime.llm_provider_factory import (
     build_runtime_llm_client,
+    marketing_target_fingerprint,
     normalize_provider,
+    resolve_runtime_llm_model,
     resolve_runtime_llm_settings,
 )
 from runtime.platform.config.env_flags import env_int, env_str
@@ -31,13 +33,11 @@ def _effective_timeout_s() -> int:
 
 
 def read_provider_and_model(*, provider_override: str | None, model_override: str | None = None) -> tuple[str, str]:
-    normalized, _base_url, _api_key, effective_model, _anthropic_version = _provider_config(
-        _effective_provider_name(provider_override), model_override,
-    )
+    normalized, _, _, effective_model, _ = _provider_config(provider_override, model_override)
     return normalized, effective_model
 
 
-def _provider_config(provider: str, model_override: str | None) -> tuple[str, str, str, str, str | None]:
+def _provider_config(provider: str | None, model_override: str | None) -> tuple[str, str, str, str, str | None]:
     return resolve_runtime_llm_settings(
         provider=_effective_provider_name(provider),
         model_override=model_override,
@@ -46,8 +46,17 @@ def _provider_config(provider: str, model_override: str | None) -> tuple[str, st
     )
 
 
-def _client_for(*, provider: str, model: str | None):
+def _client_for(*, provider: str, model: str | None, expected_target: str | None = None):
     normalized, base_url, api_key, effective_model, anthropic_version = _provider_config(provider, model)
+    bound_model = effective_model
+    if expected_target is not None:
+        try:
+            bound_model = resolve_runtime_llm_model(normalized, effective_model)
+            actual = marketing_target_fingerprint(normalized, base_url, bound_model)
+        except (ValueError, RuntimeError):
+            actual = ""
+        if not actual or actual != expected_target or normalized != _effective_provider_name(None):
+            return normalized, effective_model, None, "sales_ai_target_changed"
     if not api_key or not base_url:
         return normalized, effective_model, None, "missing_api_key" if not api_key else "missing_base_url"
     try:
@@ -55,7 +64,7 @@ def _client_for(*, provider: str, model: str | None):
             provider=normalized,
             base_url=base_url,
             api_key=api_key,
-            model=effective_model,
+            model=bound_model,
             timeout_s=_effective_timeout_s(),
             anthropic_version=anthropic_version,
             openai_transport=lambda bu, ak, payload, timeout_s: llm_generate_openai_compat(base_url=bu, api_key=ak, payload=payload, timeout_s=int(timeout_s)),
@@ -68,10 +77,10 @@ def _client_for(*, provider: str, model: str | None):
         return normalized, effective_model, None, type(exc).__name__
 
 
-def call_marketing_llm(*, provider: str, system: str, user: str, model: str | None, event_store: Any = None, tenant_id: str | None = None, user_id: str | None = None, request_id: str | None = None) -> dict[str, Any]:
+def call_marketing_llm(*, provider: str, system: str, user: str, model: str | None, event_store: Any = None, tenant_id: str | None = None, user_id: str | None = None, request_id: str | None = None, expected_target: str | None = None) -> dict[str, Any]:
     if event_store is None or not (tenant_id and user_id and request_id):
         return {"ok": False, "error": "LLM_ACCOUNTING_UNAVAILABLE"}
-    normalized, effective_model, client, err = _client_for(provider=provider, model=model)
+    normalized, effective_model, client, err = _client_for(provider=provider, model=model, expected_target=expected_target)
     if client is None:
         return {"ok": False, "error": str(err or "disabled"), "provider": normalized, "model": effective_model}
 
@@ -80,10 +89,9 @@ def call_marketing_llm(*, provider: str, system: str, user: str, model: str | No
                   LLMMessage(role="user", content=str(user)[:8000])],
         model=effective_model, temperature=0.2, max_tokens=600,
         timeout_s=float(_effective_timeout_s()),
-        metadata={"surface": "marketing_llm_complete", "provider": normalized},
+        metadata={"surface": "marketing_llm_complete", "provider": normalized, "tenant_id": str(tenant_id),
+                  "user_id": str(user_id), "correlation_key": str(request_id), "task_type": "marketing_llm_complete"},
     )
-    req.metadata.update({"tenant_id": str(tenant_id), "user_id": str(user_id),
-                         "correlation_key": str(request_id), "task_type": "marketing_llm_complete"})
     try:
         response = AccountedSyncGateway(client, event_store=event_store, provider=normalized).generate_sync(req)
         return {"ok": True, "provider": normalized, "model": effective_model,

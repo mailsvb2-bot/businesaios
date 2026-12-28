@@ -1,15 +1,15 @@
 from __future__ import annotations
 
+import json
+import os
+import threading
+import uuid
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Iterator, Mapping, Sequence
-import json
-import os
-import threading
-import uuid
 
 from reliability.idempotency_contract import (
     CANON_IDEMPOTENCY_CONTRACT,
@@ -21,12 +21,13 @@ from reliability.idempotency_contract import (
     IdempotencyStore,
     utc_now,
 )
-
+from shared.file_lock import process_file_lock
 
 CANON_IDEMPOTENCY_STORE = True
 _ACTIVE_STATES = {IdempotencyState.STARTED, IdempotencyState.IN_PROGRESS}
 _TERMINAL_STATES = {IdempotencyState.COMPLETED, IdempotencyState.FAILED}
 _JOURNAL_FIELD = "_idempotency_journal"
+
 
 
 def _merge_metadata(
@@ -452,30 +453,8 @@ class JsonlIdempotencyStore(InMemoryIdempotencyStore):
 
     @contextmanager
     def _exclusive_file_lock(self) -> Iterator[None]:
-        with self._file_lock:
-            self._lock_path.touch(exist_ok=True)
-            with self._lock_path.open("r+b") as lock_file:
-                if os.name == "nt":
-                    import msvcrt
-
-                    if self._lock_path.stat().st_size == 0:
-                        lock_file.write(b"\0")
-                        lock_file.flush()
-                    lock_file.seek(0)
-                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
-                    try:
-                        yield
-                    finally:
-                        lock_file.seek(0)
-                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-
-                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-                    try:
-                        yield
-                    finally:
-                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        with self._file_lock, process_file_lock(self._lock_path):
+            yield
 
     def _append_records_unlocked(
         self,

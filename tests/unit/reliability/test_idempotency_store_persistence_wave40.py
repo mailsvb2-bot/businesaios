@@ -15,6 +15,7 @@ from reliability.idempotency_contract import IdempotencyResolution, IdempotencyS
 from reliability.idempotency_store import JsonlIdempotencyStore
 from tests.unit.reliability.idempotency_wave40_support import NOW, key
 
+
 def test_jsonl_lifecycle_noop_writes_and_cross_instance_visibility(tmp_path: Path):
     path = tmp_path / "store.jsonl"
     first = JsonlIdempotencyStore(path)
@@ -181,7 +182,8 @@ def test_windows_file_lock_adapter_branch(tmp_path: Path, monkeypatch):
             return getattr(os, attr)
 
     monkeypatch.setitem(sys.modules, "msvcrt", fake)
-    monkeypatch.setattr(module, "os", OsProxy())
+    from shared import file_lock
+    monkeypatch.setattr(file_lock, "os", OsProxy())
     store._lock_path.write_bytes(b"")
     with store._exclusive_file_lock():
         assert store._lock_path.read_bytes() == b"\0"

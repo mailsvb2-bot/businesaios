@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import pytest
@@ -17,7 +20,11 @@ from application.business_autonomy.provider_catalog import provider_map
 from application.commerce.phase18_commercial_access import CanonicalPaidProgramAccess, customer_order_page
 from application.commerce.phase18_commercial_checkout import CommercialCheckoutCoordinator
 from application.commerce.phase18_commercial_context import CommercialJourneyContextReader
-from application.commerce.phase18_commercial_order import OFFERING_ORDER_KIND, CommercialProgramPurchaseService
+from application.commerce.phase18_commercial_order import (
+    OFFERING_ORDER_KIND,
+    CommercialProgramPurchaseService,
+    read_commercial_order,
+)
 from application.commerce.phase18_program_publication_registry import ProgramPublicationRegistry
 from application.lead.registry import LeadRegistry
 from application.organization.registry import OrganizationRegistry
@@ -34,23 +41,34 @@ from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
 from runtime.handler_impl.domains.business_flow_ops import handle_business_admin
 from runtime.messaging.conversation_registry import ConversationRegistry
 from runtime.messaging.message_registry import MessageRegistry
+from runtime.platform.client_outcome_postgres_registry import PostgresJsonRegistryBackend
 from runtime.platform.client_outcome_sqlite_core import SQLiteJsonRegistryBackend, _SQLiteOwner
+from runtime.platform.event_store.postgres_event_store import PostgresEventStore
 from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
 from security.secret_contract import SecretRef
 from security.secret_vault import InMemorySecretVault
 from tests.unit.telegram_p1a._support import make_ctx, validate_proposal_binding
 
 
-def test_signed_owner_offering_quote_order_invoice_and_customer_readback(tmp_path, monkeypatch):
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_signed_owner_offering_quote_order_invoice_and_customer_readback(tmp_path, monkeypatch, backend):
+    dsn = os.getenv("BAI_TEST_STAGE39_POSTGRES_DSN") if backend == "postgres" else None
+    if backend == "postgres":
+        if not dsn: pytest.skip("isolated stage39 PostgreSQL DSN not supplied")
+        parsed = urlparse(dsn)
+        assert parsed.hostname == "127.0.0.1" and parsed.username == "bai_stage39" and parsed.path == "/bai_stage39_proof"
+
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("ADMIN_USER_IDS", "")
     monkeypatch.setenv("ADMIN_IDS", "")
     monkeypatch.setenv("BAI_BUSINESS_ROLE_BINDINGS_ENABLED", "1")
     monkeypatch.setenv("BAI_WEBHOOK_RECIPIENT_BINDING_STRICT", "1")
     monkeypatch.setenv("BAI_COMMERCIAL_RECONCILIATION_ENABLED", "1")
-    tenant, account, secret = "tenant", "10001", "fixture-secret"
+    tenant, account, secret = "tenant-" + uuid4().hex, "10001", "fixture-secret"
     claims = SQLiteIdempotencyStore(tmp_path / "claims.db")
-    order_backend = SQLiteJsonRegistryBackend(namespace="order", owner=_SQLiteOwner(tmp_path / "orders.db"))
+    def order_backend():
+        return (PostgresJsonRegistryBackend(namespace="order", dsn=dsn) if dsn else
+                SQLiteJsonRegistryBackend(namespace="order", owner=_SQLiteOwner(tmp_path / "orders.db")))
     vault = InMemorySecretVault()
     provider = provider_map()["telegram_bot"]
     owner_policy = ApiKeyPolicy(store=PersistentApiKeyStore(path=tmp_path / "keys.json", pepper="offering-test-pepper"))
@@ -63,6 +81,8 @@ def test_signed_owner_offering_quote_order_invoice_and_customer_readback(tmp_pat
             vault.seed_plaintext(ref=SecretRef(tenant_id=tenant, connector_id=provider.connector_id, scope=business,
                 secret_name=f"{provider.connector_id}.{field}"), plaintext=value)
     path = str(tmp_path / "events.db")
+    def store_factory():
+        return PostgresEventStore(dsn, enabled=True) if dsn else SqliteEventStore(path)
     received = []
 
     class Processor:
@@ -86,7 +106,7 @@ def test_signed_owner_offering_quote_order_invoice_and_customer_readback(tmp_pat
         messages = MessageRegistry(event_store=store, idempotency_store=claims)
         leads = LeadRegistry(event_store=store, idempotency_store=claims)
         programs = ProgramPublicationRegistry(event_store=store, idempotency_store=claims, customer_registry=customers)
-        orders = OrderStore(backend=order_backend, event_store=store, require_event_spine=True)
+        orders = OrderStore(backend=order_backend(), event_store=store, require_event_spine=True)
         invoices = InvoiceRegistry(event_store=store, idempotency_store=claims)
         purchases = CommercialProgramPurchaseService(leads=leads, customers=customers, programs=programs, offers=None,
             orders=orders, invoices=invoices, event_store=store)
@@ -129,7 +149,7 @@ def test_signed_owner_offering_quote_order_invoice_and_customer_readback(tmp_pat
         return handle_business_admin({**payload,"tenant_id":tenant,"channel":"telegram"}, SimpleNamespace(send_message=send, track_event=write), SimpleNamespace(decision=decision), event_store=store)
 
     base = "/business-workspace/commercial"
-    with SqliteEventStore(path) as store:
+    with store_factory() as store:
         for business, actor, price in (("a","100","1500"), ("b","200","8000")):
             OrganizationRegistry(event_store=store, idempotency_store=claims).create(tenant_id=tenant, business_id=business, organization_id=business, name=business, idempotency_key=business)
             grant(store,business,actor)
@@ -212,7 +232,7 @@ def test_signed_owner_offering_quote_order_invoice_and_customer_readback(tmp_pat
             assert client.get(base+"/orders",headers=owners["b"]).json()["orders"]==[]
             assert client.post(base+"/orders",json={**body,"idempotency_key":"role-revoked"},headers=owners["a"]).status_code==403
             grant(store,"a","100",True)
-    with SqliteEventStore(path) as reopened:
+    with store_factory() as reopened:
         app, purchases, checkout, paid_access=app_for(reopened)
         with TestClient(app,base_url="https://testserver") as client:
             assert client.get(detail_url,headers=owners["a"]).json()==detail
@@ -221,3 +241,92 @@ def test_signed_owner_offering_quote_order_invoice_and_customer_readback(tmp_pat
         assert rows==[{"title":"Предложение A","amount_minor":170000,"currency":"RUB","invoice_status":"issued","order_status":"active","verified":False,"eligible":False,"checkout_supported":False}]
         assert customer_order_page(purchases,checkout,paid_access,tenant_id=tenant,business_id="a",customer_id=other["customer_id"],page=0,size=10)[0]==[]
         assert not purchases.programs.list_for_business(tenant_id=tenant,business_id="a",limit=50)
+
+        # Two actual interrupted purchase states: committed Order without Invoice,
+        # and a committed draft Invoice whose issue was interrupted. New request
+        # and restart must not need the vanished browser idempotency key.
+        with TestClient(app,base_url="https://testserver") as client:
+            interrupted = {}
+            def fail(**_):
+                raise RuntimeError("fixture_invoice_operation_interrupted")
+            for title, op, price in (("Комплект материалов", "create", "2800"), ("Выездная услуга", "issue", "3200")):
+                assert native(reopened, f"/offering_add individual | {title} | Условия", business="a",actor="100")["ok"]
+                assert native(reopened, f"/price {title} | {price} RUB", business="a",actor="100")["ok"]
+                quote = next(row["quote"] for row in client.get(base+"/services",headers=owners["a"]).json()["offerings"] if row["title"]==title)
+                payload = {"lead_id":other["lead_id"],"customer_id":other["customer_id"],"offering_id":quote["offering_id"],
+                           "offer_fingerprint":quote["fingerprint"],"idempotency_key":"interrupted-"+op}
+                with monkeypatch.context() as m:
+                    m.setattr(purchases.invoices,op,fail)
+                    with pytest.raises(RuntimeError,match="fixture_invoice_operation_interrupted"):
+                        client.post(base+"/orders",json=payload,headers=owners["a"])
+                saved = next(row for row in client.get(base+"/orders",headers=owners["a"]).json()["orders"] if row["offering_id"]==quote["offering_id"])
+                status = "not_created" if op=="create" else "draft"
+                assert saved["invoice_status"]==status and saved["payment_readiness_reason"]=="invoice_recovery_required"
+                assert saved["amount_minor"]==int(price)*100 and saved["paid_minor"]==0 and not saved["provider_verified"] and not saved["current_payment_eligible"]
+                assert not saved["checkout_supported"] and not saved["fulfilment_supported"]
+                assert client.get(base+"/orders/"+saved["order_id"],headers=owners["a"]).json()==saved
+                assert client.post(base+"/orders/"+saved["order_id"]+"/checkout",json={},headers=owners["a"]).status_code==409
+                assert client.post(base+"/orders/"+saved["order_id"]+"/reconcile",json={},headers=owners["a"]).status_code==409
+                interrupted[op]=saved
+                assert native(reopened, f"/price {title} | 9999 RUB",business="a",actor="100")["ok"]
+            context=client.get(base+"/leads/"+other["lead_id"]+"/context",headers=owners["a"]).json()
+            assert {row["billing_status"] for row in context["orders"]}=={"not_created","draft"}
+            assert all(not row["delivery_verified"] and not row["external_payment_verified"] for row in context["orders"])
+            report=client.get(base+"/funnel-metrics",headers=owners["a"]).json()
+            assert report["externally_verified_order_count"]==0
+            assert set(report["order_review_by_blocker"]["invoice_recovery_required"]["order_ids"])=={row["order_id"] for row in interrupted.values()}
+            rec=client.get(base+"/reconciliation",headers=owners["a"]).json()
+            assert not rec["clean"] and set(rec["incomplete_order_ids"])=={row["order_id"] for row in interrupted.values()}
+            customer_rows,_=customer_order_page(purchases,checkout,paid_access,tenant_id=tenant,business_id="a",customer_id=other["customer_id"],page=0,size=10)
+            assert {row["invoice_status"] for row in customer_rows}=={"not_created","draft"}
+            assert all(not row["verified"] and not row["eligible"] for row in customer_rows)
+
+    def recover(op):
+        with store_factory() as independent:
+            independent_app,*_=app_for(independent)
+            with TestClient(independent_app,base_url="https://testserver") as client:
+                result=client.post(base+"/orders/"+interrupted[op]["order_id"]+"/recover-invoice",json={},headers=owners["a"])
+                assert result.status_code==200,result.text
+                return result.json()
+
+    with store_factory() as reopened:
+        app, purchases, checkout, paid_access=app_for(reopened)
+        with TestClient(app,base_url="https://testserver") as client:
+            url=base+"/orders/"+interrupted["create"]["order_id"]+"/recover-invoice"
+            assert client.post(url,json={},headers=owners["b"]).status_code==404
+            assert client.post(url,json={"amount_minor":1},headers=owners["a"]).status_code==422
+            grant(reopened,"a","100",False)
+            assert client.post(url,json={},headers=owners["a"]).status_code==403
+            grant(reopened,"a","100",True)
+            assert client.get(base+"/orders/"+interrupted["create"]["order_id"],headers=owners["a"]).json()["invoice_status"]=="not_created"
+
+    for op, original in interrupted.items():
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first_replay, second_replay = list(pool.map(recover,[op,op]))
+        assert first_replay==second_replay
+        assert first_replay["invoice_status"]=="issued" and first_replay["paid_minor"]==0
+        assert all(first_replay[field]==original[field] for field in ("order_id","invoice_id","amount_minor","currency","offering_id","lead_id","customer_id"))
+        assert not first_replay["provider_verified"] and not first_replay["current_payment_eligible"]
+        assert not first_replay["checkout_supported"] and not first_replay["fulfilment_supported"]
+
+    with store_factory() as reopened:
+        app,purchases,checkout,paid_access=app_for(reopened)
+        assert len(purchases.orders.list_for_business(tenant_id=tenant,business_id="a"))==3
+        assert len(purchases.invoices.list_for_business(tenant_id=tenant,business_id="a"))==3
+        for saved in interrupted.values():
+            coords=dict(tenant_id=tenant,business_id="a",order_id=saved["order_id"])
+            owned, link=read_commercial_order(purchases.orders,**coords)
+            for changed in ({**link,"amount_minor":1},{**link,"invoice_id":"other-invoice"}):
+                corrupt=SimpleNamespace(get_canonical_order=lambda *a,**kw:owned,get_order_specialization=lambda **kw:changed)
+                with pytest.raises(RuntimeError,match="commercial_offering_original_quote_invalid"):
+                    read_commercial_order(corrupt,**coords)
+            facts=purchases.invoices._projector._facts(tenant_id=tenant,business_id="a",invoice_id=saved["invoice_id"])
+            assert [row["fact_type"] for row in facts]==["invoice.created","invoice.issued"]
+        with TestClient(app,base_url="https://testserver") as client:
+            rec=client.get(base+"/reconciliation",headers=owners["a"]).json()
+            assert rec["clean"] and rec["incomplete_order_ids"]==[]
+            assert client.get(base+"/funnel-metrics",headers=owners["a"]).json()["externally_verified_order_count"]==0
+
+            purchases.leads.archive(tenant_id=tenant,business_id="a",lead_id=other["lead_id"],idempotency_key="stale-recovery-lead")
+            assert client.post(base+"/orders/"+interrupted["create"]["order_id"]+"/recover-invoice",json={},headers=owners["a"]).status_code==409
+            assert len(purchases.invoices.list_for_business(tenant_id=tenant,business_id="a"))==3

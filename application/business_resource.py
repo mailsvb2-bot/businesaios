@@ -157,22 +157,10 @@ class BusinessResourceRegistry:
             updated_at_ms=when,
         )
         self._assert_asset_relation(tenant_id=candidate.tenant_id, business_id=candidate.business_id, asset_id=candidate.asset_id)
-        payload = self._payload(candidate)
-        try:
-            current = self._projector.get(tenant_id=tenant_id, business_id=business_id, resource_id=resource_id)
-        except LookupError:
-            current = None
-        if current is not None and self._payload(current) != payload:
-            raise ValueError("business resource already exists with different identity metadata")
-        self._writer.append_initial_or_repair(
-            existing=current is not None,
-            tenant_id=tenant_id, business_id=business_id, entity_id=resource_id,
-            operation="create", idempotency_key=idempotency_key, fact_type=RESOURCE_CREATED,
-            payload=payload, occurred_at_ms=when, event_metadata=event_metadata,
-        )
-        if current is not None:
-            return current
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, resource_id=resource_id)
+        return self._writer.record_initial_entity(read=lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, resource_id=resource_id), missing=LookupError,
+            immutable_payload=self._payload, mismatch="business resource already exists with different identity metadata", payload=self._payload(candidate), occurred_at_ms=when,
+            tenant_id=tenant_id, business_id=business_id, entity_id=resource_id, operation="create", idempotency_key=idempotency_key,
+            fact_type=RESOURCE_CREATED, event_metadata=event_metadata)
 
     def update(
         self,
@@ -203,20 +191,10 @@ class BusinessResourceRegistry:
         if candidate.resource_kind != current.resource_kind:
             raise ValueError("business resource kind cannot be rewritten")
         payload = self._payload(candidate)
-        if payload == self._payload(current):
-            self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=resource_id,
-                operation="update", idempotency_key=idempotency_key, fact_type=RESOURCE_UPDATED,
-                payload=payload, event_metadata=event_metadata,
-            )
-            return current
-        self._writer.append_transition_once(
-            tenant_id=tenant_id, business_id=business_id, entity_id=resource_id,
-            expected_state_token=self._state_token(current), operation="update",
-            idempotency_key=idempotency_key, fact_type=RESOURCE_UPDATED, payload=payload, occurred_at_ms=when,
-            event_metadata=event_metadata,
-        )
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, resource_id=resource_id)
+        return self._writer.transition_entity(current=current, read=lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, resource_id=resource_id),
+            replay=payload == self._payload(current), transition=lambda: (self._state_token(current), when),
+            tenant_id=tenant_id, business_id=business_id, entity_id=resource_id, operation="update", idempotency_key=idempotency_key,
+            fact_type=RESOURCE_UPDATED, payload=payload, event_metadata=event_metadata)
 
     def archive(
         self,
@@ -229,22 +207,10 @@ class BusinessResourceRegistry:
         event_metadata: dict[str, object] | None = None,
     ) -> BusinessResource:
         current = self._projector.get(tenant_id=tenant_id, business_id=business_id, resource_id=resource_id)
-        if current.lifecycle_status is ResourceLifecycleStatus.ARCHIVED:
-            self._writer.repair_existing(
-                tenant_id=tenant_id, business_id=business_id, entity_id=resource_id,
-                operation="archive", idempotency_key=idempotency_key, fact_type=RESOURCE_ARCHIVED,
-                payload={"schema_version": BUSINESS_RESOURCE_SCHEMA_VERSION}, event_metadata=event_metadata,
-            )
-            return current
-        when = max(current.updated_at_ms, self._time(occurred_at_ms))
-        payload: dict[str, object] = {"schema_version": BUSINESS_RESOURCE_SCHEMA_VERSION}
-        self._writer.append_transition_once(
-            tenant_id=tenant_id, business_id=business_id, entity_id=resource_id,
-            expected_state_token=self._state_token(current), operation="archive",
-            idempotency_key=idempotency_key, fact_type=RESOURCE_ARCHIVED, payload=payload, occurred_at_ms=when,
-            event_metadata=event_metadata,
-        )
-        return self._projector.get(tenant_id=tenant_id, business_id=business_id, resource_id=resource_id)
+        return self._writer.transition_entity(current=current, read=lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, resource_id=resource_id),
+            replay=current.lifecycle_status is ResourceLifecycleStatus.ARCHIVED, transition=lambda: (self._state_token(current), max(current.updated_at_ms, self._time(occurred_at_ms))),
+            tenant_id=tenant_id, business_id=business_id, entity_id=resource_id, operation="archive", idempotency_key=idempotency_key,
+            fact_type=RESOURCE_ARCHIVED, payload={"schema_version": BUSINESS_RESOURCE_SCHEMA_VERSION}, event_metadata=event_metadata)
 
     def get(self, *, tenant_id: str, business_id: str, resource_id: str) -> BusinessResource:
         return self._projector.get(tenant_id=tenant_id, business_id=business_id, resource_id=resource_id)

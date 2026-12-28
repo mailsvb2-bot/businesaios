@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -47,4 +48,20 @@ def advisory_file_lock(target_path: str | Path, *, exclusive: bool) -> Iterator[
             _best_effort_unlock(handle)
 
 
-__all__ = ['CANON_STORAGE_COORDINATION', 'advisory_file_lock']
+def append_strict_jsonl(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+        handle.write("\n")
+
+
+def iter_strict_jsonl(path: Path) -> Iterator[object]:
+    if path.exists():
+        with path.open("r", encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if line:
+                    yield json.loads(line)
+
+
+__all__ = ['CANON_STORAGE_COORDINATION', 'advisory_file_lock', 'append_strict_jsonl', 'iter_strict_jsonl']

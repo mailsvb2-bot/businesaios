@@ -193,40 +193,21 @@ def perform_admin_toggle(
         tenant_id=str(tenant_id),
         operation=f"admin_{field_name}_set",
     )
-    answer_callback_if_needed(
-        owner,
-        channel=channel,
-        callback_query_id=callback_query_id,
-        user_id=str(admin_id),
-        decision_id=str(decision_id),
-        correlation_id=str(correlation_id),
-    )
+    from application.business_flows.sales_ai import authorization_serialization
+
+    decision = {"decision_id": str(decision_id), "correlation_id": str(correlation_id)}
+    context = {**decision, "tenant_id": tenant, "admin_id": str(admin_id)}
+    answer_callback_if_needed(owner, channel=channel, callback_query_id=callback_query_id, user_id=str(admin_id), **decision)
     event_type = f"admin_{field_name}_set"
-    payload = emit_toggle_event(
-        event_log,
-        event_type=event_type,
-        decision_id=str(decision_id),
-        correlation_id=str(correlation_id),
-        tenant_id=tenant,
-        admin_id=str(admin_id),
-        target_user_id=str(target_user_id),
-        field_name=str(field_name),
-        field_value=str(field_value),
-        enabled=bool(enabled),
-        business_id=scope_business_id,
-    )
+    store = getattr(owner, "event_store", None)
+    with authorization_serialization(store if store is not None else event_log._store, tenant):
+        payload = emit_toggle_event(
+            event_log, event_type=event_type, **context, target_user_id=str(target_user_id),
+            field_name=str(field_name), field_value=str(field_value), enabled=bool(enabled), business_id=scope_business_id,
+        )
     notification = send_optional_notification(
-        owner,
-        decision_id=str(decision_id),
-        correlation_id=str(correlation_id),
-        tenant_id=tenant,
-        admin_id=str(admin_id),
-        notify_text=notify_text,
-        notify_reply_markup=notify_reply_markup,
-        callback_query_id=callback_query_id,
-        channel=channel,
-        channel_policy=channel_policy,
-        event_log=event_log,
+        owner, **context, notify_text=notify_text, notify_reply_markup=notify_reply_markup,
+        callback_query_id=callback_query_id, channel=channel, channel_policy=channel_policy, event_log=event_log,
     )
     external_ref = f"{event_type}:{tenant}:{decision_id}:{target_user_id}:{field_value}:{int(bool(enabled))}"
     external_ref += f":{scope_business_id}" if scope_business_id else ""

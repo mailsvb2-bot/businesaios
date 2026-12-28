@@ -99,6 +99,7 @@ class EffectsAdminPort(Protocol):
         system: str,
         user: str,
         model: str | None = None,
+        expected_target: str | None = None,
     ) -> Any: ...
 
     def marketing_image_generate(

@@ -223,6 +223,10 @@ def verify_execution_contract(
         action.update(action_category="internal_bookkeeping", external_confirmation_mode="not_required")
     from contracts import action_budget
 
+    if action_budget.allowed_owner_cost_command(env.decision.action,env.decision.payload) and normalized_output.get("ok") is True:
+        from application.decisioning.authenticated_command import verify_owner_cost_statement
+        if not verify_owner_cost_statement(getattr(getattr(executor,"_runtime_infra",None),"event_store",None),action.get("tenant_id"),action.get("business_id"),action.get("actor_id"),env.decision.payload,{**normalized_output,"decision_id":str(env.decision.decision_id)}): raise ExecutionContractLockError("cost_statement_readback_mismatch")
+        action.update(action_category="internal_bookkeeping",external_confirmation_mode="not_required")
     if action_budget.allowed_ad_funding_command(env.decision.action, env.decision.payload) and action.get("op") in action_budget.AD_BUDGET_WRITE_OPS and normalized_output.get("ok") is True:
         from application.business_flows.automation_policy import verify_budget_change
         from application.decisioning.authenticated_command import durable_experiment_owner
@@ -235,7 +239,7 @@ def verify_execution_contract(
     if (action_budget.crm_owner_work_coordinates(env.decision.action, env.decision.payload) is not None or action_budget.sales_ai_source_coordinates(env.decision.action, env.decision.payload) is not None) and normalized_output.get("ok") is True:
         from application.decisioning.authenticated_command import verify_crm_next
         if not verify_crm_next(getattr(getattr(executor, "_runtime_infra", None), "event_store", None),
-                action.get("tenant_id"), action.get("business_id"), action.get("actor_id"), env.decision.payload, normalized_output):
+                action.get("tenant_id"), action.get("business_id"), action.get("actor_id"), env.decision.payload, {**normalized_output, "decision_id":str(env.decision.decision_id)}):
             raise ExecutionContractLockError("crm_next_readback_mismatch")
         action.update(action_category="internal_bookkeeping", external_confirmation_mode="not_required")
     if action_budget.allowed_owner_booking_command(env.decision.action,env.decision.payload) or action_budget.allowed_owner_publication_command(env.decision.action,env.decision.payload):

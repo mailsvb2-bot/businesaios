@@ -2,30 +2,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from application.artifact import ArtifactRegistry
-from application.asset import AssetRegistry
-from application.business_constraint import BusinessConstraintRegistry
-from application.business_goal import BusinessGoalRegistry
-from application.business_resource import BusinessResourceRegistry
-from application.business_service import BusinessServiceRegistry
-from application.campaign.registry import CampaignRegistry
-from application.deal import DealRegistry
-from application.document import DocumentRegistry
-from application.employee import EmployeeRegistry
-from application.expense import ExpenseRegistry
-from application.lead import LeadRegistry
-from application.opportunity import OpportunityRegistry
-from application.organization import OrganizationRegistry
-from application.partner import PartnerRegistry
-from application.person import PersonRegistry
-from application.revenue import RevenueRegistry
-from application.risk import RiskRegistry
-from application.task import DurableTaskRegistry
-from billing.invoice_registry import InvoiceRegistry
-from crm import CustomerRegistry
-from runtime.messaging.conversation_registry import ConversationRegistry
-from runtime.messaging.message_registry import MessageRegistry
-
 CANON_BUSINESS_ONTOLOGY_RUNTIME_WIRING = True
 
 
@@ -88,6 +64,30 @@ def wire_business_ontology_runtime(
     }
     customer_registry: Any | None = None
     if event_store is not None:
+        from application.artifact import ArtifactRegistry
+        from application.asset import AssetRegistry
+        from application.business_constraint import BusinessConstraintRegistry
+        from application.business_goal import BusinessGoalRegistry
+        from application.business_resource import BusinessResourceRegistry
+        from application.business_service import BusinessServiceRegistry
+        from application.campaign.registry import CampaignRegistry
+        from application.deal import DealRegistry
+        from application.document import DocumentRegistry
+        from application.employee import EmployeeRegistry
+        from application.expense import ExpenseRegistry
+        from application.lead import LeadRegistry
+        from application.opportunity import OpportunityRegistry
+        from application.organization import OrganizationRegistry
+        from application.partner import PartnerRegistry
+        from application.person import PersonRegistry
+        from application.revenue import RevenueRegistry
+        from application.risk import RiskRegistry
+        from application.task import DurableTaskRegistry
+        from billing.invoice_registry import InvoiceRegistry
+        from crm import CustomerRegistry
+        from runtime.messaging.conversation_registry import ConversationRegistry
+        from runtime.messaging.message_registry import MessageRegistry
+
         customer_registry = CustomerRegistry(
             event_store=event_store,
             idempotency_store=idempotency_store,

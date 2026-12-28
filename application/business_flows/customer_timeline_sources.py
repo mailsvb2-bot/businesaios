@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-from application.business_flows.customer_timeline import Entry
+from application.business_flows.customer_timeline import Entry, lead_customer_key
 
 CANON_CUSTOMER_TIMELINE_SOURCES = True
 _LEDGER_ROLES = frozenset({"owner", "administrator", "manager"})
@@ -212,9 +212,9 @@ def sales_fact_rows(timed: list[tuple[int, Mapping[str, Any]]], lead_ids: set[st
 
 
 def customer_sales_entries(customer_id: str, timed: list[tuple[int, Mapping[str, Any]]], sales: Any) -> list[Entry]:
-    """Live feed: sales entries for every lead bound to ``customer_id`` in the sales projection."""
+    """Live feed: sales entries for the exact existing scoped customer-view key."""
     leads = getattr(sales, "leads", {}) or {}
-    ids = {lid for lid, lead in leads.items() if getattr(lead, "customer_id", "") == customer_id}
+    ids = {lid for lid, lead in leads.items() if lead_customer_key(lead) == customer_id}
     if not ids:
         return []
     return [e for e in map(sales_event_entry, sales_fact_rows(timed, ids)) if e is not None]

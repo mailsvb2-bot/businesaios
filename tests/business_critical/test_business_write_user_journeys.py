@@ -21,6 +21,8 @@ from runtime.platform.event_store.memory_event_store import MemoryEventStore
 
 class FakeEventLog:
     def __init__(self, *, tenant_id: str = "business-a", fail_event: str | None = None) -> None:
+        from runtime.platform.event_store.memory_event_store import MemoryEventStore
+        self._store = MemoryEventStore()
         self._tenant_id = tenant_id
         self.fail_event = fail_event
         self.events: list[dict] = []
@@ -327,7 +329,7 @@ def test_pricing_change_returns_ledger_proof_only_after_catalog_and_event_commit
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    catalog_path = _write_catalog(tmp_path)
+    _write_catalog(tmp_path)
     _patch_catalog_root(monkeypatch, tmp_path)
     event_log = FakeEventLog()
     owner = SimpleNamespace(event_log=event_log, event_store=MemoryEventStore())

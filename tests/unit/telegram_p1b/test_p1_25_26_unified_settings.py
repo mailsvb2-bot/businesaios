@@ -104,3 +104,22 @@ def test_settings_show_the_canonical_owner_parameters(client, monkeypatch):
     view = http.get("/business-workspace/settings").json()
     assert set(view["changed_via"]) == {"operational_settings", "notifications", "permissions", "linked_channels"}
     assert view["notifications"] == [] and view["permissions"]["members"] == 0
+
+
+def test_sales_ai_setting_projection_does_not_read_another_business(client, monkeypatch):
+    from application.business_flows.sales_ai import provider_target
+
+    http, _, events = client
+    monkeypatch.setenv("BAI_UNIFIED_ORGANIZATION_SETTINGS_ENABLED", "1")
+    monkeypatch.setenv("MARKETING_LLM_PROVIDER", "gigachat")
+    target = provider_target("gigachat")
+    for key, value, business, extra in (("sales_ai", "on", "b1", {"ai_consent_target":target,"ai_consent_epoch":"consent-b1"}),
+                                      ("sales_ai_mode", "redacted", "b1", {}), ("sales_ai", "off", "b2", {}),
+                                      ("sales_ai_mode", "no_cloud", "b2", {})):
+        events.append_event({"tenant_id":"t1", "event_type":"business_admin@v1", "user_id":"owner",
+                            "payload":{"step":"setting_set","key":key,"value":value,"business_id":business,**extra}})
+    settings = http.get("/business-workspace/settings").json()["operational_settings"]
+    assert settings["sales_ai"] == "on" and settings["sales_ai_mode"] == "redacted"
+    assert settings["sales_ai_consent_status"] == "подтверждено" and target not in str(settings)
+    monkeypatch.setenv("GIGACHAT_BASE_URL", "https://different.sberbank.ru/api/v1")
+    assert http.get("/business-workspace/settings").json()["operational_settings"]["sales_ai_consent_status"] == "требуется повторное подтверждение"

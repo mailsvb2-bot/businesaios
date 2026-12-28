@@ -104,3 +104,30 @@ def test_run_id_is_validated_before_ledger_path_access() -> None:
         projector.project(tenant_id="tenant-a", business_id="business-a", run_id="../other-business", decision_id="decision-1", action_id="action-1")
     assert (exc.value.code, exc.value.status_code) == ("decision_run_id_invalid", 422)
     assert ledger.read_ids == []
+
+
+@pytest.mark.parametrize("channel,provider,coordinate,target", [
+    ("telegram", "telegram_bot", "chat_id", "42"), ("whatsapp", "whatsapp_cloud", "to", "79990000000"),
+    ("email", "email_connector", "email", "fixture@example.test"), ("vk", "vk_messaging", "peer_id", "123"),
+    ("max", "max_messaging", "chat_id", "456"), ("line", "line_messaging", "to", "Ufixture"),
+    ("viber", "viber_messaging", "receiver", "v-fixture"), ("instagram", "instagram_messaging", "recipient_id", "ig-fixture"),
+    ("messenger", "messenger_messaging", "recipient_id", "psid-fixture"), ("slack", "slack_messaging", "channel_id", "Dfixture"),
+    ("discord", "discord_messaging", "channel_id", "channel-fixture"),
+])
+def test_guarded_messengers_preserve_only_exact_source_coordinate(channel, provider, coordinate, target):
+    projector, _ = _projector(_record(payload={"channel": channel, coordinate: target, "text": "draft"}))
+    result = projector.project(tenant_id="tenant-a", business_id="business-a", run_id="run-safe", decision_id="decision-1", action_id="action-1")
+    assert result["suggested_provider_key"] == provider and result["recipient"] == target
+    assert not result["requires_recipient"] and not result["execution_allowed"]
+
+
+@pytest.mark.parametrize("payload", [
+    {"channel": "line", "to": "first", "user_id": "different"}, {"channel": "line", "to": "{recipient_id}", "user_id": "actor"},
+    {"channel": "max", "user_id": "only-user"},
+    {"channel": "slack", "user_id": "only-user"}, {"channel": "discord", "user_id": "only-user"},
+    {"channel": "wechat", "recipient": "unavailable"}, {"channel": "kakaotalk", "recipient": "unavailable"},
+])
+def test_ambiguous_or_unavailable_provider_does_not_invent_recipient(payload):
+    projector, _ = _projector(_record(payload=payload))
+    result = projector.project(tenant_id="tenant-a", business_id="business-a", run_id="run-safe", decision_id="decision-1", action_id="action-1")
+    assert result["recipient"] == "" and result["requires_recipient"] and not result["execution_allowed"]

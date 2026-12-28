@@ -29,7 +29,7 @@ SUPPORT_SPEC = "support-operator-journey.spec.js"
 SUPPORT_SOURCE_SHA = "b4a134166583e33787ba3ad2695dfc0bdf3cc851cdd687a69cd13b9591710258"
 PROGRAM_TITLE = "owner creates and publishes a multi-lesson program through the canonical catalog"
 PROGRAM_SPEC = "program-publication-journey.spec.js"
-PROGRAM_SOURCE_SHA = "945f1101d5f3a14dc573cfe2b510e68e05f34663c907e5f11c15ef2756a93152"
+PROGRAM_SOURCE_SHA = "7cb8dc79fcfe5a7dbbaaee5f961ce32c7976486eb3e224f0627b8b9167262575"
 COMMERCIAL_CASES = (
     ("commercial_qualification_draft_verified", "owner validates commercial evidence and creates, cancels and replaces a confirmed experiment draft", "rejected", "experiment"),
     ("commercial_qualification_draft_ambiguous", "owner recovers ambiguous experiment save and cancellation without duplicate execution", "delivered", "experiment"),
@@ -38,19 +38,19 @@ COMMERCIAL_CASES = (
     ("commercial_order_psp_recovery", "owner quotes, creates and recovers a canonical sale through PSP and refund without inventing revenue", "rejected", "payment"),
 )
 COMMERCIAL_SPEC = "commercial-sale-journey.spec.js"
-COMMERCIAL_SOURCE_SHA = "4995e038d6ac2e6f376bd750e040986b1553bc7e4f6d99e45f1c570e8a9b7cc1"
+COMMERCIAL_SOURCE_SHA = "d2a5743abe2fb0bc4cdaf3b4eab14b78c1fb8c7160f47835f8078ca1e2b69ead"
 DIRECTORY_TITLE = "platform directory search is scoped, audited and cleared on revocation"
 DIRECTORY_SPEC = "platform-directory-journey.spec.js"
 DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
 RECOVERY_TITLE = "owner recovers an existing lesson approval without browser-local IDs or a duplicate send"
 RECOVERY_SPEC = "program-lesson-recovery.spec.js"
-RECOVERY_SOURCE_SHA = "b0dc235c9b11b119d1855d748f514033b039af862aa17a790d2dd29d3628160f"
+RECOVERY_SOURCE_SHA = "b67afcacae301fe77d652421ed3b50836bd9f7b4850f240ebd6763d8ae69fdc8"
 CALENDAR_TITLE = "owner publication calendar distinguishes unprovisioned accounts and manual status"
 CALENDAR_SPEC = "publication-calendar-journey.spec.js"
-CALENDAR_SOURCE_SHA = "77359b2ae3f2af4c4cdbaea4ea93e382616bf2b37307736f8d4f9937be226805"
+CALENDAR_SOURCE_SHA = "befce83ed5c9c52b5cb1c713dd503f92d16a4c9f218b1f49fb5af4b7456a197f"
 ACCOUNT_REVIEW_TITLE = "owner requests and two account holders independently confirm access without merging"
 ACCOUNT_REVIEW_SPEC = "account-review-journey.spec.js"
-ACCOUNT_REVIEW_SOURCE_SHA = "76f782a5e1224e0626740b3f9727b68a463664d3716b04bbc36b7d274435590b"
+ACCOUNT_REVIEW_SOURCE_SHA = "450ce777e45e5dce00cabe1409cd58160b8cf1d8975454bcfbe52682daac129f"
 CUSTOMER_HISTORY_TITLE = "owner sees imported history only for the selected customer without overwriting current work"
 CUSTOMER_HISTORY_SPEC = "customer-imported-history.spec.js"
 CUSTOMER_HISTORY_SOURCE_SHA = "44ba92b370ebf0fc6f9511677c1963e058fb4627fa0fc694898bd6aeb8080ac3"
@@ -60,11 +60,18 @@ PUBLIC_MARKET_SOURCE_SHA = "52b02677dc8824411048d205759348c14126632e11ceda033915
 SPEND_TITLE = "owner sees partial cabinet spend, rereads without spending and recovers"
 SPEND_SPEC = "confirmed-ad-spend-journey.spec.js"
 SPEND_SOURCE_SHA = "b5e0f4319c2ecf4ef9e3d0abf1d6f6664b94d3b95bc96e6a6125990c82cb43e9"
+EVENT_PROMOTION_TITLE = "owner calculates promotion for the exact published event without launching an ad"
+EVENT_PROMOTION_SPEC = "event-promotion-journey.spec.js"
+EVENT_PROMOTION_SOURCE_SHA = "ac966e23c00e36f379fa7ac1b179613fecdc593e493d3133d5e10d64e9d8d627"
+DRAFT_MESSENGER_TITLE = "owner reviews exact messenger draft without silently substituting another recipient"
+DRAFT_MESSENGER_SPEC = "decision-draft-messenger-journey.spec.js"
+DRAFT_MESSENGER_SOURCE_SHA = "55f35b7039e3e8709ef5ebad6921152216c33aa1f795c669a0c085bef2c11871"
 BROWSER_SCENARIOS = (
     (TITLE, SPEC), (NO_PROVIDER_TITLE, SPEC), (EVENT_TITLE, EVENT_SPEC), (SUPPORT_TITLE, SUPPORT_SPEC),
     (PROGRAM_TITLE, PROGRAM_SPEC), *((case[1], COMMERCIAL_SPEC) for case in COMMERCIAL_CASES), (DIRECTORY_TITLE, DIRECTORY_SPEC),
     (RECOVERY_TITLE, RECOVERY_SPEC), (CALENDAR_TITLE, CALENDAR_SPEC), (ACCOUNT_REVIEW_TITLE, ACCOUNT_REVIEW_SPEC), (CUSTOMER_HISTORY_TITLE, CUSTOMER_HISTORY_SPEC),
     (PUBLIC_MARKET_TITLE, PUBLIC_MARKET_SPEC), (SPEND_TITLE, SPEND_SPEC),
+    (EVENT_PROMOTION_TITLE, EVENT_PROMOTION_SPEC), (DRAFT_MESSENGER_TITLE, DRAFT_MESSENGER_SPEC),
 )
 STEP_SHAPE = json.loads(Path("tests/fixtures/playwright/onboarding-step-shape.json").read_text(encoding="utf-8"))
 MATRIX = [
@@ -119,6 +126,12 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
         }, {
             "id": "confirmed_ad_spend_refresh_owner", "title": SPEND_TITLE, "file": SPEND_SPEC,
             "proof_mode": "source_locked_execution", "source_sha256": SPEND_SOURCE_SHA,
+        }, {
+            "id": "event_promotion_owner_read_only", "title": EVENT_PROMOTION_TITLE, "file": EVENT_PROMOTION_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": EVENT_PROMOTION_SOURCE_SHA,
+        }, {
+            "id": "owner_decision_draft_messenger_scope", "title": DRAFT_MESSENGER_TITLE, "file": DRAFT_MESSENGER_SPEC,
+            "proof_mode": "source_locked_execution", "source_sha256": DRAFT_MESSENGER_SOURCE_SHA,
         }],
     }
     assert browser_evidence.browser_project_names() == tuple(item["name"] for item in MATRIX)
@@ -155,6 +168,11 @@ def test_browser_contract_plans_provisioning_and_security_are_locked() -> None:
     spend_spec = Path("frontend/e2e") / SPEND_SPEC
     assert hashlib.sha256(spend_spec.read_bytes()).hexdigest() == SPEND_SOURCE_SHA
     assert f'test("{SPEND_TITLE}"' in spend_spec.read_text(encoding="utf-8")
+    for spec, title, source_sha in ((EVENT_PROMOTION_SPEC, EVENT_PROMOTION_TITLE, EVENT_PROMOTION_SOURCE_SHA),
+                                    (DRAFT_MESSENGER_SPEC, DRAFT_MESSENGER_TITLE, DRAFT_MESSENGER_SOURCE_SHA)):
+        path = Path("frontend/e2e") / spec
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == source_sha
+        assert f'test("{title}"' in path.read_text(encoding="utf-8")
     assert 'test("support console rejects owner credentials' in operator_spec.read_text(encoding="utf-8")
     assert 'await page.getByRole("button", { name: "Взять в работу" }).click()' in operator_spec.read_text(encoding="utf-8")
     assert 'test("event landing owner journey: draft stays private' in Path("frontend/e2e/event-landing-journey.spec.js").read_text(encoding="utf-8")
@@ -461,6 +479,38 @@ def test_evidence_requires_exact_projects_canonical_identity_and_three_real_arti
     _outputs(browser)
     (browser / "junit.xml").write_text("<root><testcase name='forged'/></root>", encoding="utf-8")
     assert browser_evidence.browser_artifact_snapshot(browser) is None
+
+
+def test_browser_rejects_stderr_reporter_chunks_even_when_buffer_is_empty(tmp_path) -> None:
+    browser = tmp_path / "browser"
+    for chunk in ({"text": "unexpected"}, {"buffer": "eA=="}, {"buffer": ""}):
+        _outputs(browser)
+        payload = json.loads((browser / "playwright.json").read_text(encoding="utf-8"))
+        result = payload["suites"][0]["specs"][0]["tests"][0]["results"][0]
+        result["stderr"] = [chunk]
+        (browser / "playwright.json").write_text(json.dumps(payload), encoding="utf-8")
+        assert browser_evidence.browser_artifact_snapshot(browser) is None
+
+
+def test_browser_rejection_reports_static_invariant_without_report_content(tmp_path) -> None:
+    browser = tmp_path / "browser"
+    _outputs(browser)
+    diagnostic: dict = {}
+    assert browser_evidence.browser_artifact_snapshot(browser, diagnostic)
+    assert diagnostic == {}
+    (browser / "playwright.json").write_text(json.dumps({"errors": ["synthetic-private-marker"], "config": {}}), encoding="utf-8")
+    assert browser_evidence.browser_artifact_snapshot(browser, diagnostic) is None
+    assert diagnostic["phase"] == "json" and diagnostic["kind"] == "ValueError"
+    assert diagnostic["invariant"].startswith("_json_report:")
+    assert diagnostic["invariant"].split(":")[1].isdigit()
+    assert "synthetic-private-marker" not in repr(diagnostic)
+    _outputs(browser)
+    (browser / "junit.xml").unlink()
+    diagnostic.clear()
+    assert browser_evidence.browser_artifact_snapshot(browser, diagnostic) is None
+    assert diagnostic["phase"] == "junit" and diagnostic["kind"] == "FileNotFoundError"
+    assert set(diagnostic) == {"phase", "kind", "invariant"}
+    assert str(browser) not in repr(diagnostic)
 
 
 def _run_step(monkeypatch, tmp_path, *, skipped: int = 0, diagnostics: bool = True):

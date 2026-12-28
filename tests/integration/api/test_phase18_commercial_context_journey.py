@@ -29,9 +29,9 @@ class Offers:
         )])
 
 
-def _build(events=None, *, verified_ingress=False):
+def _build(events=None, *, verified_ingress=False, scope=None):
     events, claims = (MemoryEventStore() if events is None else events), InMemoryIdempotencyStore()
-    scope = dict(tenant_id="tenant-a", business_id="business-a")
+    scope = scope or dict(tenant_id="tenant-a", business_id="business-a")
     customers = CustomerRegistry(event_store=events, idempotency_store=claims,
                                  pii_vault=InMemorySecretVault())
     customer = customers.ensure_customer_identity(
@@ -425,9 +425,15 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
     _, alien = policy.issue_owner_session(tenant_id=scope["tenant_id"], business_id="foreign", subject="foreign")
     auth = AuthDependencyBundle(auth_policy=CompositeAuthPolicy(api_key_policy=policy),
         security_guard=ApiSecurityOwnerBundle.default(audit_path=tmp_path / "audit.jsonl").api_surface_guard)
+    from application.organization.registry import OrganizationRegistry
+    from tests.support.owner_access import owner_access
+    for business, actor in ((scope["business_id"], "owner"), ("foreign", "foreign")):
+        OrganizationRegistry(event_store=ctx["events"], idempotency_store=ctx["claims"]).create(
+            tenant_id=scope["tenant_id"], business_id=business, organization_id=business, name=business, idempotency_key="org-"+business)
+        owner_access(ctx["events"], scope["tenant_id"], business, True, actor=actor)
     router = APIRouter()
     register_business_workspace_commercial_routes(router=router, auth_bundle=auth, purchases=ctx["purchase"],
-                                                 checkout=checkout, paid_access=access, settlement=settlement, context_reader=governed)
+                                                 checkout=checkout, paid_access=access, settlement=settlement, context_reader=governed, event_store=ctx["events"])
     app = FastAPI()
     app.include_router(router)
     http = TestClient(app, base_url="https://testserver")
@@ -436,7 +442,17 @@ def test_context_reads_durable_checkout_and_verified_capture_without_inventing_d
     headers = {"X-API-Key": owner}
     assert http.get(url).status_code == 401
     assert http.get(url, headers={"X-API-Key": alien}).status_code == 404
-    assert http.get(url, headers=headers).json() == envelope
+    owner_view = http.get(url, headers=headers).json()
+    cost = owner_view["payload"].pop("owner_cost_statement")
+    import json
+    from hashlib import sha256
+    anchor = {**scope, "order_id":order.order_id,"invoice_id":order.invoice_id,"program_id":program_id,
+              "capture_id":"capture-proof","fulfilment_id":enrollment["id"],"amount_minor":order.amount_minor,"currency":order.currency}
+    assert cost == {"anchor":sha256(json.dumps(anchor,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest(),
+                    "statement_id":None,"statement_decision_id":None,"inputs":None,"current":False,"owner_cost_minor":None,
+                    "owner_attested_contribution_minor":None,"available_expenses":[],"independent_profit_verified":False,
+                    "action":{**scope,"actor_id":"owner"}}
+    assert owner_view == envelope
     metrics = http.get(base + "/funnel-metrics", headers=headers).json()
     assert metrics["current_eligible_minor_by_currency"] == {order.currency: order.amount_minor}
     assert metrics["verified_gross_captured_minor_by_currency"] == {order.currency: order.amount_minor}

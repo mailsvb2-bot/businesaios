@@ -135,13 +135,14 @@ def read_event_fact_rows(
     source_contract: tuple[str, type[Exception], str] | None = None,
     include_provenance: bool = False, include_evidence: bool = False,
     order_by_append: bool = False, validate_source_across_entities: bool = False,
-    include_payload: bool = True, include_correlation_id: bool = False,
-    fact_type_prefix: str | None = None, normalize_tenant_scope: bool = True,
+    include_payload: bool = True, include_correlation_id: bool = False, include_recorded: bool = False, include_command: bool = False,
+    fact_type_prefix: str | None = None, normalize_tenant_scope: bool = True, include_explicit_times: bool = False,
 ) -> list[dict[str, Any]]:
     """Shared, read-only durable fact chronology; domain projectors own meaning and vocabulary.
 
-    Read durable append order first; timestamp projectors use it only to break ties.
-    Some strict registries reject a noncanonical source anywhere in their business
+    Read all durable append order: logical state revisions may be ahead of the
+    wall clock. Timestamp projectors still sort by chronology, and analytics
+    must apply their own observed/recorded cutoffs. Some strict registries reject a noncanonical source anywhere in their business
     scope before entity selection. Preserve those existing history invariants.
     """
     if (fact_types is None) == (fact_type_prefix is None) or fact_type_prefix == "":
@@ -149,7 +150,7 @@ def read_event_fact_rows(
     rows: list[dict[str, Any]] = []
     for append_order, event in enumerate(event_store.iter_events(
         tenant_id=str(tenant_id) if normalize_tenant_scope else tenant_id,
-        start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE, after_append_seq=0,
+        start_ms=0, end_ms=2**63 - 1, event_type=BUSINESS_FACT_EVENT_TYPE, after_append_seq=0,
     )):
         envelope = dict(event.get("payload") or {})
         if str(envelope.get("business_id") or "") != str(business_id):
@@ -171,10 +172,13 @@ def read_event_fact_rows(
             "event_time_ms": int(envelope.get("event_time_ms") or event.get("timestamp_ms") or 0),
             **({} if order_by_append else {"observed_at_ms": int(envelope.get("observed_at_ms") or event.get("timestamp_ms") or 0)}),
             "append_order": append_order,
+            **({"recorded_at_ms": int(envelope.get("recorded_at_ms") or 0)} if include_recorded else {}),
+            **({"explicit_times": all(type(envelope.get(k)) is int and envelope[k] > 0 for k in ("event_time_ms", "observed_at_ms", "recorded_at_ms"))} if include_explicit_times else {}),
             **({"payload": dict(envelope.get("payload") or {})} if include_payload else {}),
             **({"provenance": dict(envelope.get("provenance") or {})} if include_provenance else {}),
             **({"source": str(event.get("source") or ""), "evidence_ids": tuple(envelope.get("evidence_ids") or ())} if include_evidence else {}),
             **({"correlation_id": event.get("correlation_id")} if include_correlation_id else {}),
+            **({"actor_id":envelope.get("actor_id"), "decision_id":event.get("decision_id")} if include_command else {}),
         })
     if order_by_append:
         rows.sort(key=lambda row: (row["append_order"], row["fact_id"]))
@@ -249,7 +253,8 @@ class EventFactLifecycleWriter:
         )[2]
 
     def _find(self, *, tenant_id: str, fact_id: str) -> dict[str, Any] | None:
-        for event in self._events.iter_events(tenant_id=str(tenant_id), start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE):
+        # Identity readback must include a durable logical revision beyond wall-clock now.
+        for event in self._events.iter_events(tenant_id=str(tenant_id), start_ms=0, end_ms=2**63 - 1, event_type=BUSINESS_FACT_EVENT_TYPE):
             if str(event.get("event_id") or "") == str(fact_id):
                 return dict(event)
         return None
@@ -392,6 +397,28 @@ class EventFactLifecycleWriter:
                 raise missing_repair_error
         else:
             self.append_once(**scope, occurred_at_ms=occurred_at_ms)
+
+    def record_initial_entity(self, *, read, missing, immutable_payload, mismatch, payload, occurred_at_ms, **scope):
+        """Share immutable initial-record replay and durable readback; entity validation stays with its owner."""
+        try:
+            current = read()
+        except missing:
+            current = None
+        if current is not None and immutable_payload(current) != payload:
+            raise ValueError(mismatch)
+        when = occurred_at_ms() if current is None and callable(occurred_at_ms) else occurred_at_ms
+        self.append_initial_or_repair(existing=current is not None, payload=payload, occurred_at_ms=when, **scope)
+        return current if current is not None else read()
+
+    def transition_entity(self, *, current, read, replay, transition, missing_repair_error=None, **scope):
+        """Repair the existing mutation or append its state-bound transition, without computing a new clock on replay."""
+        if replay:
+            if not self.repair_existing(**scope) and missing_repair_error is not None:
+                raise missing_repair_error
+            return current
+        token, occurred_at_ms = transition()
+        self.append_transition_once(expected_state_token=token, occurred_at_ms=occurred_at_ms, **scope)
+        return read()
 
     def append_once(self, *, tenant_id: str, business_id: str, entity_id: str, operation: str, idempotency_key: str, fact_type: str, payload: dict[str, object], occurred_at_ms: int, observed_at_ms: int | None = None, event_metadata: dict[str, object] | None = None) -> str:
         metadata = _event_metadata(event_metadata)

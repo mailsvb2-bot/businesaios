@@ -11,6 +11,21 @@ from reliability.idempotency_scope import build_idempotency_key
 from reliability.idempotency_store import JsonlIdempotencyStore
 
 
+def record_consent_setting(done, change, *, event_store, tenant_id, scope, decision_id, authorized, record):
+    """Serialize and verify the consent mutation before acknowledging the owner."""
+    change["value"] = sa.normalize_setting(change["key"], change["value"])
+    with sa.consent_serialization(event_store, tenant_id, scope):
+        if not authorized():
+            return {"ok": False, "reason": "sales_ai_access_revoked"}
+        change["ai_consent_epoch"] = str(decision_id)
+        if change["key"] == "sales_ai" and change["value"] == "on":
+            change["ai_consent_target"] = sa.provider_target(sa.provider_key())
+        if not record(change, lambda: [sa.latest_consent_setting(sa.read_snapshot(event_store, tenant_id, scope)[1], scope, change["key"])]):
+            return {"ok": False, "reason": "sales_ai_consent_not_recorded"}
+    suffix = " — провайдер недоступен; разрешение не подтверждено" if change.get("ai_consent_target") == "" else ""
+    return done(f"⚙️ {change['key']} = {change['value']}{suffix}")
+
+
 def reserve_source_draft(path, tenant_id, business_id, lead_id, receipt):
     """Mark a request reserved before egress; never retry an uncertain call."""
     if not path or not receipt:
@@ -45,8 +60,9 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
     def read_context():
         facts, consent = sa.read_snapshot(event_store, tenant_id, scope)
         current, provider = sl.replay(facts).leads.get(lead.lead_id), sa.provider_key()
-        stamp = sa.review_context(current, facts, consent, scope, provider) if current else ""
-        return consent, facts, provider, stamp, current
+        target = sa.provider_target(provider)
+        stamp = sa.review_context(current, facts, consent, scope, provider, target=target) if current else ""
+        return consent, facts, provider, stamp, current, target
 
     def persist(fact):
         fact.update(tenant_id=tenant_id, business_id=scope or "", user_id=str(body["user_id"]))
@@ -54,7 +70,7 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
             user_id=fact["user_id"], event_type="sales_pipeline@v1", payload=fact)
         return isinstance(recorded, dict) and recorded.get("ok") is True and fact in read_context()[1]
 
-    consent, facts, provider, context, current = read_context()
+    consent, facts, provider, context, current, target = read_context()
     def is_current():
         return bool(context and authorized() and read_context()[3] == context)
 
@@ -69,13 +85,15 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
         mode = sa.egress_permit(settings, provider)
     except PermissionError as exc:
         return send(f"🔒 {exc}")
+    if not target or target != sa.consent_target(consent, scope):
+        return send("Нет сообщения с актуальным разрешением ИИ для этого провайдера. Повторно включите /setting sales_ai = on.")
     if not sa.eligible(lead):
         return send("ИИ-черновик недоступен: лид закрыт или клиент отказался от контакта.")
     if not is_current():
         return stale()
     receipt = ""
     if not sep:
-        text, receipt = sa.latest_customer_evidence(facts, lead.lead_id, capture=sa.capture_context(consent, scope, provider))
+        text, receipt = sa.latest_customer_evidence(facts, lead.lead_id, capture=sa.capture_context(consent, scope, provider, target=target))
         if not text or not receipt or expected and receipt != expected["source_digest"]:
             return send("Последнего сообщения с текущим разрешением ИИ нет. Повтор автоматически не отправляется. Введите текст: /lead_ai ID | сообщение.")
         cached = sa.prior_source_draft(facts, lead.lead_id, receipt, context)
@@ -94,15 +112,15 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
         if not is_current() or not persist(attempt) or sum(map(attempted, read_context()[1])) != 1:
             return send("Запрос ИИ не запущен: журнал или разрешение изменились. Повтор автоматически не отправляется.")
     # Revalidate after the durable attempt, immediately before provider egress.
-    if not is_current():
+    with sa.consent_serialization(event_store, tenant_id, scope), sa.authorization_serialization(event_store, tenant_id, shared=True):
+        allowed_now = is_current()
+        if allowed_now:
+            out = effects.marketing_llm_complete(
+                decision_id=str(decision.decision_id), correlation_id=str(decision.correlation_id),
+                admin_id=str(body.get("user_id") or "owner"), system=system, user=user, expected_target=target,
+            )
+    if not allowed_now:
         return send("Запрос ИИ устарел. Запрос не отправлен.")
-    out = effects.marketing_llm_complete(
-        decision_id=str(decision.decision_id),
-        correlation_id=str(decision.correlation_id),
-        admin_id=str(body.get("user_id") or "owner"),
-        system=system,
-        user=user,
-    )
     # Provider return is not permission to attach an old answer to a newly
     # changed conversation or an owner whose role/consent has been revoked.
     if not is_current():
@@ -129,7 +147,6 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
     if receipt and not persist(note):
         return send("Черновик ИИ не подтверждён в журнале. Повтор автоматически не отправляется.")
     return send(text, None if receipt else note, review_markup(event, token)) if is_current() else stale()
-
 
 
 def draft_source_web(body, effects, decision, *, event_store, idempotency_path):

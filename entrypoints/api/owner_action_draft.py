@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from application.business_autonomy import provider_catalog
 from entrypoints.api.headless_runtime_provider import HeadlessRuntimeProvider, build_default_headless_runtime_provider
 from shared.types import mapping_or_empty as _mapping
 from shared.types import text_or_empty as _text
@@ -12,7 +13,7 @@ from shared.types import text_or_empty as _text
 CANON_OWNER_ACTION_DRAFT_PROJECTION = True
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _SUPPORTED_ACTION = "send_message@v1"
-_PROVIDER_BY_CHANNEL = {"telegram": "telegram_bot", "whatsapp": "whatsapp_cloud", "vk": "vk_messaging", "max": "max_messaging", "email": "email_connector"}
+_PROVIDER_BY_CHANNEL = {channel: key for channel, key in provider_catalog.MESSAGING_CHANNEL_PROVIDER_KEYS.items() if key in provider_catalog.MESSAGING_GUARDED_WRITE_PROVIDER_KEYS}
 _PLACEHOLDERS = {"", "anonymous", "system", "unknown", "default", "none", "null"}
 
 
@@ -25,10 +26,7 @@ class OwnerActionDraftError(ValueError):
 
 def _safe_recipient(value: object) -> str:
     recipient = _text(value)
-    lowered = recipient.casefold()
-    if lowered in _PLACEHOLDERS or (recipient.startswith("{") and recipient.endswith("}")):
-        return ""
-    return recipient
+    return "" if recipient.casefold() in _PLACEHOLDERS or (recipient.startswith("{") and recipient.endswith("}")) else recipient
 
 
 @dataclass(frozen=True)
@@ -68,10 +66,11 @@ class OwnerActionDraftProjector:
             raise OwnerActionDraftError("decision_action_already_executed")
         payload = _mapping(step.get("payload"))
         channel = _text(payload.get("channel")).casefold()
-        recipient = _safe_recipient(
-            payload.get("recipient") or payload.get("user_id") or payload.get("email") or payload.get("peer_id")
-            or payload.get("chat_id") or payload.get("channel_id") or payload.get("recipient_id") or payload.get("to") or payload.get("receiver")
-        ) if channel in _PROVIDER_BY_CHANNEL else ""
+        recipients = {_safe_recipient(payload.get(key)) for key in (
+            "recipient", "user_id", "email", "peer_id", "chat_id", "channel_id", "recipient_id", "to", "receiver", "psid", "ig_scoped_id", "phone",
+        ) if payload.get(key)}
+        native_coordinate = {"slack": "channel_id", "discord": "channel_id", "max": "chat_id"}.get(channel)
+        recipient = (_safe_recipient(payload.get(native_coordinate)) if native_coordinate else next(iter(recipients))) if channel in _PROVIDER_BY_CHANNEL and len(recipients) == 1 else ""
         message = _text(payload.get("text") or payload.get("body") or payload.get("message"))
         return {
             "source": "decision_core_ledger",

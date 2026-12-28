@@ -8,24 +8,16 @@ from contracts.platforms.market_intelligence_contract import SOURCE_FAMILIES, no
 from contracts.platforms.market_intelligence_provider_catalog import (
     MARKET_INTELLIGENCE_ACTION_TO_FAMILY as _ALLOWED_ACTIONS,
 )
+from contracts.platforms.market_intelligence_provider_catalog import (
+    PROVIDER_CATALOG,
+    public_market_profile,
+)
 from execution.market_intelligence_models import MarketIntelligenceIngestionRequest
 
 CANON_MARKET_INTELLIGENCE_POLICY = True
 
-_ALLOWED_PROVIDERS: dict[str, tuple[str, ...]] = {
-    'marketplace': ('amazon', 'ebay', 'etsy', 'aliexpress', 'wildberries', 'ozon', 'shopify_store', 'woocommerce_store'),
-    'ads_library': ('facebook_ad_library', 'tiktok_ads_library', 'google_ads_preview', 'linkedin_ads_library', 'pinterest_ads_library'),
-    'competitor_analytics': ('similarweb', 'ahrefs', 'semrush', 'ubersuggest'),
-    'search_intelligence': ('google_search', 'bing_search', 'duckduckgo_search', 'google_trends'),
-    'professional_network': ('linkedin_network', 'x_network', 'reddit', 'quora'),
-    'content_platform': ('medium', 'substack_publications', 'notion_public_docs', 'github_open_products'),
-    'app_store': ('google_play', 'apple_app_store', 'app_store'),
-    'review_platform': ('trustpilot', 'g2', 'capterra', 'yelp'),
-    'landing_intelligence': ('public_landing_pages',),
-    'video_platform': ('vimeo', 'rumble', 'dailymotion', 'twitch'),
-    'ads_spy': ('adspy', 'bigspy', 'poweradspy'),
-    'newsletter_intelligence': ('substack_newsletters', 'beehiiv', 'convertkit_public', 'mailchimp_public'),
-}
+_ALLOWED_PROVIDERS = {family: tuple(provider for provider, entry in PROVIDER_CATALOG.items() if entry.source_family == family)
+                      for family in SOURCE_FAMILIES}
 
 
 @dataclass(frozen=True)
@@ -54,17 +46,18 @@ class MarketIntelligencePolicy:
         prices = [float(item.get('price')) for item in records if isinstance(item, Mapping) and item.get('price') is not None]
         ratings = [float(item.get('rating')) for item in records if isinstance(item, Mapping) and item.get('rating') is not None]
         observation: dict[str, Any] = {}
-        if payload.get('provider') == 'github_open_products':
+        profile = public_market_profile(payload.get('provider'))
+        if profile:
             metadata = payload.get('metadata') if isinstance(payload.get('metadata'), Mapping) else {}
             pages = metadata.get('page_metadata') or []
             page = pages[0] if isinstance(pages, list) and pages and isinstance(pages[0], Mapping) else {}
             observation = {
-                'evidence_kind': 'public_repository_activity',
+                'evidence_kind': profile['evidence_kind'],
                 'observation_replayed': metadata.get('observation_replayed') is True,
                 'observed_at': page.get('observed_at'),
                 'sample_limited': page.get('sample_limited'),
-                'matching_public_repositories': page.get('matching_public_repositories'),
-                'interpretation': 'developer activity, not buyers, sales or market size',
+                profile['count_key']: page.get(profile['count_key']),
+                'interpretation': profile['interpretation'],
             }
         return {
             **observation,

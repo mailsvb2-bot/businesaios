@@ -16,7 +16,7 @@ from application.commerce.phase18_commercial_access import commercial_payment_pr
 from application.commerce.phase18_commercial_order import (
     COMMERCIAL_ORDER_KINDS,
     bound_fulfilment_receipt,
-    bound_order_invoice,
+    commercial_invoice_snapshot,
 )
 from contracts.customer import CustomerStatus
 from contracts.lead import LeadLifecycleStatus
@@ -197,7 +197,7 @@ class CommercialJourneyContextReader:
                 continue
             if ref.get("customer_id") != lead.customer_id:
                 raise RuntimeError("commercial_context_order_customer_mismatch")
-            invoice = bound_order_invoice(self._invoices, order, ref)
+            invoice, summary = commercial_invoice_snapshot(self._invoices, order, ref)
             opened, verified, eligible, readiness_reason, _ = commercial_payment_projection(
                 invoices=self._invoices, checkouts=self._checkouts, paid_access=self._paid_access, order=order, invoice=invoice)
             delivery_verified = bool(ref.get("program_id")) and order.lifecycle_status.value == "fulfilled" and bound_fulfilment_receipt(
@@ -207,13 +207,11 @@ class CommercialJourneyContextReader:
             ) is not None
             linked_orders.append(CommercialOrderSummary(
                 order_id=order.order_id,
-                invoice_id=invoice.invoice_id,
+                invoice_id=summary["invoice_id"],
                 program_id=ref.get("program_id"), offering_id=ref.get("offering_id"), offering_title=ref.get("offering_title"),
                 offer_id=str(ref["offer_id"]),
-                amount_minor=invoice.total_minor,
-                paid_minor=invoice.paid_minor,
-                currency=invoice.currency,
-                billing_status=invoice.status.value,
+                amount_minor=summary["amount_minor"], paid_minor=summary["paid_minor"], currency=summary["currency"],
+                billing_status=summary["invoice_status"],
                 order_status=order.lifecycle_status.value,
                 external_payment_verified=verified,
                 delivery_verified=delivery_verified,

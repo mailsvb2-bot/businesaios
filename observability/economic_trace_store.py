@@ -2,11 +2,11 @@ from __future__ import annotations
 
 CANON_COMPAT_SHIM = True
 
-import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Protocol
 
+from observability.storage_coordination import append_strict_jsonl, iter_strict_jsonl
 from shared.numbers import legacy_bool as _safe_bool
 from shared.numbers import legacy_float as _safe_float
 from shared.types import mapping_or_empty as _safe_dict
@@ -67,12 +67,9 @@ class EconomicTraceStore(Protocol):
     def list_rows(self) -> tuple[EconomicTraceRecord, ...]: ...
 
 
-class NoOpEconomicTraceStore:
+class _EconomicTraceAppender:
     def append(self, row: EconomicTraceRecord) -> None:
-        return None
-
-    def list_rows(self) -> tuple[EconomicTraceRecord, ...]:
-        return ()
+        raise NotImplementedError
 
     def append_from_results(
         self,
@@ -83,16 +80,25 @@ class NoOpEconomicTraceStore:
         revenue_verification_result: Mapping[str, Any] | None,
         planning_signals: Mapping[str, Any] | None = None,
     ) -> EconomicTraceRecord:
-        return build_economic_trace_record(
+        row = build_economic_trace_record(
             trace_id=trace_id,
             action_type=action_type,
             budget_guard_result=budget_guard_result,
             revenue_verification_result=revenue_verification_result,
             planning_signals=planning_signals,
         )
+        self.append(row)
+        return row
 
 
-class InMemoryEconomicTraceStore:
+class NoOpEconomicTraceStore(_EconomicTraceAppender):
+    def append(self, row: EconomicTraceRecord) -> None:
+        return None
+
+    def list_rows(self) -> tuple[EconomicTraceRecord, ...]:
+        return ()
+
+class InMemoryEconomicTraceStore(_EconomicTraceAppender):
     def __init__(self) -> None:
         self._rows: list[EconomicTraceRecord] = []
 
@@ -102,27 +108,7 @@ class InMemoryEconomicTraceStore:
     def list_rows(self) -> tuple[EconomicTraceRecord, ...]:
         return tuple(self._rows)
 
-    def append_from_results(
-        self,
-        *,
-        trace_id: str,
-        action_type: str,
-        budget_guard_result: Mapping[str, Any] | None,
-        revenue_verification_result: Mapping[str, Any] | None,
-        planning_signals: Mapping[str, Any] | None = None,
-    ) -> EconomicTraceRecord:
-        row = build_economic_trace_record(
-            trace_id=trace_id,
-            action_type=action_type,
-            budget_guard_result=budget_guard_result,
-            revenue_verification_result=revenue_verification_result,
-            planning_signals=planning_signals,
-        )
-        self.append(row)
-        return row
-
-
-class JsonlEconomicTraceStore:
+class JsonlEconomicTraceStore(_EconomicTraceAppender):
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path)
 
@@ -131,54 +117,27 @@ class JsonlEconomicTraceStore:
         return self._path
 
     def append(self, row: EconomicTraceRecord) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        with self._path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(row.to_dict(), ensure_ascii=False, sort_keys=True))
-            handle.write("\n")
+        append_strict_jsonl(self._path, row.to_dict())
 
-    def append_from_results(
-        self,
-        *,
-        trace_id: str,
-        action_type: str,
-        budget_guard_result: Mapping[str, Any] | None,
-        revenue_verification_result: Mapping[str, Any] | None,
-        planning_signals: Mapping[str, Any] | None = None,
-    ) -> EconomicTraceRecord:
-        row = build_economic_trace_record(
-            trace_id=trace_id,
-            action_type=action_type,
-            budget_guard_result=budget_guard_result,
-            revenue_verification_result=revenue_verification_result,
-            planning_signals=planning_signals,
-        )
-        self.append(row)
-        return row
 
     def list_rows(self) -> tuple[EconomicTraceRecord, ...]:
-        if not self._path.exists():
-            return ()
         rows: list[EconomicTraceRecord] = []
-        with self._path.open('r', encoding='utf-8') as handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                payload = _safe_dict(json.loads(line))
-                rows.append(EconomicTraceRecord(
-                    trace_id=_text(payload.get('trace_id')),
-                    action_type=_text(payload.get('action_type')),
-                    channel=_text(payload.get('channel')),
-                    survival_mode=_text(payload.get('survival_mode')),
-                    budget_allowed=_safe_bool(payload.get('budget_allowed')),
-                    operator_required=_safe_bool(payload.get('operator_required')),
-                    requested_budget=_safe_float(payload.get('requested_budget')),
-                    approved_budget=_safe_float(payload.get('approved_budget')),
-                    revenue_verified=_safe_bool(payload.get('revenue_verified')),
-                    revenue_amount=_safe_float(payload.get('revenue_amount')),
-                    created_at=_text(payload.get('created_at')),
-                    metadata=_safe_dict(payload.get('metadata')),
-                ))
+        for raw in iter_strict_jsonl(self._path):
+            payload = _safe_dict(raw)
+            rows.append(EconomicTraceRecord(
+                trace_id=_text(payload.get('trace_id')),
+                action_type=_text(payload.get('action_type')),
+                channel=_text(payload.get('channel')),
+                survival_mode=_text(payload.get('survival_mode')),
+                budget_allowed=_safe_bool(payload.get('budget_allowed')),
+                operator_required=_safe_bool(payload.get('operator_required')),
+                requested_budget=_safe_float(payload.get('requested_budget')),
+                approved_budget=_safe_float(payload.get('approved_budget')),
+                revenue_verified=_safe_bool(payload.get('revenue_verified')),
+                revenue_amount=_safe_float(payload.get('revenue_amount')),
+                created_at=_text(payload.get('created_at')),
+                metadata=_safe_dict(payload.get('metadata')),
+            ))
         return tuple(rows)
 
 

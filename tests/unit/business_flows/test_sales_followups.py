@@ -123,16 +123,19 @@ def test_optout_durability_does_not_depend_on_confirmation_delivery(saved):
     from types import SimpleNamespace
 
     from application.business_flows.followup_execution import dispatch_sales_followups
+    from runtime.platform.event_store.memory_event_store import MemoryEventStore
 
     original = {"step": "lead_inbound", "lead_id": "lead_old", "business_id": "b1", "name": "А",
                 "source": "vk", "customer_id": "42", "provider_account_id": "91", "conversation_ref": "42"}
     sibling = {**original, "lead_id": "lead_other"}
     recorded = []
     feedback = []
+    events = MemoryEventStore({"tenant_id":"t1","event_type":"sales_pipeline@v1","user_id":"operator","payload":p} for p in (original,sibling))
 
     def store(**operation):
         if saved:
             recorded.append(operation["payload"])
+            events.append_event({"tenant_id":"t1","event_type":"sales_pipeline@v1","user_id":"operator","payload":operation["payload"]})
         return {"ok": saved}
 
     def unavailable_confirmation(text, change=None):
@@ -143,7 +146,7 @@ def test_optout_durability_does_not_depend_on_confirmation_delivery(saved):
         unavailable_confirmation, sl.replay([original, sibling]), "optout", "lead_old | подтвердить", NOON,
         body={"business_id": "b1", "user_id": "operator"}, effects=SimpleNamespace(track_event=store),
         env=SimpleNamespace(decision=SimpleNamespace(decision_id="d", correlation_id="c")),
-        tenant_id="t1", event_store=None, lead_idempotency_path=None,
+        tenant_id="t1", event_store=events, lead_idempotency_path=None,
     )
     assert bool(recorded) is saved
     assert feedback[0][1] is None

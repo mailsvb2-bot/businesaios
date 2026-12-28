@@ -52,7 +52,7 @@ def _bind(items, key, value):
         items[key] = value if key not in items else items[key] if items[key] == value else None
 
 
-def touches(rows, *, business_id=None, tenant_id=None):
+def touches(rows, *, business_id=None, tenant_id=None, include_crm_origin=False):
     slots, campaigns, candidates = {}, {}, []
     for raw, p in scoped_rows(rows, business_id=business_id, tenant_id=tenant_id):
         step, cid, sid, at = p.get("step"), p.get("promotion_id"), p.get("slot_id"), _ms(raw)
@@ -98,8 +98,52 @@ def touches(rows, *, business_id=None, tenant_id=None):
         out.append(dict(customer_id=str(p["customer_id"]), campaign_id=cid, channel=channel, slot_id=sid,
                         kind="booked" if p["step"] == "booked" else "opened", at_ms=at, source_token=token,
                         offering_id=off, direction_id=direction, scope_type=scope, business_id=business_id,
-                        commercial_scope=asdict(selection) if selection else None))
+                        commercial_scope=asdict(selection) if selection else None,
+                        **({"crm_origin": p["crm_origin"]} if include_crm_origin and p.get("step") == "promotion_opened" and "crm_origin" in p else {})))
     return out
+
+
+def verified_promotion_funnel(booking_rows, history, orders, *, now_ms, origin_reader, event_store, proof_available, scope):
+    """First-inquiry cohort outcomes, not advertising attribution or campaign causality."""
+    from advisory.funnel_intelligence.advisory import mature_funnel_loss
+    from application.business_flows import bookings
+    from crm.customer_registry import CustomerRegistry
+
+    by_touch, by_lead = {}, defaultdict(list)
+    leads = {lead.lead_id: lead for lead, _, _ in history}
+    for t in touches(booking_rows, **scope, include_crm_origin=True):
+        if t["kind"] == "opened" and now_ms-90*86_400_000 <= t["at_ms"] <= now_ms:
+            _bind(by_touch, (t["campaign_id"], t["customer_id"]), (t.get("crm_origin"), t["at_ms"], t["commercial_scope"]))
+    for key, binding in by_touch.items():
+        if not binding or not callable(origin_reader):
+            continue
+        origin, at, selection = binding
+        if not isinstance(origin, dict) or set(origin) != {"lead_id","customer_id","message_id","channel"} or not all(isinstance(v,str) and v for v in origin.values()) or not selection:
+            continue
+        lead = leads.get(origin["lead_id"])
+        if (not lead or (lead.tenant_id, lead.business_id) != (scope["tenant_id"],scope["business_id"]) or lead.channel not in {"vk","max"}
+                or (lead.customer_id,lead.origin_message_id,lead.channel) != (origin["customer_id"],origin["message_id"],origin["channel"])
+                or not 0 <= at-lead.created_at_ms <= 86_400_000):
+            continue
+        try:
+            proof = origin_reader(**scope,lead_id=lead.lead_id,customer_id=lead.customer_id,order_created_at_ms=at)
+            if ((route := bookings.booking_native_route(key[1])) and route[0] == lead.channel
+                    and CustomerRegistry.active_identity_owner(event_store, **scope, channel=route[0], provider_account_id=route[1], external_subject=route[2]) == lead.customer_id
+                    and isinstance(proof,dict) and (proof.get("status"),proof.get("interaction_id")) == ("verified_first_party",origin["message_id"])):
+                by_lead[lead.lead_id].append((key[0],lead.channel))
+        except (ValueError,LookupError,RuntimeError,TypeError):
+            continue
+    groups = defaultdict(set)
+    for lid, sources in by_lead.items():
+        if len(sources) == 1:
+            groups[sources[0]].add(lid)
+    rows = []
+    for (campaign,channel), ids in sorted(groups.items(), key=lambda item:(-len(item[1]),item[0]))[:30]:
+        review = mature_funnel_loss([item for item in history if item[0].lead_id in ids],orders,now_ms=now_ms,proof_available=proof_available,scope=scope)
+        rows.append({"campaign_id":campaign,"channel":channel,"verified_first_inquiries":len(ids),"review":review})
+    return {**scope,"basis":"verified_native_first_promotion_inquiry_90d","verified_first_inquiries":sum(map(len,groups.values())),
+            "unallocated_opens":len(by_touch)-sum(map(len,groups.values())),"rows":rows,"group_count":len(groups),
+            "limited":len(groups)>30,"causality_proven":False,"outreach_authorized":False}
 
 
 def matching_product(touch, outcome):
@@ -228,3 +272,76 @@ def advertising_result_reconciliation(admin_rows, booking_rows, provider_costs, 
             "observed_cost_micros_by_currency": {k: str(v) for k, v in totals.items()}, "legacy_cost_micros_by_currency": {k: str(v) for k, v in legacy.items()}, "observed_receipt_count": len(out),
             "rows": out[:50], "rows_limited": len(out)>50, "cost_allocated": False, "roas": None, "profit_minor": None,
             "external_conversion_sent": False, "blockers": ["campaign_cost_coverage_incomplete", "provider_payment_product_source_join_missing", "margin_cost_tax_fee_missing"]}
+
+
+def verified_partner_referral_captures(partner_rows, booking_rows, *, leads, orders, tenant_id, business_id):
+    """Gross PSP captures associated with an exact historical referral, never causal profit."""
+    import re
+
+    from application.business_flows import bookings, partners
+
+    scope = dict(tenant_id=tenant_id, business_id=business_id)
+    partners_by_id, visits = defaultdict(list), defaultdict(list)
+    for at, fact in scoped_rows(partner_rows, **scope):
+        partner = fact.get("partner_id")
+        if 0 < at and isinstance(partner, str) and re.fullmatch(r"partner_[0-9a-f]{16}", partner):
+            partners_by_id[partner].append((at, fact))
+    for at, fact in scoped_rows(booking_rows, **scope):
+        customer = fact.get("crm_customer_id")
+        if 0 < at and fact.get("step") == "partner_referral_opened" and isinstance(customer, str) and customer:
+            visits[customer].append((at, fact))
+    lead_index = {lead.lead_id: lead for lead in leads}
+    groups, reasons, unallocated = {}, Counter(), Counter()
+    by_invoice, seen = {}, set()
+    for order in orders:
+        _bind(by_invoice, order["invoice_id"], order)
+        if order["provider_verified"] and order["strict_capture_verified"] and order["paid_minor"] > 0:
+            seen.add(order["invoice_id"])
+    for invoice in seen:
+        if (order := by_invoice[invoice]) is None:
+            reasons["conflicting_invoice"] += 1
+            continue
+        lead = lead_index.get(order["lead_id"])
+        created, customer = order["order_created_at_ms"], order["customer_id"]
+        sources, invalid = set(), False
+        for at, fact in visits[customer]:
+            if not 0 < created - at <= 30 * 86_400_000:
+                continue
+            partner = fact.get("partner_id")
+            key = fact.get("customer_id")
+            if not isinstance(partner, str) or not isinstance(key, str):
+                invalid = True
+                continue
+            history = [row for when, row in partners_by_id[partner] if when < at]
+            native = bookings.booking_native_route(key)
+            private = bookings._private_booking_identity(key)
+            channel = native[0] if native else "telegram" if key.isascii() and key.isdecimal() else None
+            if (not lead or lead.customer_id != customer or lead.created_at_ms > at or lead.channel != channel
+                    or (key.startswith("private:") and (not private or private[3] != customer))
+                    or fact.get("crm_lead_id") != lead.lead_id):
+                invalid = True
+                continue
+            try:
+                available = partner in partners.replay(history) and partners.statuses(history).get(partner) != "declined"
+            except (KeyError, TypeError, ValueError):
+                available = False
+            if not available:
+                invalid = True
+                continue
+            sources.add((partner, channel))
+        amount, currency = order["paid_minor"], order["currency"]
+        if invalid or len(sources) != 1:
+            reasons["unbound_or_conflicting_referral" if invalid else "ambiguous_partner" if sources else "no_verified_referral"] += 1
+            unallocated[currency] += amount
+            continue
+        partner, channel = next(iter(sources))
+        row = groups.setdefault((partner, channel), {"partner_id": partner, "channel": channel, "captured_orders": 0,
+            "current_eligible_orders": 0, "verified_gross_minor_by_currency": Counter(), "current_eligible_minor_by_currency": Counter()})
+        row["captured_orders"] += 1
+        row["verified_gross_minor_by_currency"][currency] += amount
+        if order["current_payment_eligible"]:
+            row["current_eligible_orders"] += 1
+            row["current_eligible_minor_by_currency"][currency] += amount
+    return {**scope, "basis": "canonical_referral_lead_customer_pre_order_30d", "gross_only": True, "profit_minor": None,
+        "external_conversion_sent": False, "strict_order_count": len(seen), "unallocated_by_reason": dict(reasons),
+        "unallocated_gross_minor_by_currency": dict(unallocated), "rows": [groups[key] for key in sorted(groups)]}

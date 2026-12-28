@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import asdict
 from typing import Any
 
@@ -74,34 +75,52 @@ def handle_growth_strategy_generate(
     model = str(body.get("model") or "")
 
     market_mode = isinstance(body.get("goal"), dict) and "market_evidence_id" in body["goal"]
-    if market_mode:
-        market_id = body["goal"]["market_evidence_id"]
-        from application.decisioning.authenticated_command import durable_experiment_owner
-        from contracts.action_budget import allowed_market_growth_command
-        from storage.evidence_wiring import build_canonical_evidence_store
-        if not allowed_market_growth_command(ACTION_NAME, body) or not durable_experiment_owner(event_store, tenant_id, business_id, user_id):
-            raise PermissionError("market_strategy_owner_required")
-        record = build_canonical_evidence_store().get(tenant_id=tenant_id, evidence_id=str(market_id))
-        if record is None or record.business_id != business_id:
-            raise PermissionError("market_strategy_evidence_scope_invalid")
-        selection = {key: body["goal"][key] for key in ("market_opportunity_id", "market_review_revision")}
-        from core.growth.strategy.service import market_funnel_hypothesis
-        hint = market_funnel_hypothesis(event_store, record, tenant_id=tenant_id, business_id=business_id, selection=selection)
-        if hint is None or goal.constraints != (hint.action_hints["review_key"],):
-            raise ValueError("market_funnel_evidence_insufficient_or_changed")
-        service = GrowthStrategyService(event_store=event_store, llm=None, market_record=record, market_selection=selection)
-    else:
-        service = GrowthStrategyService(event_store=event_store, llm=llm)
-    plan, completion_event_id = service.generate_backlog_with_proof(
-        tenant_id=tenant_id,
-        business_id=business_id,
-        user_id=user_id,
-        decision_id=decision_id,
-        correlation_id=correlation_id,
-        goal=goal,
-        n=n,
-        model=model,
-    )
+    mature_mode = isinstance(body.get("goal"), dict) and "mature_qualification_fingerprint" in body["goal"]
+    with ExitStack() as locks:
+        if mature_mode:
+            from application.business_flows.sales_ai import authorization_serialization
+            from application.decisioning.authenticated_command import (
+                current_growth_advisory_hint,
+                durable_experiment_owner,
+            )
+            from application.lead.registry import commercial_cohort_serialization
+            from contracts.action_budget import allowed_growth_advisory_command
+
+            locks.enter_context(authorization_serialization(event_store, tenant_id, shared=True))
+            locks.enter_context(commercial_cohort_serialization(event_store, tenant_id, business_id, shared=False))
+            if not allowed_growth_advisory_command(ACTION_NAME, body) or not durable_experiment_owner(event_store, tenant_id, business_id, user_id):
+                raise PermissionError("mature_strategy_owner_required")
+            if current_growth_advisory_hint(event_store, tenant_id, business_id, body["goal"]) is None:
+                raise ValueError("mature_funnel_evidence_insufficient_or_changed")
+            service = GrowthStrategyService(event_store=event_store, llm=None, mature_fingerprint=body["goal"]["mature_qualification_fingerprint"])
+        elif market_mode:
+            market_id = body["goal"]["market_evidence_id"]
+            from application.decisioning.authenticated_command import durable_experiment_owner
+            from contracts.action_budget import allowed_growth_advisory_command
+            from storage.evidence_wiring import build_canonical_evidence_store
+            if not allowed_growth_advisory_command(ACTION_NAME, body) or not durable_experiment_owner(event_store, tenant_id, business_id, user_id):
+                raise PermissionError("market_strategy_owner_required")
+            record = build_canonical_evidence_store().get(tenant_id=tenant_id, evidence_id=str(market_id))
+            if record is None or record.business_id != business_id:
+                raise PermissionError("market_strategy_evidence_scope_invalid")
+            selection = {key: body["goal"][key] for key in ("market_opportunity_id", "market_review_revision")}
+            from core.growth.strategy.service import market_funnel_hypothesis
+            hint = market_funnel_hypothesis(event_store, record, tenant_id=tenant_id, business_id=business_id, selection=selection)
+            if hint is None or goal.constraints != (hint.action_hints["review_key"],):
+                raise ValueError("market_funnel_evidence_insufficient_or_changed")
+            service = GrowthStrategyService(event_store=event_store, llm=None, market_record=record, market_selection=selection)
+        else:
+            service = GrowthStrategyService(event_store=event_store, llm=llm)
+        plan, completion_event_id = service.generate_backlog_with_proof(
+            tenant_id=tenant_id,
+            business_id=business_id,
+            user_id=user_id,
+            decision_id=decision_id,
+            correlation_id=correlation_id,
+            goal=goal,
+            n=n,
+            model=model,
+        )
     generation_evidence = _generation_evidence(
         event_id=completion_event_id,
         tenant_id=tenant_id,
@@ -109,7 +128,7 @@ def handle_growth_strategy_generate(
         plan=plan,
     )
 
-    if market_mode:
+    if market_mode or mature_mode:
         return {"ok": bool(completion_event_id), "status": "verified", "plan": asdict(plan), "completion_event_id": completion_event_id,
                 "router_evidence": generation_evidence, "feedback": {"connector_snapshots": [generation_evidence]}}
     notification = effects.send_message(

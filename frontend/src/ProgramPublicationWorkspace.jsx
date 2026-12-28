@@ -424,7 +424,18 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
 }
 
 /** Phase 18: atomic course publication; actual lesson delivery is not enabled. */
-export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, businessId, getJson, initialGetJson = getJson, postJson, customers = [], sendableProviders = [], suggestedApprovalIds = {}, onPrepareLessonSend, onRefreshCustomers }) {
+export function ProgramPublicationWorkspace(props) {
+  // Credential replacement, business switching and origin changes must dispose
+  // the entire private catalog/editor rather than retain old owner state.
+  const scope = JSON.stringify([props.apiBase, props.tenantId, props.businessId, props.apiKey]);
+  const incarnation = useRef({ scope, generation: 0 });
+  if (incarnation.current.scope !== scope) {
+    incarnation.current = { scope, generation: incarnation.current.generation + 1 };
+  }
+  return <ScopedProgramPublicationWorkspace key={incarnation.current.generation} {...props} />;
+}
+
+function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, businessId, getJson, initialGetJson = getJson, postJson, customers = [], sendableProviders = [], suggestedApprovalIds = {}, onPrepareLessonSend, onRefreshCustomers }) {
   const [programs, setPrograms] = useState([]);
   const [drafts, setDrafts] = useState([]);
   const [editingDraft, setEditingDraft] = useState(null);
@@ -437,29 +448,79 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
   const pending = useRef(null);
   const draftPending = useRef(null);
   // Invalidate catalog reads that started before a confirmed mutation or a newer read.
-  const catalogGeneration = useRef(0);
+  const catalogGeneration = useRef({ programs: 0, drafts: 0 });
+  const [catalogReads, setCatalogReads] = useState({ programs: "idle", drafts: "idle" });
+  const [catalogErrors, setCatalogErrors] = useState({ programs: "", drafts: "" });
+  const catalogMounted = useRef(false);
+  const catalogDenied = useRef(false);
+  const [authorityDenied, setAuthorityDenied] = useState(false);
   const url = apiBase.replace(/\/$/, "") + "/business-workspace/programs";
   const draftUrl = apiBase.replace(/\/$/, "") + "/business-workspace/program-drafts";
   const headers = apiKey ? { "X-API-Key": apiKey } : {};
 
+  // The published catalog and drafts are separate projections of the same
+  // canonical owner. Publish each confirmed read as it settles; a slow or
+  // failed draft request must not suppress already verified lesson access.
+  const readCatalog = async (kind, read, stillActive = () => true) => {
+    const generation = ++catalogGeneration.current[kind];
+    const current = () => catalogMounted.current && !catalogDenied.current && stillActive() && generation === catalogGeneration.current[kind];
+    const target = kind === "programs" ? url : draftUrl;
+    const setRows = kind === "programs" ? setPrograms : setDrafts;
+    setCatalogReads(previous => ({ ...previous, [kind]: "loading" }));
+    setCatalogErrors(previous => ({ ...previous, [kind]: "" }));
+    try {
+      const result = await read(target, headers);
+      if (!current()) return;
+      const rows = result?.[kind];
+      if (!Array.isArray(rows) || rows.some(row => !row || row.tenant_id !== tenantId ||
+          row.business_id !== businessId || !Array.isArray(row.lessons))) {
+        throw new Error("Некорректный список текущего бизнеса.");
+      }
+      setRows(rows);
+      setCatalogReads(previous => ({ ...previous, [kind]: "ready" }));
+    } catch (reason) {
+      if (!current()) return;
+      if ([401, 403].includes(reason?.httpStatus)) {
+        // Both views use the same signed owner scope. A definitive authority
+        // denial invalidates both, including an independently pending response.
+        catalogDenied.current = true;
+        setAuthorityDenied(true);
+        ++catalogGeneration.current.programs;
+        ++catalogGeneration.current.drafts;
+        setPrograms([]);
+        setDrafts([]);
+        setCatalogReads({ programs: "error", drafts: "error" });
+        setCatalogErrors({ programs: "Доступ к программам текущего бизнеса не подтверждён.", drafts: "" });
+        setEditingDraft(null);
+        setTitle("");
+        setLessons([newLesson()]);
+        pending.current = null;
+        draftPending.current = null;
+        setNotice("");
+        return;
+      }
+      setRows([]);
+      setCatalogReads(previous => ({ ...previous, [kind]: "error" }));
+      setCatalogErrors(previous => ({ ...previous, [kind]:
+        (kind === "programs" ? "Не удалось загрузить программы: " : "Не удалось загрузить черновики: ") + (reason.message || "ошибка сети") }));
+    }
+  };
+  const invalidateCatalog = (kind) => {
+    ++catalogGeneration.current[kind];
+    // If a confirmed write overtakes the initial read, retain the receipt but
+    // do not present the resulting partial list as a complete snapshot.
+    setCatalogReads(previous => previous[kind] !== "ready" ? { ...previous, [kind]: "partial" } : previous);
+    setCatalogErrors(previous => ({ ...previous, [kind]: "" }));
+  };
   useEffect(() => {
     let active = true;
-    if (!apiKey) return () => { active = false; };
-    const generation = ++catalogGeneration.current;
-    Promise.all([initialGetJson(url, headers), getJson(draftUrl, headers)])
-      .then(([result, saved]) => {
-        if (!active || generation !== catalogGeneration.current) return;
-        if (!Array.isArray(result?.programs) || !Array.isArray(saved?.drafts)) {
-          throw new Error("Некорректный список программ.");
-        }
-        setPrograms(result.programs);
-        setDrafts(saved.drafts);
-      })
-      .catch((reason) => {
-        if (active && generation === catalogGeneration.current) setError("Не удалось загрузить программы: " + (reason.message || "ошибка сети"));
-      });
-    return () => { active = false; };
-  }, [url, draftUrl, apiKey, getJson, initialGetJson]);
+    catalogMounted.current = true;
+    if (apiKey) {
+      void readCatalog("programs", initialGetJson, () => active);
+      void readCatalog("drafts", getJson, () => active);
+    }
+    return () => { active = false; catalogMounted.current = false; };
+  }, [url, draftUrl, apiKey, getJson, initialGetJson, tenantId, businessId]);
 
   const changeLesson = (index, field, value) => {
     pending.current = null;
@@ -489,7 +550,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
 
   const publish = async (event) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || catalogDenied.current) return;
     if (!apiKey || !title.trim() || lessons.some((item) => (
       !item.title.trim() || !item.content_ref.trim()
     ))) {
@@ -521,13 +582,15 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
         : await postJson(url, {
           ...payload, idempotency_key: pending.current.key,
         }, headers);
+      if (!catalogMounted.current || catalogDenied.current) return;
       if (!published || published.tenant_id !== tenantId ||
           published.business_id !== businessId || published.status !== "active" || (published.access_mode ?? "free") !== accessMode ||
           published.title !== payload.title || !matchesProgramContent(published.lessons, payload.lessons) ||
           (editingDraft && (published.id !== editingDraft.id || published.revision !== editingDraft.revision + 1)) || !published.id) {
         throw new Error("Сервер не подтвердил публикацию; повтор сохранит номер операции.");
       }
-      ++catalogGeneration.current;
+      invalidateCatalog("programs");
+      if (editingDraft) invalidateCatalog("drafts");
       pending.current = null;
       draftPending.current = null;
       setEditingDraft(null);
@@ -586,7 +649,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
   };
 
   const saveDraft = async () => {
-    if (!apiKey || busy || !title.trim()) return;
+    if (!apiKey || busy || catalogDenied.current || !title.trim()) return;
     const raw = lessons.map(lessonPayload);
     const selected = raw.filter((item) => item.title || item.content_ref || item.materials?.length);
     if (selected.some((item) => !item.title || !item.content_ref)) {
@@ -613,6 +676,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
         : await postJson(draftUrl, {
           ...payload, access_mode: accessMode, idempotency_key: draftPending.current.key,
         }, headers);
+      if (!catalogMounted.current || catalogDenied.current) return;
       if (saved?.tenant_id !== tenantId || saved?.business_id !== businessId ||
           saved?.status !== "draft" || (saved.access_mode ?? "free") !== accessMode || saved?.title !== payload.title ||
           !matchesProgramContent(saved?.lessons, payload.lessons) ||
@@ -620,7 +684,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
           (editingDraft && saved.id !== editingDraft.id) || !saved.id) {
         throw new Error("Сервер не подтвердил сохранение черновика.");
       }
-      ++catalogGeneration.current;
+      invalidateCatalog("drafts");
       const refreshedSignature = JSON.stringify(payload);
       setEditingDraft({ id: saved.id, revision: saved.revision, signature: refreshedSignature });
       setDrafts((existing) => [saved, ...existing.filter((item) => item.id !== saved.id)]);
@@ -636,7 +700,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
   };
 
   const archiveDraft = async (draft) => {
-    if (!apiKey || busy || draft.status !== "draft") return;
+    if (!apiKey || busy || catalogDenied.current || draft.status !== "draft") return;
     const signature = "archive:" + draft.id + ":" + draft.revision;
     if (!draftPending.current || draftPending.current.signature !== signature) {
       draftPending.current = { signature, key: "program-draft-" + crypto.randomUUID() };
@@ -648,10 +712,11 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
         action: "archive", expected_revision: draft.revision,
         idempotency_key: draftPending.current.key,
       }, headers);
+      if (!catalogMounted.current || catalogDenied.current) return;
       if (archived?.id !== draft.id || archived?.status !== "archived") {
         throw new Error("Архивирование не подтверждено сервером.");
       }
-      ++catalogGeneration.current;
+      invalidateCatalog("drafts");
       draftPending.current = null;
       setDrafts((existing) => existing.filter((item) => item.id !== archived.id));
       // A server-acknowledged archive must close the editor even while this
@@ -667,21 +732,16 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
 
   const refresh = async () => {
     if (busy || !apiKey) return;
+    catalogDenied.current = false;
+    setAuthorityDenied(false);
     setBusy("refresh");
     setError("");
-    const generation = ++catalogGeneration.current;
+    // Keep the existing refresh busy boundary until both requests settle,
+    // without delaying publication of the independently verified result.
     try {
-      const [result, saved] = await Promise.all([getJson(url, headers), getJson(draftUrl, headers)]);
-      if (generation !== catalogGeneration.current) return;
-      if (!Array.isArray(result?.programs) || !Array.isArray(saved?.drafts)) {
-        throw new Error("Некорректный список программ.");
-      }
-      setPrograms(result.programs);
-      setDrafts(saved.drafts);
-    } catch (reason) {
-      if (generation === catalogGeneration.current) setError("Не удалось обновить программы: " + (reason.message || "ошибка сети"));
+      await Promise.all([readCatalog("programs", getJson), readCatalog("drafts", getJson)]);
     } finally {
-      setBusy("");
+      if (catalogMounted.current) setBusy("");
     }
   };
 
@@ -786,16 +846,19 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
           }}>Добавить урок</button>
         ) : null}
         <button type="button" className="ghost" onClick={saveDraft}
-          disabled={!apiKey || Boolean(busy) || !title.trim()}> 
+          disabled={!apiKey || authorityDenied || Boolean(busy) || !title.trim()}>
           {busy === "save-draft" ? "Сохраняем черновик…" : "Сохранить черновик"}
         </button>
         <button type="button" className="primary" onClick={publish}
-          disabled={!apiKey || Boolean(busy) || !title.trim() ||
+          disabled={!apiKey || authorityDenied || Boolean(busy) || !title.trim() ||
             lessons.some((item) => !item.title.trim() || !item.content_ref.trim())}>
           {busy === "publish" ? "Сохраняем…" : editingDraft ? "Опубликовать черновик" : "Опубликовать программу"}
         </button>
       </form>
       <h3>Сохранённые черновики</h3>
+      {catalogErrors.drafts ? <p role="alert">{catalogErrors.drafts}</p> : null}
+      {catalogReads.drafts === "loading" ? <p role="status">Проверяем черновики…</p> : null}
+      {catalogReads.drafts === "partial" ? <p role="status">Черновик сохранён. Полный каталог ещё не подтверждён; обновите его.</p> : null}
       {drafts.length ? (
         <ul>{drafts.map((draft) => (
           <li key={draft.id}>
@@ -809,8 +872,11 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
             </div>
           </li>
         ))}</ul>
-      ) : <p className="muted-text">Черновиков пока нет.</p>}
+      ) : catalogReads.drafts === "ready" ? <p className="muted-text">Черновиков пока нет.</p> : null}
       <h3>Опубликованные программы</h3>
+      {catalogErrors.programs ? <p role="alert">{catalogErrors.programs}</p> : null}
+      {catalogReads.programs === "loading" ? <p role="status">Проверяем опубликованные программы…</p> : null}
+      {catalogReads.programs === "partial" ? <p role="status">Публикация подтверждена. Полный каталог ещё не подтверждён; обновите его.</p> : null}
       {programs.length ? (
         <ul>{programs.map((item) => (
           <li key={item.id}>
@@ -828,7 +894,7 @@ export function ProgramPublicationWorkspace({ apiBase, apiKey, tenantId, busines
               getJson={getJson} postJson={postJson} />
           </li>
         ))}</ul>
-      ) : <p className="muted-text">Программ пока нет.</p>}
+      ) : catalogReads.programs === "ready" ? <p className="muted-text">Программ пока нет.</p> : null}
     </section>
   );
 }

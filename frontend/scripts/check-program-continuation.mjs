@@ -16,15 +16,15 @@ try {
   await writeFile(path.join(dir, "fixture.jsx"), `import React from "react";
 import { createRoot } from "react-dom/client";
 import { ProgramPublicationWorkspace } from "../src/ProgramPublicationWorkspace.jsx";
-const controls = window.controls = { phase: "waiting", prepared: [], mutations: [] };
-const program = {id:"program",status:"active",access_mode:"free",title:"Курс",lessons:[
+const controls = window.controls = { phase: "waiting", catalogScope: "current", prepared: [], mutations: [] };
+const program = {id:"program",tenant_id:"t",business_id:"b",status:"active",access_mode:"free",title:"Курс",lessons:[
   {position:1,title:"Первый",content_kind:"text",content_ref:"Материал 1"},
   {position:2,title:"Второй",content_kind:"text",content_ref:"Материал 2"}]};
 const customers = ["a", "b"].map(id=>({customer_id:id,status:"active",display_name:id==="a"?"Анна":"Борис",identities:[{status:"active",channel:"telegram",external_subject:id}]}));
 const enrollments = customers.map(c=>({id:"enroll-"+c.customer_id,customer_id:c.customer_id,progress:[{position:1,status:"pending"},{position:2,status:"pending"}]}));
 async function getJson(url) {
   if(url.endsWith("/program-drafts"))return {drafts:[]};
-  if(url.endsWith("/programs"))return {programs:[program]};
+  if(url.endsWith("/programs"))return {programs:[controls.catalogScope==="foreign"?{...program,business_id:"foreign"}:program]};
   if(url.endsWith("/enrollments"))return {enrollments};
   if(url.includes("enroll-b")||controls.phase==="failure")throw new Error("fixture failed read");
   const completed = controls.phase==="waiting"?[]:controls.phase==="finished"?[{lesson_position:1,status:"completed"},{lesson_position:2,status:"completed"}]:[{lesson_position:1,status:"completed"}];
@@ -63,6 +63,15 @@ createRoot(document.getElementById("root")).render(<ProgramPublicationWorkspace 
   assert.equal(await anna.count(),0);
   const drafts = page.getByRole("button", {name:/Подготовить урок .* к отправке/});
   for(const button of await drafts.all())assert.equal(await button.isDisabled(),true);
+  const catalogRefresh = page.getByRole("button", {name:"Обновить каталог"});
+  await page.evaluate(() => { window.controls.catalogScope = "foreign"; });
+  await catalogRefresh.click();
+  await page.getByRole("alert").filter({hasText:"Некорректный список текущего бизнеса"}).waitFor();
+  assert.equal(await page.getByText("Курс", {exact:true}).count(), 0);
+  assert.equal(await anna.count(), 0);
+  await page.evaluate(() => { window.controls.catalogScope = "current"; window.controls.phase = "ready"; });
+  await catalogRefresh.click();
+  await anna.getByText(/Урок 2: Второй/).waitFor();
   assert.deepEqual(await page.evaluate(() => window.controls.mutations), []);
   assert.deepEqual(errors,[]);
   console.log("program continuation browser smoke: passed (fake provider, no external effects)");

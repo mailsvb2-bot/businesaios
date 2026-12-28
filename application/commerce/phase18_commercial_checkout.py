@@ -44,6 +44,36 @@ class CommercialCheckout:
     status: str = "awaiting_payment"
 
 
+def read_saved_commercial_checkout(event_store, *, tenant_id: str, business_id: str, order_id: str) -> CommercialCheckout | None:
+    matches = []
+    for event in event_store.iter_events(
+        tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE,
+    ):
+        if event.get("source") != _SOURCE:
+            continue
+        fact = event.get("payload") or {}
+        if (fact.get("business_id") != business_id
+                or fact.get("entity_id") != order_id):
+            continue
+        if fact.get("fact_type") != _FACT or not isinstance(fact.get("payload"), dict):
+            raise RuntimeError("commercial_checkout_durable_fact_invalid")
+        row = dict(fact["payload"])
+        if (row.get("tenant_id") != tenant_id or row.get("business_id") != business_id
+                or row.get("order_id") != order_id):
+            raise RuntimeError("commercial_checkout_durable_scope_invalid")
+        try:
+            result = CommercialCheckout(**row)
+        except TypeError as exc:
+            raise RuntimeError("commercial_checkout_durable_payload_invalid") from exc
+        if (result.status != "awaiting_payment" or result.amount_minor <= 0
+                or not result.provider_name or not result.external_reference
+                or not _secure_url(result.checkout_url)):
+            raise RuntimeError("commercial_checkout_durable_payload_invalid")
+        matches.append(result)
+    if len(matches) > 1:
+        raise RuntimeError("commercial_checkout_duplicate_durable_fact")
+    return matches[0] if matches else None
+
 class CommercialCheckoutCoordinator:
     def __init__(self, *, purchase_service: Any, payment_adapter: Any,
                  event_store: Any, idempotency_store: Any) -> None:
@@ -56,36 +86,8 @@ class CommercialCheckoutCoordinator:
             id_prefix="commercial-checkout",
         )
 
-    def _saved(self, *, tenant_id: str, business_id: str,
-               order_id: str) -> CommercialCheckout | None:
-        matches = []
-        for event in self._events.iter_events(
-            tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE,
-        ):
-            if event.get("source") != _SOURCE:
-                continue
-            fact = event.get("payload") or {}
-            if (fact.get("business_id") != business_id
-                    or fact.get("entity_id") != order_id):
-                continue
-            if fact.get("fact_type") != _FACT or not isinstance(fact.get("payload"), dict):
-                raise RuntimeError("commercial_checkout_durable_fact_invalid")
-            row = dict(fact["payload"])
-            if (row.get("tenant_id") != tenant_id or row.get("business_id") != business_id
-                    or row.get("order_id") != order_id):
-                raise RuntimeError("commercial_checkout_durable_scope_invalid")
-            try:
-                result = CommercialCheckout(**row)
-            except TypeError as exc:
-                raise RuntimeError("commercial_checkout_durable_payload_invalid") from exc
-            if (result.status != "awaiting_payment" or result.amount_minor <= 0
-                    or not result.provider_name or not result.external_reference
-                    or not _secure_url(result.checkout_url)):
-                raise RuntimeError("commercial_checkout_durable_payload_invalid")
-            matches.append(result)
-        if len(matches) > 1:
-            raise RuntimeError("commercial_checkout_duplicate_durable_fact")
-        return matches[0] if matches else None
+    def _saved(self, *, tenant_id: str, business_id: str, order_id: str) -> CommercialCheckout | None:
+        return read_saved_commercial_checkout(self._events, tenant_id=tenant_id, business_id=business_id, order_id=order_id)
 
     def open_checkout(self, *, tenant_id: str, business_id: str,
                       order_id: str) -> CommercialCheckout:
@@ -228,6 +230,20 @@ def _lookup_checkout(purchases, checkout, conflict, *, tenant_id, business_id, o
     return matches[0] if matches else None
 
 
+def _rub_authority(merchant_id, create, fetch, reader, event_store, fetch_refund, refund_reference_reader=None):
+    return YooKassaCommercialAuthority(
+        merchant_id=merchant_id, create_payment=create, fetch_payment=fetch, checkout_reader=reader,
+        fetch_refund=fetch_refund, refund_reference_reader=refund_reference_reader,
+        refund_records_reader=lambda **scope: read_commercial_refund_records(event_store, **scope))
+
+
+def _stars_authority(bot_id, signing_secret, purchases, reader, payer_resolver, create, read):
+    from billing.telegram_stars_commercial_proof import TelegramStarsCommercialAuthority
+
+    return TelegramStarsCommercialAuthority(bot_id=bot_id, signing_secret=signing_secret, purchases=purchases,
+        checkout_reader=reader, payer_resolver=payer_resolver, create_invoice_link=create, read_transactions=read)
+
+
 def build_yookassa_commercial_bundle(
     *, purchases: Any, event_store: Any, idempotency_store: Any,
     merchant_id: str, sealed_create_payment: Callable[..., object],
@@ -245,13 +261,8 @@ def build_yookassa_commercial_bundle(
     def canonical_checkout_reader(**scope):
         return _lookup_checkout(purchases, bundle.checkout, "commercial_merchant_reference_not_unique", **scope)
 
-    authority = YooKassaCommercialAuthority(
-        merchant_id=merchant_id, create_payment=sealed_create_payment,
-        fetch_payment=sealed_fetch_payment, checkout_reader=canonical_checkout_reader,
-        fetch_refund=sealed_fetch_refund,
-        refund_reference_reader=verified_refund_reference_reader,
-        refund_records_reader=lambda **scope: read_commercial_refund_records(event_store, **scope),
-    )
+    authority = _rub_authority(merchant_id, sealed_create_payment, sealed_fetch_payment, canonical_checkout_reader,
+        event_store, sealed_fetch_refund, verified_refund_reference_reader)
     bundle = compose_commercial_merchant_bundle(purchases=purchases, event_store=event_store, idempotency_store=idempotency_store,
         payment_adapter=authority, payment_verifier=authority, reversal_reader=authority.reversal_reader, configured_merchant_id=merchant_id)
     return bundle
@@ -270,17 +281,11 @@ def build_telegram_stars_commercial_bundle(
     sealed_read_transactions: Callable[[], tuple[dict[str, Any], ...]],
 ) -> CommercialMerchantBundle:
     """One XTR path through existing checkout, Billing and paid-access owners."""
-    from billing.telegram_stars_commercial_proof import TelegramStarsCommercialAuthority
-
     def canonical_checkout_reader(**scope):
         return _lookup_checkout(purchases, bundle.checkout, "stars_checkout_reference_not_unique", **scope)
 
-    authority = TelegramStarsCommercialAuthority(
-        bot_id=bot_id, signing_secret=signing_secret, purchases=purchases,
-        checkout_reader=canonical_checkout_reader, payer_resolver=payer_resolver,
-        create_invoice_link=sealed_create_invoice_link,
-        read_transactions=sealed_read_transactions,
-    )
+    authority = _stars_authority(bot_id, signing_secret, purchases, canonical_checkout_reader, payer_resolver,
+        sealed_create_invoice_link, sealed_read_transactions)
     bundle = compose_commercial_merchant_bundle(purchases=purchases, event_store=event_store, idempotency_store=idempotency_store,
         payment_adapter=authority, payment_verifier=authority, reversal_reader=authority.reversal_reader, configured_merchant_id=bot_id)
     return bundle
@@ -345,23 +350,13 @@ def build_dual_commercial_merchant_bundle(
     sealed_fetch_refund: Callable[[str], object] | None = None,
 ) -> CommercialMerchantBundle:
     """Select fiat/Stars based on immutable invoice currency, never user status."""
-    from billing.telegram_stars_commercial_proof import TelegramStarsCommercialAuthority
-
     def canonical_checkout_reader(**scope):
         return _lookup_checkout(purchases, bundle.checkout, "commercial_merchant_reference_not_unique", **scope)
 
-    rub = YooKassaCommercialAuthority(
-        merchant_id=merchant_id, create_payment=sealed_create_payment,
-        fetch_payment=sealed_fetch_payment, checkout_reader=canonical_checkout_reader,
-        fetch_refund=sealed_fetch_refund,
-        refund_records_reader=lambda **scope: read_commercial_refund_records(event_store, **scope),
-    )
-    stars = TelegramStarsCommercialAuthority(
-        bot_id=bot_id, signing_secret=signing_secret,
-        purchases=purchases, checkout_reader=canonical_checkout_reader,
-        payer_resolver=payer_resolver, create_invoice_link=sealed_create_invoice_link,
-        read_transactions=sealed_read_transactions,
-    )
+    rub = _rub_authority(merchant_id, sealed_create_payment, sealed_fetch_payment, canonical_checkout_reader,
+        event_store, sealed_fetch_refund)
+    stars = _stars_authority(bot_id, signing_secret, purchases, canonical_checkout_reader, payer_resolver,
+        sealed_create_invoice_link, sealed_read_transactions)
     portfolio = _CanonicalMerchantPortfolio(
         rub_authority=rub, stars_authority=stars,
     )

@@ -61,10 +61,37 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
     identities: [{ channel: "telegram", status: "active", external_subject: "1001" },
       { channel: "vk", status: "active", external_subject: "1002" }, ...secondChannel === "telegram" ? [] : [{ channel: secondChannel, status: "active", external_subject: "1003" }]]
   }] }));
+  let draftMode = "initial", programMode = "normal";
+  let releaseInitialDrafts, observeInitialDrafts, releaseProgramRead, observeProgramRead;
+  const initialDraftsBlocked = new Promise(resolve => { releaseInitialDrafts = resolve; });
+  const initialDraftsRequested = new Promise(resolve => { observeInitialDrafts = resolve; });
+  const programReadBlocked = new Promise(resolve => { releaseProgramRead = resolve; });
+  const programReadRequested = new Promise(resolve => { observeProgramRead = resolve; });
+  const draftTitle = "Независимый сохранённый черновик";
+  const foreignTitle = "Чужой черновик не должен появиться";
+  await page.route("**/api/business-workspace/program-drafts", async route => {
+    if (route.request().method() !== "GET") throw Error("unexpected draft mutation");
+    const owner = await ownerReady;
+    expect(route.request().headers()["x-api-key"]).toBe(owner.owner_session.api_key);
+    if (draftMode === "initial") {
+      observeInitialDrafts();
+      await initialDraftsBlocked;
+      return route.continue();
+    }
+    if (draftMode === "denied") return route.fulfill({ status: 403, json: { detail: "synthetic current owner denial" } });
+    if (draftMode === "failed") return route.fulfill({ status: 503, json: { detail: "synthetic draft outage" } });
+    return reply(route, { drafts: [{ ...program, id: "draft-independent", title: draftMode === "foreign" ? foreignTitle : draftTitle,
+      status: "draft", revision: 1, tenant_id: owner.tenant_id,
+      business_id: draftMode === "foreign" ? "another-business" : owner.business_id }] });
+  });
   await page.route("**/api/business-workspace/programs", async route => {
     if (route.request().method() !== "GET") throw Error("unexpected program mutation");
     const owner = await ownerReady;
-    return reply(route, { programs: [{ ...program, tenant_id: owner.tenant_id, business_id: owner.business_id }] });
+    expect(route.request().headers()["x-api-key"]).toBe(owner.owner_session.api_key);
+    if (programMode === "blocked") { observeProgramRead(); await programReadBlocked; }
+    if (programMode === "failed") return route.fulfill({ status: 503, json: { detail: "synthetic catalog outage" } });
+    return reply(route, { programs: [{ ...program, title: programMode === "refreshed" ? program.title + " — обновлено" : program.title,
+      tenant_id: owner.tenant_id, business_id: owner.business_id }] });
   });
   await page.route("**/api/business-workspace/programs/program-recovery/enrollments**", route => {
     const path = new URL(route.request().url()).pathname;
@@ -89,8 +116,19 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
   await page.route("**/api/actions/execute", route => { writes++; submitted = { body: route.request().postDataJSON(), actionId: route.request().headers()["x-action-id"] }; return route.abort(); });
   await page.getByRole("button", { name: /Создать мой ClientPlatform/ }).click();
   await ownerReady;
+  const salesNav = page.getByRole("link", {name: "Продажи", exact: true});
+  const openPanel = page.getByText("Открыть программы обучения", {exact: true});
+  await expect(salesNav.or(openPanel)).toBeVisible();
+  if (await salesNav.isVisible()) await salesNav.click();
+  else await openPanel.click();
   const panel = page.getByRole("region", { name: "Программы обучения" });
-  await expect(panel.getByText(program.title, { exact: true })).toBeVisible();
+  // Deterministic causality: the unrelated live draft projection cannot
+  // complete until the owner actually sees the signed catalog.
+  try {
+    await initialDraftsRequested;
+    await expect(panel.getByText(program.title, { exact: true })).toBeVisible();
+    await expect(panel.getByText("Проверяем черновики…", { exact: true })).toBeVisible();
+  } finally { releaseInitialDrafts(); }
   await expect(panel.getByText(/Зачислено: 1\./)).toBeVisible();
   const simple = panel.locator(".simple-lesson-send");
   const usesSimple = Boolean(await simple.count());
@@ -158,5 +196,44 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
   await expect(page.getByLabel("Канал для действия")).toBeEnabled();
   const verifySecond=usesSimple?simple.getByRole("button",{name:"4. Проверить результат",exact:true}):panel.getByText(/^Урок 2: Новый защищённый урок/).locator("..").getByRole("button",{name:"Проверить подтверждение у провайдера",exact:true});
   await verifySecond.click();await expect(panel.getByText(pendingText,{exact:true})).toBeVisible();
+  expect(writes).toBe(1);
+
+  // Reverse ordering: a valid draft must be visible while the catalog GET is
+  // still blocked. Then independently fail each resource and reject a foreign
+  // draft; never display either as an empty successful list.
+  const refresh = panel.getByRole("button", { name: "Обновить каталог", exact: true });
+  draftMode = "valid"; programMode = "blocked";
+  await refresh.click();
+  try {
+    await programReadRequested;
+    await expect(panel.getByText(draftTitle, { exact: true })).toBeVisible();
+    await expect(panel.getByText("Проверяем опубликованные программы…", { exact: true })).toBeVisible();
+  } finally { releaseProgramRead(); }
+  await expect(refresh).toBeEnabled();
+  draftMode = "failed"; programMode = "refreshed";
+  await refresh.click();
+  await expect(panel.getByText(program.title + " — обновлено", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("alert").filter({ hasText: "Не удалось загрузить черновики:" })).toBeVisible();
+  await expect(panel.getByText(draftTitle, { exact: true })).toHaveCount(0);
+  await expect(panel.getByText("Черновиков пока нет.", { exact: true })).toHaveCount(0);
+  await expect(refresh).toBeEnabled();
+  draftMode = "valid"; programMode = "failed";
+  await refresh.click();
+  await expect(panel.getByText(draftTitle, { exact: true })).toBeVisible();
+  await expect(panel.getByRole("alert").filter({ hasText: "Не удалось загрузить программы:" })).toBeVisible();
+  await expect(panel.getByText(program.title + " — обновлено", { exact: true })).toHaveCount(0);
+  await expect(panel.getByText("Программ пока нет.", { exact: true })).toHaveCount(0);
+  await expect(refresh).toBeEnabled();
+  draftMode = "foreign"; programMode = "normal";
+  await refresh.click();
+  await expect(panel.getByText(program.title, { exact: true })).toBeVisible();
+  await expect(panel.getByRole("alert").filter({ hasText: "Некорректный список текущего бизнеса." })).toBeVisible();
+  await expect(panel.getByText(foreignTitle, { exact: true })).toHaveCount(0);
+  await expect(refresh).toBeEnabled();
+  draftMode = "denied";
+  await refresh.click();
+  await expect(panel.getByRole("alert").filter({ hasText: "Доступ к программам текущего бизнеса не подтверждён." })).toBeVisible();
+  await expect(panel.getByText(program.title, { exact: true })).toHaveCount(0);
+  await expect(panel.getByText(draftTitle, { exact: true })).toHaveCount(0);
   expect(writes).toBe(1);
 });

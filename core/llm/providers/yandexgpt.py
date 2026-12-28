@@ -38,17 +38,9 @@ class YandexGPTClient(LLMClient):
             raw=(dict(raw) if isinstance(raw, dict) else None),
         )
 
-    async def generate(self, req: LLMRequest) -> LLMResponse:
-        import asyncio
-
-        return await asyncio.to_thread(self.generate_sync, req)
-
 
 def _messages(messages: list[LLMMessage]) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    for message in messages:
-        out.append({"role": message.role, "text": str(message.content or "")[:8000]})
-    return out or [{"role": "user", "text": ""}]
+    return [{"role": message.role, "text": str(message.content or "")[:8000]} for message in messages] or [{"role": "user", "text": ""}]
 
 
 def _extract_text(raw: dict[str, Any]) -> str:

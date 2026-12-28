@@ -7,7 +7,7 @@ from typing import Any
 
 from application.business_flows import sales as sl
 from application.business_flows import sales_followups as sf
-from application.business_flows.customer_timeline import customer_ref
+from application.business_flows.customer_timeline import customer_ref, lead_customer_key
 from core.growth.strategy.signals import SALES_STAGES, loss_stages, pipeline_states
 
 CANON_COCKPIT_SALES = True
@@ -100,7 +100,7 @@ def screen(action: str, args: tuple[str, ...], st: Any, *, now_ms: int) -> tuple
             rows.append([("✉️ Запланировать напоминание", f"sales:in:followup_plan:{lead.lead_id}")])
         rows.append([("⋯ Ещё действия", f"cpm:sales-actions:{lead.lead_id}")])
         if lead.customer_id:
-            rows.append([("👤 Карточка клиента", f"cpm:customer:{customer_ref(lead.customer_id)}")])
+            rows.append([("👤 Карточка клиента", f"cpm:customer:{customer_ref(lead_customer_key(lead))}")])
         return text, rows
     if action == "sales-actions":
         lead = _lead(st, args[0] if args else "")
@@ -128,7 +128,7 @@ def screen(action: str, args: tuple[str, ...], st: Any, *, now_ms: int) -> tuple
 
 def customer_leads(st: Any, customer_id: str) -> list[sl.Lead]:
     """Leads (inquiries/deals) bound to one customer, open first."""
-    return [x for x in (sl.ordered(st) if st is not None else []) if customer_id and x.customer_id == customer_id]
+    return [x for x in (sl.ordered(st) if st is not None else []) if customer_id and lead_customer_key(x) == customer_id]
 
 
 def customer_sales_lines(leads: list[sl.Lead], *, now_ms: int) -> str:

@@ -400,13 +400,33 @@ def booking_message_identity(tenant_id, business_id, provider, account, context)
     return hashlib.sha256(json.dumps([tenant_id, business_id, provider, account or "", context], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def inactive_imported_booking_routes(facts, store, tenant, business, now_ms=0):
+def native_reminder_job(slot, minutes, tenant_id, business_id):
+    route = booking_native_route(slot.customer_id)
+    if route is None:
+        return None
+    channel, account, recipient = route
+    provider = channel + "_messaging"
+    context = dict(slot_id=slot.slot_id, customer_id=slot.customer_id, revision=slot.revision, minutes=minutes, recipient=recipient)
+    job_id = f"provider-sync-{provider}-{booking_message_identity(tenant_id, business_id, provider, account, context)[:32]}"
+    return provider, job_id, context
+
+
+def accepted_reminder_receipt(row, *, tenant_id, business_id, provider, job_id):
+    parsed = row.get("parsed_response")
+    ref = str(parsed.get("resource_id") or "").strip() if isinstance(parsed, dict) else ""
+    return ref if (row.get("queue_job_id") == job_id and row.get("tenant_id") == tenant_id and row.get("business_id") == business_id
+                   and row.get("provider_key") == provider and row.get("operation") == "message_send" and row.get("mode") == "live"
+                   and row.get("status") == "live_executed" and row.get("accepted") is True and ref and ref != job_id) else None
+
+
+def inactive_imported_booking_routes(facts, store, tenant, business, now_ms=0, *, slot_ids=None):
     """Keep the occupied appointment, but recheck its imported CRM recipient before disclosure."""
     from crm.customer_registry import CustomerRegistry
 
     slots = replay(facts, changes=(transitions := []))
     links = {new.slot_id: facts[i] for i, step, _, new in transitions if step in {"booking_customer_linked", "booked"}}
-    return {sid for sid,slot in slots.items() if slot.customer_id.startswith("private:") and not private_booking_active(store,tenant,business,slot.customer_id)} | {sid for sid, p in links.items() if p["step"] == "booking_customer_linked" and slots[sid].status != "closed" and slots[sid].starts_at_ms > now_ms
+    selected = set(slots) if slot_ids is None else slot_ids
+    return {sid for sid,slot in slots.items() if sid in selected and slot.customer_id.startswith("private:") and not private_booking_active(store,tenant,business,slot.customer_id)} | {sid for sid, p in links.items() if sid in selected and p["step"] == "booking_customer_linked" and slots[sid].status != "closed" and slots[sid].starts_at_ms > now_ms
             and (not business or p.get("business_id") != business or not CustomerRegistry.owns_active_identity(store, tenant_id=tenant, business_id=business,
                 customer_id=p["crm_customer_id"], channel=(route := booking_native_route(p["customer_id"]) or ("telegram", "", p["customer_id"]))[0],
                 external_subject=route[2]))}

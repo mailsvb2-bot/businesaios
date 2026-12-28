@@ -20,6 +20,8 @@ import runtime._internal.effect_router as router
 def synthetic(**kwargs):
     assert os.environ["BUSINESAIOS_ALLOW_NETWORK"] == "0"
     assert kwargs["provider"] == "gigachat"
+    from application.business_flows.sales_ai import provider_target
+    assert kwargs["expected_target"] == provider_target("gigachat")
     assert "private@example.org" not in kwargs["user"]
     path = Path(os.environ["BAI_TEST_AI_CALL_LOG"])
     with path.open("a") as out:
@@ -69,7 +71,8 @@ def _run():
         org.create(tenant_id=tenant,business_id=bid,organization_id=bid,idempotency_key=bid)
         event("admin_role_set",{"target_user_id":actor,"role":"owner","enabled":True},bid=bid)
     def setting(key,value):
-        event("business_admin@v1",{"step":"setting_set","key":key,"value":value})
+        event("business_admin@v1",{"step":"setting_set","key":key,"value":value,
+              **({"ai_consent_target": sa.provider_target(sa.provider_key()), "ai_consent_epoch": str(time.time_ns())} if key=="sales_ai" and value=="on" else {})})
     setting("sales_ai","on")
     customer=customers.ensure_customer_identity(tenant_id=tenant,business_id=business,channel="telegram",external_subject="300").customer
     other=customers.ensure_customer_identity(tenant_id=tenant,business_id=business,channel="telegram",external_subject="301").customer
@@ -114,6 +117,12 @@ def _run():
         inbound("two","Новое сообщение: private@example.org")
         assert submit("stale-source",coordinates).json()["status"]!="verified" and count()==0
         current=row()["ai_source_action"]["arg"]
+        previous_endpoint=os.environ.get("GIGACHAT_BASE_URL")
+        os.environ["GIGACHAT_BASE_URL"]="https://alternate.sberbank.ru/api/v1"
+        assert row()["ai_source_action"] is None
+        assert submit("changed-endpoint",current).json()["status"]!="verified" and count()==0
+        if previous_endpoint is None: os.environ.pop("GIGACHAT_BASE_URL")
+        else: os.environ["GIGACHAT_BASE_URL"]=previous_endpoint
         result=submit("source-now",current).json()
         assert result["status"]=="verified",result
         assert result["details"]["customer_message_sent"] is False

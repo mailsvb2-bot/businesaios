@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import {execFileSync} from "node:child_process";
+import {pathToFileURL} from "node:url";
+import {randomUUID} from "node:crypto";
+import path from "node:path";
+
+const {chromium,webkit,devices}=await import(pathToFileURL(process.env.PW_MODULE));
+const url=new URL(process.env.PROOF_UI);
+assert.equal(url.protocol,"http:");assert.equal(url.hostname,"127.0.0.1");
+const root=path.resolve(process.env.PROOF_RUNTIME),repo=path.resolve(process.env.PROOF_REPO);
+assert.match(path.basename(root),/^businessaios-browser-e2e-/);
+for(const [name,channel,engine,options] of [["desktop","vk",chromium,{viewport:{width:1280,height:900}}],["mobile","max",webkit,devices["iPhone 13"]]]){
+ const browser=await engine.launch({headless:true});
+ try {
+  const context=await browser.newContext(options);
+  const page=await context.newPage();page.setDefaultTimeout(45000);
+  const writes=[];
+  await page.route("**/*",route=>new URL(route.request().url()).origin===url.origin?route.continue():route.abort());
+  page.on("request",r=>{if(r.method()==="POST"&&(/actions\/execute|\/checkout|\/reconcile|qualification-experiments/.test(r.url())))writes.push(r.url());});
+  await page.goto(url.origin+"/");
+  const route=url.origin+"/api/business-workspace/commercial/funnel-metrics";
+  await page.getByLabel("Название бизнеса").fill("Synthetic promotion "+name);
+  await page.getByLabel("Email владельца").fill("promotion-"+randomUUID().slice(0,8)+"@example.test");
+  await page.getByLabel("Сфера").fill("services");await page.getByLabel("Город").fill("Test");
+  await page.getByRole("button",{name:/Продолжить/}).click();await page.getByRole("button",{name:/Больше клиентов/}).click();
+  await page.getByRole("button",{name:/Продолжить/}).click();await page.getByRole("button",{name:/Продолжить/}).click();
+  await page.getByRole("button",{name:/Советник/}).click();
+  const registration=page.waitForResponse(r=>r.url().includes("/api/public-site/cta/start")&&r.request().method()==="POST");
+  await page.getByRole("button",{name:/Создать мой ClientPlatform/}).click();
+  const created=await registration;assert.equal(created.status(),200);const owner=await created.json();
+  assert.equal((await page.request.get(route,{headers:{"X-API-Key":owner.owner_session.api_key}})).status(),403);
+  const seed=execFileSync(process.env.PROOF_PYTHON,["-m","tests.browser.seed_verified_promotion_cohort",root,owner.intake_id,owner.tenant_id,owner.business_id,owner.user_id,channel],{cwd:repo,env:{...process.env,PYTHONPATH:repo},encoding:"utf8",timeout:60000});
+  const proof=JSON.parse(seed.match(/PROMOTION_COHORT_SEED_OK\s+(\{[^\n]+\})/)?.[1]||"null");assert.ok(proof?.lead_id&&proof?.promotion_id);
+  const finance=page.getByRole("link",{name:"Финансы",exact:true});
+  if(await finance.isVisible())await finance.click();
+  else if(await page.getByRole("button",{name:"Финансы",exact:true}).isVisible())await page.getByRole("button",{name:"Финансы",exact:true}).click();
+  const panel=page.getByRole("region",{name:"Заказы и платежи"});await panel.waitFor({state:"visible"});
+  const refresh=page.waitForResponse(r=>r.url().endsWith("/commercial/leads")&&r.request().method()==="GET");
+  await panel.getByRole("button",{name:"Обновить",exact:true}).click();assert.equal((await refresh).status(),200);
+  const response=page.waitForResponse(r=>r.url()===route&&r.request().method()==="GET");
+  await panel.getByRole("button",{name:"Проверить показатели"}).click();
+  const actual=await response;assert.equal(actual.status(),200);
+  const report=(await actual.json()).verified_promotion_funnel;
+  assert.equal(report.tenant_id,owner.tenant_id);assert.equal(report.business_id,owner.business_id);
+  assert.equal(report.verified_first_inquiries,1);assert.equal(report.unallocated_opens,1);
+  assert.equal(report.causality_proven,false);assert.equal(report.outreach_authorized,false);
+  assert.equal(report.rows.length,1);const row=report.rows[0];
+  assert.equal(row.campaign_id,proof.promotion_id);assert.equal(row.channel,channel);assert.equal(row.review.primary_review_stage,"lead_to_qualification");
+  assert.deepEqual(row.review.stages[3].review_lead_ids,[proof.lead_id]);
+  const section=panel.getByRole("region",{name:"Первые обращения по промоссылкам"});
+  await section.waitFor({state:"visible"});
+  assert.match(await section.innerText(),/Подтверждённые первые обращения VK\/MAX за 90 дней: 1/);
+  assert.match(await section.innerText(),/Открытия зарегистрированных ссылок без подтверждённой связи с первым обращением: 1/);
+  assert.match(await section.innerText(),/по всему бизнесу, включая другие продукты/);
+  await section.getByText("Обращение → квалификация: 0 из 1",{exact:true}).click();
+  const contextResponse=page.waitForResponse(r=>r.url().endsWith("/commercial/leads/"+proof.lead_id+"/context"));
+  await section.getByRole("button",{name:"Разобрать обращение № "+proof.lead_id.slice(-8)}).click();
+  assert.equal((await contextResponse).status(),200);
+  assert.equal(writes.length,0);assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
+  console.log("VERIFIED_PROMOTION_OWNER_BROWSER_OK",name,channel,"one verified first inquiry, one unallocated open, actual CRM evidence readback, no action");
+  await context.close();
+ }finally{await browser.close();}
+}

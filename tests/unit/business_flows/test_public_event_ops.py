@@ -119,33 +119,33 @@ def _facts(flow, step):
 
 
 def test_asset_set_show_replace_queues_cleanup(flow) -> None:
-    assert "Визуал сохранён (ревизия 1)" in _run(flow, "asset_set", "e1 | warmup | k1 | image | /m/a.png")
+    assert "Визуал сохранён (ревизия 1)" in _run(flow, "asset_set", "e1 | warmup | k1 | image | https://example.org/a.png")
     assert "ревизия 1" in _run(flow, "asset_show", "e1 | warmup | k1")
-    assert "ревизия 2" in _run(flow, "asset_set", "e1 | warmup | k1 | image | /m/b.png")
-    assert _facts(flow, "batch")[0]["facts"][1] == {"step": "media_cleanup_queued", "reference": "/m/a.png",
+    assert "ревизия 2" in _run(flow, "asset_set", "e1 | warmup | k1 | image | https://example.org/b.png")
+    assert _facts(flow, "batch")[0]["facts"][1] == {"step": "media_cleanup_queued", "reference": "https://example.org/a.png",
                                                     "reason": "superseded_event_content_asset"}
     assert "ревизия 2" in _run(flow, "asset_show", "e1 | warmup | k1")  # batch facts replay
-    assert "Не получилось" in _run(flow, "asset_set", "e1 | nope | k1 | image | /m/a.png")
-    assert "Не получилось" in _run(flow, "asset_set", "e1 | warmup | k1 | gif | /m/a.png")
+    assert "Не получилось" in _run(flow, "asset_set", "e1 | nope | k1 | image | https://example.org/a.png")
+    assert "Не получилось" in _run(flow, "asset_set", "e1 | warmup | k1 | gif | https://example.org/a.png")
 
 
 def test_asset_send_is_dry_run_without_flag_and_executor_call_with_flag(flow, monkeypatch) -> None:
     calls = []
     flow.effects.send_photo = lambda **kw: calls.append(kw) or {"ok": True, "status": "dry_run"}
-    _run(flow, "asset_set", "e1 | warmup | k1 | image | /m/a.png")
+    _run(flow, "asset_set", "e1 | warmup | k1 | image | https://example.org/a.png")
     assert "ничего не ушло" in _run(flow, "asset_send", "e1 | warmup | k1")
-    assert calls[0]["path"] == "/m/a.png" and calls[0]["user_id"] == "u1" and calls[0]["decision_id"] == "d"
+    assert calls[0]["path"] == "https://example.org/a.png" and calls[0]["user_id"] == "u1" and calls[0]["decision_id"] == "d"
     flow.effects.send_photo = lambda **kw: {"ok": True, "status": "sent"}
     assert "отправлено" in _run(flow, "asset_send", "e1 | warmup | k1")
     flow.effects.send_photo = lambda **kw: {"ok": False, "reason": "TELEGRAM_BOT_TOKEN_MISSING"}
     assert "не отправлено" in _run(flow, "asset_send", "e1 | warmup | k1")
     assert "Не получилось" in _run(flow, "asset_send", "e1 | warmup | nokey")
-    _run(flow, "asset_set", "e1 | warmup | kv | video | /m/v.mp4")
-    assert "Видео хранится как ссылка" in _run(flow, "asset_send", "e1 | warmup | kv")
+    _run(flow, "asset_set", "e1 | warmup | kv | video | https://example.org/v.mp4")
+    assert "https://example.org/v.mp4" in _run(flow, "asset_send", "e1 | warmup | kv")
 
 
 def test_asset_send_without_photo_effect_is_closed(flow) -> None:
-    _run(flow, "asset_set", "e1 | warmup | k1 | image | /m/a.png")
+    _run(flow, "asset_set", "e1 | warmup | k1 | image | https://example.org/a.png")
     assert "недоступна" in _run(flow, "asset_send", "e1 | warmup | k1")
 
 
@@ -719,3 +719,53 @@ def test_registration_does_not_confirm_when_store_returns_ok_without_readback(fl
                             arg=f'{slug} | Анна | anna@example.org')
     assert not result['ok'] and 'не сохранена' in text and not calls
     assert not _facts(flow, 'pub_registration')
+
+
+def test_event_asset_owner_paths_and_generated_receipt_are_scoped(flow, monkeypatch, tmp_path):
+    from tests.unit.business_flows.test_brand_discovery import _open_business, _route
+
+    for business in ("a", "b"):
+        _open_business(flow, business)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("BAI_PHOTO_DELIVERY_ENABLED", "1")
+    sentinel = tmp_path / "synthetic.txt"
+    sentinel.write_bytes(b"synthetic-not-real-user-data")
+    calls = []
+    flow.effects.send_photo = lambda **kw: calls.append(kw) or {"ok": True, "status": "sent"}
+    def put(business, **fact):
+        flow.store.events.append({"tenant_id": "t1", "user_id": "u1", "timestamp_ms": len(flow.store.events)+10,
+                                  "event_type": "event_series@v1", "payload": {"business_id": business, **fact}})
+    def asset(business, slot, ref, source="owner", key=""):
+        put(business, step="event_asset_set", event_id="e1", stage="warmup", slot_key=slot,
+            kind="image", media_reference=str(ref), source=source, source_ref=key)
+    def send(slot, business="a"):
+        return _route(flow, "/event_asset_send e1 | warmup | " + slot, business)
+    for index, value in enumerate((str(sentinel), "synthetic.txt", "../synthetic.txt", "file:///synthetic.txt", "https://user:pass@example.org/x")):
+        slot = "bad"+str(index)
+        _route(flow, f"/event_asset e1 | warmup | {slot} | image | {value}")
+        assert "отправлено" not in send(slot)
+        asset("a", slot, value)  # historical unsafe references must fail even without rewriting facts
+        assert "отправлено" not in send(slot)
+    assert not calls
+    assert "Визуал сохранён" in _route(flow, "/event_asset e1 | warmup | safe | image | https://example.org/a.png")
+    assert "отправлено" in send("safe") and calls[-1]["path"] == "https://example.org/a.png"
+    key = "a"*16
+    folder = tmp_path / "media" / "visuals"
+    folder.mkdir(parents=True)
+    good = folder / (key+".jpeg")
+    good.write_bytes(b"synthetic-approved-image")
+    put("b", step="visual_generated", payload_key=key, path=str(good), size=good.stat().st_size)
+    asset("a", "foreign", good, "generated", key)
+    assert "отправлено" not in send("foreign") and len(calls)==1
+    put("a", step="visual_generated", payload_key=key, path=str(good), size=good.stat().st_size)
+    asset("a", "valid", good, "generated", key)
+    assert "отправлено" in send("valid") and calls[-1]["path"]==str(good)
+    asset("a", "fake", sentinel, "generated", key)
+    assert "отправлено" not in send("fake")
+    key2 = "b"*16
+    escape = folder / (key2+".jpeg")
+    escape.symlink_to(sentinel)
+    put("a", step="visual_generated", payload_key=key2, path=str(escape), size=1)
+    asset("a", "escape", escape, "generated", key2)
+    assert "отправлено" not in send("escape")
+    assert len(calls)==2

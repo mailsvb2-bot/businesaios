@@ -48,7 +48,16 @@ def test_document_fact_vocabulary_has_one_owner():
 def test_document_registry_reuses_artifact_and_shared_event_owners():
     src=(ROOT/REGISTRY).read_text(encoding='utf-8')
     assert 'ArtifactProjector' in src and 'EventFactLifecycleWriter' in src
-    assert 'append_transition_once' in src
+    assert src.count("transition_entity(") == 2
+    assert src.count("record_initial_entity(") == 1
+    assert "append_transition_once(" not in src and "append_event(" not in src
+    writer = ast.parse((ROOT / "application/ontology/event_fact_lifecycle.py").read_text(encoding="utf-8"))
+    transition = next(node for node in ast.walk(writer) if isinstance(node, ast.FunctionDef) and node.name == "transition_entity")
+    calls = [node.func.attr for node in ast.walk(transition) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)]
+    assert calls.count("append_transition_once") == calls.count("repair_existing") == 1
+    assert "append_event" not in calls
+    initial = next(node for node in ast.walk(writer) if isinstance(node, ast.FunctionDef) and node.name == "record_initial_entity")
+    assert sum(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "append_initial_or_repair" for node in ast.walk(initial)) == 1
     assert 'BusinessFactV1(' not in src and 'ArtifactStore' not in src
 
 def test_bootstrap_wires_document_to_existing_event_store():

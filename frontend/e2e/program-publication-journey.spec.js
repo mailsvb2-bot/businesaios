@@ -29,6 +29,11 @@ test("owner creates and publishes a multi-lesson program through the canonical c
   const account = await result.json();
   expect(account.owner_session?.api_key).toBeTruthy();
 
+  const salesNav = page.getByRole("link", {name: "Продажи", exact: true});
+  const openPanel = page.getByText("Открыть программы обучения", {exact: true});
+  await expect(salesNav.or(openPanel)).toBeVisible();
+  if (await salesNav.isVisible()) await salesNav.click();
+  else await openPanel.click();
   const panel = page.getByRole("region", { name: "Программы обучения" });
   await expect(panel.getByRole("heading", { name: "Программы обучения" })).toBeVisible();
   await panel.getByLabel("Название программы").fill(title);

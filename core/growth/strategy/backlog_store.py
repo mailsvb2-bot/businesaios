@@ -92,6 +92,16 @@ def _emit_once(
     return str(event_id)
 
 
+def _append_growth(event_store, *, tenant_id, business_id, user_id, decision_id, correlation_id,
+                   event_type, subject, timestamp_ms, **payload):
+    log = EventLog(event_store, tenant=TenantScope(tenant_id))
+    event_id = _event_id(tenant_id=str(tenant_id), business_id=business_id, decision_id=str(decision_id),
+                         event_type=event_type, subject=subject)
+    return _emit_once(log, event_id=event_id, event_type=event_type, source="growth_strategy", user_id=str(user_id),
+                      payload=_canonical_payload(business_id, **payload), decision_id=str(decision_id),
+                      correlation_id=str(correlation_id), timestamp_ms=timestamp_ms)
+
+
 def append_strategy_snapshot(
     event_store: Any,
     *,
@@ -103,29 +113,10 @@ def append_strategy_snapshot(
     signals: GrowthSignalV1,
     goal: GrowthGoalV1 | None = None,
 ) -> str:
-    log = EventLog(event_store, tenant=TenantScope(tenant_id))
-    event_id = _event_id(
-        tenant_id=str(tenant_id),
-        business_id=business_id,
-        decision_id=str(decision_id),
-        event_type=GROWTH_STRATEGY_SNAPSHOT,
-        subject="snapshot",
-    )
-    return _emit_once(
-        log,
-        event_id=event_id,
-        event_type=GROWTH_STRATEGY_SNAPSHOT,
-        source="growth_strategy",
-        user_id=str(user_id),
-        payload=_canonical_payload(
-            business_id,
-            signals=asdict(signals),
-            goal=asdict(goal or GrowthGoalV1()),
-        ),
-        decision_id=str(decision_id),
-        correlation_id=str(correlation_id),
-        timestamp_ms=now_ms(),
-    )
+    return _append_growth(event_store, tenant_id=tenant_id, business_id=business_id, user_id=user_id,
+                          decision_id=decision_id, correlation_id=correlation_id, event_type=GROWTH_STRATEGY_SNAPSHOT,
+                          subject="snapshot", timestamp_ms=now_ms(),
+                          signals=asdict(signals), goal=asdict(goal or GrowthGoalV1()))
 
 
 def append_hypothesis(
@@ -138,25 +129,10 @@ def append_hypothesis(
     correlation_id: str,
     h: GrowthHypothesisV1,
 ) -> str:
-    log = EventLog(event_store, tenant=TenantScope(tenant_id))
-    event_id = _event_id(
-        tenant_id=str(tenant_id),
-        business_id=business_id,
-        decision_id=str(decision_id),
-        event_type=GROWTH_HYPOTHESIS_CREATED,
-        subject=f"hypothesis:{h.hypothesis_id}",
-    )
-    return _emit_once(
-        log,
-        event_id=event_id,
-        event_type=GROWTH_HYPOTHESIS_CREATED,
-        source="growth_strategy",
-        user_id=str(user_id),
-        payload=_canonical_payload(business_id, hypothesis=asdict(h)),
-        decision_id=str(decision_id),
-        correlation_id=str(correlation_id),
-        timestamp_ms=now_ms(),
-    )
+    return _append_growth(event_store, tenant_id=tenant_id, business_id=business_id, user_id=user_id,
+                          decision_id=decision_id, correlation_id=correlation_id, event_type=GROWTH_HYPOTHESIS_CREATED,
+                          subject=f"hypothesis:{h.hypothesis_id}", timestamp_ms=now_ms(),
+                          hypothesis=asdict(h))
 
 
 def append_score(
@@ -169,25 +145,10 @@ def append_score(
     correlation_id: str,
     score: OpportunityScoreV1,
 ) -> str:
-    log = EventLog(event_store, tenant=TenantScope(tenant_id))
-    event_id = _event_id(
-        tenant_id=str(tenant_id),
-        business_id=business_id,
-        decision_id=str(decision_id),
-        event_type=GROWTH_HYPOTHESIS_SCORED,
-        subject=f"score:{score.hypothesis_id}",
-    )
-    return _emit_once(
-        log,
-        event_id=event_id,
-        event_type=GROWTH_HYPOTHESIS_SCORED,
-        source="growth_strategy",
-        user_id=str(user_id),
-        payload=_canonical_payload(business_id, score=asdict(score)),
-        decision_id=str(decision_id),
-        correlation_id=str(correlation_id),
-        timestamp_ms=now_ms(),
-    )
+    return _append_growth(event_store, tenant_id=tenant_id, business_id=business_id, user_id=user_id,
+                          decision_id=decision_id, correlation_id=correlation_id, event_type=GROWTH_HYPOTHESIS_SCORED,
+                          subject=f"score:{score.hypothesis_id}", timestamp_ms=now_ms(),
+                          score=asdict(score))
 
 
 def append_strategy_generated(
@@ -203,31 +164,10 @@ def append_strategy_generated(
     created_ms: int,
     notes: tuple[str, ...],
 ) -> str:
-    log = EventLog(event_store, tenant=TenantScope(tenant_id))
-    event_id = _event_id(
-        tenant_id=str(tenant_id),
-        business_id=business_id,
-        decision_id=str(decision_id),
-        event_type=GROWTH_STRATEGY_GENERATED,
-        subject="complete",
-    )
-    return _emit_once(
-        log,
-        event_id=event_id,
-        event_type=GROWTH_STRATEGY_GENERATED,
-        source="growth_strategy",
-        user_id=str(user_id),
-        payload=_canonical_payload(
-            business_id,
-            goal=asdict(goal),
-            hypothesis_ids=list(hypothesis_ids),
-            created_ms=int(created_ms),
-            notes=list(notes),
-        ),
-        decision_id=str(decision_id),
-        correlation_id=str(correlation_id),
-        timestamp_ms=int(created_ms),
-    )
+    return _append_growth(event_store, tenant_id=tenant_id, business_id=business_id, user_id=user_id,
+                          decision_id=decision_id, correlation_id=correlation_id, event_type=GROWTH_STRATEGY_GENERATED,
+                          subject="complete", timestamp_ms=int(created_ms),
+                          goal=asdict(goal), hypothesis_ids=list(hypothesis_ids), created_ms=int(created_ms), notes=list(notes))
 
 
 def load_generated_plan_for_decision(
@@ -300,30 +240,10 @@ def set_hypothesis_state(
 ) -> str:
     if state not in {"accepted", "rejected", "archived"}:
         raise ValueError("invalid_state")
-    log = EventLog(event_store, tenant=TenantScope(tenant_id))
-    event_id = _event_id(
-        tenant_id=str(tenant_id),
-        business_id=business_id,
-        decision_id=str(decision_id),
-        event_type=GROWTH_HYPOTHESIS_STATE,
-        subject=f"state:{hypothesis_id}:{state}",
-    )
-    return _emit_once(
-        log,
-        event_id=event_id,
-        event_type=GROWTH_HYPOTHESIS_STATE,
-        source="growth_strategy",
-        user_id=str(user_id),
-        payload=_canonical_payload(
-            business_id,
-            hypothesis_id=str(hypothesis_id),
-            state=str(state),
-            note=str(note),
-        ),
-        decision_id=str(decision_id),
-        correlation_id=str(correlation_id),
-        timestamp_ms=now_ms(),
-    )
+    return _append_growth(event_store, tenant_id=tenant_id, business_id=business_id, user_id=user_id,
+                          decision_id=decision_id, correlation_id=correlation_id, event_type=GROWTH_HYPOTHESIS_STATE,
+                          subject=f"state:{hypothesis_id}:{state}", timestamp_ms=now_ms(),
+                          hypothesis_id=str(hypothesis_id), state=str(state), note=str(note))
 
 
 def append_experiment(
@@ -336,25 +256,10 @@ def append_experiment(
     correlation_id: str,
     exp: ExperimentSpecV1,
 ) -> str:
-    log = EventLog(event_store, tenant=TenantScope(tenant_id))
-    event_id = _event_id(
-        tenant_id=str(tenant_id),
-        business_id=business_id,
-        decision_id=str(decision_id),
-        event_type=GROWTH_EXPERIMENT_CREATED,
-        subject=f"experiment:{exp.experiment_id}",
-    )
-    return _emit_once(
-        log,
-        event_id=event_id,
-        event_type=GROWTH_EXPERIMENT_CREATED,
-        source="growth_strategy",
-        user_id=str(user_id),
-        payload=_canonical_payload(business_id, experiment=asdict(exp)),
-        decision_id=str(decision_id),
-        correlation_id=str(correlation_id),
-        timestamp_ms=now_ms(),
-    )
+    return _append_growth(event_store, tenant_id=tenant_id, business_id=business_id, user_id=user_id,
+                          decision_id=decision_id, correlation_id=correlation_id, event_type=GROWTH_EXPERIMENT_CREATED,
+                          subject=f"experiment:{exp.experiment_id}", timestamp_ms=now_ms(),
+                          experiment=asdict(exp))
 
 
 def list_hypotheses(event_store: Any, *, tenant_id: str, business_id: str, limit: int = 100) -> tuple[GrowthHypothesisV1, ...]:

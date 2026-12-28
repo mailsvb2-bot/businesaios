@@ -44,6 +44,20 @@ def build(customer_id: str, slots: list[Any], series: Any, *, now_ms: int) -> li
     return sorted(out, key=lambda e: (e.at_ms, e.kind))
 
 
+def lead_customer_key(lead: Any) -> str:
+    """Use the exact existing native booking coordinate when complete; otherwise isolate the lead view, never merge raw IDs."""
+    from application.business_flows import bookings, sales
+
+    subject, channel, account = lead.customer_id, lead.source.casefold(), lead.provider_account_id
+    if not subject:
+        return ""
+    if channel == "telegram" and ":" not in subject:
+        return subject
+    if channel in {"vk", "max"} and sales.native_followup_route("scoped", channel, subject, account, lead.conversation_ref):
+        return bookings.booking_customer_key(subject, channel, account)
+    return "lead-view:" + hashlib.sha256((channel + "\0" + lead.lead_id).encode()).hexdigest()
+
+
 def customer_ref(customer_id: str) -> str:
     """Keep old safe callbacks; opaque native/long IDs must not become delimiters."""
     if len(customer_id) <= 40 and ":" not in customer_id and not customer_id.startswith("~"):
@@ -104,4 +118,4 @@ def format_lines(entries: list[Entry], *, max_entries: int = 8) -> tuple[str, ..
     return tuple(lines)
 
 
-__all__ = ["CANON_CUSTOMER_TIMELINE", "Entry", "build", "format_lines", "lifecycle_entries", "customer_ref", "resolve_customer_ref"]
+__all__ = ["CANON_CUSTOMER_TIMELINE", "Entry", "build", "format_lines", "lifecycle_entries", "customer_ref", "resolve_customer_ref", "lead_customer_key"]

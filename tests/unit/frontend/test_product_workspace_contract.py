@@ -79,7 +79,7 @@ def test_owner_workspace_exposes_simple_first_value_acquisition_planner_without_
     assert 'AcquisitionPlanner enabled={Boolean(apiKey)}' in app
     assert all(token in planner for token in ("Быстрый расчёт", "Сколько клиентов можно получить с вашим бюджетом?", "Уточнить расчёт вручную", "Рассчитать", "не подтверждённые показатели бизнеса", "Стоимость клиента", "Ценность / стоимость", "Окупаемость"))
     assert planner.count("setResult(null);") >= 2
-    assert all(token in planner for token in ("const validationFields = showAdvanced ? ACQUISITION_FIELDS : ACQUISITION_PRIMARY_FIELDS", "const valid = isAcquisitionFormValid(form, validationFields)", "disabled={!enabled || busy || !valid}", "if (!valid)", "...ACQUISITION_DEFAULTS", "daily_budget: Number(form.target_days) > 0 ? Number(form.total_budget) / Number(form.target_days) : 0"))
+    assert all(token in planner for token in ("const validationFields = showAdvanced ? ACQUISITION_FIELDS : ACQUISITION_PRIMARY_FIELDS", "const valid = isAcquisitionFormValid(form, validationFields)", "disabled={!enabled || busy || !valid || eventBlocked}", "if (eventBlocked) return;", "if (!valid)", "...ACQUISITION_DEFAULTS", "daily_budget: Number(form.target_days) > 0 ? Number(form.total_budget) / Number(form.target_days) : 0"))
     assert 'export const ACQUISITION_PRIMARY_FIELDS' in model and 'export const ACQUISITION_ADVANCED_FIELDS' in model
     assert '["conversion_percent", "Конверсия лид → клиент, %", "Ваше текущее или ожидаемое значение", 0.01, 100, 0.01]' in model
     assert all(token in model for token in ("target_customers", "total_budget", "daily_budget", "target_days", "cost_per_entry", "gross_margin_ltv", "expected_monthly_margin_per_customer", "conversion_rate: Number(form.conversion_percent) / 100", "isAcquisitionFormValid", "String(raw).trim() === \"\"", "Number.isFinite(value)", "Math.abs(steps - Math.round(steps)) < 1e-8", "fields = ACQUISITION_FIELDS"))
@@ -383,8 +383,17 @@ def test_owner_bootstrap_coalesces_only_same_scope_pending_initial_gets_and_keep
     assert 'async (signal, initial = false) =>' in commercial
     assert 'if (apiKey) void refresh(controller.signal, true);' in commercial
     assert commercial.count('await refresh();') >= 2 and 'onClick={() => void refresh()}' in commercial
-    assert 'Promise.all([initialGetJson(url, headers), getJson(draftUrl, headers)])' in programs
-    assert 'Promise.all([getJson(url, headers), getJson(draftUrl, headers)])' in programs
+    assert 'void readCatalog("programs", initialGetJson, () => active);' in programs
+    assert 'void readCatalog("drafts", getJson, () => active);' in programs
+    assert 'await Promise.all([readCatalog("programs", getJson), readCatalog("drafts", getJson)])' in programs
+    assert 'catalogMounted.current && !catalogDenied.current && stillActive() && generation === catalogGeneration.current[kind]' in programs
+    assert 'const target = kind === "programs" ? url : draftUrl;' in programs
+    assert 'const result = await read(target, headers);' in programs
+    assert 'if (!current()) return;' in programs
+    assert 'row.tenant_id !== tenantId' in programs and 'row.business_id !== businessId' in programs
+    assert 'if ([401, 403].includes(reason?.httpStatus))' in programs
+    assert 'catalogDenied.current = true;' in programs
+    assert '++catalogGeneration.current.programs;' in programs and '++catalogGeneration.current.drafts;' in programs
     assert '(revision === 0 ? initialGetJson : getJson)' in services
     assert 'setRevision(n=>n+1)' in services
     assert '(initial === true ? initialGetJson : getJson)(url, headers)' in control

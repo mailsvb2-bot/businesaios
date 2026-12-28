@@ -12,6 +12,7 @@ from contracts.platforms.market_intelligence_provider_catalog import (
     PROVIDER_ALIASES,
     PROVIDER_CATALOG,
     operations_for_family,
+    public_market_profile,
 )
 from runtime._internal.market_intelligence.http_transport import HttpRequest, HttpTransportError
 from runtime._internal.market_intelligence.provider_contracts import (
@@ -124,8 +125,8 @@ class ProviderRuntimeFactory:
         schema = self.registry.schema_contract(canonical, operation)
         auth = self.registry.auth_contract(canonical)
         self._validate_payload(payload=payload, schema=schema, request_contract=request_contract)
-        if canonical == 'github_open_products':
-            return self._github_public_search_plan(operation, payload, manifest, request_contract)
+        if public_market_profile(canonical):
+            return self._public_search_plan(operation, payload, manifest, request_contract)
         params = self._build_query_params(payload=payload, request_contract=request_contract, auth=auth)
         headers = self._build_headers(auth=auth, request_contract=request_contract)
         body = self._build_body(payload=payload, request_contract=request_contract)
@@ -154,6 +155,11 @@ class ProviderRuntimeFactory:
     def normalize_records(self, *, provider: str, operation: str, source_family: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if provider == 'github_open_products':
             return [self._normalize_github_repository(item, operation) for item in records]
+        if provider == 'ted_public_procurement':
+            notices = [self._normalize_ted_notice(item, operation) for item in records]
+            if len({notice['external_id'] for notice in notices}) != len(notices):
+                raise ProviderRuntimeError('invalid_response', 'duplicate public TED notice', provider=provider)
+            return notices
         normalized: list[dict[str, Any]] = []
         for item in records:
             row = dict(item or {})
@@ -194,23 +200,40 @@ class ProviderRuntimeFactory:
             )
         return normalized
 
-    def _github_public_search_plan(self, operation: str, payload: Mapping[str, Any], manifest: ProviderCapabilityManifest, contract: ProviderRequestContract) -> ProviderRequestPlanV2:
-        # Fixed, anonymous public endpoint: never reuse a tenant's private
-        # GitHub token or send credentials to an operator-overridden host.
-        provider = 'github_open_products'
-        query = _text(payload.get('query'))
-        if not query or len(query) > 240 or payload.get('region') or payload.get('account_ref') or payload.get('subject_url'):
-            raise ProviderRuntimeError('contract_violation', 'public repository search requires a query, not a geographic or private account target', provider=provider)
-        limit = _bounded_positive_int(payload.get('limit'), default=25, upper=100)
-        return ProviderRequestPlanV2(
-            provider=provider, source_family=manifest.source_family, operation=operation,
-            request=HttpRequest(contract.method, f"{contract.base_url}{contract.path}",
-                                params={'q': f'{query} is:public', 'per_page': limit},
-                                headers={'Accept': 'application/vnd.github+json', str(contract.stable_version_header_name): str(contract.stable_version_header_value)},
-                                timeout_seconds=20.0),
-            item_path='items', next_cursor_path='unused', page_size_param='per_page',
-            cursor_param='page', max_pages=1, version=manifest.version, manifest=manifest.as_dict(),
-        )
+    def _public_search_plan(self, operation, payload, manifest, contract):
+        """Fixed anonymous one-page reads, never operator URLs or private tokens."""
+        provider, query = manifest.provider, _text(payload.get('query'))
+        if provider == 'github_open_products':
+            if not query or len(query) > 240 or any(payload.get(k) for k in ('region', 'account_ref', 'subject_url')):
+                raise ProviderRuntimeError('contract_violation', 'public repository search requires a query, not a geographic or private account target', provider=provider)
+            limit = _bounded_positive_int(payload.get('limit'), default=25, upper=100)
+            request = HttpRequest(contract.method, contract.base_url + contract.path, params={'q': f'{query} is:public', 'per_page': limit},
+                headers={'Accept': 'application/vnd.github+json', str(contract.stable_version_header_name): str(contract.stable_version_header_value)}, timeout_seconds=20.0)
+            item_path, size = 'items', 'per_page'
+        elif provider == 'ted_public_procurement':
+            if not re.fullmatch(r'CPV [0-9]{8}', query) or any(payload.get(k) for k in ('region', 'account_ref', 'subject_url', 'cursor')):
+                raise ProviderRuntimeError('contract_violation', 'TED requires a public eight-digit CPV code', provider=provider)
+            limit = _bounded_positive_int(payload.get('limit'), default=10, upper=10)
+            body = {'query': f"classification-cpv = {query[4:]} AND notice-type IN (pin-cfc-standard pin-cfc-social qu-sy cn-standard cn-social subco cn-desg)",
+                    'fields': ['publication-number', 'publication-date', 'notice-type'], 'page': 1,
+                    'limit': limit, 'scope': 'ACTIVE', 'paginationMode': 'PAGE_NUMBER'}
+            request = HttpRequest(contract.method, contract.base_url + contract.path, body=body, timeout_seconds=20.0)
+            item_path, size = 'notices', 'limit'
+        else:
+            raise ProviderRuntimeError('contract_violation', 'unknown fixed public source', provider=provider)
+        return ProviderRequestPlanV2(provider=provider, source_family=manifest.source_family, operation=operation,
+            request=request, item_path=item_path, next_cursor_path='unused', page_size_param=size, cursor_param='page',
+            max_pages=1, version=manifest.version, manifest=manifest.as_dict())
+
+    @staticmethod
+    def _public_record(provider, identity, observed_at, operation, *, title, body, url, tags, signals, metadata, **fields):
+        profile = public_market_profile(provider)
+        return {'provider': provider, 'source_family': 'content_platform', 'external_id': str(identity),
+                'title': title, 'body': body, 'url': url, 'price': None, 'rating': None, 'currency': None,
+                'review_count': None, 'observed_at': observed_at, 'tags': tags, **fields,
+                'evidence': {'kind': profile['evidence_kind'], 'operation': operation, 'observed_at': observed_at,
+                             'not_customer_count': True, **signals},
+                'metadata': {**metadata, 'signal_kind': profile['evidence_kind'], 'interpretation': profile['interpretation']}}
 
     def _normalize_github_repository(self, row: Mapping[str, Any], operation: str) -> dict[str, Any]:
         provider = 'github_open_products'
@@ -225,22 +248,28 @@ class ProviderRuntimeFactory:
                 or not all(valid_count(row.get(key)) for key in ('stargazers_count', 'forks_count', 'open_issues_count'))
                 or not isinstance(row.get('_observed_at'), str)):
             raise ProviderRuntimeError('invalid_response', 'invalid public repository observation', provider=provider)
-        return {
-            'provider': provider, 'source_family': 'content_platform', 'external_id': str(identity),
-            'title': full_name, 'body': _text(row.get('description'))[:1000], 'url': row['html_url'],
-            'price': None, 'rating': None, 'currency': None, 'review_count': None,
-            'observed_at': row['_observed_at'], 'updated_at': _text(row.get('updated_at')) or None,
-            'tags': ('public_repository', 'activity_signal'),
-            'evidence': {'kind': 'public_repository_activity', 'operation': operation,
-                         'observed_at': row['_observed_at'], 'not_customer_count': True,
-                         'stars': row['stargazers_count'], 'forks': row['forks_count'],
-                         'open_issues': row['open_issues_count']},
-            'metadata': {'stars': row['stargazers_count'], 'forks': row['forks_count'],
-                         'open_issues': row['open_issues_count'], 'observed_at': row['_observed_at'],
-                         'repository_updated_at': _text(row.get('updated_at')) or None,
-                         'signal_kind': 'public_repository_activity',
-                         'interpretation': 'developer activity, not buyers, sales or market size'},
-        }
+        signals = {'stars': row['stargazers_count'], 'forks': row['forks_count'], 'open_issues': row['open_issues_count']}
+        updated = _text(row.get('updated_at')) or None
+        return self._public_record(provider, identity, row['_observed_at'], operation, title=full_name,
+            body=_text(row.get('description'))[:1000], url=row['html_url'], tags=('public_repository', 'activity_signal'),
+            signals=signals, metadata={**signals, 'observed_at': row['_observed_at'], 'repository_updated_at': updated}, updated_at=updated)
+
+    def _normalize_ted_notice(self, row, operation):
+        from datetime import date
+        provider = 'ted_public_procurement'
+        identity, publication, kind = (row.get(k) for k in ('publication-number', 'publication-date', 'notice-type'))
+        if (not isinstance(identity, str) or not re.fullmatch(r'[0-9]{1,8}-[0-9]{4}', identity)
+                or not isinstance(publication, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})?', publication)
+                or kind not in ('pin-cfc-standard', 'pin-cfc-social', 'qu-sy', 'cn-standard', 'cn-social', 'subco', 'cn-desg')
+                or not isinstance(row.get('_observed_at'), str)):
+            raise ProviderRuntimeError('invalid_response', 'invalid public TED notice', provider=provider)
+        try:
+            date.fromisoformat(publication[:10])
+        except ValueError as exc:
+            raise ProviderRuntimeError('invalid_response', 'invalid TED publication date', provider=provider) from exc
+        return self._public_record(provider, identity, row['_observed_at'], operation, title=f'TED №{identity}',
+            body='', url=f'https://ted.europa.eu/en/notice/{identity}/html', tags=('public_procurement_notice',),
+            signals={'publication_date': publication, 'notice_type': kind}, metadata={})
 
     def map_transport_error(self, *, provider: str, exc: Exception) -> ProviderRuntimeError:
         if isinstance(exc, HttpTransportError):
@@ -351,9 +380,9 @@ class ProviderRuntimeFactory:
                 provider=entry.provider,
                 source_family=entry.source_family,
                 supported_operations=operations,
-                supports_incremental_sync=entry.provider != "github_open_products",
-                supports_cursoring=entry.provider != "github_open_products",
-                supports_backfill=entry.provider != "github_open_products",
+                supports_incremental_sync=not public_market_profile(entry.provider),
+                supports_cursoring=not public_market_profile(entry.provider),
+                supports_backfill=not public_market_profile(entry.provider),
                 compliance_classification=entry.compliance_classification,
                 robots_sensitive=entry.robots_sensitive,
                 terms_sensitive=entry.terms_sensitive,
@@ -386,6 +415,10 @@ class ProviderRuntimeFactory:
                                            path='/search/repositories', page_size_param='per_page', cursor_param='page',
                                            allowed_query_keys=('query',), required_query_keys=('query',),
                                            stable_version_header_name='X-GitHub-Api-Version', stable_version_header_value='2022-11-28')
+        if entry.provider == 'ted_public_procurement':
+            return ProviderRequestContract(provider=entry.provider, source_family=entry.source_family, operation=operation,
+                                           method='POST', base_url='https://api.ted.europa.eu', path='/v3/notices/search',
+                                           allowed_query_keys=('query',), required_query_keys=('query',))
         query_keys = self._allowed_query_keys(entry.source_family, operation)
         required_keys = self._required_query_keys(entry.source_family, operation)
         return ProviderRequestContract(

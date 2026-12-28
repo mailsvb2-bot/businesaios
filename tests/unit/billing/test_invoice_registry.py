@@ -284,3 +284,31 @@ def test_invoice_void_and_uncollectible_replay_after_terminal_state() -> None:
     registry.issue( tenant_id="tenant-a", business_id="business-a", invoice_id="inv-uncollectible", idempotency_key="issue-uncollectible", issued_at=issued_at, occurred_at_ms=200, )
     uncollectible = registry.mark_uncollectible( tenant_id="tenant-a", business_id="business-a", invoice_id="inv-uncollectible", idempotency_key="uncollectible-key", occurred_at_ms=300, event_metadata={"actor_id": "owner-1"}, )
     assert registry.mark_uncollectible( tenant_id="tenant-a", business_id="business-a", invoice_id="inv-uncollectible", idempotency_key="uncollectible-key", occurred_at_ms=999, event_metadata={"actor_id": "owner-1"}, ) == uncollectible
+
+
+def test_optional_payment_known_at_requires_explicit_recorded_capture_and_live_merchant(monkeypatch):
+    from hashlib import sha256
+
+    registry, events = _registry()
+    scope = {"tenant_id": "tenant-a", "business_id": "business-a", "invoice_id": "inv-1"}
+    registry.create(business_id=scope["business_id"], invoice=_draft(), idempotency_key="create", occurred_at_ms=100)
+    registry.issue(**scope, idempotency_key="issue", issued_at=datetime(2026, 9, 18, tzinfo=UTC), occurred_at_ms=200)
+    merchant = sha256(b"merchant").hexdigest()
+    reference = "synthetic-checkout"
+    proof_scope = {**scope, "provider_name":"yookassa", "external_reference":reference}
+    registry.record_payment(**scope, idempotency_key="pay", amount_minor=1000, occurred_at_ms=300,
+        event_metadata={"evidence_ids":("psp-proof",), "recorded_at_ms":400, "provenance":{
+            "authority":"verified_psp", "provider":"yookassa", "external_reference_digest":sha256(reference.encode()).hexdigest(),
+            "merchant_digest":merchant}})
+    assert registry.verified_commercial_payment_proof(**proof_scope) == ("psp-proof",300)
+    assert registry.verified_commercial_payment_proof(**proof_scope,include_known_at=True) == ("psp-proof",300,400)
+    assert registry.verified_commercial_payment_proof(**proof_scope,require_live_merchant=True) is None
+    monkeypatch.setattr("time.time",lambda: .6)
+    registry.record_live_merchant_verification(**scope,external_reference=reference,merchant_digest=merchant,evidence_id="psp-proof")
+    assert registry.verified_commercial_payment_id(**proof_scope,require_live_merchant=True)=="psp-proof"
+    assert registry.verified_commercial_payment_proof(**proof_scope,require_live_merchant=True,include_known_at=True)==("psp-proof",300,600)
+    # Legacy fallback is still legal for default historical readback, not a time-split label.
+    payment=next(row for row in events.events if row["payload"]["fact_type"]=="invoice.payment_recorded")
+    del payment["payload"]["observed_at_ms"]
+    assert registry.verified_commercial_payment_proof(**proof_scope,require_live_merchant=True)==("psp-proof",300)
+    assert registry.verified_commercial_payment_proof(**proof_scope,require_live_merchant=True,include_known_at=True)==("psp-proof",300,None)

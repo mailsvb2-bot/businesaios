@@ -19,6 +19,11 @@ test("owner publication calendar distinguishes unprovisioned accounts and manual
   const registration = page.waitForResponse(r => r.url().includes("/api/public-site/cta/start") && r.request().method() === "POST");
   await page.getByRole("button", { name: /Создать мой ClientPlatform/ }).click();
   const account = await (await registration).json();
+  const salesNav = page.getByRole("link", {name: "Продажи", exact: true});
+  const openPanel = page.getByText("Открыть календарь публикаций", {exact: true});
+  await expect(salesNav.or(openPanel)).toBeVisible();
+  if (await salesNav.isVisible()) await salesNav.click();
+  else await openPanel.click();
   const panel = page.getByRole("region", { name: "Календарь публикаций" });
   await expect(panel.getByText("Календарь доступен после подтверждения прав управления бизнесом.")).toBeVisible();
   expect((await page.request.get("/api/business-workspace/publications")).status()).toBe(401);

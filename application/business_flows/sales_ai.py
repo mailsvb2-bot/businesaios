@@ -9,6 +9,7 @@ from typing import Any
 
 from application.business_flows import sales as sl
 from core.llm.redaction import redact_text
+from shared.env_access import env_str
 
 CANON_SALES_AI = True
 RUSSIAN_PROVIDERS = frozenset({"yandexgpt", "gigachat"})
@@ -31,13 +32,32 @@ SALES_AI_SETTINGS = frozenset({"sales_ai", "sales_ai_mode"})
 
 
 def provider_key():
-    from shared.env_access import env_str
     return env_str("MARKETING_LLM_PROVIDER", env_str("LLM_PROVIDER", "")).strip().casefold()
+
+
+def provider_target(provider: str) -> str:
+    from runtime.llm import marketing_target_fingerprint, resolve_runtime_llm_settings
+
+    if provider not in RUSSIAN_PROVIDERS:
+        return ""
+    try:
+        name, url, _, model, _ = resolve_runtime_llm_settings(provider=provider, read_value=lambda key, default: env_str(key, default))
+        return marketing_target_fingerprint(name, url, model)
+    except (ValueError, RuntimeError):
+        return ""
+
+
+def authorization_serialization(store, tenant_id, *, shared=False):
+    return store.serialized_effect("sales-ai-authorization:" + str(tenant_id), shared=shared)
+
+
+def consent_serialization(store, tenant_id, scope):
+    return store.serialized_effect("sales-ai-consent:" + json.dumps([tenant_id, scope or ""], separators=(",", ":")))
 
 
 def read_snapshot(store, tenant_id, scope):
     from application.business_flows.projection import flow_rows
-    return tuple(_scope([p for _, p in flow_rows(store, tenant_id=tenant_id, event_type=kind, business_id=scope, strict=True)], scope)
+    return tuple(_scope([p for _, p in flow_rows(store, tenant_id=tenant_id, event_type=kind, business_id=scope or None, strict=True)], scope)
                  for kind in ("sales_pipeline@v1", "business_admin@v1"))
 
 
@@ -54,14 +74,26 @@ def scoped_settings(facts: list[dict[str, Any]], business_id: str | None) -> dic
     return dict(consent_history(facts, business_id))
 
 
-def capture_context(facts: list[dict[str, Any]], scope: str | None, provider: str) -> str:
-    """Only consent at inbound authorizes that historical source."""
+def latest_consent_setting(facts, scope, key):
+    return next((p for p in reversed(_scope(facts, scope)) if p.get("step") == "setting_set" and p.get("key") == key), {})
+
+
+def consent_target(facts, scope):
+    setting = latest_consent_setting(facts, scope, "sales_ai")
+    return setting.get("ai_consent_target") if setting.get("ai_consent_epoch") else None
+
+
+def capture_context(facts: list[dict[str, Any]], scope: str | None, provider: str, *, target: str | None = None) -> str:
+    """Only consent for the exact target at inbound authorizes that historical source."""
+    target = provider_target(provider) if target is None else target
+    if not target or target != consent_target(facts, scope):
+        return ""
     history = consent_history(facts, scope)
     try:
         egress_permit(dict(history), provider)
     except PermissionError:
         return ""
-    return hashlib.sha256(json.dumps([scope or "", provider, history], separators=(",", ":")).encode()).hexdigest()
+    return hashlib.sha256(json.dumps([scope or "", provider, target, latest_consent_setting(facts, scope, "sales_ai")["ai_consent_epoch"], history], separators=(",", ":")).encode()).hexdigest()
 
 
 def eligible(lead: sl.Lead) -> bool:
@@ -90,15 +122,10 @@ def latest_customer_evidence(facts: list[dict[str, Any]], lead_id: str, *, captu
     return "", ""
 
 
-def latest_customer_excerpt(facts: list[dict[str, Any]], lead_id: str) -> str:
-    """Never use owner notes, another lead, or a previous opted-out message."""
-    return latest_customer_evidence(facts, lead_id)[0]
-
-
 def review_context(lead: sl.Lead, facts: list[dict[str, Any]], consent_facts: list[dict[str, Any]],
-                   scope: str | None, provider: str) -> str:
+                   scope: str | None, provider: str, *, target: str | None = None) -> str:
     """Bind review to consent history and current lead evidence, including re-enabling consent."""
-    capture = capture_context(consent_facts, scope, provider)
+    capture = capture_context(consent_facts, scope, provider, target=target)
     if not capture or not eligible(lead):
         return ""
     facts = _scope(facts, scope)
@@ -106,7 +133,7 @@ def review_context(lead: sl.Lead, facts: list[dict[str, Any]], consent_facts: li
     transitions = [(p.get("step"), p.get("event"), p.get("dedupe_key")) for p in facts
                    if p.get("lead_id") == lead.lead_id and p.get("step") in
                    ("lead_added", "lead_event", "lead_reopened", "lead_inbound")]
-    material = [scope or "", provider, consent_history(consent_facts, scope), lead.lead_id, lead.stage.value, lead.handoff_open,
+    material = [scope or "", capture, lead.lead_id, lead.stage.value, lead.handoff_open,
                 lead.assignee, lead.customer_id, lead.source, lead.provider_account_id, lead.conversation_ref,
                 text, receipt, transitions]
     return hashlib.sha256(json.dumps(material, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
@@ -134,7 +161,6 @@ def triage_status(lead: sl.Lead, facts: list[dict[str, Any]], consent: list[dict
     if any(p.get("ai_review_token") for p in previous):
         return "черновик уже получен — повтор не запускается"
     return "требуется сверка — повтора нет" if any(p.get("step") == "ai_triage_attempt" for p in previous) else "новое сообщение — ждёт Вашего решения"
-
 
 
 def source_coordinates(store, tenant, scope, customer_id, lead, facts, consent, provider):

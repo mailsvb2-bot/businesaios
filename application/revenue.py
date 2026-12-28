@@ -205,34 +205,10 @@ class RevenueRegistry:
             created_at_ms=when,
             updated_at_ms=when,
         )
-        payload = self._payload(candidate)
-        try:
-            current = self._projector.get(
-                tenant_id=tenant_id,
-                business_id=business_id,
-                revenue_id=revenue_id,
-            )
-        except RevenueNotFound:
-            current = None
-        if current is not None and self._payload(current) != payload:
-            raise ValueError(
-                "revenue already exists with different immutable recognition data"
-            )
-        self._writer.append_initial_or_repair(
-            existing=current is not None,
-            tenant_id=tenant_id,
-            business_id=business_id,
-            entity_id=revenue_id,
-            operation="recognize",
-            idempotency_key=idempotency_key,
-            fact_type=REVENUE_RECOGNIZED,
-            payload=payload,
-            occurred_at_ms=when,
-            event_metadata=event_metadata,
-        )
-        if current is not None:
-            return current
-        return self.get(tenant_id=tenant_id, business_id=business_id, revenue_id=revenue_id)
+        return self._writer.record_initial_entity(read=lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, revenue_id=revenue_id), missing=RevenueNotFound,
+            immutable_payload=self._payload, mismatch="revenue already exists with different immutable recognition data", payload=self._payload(candidate), occurred_at_ms=when,
+            tenant_id=tenant_id, business_id=business_id, entity_id=revenue_id, operation="recognize", idempotency_key=idempotency_key,
+            fact_type=REVENUE_RECOGNIZED, event_metadata=event_metadata)
 
     def reverse(
         self,
@@ -244,37 +220,11 @@ class RevenueRegistry:
         occurred_at_ms: int | None = None,
         event_metadata: dict[str, object] | None = None,
     ) -> Revenue:
-        current = self.get(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            revenue_id=revenue_id,
-        )
-        if current.lifecycle_status is RevenueLifecycleStatus.REVERSED:
-            self._writer.repair_existing(
-                tenant_id=tenant_id,
-                business_id=business_id,
-                entity_id=revenue_id,
-                operation="reverse",
-                idempotency_key=idempotency_key,
-                fact_type=REVENUE_REVERSED,
-                payload={"schema_version": REVENUE_SCHEMA_VERSION},
-                event_metadata=event_metadata,
-            )
-            return current
-        when = max(current.updated_at_ms, self._time(occurred_at_ms))
-        self._writer.append_transition_once(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            entity_id=revenue_id,
-            expected_state_token=self._state_token(current),
-            operation="reverse",
-            idempotency_key=idempotency_key,
-            fact_type=REVENUE_REVERSED,
-            payload={"schema_version": REVENUE_SCHEMA_VERSION},
-            occurred_at_ms=when,
-            event_metadata=event_metadata,
-        )
-        return self.get(tenant_id=tenant_id, business_id=business_id, revenue_id=revenue_id)
+        current = self._projector.get(tenant_id=tenant_id, business_id=business_id, revenue_id=revenue_id)
+        return self._writer.transition_entity(current=current, read=lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, revenue_id=revenue_id),
+            replay=current.lifecycle_status is RevenueLifecycleStatus.REVERSED, transition=lambda: (self._state_token(current), max(current.updated_at_ms, self._time(occurred_at_ms))),
+            tenant_id=tenant_id, business_id=business_id, entity_id=revenue_id, operation="reverse", idempotency_key=idempotency_key,
+            fact_type=REVENUE_REVERSED, payload={"schema_version": REVENUE_SCHEMA_VERSION}, event_metadata=event_metadata)
 
     def get(self, *, tenant_id: str, business_id: str, revenue_id: str) -> Revenue:
         return self._projector.get(

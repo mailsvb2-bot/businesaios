@@ -16,6 +16,7 @@ from interfaces.market_intelligence.beehiiv import BeehiivConnector
 from interfaces.market_intelligence.bigspy import BigspyConnector
 from interfaces.market_intelligence.bing_search import BingSearchConnector
 from interfaces.market_intelligence.capterra import CapterraConnector
+from interfaces.market_intelligence.content_platform_family import TedPublicProcurementConnector
 from interfaces.market_intelligence.convertkit_public import ConvertkitPublicConnector
 from interfaces.market_intelligence.dailymotion import DailymotionConnector
 from interfaces.market_intelligence.duckduckgo_search import DuckduckgoSearchConnector
@@ -89,6 +90,7 @@ _CONNECTOR_SPECS = (
     ('substack_publications', 'substack', 30, 'content_platform', SubstackPublicationsConnector),
     ('notion_public_docs', 'notion', 30, 'content_platform', NotionPublicDocsConnector),
     ('github_open_products', 'github', 30, 'content_platform', GithubOpenProductsConnector),
+    ('ted_public_procurement', 'ted_public_procurement', 30, 'content_platform', TedPublicProcurementConnector),
     ('google_play', 'google', 20, 'app_store', GooglePlayConnector),
     ('app_store', 'apple', 20, 'app_store', AppStoreConnector),
     ('apple_app_store', 'apple_app_store', 20, 'app_store', AppleAppStoreConnector),

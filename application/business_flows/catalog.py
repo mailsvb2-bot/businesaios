@@ -619,7 +619,7 @@ def customer_order_view(commerce, arg, *, tenant_id, business_id, customer_id, s
         items, pages = customer_order_page(purchases, checkout, paid_access, **scope, customer_id=customer_id, page=page, size=size)
     except (ValueError, KeyError, RuntimeError):
         return "Не удалось проверить заказы. Откройте актуальный список или попробуйте позже.", [home]
-    labels = {"draft": "черновик", "issued": "ожидает оплаты", "partially_paid": "частичная оплата требует сверки",
+    labels = {"not_created": "счёт ещё не подготовлен", "draft": "черновик", "issued": "ожидает оплаты", "partially_paid": "частичная оплата требует сверки",
               "paid": "оплата требует проверки", "void": "счёт аннулирован", "credited": "сумма скорректирована; возврат требует сверки", "uncollectible": "оплата недоступна"}
     lines = ["🧾 Мои заказы", "Проверено: " + datetime.now(UTC).strftime("%d.%m.%Y %H:%M UTC")]
     for row in items:

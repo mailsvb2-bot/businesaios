@@ -6,6 +6,8 @@ must be supplied by a server-trusted authority; unknown means no access.
 """
 from __future__ import annotations
 
+import json
+from hashlib import sha256
 from typing import Any
 
 from application.commerce.phase18_commercial_order import (
@@ -15,6 +17,8 @@ from application.commerce.phase18_commercial_order import (
     _required,
     bound_fulfilment_receipt,
     bound_order_invoice,
+    commercial_invoice_snapshot,
+    read_commercial_order,
 )
 
 CANON_PHASE18_PAID_PROGRAM_ACCESS_PROJECTION = True
@@ -48,12 +52,12 @@ def customer_order_page(purchases, checkout, paid_access, *, tenant_id, business
     rows = list(reversed(matches))
     result = []
     for order, link in rows[page*size:(page+1)*size]:
-        invoice = bound_order_invoice(purchases.invoices, order, link)
+        invoice, summary = commercial_invoice_snapshot(purchases.invoices, order, link)
         _, verified, eligible, _, _ = commercial_payment_projection(
             invoices=purchases.invoices, checkouts=checkout, paid_access=paid_access, order=order, invoice=invoice)
         title = link["offering_title"] if order.order_kind == OFFERING_ORDER_KIND else purchases.programs.get(**scope, program_id=link["program_id"])["title"]
-        result.append(dict(title=title, amount_minor=invoice.total_minor, currency=invoice.currency,
-                           invoice_status=invoice.status.value, order_status=order.lifecycle_status.value,
+        result.append(dict(title=title, amount_minor=summary["amount_minor"], currency=summary["currency"],
+                           invoice_status=summary["invoice_status"], order_status=order.lifecycle_status.value,
                            verified=verified, eligible=eligible,
                            **({"checkout_supported": False} if order.order_kind == OFFERING_ORDER_KIND else {})))
     return result, pages
@@ -61,7 +65,8 @@ def customer_order_page(purchases, checkout, paid_access, *, tenant_id, business
 
 def commercial_payment_projection(*, invoices, checkouts, paid_access, order, invoice):
     if order.order_kind == OFFERING_ORDER_KIND:
-        return False, False, False, "offering_payment_and_fulfilment_authority_unconfigured", None
+        reason = "invoice_recovery_required" if invoice is None or invoice.status.value == "draft" else "offering_payment_and_fulfilment_authority_unconfigured"
+        return False, False, False, reason, None
     scope = dict(tenant_id=order.tenant_id, business_id=order.business_id, order_id=order.order_id)
     saved = checkouts._saved(**scope) if checkouts is not None else None
     proof = _checkout_payment_proof(invoices, saved, **scope, invoice_id=invoice.invoice_id,
@@ -79,6 +84,47 @@ def commercial_payment_projection(*, invoices, checkouts, paid_access, order, in
             raise RuntimeError("commercial_order_payment_readiness_scope_mismatch")
         eligible, reason = ready.eligible is True and ready.invoice_paid is True and ready.external_payment_verified is True, ready.reason
     return saved is not None, verified, eligible, reason, proof[1] if proof else None
+
+
+def historical_cost_binding(orders, invoices, programs, event_store, **scope):
+    """Durable classification anchor only, not current PSP-reversal authority."""
+    from application.commerce.phase18_commercial_checkout import read_saved_commercial_checkout
+    order, link = read_commercial_order(orders, **scope)
+    if order.order_kind != _KIND or order.lifecycle_status.value != "fulfilled":
+        return None
+    invoice = bound_order_invoice(invoices, order, link)
+    saved = read_saved_commercial_checkout(event_store, **scope)
+    payment = _checkout_payment_proof(invoices, saved, **scope, invoice_id=invoice.invoice_id,
+        amount_minor=invoice.total_minor, currency=invoice.currency, include_credited=False, require_live_merchant=True)
+    receipt = link.get("fulfilment_evidence") or {}
+    outcome = bound_fulfilment_receipt(programs, receipt, **scope, invoice_id=invoice.invoice_id,
+        customer_id=link["customer_id"], program_id=link["program_id"]) if receipt.get("source") == "program_completion" else None
+    return {**scope, "invoice_id":invoice.invoice_id, "program_id":link["program_id"], "capture_id":payment[0],
+            "fulfilment_id":outcome, "amount_minor":invoice.total_minor, "currency":invoice.currency} if payment and outcome else None
+
+
+def _conversion_export_projection(payload, *, ready, amount_minor, currency, origin):
+    """Prepare internal evidence only; no provider identity or consent can be inferred."""
+    from interfaces.ads.registry import CONNECTORS
+
+    chain = payload["chain"]
+    blockers = [f"missing_{key}" for key in ("interaction", "customer", "conversion", "payment", "outcome") if not chain[key]]
+    if not ready.eligible:
+        blockers.append("payment_not_currently_eligible")
+    if not payload["verified"] and not blockers:
+        blockers.append("outcome_not_verified")
+    def fingerprint(parts):
+        return sha256(json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    key = None if blockers else fingerprint(("fulfilled_purchase_v1", payload["tenant_id"], payload["business_id"], chain["conversion"]))
+    proof = None if key is None else fingerprint((key, chain["customer"], chain["interaction"], chain["payment"], chain["outcome"], origin["observed_at_ms"], amount_minor, currency))
+    return {"status": "blocked", "sent": False, "missing": ["verified_provider_click_identity", "conversion_export_consent", "configured_conversion_export_destination"],
+            "first_party_candidate": {"status": "blocked" if blockers else "verified_first_party", "kind": "fulfilled_purchase_v1",
+                                      "dedup_key": key, "evidence_fingerprint": proof, "blockers": blockers},
+            "consent": {"purpose": "advertising_conversion_export", "status": "authority_unavailable"},
+            "provider_identity": {"status": "unverified"},
+            "destination": {"status": "transport_contract_unavailable", "account_scope_verified": False,
+                            "provider_contracts": [{"provider": name, "connector_status": row["status"], "conversion_export_supported": False}
+                                                   for name, row in sorted(CONNECTORS.items())]}}
 
 
 class CanonicalPaidProgramAccess:
@@ -145,8 +191,8 @@ class CanonicalPaidProgramAccess:
                     "currency": link["currency"], "verified_capture_minor": link["amount_minor"] if payment else None,
                     "current_eligible_minor": link["amount_minor"] if payment and ready.eligible else None,
                     "readiness_reason": ready.reason, "verified_acquisition_cost_minor": None, "profit_minor": None},
-                "conversion_export": {"status": "blocked", "sent": False, "missing": [
-                    "verified_provider_click_identity", "conversion_export_consent", "configured_conversion_export_destination"]},
+                "conversion_export": _conversion_export_projection(result["payload"], ready=ready,
+                    amount_minor=link["amount_minor"], currency=link["currency"], origin=origin),
                 "learning_eligible": False, "learning_blockers": [*result["payload"]["missing_chain"], "canonical_reward_binding_unavailable"]}}
 
     def _eligible_orders(self, *, tenant_id: str, business_id: str, program_id: str,

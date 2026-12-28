@@ -25,7 +25,7 @@ from application.business_flows import admin as ad
 from application.business_flows import followup_execution
 from application.business_flows import sales as sl
 from application.business_flows import sales_ai as sa
-from application.business_flows.sales_ai_execution import draft_reply, draft_source_web
+from application.business_flows.sales_ai_execution import draft_reply, draft_source_web, record_consent_setting
 from application.organization.registry import active_businesses
 from core.admin import roles_read_model as rr
 from core.telemetry.trace_utils import now_ms as _now_ms
@@ -160,20 +160,8 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     done = partial(catalog_ops.booking_reply, partial(_flow_send, "bookings@v1", body, effects, env), body, effects, env, event_store)
 
     if op in catalog_ops.PROMO_OPS | catalog_ops.CHANNEL_OPS | catalog_ops.PANEL_OPS | catalog_ops.EVENT_OPS:
-        try:
-            if op in catalog_ops.PROMO_OPS:
-                return catalog_ops._promotions(done, bk, op, arg, now, slots, facts, user_id=customer_id, tenant_id=tenant_id, event_store=event_store, tz=tz, business_id=str(body.get("business_id") or "") or None)
-            if op in catalog_ops.CHANNEL_OPS:
-                return catalog_ops._event_channels(done, bk, op, arg, now, deliverable, facts,
-                    user_id=customer_id, platform=str(body.get("platform") or channel), tz=tz)
-            if op in catalog_ops.PANEL_OPS:
-                return catalog_ops._panels( lambda text, _ch: done(text), bk, op, arg, now, slots, facts, tenant_id=tenant_id, event_store=event_store, business_id=str(body.get("business_id") or ""), tz=tz,
-                )
-            return catalog_ops._events(done, partial(_participant_send, body, effects, env),
-                bk, op, arg, now, slots, tz=tz)
-        except ValueError as exc:
-            marker = "📣" if op in catalog_ops.PROMO_OPS else "🔗" if op in catalog_ops.CHANNEL_OPS else "📅"
-            return done(f"{marker} Не получилось: {bk.booking_error(exc, owner=op in catalog_ops.EVENT_OPS)}")
+        return catalog_ops.dispatch_booking_domain(done, partial(_participant_send, body, effects, env), bk, op, arg, now, slots, deliverable, facts,
+            user_id=customer_id, tenant_id=tenant_id, event_store=event_store, tz=tz, channel=channel, body=body)
     from core.ux.unified_messenger_menu import customer_booking_home, customer_booking_menu
     menu = customer_booking_menu()
     ref = partial(bk.selection_ref, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""), customer_id=customer_id)
@@ -439,9 +427,10 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
     body = require_mapping(payload or {})
     tenant_id = required_str(body, "tenant_id")
     op, arg = str(body.get("op") or "summary"), str(body.get("arg") or "").strip()
+    if op == "order_cost_statement":
+        return catalog_ops.order_cost_statement(body,env,event_store,organization_idempotency_path)
     if op.startswith("post_") and body.get("channel")=="web":
-        from runtime.handler_impl.domains.business_catalog_ops import owner_web_publication
-        return owner_web_publication(body,effects,env,event_store,now_ms or _now_ms())
+        return catalog_ops.owner_web_publication(body,effects,env,event_store,now_ms or _now_ms())
     if op == "account_review":
         text, ok = admin_ops.native_account_review(event_store, tenant_id=tenant_id, actor_id=required_str(body, "user_id"), arg=arg,
                                                bound_business_id=current_execution_business_id())
@@ -532,9 +521,9 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
                 if key in sa.SALES_AI_SETTINGS and "=" in arg:
                     if scope is None:
                         return done("Выберите доступный бизнес через /sales_business.")
-                    ch = ad.set_setting(st, arg)
-                    ch["value"] = sa.normalize_setting(ch["key"], ch["value"])
-                    return done(f"⚙️ {ch['key']} = {ch['value']}", {**ch, **({"business_id": scope} if scope else {})})
+                    return record_consent_setting(done, ad.set_setting(st, arg), event_store=event_store, tenant_id=tenant_id,
+                        scope=scope, decision_id=env.decision.decision_id, authorized=lambda: _sales_ai_scope(body, event_store, tenant_id) == scope,
+                        record=lambda change, readback: _record_owner_fact(body, effects, env, "business_admin@v1", change, readback))
             if projection.bookings_business_scope_required() and ("=" not in arg or arg.partition("=")[0].strip().casefold() == "offer_url"):
                 if gate := _booking_gate(body, effects, env, event_store, op):
                     return gate
@@ -579,7 +568,9 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
             ch, prior = ad.record_payment(st, arg)
             if ch is None:
                 return done(f"💳 Платёж {prior.reference} уже записан ({ad.money(prior.amount_minor, prior.currency)})")
-            ch.update(admin_ops.catalog_payment_identity(admin_facts, ch["offering"], scope=scope))
+            from application.business_flows import catalog
+
+            ch.update(catalog.offering_identity(catalog.replay(admin_facts), ch["offering"]) if scope else {})
             text = f"💳 Платёж {ch['reference']}: {ad.money(ch['amount_minor'], ch['currency'])} — {ch['offering']}"
             return done(text, ch)
         if op == "refund":

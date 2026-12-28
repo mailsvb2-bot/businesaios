@@ -42,35 +42,13 @@ class ArtifactRegistry:
             "content_sha256": candidate.content_sha256,
             "media_type": candidate.media_type,
         }
-        try:
-            current = self._projector.get(
-                tenant_id=tenant_id, business_id=business_id, artifact_id=artifact_id
-            )
-        except LookupError:
-            current = None
-        if current is not None and (
-            current.artifact_kind != candidate.artifact_kind
-            or current.storage_ref != candidate.storage_ref
-            or current.content_sha256 != candidate.content_sha256
-            or current.media_type != candidate.media_type
-        ):
-            raise ValueError("artifact already exists with different immutable metadata")
-        self._writer.append_initial_or_repair(
-            existing=current is not None, missing_repair_error=ValueError('artifact already exists and create idempotency key does not match'),
-            tenant_id=tenant_id,
-            business_id=business_id,
-            entity_id=artifact_id,
-            operation="create",
-            idempotency_key=idempotency_key,
-            fact_type=ARTIFACT_CREATED,
-            payload=payload,
-            occurred_at_ms=when,
-            event_metadata=event_metadata,
-        )
-        if current is not None:
-            return current
-        return self._projector.get(
-            tenant_id=tenant_id, business_id=business_id, artifact_id=artifact_id
+        read = lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, artifact_id=artifact_id)
+        return self._writer.record_initial_entity(
+            read=read, missing=LookupError, immutable_payload=lambda current: {key: getattr(current, key) for key in payload},
+            mismatch="artifact already exists with different immutable metadata", payload=payload, occurred_at_ms=when,
+            missing_repair_error=ValueError("artifact already exists and create idempotency key does not match"),
+            tenant_id=tenant_id, business_id=business_id, entity_id=artifact_id, operation="create",
+            idempotency_key=idempotency_key, fact_type=ARTIFACT_CREATED, event_metadata=event_metadata,
         )
 
     def archive(
@@ -78,38 +56,14 @@ class ArtifactRegistry:
         occurred_at_ms: int | None = None,
         event_metadata: dict[str, object] | None = None,
     ) -> Artifact:
-        current = self._projector.get(
-            tenant_id=tenant_id, business_id=business_id, artifact_id=artifact_id
-        )
-        if current.status is ArtifactStatus.ARCHIVED:
-            repaired = self._writer.repair_existing(
-                tenant_id=tenant_id,
-                business_id=business_id,
-                entity_id=artifact_id,
-                operation="archive",
-                idempotency_key=idempotency_key,
-                fact_type=ARTIFACT_ARCHIVED,
-                payload={},
-                event_metadata=event_metadata,
-            )
-            if not repaired:
-                raise ValueError("artifact already archived with another idempotency key")
-            return current
-        when = max(current.updated_at_ms, self._time(occurred_at_ms))
-        self._writer.append_transition_once(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            entity_id=artifact_id,
-            expected_state_token=f"{current.status.value}:{current.updated_at_ms}",
-            operation="archive",
-            idempotency_key=idempotency_key,
-            fact_type=ARTIFACT_ARCHIVED,
-            payload={},
-            occurred_at_ms=when,
-            event_metadata=event_metadata,
-        )
-        return self._projector.get(
-            tenant_id=tenant_id, business_id=business_id, artifact_id=artifact_id
+        read = lambda: self._projector.get(tenant_id=tenant_id, business_id=business_id, artifact_id=artifact_id)
+        current = read()
+        return self._writer.transition_entity(
+            current=current, read=read, replay=current.status is ArtifactStatus.ARCHIVED,
+            transition=lambda: (f"{current.status.value}:{current.updated_at_ms}", max(current.updated_at_ms, self._time(occurred_at_ms))),
+            missing_repair_error=ValueError("artifact already archived with another idempotency key"),
+            tenant_id=tenant_id, business_id=business_id, entity_id=artifact_id, operation="archive",
+            idempotency_key=idempotency_key, fact_type=ARTIFACT_ARCHIVED, payload={}, event_metadata=event_metadata,
         )
 
     def get(self, *, tenant_id: str, business_id: str, artifact_id: str) -> Artifact:

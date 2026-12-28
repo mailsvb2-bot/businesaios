@@ -12,6 +12,7 @@ from core.safety.controls.action_budget.models import (
     is_routine_reply,
     telegram_action_fingerprint,
     verified_inbound_reply_scope,
+    verified_native_inbound_coordinates,
     verified_primary_telegram_actor,
     verified_telegram_idempotency_key,
 )
@@ -65,6 +66,7 @@ __all__ = [
     "free_budget_class",
     "is_routine_reply",
     "verified_inbound_reply_scope",
+    "verified_native_inbound_coordinates",
     "verified_primary_telegram_actor",
     "telegram_action_fingerprint",
     "verified_telegram_idempotency_key",

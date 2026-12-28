@@ -10,17 +10,21 @@ from application.business_flows import admin as ad
 from application.business_flows import bookings as bk
 from application.business_flows import catalog as cg
 from application.business_flows import event_channels as ec
+from application.business_flows import event_landing as el
 from application.business_flows import event_notifications as en
 from application.business_flows import event_schedule_edit as ese
-from application.business_flows import native_channels as nc
+from application.business_flows import event_series as es
 from application.business_flows import owner_panels as op_
 from application.business_flows import projection
 from application.business_flows import promotions as pm
 from application.business_flows import sales as sl
 from application.business_flows import sales_ai as sa
+from application.business_flows import visual_creatives as vc
 from application.business_flows.cockpit import markup
 from application.organization.registry import OrganizationRegistry, active_businesses, business_organization
 from reliability.idempotency_store import JsonlIdempotencyStore
+from runtime.handler_impl.domains.business_promotion_ops import PROMO_OPS as PROMO_OPS
+from runtime.handler_impl.domains.business_promotion_ops import _promotions as _promotions
 from runtime.messaging_policy_alert_subscriptions.settings_key import SETTING_KEY
 from runtime.messaging_policy_alert_subscriptions.settings_value_builder import canonical_alert_subscriptions_value
 from runtime.platform.config.env_flags import env_str
@@ -133,6 +137,23 @@ def _program_completion_registry(*, event_store, idempotency_path, commerce=Fals
         customers = CustomerRegistry(event_store=event_store, idempotency_store=claims, pii_vault=build_default_secret_vault())
         return build_canonical_program_commerce(event_store=event_store, idempotency_store=claims, canonical_customers=customers)
     return ProgramPublicationRegistry(event_store=event_store, idempotency_store=claims)
+
+
+def order_cost_statement(body,env,store,idempotency_path):
+    from application.decisioning.authenticated_command import authorize_authenticated_command
+    from application.expense import ExpenseRegistry
+    from contracts.action_budget import owner_cost_coordinates
+    from runtime.executor_api_support import read_historical_order_cost_binding
+    decision=env.decision
+    req=owner_cost_coordinates(decision.action,decision.payload)
+    if req is None or not idempotency_path or not authorize_authenticated_command(decision,event_store=store) or any(body.get(k)!=decision.payload.get(k) for k in ("tenant_id","business_id","actor_id","user_id","arg")):
+        return {"ok":False,"status":"blocked","reason":"cost_owner_required"}
+    try:
+        binding=read_historical_order_cost_binding(store,tenant_id=body["tenant_id"],business_id=body["business_id"],order_id=req["order_id"])
+        if binding is None: raise ValueError("cost_order_evidence_missing")
+        receipt=ExpenseRegistry(event_store=store,idempotency_store=JsonlIdempotencyStore(idempotency_path)).confirm_order_costs(binding=binding,request=req,actor=body["actor_id"],decision_id=decision.decision_id,when=int(decision.issued_at_ms))
+        return {"ok":True,"status":"ok","cost_statement_id":receipt,"financial_write_authorized":False}
+    except (LookupError,ValueError,TypeError,RuntimeError): return {"ok":False,"status":"blocked","reason":"cost_statement_rejected"}
 
 
 def _program_lesson_complete(body, env, *, event_store, idempotency_path, arg):
@@ -266,72 +287,24 @@ def _sales_inbound(done, body, env, *, tenant_id, event_store, effects):
             payload={**fact, "tenant_id": tenant_id, "business_id": scope, "user_id": user_id})
     return done(reply, fact)
 
-PROMO_OPS = frozenset({"promote", "promotions", "promo_open", "promo_book"})
-
-def _destination(camp, *, tenant_id, event_store, business_id=None):
-    """Acquisition destination for a campaign over the replayed bot + native channel connections."""
-    from application.business_flows import bot_provisioning as botprov
-
-    bots = list(botprov.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="bot_provisioning@v1", business_id=business_id)).values())
-    conns = nc.messenger_connections(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=business_id))
-    return pm.acquisition_destination(camp, base_url=env_str("PUBLIC_BASE_URL", ""), bots=bots, connections=conns)
-
-
-def _promotions(done, bk, op, arg, now, slots, facts, *, user_id, tenant_id, event_store, tz, business_id=None):
-    """Slot promotions (donor ``promotions``): owner creates/refreshes, customer opens/books with attribution."""
-    import secrets
-
-    camps = pm.replay(facts)
-    c = cg.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=business_id))
-
-    def line(slot_id: str) -> str:
-        return bk.fmt(slots[slot_id], tz) if slot_id in slots else "слот удалён"
-
-    if op == "promotions":
-        return done(pm.stats_text(camps, line), None)
-    if op == "promote":
-        n, _, channel = arg.partition(" ")
-        opens = bk.upcoming(slots, now_ms=now, status="open")
-        if not n.isdigit() and opens:  # donor prepare_nearest_acquisition_destination: no N -> nearest open slot
-            n, channel = str(opens.index(pm.nearest_open_slot(opens)) + 1), arg.strip()
-        if not n.isdigit() or not 0 < int(n) <= len(opens):
-            raise ValueError("/promote [N] [канал] — N из /slots; без N — ближайшее свободное время")
-        slot = opens[int(n) - 1]
-        oid = next((f.get("offering_id") for f in facts
-                    if f.get("step") == "slot_opened" and f.get("slot_id") == slot.slot_id), None)
-        selection, off = pm.scope_for_slot(c, tenant_id, business_id, oid)
-        brief = pm.Brief(c.activity[:80], c.activity, off.title if off else slot.title,
-                         off.description if off else "", bk.fmt(slot, tz), slot.duration_min)
-        ch = pm.save(camps, slot_id=slot.slot_id, channel=channel or "telegram", brief=brief, new_token=secrets.token_urlsafe(12), commercial_scope=selection)
-        if off:
-            ch.update(offering_id=off.offering_id, direction_id=off.direction_id)
-        camp = pm.replay([ch])[ch["promotion_id"]]
-        links = pm.destination_lines(_destination(camp, tenant_id=tenant_id, event_store=event_store, business_id=business_id))
-        return done(
-            f"📣 Кампания [{camp.channel}] готова. Ссылка: /start {pm.PREFIX}{camp.token}\n"
-            + "".join(x + "\n" for x in links)
-            + "\n"
-            + pm.card(camp, line(slot.slot_id)),
-            ch,
-        )
-    token = pm.parse_start_payload(arg) or arg
-    camp = pm.by_token(camps, token)
-    slot = slots.get(camp.slot_id)
-    pm.validate_campaign_scope(c, camp, tenant_id, business_id)
-    if op == "promo_open":
-        return done(pm.card(camp, line(camp.slot_id)), pm.opened_fact(camp, user_id))
-    if slot is None or slot.status != "open" or slot.starts_at_ms <= now:
-        raise ValueError("это время уже недоступно, смотрите /slots")
-    ch = {
-        **bk.book(slots, slot, customer_id=user_id, now_ms=now),
-        "promotion_id": camp.campaign_id,
-        "source_token": camp.token,
-        **pm.scope_fact(camp.commercial_scope),
-    }
-    return done(f"✅ Вы записаны: {line(slot.slot_id)}", ch)
-
-
 EVENT_OPS = frozenset({"add_sessions", "edit_slot", "event_schedule", "reschedule_slot", "schedule"})
+
+
+def dispatch_booking_domain(done, push, bk, op, arg, now, slots, deliverable, facts, *, user_id, tenant_id, event_store, tz, channel, body):
+    try:
+        if op in PROMO_OPS:
+            return _promotions(done, bk, op, arg, now, slots, facts, user_id=user_id, tenant_id=tenant_id, event_store=event_store, tz=tz, business_id=str(body.get("business_id") or "") or None, body=body)
+        if op in CHANNEL_OPS:
+            return _event_channels(done, bk, op, arg, now, deliverable, facts,
+                user_id=user_id, platform=str(body.get("platform") or channel), tz=tz)
+        if op in PANEL_OPS:
+            return _panels( lambda text, _ch: done(text), bk, op, arg, now, slots, facts, tenant_id=tenant_id, event_store=event_store, business_id=str(body.get("business_id") or ""), tz=tz,
+            )
+        return _events(done, push,
+            bk, op, arg, now, slots, tz=tz)
+    except ValueError as exc:
+        marker = "📣" if op in PROMO_OPS else "🔗" if op in CHANNEL_OPS else "📅"
+        return done(f"{marker} Не получилось: {bk.booking_error(exc, owner=op in EVENT_OPS)}")
 
 
 def _events(done, push, bk, op, arg, now, slots, *, tz):
@@ -391,7 +364,6 @@ PANEL_OPS = frozenset({"announce", "event_promo", "attention", "ad_channels", "a
 
 
 def _owner_journey(bk, slots, *, tenant_id, event_store, business_id="", now):
-    from application.business_flows import event_series as es
     from application.business_flows.retention import confirmed_return_customers
 
     def rows(t):
@@ -573,24 +545,18 @@ def reconcile_native_reminders(body, effects, env, slots, facts, now, customer_i
     grouped = {}
     recovered = []
     for slot, minutes, _ in bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts)):
-        route = bk.booking_native_route(slot.customer_id)
-        if not route or (customer_id is not None and slot.customer_id != customer_id):
+        job = bk.native_reminder_job(slot, minutes, tenant, business)
+        if job is None or (customer_id is not None and slot.customer_id != customer_id):
             continue
-        channel, account, recipient = route
-        provider = channel + "_messaging"
-        context = dict(slot_id=slot.slot_id, customer_id=slot.customer_id, revision=slot.revision, minutes=minutes, recipient=recipient)
-        job_id = f"provider-sync-{provider}-{bk.booking_message_identity(tenant, business, provider, account, context)[:32]}"
+        provider, job_id, context = job
         grouped.setdefault(provider, {})[job_id] = context
     history = ProviderSyncHistory() if grouped else None
     for provider, pending in grouped.items():
         rows = history.find_for_queue_jobs(tenant_id=tenant, business_id=business, provider_key=provider, queue_job_ids=tuple(pending))
         for job_id, context in pending.items():
             row = rows.get(job_id, {})
-            parsed = row.get("parsed_response")
-            ref = str(parsed.get("resource_id") or "").strip() if isinstance(parsed, dict) else ""
-            if not (row.get("queue_job_id") == job_id and row.get("tenant_id") == tenant and row.get("business_id") == business
-                    and row.get("provider_key") == provider and row.get("operation") == "message_send" and row.get("mode") == "live"
-                    and row.get("status") == "live_executed" and row.get("accepted") is True and ref and ref != job_id):
+            ref = bk.accepted_reminder_receipt(row, tenant_id=tenant, business_id=business, provider=provider, job_id=job_id)
+            if ref is None:
                 continue
             fact = {**context, "step": "reminder_sent", "tenant_id": tenant, "business_id": business,
                     "provider_receipt_ref": ref, "receipt_state": "provider_accepted"}
@@ -695,8 +661,6 @@ def _revenue_text(op, arg, now, timed, *, tenant_id, business_id):
 
 def _visual(body, effects, env, facts, arg, done, *, now_ms: int = 0, event_store=None):
     """/visual Название [| стиль [| формат]] or /visual Название | style x: YandexART via executor."""
-    from application.business_flows import event_landing as el
-    from application.business_flows import visual_creatives as vc
 
     title, cmd, val = vc.parse_command(arg)
     st = vc.replay(facts("event_series@v1"))
@@ -759,8 +723,6 @@ _ad_media.register_media_provider("yandexart", _yandexart_media_adapter)
 
 def _visual_publish(body, facts, arg, done):
     """Separate explicit owner confirmation, never a side effect of generation."""
-    from application.business_flows import event_series as es
-    from application.business_flows import visual_creatives as vc
 
     if not _ad_media.media_gen_enabled(_ad_media.media_gen_operator_env(env_str)):
         return done("🔒 Публикация сгенерированных изображений выключена оператором.")
@@ -941,7 +903,6 @@ def notification_preferences(*, settings_gateway, tenant_id: str, user_id: str, 
 
 def _landing(body, effects, env, facts, slots, arg, done, *, tz):
     """/landing Название [| раздел | текст | theme x | publish | reset | ai] over event_series@v1 facts."""
-    from application.business_flows import event_landing as el
 
     parts = [x.strip() for x in arg.split("|")]
     title, cmd = parts[0], (parts[1].casefold() if len(parts) > 1 else "")

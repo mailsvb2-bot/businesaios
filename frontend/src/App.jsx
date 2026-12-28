@@ -11,6 +11,7 @@ import { OwnerControlWorkspace } from "./OwnerControlWorkspace.jsx";
 import { SupportCasesWorkspace } from "./SupportCasesWorkspace.jsx";
 import { ProgramPublicationWorkspace, PROVIDER_FOR_CHANNEL } from "./ProgramPublicationWorkspace.jsx";
 import { CommercialSalesWorkspace } from "./CommercialSalesWorkspace.jsx";
+import { DeferredWorkspacePanel, useDeferredWorkspaceGeneration } from "./DeferredWorkspacePanel.jsx";
 import { createInitialOwnerRead, settleOwnerBootstrapReads, createOwnerReadGeneration, responseMatchesOwnerScope } from "./initialOwnerReads.js";
 import { DiscoverBuildMeasurePanel } from "./DiscoverBuildMeasurePanel.jsx";
 import { openNextStepWorkflow } from "./intelligenceNextSteps.js";
@@ -392,6 +393,17 @@ function evidenceTimeLabel(row) {
   return Number.isNaN(timestamp.getTime()) ? "Время не указано" : timestamp.toLocaleString("ru-RU");
 }
 
+// Both the Action Center and a signed draft handoff use the same readiness rule.
+function operationProvidersFor(catalog) {
+  return catalog.filter((row) => row.write_supported).map((row) => {
+    const required = Array.isArray(row.transport_binding?.live_required_secrets) ? row.transport_binding.live_required_secrets : [];
+    const bound = new Set(Array.isArray(row.bound_secret_fields) ? row.bound_secret_fields : []);
+    const missing = required.filter((name) => !bound.has(name));
+    const canRequest = Boolean(row.connected && row.write_supported && row.approval_required === true && missing.length === 0);
+    return { ...row, can_request_write: canRequest, missing_live_credentials: missing, status: canRequest ? "ready_for_approval" : !row.connected ? "connect_provider_first" : missing.length ? "live_credentials_missing" : row.approval_required !== true ? "approval_not_required" : "write_not_ready" };
+  });
+}
+
 function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwitchBusiness, onBusinessRenamed }) {
   const profile = data.business_profile || {};
   const [businessName, setBusinessName] = useState(profile.name || "");
@@ -447,6 +459,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const [integrationStatuses, setIntegrationStatuses] = useState([]);
   const [webChatDelivery, setWebChatDelivery] = useState(null);
   const [catalog, setCatalog] = useState([]);
+  const catalogReadRef = useRef(null);
   const [capabilities, setCapabilities] = useState([]);
   const [recipientChecklist, setRecipientChecklist] = useState([]);
   const [activeKey, setActiveKey] = useState("");
@@ -475,6 +488,8 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const [operationDraftKey, setOperationDraftKey] = useState(() => crypto.randomUUID());
   const [operationOrigin, setOperationOrigin] = useState(null);
   const [pendingProgramLesson, setPendingProgramLesson] = useState(null);
+  const operationHandoffGuard = useRef(null);
+  operationHandoffGuard.current = { draftKey: operationDraftKey, queueStale: operationQueueStale, protectedLesson: pendingProgramLesson, busy: operationBusy };
   const [programApprovalIds, setProgramApprovalIds] = useState({});
   const [customers, setCustomers] = useState([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState("");
@@ -486,6 +501,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const [customerDetailBusy, setCustomerDetailBusy] = useState(false);
   const customerBusy = customerListBusy || customerDetailBusy;
   const customerScope = useMemo(() => ({}), [apiKey, data.tenant_id, data.business_id, customersUrl]);
+  const panelScope = useDeferredWorkspaceGeneration(customerScope);
   const customerScopeRef = useRef(customerScope);
   const beginOwnerRead = useMemo(() => createOwnerReadGeneration(() => customerScopeRef.current === customerScope), [customerScope]);
   const verifyOwnerRead = (payload, requireDeclared = true) => { if (!responseMatchesOwnerScope(payload, data.tenant_id, data.business_id, requireDeclared)) throw Error("owner_read_scope_mismatch"); };
@@ -509,25 +525,30 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const markOperationStale = (recovery) => { setOperationRecovery(recovery); setOperationQueueStale(true); };
   const clearOperationStale = () => { setOperationRecovery(null); setOperationQueueStale(false); };
 
-  const refreshCatalog = async (active = null) => {
-    if (!apiKey) return [];
+  const refreshCatalog = (active = null) => {
+    if (!apiKey) return Promise.resolve([]);
     const current = beginOwnerRead("catalog", active || undefined);
-    const payload = await getJson(workspaceUrl, authHeaders);
-    if (!current()) { if (active) return []; throw Error("owner_read_superseded"); }
-    verifyOwnerRead(payload);
-    const rows = Array.isArray(payload.providers) ? payload.providers : [];
-    setCatalog(rows);
-    setWebChatDelivery(payload.web_chat_delivery && typeof payload.web_chat_delivery === "object" ? payload.web_chat_delivery : null);
-    setRecipientChecklist(Array.isArray(payload.webhook_recipient_checklist) ? payload.webhook_recipient_checklist : []);
-    setIntegrationStatuses(UNIFIED_INTEGRATION_STATUS && Array.isArray(payload.integration_statuses) ? payload.integration_statuses : []);
-    setCapabilities(Array.isArray(payload.capabilities) ? payload.capabilities : []);
-    setActiveKey((current) => {
-      if (current && rows.some((row) => row.provider_key === current)) return current;
-      return rows.find((row) => selectedKeys.has(row.provider_key) && row.customer_selectable)?.provider_key
-        || rows.find((row) => row.customer_selectable)?.provider_key
-        || "";
-    });
-    return rows;
+    const read = { scope: customerScope };
+    read.promise = (async () => {
+      const payload = await getJson(workspaceUrl, authHeaders);
+      if (!current()) { if (active) return []; throw Error("owner_read_superseded"); }
+      verifyOwnerRead(payload);
+      const rows = Array.isArray(payload.providers) ? payload.providers : [];
+      setCatalog(rows);
+      setWebChatDelivery(payload.web_chat_delivery && typeof payload.web_chat_delivery === "object" ? payload.web_chat_delivery : null);
+      setRecipientChecklist(Array.isArray(payload.webhook_recipient_checklist) ? payload.webhook_recipient_checklist : []);
+      setIntegrationStatuses(UNIFIED_INTEGRATION_STATUS && Array.isArray(payload.integration_statuses) ? payload.integration_statuses : []);
+      setCapabilities(Array.isArray(payload.capabilities) ? payload.capabilities : []);
+      setActiveKey((current) => {
+        if (current && rows.some((row) => row.provider_key === current)) return current;
+        return rows.find((row) => selectedKeys.has(row.provider_key) && row.customer_selectable)?.provider_key
+          || rows.find((row) => row.customer_selectable)?.provider_key
+          || "";
+      });
+      return rows;
+    })();
+    catalogReadRef.current = read;
+    return read.promise;
   };
 
   const refreshOperations = async (approvalId = "", active = null) => {
@@ -737,15 +758,9 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const hubspotCanRefreshSales = Boolean(hubspotProvider?.connected && hubspotReadOperations.has("contact_sync") && hubspotReadOperations.has("deal_sync"));
   const hubspotRecentReads = hubspotHistory.filter((row) => ["contact_sync", "deal_sync"].includes(String(row?.operation || ""))).slice(0, 4);
 
-  const operationProviders = catalog.filter((row) => row.write_supported).map((row) => {
-    const required = Array.isArray(row.transport_binding?.live_required_secrets) ? row.transport_binding.live_required_secrets : [];
-    const bound = new Set(Array.isArray(row.bound_secret_fields) ? row.bound_secret_fields : []);
-    const missing = required.filter((name) => !bound.has(name));
-    const canRequest = Boolean(row.connected && row.write_supported && row.approval_required === true && missing.length === 0);
-    return { ...row, can_request_write: canRequest, missing_live_credentials: missing, status: canRequest ? "ready_for_approval" : !row.connected ? "connect_provider_first" : missing.length ? "live_credentials_missing" : row.approval_required !== true ? "approval_not_required" : "write_not_ready" };
-  });
+  const operationProviders = operationProvidersFor(catalog);
   const readyOperationProviders = operationProviders.filter((row) => row.can_request_write);
-  const activeOperationProvider = readyOperationProviders.find((row) => row.provider_key === operationProviderKey) || readyOperationProviders[0] || null;
+  const activeOperationProvider = operationProviderKey ? readyOperationProviders.find((row) => row.provider_key === operationProviderKey) || null : operationOrigin ? null : readyOperationProviders[0] || null;
   const operationRecipientCopy = recipientFieldCopy(activeOperationProvider?.provider_key);
   const pendingApprovals = Array.isArray(operations.approvals) ? operations.approvals : [];
   const serverResumeCandidates = Array.isArray(operations.resumeCandidates) ? operations.resumeCandidates : [];
@@ -790,6 +805,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     }
     setOperationProviderKey(provider.provider_key);
     setOperationRecipient(String(identity.external_subject || ""));
+    setOperationWhatsappOptIn(false); setOperationWhatsappWindow(false);
     setOperationSubject("");
     setOperationDraftKey(crypto.randomUUID());
     setOperationError("");
@@ -1308,25 +1324,47 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
 
   const prepareDecisionAction = useCallback(async (goalResult) => {
     if (!apiKey) throw new Error("owner_session_required");
-    if (operationQueueStale || pendingProgramLesson) throw new Error("action_queue_stale_or_protected_lesson");
+    const guard = operationHandoffGuard.current;
+    if (guard.queueStale || guard.protectedLesson || guard.busy) throw new Error("action_queue_stale_or_protected_lesson");
     const step = Array.isArray(goalResult?.steps) ? goalResult.steps[0] : null;
     if (!goalResult?.run_id || !step?.decision_id || !step?.action_id) throw new Error("decision_draft_identity_missing");
+    const current = beginOwnerRead("decision-draft");
+    const stillCurrent = () => {
+      const now = operationHandoffGuard.current;
+      return current() && now.draftKey === guard.draftKey && !now.queueStale && !now.protectedLesson && !now.busy;
+    };
     const draft = await postJson(decisionDraftUrl, { run_id: goalResult.run_id, decision_id: step.decision_id, action_id: step.action_id }, authHeaders);
-    const suggestedProvider = readyOperationProviders.find((row) => row.provider_key === draft.suggested_provider_key) || null;
-    const customerMatches = (selectedCustomer?.identities || []).map((identity) => ({ identity, provider: readyIdentityProvider(identity) })).filter((item) => item.provider);
-    const customerMatch = customerMatches.length === 1 ? customerMatches[0] : null;
-    const provider = suggestedProvider || customerMatch?.provider || readyOperationProviders[0] || null;
-    const recipient = suggestedProvider && draft.recipient ? String(draft.recipient) : String(customerMatch?.identity?.external_subject || "");
-    setOperationProviderKey(provider?.provider_key || "");
+    if (!stillCurrent()) throw new Error("decision_draft_superseded");
+    if (draft?.source !== "decision_core_ledger" || draft.run_id !== goalResult.run_id ||
+        draft.decision_id !== step.decision_id || draft.action_id !== step.action_id || draft.execution_allowed !== false) {
+      throw new Error("decision_draft_identity_mismatch");
+    }
+    let suggestedProvider = null;
+    if (draft.suggested_provider_key) {
+      // The signed origin can arrive before initial discovery. Reuse the
+      // validated current owner catalog request, not the render-time closure.
+      if (catalogReadRef.current?.scope !== customerScope) void refreshCatalog();
+      const read = catalogReadRef.current;
+      try {
+        const rows = await read.promise;
+        if (catalogReadRef.current === read && read.scope === customerScope && stillCurrent()) {
+          suggestedProvider = operationProvidersFor(rows).find(row => row.can_request_write && row.provider_key === draft.suggested_provider_key) || null;
+        }
+      } catch { /* Missing/unverified catalog never supplies a recipient. */ }
+    }
+    if (!stillCurrent()) throw new Error("decision_draft_superseded");
+    const recipient = suggestedProvider && typeof draft.recipient === "string" ? draft.recipient : "";
+    setOperationProviderKey(suggestedProvider?.provider_key || "");
     setOperationRecipient(recipient);
-    setOperationSubject(provider?.provider_key === "email_connector" ? String(draft.subject || "") : "");
+    setOperationWhatsappOptIn(false); setOperationWhatsappWindow(false);
+    setOperationSubject(suggestedProvider?.provider_key === "email_connector" ? String(draft.subject || "") : "");
     setOperationText(String(draft.text || ""));
     setOperationOrigin(draft);
     setOperationDraftKey(crypto.randomUUID());
     setOperationError(recipient ? "" : "Черновик DecisionCore перенесён. Перед подготовкой выберите клиента или укажите получателя — " + PUBLIC_BRAND + " не подставляет неизвестный адресат.");
     revealSection("business-operations-title");
     return draft;
-  }, [apiKey, authHeaders, decisionDraftUrl, operationQueueStale, pendingProgramLesson, readyOperationProviders, selectedCustomer]);
+  }, [apiKey, authHeaders, decisionDraftUrl, beginOwnerRead, customerScope, refreshCatalog]);
 
   const prepareProgramLesson = async ({ programId, enrollmentId, lessonPosition, channel }) => {
     if (!apiKey) throw new Error("owner_session_required");
@@ -1349,6 +1387,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     }
     setOperationProviderKey(provider.provider_key);
     setOperationRecipient(plan.recipient);
+    setOperationWhatsappOptIn(false); setOperationWhatsappWindow(false);
     setOperationSubject(provider.provider_key === "email_connector" ? "Материал программы" : "");
     setOperationText(plan.text);
     setOperationOrigin(null);
@@ -1802,12 +1841,12 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
             {readyOperationProviders.length ? (
               <>
                 {pendingProgramLesson ? <div className="recovery-box"><strong>Защищённый черновик урока</strong><small>Получатель и материал связаны сервером. Для другого сообщения сначала отмените этот черновик.</small><button type="button" className="ghost small" disabled={operationQueueStale || Boolean(operationBusy)} onClick={() => { setPendingProgramLesson(null); setOperationText(""); setOperationRecipient(""); setOperationSubject(""); setOperationDraftKey(crypto.randomUUID()); }}>Отменить черновик урока</button></div> : null}
-                <label>Канал<select aria-label="Канал для действия" disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={activeOperationProvider?.provider_key || ""} onChange={(event) => { setOperationProviderKey(event.target.value); setOperationRecipient(""); setOperationSubject(""); setOperationWhatsappOptIn(false); setOperationWhatsappWindow(false); setOperationDraftKey(crypto.randomUUID()); }}>{readyOperationProviders.map((item) => <option value={item.provider_key} key={item.provider_key}>{item.title}</option>)}</select></label>
-                <label>{operationRecipientCopy.label}<input disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={operationRecipient} onChange={(event) => { setOperationRecipient(event.target.value); setOperationDraftKey(crypto.randomUUID()); }} placeholder={operationRecipientCopy.placeholder} /></label>
+                <label>Канал<select aria-label="Канал для действия" disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={activeOperationProvider?.provider_key || ""} onChange={(event) => { setOperationProviderKey(event.target.value); setOperationRecipient(""); setOperationSubject(""); setOperationWhatsappOptIn(false); setOperationWhatsappWindow(false); setOperationDraftKey(crypto.randomUUID()); }}>{!activeOperationProvider ? <option value="" disabled>Выберите готовый канал</option> : null}{readyOperationProviders.map((item) => <option value={item.provider_key} key={item.provider_key}>{item.title}</option>)}</select></label>
+                <label>{operationRecipientCopy.label}<input disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={operationRecipient} onChange={(event) => { if (activeOperationProvider) setOperationProviderKey(activeOperationProvider.provider_key); setOperationRecipient(event.target.value); setOperationWhatsappOptIn(false); setOperationWhatsappWindow(false); setOperationDraftKey(crypto.randomUUID()); }} placeholder={operationRecipientCopy.placeholder} /></label>
                 {activeOperationProvider?.provider_key === "email_connector" ? <label>Тема<input disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={operationSubject} onChange={(event) => { setOperationSubject(event.target.value); setOperationDraftKey(crypto.randomUUID()); }} placeholder="Тема письма" /></label> : null}
                 {activeOperationProvider?.provider_key === "whatsapp_cloud" ? <div className="recovery-box"><strong>Условия WhatsApp plain-text</strong><label><input type="checkbox" disabled={operationQueueStale} checked={operationWhatsappOptIn} onChange={(event) => { setOperationWhatsappOptIn(event.target.checked); if (!pendingProgramLesson) setOperationDraftKey(crypto.randomUUID()); }} /> Получатель дал согласие на сообщения</label><label><input type="checkbox" disabled={operationQueueStale} checked={operationWhatsappWindow} onChange={(event) => { setOperationWhatsappWindow(event.target.checked); if (!pendingProgramLesson) setOperationDraftKey(crypto.randomUUID()); }} /> Диалог находится в допустимом 24-часовом customer-service window</label><small className="helper-text">Подтверждения войдут в approval fingerprint и не отправляются в Meta API. Template messages в этом контуре не включены.</small></div> : null}
                 <label>Сообщение<textarea disabled={operationQueueStale || Boolean(pendingProgramLesson)} value={operationText} onChange={(event) => { setOperationText(event.target.value); setOperationDraftKey(crypto.randomUUID()); }} placeholder={"Что " + PUBLIC_BRAND + " должен подготовить для отправки"} /></label>
-                <button type="button" className="primary" disabled={Boolean(operationBusy) || operationQueueStale} onClick={prepareMessage}>{operationBusy === "message_send" ? "Готовим…" : "Подготовить к отправке"}</button>
+                <button type="button" className="primary" disabled={Boolean(operationBusy) || operationQueueStale || !activeOperationProvider} onClick={prepareMessage}>{operationBusy === "message_send" ? "Готовим…" : "Подготовить к отправке"}</button>
                 <small className="helper-text">Это только создаёт действие для проверки. Нажатие этой кнопки само по себе ничего внешнему получателю не отправляет.</small>
               </>
             ) : <div className="recovery-box"><p>Сначала завершите подключение канала. Форма станет доступна только когда {PUBLIC_BRAND} видит готовый путь внешнего действия.</p></div>}
@@ -1817,21 +1856,28 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         {operationResult ? <details className="technical-inline"><summary>Технические детали последнего действия</summary><pre>{JSON.stringify(operationResult, null, 2)}</pre></details> : null}
       </section>
 
+      <DeferredWorkspacePanel key={`services:${panelScope}`} label="Открыть предложения и записи" routed={ROUTED_NAVIGATION} routeSelected={activeRoute === "sales"}>
       <ServiceOperationsWorkspace key={`services:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id} businessId={data.business_id} getJson={getJson} initialGetJson={initialOwnerRead} postJson={postJson} />
+      </DeferredWorkspacePanel>
+      <DeferredWorkspacePanel key={`publication:${panelScope}`} label="Открыть календарь публикаций" routed={ROUTED_NAVIGATION} routeSelected={activeRoute === "sales"}>
       <PublicationCalendarWorkspace key={`publication:${data.tenant_id}:${data.business_id}`} baseApi={baseApi} apiKey={apiKey} tenantId={data.tenant_id} businessId={data.business_id} getJson={getJson} postJson={postJson} />
+      </DeferredWorkspacePanel>
       <EventLandingWorkspace key={`${data.tenant_id}:${data.business_id}`} apiBase={baseApi} tenantId={data.tenant_id} businessId={data.business_id} apiKey={apiKey} getJson={getJson} postJson={postJson} />
       </div>
 
       <div className="route-group" data-route="settings" style={routeStyle("settings")}>
       <BusinessSettingsWorkspace key={`settings:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} getJson={getJson} postJson={postJson} onSaved={(value) => { setBusinessName(value.business_name); onBusinessRenamed?.(data.business_id, value.business_name); }} />
-      {apiKey ? <OwnerControlWorkspace baseApi={baseApi} headers={authHeaders} getJson={getJson} initialGetJson={initialOwnerRead} postJson={postJson} businessId={data.business_id} /> : null}
+      {apiKey ? <OwnerControlWorkspace baseApi={baseApi} headers={authHeaders} getJson={getJson} initialGetJson={initialOwnerRead} postJson={postJson} tenantId={data.tenant_id} businessId={data.business_id} active={!ROUTED_NAVIGATION || activeRoute === "settings"} /> : null}
       </div>
 
       <div className="route-group" data-route="customers" style={routeStyle("customers")}>
-       <SupportCasesWorkspace key={`support:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} getJson={getJson} postJson={postJson} />
+       <DeferredWorkspacePanel key={`support:${panelScope}`} label="Открыть обращения в поддержку" routed={ROUTED_NAVIGATION} routeSelected={activeRoute === "customers"}>
+      <SupportCasesWorkspace key={`support:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} getJson={getJson} postJson={postJson} />
+      </DeferredWorkspacePanel>
       </div>
 
       <div className="route-group" data-route="finance" style={routeStyle("finance")}>
+      <DeferredWorkspacePanel key={`commercial:${panelScope}`} label="Открыть заказы и платежи" routed={ROUTED_NAVIGATION} routeSelected={activeRoute === "finance"}>
       <CommercialSalesWorkspace key={"commercial:" + data.tenant_id + ":" + data.business_id}
         apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id}
         businessId={data.business_id} getJson={getJson} initialGetJson={initialOwnerRead} postJson={postJson}
@@ -1852,9 +1898,11 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
           return { approvalId: row.approval_id, status: String(row.status || "").toLowerCase(),
             disposition: candidate?.completion_disposition || "unknown" };
         }} />
+      </DeferredWorkspacePanel>
       </div>
 
       <div className="route-group" data-route="sales" style={routeStyle("sales")}>
+      <DeferredWorkspacePanel key={`programs:${panelScope}`} label="Открыть программы обучения" routed={ROUTED_NAVIGATION} routeSelected={activeRoute === "sales"}>
       <ProgramPublicationWorkspace key={`programs:${data.tenant_id}:${data.business_id}`}
         apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id}
         businessId={data.business_id} getJson={getJson} initialGetJson={initialOwnerRead} postJson={postJson}
@@ -1862,12 +1910,13 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         sendableProviders={readyOperationProviders.map((provider) => provider.provider_key)}
         onPrepareLessonSend={prepareProgramLesson}
         suggestedApprovalIds={programApprovalIds} />
+      </DeferredWorkspacePanel>
       </div>
 
       <div className="route-group" data-route="ads" style={routeStyle("ads")}>
       <AdvertisingStudioWorkspace key={`ads:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} postJson={postJson} getJson={getJson} />
 
-      <AcquisitionPlanner enabled={Boolean(apiKey)} key={`acquisition:${data.tenant_id}:${data.business_id}`} marketObservation={{tenantId:data.tenant_id,businessId:data.business_id,sessionKey:apiKey,load:()=>getJson(`${baseApi}/business-workspace/acquisition/market-observations`,authHeaders)}} onEvaluate={(payload) => postJson(acquisitionUrl, payload, authHeaders)}
+      <AcquisitionPlanner enabled={Boolean(apiKey)} key={`acquisition:${data.tenant_id}:${data.business_id}`} eventLandings={{tenantId:data.tenant_id,businessId:data.business_id,sessionKey:apiKey,load:()=>getJson(`${baseApi}/business-workspace/event-landings`,authHeaders)}} marketObservation={{tenantId:data.tenant_id,businessId:data.business_id,sessionKey:apiKey,load:()=>getJson(`${baseApi}/business-workspace/acquisition/market-observations`,authHeaders)}} onEvaluate={(payload) => postJson(acquisitionUrl, payload, authHeaders)}
         onLaunch={(payload) => postJson(`${acquisitionUrl}/launch`, payload, authHeaders)}
         onExecute={(body, key) => postJson(actionExecuteUrl, body, { ...authHeaders, "X-Idempotency-Key": key, "X-Action-ID": key })}
         loadBudget={() => getJson(`${baseApi}/business-workspace/ads/budget`, authHeaders)}

@@ -116,7 +116,8 @@ PROVIDER_CATALOG: dict[str, ProviderCatalogEntry] = {
     "medium": ProviderCatalogEntry("medium", "content_platform", "sync_publications", "MI_MEDIUM_BASE_URL", "https://api.medium.example.invalid", ProviderAuthKind.NONE, compliance_classification="public_content"),
     "substack_publications": ProviderCatalogEntry("substack_publications", "content_platform", "sync_publications", "MI_SUBSTACK_PUBLICATIONS_BASE_URL", "https://api.substack-publications.example.invalid", ProviderAuthKind.NONE, compliance_classification="public_content", terms_sensitive=True),
     "notion_public_docs": ProviderCatalogEntry("notion_public_docs", "content_platform", "sync_publications", "MI_NOTION_PUBLIC_DOCS_BASE_URL", "https://api.notion-public-docs.example.invalid", ProviderAuthKind.NONE, compliance_classification="public_content"),
-    "github_open_products": ProviderCatalogEntry("github_open_products", "content_platform", "sync_publications", "MI_GITHUB_OPEN_PRODUCTS_BASE_URL", "https://api.github.com", compliance_classification="public_content", metadata={"evidence_kind": "public_repository_activity", "paid": False, "public_only": True, "operations": ("sync_publications", "fetch_repos")}),
+    "github_open_products": ProviderCatalogEntry("github_open_products", "content_platform", "sync_publications", "MI_GITHUB_OPEN_PRODUCTS_BASE_URL", "https://api.github.com", compliance_classification="public_content", metadata={"evidence_kind": "public_repository_activity", "paid": False, "public_only": True, "operations": ("sync_publications", "fetch_repos"), "derived_kind": "public_repository_observation", "count_key": "matching_public_repositories", "interpretation": "developer activity, not buyers, sales or market size"}),
+    "ted_public_procurement": ProviderCatalogEntry("ted_public_procurement", "content_platform", "sync_publications", "MI_TED_BASE_URL", "https://api.ted.europa.eu", compliance_classification="public_content", metadata={"evidence_kind": "public_procurement_notice", "paid": False, "public_only": True, "operations": ("sync_publications",), "derived_kind": "public_procurement_observation", "count_key": "matching_public_notices", "interpretation": "published EU TED notices, not buyers, sales, demand or eligibility"}),
     "google_play": ProviderCatalogEntry("google_play", "app_store", "sync_apps", "MI_GOOGLE_PLAY_BASE_URL", "https://api.google-play.example.invalid", ProviderAuthKind.NONE, compliance_classification="app_store_public"),
     "app_store": ProviderCatalogEntry("app_store", "app_store", "sync_apps", "MI_APP_STORE_BASE_URL", "https://api.app-store.example.invalid", ProviderAuthKind.NONE, compliance_classification="app_store_public"),
     "apple_app_store": ProviderCatalogEntry("apple_app_store", "app_store", "sync_apps", "MI_APPLE_APP_STORE_BASE_URL", "https://api.apple-app-store.example.invalid", ProviderAuthKind.NONE, compliance_classification="app_store_public"),
@@ -145,6 +146,12 @@ def resolve_provider_catalog_entry(provider: str) -> ProviderCatalogEntry:
     if entry is None:
         raise KeyError(f'unknown market intelligence provider: {provider}')
     return entry
+
+
+def public_market_profile(provider: str) -> Mapping[str, Any]:
+    entry = PROVIDER_CATALOG.get(PROVIDER_ALIASES.get(provider, provider)) if isinstance(provider, str) else None
+    metadata = (entry.metadata or {}) if entry else {}
+    return metadata if metadata.get("public_only") is True else {}
 
 
 PROVIDER_FAMILY_MAP: dict[str, str] = {name: entry.source_family for name, entry in PROVIDER_CATALOG.items()}

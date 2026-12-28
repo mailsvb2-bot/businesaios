@@ -11,6 +11,10 @@ CANON_LEAD_CONTRACT = True
 CRM_LEAD_STAGES = frozenset({"new", "contacted", "qualified", "offer_presented", "won", "lost", "do_not_contact"})
 
 
+CRM_NEXT_ACTIONS = frozenset({"review", "clarify_need", "prepare_offer", "review_order", "manual_contact"})
+CRM_TERMINAL_STAGES = frozenset({"won", "lost", "do_not_contact", "closed"})
+
+
 class LeadLifecycleStatus(StrEnum):
     ACTIVE = "active"
     ARCHIVED = "archived"
@@ -39,6 +43,7 @@ class Lead:
     assignee: str | None = None
     next_contact_at_ms: int | None = None
     origin_message_id: str | None = None  # immutable, exact canonical inbound message; never a guessed historical touch
+    next_contact_action: str | None = None
 
     def __post_init__(self) -> None:
         for field_name in ("lead_id", "tenant_id", "business_id"):
@@ -62,6 +67,8 @@ class Lead:
             if int(self.next_contact_at_ms) < 0:
                 raise ValueError("invalid next_contact_at_ms")
             object.__setattr__(self, "next_contact_at_ms", int(self.next_contact_at_ms))
+        if self.next_contact_action is not None and (not isinstance(self.next_contact_action, str) or self.next_contact_action not in CRM_NEXT_ACTIONS or self.next_contact_at_ms is None):
+            raise ValueError("invalid next_contact_action")
         object.__setattr__(self, "lifecycle_status", LeadLifecycleStatus(self.lifecycle_status))
         _validate_archived_lifecycle(self, "lead", self.lifecycle_status)
 

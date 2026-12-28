@@ -22,6 +22,8 @@ class _Ledger:
 
 class _EventLog:
     def __init__(self, tenant_id: str = "tenant-a"):
+        from runtime.platform.event_store.memory_event_store import MemoryEventStore
+        self._store = MemoryEventStore()
         self.tenant_id = tenant_id
         self.rows = []
 

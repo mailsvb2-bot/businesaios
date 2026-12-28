@@ -71,7 +71,7 @@ def _run():
             return api.post("/actions/execute",json={"action_type":"bookings@v1","payload":{"tenant_id":tenant,"business_id":bid,
                  "user_id":who,"channel":"web","op":op,"arg":json.dumps({"timezone":"Europe/Berlin",**arg})}},
                 headers={**h,"x-action-id":key,"x-idempotency-key":key})
-        assert view()["booking_time_zone"]=="Europe/Berlin" and view()["slots"]==[]
+        assert view()["booking_time_zone"]=="Europe/Berlin" and view()["slots"]==[] and view()["reminder_review"]==[]
         arg={"offering_id":"off-a","offering_title":"Fixture service","local_start":start,"duration_min":60}
         assert submit("foreign-offer","add_slot",{**arg,"offering_id":"off-foreign"}).json()["status"]=="blocked"
         assert submit("wrong-zone","add_slot",{**arg,"timezone":"Europe/Moscow"}).json()["status"]=="blocked"
@@ -98,7 +98,14 @@ def _run():
         claim=bk.book(slots,slots[new["id"]],customer_id="123",now_ms=int(time.time()*1000))
         fact("bookings@v1",claim,who="123")
         assert submit("booked-close","close_slot",{"slot":new}).json()["status"]=="blocked"
-        assert view()["slots"][0]["status"]=="booked"
+        booked_view = view()
+        assert booked_view["slots"][0]["status"]=="booked"
+        [reminder] = booked_view["reminder_review"]
+        assert reminder["slot_id"]==new["id"] and reminder["revision"]==booked_view["slots"][0]["revision"]
+        assert reminder["channel"]=="telegram" and reminder["route_available"] is True
+        assert {o["status"] for o in reminder["offsets"]}=={"future"}
+        assert "customer_id" not in str(reminder) and "recipient" not in str(reminder)
+        assert not view(foreign)["reminder_review"]
         # Another open slot can be closed; no customer/notification effect.
         second=submit("open2","add_slot",{**arg,"local_start":(future+timedelta(days=2)).strftime("%Y-%m-%d %H:%M")})
         assert second.json()["status"]=="verified",second.text

@@ -6,22 +6,25 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
 
-def test_crm_owner_work_journey(tmp_path):
+
+@pytest.mark.parametrize("scenario", ["assignment", "owner_note", "next_action"])
+def test_crm_owner_work_journey(tmp_path, scenario):
     from tests.api.test_authenticated_runtime_effect_journey import _clean_test_environment
     env = {**_clean_test_environment(), "APP_ENV":"dev","ENV":"dev","RUN_MODE":"demo","STORAGE_BACKEND":"sqlite",
         "DATA_DIR":str(tmp_path),"BUSINESAIOS_DATA_DIR":str(tmp_path),"BUSINESAIOS_HOME":str(tmp_path/"home"),
         "RUNTIME_DIR":str(tmp_path/"runtime"),"TENANT_ID":"parent-tenant","BUSINESAIOS_ALLOW_NETWORK":"0",
         "BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH":str(tmp_path/"master.key"),"API_CONTROL_PLANE_API_KEY_PEPPER":"isolated-proof-pepper",
         "BUSINESAIOS_API_IDEMPOTENCY_PATH":str(tmp_path/"api-idem.db"),"BUSINESAIOS_API_KEY_STORE_PATH":str(tmp_path/"keys.json"),
-        "BUSINESAIOS_TENANT_REGISTRY_PATH":str(tmp_path/"tenants.json"),"BAI_LEAD_WORK_ENABLED":"1","BAI_BUSINESS_ROLE_BINDINGS_ENABLED":"1",
+        "BUSINESAIOS_TENANT_REGISTRY_PATH":str(tmp_path/"tenants.json"),"BAI_LEAD_WORK_ENABLED":"1","BAI_BUSINESS_ROLE_BINDINGS_ENABLED":"1","BAI_BUSINESS_TIMEZONE_CANONICAL_ENABLED":"1",
         "PYTHONPATH":str(Path(__file__).resolve().parents[2])}
-    result = subprocess.run([sys.executable,__file__],env=env,capture_output=True,text=True,timeout=240)
+    result = subprocess.run([sys.executable,__file__,scenario],env=env,capture_output=True,text=True,timeout=240)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "CRM_OWNER_WORK_VERIFIED" in result.stdout
+    assert f"CRM_OWNER_WORK_VERIFIED:{scenario}" in result.stdout
 
 
-def _run():
+def _run(scenario="assignment"):
     from fastapi.testclient import TestClient
 
     from application.lead.registry import LeadRegistry
@@ -47,7 +50,7 @@ def _run():
         store.append_event({"tenant_id":tenant,"event_type":"admin_role_set","user_id":"admin","timestamp_ms":int(time.time()*1000),
             "payload":{"business_id":bid,"target_user_id":actor,"role":"owner","enabled":enabled}})
     for bid in (business,"foreign"):
-        org.create(tenant_id=tenant,business_id=bid,organization_id=bid,idempotency_key=bid)
+        org.create(tenant_id=tenant,business_id=bid,organization_id=bid,idempotency_key=bid,timezone_name="Europe/Berlin")
         role(bid)
     def create(bid,lid,stage):
         sc={"tenant_id":tenant,"business_id":bid}
@@ -91,36 +94,74 @@ def _run():
             assert r.status_code==200 and r.json()["status"]=="verified",r.text
             assert client.post("/actions/execute",json=body,headers=auth).json()==r.json()
             return r.json()
-        take,take_body,take_auth=post("crm_take","take",{})
-        assert take.json()["status"]=="verified",take.text
-        assert client.post("/actions/execute",json=take_body,headers=take_auth).json()==take.json()
-        cross={**take_body,"payload":{**take_body["payload"],"user_id":other_actor}}
-        cross_auth={**other_owner,"x-action-id":"take","x-idempotency-key":"take"}
-        r=client.post("/actions/execute",json=cross,headers=cross_auth).json()
-        assert r["status"]=="blocked" and r["reason"]=="idempotency_authenticated_request_mismatch" and r["details"] in ({},{"details":{}}),r
-        changed={**take_body,"payload":{**take_body["payload"],"arg":json.dumps({"lead_id":"lead-unknown","expected_updated_at_ms":leads.get(**scope,lead_id=lead.lead_id).updated_at_ms})}}
-        r=client.post("/actions/execute",json=changed,headers=take_auth).json()
-        assert r["status"]=="blocked" and r["reason"]=="idempotency_authenticated_request_mismatch" and r["details"] in ({},{"details":{}}),r
-        assert lead_row()["assignee"]==actor
-        assert set(report()["work"]["assignees"])=={actor,other_actor,"current-staff"}
-        assert "foreign-staff" not in json.dumps(report())
-        assert "notes" not in lead_row(service)
+        if scenario=="next_action":
+            # Current user-local action: canonical business timezone, no external operation, stale and service-key denial.
+            from datetime import UTC, datetime
+
+            assert report()["work"]["business_timezone"] == "Europe/Berlin"
+            rev = lead_row()["updated_at_ms"]
+            local = {"local_start":"2027-01-20T10:00", "timezone":"Europe/Berlin", "next_contact_action":"prepare_offer"}
+            for r,_,_ in (post("crm_next","service-next",local,headers=service),
+                          post("crm_next","wrong-zone",{**local,"timezone":"Europe/Moscow"}),
+                          post("crm_next","dst-gap",{**local,"local_start":"2027-03-28T02:30"}),
+                          post("crm_next","dst-fold",{**local,"local_start":"2027-10-31T02:30"}),
+                          post("crm_next","invalid-action",{**local,"next_contact_action":"send_message"})):
+                assert r.status_code in {403,422} or r.json().get("status") != "verified",r.text
+            assert lead_row()["updated_at_ms"] == rev and lead_row()["next_contact_at_ms"] is None
+            verified("crm_next","local-next",local)
+            assert lead_row()["next_contact_at_ms"] == int(datetime(2027,1,20,9,tzinfo=UTC).timestamp()*1000)
+            assert lead_row()["next_contact_action"] == "prepare_offer"
+            stale,_,_=post("crm_next","stale-next",{**local,"local_start":"2027-01-21T10:00"},revision=rev)
+            assert stale.json().get("status") != "verified" and lead_row()["next_contact_action"] == "prepare_offer"
+            verified("crm_stage","terminal-stage",{"stage":"do_not_contact"})
+            assert lead_row()["next_contact_at_ms"] is None and lead_row()["next_contact_action"] is None
+            forbidden,_,_=post("crm_next","terminal-next",local)
+            assert forbidden.json().get("status") != "verified"
+            verified("crm_stage","reopen-stage",{"stage":"qualified"})
+            assert lead_row()["next_contact_at_ms"] is None
+            verified("crm_next","reschedule-next",local)
+            org.update(**scope,organization_id=business,idempotency_key="zone-change",timezone_name="Europe/Moscow")
+            stale_zone,_,_=post("crm_next","stale-zone",local)
+            assert stale_zone.json().get("status") != "verified" and lead_row()["next_contact_action"]=="prepare_offer"
+            verified("crm_next","clear-next",{"local_start":None,"timezone":"Europe/Moscow","next_contact_action":None})
+            assert lead_row()["next_contact_at_ms"] is None and lead_row()["next_contact_action"] is None
+            print("CRM_OWNER_WORK_VERIFIED:next_action")
+            return
+        if scenario=="assignment":
+            take,take_body,take_auth=post("crm_take","take",{})
+            assert take.json()["status"]=="verified",take.text
+            assert client.post("/actions/execute",json=take_body,headers=take_auth).json()==take.json()
+            cross={**take_body,"payload":{**take_body["payload"],"user_id":other_actor}}
+            cross_auth={**other_owner,"x-action-id":"take","x-idempotency-key":"take"}
+            r=client.post("/actions/execute",json=cross,headers=cross_auth).json()
+            assert r["status"]=="blocked" and r["reason"]=="idempotency_authenticated_request_mismatch" and r["details"] in ({},{"details":{}}),r
+            changed={**take_body,"payload":{**take_body["payload"],"arg":json.dumps({"lead_id":"lead-unknown","expected_updated_at_ms":leads.get(**scope,lead_id=lead.lead_id).updated_at_ms})}}
+            r=client.post("/actions/execute",json=changed,headers=take_auth).json()
+            assert r["status"]=="blocked" and r["reason"]=="idempotency_authenticated_request_mismatch" and r["details"] in ({},{"details":{}}),r
+            assert lead_row()["assignee"]==actor
+            assert set(report()["work"]["assignees"])=={actor,other_actor,"current-staff"}
+            assert "foreign-staff" not in json.dumps(report())
+            assert "notes" not in lead_row(service)
+            first=lead_row()["updated_at_ms"]
+            for r,_,_ in (post("crm_assign","foreign-member",{"assignee":"foreign-staff"}),
+                          post("crm_assign","revoked-member",{"assignee":"revoked-staff"}),
+                          post("crm_assign","service",{"assignee":"current-staff"},headers=service),
+                          post("crm_assign","foreign-business",{"assignee":actor},headers=foreign,bid="foreign"),
+                          post("crm_assign","extra",{"assignee":"current-staff","text":"not outbound"})):
+                assert r.status_code in {403,422} or r.json().get("status") not in {"ok","verified"}, r.text
+            assert lead_row()["assignee"]==actor and lead_row()["updated_at_ms"]==first
+            verified("crm_assign","assign",{"assignee":"current-staff"})
+            stale_take=client.post("/actions/execute",json=take_body,headers=take_auth).json()
+            assert stale_take["status"]=="unverified" and not stale_take["details"]
+            assert lead_row()["assignee"]=="current-staff"
+            stale,_,_=post("crm_assign","stale-clear",{"assignee":""},revision=first)
+            assert stale.json().get("status") not in {"ok","verified"},stale.text
+            verified("crm_assign","clear",{"assignee":""})
+            assert lead_row()["assignee"] is None
+            print("CRM_OWNER_WORK_VERIFIED:assignment")
+            return
+        assert scenario=="owner_note"
         first=lead_row()["updated_at_ms"]
-        for r,_,_ in (post("crm_assign","foreign-member",{"assignee":"foreign-staff"}),
-                      post("crm_assign","revoked-member",{"assignee":"revoked-staff"}),
-                      post("crm_assign","service",{"assignee":"current-staff"},headers=service),
-                      post("crm_assign","foreign-business",{"assignee":actor},headers=foreign,bid="foreign"),
-                      post("crm_assign","extra",{"assignee":"current-staff","text":"not outbound"})):
-            assert r.status_code in {403,422} or r.json().get("status") not in {"ok","verified"}, r.text
-        assert lead_row()["assignee"]==actor and lead_row()["updated_at_ms"]==first
-        verified("crm_assign","assign",{"assignee":"current-staff"})
-        stale_take=client.post("/actions/execute",json=take_body,headers=take_auth).json()
-        assert stale_take["status"]=="unverified" and not stale_take["details"]
-        assert lead_row()["assignee"]=="current-staff"
-        stale,_,_=post("crm_assign","stale-clear",{"assignee":""},revision=first)
-        assert stale.json().get("status") not in {"ok","verified"},stale.text
-        verified("crm_assign","clear",{"assignee":""})
-        assert lead_row()["assignee"] is None
         note="Позвонить  после обеда"
         nr,note_body,note_auth=post("crm_note","safe-note",{"note":note});result=nr.json()
         assert result["status"]=="verified",nr.text
@@ -136,8 +177,8 @@ def _run():
         assert stale_note.json().get("status") not in {"ok","verified"}
         assert lead_row()["notes"]==[saved]
 
-        # Legacy CRM next also has exact replay binding; changing the current revision invalidates old readback.
-        next_body={"action_type":"sales_pipeline@v1","payload":{**scope,"user_id":actor,"channel":"web","op":"crm_next","arg":json.dumps({"lead_id":lead.lead_id,"next_contact_at_ms":int(time.time()*1000)+3600000})}}
+        # Revision-bound absolute time compatibility; changing current revision invalidates old readback.
+        next_body={"action_type":"sales_pipeline@v1","payload":{**scope,"user_id":actor,"channel":"web","op":"crm_next","arg":json.dumps({"lead_id":lead.lead_id,"expected_updated_at_ms":lead_row()["updated_at_ms"],"next_contact_at_ms":int(time.time()*1000)+3600000})}}
         next_auth={**owner,"x-action-id":"next-one","x-idempotency-key":"next-one"}
         next_response=client.post("/actions/execute",json=next_body,headers=next_auth).json();assert next_response["status"]=="verified",next_response
         assert client.post("/actions/execute",json=next_body,headers=next_auth).json()==next_response
@@ -159,11 +200,11 @@ def _run():
         assert client.get(url,headers=owner).status_code==403
         assert post("crm_take","revoked-owner",{})[0].status_code==403
         assert client.post("/actions/execute",json=note_body,headers=note_auth).status_code==403
-    print("CRM_OWNER_WORK_VERIFIED")
+    print("CRM_OWNER_WORK_VERIFIED:owner_note")
 
 
 if __name__=="__main__":
-    _run()
+    _run(sys.argv[1] if len(sys.argv)>1 else "assignment")
 
 
 def test_generic_action_audit_does_not_store_owner_note():

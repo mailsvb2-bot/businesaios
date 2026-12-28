@@ -6,6 +6,8 @@ import json
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from scripts.ci import execution
 from scripts.ci import reports as reports_module
 from scripts.ci.browser_evidence import (
@@ -39,6 +41,8 @@ BROWSER_SCENARIOS = (
     ("owner sees imported history only for the selected customer without overwriting current work", "customer-imported-history.spec.js"),
     ("owner reads scoped public market evidence without inventing buyer demand", "public-market-observation.spec.js"),
     ("owner sees partial cabinet spend, rereads without spending and recovers", "confirmed-ad-spend-journey.spec.js"),
+    ("owner calculates promotion for the exact published event without launching an ad", "event-promotion-journey.spec.js"),
+    ("owner reviews exact messenger draft without silently substituting another recipient", "decision-draft-messenger-journey.spec.js"),
 )
 
 STEP_SHAPE = json.loads(Path("tests/fixtures/playwright/onboarding-step-shape.json").read_text(encoding="utf-8"))
@@ -266,10 +270,12 @@ def test_release_verdict_rejects_development_browser_evidence(monkeypatch, tmp_p
     assert verdict["browser_e2e"]["evidence_status"] == "FAIL"
 
 
-def test_release_verdict_rejects_missing_customer_history_browser_journey(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("missing_spec", ["customer-imported-history.spec.js", "confirmed-ad-spend-journey.spec.js",
+                                         "event-promotion-journey.spec.js", "decision-draft-messenger-journey.spec.js"])
+def test_release_verdict_rejects_missing_canonical_browser_journey(monkeypatch, tmp_path, missing_spec) -> None:
     monkeypatch.setenv("BAIOS_CI_TARGET_SHA", "c" * 40)
     _write_scenario_evidence(monkeypatch, tmp_path, "c" * 40)
-    monkeypatch.setitem(globals(), "BROWSER_SCENARIOS", BROWSER_SCENARIOS[:-1])
+    monkeypatch.setitem(globals(), "BROWSER_SCENARIOS", tuple(row for row in BROWSER_SCENARIOS if row[1] != missing_spec))
     _write_browser_evidence(tmp_path, "c" * 40)
     verdict = release_verdict(_report_for("release"))
     assert verdict["status"] == "FAIL"

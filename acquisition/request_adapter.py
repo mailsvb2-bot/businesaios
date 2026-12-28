@@ -79,7 +79,7 @@ def _stage_from_payload(item: Any) -> FunnelStage:
     if not isinstance(item, Mapping):
         raise TypeError("each stage must be a mapping or FunnelStage")
 
-    _require_stage_fields(item, required=("conversion_rate",))
+    _require_fields(item, required=("conversion_rate",), scope="stage")
     return FunnelStage(
         name=str(item.get("name") or "stage"),
         conversion_rate=coerce_float(
@@ -90,22 +90,10 @@ def _stage_from_payload(item: Any) -> FunnelStage:
     )
 
 
-def _require_fields(payload: Mapping[str, Any], *, required: tuple[str, ...]) -> None:
+def _require_fields(payload: Mapping[str, Any], *, required: tuple[str, ...], scope: str = "payload") -> None:
     missing = tuple(name for name in required if name not in payload)
     if missing:
-        raise AcquisitionPayloadError(
-            f"missing required payload fields: {', '.join(missing)}"
-        )
-
-
-def _require_stage_fields(
-    payload: Mapping[str, Any], *, required: tuple[str, ...]
-) -> None:
-    missing = tuple(name for name in required if name not in payload)
-    if missing:
-        raise AcquisitionPayloadError(
-            f"missing required stage fields: {', '.join(missing)}"
-        )
+        raise AcquisitionPayloadError(f"missing required {scope} fields: {', '.join(missing)}")
 
 
 __all__ = [

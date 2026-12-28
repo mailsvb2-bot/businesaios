@@ -164,11 +164,11 @@ def register_business_workspace_discovery_routes(
             request=request, auth_bundle=auth_bundle, required_scope="provider_control_plane",
         )
         body = await json_body(request)
-        if set(body) != {"query", "confirmed_public_query"} or body["confirmed_public_query"] is not True or not isinstance(body["query"], str):
+        if set(body) not in ({"query", "confirmed_public_query"}, {"query", "confirmed_public_query", "provider"}) or body["confirmed_public_query"] is not True or not isinstance(body["query"], str) or not isinstance(body.get("provider", ""), str):
             raise HTTPException(status_code=422, detail="explicit_public_query_required")
         try:
             return await run_in_threadpool(workspace.read_public_market, tenant_id=tenant_id, business_id=business_id,
-                query=body["query"], idempotency_key=_idempotency_key(request))
+                query=body["query"], idempotency_key=_idempotency_key(request), **({"provider": body["provider"]} if "provider" in body else {}))
         except PublicMarketReadConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
@@ -190,6 +190,8 @@ def register_business_workspace_discovery_routes(
         body = await json_body(request)
         review = "confirmed_review" in body
         fields = {"opportunity_id", "expected_revision", "review_decision"} if review else {"query", "observation_key", "observation_id", "source_url", "research_focus"}
+        if not review and "provider" in body:
+            fields.add("provider")
         confirmation = "confirmed_review" if review else "confirmed_research_candidate"
         if set(body) != fields | {confirmation} or body[confirmation] is not True or any(
                 not isinstance(body[name], str) or not 1 <= len(body[name]) <= 2048 for name in fields):

@@ -81,6 +81,12 @@ def test_business_autonomy_wires_deal_to_existing_event_store() -> None:
 
 def test_deal_registry_reuses_shared_transition_writer_without_second_fact_path() -> None:
     source = (ROOT / REGISTRY).read_text(encoding="utf-8")
-    assert source.count("append_transition_once(") == 2
+    assert source.count("transition_entity(") == 2
+    assert "append_transition_once(" not in source
+    writer = ast.parse((ROOT / "application/ontology/event_fact_lifecycle.py").read_text(encoding="utf-8"))
+    transition = next(node for node in ast.walk(writer) if isinstance(node, ast.FunctionDef) and node.name == "transition_entity")
+    calls = [node.func.attr for node in ast.walk(transition) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)]
+    assert calls.count("append_transition_once") == calls.count("repair_existing") == 1
+    assert "append_event" not in calls
     assert "BusinessFactV1" not in source
     assert "append_event(" not in source

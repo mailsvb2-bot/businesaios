@@ -4,8 +4,9 @@ from dataclasses import dataclass, replace
 
 from contracts.action_budget import (
     allowed_ad_funding_command,
-    allowed_market_growth_command,
+    allowed_growth_advisory_command,
     allowed_owner_booking_command,
+    allowed_owner_cost_command,
     allowed_owner_publication_command,
     crm_owner_work_coordinates,
     program_completion_coordinates,
@@ -46,7 +47,7 @@ class ActionClassifier:
     def classify(self, ctx: ActionExecutionContext) -> ClassifiedAction:
         ctx.validate()
         spec = self._registry.get(ctx.action_name)
-        if str(ctx.payload.get("tenant_id") or "") == ctx.tenant_id and (allowed_market_growth_command(ctx.action_name, ctx.payload) or allowed_ad_funding_command(ctx.action_name, ctx.payload) or allowed_owner_booking_command(ctx.action_name,ctx.payload) or allowed_owner_publication_command(ctx.action_name,ctx.payload) or crm_owner_work_coordinates(ctx.action_name, ctx.payload) is not None):
+        if str(ctx.payload.get("tenant_id") or "") == ctx.tenant_id and (allowed_growth_advisory_command(ctx.action_name, ctx.payload) or allowed_ad_funding_command(ctx.action_name, ctx.payload) or allowed_owner_booking_command(ctx.action_name,ctx.payload) or allowed_owner_publication_command(ctx.action_name,ctx.payload) or allowed_owner_cost_command(ctx.action_name,ctx.payload) or crm_owner_work_coordinates(ctx.action_name, ctx.payload) is not None):
             spec = ActionOperationalSpec(action_name=ctx.action_name, category=ActionCategory.INTERNAL_WRITE, dimensions={"interaction": "local_management"})
         if str(ctx.payload.get("tenant_id") or "") == ctx.tenant_id and sales_ai_source_coordinates(ctx.action_name, ctx.payload) is not None:
             # Explicit advisory inference, not outreach or a free local-management action.

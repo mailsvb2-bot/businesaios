@@ -24,7 +24,7 @@ def test_catalog_preserves_all_48_provider_identities_and_factories():
     boot = load_market_intelligence_connector_catalog()
     resolver = MarketIntelligenceConnectorResolver()
     entries = build_market_intelligence_registry_entries()
-    assert len(entries) == len(boot) == len(resolver.factories) == 48
+    assert len(entries) == len(boot) == len(resolver.factories) == 49
     assert list(boot) == list(resolver.factories) == [e.connector_id for e in entries]
     registry = ConnectorRegistry()
     registry.register_many(entries)
@@ -36,4 +36,6 @@ def test_catalog_preserves_all_48_provider_identities_and_factories():
         assert registry.get(connector_id=entry.connector_id, provider=entry.provider, version=entry.version) is entry.connector
         rows.append((entry.connector_id, entry.provider, entry.version, entry.rank,
                      entry.enabled, list(entry.tags), type(connector).__name__))
-    assert hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest() == "cd51765241bd87e825478b253b2e5edafd2c05fcd83f1d0a14edccff3143a2d2"
+    ted = [row for row in rows if row[0] == "ted_public_procurement"]
+    assert ted == [("ted_public_procurement", "ted_public_procurement", "v1", 30, True, ["content_platform", "market_intelligence", "ted_public_procurement"], "TedPublicProcurementConnector")]
+    assert hashlib.sha256(json.dumps([row for row in rows if row[0] != "ted_public_procurement"], separators=(",", ":")).encode()).hexdigest() == "cd51765241bd87e825478b253b2e5edafd2c05fcd83f1d0a14edccff3143a2d2"

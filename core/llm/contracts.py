@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
@@ -60,7 +61,7 @@ class LLMClient(Protocol):
     """Minimal client contract shared across provider implementations."""
 
     async def generate(self, req: LLMRequest) -> LLMResponse:
-        ...
+        return await asyncio.to_thread(self.generate_sync, req)
 
     def generate_sync(self, req: LLMRequest) -> LLMResponse:
         ...

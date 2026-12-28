@@ -72,7 +72,16 @@ def test_artifact_registry_uses_shared_event_mutation_not_technical_artifact_sto
         ROOT / "runtime/platform/support/storage/base_stores.py"
     ).read_text(encoding="utf-8")
     assert "EventFactLifecycleWriter" in source
-    assert "append_transition_once" in source
+    assert source.count("transition_entity(") == 1
+    assert source.count("record_initial_entity(") == 1
+    assert "append_transition_once(" not in source and "append_event(" not in source
+    writer = ast.parse((ROOT / "application/ontology/event_fact_lifecycle.py").read_text(encoding="utf-8"))
+    transition = next(node for node in ast.walk(writer) if isinstance(node, ast.FunctionDef) and node.name == "transition_entity")
+    calls = [node.func.attr for node in ast.walk(transition) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)]
+    assert calls.count("append_transition_once") == calls.count("repair_existing") == 1
+    assert "append_event" not in calls
+    initial = next(node for node in ast.walk(writer) if isinstance(node, ast.FunctionDef) and node.name == "record_initial_entity")
+    assert sum(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "append_initial_or_repair" for node in ast.walk(initial)) == 1
     assert "BusinessFactV1(" not in source
     assert "ArtifactStore" not in source
     assert "CANON_ARTIFACT_LIFECYCLE_OWNER" not in technical_store

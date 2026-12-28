@@ -23,11 +23,14 @@ test("owner requests and two account holders independently confirm access withou
   const plan = { source_user_id: "42", target_user_id: "43", source_roles: ["operator"], target_roles: ["operator"],
     proposed_role_expansion: [], blockers: ["ownership_not_verified", "platform_account_merge_authority_missing"],
     preview_fingerprint: fingerprint, read_only: true, can_apply: false };
-  let reviewId, active = true;
+  let reviewId, active = true, teamReads = 0;
   const confirmed = new Set();
   const withdrawn = new Set();
   await context.route("**/api/business-workspace/team", async route => {
     const owner = await ownerReady;
+    expect(route.request().method()).toBe("GET");
+    expect(route.request().headers()["x-api-key"]).toBe(owner.owner_session.api_key);
+    teamReads++;
     return route.fulfill({ json: {tenant_id: owner.tenant_id, business_id: owner.business_id, actor_id: owner.user_id,
       staff: [], grantable_roles: ["operator"], permissions: [], change_endpoint: "/actions/execute",
       change_actions: {role:"admin_set_role@v1"}} });
@@ -74,6 +77,15 @@ test("owner requests and two account holders independently confirm access withou
   });
   await page.getByRole("button", { name: /Создать мой ClientPlatform/ }).click();
   await ownerReady;
+  const admin = page.getByRole("region", {name: "Управление и диагностика кабинета"});
+  await expect(admin).toBeVisible();
+  expect(teamReads).toBe(0);
+  const teamRead = page.waitForResponse(response => new URL(response.url()).pathname === "/api/business-workspace/team" &&
+    response.request().method() === "GET");
+  await admin.getByText("Открыть команду и роли", {exact: true}).click();
+  expect((await teamRead).status()).toBe(200);
+  expect(teamReads).toBe(1);
+  await expect(admin.getByRole("region", {name: "Команда и роли"}).getByLabel("Исходный ID")).toBeVisible();
   await page.getByLabel("Исходный ID").fill("42");
   await page.getByLabel("Целевой ID").fill("43");
   await page.getByRole("button", { name: "Проверить последствия" }).click();

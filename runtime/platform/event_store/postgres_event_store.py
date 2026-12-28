@@ -14,6 +14,7 @@ import importlib.util
 import json
 import sys
 from collections.abc import Iterable, Mapping
+from contextlib import contextmanager
 from typing import Any
 
 from runtime.platform.event_store.append_contract import AppendEvent, normalize_append_event
@@ -150,6 +151,17 @@ class PostgresEventStore:
         self._db.commit()
         if not row or not all(bool(item) for item in row):
             raise RuntimeError("POSTGRES_EVENT_STORE_SCHEMA_MIGRATION_REQUIRED")
+    @contextmanager
+    def serialized_effect(self, resource: str, *, shared: bool = False):
+        # Distinct two-key lock space/connection: accounting and event append remain independently writable.
+        if not self.supports_durable_llm_budget:
+            raise RuntimeError("POSTGRES_EFFECT_SCOPE_REQUIRES_OPEN_STORE")
+        with PostgresPort(self._dsn, application_name="businesaios-effect-scope") as lock:
+            lock.execute("SET LOCAL lock_timeout = '25s'")
+            lock.execute("SELECT pg_advisory_xact_lock_shared(17431, hashtext(%s))" if shared else
+                         "SELECT pg_advisory_xact_lock(17431, hashtext(%s))", (resource,))
+            yield
+
     def append_event(
         self,
         event: Mapping[str, Any] | None = None,

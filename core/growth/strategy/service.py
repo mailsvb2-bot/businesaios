@@ -34,7 +34,7 @@ from .contracts import (
 from .llm_generator import generate_hypotheses
 from .plan_manifest import load_plan_manifest, persist_plan_manifest
 from .scoring import rank_hypotheses, score_hypothesis
-from .signals import _sales_funnel, build_signals
+from .signals import _sales_funnel, build_signals, mature_funnel_loss
 
 _GROWTH_ID_NAMESPACE = uuid.UUID("470d7825-fc2f-4ce9-bf89-f40954ecf226")
 
@@ -86,11 +86,31 @@ def market_funnel_hypothesis(event_store, record, *, tenant_id, business_id, sel
                       "review_key": f"market:{record.evidence_id}:{selection['market_opportunity_id']}:{candidate['revision']}:{stage}:{count}:{total['discovered']}"})
 
 
+def mature_qualification_hypothesis(report):
+    row = report["stages"][3]
+    total, qualified = row["previous_stage_count"], row["current_stage_count"]
+    if total < 30 or total-qualified < 10 or report["diagnostic_counts"].get("creation_evidence_unavailable"):
+        return None
+    fp = report["qualification_fingerprint"]
+    return GrowthHypothesisV1(stage="activation", channel="organic", title="Проверить неполную квалификацию обращений",
+        mechanism=f"В зрелой выборке {total} обращений: {qualified} подтверждённых квалификаций за первые 30 дней. Отсутствие записи не доказывает отказ клиента.",
+        expected_impact="Проверить полноту фиксации потребности в следующей зрелой выборке. Прирост продаж и прибыль не доказаны.", effort="low", risk="low", metric="canonical_mature_lead_qualification_30d", horizon_days=30, baseline=qualified/total,
+        action_hints={"advisory_only":True,"scope":"BUSINESS","budget_minor":0,"external_writes":False,"causality_proven":False,
+            "mature_qualification_fingerprint":fp,"lead_count":total,"qualified_count":qualified,"minimum_sample":30,
+            "evidence_refs":row["evidence_refs"],"evidence_ref_count":row["evidence_ref_count"],"review_lead_ids":row["review_lead_ids"],"review_key":"mature-qualification:"+fp})
+
+
+def current_mature_qualification_hint(store, tenant, business):
+    from application.lead.projector import LeadProjector
+    scope = dict(tenant_id=tenant,business_id=business)
+    return mature_qualification_hypothesis(mature_funnel_loss(LeadProjector(store).commercial_history(**scope), [], now_ms=now_ms(), proof_available=False, scope=scope))
+
+
 class GrowthStrategyService:
-    def __init__(self, *, event_store: Any, llm: Any | None = None, policy: GrowthStrategyServicePolicy | None = None, market_record=None, market_selection=None) -> None:
+    def __init__(self, *, event_store: Any, llm: Any | None = None, policy: GrowthStrategyServicePolicy | None = None, market_record=None, market_selection=None, mature_fingerprint=None) -> None:
         self._event_store = event_store
         self._llm = llm
-        self._market_record, self._market_selection = market_record, market_selection
+        self._market_record, self._market_selection, self._mature_fingerprint = market_record, market_selection, mature_fingerprint
         self._policy = policy or DEFAULT_GROWTH_STRATEGY_SERVICE_POLICY
 
     def generate_backlog(self, *, tenant_id: str, business_id: str, user_id: str, decision_id: str, correlation_id: str, goal: GrowthGoalV1 | None = None, n: int | None = None, model: str = "") -> StrategyPlanV1:
@@ -143,13 +163,14 @@ class GrowthStrategyService:
         return plan, completion_event_id
 
     def _build_plan(self, *, tenant_id: str, business_id: str, user_id: str, decision_id: str, correlation_id: str, goal: GrowthGoalV1, n: int | None, model: str) -> StrategyPlanV1:
-        if self._market_record is not None:
-            hint = market_funnel_hypothesis(self._event_store, self._market_record, tenant_id=tenant_id, business_id=business_id, selection=self._market_selection)
+        if self._market_record is not None or self._mature_fingerprint is not None:
+            hint = (current_mature_qualification_hint(self._event_store, tenant_id, business_id) if self._mature_fingerprint is not None else
+                market_funnel_hypothesis(self._event_store, self._market_record, tenant_id=tenant_id, business_id=business_id, selection=self._market_selection))
             if hint is None or goal.constraints != (hint.action_hints["review_key"],):
                 raise ValueError("market_funnel_evidence_insufficient_or_changed")
-            return StrategyPlanV1(tenant_id=tenant_id, created_ms=now_ms(), goal=replace(goal, primary_stage="activation", kpi="explicit_lost_stage_share", target_delta_pct=0.0), signals=GrowthSignalV1(tenant_id=tenant_id, notes=("financial_evidence_unavailable",)),
+            return StrategyPlanV1(tenant_id=tenant_id, created_ms=now_ms(), goal=replace(goal, primary_stage="activation", kpi=hint.metric, horizon_days=hint.horizon_days if self._mature_fingerprint is not None else goal.horizon_days, target_delta_pct=0.0), signals=GrowthSignalV1(tenant_id=tenant_id, notes=("financial_evidence_unavailable",)),
                 top_hypotheses=_stabilize_hypotheses((hint,), tenant_id=tenant_id, business_id=business_id, decision_id=decision_id),
-                notes=("market_funnel_evidence_only", "no_llm", "advisory_ranking_only", "decision_idempotent", "manifest_sealed"))
+                notes=(("mature_qualification_evidence_only" if self._mature_fingerprint is not None else "market_funnel_evidence_only"), "no_llm", "advisory_ranking_only", "decision_idempotent", "manifest_sealed"))
         signals = build_signals(self._event_store, tenant_id=tenant_id, business_id=business_id)
         hypothesis_count = self._policy.default_hypothesis_count if n is None else int(n)
         hypotheses: tuple[GrowthHypothesisV1, ...] = ()

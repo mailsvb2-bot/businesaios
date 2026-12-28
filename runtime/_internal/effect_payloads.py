@@ -134,7 +134,7 @@ def payload_contract_fields() -> dict[EffectActionType, tuple[str, ...]]:
         EffectActionType.ADS_UPDATE_BUDGET: ("endpoint", "headers", "data", "timeout_s"),
         EffectActionType.WEBSITE_PUBLISH_PAGE: ("endpoint", "headers", "data", "timeout_s"),
         EffectActionType.WEATHER_OPEN_METEO_CURRENT: ("city",),
-        EffectActionType.LLM_MARKETING_COMPLETE: ("provider", "system", "user", "model", "admin_id", "decision_id"),
+        EffectActionType.LLM_MARKETING_COMPLETE: ("provider", "system", "user", "model", "admin_id", "decision_id", "expected_target"),
         EffectActionType.IMAGE_YANDEX_ART_GENERATE: ("prompt", "negative", "seed", "width_ratio", "height_ratio", "payload_key"),
     }
 
@@ -214,13 +214,14 @@ def normalize_effect_payload(action_type: str | EffectActionType, payload: Any) 
     if key is EffectActionType.WEATHER_OPEN_METEO_CURRENT:
         return {"city": _require_text(key, data, "city")}
     if key is EffectActionType.LLM_MARKETING_COMPLETE:
+        target = data.get("expected_target")
+        if target is not None and (not isinstance(target, str) or len(target) != 64 or set(target) - set("0123456789abcdef")):
+            raise _fail(key, "expected_target_invalid")
         return {
-            "provider": _require_text(key, data, "provider"),
-            "system": _require_text(key, data, "system"),
-            "user": _require_text(key, data, "user"),
-            "model": _require_text(key, data, "model"),
+            **{name: _require_text(key, data, name) for name in ("provider", "system", "user", "model")},
             "admin_id": _optional_text(data, "admin_id"),
             "decision_id": _optional_text(data, "decision_id"),
+            "expected_target": target,
         }
     if key is EffectActionType.IMAGE_YANDEX_ART_GENERATE:
         return {

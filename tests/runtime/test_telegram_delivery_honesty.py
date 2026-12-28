@@ -133,6 +133,16 @@ def test_client_send_photo_without_token_fails_closed_and_dedups(monkeypatch, tm
     assert ok2 is True and meta2["mode"] == "dedup" and len(calls) == 1
 
 
+def test_client_https_photo_never_probes_local_filename(monkeypatch) -> None:
+    client = _tc.TelegramClient(transport=object())
+    monkeypatch.setattr(_tc, "_token", lambda: "TEST")
+    calls = []
+    monkeypatch.setattr(_tc.Path, "is_file", lambda self: pytest.fail("HTTPS photo must never probe the local filesystem"))
+    monkeypatch.setattr(client, "_http_post", lambda **kw: calls.append(kw) or {"ok": True, "result": {"message_id": 7}})
+    assert client.send_photo(chat_id="42", photo_url="https://example.org/a.png")[0]
+    assert calls[0]["payload"]["photo"] == "https://example.org/a.png"
+
+
 def test_client_send_photo_uploads_local_file_and_never_raises(monkeypatch, tmp_path) -> None:
     img = tmp_path / "a.png"
     img.write_bytes(b"\x89PNG")

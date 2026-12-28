@@ -14,7 +14,7 @@ def _grant_creative_owner(events, tenant, business, subject, enabled=True):
                     "role": "owner", "enabled": enabled}})
 
 
-def _signed_creative_owner(tmp_path, *, tenant="tenant-one", business="business-one", subject="owner-1"):
+def _signed_creative_owner(tmp_path, *, tenant="tenant-one", business="business-one", subject="owner-1", events=None):
     from adapters.api.fastapi.auth_dependencies import AuthDependencyBundle, CompositeAuthPolicy
     from application.organization.registry import OrganizationRegistry
     from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
@@ -26,7 +26,7 @@ def _signed_creative_owner(tmp_path, *, tenant="tenant-one", business="business-
     key = policy.issue_owner_session(tenant_id=tenant, business_id=business, subject=subject)[1]
     auth = AuthDependencyBundle(auth_policy=CompositeAuthPolicy(api_key_policy=policy),
         security_guard=ApiSecurityOwnerBundle.default(audit_path=tmp_path / "creative-audit.jsonl").api_surface_guard)
-    events = MemoryEventStore()
+    events = MemoryEventStore() if events is None else events
     OrganizationRegistry(event_store=events, idempotency_store=InMemoryIdempotencyStore()).create(
         tenant_id=tenant, business_id=business, organization_id=business, name="Business", idempotency_key="create")
     _grant_creative_owner(events, tenant, business, subject)
@@ -231,3 +231,88 @@ def test_existing_generation_download_uses_signed_scope_and_canonical_receipt(tm
     assert api.get(base,headers=headers(owner)).json()["owned_images"]==[]
     monkeypatch.setenv("BAI_AD_CREATIVE_LIBRARY_ENABLED","false")
     assert api.get(path,headers=headers(owner)).status_code==404
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_creative_download_serializes_current_role_revocation(tmp_path, monkeypatch, backend):
+    import base64
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from fastapi import APIRouter
+
+    from application.business_flows import visual_creatives as vc
+    from application.decisioning.authenticated_command import durable_experiment_owner
+    from core.events.log import EventLog
+    from runtime._internal.effects_domains.admin_state_support import perform_admin_toggle
+    from runtime.platform.event_store.postgres_event_store import PostgresEventStore
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    dsn = os.getenv("BAI_TEST_EVENT_SCHEDULE_POSTGRES_DSN")
+    if backend == "postgres" and not dsn:
+        pytest.skip("isolated PostgreSQL DSN not supplied")
+    factory = (lambda: PostgresEventStore(dsn, enabled=True)) if backend == "postgres" else (lambda: SqliteEventStore(str(tmp_path / "creative.sqlite")))
+    tenant, business, actor = "creative-lock-" + uuid4().hex, "one-business", "one-owner"
+    monkeypatch.setenv("BAI_AD_CREATIVE_LIBRARY_ENABLED", "true")
+    monkeypatch.setenv("ADMIN_USER_IDS", "")
+    entered, release, off_started, off_done = Event(), Event(), Event(), Event()
+    reads = []
+    raw = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAO+jR80AAAAASUVORK5CYII=")
+    with factory() as store:
+        auth, _, headers = _signed_creative_owner(tmp_path, tenant=tenant, business=business, subject=actor, events=store)
+        receipt, prepared = vc.gen_prepare(vc.GenLedger(), actor, request_text="Approved synthetic image", brand_context="",
+            country_code="RU", provider_payload_json='{"kind":"image"}', now_ms=1000, business_id=business)
+        ledger = vc.gen_replay(prepared)
+        _, begin = vc.gen_begin_submission(ledger, actor, receipt.id, now_ms=2000)
+        ledger = vc.gen_replay(begin, into=ledger)
+        _, completion = vc.gen_remember_job(ledger, actor, receipt.id, source_job_id="fixture-image", provider_status="succeeded",
+            provider_error_code="", now_ms=3000)
+        store.append_event({"tenant_id": tenant, "event_type": "event_series@v1", "user_id": actor,
+            "payload": {"step": "batch", "business_id": business, "facts": prepared + begin + completion}})
+    def reader(*, job_id, tenant_id):
+        assert (job_id, tenant_id) == ("fixture-image", tenant)
+        reads.append(job_id)
+        entered.set()
+        assert release.wait(10)
+        return raw, "image/png"
+    path = "/business-workspace/commercial/advertising/creatives/library/" + receipt.id + "/download"
+    def download():
+        with factory() as store:
+            app, router = FastAPI(), APIRouter()
+            module.register_business_workspace_commercial_routes(router=router, auth_bundle=auth, purchases=None,
+                event_store=store, visual_asset_reader=reader)
+            app.include_router(router)
+            return TestClient(app, base_url="https://testserver").get(path, headers=headers)
+    def revoke():
+        with factory() as store:
+            off_started.set()
+            result = perform_admin_toggle(SimpleNamespace(event_store=store), decision_id=uuid4().hex, correlation_id=uuid4().hex,
+                tenant_id=tenant, admin_id="fixture-root", target_user_id=actor, field_name="role", field_value="owner", enabled=False,
+                notify_text=None, notify_reply_markup=None, callback_query_id=None, channel="web", channel_policy=None,
+                event_log=EventLog(store, tenant=tenant), scope_business_id=business)
+            off_done.set()
+            return result
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(download)
+        try:
+            assert entered.wait(10), "signed existing-receipt read did not start"
+            second = pool.submit(revoke)
+            assert off_started.wait(5)
+            assert not off_done.wait(.25), "role revoked while protected reader held role authority"
+            with factory() as store:
+                assert durable_experiment_owner(store, tenant, business, actor)
+        finally:
+            release.set()
+        result = first.result(timeout=15)
+        assert result.status_code in {200, 403}, result.text
+        if result.status_code == 200:
+            assert result.content == raw
+        else:
+            assert result.content != raw
+        assert second.result(timeout=15)["ok"] and off_done.is_set()
+    with factory() as store:
+        assert not durable_experiment_owner(store, tenant, business, actor)
+    assert download().status_code == 403
+    assert reads == ["fixture-image"]

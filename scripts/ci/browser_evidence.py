@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+import traceback
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -83,7 +84,13 @@ def _step_fingerprint(steps: object, file: str, project: str) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _matrix_snapshot():
+def _record_rejection(error: Exception, phase: str, diagnostic: dict | None) -> None:
+    if diagnostic is not None:
+        frame = next((item for item in reversed(traceback.extract_tb(error.__traceback__)) if item.filename == __file__ and item.name != "_need"), None)
+        diagnostic.update(phase=phase, kind=type(error).__name__, invariant=f"{frame.name}:{frame.lineno}" if frame else "unknown")
+
+
+def _matrix_snapshot(diagnostic: dict | None = None):
     try:
         raw = (repo_root() / BROWSER_PROJECT_MATRIX).read_bytes()
         doc = json.loads(raw)
@@ -126,7 +133,8 @@ def _matrix_snapshot():
         canonical = tuple(sorted((title, file, fingerprint) for _, title, file, fingerprint, _, _ in identities))
         _need(len(canonical) == len(set(canonical)))
         return rows, canonical, hashlib.sha256(raw).hexdigest()
-    except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as error:
+        _record_rejection(error, "matrix", diagnostic)
         return None
 
 
@@ -230,23 +238,32 @@ def _junit_report(root, projects, canonical) -> int:
     return len(records)
 
 
-def browser_artifact_snapshot(browser_dir: Path) -> dict | None:
-    contract = _matrix_snapshot()
+def browser_artifact_snapshot(browser_dir: Path, diagnostic: dict | None = None) -> dict | None:
+    if diagnostic is not None:
+        diagnostic.clear()
+    contract = _matrix_snapshot(diagnostic)
     if not contract:
         return None
     matrix, canonical, matrix_sha = contract
     projects = tuple(row["name"] for row in matrix)
     paths = browser_dir / "playwright.json", browser_dir / "junit.xml", browser_dir / "html" / "index.html"
+    phase = "json"
     try:
-        json_bytes, junit_bytes, html_bytes = (path.read_bytes() for path in paths)
+        json_bytes = paths[0].read_bytes()
         json_stats = _json_report(json.loads(json_bytes), projects, canonical)
+        phase = "junit"
+        junit_bytes = paths[1].read_bytes()
         junit_tests = _junit_report(ElementTree.fromstring(junit_bytes), projects, canonical)
+        phase = "html"
+        html_bytes = paths[2].read_bytes()
         html = html_bytes.decode()
         html_stats = _html_report(html, projects, canonical)
+        phase = "cross_report"
         expected = _integer(json_stats.get("expected"))
         _need(expected > 0 and _integer(html_stats.get("expected")) == expected == junit_tests)
         _need("<title>Playwright Test Report</title>" in html and "</html>" in html)
-    except (OSError, UnicodeError, json.JSONDecodeError, ElementTree.ParseError, zipfile.BadZipFile, KeyError, TypeError, ValueError):
+    except (OSError, UnicodeError, json.JSONDecodeError, ElementTree.ParseError, zipfile.BadZipFile, KeyError, TypeError, ValueError) as error:
+        _record_rejection(error, phase, diagnostic)
         return None
     artifacts = {name: {"path": rel, "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)} for name, rel, raw in zip(("json", "junit", "html"), ("browser-e2e/playwright.json", "browser-e2e/junit.xml", "browser-e2e/html/index.html"), (json_bytes, junit_bytes, html_bytes), strict=True)}
     artifacts["junit"].update(tests=junit_tests, failures=0, skipped=0)

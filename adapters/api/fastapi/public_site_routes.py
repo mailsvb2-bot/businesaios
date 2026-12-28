@@ -221,13 +221,19 @@ def _organization_payload(registry, *, tenant_id: str, business_id: str) -> dict
 def _owner_settings_extras(event_store, *, tenant_id: str, business_id: str) -> dict:
     """P1-26: canonical owner parameters shown next to the profile (read side only)."""
     from application.business_flows import admin as ad
-    from application.business_flows.projection import flow_payloads
+    from application.business_flows import sales_ai as sa
+    from application.business_flows.projection import flow_rows
     from core.admin.roles_read_model import team_perms_snapshot, team_roles_snapshot
     from runtime.boot.settings.messaging_settings_gateway import build_messaging_settings_gateway
     from runtime.messaging_policy_alert_subscriptions.settings_key import SETTING_KEY
     from runtime.messaging_policy_alert_subscriptions.settings_value_builder import canonical_alert_subscriptions_value
 
-    operational = ad.replay(flow_payloads(event_store, tenant_id=tenant_id, event_type='business_admin@v1')).settings
+    facts = [p for _, p in flow_rows(event_store, tenant_id=tenant_id, event_type='business_admin@v1', strict=True)]
+    sales, consent = sa.scoped_settings(facts, business_id), sa.consent_target(facts, business_id)
+    operational = {**{k: v for k, v in ad.replay(facts).settings.items() if k not in sa.SALES_AI_SETTINGS | {"sales_ai_consent_status"}}, **sales}
+    if sales.get("sales_ai") == "on":
+        operational["sales_ai_consent_status"] = ("облако запрещено" if sales.get("sales_ai_mode") == "no_cloud" else
+            "подтверждено" if consent and consent == sa.provider_target(sa.provider_key()) else "требуется повторное подтверждение")
     raw = build_messaging_settings_gateway(event_store=event_store).get_value(tenant_id=tenant_id, key=SETTING_KEY)
     alerts = [{'recipient_user_id': row['recipient_user_id'], 'channel': row['channel'], 'enabled': bool(row['enabled']), 'min_level': row['min_level']}
               for row in canonical_alert_subscriptions_value(raw, tenant_id=tenant_id)

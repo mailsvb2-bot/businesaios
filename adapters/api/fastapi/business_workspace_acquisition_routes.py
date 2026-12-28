@@ -9,11 +9,19 @@ from fastapi import APIRouter, HTTPException, Request, status
 
 from acquisition import evaluate_acquisition_payload
 from adapters.api.fastapi.router_support import business_owner_scope, json_body
+from application.campaign.registry import event_advertising_destination
 from core.admin.roles_read_model import roles_for_user
 from interfaces.ads.registry import CONNECTORS, funding_capabilities
 from presentation import build_acquisition_view_model
 
 CANON_BUSINESS_WORKSPACE_ACQUISITION_ROUTES = True
+
+def _calculate(payload):
+    try:
+        result = evaluate_acquisition_payload(payload)
+        return result, build_acquisition_view_model(result)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 def _json_safe(value: Any) -> Any:
@@ -79,7 +87,7 @@ def direct_cabinet_view(payloads: list[dict[str, Any]], *, business_id: str) -> 
     return {'campaigns': campaigns, 'ad_groups': groups, 'drafts': drafts, 'account_currencies': currencies, 'currency_observed_at': observed_at}
 
 
-def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bundle, event_store=None, evidence_store=None, direct_resolver=None) -> None:
+def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bundle, event_store=None, evidence_store=None, direct_resolver=None, event_landing_registry=None) -> None:
     def owner_current(principal, tenant, business):
         from application.decisioning.authenticated_command import durable_experiment_owner
         return direct_resolver is None or durable_experiment_owner(event_store, tenant, business, str(principal.actor_id or principal.subject or ""))
@@ -96,17 +104,15 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
             raise HTTPException(status_code=503, detail='market_observation_evidence_unavailable')
         records = evidence_store.list_for_tenant(tenant_id=tenant, business_id=business, source_type='market_intelligence_derived', limit=100)
         observations = [dict(evidence_id=row.evidence_id, **row.payload['payload']) for row in records
-                        if row.tenant_id == tenant and row.business_id == business and row.source == 'github_open_products'
-                        and row.labels.get('derived_kind') == 'public_repository_observation']
+                        if row.tenant_id == tenant and row.business_id == business and (row.source, row.labels.get('derived_kind')) in {
+                            ('github_open_products', 'public_repository_observation'), ('ted_public_procurement', 'public_procurement_observation')}]
         opportunities, actor, candidates = [], str(principal.actor_id or principal.subject or ""), []
         if event_store is not None and observations:
-            from application.decisioning.authenticated_command import durable_experiment_owner
+            from application.decisioning.authenticated_command import durable_experiment_owner, saved_growth_advisory
             from application.opportunity import OpportunityProjector
-            from contracts.action_budget import market_growth_review_key
-            from core.growth.strategy.backlog_store import load_generated_plan_for_decision
             from core.growth.strategy.service import market_funnel_hypothesis
             if durable_experiment_owner(event_store, tenant, business, actor):
-                indexed = {row["evidence_id"] for row in observations[:30]}
+                indexed = {row["evidence_id"] for row in observations[:30] if row["summary"]["evidence_kind"] == "public_repository_activity"}
                 candidates = [row for row in OpportunityProjector(event_store).public_market_candidates(tenant_id=tenant, business_id=business)
                     if row["source"].get("evidence_id") in indexed and row["opportunity"]["stage_key"] == "research_prioritized" and row["opportunity"]["lifecycle_status"] == "active"]
                 for candidate in candidates[:30]:
@@ -114,9 +120,8 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
                     selection = {"market_opportunity_id": candidate["opportunity"]["opportunity_id"], "market_review_revision": candidate["revision"]}
                     hint = market_funnel_hypothesis(event_store, evidence_store.get(tenant_id=tenant, evidence_id=eid), tenant_id=tenant, business_id=business, selection=selection)
                     if hint is not None:
-                        key = market_growth_review_key({**selection, "market_evidence_id": eid, "constraints":[hint.action_hints["review_key"]]})
-                        plan = load_generated_plan_for_decision(event_store, tenant_id=tenant, business_id=business, decision_id=f"api-command:{tenant}:{key}")
-                        saved = [h.hypothesis_id for h in plan[0].top_hypotheses if h.action_hints.get("review_key") == hint.action_hints["review_key"]] if plan else []
+                        plan = saved_growth_advisory(event_store,tenant,business,{**selection,"market_evidence_id":eid,"constraints":[hint.action_hints["review_key"]]},hint)
+                        saved = [plan[0][0].top_hypotheses[0].hypothesis_id] if plan else []
                         opportunities.append({**asdict(hint), "saved_hypothesis_ids": saved, "actor_id": actor})
         return {'tenant_id': tenant, 'business_id': business, 'observations': observations[:30],
                 'opportunities': opportunities, 'history_limited': len(records) == 100 or len(observations) > 30 or len(candidates) > 30, 'buyer_demand_verified': False, 'write_actions_enabled': False}
@@ -242,11 +247,23 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
     async def acquisition_plan(request: Request) -> dict[str, Any]:
         _, tenant_id, business_id = business_owner_scope(request=request, auth_bundle=auth_bundle)
         body = await json_body(request)
-        try:
-            result = evaluate_acquisition_payload(body)
-            view = build_acquisition_view_model(result)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        destination = None
+        if isinstance(body, dict) and 'event_selection' in body:
+            body = dict(body)
+            selected = body.pop('event_selection')
+            if not isinstance(selected, dict) or set(selected) != {'event_id', 'revision'} or not isinstance(selected['event_id'], str) or not 1 <= len(selected['event_id']) <= 200 or type(selected['revision']) is not int or selected['revision'] < 1:
+                raise HTTPException(422, 'event_destination_selection_invalid')
+            if event_landing_registry is None:
+                raise HTTPException(503, 'event_destination_unavailable')
+            try:
+                state = event_landing_registry.get(tenant_id=tenant_id, business_id=business_id, event_id=selected['event_id'])
+            except KeyError as exc:
+                raise HTTPException(404, 'event_landing_not_found') from exc
+            path = event_advertising_destination(tenant_id, business_id, state, webinar_available=not state.webinar or event_landing_registry.webinar_available(tenant_id, business_id, state.event_id))
+            if state.revision != selected['revision'] or path is None:
+                raise HTTPException(409, 'event_destination_stale_or_unpublished')
+            destination = {'event_id': state.event_id, 'revision': state.revision, 'published_revision': state.published_revision, 'url': path}
+        result, view = _calculate(body)
         return _json_safe({
             'ok': True, 'tenant_id': tenant_id, 'business_id': business_id,
             'assumption_source': 'owner_input', 'calculation_only': True,
@@ -254,6 +271,7 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
             'ad_provider_truth': {name: {'production_ready': bool(row['production_ready']), 'write': bool(row['write']), 'verify': bool(row['verify'])} for name, row in CONNECTORS.items()},
             'ad_provider_capability_ready': any(row['production_ready'] and row['write'] and row['verify'] for row in CONNECTORS.values()),
             'plan': asdict(view),
+            'event_destination': destination,
             'economics': {
                 'feasibility_score': result.feasibility_score,
                 'overall_conversion_rate': result.funnel.overall_conversion_rate,
@@ -280,11 +298,9 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
         mode, provider = body.get('mode', 'dry_run'), str(body.get('provider') or 'yandex_direct')
         if mode not in {'dry_run', 'apply'} or set(body) - {'plan_input', 'mode', 'provider', 'ad', 'target', 'creative'}:
             raise HTTPException(status_code=422, detail='promotion_launch_fields_invalid')
-        try:
-            result = evaluate_acquisition_payload(body['plan_input'])
-            view = build_acquisition_view_model(result)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if 'event_selection' in body['plan_input']:
+            raise HTTPException(409, 'event_destination_read_only')
+        result, view = _calculate(body['plan_input'])
         from runtime.ads.connector_wiring import registered_ad_provider_transport
 
         direct = None
