@@ -129,7 +129,7 @@
       "title": "owner requests and two account holders independently confirm access without merging",
       "file": "account-review-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "76f782a5e1224e0626740b3f9727b68a463664d3716b04bbc36b7d274435590b"
+      "source_sha256": "450ce777e45e5dce00cabe1409cd58160b8cf1d8975454bcfbe52682daac129f"
     },
     {
       "id": "customer_imported_history_selection",
