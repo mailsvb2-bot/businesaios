@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { responseMatchesOwnerScope } from "./initialOwnerReads.js";
+
+const OwnerControlScope = createContext(null);
 
 // Owner control sections (P1-27, 29, 32, 35, 36). Each one reads a default-OFF
-// backend view; when the flag is off (404) the section is simply not shown.
+// backend view, requested only after the owner opens that control. A disabled
+// or denied view never exposes data, and the control reports unavailability.
 // Nothing here decides or executes on its own: changes go through the existing
 // canonical endpoints (action pipeline, approvals API).
 
@@ -12,18 +16,34 @@ function newKey(prefix) {
 }
 
 function useGatedView(url, headers, getJson, initialGetJson = getJson) {
+  const { active, tenantId, businessId } = useContext(OwnerControlScope);
   const [view, setView] = useState(null);
   const [error, setError] = useState("");
+  const generation = useRef(0);
+  const currentActive = useRef(active);
+  currentActive.current = active;
   const reload = useCallback(async (initial = false) => {
+    if (!active || !currentActive.current || !headers["X-API-Key"]) return;
+    const seq = ++generation.current;
+    const current = () => seq === generation.current && currentActive.current;
     try {
-      setView(await (initial === true ? initialGetJson : getJson)(url, headers));
+      const result = await (initial === true ? initialGetJson : getJson)(url, headers);
+      if (!current()) return;
+      if (!responseMatchesOwnerScope(result, tenantId, businessId, false)) throw Error("owner_scope_mismatch");
+      setView(result);
       setError("");
     } catch (reason) {
+      if (!current()) return;
       setView(null);
-      if (reason.httpStatus !== 404) setError("Не удалось загрузить: " + reason.message);
+      setError(reason.httpStatus === 404 ? "Раздел недоступен для текущего кабинета." : "Не удалось загрузить данные текущего кабинета.");
     }
-  }, [url, headers, getJson, initialGetJson]);
-  useEffect(() => { if (headers["X-API-Key"]) reload(true); }, [reload, headers]);
+  }, [url, headers, getJson, initialGetJson, active, tenantId, businessId]);
+  useEffect(() => {
+    currentActive.current = active;
+    if (active) void reload(true);
+    else { setView(null); setError(""); }
+    return () => { currentActive.current = false; generation.current++; };
+  }, [reload, active]);
   return [view, error, reload];
 }
 
@@ -99,7 +119,6 @@ function TeamSection({ baseApi, headers, getJson, postJson }) {
   const [result, setResult] = useState("");
   const pending = useRef(null);
   const sending = useRef(false);
-  if (!view && !error) return null;
   const change = async (userId, roleName, enabled) => {
     if (sending.current || !/^\d+$/.test(String(userId))) { setResult("Укажите числовой ID сотрудника."); return; }
     sending.current = true;
@@ -122,7 +141,7 @@ function TeamSection({ baseApi, headers, getJson, postJson }) {
     <section className="panel" aria-labelledby="team-roles-title">
       <div className="panel-title-row"><div><p className="eyebrow">Доступы</p><h2 id="team-roles-title">Команда и роли</h2></div>
         <button type="button" className="ghost" onClick={reload}>Обновить</button></div>
-      {error ? <p role="alert" className="error-box inline-error">{error}</p> : null}
+      {error ? <p role="alert" className="error-box inline-error">{error}</p> : !view ? <p role="status">Проверяем доступ и загружаем данные…</p> : null}
       {view ? <>
         <p className="muted-text">Изменения проходят через единый контур действий и требуют подтверждения.</p>
         {view.staff.length ? <ul className="staff-cards">{view.staff.map((row) => (
@@ -147,12 +166,11 @@ const CHANGE_STATUS = { applied: "применено", rejected: "отклоне
 
 function TariffHistorySection({ baseApi, headers, getJson }) {
   const [view, error, reload] = useGatedView(`${baseApi}/business-workspace/tariff-history`, headers, getJson);
-  if (!view && !error) return null;
   return (
     <section className="panel" aria-labelledby="tariff-history-title">
       <div className="panel-title-row"><div><p className="eyebrow">Тарифы</p><h2 id="tariff-history-title">История тарифов</h2></div>
         <button type="button" className="ghost" onClick={reload}>Обновить</button></div>
-      {error ? <p role="alert" className="error-box inline-error">{error}</p> : null}
+      {error ? <p role="alert" className="error-box inline-error">{error}</p> : !view ? <p role="status">Проверяем доступ и загружаем данные…</p> : null}
       {view && view.changes.length ? (
         <table><thead><tr><th>Тариф</th><th>Цена</th><th>Статус</th><th>Автор</th><th>Решение</th><th>Версия</th></tr></thead>
           <tbody>{view.changes.map((r) => (
@@ -170,12 +188,11 @@ const fmt = (n) => (n == null ? "нет данных" : Number(n).toLocaleString
 
 function AiBudgetSection({ baseApi, headers, getJson, initialGetJson }) {
   const [view, error, reload] = useGatedView(`${baseApi}/business-workspace/ai-budget`, headers, getJson, initialGetJson);
-  if (!view && !error) return null;
   return (
     <section className="panel" aria-labelledby="ai-budget-title">
       <div className="panel-title-row"><div><p className="eyebrow">ИИ</p><h2 id="ai-budget-title">Расходы и лимиты ИИ</h2></div>
         <button type="button" className="ghost" onClick={reload}>Обновить</button></div>
-      {error ? <p role="alert" className="error-box inline-error">{error}</p> : null}
+      {error ? <p role="alert" className="error-box inline-error">{error}</p> : !view ? <p role="status">Проверяем доступ и загружаем данные…</p> : null}
       {view ? (<>
         {view.available === false ? <p role="alert" className="error-box inline-error">Часть данных о расходах недоступна — новые запросы к ИИ в этом случае блокируются.</p> : null}
         <table><thead><tr><th>Период</th><th>Израсходовано</th><th>Лимит компании</th><th>Лимит на сотрудника</th><th>Осталось</th></tr></thead>
@@ -204,7 +221,6 @@ function DecisionInboxSection({ baseApi, headers, getJson, postJson, businessId 
   const [view, error, reload] = useGatedView(url, headers, getJson);
   const [result, setResult] = useState({});
   const busy = useRef("");
-  if (!view && !error) return null;
   const decide = async (card, approve) => {
     if (busy.current) return;
     busy.current = card.approval_id;
@@ -224,7 +240,7 @@ function DecisionInboxSection({ baseApi, headers, getJson, postJson, businessId 
     <section className="panel" aria-labelledby="decision-inbox-title">
       <div className="panel-title-row"><div><p className="eyebrow">Подтверждения</p><h2 id="decision-inbox-title">Требуют моего решения</h2></div>
         <button type="button" className="ghost" onClick={reload}>Обновить</button></div>
-      {error ? <p role="alert" className="error-box inline-error">{error}</p> : null}
+      {error ? <p role="alert" className="error-box inline-error">{error}</p> : !view ? <p role="status">Проверяем доступ и загружаем данные…</p> : null}
       {view && view.cards.length ? view.cards.map((card) => (
         <article className="approval-card" key={card.approval_id}>
           <div className="approval-card-head"><div><strong>{CATEGORY_TITLE[card.category] || card.action_name}</strong>
@@ -258,14 +274,13 @@ const RECOVERY_ACTION = {
 
 function RecoverySection({ baseApi, headers, getJson }) {
   const [view, error, reload] = useGatedView(`${baseApi}/business-workspace/recovery`, headers, getJson);
-  if (!view && !error) return null;
   const order = ["uncertain", "terminally_rejected", "cancelled", "recovered"];
   const total = view ? order.reduce((n, k) => n + ((view.groups || {})[k] || []).length, 0) : 0;
   return (
     <section className="panel" aria-labelledby="recovery-title">
       <div className="panel-title-row"><div><p className="eyebrow">Надёжность</p><h2 id="recovery-title">Восстановление действий</h2></div>
         <button type="button" className="ghost" onClick={reload}>Обновить</button></div>
-      {error ? <p role="alert" className="error-box inline-error">{error}</p> : null}
+      {error ? <p role="alert" className="error-box inline-error">{error}</p> : !view ? <p role="status">Проверяем доступ и загружаем данные…</p> : null}
       {view && (view.unavailable_providers || []).length ? <p role="alert" className="error-box inline-error">Нет данных по каналам: {view.unavailable_providers.join(", ")}</p> : null}
       {view && total ? order.filter((k) => ((view.groups || {})[k] || []).length).map((k) => (
         <div key={k}>
@@ -306,7 +321,7 @@ function LearningReviewSection({ baseApi, headers, getJson }) {
     <h2 id="learning-review-title">Обучение на результатах экспериментов</h2>
     <p className="muted-text">Только анализ сохранённых результатов. Эта форма не изменяет политики и не создаёт разрешение на развёртывание.</p>
     <form onSubmit={submit}>
-      {catalogError && <p role="alert">{catalogError}</p>}
+      {catalogError ? <p role="alert">{catalogError}</p> : !catalog ? <p role="status">Проверяем доступ и загружаем данные…</p> : null}
       <button type="button" className="ghost" disabled={busy} onClick={() => { setReview(null); reloadCatalog(); }}>Обновить эксперименты</button>
       <label>Эксперимент<select required value={experimentId} disabled={busy} onChange={event => { setExperimentId(event.target.value); setMetricKey(""); setReview(null); setError(""); }}>
         <option value="">Выберите эксперимент</option>{(catalog?.experiments || []).map(item => <option key={item.experiment_id} value={item.experiment_id}>{item.name} · {item.policy_id}</option>)}
@@ -333,15 +348,42 @@ function LearningReviewSection({ baseApi, headers, getJson }) {
   </section>;
 }
 
-export function OwnerControlWorkspace({ baseApi, headers, getJson, initialGetJson = getJson, postJson, businessId }) {
-  return (
-    <>
-      <DecisionInboxSection baseApi={baseApi} headers={headers} getJson={getJson} postJson={postJson} businessId={businessId} />
-      <TeamSection baseApi={baseApi} headers={headers} getJson={getJson} postJson={postJson} />
-      <TariffHistorySection baseApi={baseApi} headers={headers} getJson={getJson} />
-      <AiBudgetSection baseApi={baseApi} headers={headers} getJson={getJson} initialGetJson={initialGetJson} />
-      <RecoverySection baseApi={baseApi} headers={headers} getJson={getJson} />
-      <LearningReviewSection key={businessId} baseApi={baseApi} headers={headers} getJson={getJson} />
-    </>
-  );
+// Do not mount an unopened control: the initial GET belongs to that user's
+// explicit selection, not to onboarding. Keep it mounted after first open so
+// closing a disclosure cannot discard pending mutation/recovery context.
+function DeferredOwnerControl({ label, children }) {
+  const [opened, setOpened] = useState(false);
+  return <details onToggle={(event) => { if (event.currentTarget.open) setOpened(true); }}>
+    <summary>{label}</summary>
+    {opened ? children : null}
+  </details>;
+}
+
+export function OwnerControlWorkspace({ baseApi, headers, getJson, initialGetJson = getJson, postJson, tenantId, businessId, active = true }) {
+  const ownerKey = headers["X-API-Key"];
+  if (!ownerKey || !tenantId || !businessId) return null;
+  return <OwnerControlScope.Provider value={{ active, tenantId, businessId }}>
+    <section key={JSON.stringify([baseApi, tenantId, businessId, ownerKey])} className="panel" aria-labelledby="owner-controls-title">
+      <h2 id="owner-controls-title">Управление и диагностика кабинета</h2>
+      <p className="muted-text">Откройте нужный раздел. Данные и права доступа проверяются сервером.</p>
+      <DeferredOwnerControl label="Открыть решения владельца">
+        <DecisionInboxSection baseApi={baseApi} headers={headers} getJson={getJson} postJson={postJson} businessId={businessId} />
+      </DeferredOwnerControl>
+      <DeferredOwnerControl label="Открыть команду и роли">
+        <TeamSection baseApi={baseApi} headers={headers} getJson={getJson} postJson={postJson} />
+      </DeferredOwnerControl>
+      <DeferredOwnerControl label="Открыть историю тарифов">
+        <TariffHistorySection baseApi={baseApi} headers={headers} getJson={getJson} />
+      </DeferredOwnerControl>
+      <DeferredOwnerControl label="Открыть расходы и лимиты ИИ">
+        <AiBudgetSection baseApi={baseApi} headers={headers} getJson={getJson} initialGetJson={initialGetJson} />
+      </DeferredOwnerControl>
+      <DeferredOwnerControl label="Открыть восстановление действий">
+        <RecoverySection baseApi={baseApi} headers={headers} getJson={getJson} />
+      </DeferredOwnerControl>
+      <DeferredOwnerControl label="Открыть обучение на результатах экспериментов">
+        <LearningReviewSection baseApi={baseApi} headers={headers} getJson={getJson} />
+      </DeferredOwnerControl>
+    </section>
+  </OwnerControlScope.Provider>;
 }

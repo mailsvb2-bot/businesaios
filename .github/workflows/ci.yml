@@ -139,6 +139,7 @@ jobs:
         run: |
           node ./scripts/check-initial-owner-reads.mjs
           npm run test:program-continuation
+          node ./scripts/check-owner-control-reads.mjs
       - name: Run canonical browser gate
         run: python -m scripts.ci.cli --gate browser
       - name: Rebuild canonical production frontend bundle

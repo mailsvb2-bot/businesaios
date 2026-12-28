@@ -1861,7 +1861,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
 
       <div className="route-group" data-route="settings" style={routeStyle("settings")}>
       <BusinessSettingsWorkspace key={`settings:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} getJson={getJson} postJson={postJson} onSaved={(value) => { setBusinessName(value.business_name); onBusinessRenamed?.(data.business_id, value.business_name); }} />
-      {apiKey ? <OwnerControlWorkspace baseApi={baseApi} headers={authHeaders} getJson={getJson} initialGetJson={initialOwnerRead} postJson={postJson} businessId={data.business_id} /> : null}
+      {apiKey ? <OwnerControlWorkspace baseApi={baseApi} headers={authHeaders} getJson={getJson} initialGetJson={initialOwnerRead} postJson={postJson} tenantId={data.tenant_id} businessId={data.business_id} active={!ROUTED_NAVIGATION || activeRoute === "settings"} /> : null}
       </div>
 
       <div className="route-group" data-route="customers" style={routeStyle("customers")}>
