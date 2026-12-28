@@ -407,6 +407,11 @@ async function exerciseSale(page, info, finalApproval, phase) {
     await expect(funnel.getByText("Убедительного ключевого этапа пока нет.")).toBeVisible();
     await expect(funnel.getByText(/Приоритет проверки/)).toHaveCount(0);
   }
+  const financeNav = page.getByRole("link", {name: "Финансы", exact: true});
+  const openFinance = page.getByText("Открыть заказы и платежи", {exact: true});
+  await expect(financeNav.or(openFinance)).toBeVisible();
+  if (await financeNav.isVisible()) await financeNav.click();
+  else await openFinance.click();
   const panel = page.getByRole("region", { name: "Заказы и платежи" });
   await expect(panel.getByLabel("Обращение клиента").locator("option", { hasText: lead.customer_id })).toHaveCount(1);
   await panel.getByRole("button", { name: "Обновить" }).click();
@@ -663,7 +668,10 @@ async function exerciseSale(page, info, finalApproval, phase) {
   await expect(panel.getByText(/Исторически получено:/)).toBeVisible();
   await expect(panel.getByText(/Режим исторической оплаты не установлен:/)).toHaveCount(0);
   expect(checkoutAttempts).toBe(2);
+  if (await salesLink.isVisible()) await salesLink.click();
+  else await page.getByText("Открыть предложения и записи", {exact: true}).click();
   await expect(page.getByRole("heading", {name: "Предложения и записи"})).toBeVisible();
+  if (await financeNav.isVisible()) await financeNav.click();
   await panel.getByLabel("Товар, услуга или опубликованная платная программа").selectOption("offering:fixture-offering");
   await panel.getByLabel("Предложение с проверенной серверной ценой").selectOption("fixture-offering");
   await submit.click();

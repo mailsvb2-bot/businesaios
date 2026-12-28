@@ -29,7 +29,7 @@ SUPPORT_SPEC = "support-operator-journey.spec.js"
 SUPPORT_SOURCE_SHA = "b4a134166583e33787ba3ad2695dfc0bdf3cc851cdd687a69cd13b9591710258"
 PROGRAM_TITLE = "owner creates and publishes a multi-lesson program through the canonical catalog"
 PROGRAM_SPEC = "program-publication-journey.spec.js"
-PROGRAM_SOURCE_SHA = "945f1101d5f3a14dc573cfe2b510e68e05f34663c907e5f11c15ef2756a93152"
+PROGRAM_SOURCE_SHA = "7cb8dc79fcfe5a7dbbaaee5f961ce32c7976486eb3e224f0627b8b9167262575"
 COMMERCIAL_CASES = (
     ("commercial_qualification_draft_verified", "owner validates commercial evidence and creates, cancels and replaces a confirmed experiment draft", "rejected", "experiment"),
     ("commercial_qualification_draft_ambiguous", "owner recovers ambiguous experiment save and cancellation without duplicate execution", "delivered", "experiment"),
@@ -38,16 +38,16 @@ COMMERCIAL_CASES = (
     ("commercial_order_psp_recovery", "owner quotes, creates and recovers a canonical sale through PSP and refund without inventing revenue", "rejected", "payment"),
 )
 COMMERCIAL_SPEC = "commercial-sale-journey.spec.js"
-COMMERCIAL_SOURCE_SHA = "4995e038d6ac2e6f376bd750e040986b1553bc7e4f6d99e45f1c570e8a9b7cc1"
+COMMERCIAL_SOURCE_SHA = "8237c061c3cd911b7aeee8e5fabe063268241d17143b81f5e9eb5424942e380a"
 DIRECTORY_TITLE = "platform directory search is scoped, audited and cleared on revocation"
 DIRECTORY_SPEC = "platform-directory-journey.spec.js"
 DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
 RECOVERY_TITLE = "owner recovers an existing lesson approval without browser-local IDs or a duplicate send"
 RECOVERY_SPEC = "program-lesson-recovery.spec.js"
-RECOVERY_SOURCE_SHA = "7d5d27020b3f2d9ed1ab3ec4757efcfc4e8fd3956745b449db5463a71b843efd"
+RECOVERY_SOURCE_SHA = "b67afcacae301fe77d652421ed3b50836bd9f7b4850f240ebd6763d8ae69fdc8"
 CALENDAR_TITLE = "owner publication calendar distinguishes unprovisioned accounts and manual status"
 CALENDAR_SPEC = "publication-calendar-journey.spec.js"
-CALENDAR_SOURCE_SHA = "77359b2ae3f2af4c4cdbaea4ea93e382616bf2b37307736f8d4f9937be226805"
+CALENDAR_SOURCE_SHA = "befce83ed5c9c52b5cb1c713dd503f92d16a4c9f218b1f49fb5af4b7456a197f"
 ACCOUNT_REVIEW_TITLE = "owner requests and two account holders independently confirm access without merging"
 ACCOUNT_REVIEW_SPEC = "account-review-journey.spec.js"
 ACCOUNT_REVIEW_SOURCE_SHA = "450ce777e45e5dce00cabe1409cd58160b8cf1d8975454bcfbe52682daac129f"

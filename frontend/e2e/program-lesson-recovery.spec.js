@@ -116,6 +116,11 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
   await page.route("**/api/actions/execute", route => { writes++; submitted = { body: route.request().postDataJSON(), actionId: route.request().headers()["x-action-id"] }; return route.abort(); });
   await page.getByRole("button", { name: /Создать мой ClientPlatform/ }).click();
   await ownerReady;
+  const salesNav = page.getByRole("link", {name: "Продажи", exact: true});
+  const openPanel = page.getByText("Открыть программы обучения", {exact: true});
+  await expect(salesNav.or(openPanel)).toBeVisible();
+  if (await salesNav.isVisible()) await salesNav.click();
+  else await openPanel.click();
   const panel = page.getByRole("region", { name: "Программы обучения" });
   // Deterministic causality: the unrelated live draft projection cannot
   // complete until the owner actually sees the signed catalog.

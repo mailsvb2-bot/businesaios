@@ -11,6 +11,7 @@ import { OwnerControlWorkspace } from "./OwnerControlWorkspace.jsx";
 import { SupportCasesWorkspace } from "./SupportCasesWorkspace.jsx";
 import { ProgramPublicationWorkspace, PROVIDER_FOR_CHANNEL } from "./ProgramPublicationWorkspace.jsx";
 import { CommercialSalesWorkspace } from "./CommercialSalesWorkspace.jsx";
+import { DeferredWorkspacePanel, useDeferredWorkspaceGeneration } from "./DeferredWorkspacePanel.jsx";
 import { createInitialOwnerRead, settleOwnerBootstrapReads, createOwnerReadGeneration, responseMatchesOwnerScope } from "./initialOwnerReads.js";
 import { DiscoverBuildMeasurePanel } from "./DiscoverBuildMeasurePanel.jsx";
 import { openNextStepWorkflow } from "./intelligenceNextSteps.js";
@@ -500,6 +501,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const [customerDetailBusy, setCustomerDetailBusy] = useState(false);
   const customerBusy = customerListBusy || customerDetailBusy;
   const customerScope = useMemo(() => ({}), [apiKey, data.tenant_id, data.business_id, customersUrl]);
+  const panelScope = useDeferredWorkspaceGeneration(customerScope);
   const customerScopeRef = useRef(customerScope);
   const beginOwnerRead = useMemo(() => createOwnerReadGeneration(() => customerScopeRef.current === customerScope), [customerScope]);
   const verifyOwnerRead = (payload, requireDeclared = true) => { if (!responseMatchesOwnerScope(payload, data.tenant_id, data.business_id, requireDeclared)) throw Error("owner_read_scope_mismatch"); };
@@ -1854,8 +1856,12 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         {operationResult ? <details className="technical-inline"><summary>Технические детали последнего действия</summary><pre>{JSON.stringify(operationResult, null, 2)}</pre></details> : null}
       </section>
 
+      <DeferredWorkspacePanel key={`services:${panelScope}`} label="Открыть предложения и записи" routed={ROUTED_NAVIGATION} routeSelected={activeRoute === "sales"}>
       <ServiceOperationsWorkspace key={`services:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id} businessId={data.business_id} getJson={getJson} initialGetJson={initialOwnerRead} postJson={postJson} />
+      </DeferredWorkspacePanel>
+      <DeferredWorkspacePanel key={`publication:${panelScope}`} label="Открыть календарь публикаций" routed={ROUTED_NAVIGATION} routeSelected={activeRoute === "sales"}>
       <PublicationCalendarWorkspace key={`publication:${data.tenant_id}:${data.business_id}`} baseApi={baseApi} apiKey={apiKey} tenantId={data.tenant_id} businessId={data.business_id} getJson={getJson} postJson={postJson} />
+      </DeferredWorkspacePanel>
       <EventLandingWorkspace key={`${data.tenant_id}:${data.business_id}`} apiBase={baseApi} tenantId={data.tenant_id} businessId={data.business_id} apiKey={apiKey} getJson={getJson} postJson={postJson} />
       </div>
 
@@ -1865,10 +1871,13 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       </div>
 
       <div className="route-group" data-route="customers" style={routeStyle("customers")}>
-       <SupportCasesWorkspace key={`support:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} getJson={getJson} postJson={postJson} />
+       <DeferredWorkspacePanel key={`support:${panelScope}`} label="Открыть обращения в поддержку" routed={ROUTED_NAVIGATION} routeSelected={activeRoute === "customers"}>
+      <SupportCasesWorkspace key={`support:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} getJson={getJson} postJson={postJson} />
+      </DeferredWorkspacePanel>
       </div>
 
       <div className="route-group" data-route="finance" style={routeStyle("finance")}>
+      <DeferredWorkspacePanel key={`commercial:${panelScope}`} label="Открыть заказы и платежи" routed={ROUTED_NAVIGATION} routeSelected={activeRoute === "finance"}>
       <CommercialSalesWorkspace key={"commercial:" + data.tenant_id + ":" + data.business_id}
         apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id}
         businessId={data.business_id} getJson={getJson} initialGetJson={initialOwnerRead} postJson={postJson}
@@ -1889,9 +1898,11 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
           return { approvalId: row.approval_id, status: String(row.status || "").toLowerCase(),
             disposition: candidate?.completion_disposition || "unknown" };
         }} />
+      </DeferredWorkspacePanel>
       </div>
 
       <div className="route-group" data-route="sales" style={routeStyle("sales")}>
+      <DeferredWorkspacePanel key={`programs:${panelScope}`} label="Открыть программы обучения" routed={ROUTED_NAVIGATION} routeSelected={activeRoute === "sales"}>
       <ProgramPublicationWorkspace key={`programs:${data.tenant_id}:${data.business_id}`}
         apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id}
         businessId={data.business_id} getJson={getJson} initialGetJson={initialOwnerRead} postJson={postJson}
@@ -1899,6 +1910,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         sendableProviders={readyOperationProviders.map((provider) => provider.provider_key)}
         onPrepareLessonSend={prepareProgramLesson}
         suggestedApprovalIds={programApprovalIds} />
+      </DeferredWorkspacePanel>
       </div>
 
       <div className="route-group" data-route="ads" style={routeStyle("ads")}>

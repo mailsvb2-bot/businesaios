@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { DeferredWorkspacePanel, useDeferredWorkspaceGeneration } from "./DeferredWorkspacePanel.jsx";
 import {
   ACQUISITION_ADVANCED_FIELDS,
   ACQUISITION_DEFAULTS,
@@ -428,6 +429,8 @@ export function AdvertisingBudget({load, onExecute, refreshEpoch=0, fundingPendi
 }
 
 export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, direct, marketObservation, loadBudget, eventLandings }) {
+  const budgetIdentity = useMemo(() => ({}), [eventLandings?.tenantId, eventLandings?.businessId, eventLandings?.sessionKey]);
+  const budgetScope = useDeferredWorkspaceGeneration(budgetIdentity);
   const [directChoice, setDirectChoice] = useState(null);
   const [fundingPending,setFundingPending]=useState(0);
   const [budgetEpoch,setBudgetEpoch]=useState(0);
@@ -577,7 +580,9 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, d
         </div>
         {!enabled ? <div className="planner-session-note">Расчёт временно недоступен, пока защищённый вход в кабинет не восстановлен. Используйте «Повторить защищённый вход» в блоке подключений выше.</div> : null}
         {error ? <div className="planner-error" role="alert">{error}</div> : null}
-        {enabled && loadBudget ? <AdvertisingBudget load={loadBudget} onExecute={onExecute} refreshEpoch={budgetEpoch} fundingPending={fundingPending} /> : null}
+        {enabled && loadBudget ? <DeferredWorkspacePanel key={budgetScope} label="Открыть локальные рекламные лимиты">
+          <AdvertisingBudget load={loadBudget} onExecute={onExecute} refreshEpoch={budgetEpoch} fundingPending={fundingPending} />
+        </DeferredWorkspacePanel> : null}
         {enabled ? <DirectCabinet direct={direct} onExecute={executeDirect} onSelect={setDirectChoice} /> : null}
         {eventLandings ? <section aria-label="Продвижение опубликованного события">
           <h3>Продвижение события — предварительный расчёт</h3>

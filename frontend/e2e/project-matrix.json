@@ -66,42 +66,42 @@
       "title": "owner creates and publishes a multi-lesson program through the canonical catalog",
       "file": "program-publication-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "945f1101d5f3a14dc573cfe2b510e68e05f34663c907e5f11c15ef2756a93152"
+      "source_sha256": "7cb8dc79fcfe5a7dbbaaee5f961ce32c7976486eb3e224f0627b8b9167262575"
     },
     {
       "id": "commercial_qualification_draft_verified",
       "title": "owner validates commercial evidence and creates, cancels and replaces a confirmed experiment draft",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "4995e038d6ac2e6f376bd750e040986b1553bc7e4f6d99e45f1c570e8a9b7cc1"
+      "source_sha256": "8237c061c3cd911b7aeee8e5fabe063268241d17143b81f5e9eb5424942e380a"
     },
     {
       "id": "commercial_qualification_draft_ambiguous",
       "title": "owner recovers ambiguous experiment save and cancellation without duplicate execution",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "4995e038d6ac2e6f376bd750e040986b1553bc7e4f6d99e45f1c570e8a9b7cc1"
+      "source_sha256": "8237c061c3cd911b7aeee8e5fabe063268241d17143b81f5e9eb5424942e380a"
     },
     {
       "id": "commercial_crm_followup_rejected",
       "title": "owner reconciles rejected CRM follow-up before preparing a distinct request",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "4995e038d6ac2e6f376bd750e040986b1553bc7e4f6d99e45f1c570e8a9b7cc1"
+      "source_sha256": "8237c061c3cd911b7aeee8e5fabe063268241d17143b81f5e9eb5424942e380a"
     },
     {
       "id": "commercial_crm_followup_delivered",
       "title": "owner reconciles provider-confirmed CRM follow-up without claiming recipient delivery",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "4995e038d6ac2e6f376bd750e040986b1553bc7e4f6d99e45f1c570e8a9b7cc1"
+      "source_sha256": "8237c061c3cd911b7aeee8e5fabe063268241d17143b81f5e9eb5424942e380a"
     },
     {
       "id": "commercial_order_psp_recovery",
       "title": "owner quotes, creates and recovers a canonical sale through PSP and refund without inventing revenue",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "4995e038d6ac2e6f376bd750e040986b1553bc7e4f6d99e45f1c570e8a9b7cc1"
+      "source_sha256": "8237c061c3cd911b7aeee8e5fabe063268241d17143b81f5e9eb5424942e380a"
     },
     {
       "id": "platform_directory_access_review",
@@ -115,14 +115,14 @@
       "title": "owner recovers an existing lesson approval without browser-local IDs or a duplicate send",
       "file": "program-lesson-recovery.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "7d5d27020b3f2d9ed1ab3ec4757efcfc4e8fd3956745b449db5463a71b843efd"
+      "source_sha256": "b67afcacae301fe77d652421ed3b50836bd9f7b4850f240ebd6763d8ae69fdc8"
     },
     {
       "id": "owner_publication_calendar",
       "title": "owner publication calendar distinguishes unprovisioned accounts and manual status",
       "file": "publication-calendar-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "77359b2ae3f2af4c4cdbaea4ea93e382616bf2b37307736f8d4f9937be226805"
+      "source_sha256": "befce83ed5c9c52b5cb1c713dd503f92d16a4c9f218b1f49fb5af4b7456a197f"
     },
     {
       "id": "account_consolidation_dual_review",
