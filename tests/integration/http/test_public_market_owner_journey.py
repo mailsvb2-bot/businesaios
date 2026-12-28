@@ -27,8 +27,17 @@ def test_owner_public_market_observation_through_actual_runtime(tmp_path, monkey
     monkeypatch.setenv("API_CONTROL_PLANE_API_KEY_PEPPER", "public-market-e2e-pepper")
     calls, failures = [], []
     from application.business_discovery.workspace import BusinessDiscoveryWorkspace
+    from runtime import market_intelligence_provider_support
     from runtime.platform.app_paths import runtime_data_dir
 
+    # The canonical provider client is process-owned and binds its SQLite
+    # state path when first constructed. Each parametrized case boots a new
+    # isolated runtime root; the prior case may already have been deleted by
+    # CI's tmp_path_retention_policy=failed. Match a fresh runtime process,
+    # never reuse the previous case's provider state or change production
+    # ownership/replay behavior.
+    support = market_intelligence_provider_support.RuntimeMarketIntelligenceProviderSupport()
+    monkeypatch.setattr(market_intelligence_provider_support, "_DEFAULT_SUPPORT", support)
     assert runtime_data_dir() == tmp_path / "runtime"
     read_market = BusinessDiscoveryWorkspace.read_public_market
 
@@ -90,6 +99,10 @@ def test_owner_public_market_observation_through_actual_runtime(tmp_path, monkey
         actual = result.json()
         assert actual["status"] == "verified_observation", actual
         assert len(calls) == 1, actual
+        assert support._shared_client is not None
+        state_path = support._shared_client.state_store.db_path
+        assert state_path == tmp_path / "runtime" / "market_intelligence" / "state.sqlite3"
+        assert state_path.is_file()
         if ted:
             assert actual["provider"] == "ted_public_procurement"
             assert actual["records"][0]["title"] == "TED №33945-2017"

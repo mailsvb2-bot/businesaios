@@ -157,7 +157,7 @@
       "title": "owner calculates promotion for the exact published event without launching an ad",
       "file": "event-promotion-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "5eef3823c5937ba05e5b3b0678aaf44c677c6f1be194a76a4a76c21c73a483a7"
+      "source_sha256": "ac966e23c00e36f379fa7ac1b179613fecdc593e493d3133d5e10d64e9d8d627"
     },
     {
       "id": "owner_decision_draft_messenger_scope",

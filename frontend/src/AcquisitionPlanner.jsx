@@ -447,31 +447,64 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, d
   const [form, setForm] = useState(ACQUISITION_DEFAULTS);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [result, setResult] = useState(null);
+  const [evaluationOwner, setEvaluationOwner] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [eventChoices, setEventChoices] = useState([]);
-  const [eventSelection, setEventSelection] = useState(null);
+  const [eventList, setEventList] = useState({ owner: null, status: "idle", choices: [] });
+  const [selectedEvent, setSelectedEvent] = useState(null);
+  const eventScope = useRef(budgetIdentity);
+  eventScope.current = budgetIdentity;
+  const eventStatus = eventList.owner === budgetIdentity ? eventList.status : "idle";
+  const eventChoices = eventList.owner === budgetIdentity ? eventList.choices : [];
+  const eventSelection = selectedEvent?.owner === budgetIdentity ? selectedEvent.selection : null;
+  const eventBlocked = ["loading", "empty", "error"].includes(eventStatus);
   const eventSequence = useRef(0);
   const evaluationSequence = useRef(0);
-  const resetPlan = () => { setResult(null); setLaunch(null); setLastPayload(null); setApplyPlan(null); setError(""); };
+  const resetPlan = () => { setResult(null); setEvaluationOwner(null); setLaunch(null); setLastPayload(null); setApplyPlan(null); setError(""); };
+  const invalidateEventPlan = () => {
+    evaluationSequence.current++;
+    setSelectedEvent(null);
+    resetPlan();
+  };
   useEffect(() => {
     eventSequence.current++; evaluationSequence.current++;
-    setEventChoices([]); setEventSelection(null); setBusy(false); resetPlan();
+    setEventList({ owner: budgetIdentity, status: "idle", choices: [] });
+    setSelectedEvent(null); setBusy(false); resetPlan();
     return () => { eventSequence.current++; evaluationSequence.current++; };
-  }, [eventLandings?.sessionKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [budgetIdentity]); // eslint-disable-line react-hooks/exhaustive-deps
   const loadEventChoices = async () => {
+    if (!enabled || busy || eventStatus === "loading" || !eventLandings) return;
+    const owner = budgetIdentity;
     const seq = ++eventSequence.current;
-    setEventChoices([]); setEventSelection(null); resetPlan();
+    const current = () => seq === eventSequence.current && eventScope.current === owner;
+    setEventList({ owner, status: "loading", choices: [] });
+    invalidateEventPlan();
     try {
       const fresh = await eventLandings.load();
-      if (seq !== eventSequence.current) return;
-      if (fresh.tenant_id !== eventLandings.tenantId || fresh.business_id !== eventLandings.businessId || !Array.isArray(fresh.items)) throw new Error("event_scope");
-      setEventChoices(fresh.items.filter(row => row?.status === "published" && typeof row.event_id === "string" && row.event_id && Number.isInteger(row.revision)));
-    } catch { if (seq === eventSequence.current) setError("События этого бизнеса временно недоступны."); }
+      if (!current()) return;
+      if (fresh.tenant_id !== eventLandings.tenantId || fresh.business_id !== eventLandings.businessId ||
+          !Array.isArray(fresh.items) || fresh.items.some(row => !row || !["draft", "published"].includes(row.status) ||
+            typeof row.event_id !== "string" || !row.event_id.trim() || !Number.isInteger(row.revision) || row.revision < 1) ||
+          new Set(fresh.items.map(row => row.event_id)).size !== fresh.items.length) throw new Error("event_scope");
+      const choices = fresh.items.filter(row => row.status === "published");
+      setEventList({ owner, status: choices.length ? "ready" : "empty", choices });
+    } catch {
+      if (current()) setEventList({ owner, status: "error", choices: [] });
+    }
+  };
+  const continueWithoutEvent = () => {
+    if (busy || !["empty", "error"].includes(eventStatus)) return;
+    eventSequence.current++;
+    setEventList({ owner: budgetIdentity, status: "idle", choices: [] });
+    invalidateEventPlan();
   };
   const selectEvent = (id) => {
+    if (busy || eventStatus !== "ready") return;
     const row = eventChoices.find(item => item.event_id === id);
-    setEventSelection(row ? {event_id:row.event_id, revision:row.revision} : null); resetPlan();
+    if (id !== "" && !row) return;
+    evaluationSequence.current++;
+    setSelectedEvent(row ? { owner: budgetIdentity, selection: { event_id:row.event_id, revision:row.revision } } : null);
+    resetPlan();
   };
   const validationFields = showAdvanced ? ACQUISITION_FIELDS : ACQUISITION_PRIMARY_FIELDS;
   const valid = isAcquisitionFormValid(form, validationFields);
@@ -481,12 +514,15 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, d
   };
 
   const evaluate = async () => {
+    if (eventBlocked) return;
     if (!valid) {
       setResult(null);
       setError("Проверьте значения: все поля должны быть заполнены и попадать в допустимый диапазон.");
       return;
     }
     const sequence = ++evaluationSequence.current;
+    const owner = budgetIdentity;
+    const current = () => sequence === evaluationSequence.current && eventScope.current === owner;
     setBusy(true);
     resetPlan();
     try {
@@ -499,16 +535,16 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, d
       };
       const payload = {...acquisitionPayload(effectiveForm), ...(eventSelection ? {event_selection:eventSelection} : {})};
       const response = await onEvaluate(payload);
-      if (sequence !== evaluationSequence.current) return;
+      if (!current()) return;
       if (eventSelection && (response.tenant_id !== eventLandings.tenantId || response.business_id !== eventLandings.businessId ||
           response.event_destination?.event_id !== eventSelection.event_id || response.event_destination?.revision !== eventSelection.revision ||
           !Number.isInteger(response.event_destination?.published_revision) || typeof response.event_destination?.url !== "string" ||
           !response.event_destination.url.startsWith("/public-site/events/") || response.write_actions_enabled !== false)) throw new Error("event_scope");
-      setLastPayload(payload); setResult(response);
+      setEvaluationOwner(owner); setLastPayload(payload); setResult(response);
     } catch {
-      if (sequence === evaluationSequence.current) setError(eventSelection ? "Событие недоступно или изменилось. Обновите список событий и повторите расчёт." : "Не удалось посчитать сценарий. Проверьте соединение и повторите попытку.");
+      if (current()) setError(eventSelection ? "Событие недоступно или изменилось. Обновите список событий и повторите расчёт." : "Не удалось посчитать сценарий. Проверьте соединение и повторите попытку.");
     } finally {
-      if (sequence === evaluationSequence.current) setBusy(false);
+      if (current()) setBusy(false);
     }
   };
 
@@ -564,8 +600,9 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, d
     }
   };
 
-  const plan = result?.plan || null;
-  const economics = result?.economics || null;
+  const visibleResult = evaluationOwner === budgetIdentity ? result : null;
+  const plan = visibleResult?.plan || null;
+  const economics = visibleResult?.economics || null;
   return (
     <section className="planner-shell" aria-labelledby="acquisition-planner-title">
       {marketObservation ? <MarketObservations key={marketObservation.sessionKey || "no-session"} enabled={enabled} {...marketObservation} onExecute={onExecute} /> : null}
@@ -586,8 +623,13 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, d
         {enabled ? <DirectCabinet direct={direct} onExecute={executeDirect} onSelect={setDirectChoice} /> : null}
         {eventLandings ? <section aria-label="Продвижение опубликованного события">
           <h3>Продвижение события — предварительный расчёт</h3>
-          <button type="button" className="ghost" disabled={!enabled || busy} onClick={loadEventChoices}>Обновить опубликованные события</button>
-          <label>Опубликованное событие<select disabled={!enabled || busy} value={eventSelection?.event_id || ""} onChange={e=>selectEvent(e.target.value)}>
+          <button type="button" className="ghost" disabled={!enabled || busy || eventStatus === "loading"} onClick={loadEventChoices}>Обновить опубликованные события</button>
+          {eventStatus === "loading" ? <p role="status">Загружаем опубликованные события…</p> : null}
+          {eventStatus === "ready" ? <p role="status">Список опубликованных событий обновлён.</p> : null}
+          {eventStatus === "empty" ? <p role="status">В полученном списке нет опубликованных событий.</p> : null}
+          {eventStatus === "error" ? <p role="alert">Не удалось обновить опубликованные события. Повторите обновление списка.</p> : null}
+          {["empty", "error"].includes(eventStatus) ? <button type="button" className="ghost" disabled={!enabled || busy} onClick={continueWithoutEvent}>Считать без привязки к событию</button> : null}
+          <label>Опубликованное событие<select disabled={!enabled || busy || eventStatus !== "ready"} value={eventSelection?.event_id || ""} onChange={e=>selectEvent(e.target.value)}>
             <option value="">Не связывать с событием</option>
             {eventChoices.map(row=><option key={row.event_id} value={row.event_id}>{row.title || row.event_id}</option>)}
           </select></label>
@@ -605,14 +647,14 @@ export function AcquisitionPlanner({ enabled, onEvaluate, onLaunch, onExecute, d
         ) : null}
         <div className="planner-actions">
           <p>Это модель «что будет, если». После подключения реальных данных её можно сравнить с фактическими показателями бизнеса.</p>
-          <button type="button" className="primary" onClick={evaluate} disabled={!enabled || busy || !valid}>{busy ? "Считаем…" : "Рассчитать"}</button>
+          <button type="button" className="primary" onClick={evaluate} disabled={!enabled || busy || !valid || eventBlocked}>{busy ? "Считаем…" : "Рассчитать"}</button>
         </div>
         {plan ? <div className={`planner-result ${plan.feasible ? "feasible" : "constrained"}`}>
           <div className="planner-result-copy"><p className="eyebrow">{plan.feasible ? "Цель достижима" : "Есть ограничение"}</p><h3>{plan.headline}</h3><p>{plan.narrative}</p></div>
           <div className="planner-metrics"><div><small>Достижимо клиентов</small><strong>{fmt(plan.achievable_customers, 0)}</strong></div><div><small>Нужный бюджет</small><strong>{fmt(plan.required_budget)}</strong></div><div><small>Бюджет в день</small><strong>{fmt(plan.recommended_daily_budget)}</strong></div><div><small>Оценочный срок</small><strong>{plan.estimated_days === null ? "—" : `${fmt(plan.estimated_days, 1)} дн.`}</strong></div><div><small>Дефицит клиентов</small><strong>{fmt(plan.customer_gap, 0)}</strong></div><div><small>Дефицит бюджета</small><strong>{fmt(plan.budget_gap)}</strong></div></div>
           {economics ? <div className="planner-economics"><span>Стоимость клиента <strong>{fmt(economics.blended_cac)}</strong></span><span>Ценность / стоимость <strong>{fmt(economics.ltv_to_cac_ratio, 2)}</strong></span><span>Окупаемость <strong>{fmt(economics.payback_months, 1)} мес.</strong></span><span>Экономика <strong>{economics.sustainable ? "устойчивая" : "требует правки"}</strong></span></div> : null}
           {Array.isArray(plan.recommendations) && plan.recommendations.length ? <div className="planner-recommendations"><h4>Что изменить</h4>{plan.recommendations.slice(0, 3).map((item) => <div key={`${item.kind}-${item.priority}`}><strong>{item.title}</strong><p>{item.description}</p></div>)}</div> : null}
-          {result?.event_destination ? <div role="status"><strong>Подтверждённое назначение события</strong><p>{result.event_destination.url}</p><p>Опубликованная ревизия: {result.event_destination.published_revision}. Только расчёт, без запуска рекламы.</p></div> : null}
+          {visibleResult?.event_destination ? <div role="status"><strong>Подтверждённое назначение события</strong><p>{visibleResult.event_destination.url}</p><p>Опубликованная ревизия: {visibleResult.event_destination.published_revision}. Только расчёт, без запуска рекламы.</p></div> : null}
           {PROMOTION_LAUNCH_ENABLED && !eventSelection ? <div className="planner-launch">
             <button type="button" className="primary" onClick={dryRunLaunch} disabled={!enabled || busy || !onLaunch}>Проверить запуск продвижения</button>
             {launch ? <div role="status">

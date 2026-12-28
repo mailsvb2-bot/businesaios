@@ -30,8 +30,22 @@ test("owner calculates promotion for the exact published event without launching
   const section = page.getByRole("region",{name:"Продвижение опубликованного события"});
   if (!(await section.isVisible())) await page.getByRole("button",{name:"Открыть расчёт привлечения"}).click();
   await expect(section).toBeVisible();
-  await section.getByRole("button",{name:"Обновить опубликованные события"}).click();
-  await section.getByLabel("Опубликованное событие").selectOption(eventId);
+  const refresh = section.getByRole("button",{name:"Обновить опубликованные события"});
+  const eventChoice = section.getByLabel("Опубликованное событие");
+  const onList = r => new URL(r.url()).pathname === "/api/business-workspace/event-landings" && r.request().method() === "GET";
+  // Keep the original real, unintercepted first refresh. Its missing request or
+  // malformed response must fail at the correct step, not as a select timeout.
+  const listing = page.waitForResponse(onList);
+  await refresh.click();
+  const listResponse = await listing;
+  expect(listResponse.status()).toBe(200);
+  const listBody = await listResponse.json();
+  expect(listBody).toMatchObject({tenant_id:owner.tenant_id,business_id:owner.business_id});
+  expect(listBody.items).toContainEqual(expect.objectContaining({event_id:eventId,status:"published",revision:published.revision}));
+  await expect(section.getByRole("status")).toHaveText("Список опубликованных событий обновлён.");
+  await expect(eventChoice).toBeEnabled();
+  await expect(eventChoice.locator("option").filter({hasText:title})).toHaveAttribute("value",eventId);
+  await eventChoice.selectOption(eventId);
   const writes = [];
   page.on("request",r=>{if(r.method()==="POST" && (r.url().includes("/acquisition-plan/launch") || r.url().endsWith("/api/actions/execute"))) writes.push(r.url());});
   const planner = page.getByRole("region",{name:"Сколько клиентов можно получить с вашим бюджетом?"});
@@ -55,5 +69,45 @@ test("owner calculates promotion for the exact published event without launching
   await expect(planner.getByRole("alert").filter({hasText:"Событие недоступно или изменилось"})).toBeVisible();
   await expect(planner.getByText("Подтверждённое назначение события")).toHaveCount(0);
   expect((await page.request.get("/api"+data.event_destination.url)).status()).toBe(404);
+  const listRoute = "**/api/business-workspace/event-landings";
+  let releaseList;
+  const listGate = new Promise(resolve => { releaseList = resolve; });
+  let failList = true;
+  await page.route(listRoute, async route => {
+    if (failList) {
+      await route.fulfill({ status:503, contentType:"application/json", body:JSON.stringify({error:"temporary_unavailable"}) });
+      return;
+    }
+    await listGate;
+    await route.continue();
+  });
+  const failure = page.waitForResponse(onList);
+  await refresh.click();
+  expect((await failure).status()).toBe(503);
+  await expect(section.getByRole("alert")).toContainText("Не удалось обновить опубликованные события");
+  await expect(eventChoice).toBeDisabled();
+  await expect(calculate).toBeDisabled();
+  await expect(section.getByText("В полученном списке нет опубликованных событий.")).toHaveCount(0);
+  failList = false;
+  const afterUnpublish = page.waitForResponse(onList);
+  try {
+    await refresh.click();
+    await expect(section.getByRole("status")).toHaveText("Загружаем опубликованные события…");
+    await expect(eventChoice).toBeDisabled();
+    await expect(calculate).toBeDisabled();
+  } finally { releaseList(); }
+  const freshResponse = await afterUnpublish;
+  expect(freshResponse.status()).toBe(200);
+  const freshBody = await freshResponse.json();
+  expect(freshBody).toMatchObject({tenant_id:owner.tenant_id,business_id:owner.business_id});
+  expect(freshBody.items).toContainEqual(expect.objectContaining({event_id:eventId,status:"draft"}));
+  expect(freshBody.items.filter(row=>row.status==="published")).toEqual([]);
+  await expect(section.getByRole("status")).toHaveText("В полученном списке нет опубликованных событий.");
+  await expect(eventChoice).toBeDisabled();
+  await expect(calculate).toBeDisabled();
+  await expect(eventChoice.locator("option").filter({hasText:title})).toHaveCount(0);
+  await section.getByRole("button",{name:"Считать без привязки к событию"}).click();
+  await expect(calculate).toBeEnabled();
+  await page.unroute(listRoute);
   expect(writes).toEqual([]);
 });
