@@ -6,7 +6,7 @@ import path from "node:path";
 async function exerciseSale(page, info, finalApproval, phase) {
   const suffix = info.project.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-" + finalApproval + "-" + phase;
   let preparedOwner = null;
-  if (phase === "experiment") {
+  if (phase === "experiment" && finalApproval === "rejected") {
     await page.goto("/");
     await page.getByLabel("Название бизнеса").fill("Commercial E2E " + suffix);
     await page.getByLabel("Email владельца").fill("sales-" + suffix + "@example.test");
@@ -19,7 +19,8 @@ async function exerciseSale(page, info, finalApproval, phase) {
     await page.getByRole("button", { name: /Продолжить/ }).click();
     await page.getByRole("button", { name: /Советник/ }).click();
   } else {
-    // CRM and checkout are returning-owner operations, not onboarding tests.
+    // Ambiguous experiment recovery, CRM and checkout are returning-owner
+    // operations. The independent rejected experiment retains full UI onboarding.
     // Provision through the real isolated CTA API and retain the actual
     // HttpOnly cookies in this fresh browser context. Never inject an API
     // key into the page or manually invent a workspace/session.
@@ -417,24 +418,32 @@ async function exerciseSale(page, info, finalApproval, phase) {
   await panel.getByRole("button", { name: "Обновить" }).click();
   const metrics = panel.getByLabel("Подтверждённые коммерческие показатели");
   if (phase === "experiment") {
-    await metrics.getByRole("button", {name: "Проверить показатели"}).click();
-    await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
-    metricsForeign = false;
-    await metrics.getByRole("button", {name: "Проверить показатели"}).click();
-    await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
-    reviewMalformed = false;
-    await metrics.getByRole("button", {name: "Проверить показатели"}).click();
-    await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
-    qualificationMalformed = false;
-    await metrics.getByRole("button", {name: "Проверить показатели"}).click();
-    await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
-    proposalMalformed = false;
-    await metrics.getByRole("button", {name: "Проверить показатели"}).click();
-    await expect(metrics.getByText("Нет обращений, отмеченных потерянными.")).toBeVisible();
-    lossMalformed = true;
-    await metrics.getByRole("button", {name: "Проверить показатели"}).click();
-    await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
-    lossMalformed = false;
+    if (finalApproval === "rejected") {
+      // The independent full onboarding case retains every malformed and
+      // foreign evidence fixture, exactly as before. Ambiguous save/cancel
+      // starts from a valid current-owner snapshot so it exercises its
+      // distinct lost-ack and forged-readback paths within the same deadline.
+      await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+      await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
+      metricsForeign = false;
+      await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+      await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
+      reviewMalformed = false;
+      await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+      await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
+      qualificationMalformed = false;
+      await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+      await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
+      proposalMalformed = false;
+      await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+      await expect(metrics.getByText("Нет обращений, отмеченных потерянными.")).toBeVisible();
+      lossMalformed = true;
+      await metrics.getByRole("button", {name: "Проверить показатели"}).click();
+      await expect(metrics.getByRole("alert")).toContainText("Данные не подтверждены");
+      lossMalformed = false;
+    } else {
+      metricsForeign = reviewMalformed = qualificationMalformed = proposalMalformed = lossMalformed = false;
+    }
     await metrics.getByRole("button", {name: "Проверить показатели"}).click();
     await expect(metrics.getByText("Приоритет проверки просроченных контактов: новый — 1.")).toBeVisible();
     const qualification = metrics.getByLabel("Историческая проверка квалификации");
@@ -507,7 +516,8 @@ async function exerciseSale(page, info, finalApproval, phase) {
     await expect(metrics.getByText(/маржа и прибыль не рассчитаны/)).toBeVisible();
     return;
   }
-  // The validity/admission sequence above is proved by both experiment cases.
+  // The dedicated full onboarding experiment proves every validity/admission check.
+  // The returning-owner experiment independently proves ambiguous writes and invalid readback.
   // Independent CRM and payment journeys begin with the same valid fixture,
   // never with a prior draft or message/approval state.
   metricsForeign = reviewMalformed = qualificationMalformed = proposalMalformed = false;

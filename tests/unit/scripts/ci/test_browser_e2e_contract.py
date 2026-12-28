@@ -38,7 +38,7 @@ COMMERCIAL_CASES = (
     ("commercial_order_psp_recovery", "owner quotes, creates and recovers a canonical sale through PSP and refund without inventing revenue", "rejected", "payment"),
 )
 COMMERCIAL_SPEC = "commercial-sale-journey.spec.js"
-COMMERCIAL_SOURCE_SHA = "8237c061c3cd911b7aeee8e5fabe063268241d17143b81f5e9eb5424942e380a"
+COMMERCIAL_SOURCE_SHA = "d2a5743abe2fb0bc4cdaf3b4eab14b78c1fb8c7160f47835f8078ca1e2b69ead"
 DIRECTORY_TITLE = "platform directory search is scoped, audited and cleared on revocation"
 DIRECTORY_SPEC = "platform-directory-journey.spec.js"
 DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
