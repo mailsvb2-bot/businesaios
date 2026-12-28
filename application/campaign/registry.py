@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, quote_plus
 
 from application.campaign.projector import CAMPAIGN_ARCHIVED, CAMPAIGN_CREATED, CAMPAIGN_UPDATED, CampaignProjector
 from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms
@@ -16,7 +16,7 @@ def event_advertising_destination(tenant_id: str, business_id: str, state: Any, 
     if not state.is_published or not webinar_available:
         return None
     path = "/public-site/events/" + "/".join(quote(part, safe="") for part in (tenant_id, business_id, state.event_id))
-    return path + "?" + urlencode({"source": "ads", "campaign_ref": f"event:{state.event_id}"})
+    return path + "?source=ads&campaign_ref=" + quote_plus(f"event:{state.event_id}")
 
 
 class CampaignRegistry:

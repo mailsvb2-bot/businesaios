@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import asdict
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from contracts.product_contract import CommercialScope
 from core.actions.names import ACTION_CREATE_EXPERIMENT_V1
 from core.experiments.evaluators.live_canary_statistics import wilson_interval
+from core.growth.strategy.signals import FUNNEL_STAGES as FUNNEL_STAGES
+from core.growth.strategy.signals import mature_funnel_loss as mature_funnel_loss
 from core.utils.canonical import payload_hash
 
 from .contracts import (
@@ -172,79 +172,6 @@ def buyer_qualification_history(leads, orders, *, now_ms: int, proof_available: 
     return {"basis": "canonical_lead_verified_capture_30d", "horizon_days": 30, "proof_available": proof_available,
             "channels": results, "experiment_proposals": proposals,
             "calibration_readiness": _group_calibration(calibration_history, orders, now_ms=now_ms, proof_available=proof_available, scope=scope)}
-
-
-FUNNEL_STAGES = ("impression_to_click", "click_to_bot_start", "bot_start_to_lead", "lead_to_qualification",
-                 "qualification_to_order", "order_to_payment", "payment_to_repeat")
-
-
-def mature_funnel_loss(history, orders, *, now_ms, proof_available, scope):
-    """Nested distinct-lead cohort: observed transitions within 30 days, not causal losses."""
-    horizon = 30 * 86_400_000
-    start, end = now_ms - 3*horizon, now_ms - horizon
-    cohort, qualified, ordered, captured, unknown, unknown_order = {}, {}, {}, {}, set(), set()
-    diagnostics = Counter()
-    for lead, _, (birth, stages) in history:
-        if (lead.tenant_id, lead.business_id) != (scope["tenant_id"], scope["business_id"]) or not all((lead.customer_id, lead.conversation_id, lead.channel)):
-            continue
-        at, lid = lead.created_at_ms, lead.lead_id
-        if not (0 < at and start <= at <= end):
-            continue
-        if not birth or not at <= birth[1] <= at + horizon:
-            diagnostics["creation_evidence_unavailable"] += 1
-            continue
-        cohort[lid] = (lead, birth)
-        eligible = [(fid, recorded) for fid, recorded in stages if birth[1] <= recorded <= at+horizon]
-        if eligible:
-            qualified[lid] = min(eligible, key=lambda x: (x[1], x[0]))
-    invoice_counts = Counter(o["invoice_id"] for o in orders)
-    for o in orders:
-        lid = o["lead_id"]
-        if lid not in cohort or o["customer_id"] != cohort[lid][0].customer_id:
-            continue
-        lead, _ = cohort[lid]
-        at = o["order_created_at_ms"]
-        if type(at) is not int or not lead.created_at_ms <= at <= lead.created_at_ms+horizon:
-            continue
-        if lid not in qualified or not qualified[lid][1] < at:
-            diagnostics["order_without_prior_qualification"] += 1
-            continue
-        if invoice_counts[o["invoice_id"]] != 1:
-            diagnostics["ambiguous_invoice_binding"] += 1
-            unknown_order.add(lid)
-            continue
-        ordered.setdefault(lid, set()).add("order:" + o["order_id"])
-        observed = o.get("payment_proof_observed_at_ms")
-        if proof_available and o["strict_capture_verified"] is True and type(observed) is int and at <= observed <= lead.created_at_ms+horizon:
-            captured.setdefault(lid, set()).add("invoice:" + o["invoice_id"])
-        elif (not proof_available or o.get("payment_readiness_reason") in {"offering_payment_and_fulfilment_authority_unconfigured", "payment_authority_unconfigured"}
-              or (o["strict_capture_verified"] is True and (type(observed) is not int or not at <= observed <= now_ms))
-              or (o["paid_minor"] > 0 and not o["strict_capture_verified"])):
-            unknown.add(lid)
-    unknown -= captured.keys()
-    unknown_order -= ordered.keys()
-    sources = ({lid: {"lead_fact:"+birth[0]} for lid, (_,birth) in cohort.items()},
-               {lid: {"lead_fact:"+fact} for lid,(fact,_) in qualified.items()}, ordered, captured)
-    def row(stage, prev, cur, *, missing=0, reasons=()):
-        gap = prev.keys() - cur.keys()
-        refs = sorted({ref for values in (*prev.values(), *cur.values()) for ref in values})
-        return {"stage_id": stage, "previous_stage_count": len(prev), "current_stage_count": len(cur),
-                "unknown_count": missing, "observed_loss_rate": round(len(gap)/len(prev),4) if prev and not missing else None,
-                "potential_causes": list(reasons) if gap else [], "evidence_refs": refs[:40], "evidence_ref_count": len(refs),
-                "review_lead_ids": sorted(gap)[:20], "review_only": True}
-    rows = {stage: {"stage_id":stage, "previous_stage_count":None,"current_stage_count":None,"unknown_count":None,
-             "observed_loss_rate":None,"potential_causes":["exact_stage_binding_unavailable"],"evidence_refs":[],
-             "evidence_ref_count":0,"review_lead_ids":[],"review_only":True} for stage in FUNNEL_STAGES}
-    rows[FUNNEL_STAGES[3]] = row(FUNNEL_STAGES[3], *sources[:2], reasons=("qualification_not_recorded",))
-    rows[FUNNEL_STAGES[4]] = row(FUNNEL_STAGES[4], *sources[1:3], missing=len(unknown_order), reasons=("ambiguous_invoice_binding",) if unknown_order else ("prior_qualified_order_not_recorded",))
-    rows[FUNNEL_STAGES[5]] = row(FUNNEL_STAGES[5], *sources[2:], missing=len(unknown), reasons=("capture_proof_unavailable",) if unknown else ("capture_not_recorded_in_window",))
-    measurable = [r for r in rows.values() if r["observed_loss_rate"] is not None and r["previous_stage_count"] > r["current_stage_count"]]
-    priority = max(measurable, key=lambda r: r["previous_stage_count"]-r["current_stage_count"])["stage_id"] if measurable else None
-    fingerprint = payload_hash({**scope, "horizon_days":30, "leads": sorted((lid, lead.created_at_ms, lead.customer_id, lead.conversation_id, lead.channel, birth) for lid,(lead,birth) in cohort.items()),
-        "qualified":sorted(qualified.items()), "excluded_creations":diagnostics.get("creation_evidence_unavailable",0)})
-    return {"scope": asdict(CommercialScope(scope["tenant_id"], scope["business_id"], "BUSINESS")), "basis":"canonical_mature_lead_30d", "horizon_days":30, "qualification_fingerprint":fingerprint,
-            "cohort_start_ms":start, "cohort_end_ms":end, "observed_at_ms":now_ms, "causality_proven":False,
-            "outreach_authorized":False, "diagnostic_counts":dict(diagnostics), "primary_review_stage":priority, "stages":list(rows.values())}
 
 
 def assess_offer_evidence(

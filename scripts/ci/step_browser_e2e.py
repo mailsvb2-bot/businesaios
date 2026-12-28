@@ -64,7 +64,8 @@ def run() -> tuple[bool, str]:
         return False, f"browser-e2e: {exc}"
     finally:
         shutil.rmtree(runtime_dir, ignore_errors=True)
-    snapshot = browser_artifact_snapshot(browser_dir)
+    diagnostic: dict = {}
+    snapshot = browser_artifact_snapshot(browser_dir, diagnostic)
     passed = bool(outcome.returncode == 0 and snapshot)
     _write({
         "schema": BROWSER_EVIDENCE_SCHEMA, "exact_sha": sha, "status": "PASS" if passed and sha else "NOT_PROVEN" if passed else "FAIL",
@@ -74,4 +75,4 @@ def run() -> tuple[bool, str]:
         "runtime_mode": mode, "storage_backend": storage, "stats": snapshot["stats"] if snapshot else {}, "projects": snapshot["projects"] if snapshot else [],
         "project_matrix": snapshot["project_matrix"] if snapshot else {}, "artifacts": snapshot["artifacts"] if snapshot else {},
     })
-    return passed, f"browser-e2e: {'passed' if passed else 'failed'} projects={[item['name'] for item in snapshot['projects']] if snapshot else []} mode={mode} storage={storage}; stats={snapshot['stats'] if snapshot else {}}"
+    return passed, f"browser-e2e: {'passed' if passed else 'failed'} projects={[item['name'] for item in snapshot['projects']] if snapshot else []} mode={mode} storage={storage}; stats={snapshot['stats'] if snapshot else {}}; rejection={diagnostic}"

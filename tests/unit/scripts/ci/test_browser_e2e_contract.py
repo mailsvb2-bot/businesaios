@@ -481,6 +481,27 @@ def test_evidence_requires_exact_projects_canonical_identity_and_three_real_arti
     assert browser_evidence.browser_artifact_snapshot(browser) is None
 
 
+def test_browser_rejection_reports_static_invariant_without_report_content(tmp_path) -> None:
+    browser = tmp_path / "browser"
+    _outputs(browser)
+    diagnostic: dict = {}
+    assert browser_evidence.browser_artifact_snapshot(browser, diagnostic)
+    assert diagnostic == {}
+    (browser / "playwright.json").write_text(json.dumps({"errors": ["synthetic-private-marker"], "config": {}}), encoding="utf-8")
+    assert browser_evidence.browser_artifact_snapshot(browser, diagnostic) is None
+    assert diagnostic["phase"] == "json" and diagnostic["kind"] == "ValueError"
+    assert diagnostic["invariant"].startswith("_json_report:")
+    assert diagnostic["invariant"].split(":")[1].isdigit()
+    assert "synthetic-private-marker" not in repr(diagnostic)
+    _outputs(browser)
+    (browser / "junit.xml").unlink()
+    diagnostic.clear()
+    assert browser_evidence.browser_artifact_snapshot(browser, diagnostic) is None
+    assert diagnostic["phase"] == "junit" and diagnostic["kind"] == "FileNotFoundError"
+    assert set(diagnostic) == {"phase", "kind", "invariant"}
+    assert str(browser) not in repr(diagnostic)
+
+
 def _run_step(monkeypatch, tmp_path, *, skipped: int = 0, diagnostics: bool = True):
     root, runtime = tmp_path / "repo", tmp_path / "runtime"
     reports, browser = root / "artifacts" / "ci", root / "artifacts" / "ci" / "browser-e2e"

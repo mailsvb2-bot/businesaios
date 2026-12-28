@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from application.organization import registry as organization_registry
 from config.env_flags import env_bool
 from contracts.action_budget import ADMIN_ANALYTICS_ROUTES
 from core.admin import read_model
@@ -30,7 +31,6 @@ def _card_outcome(*, delivery: Any, ok: bool, card: dict[str, Any] | None = None
 def _role_business_scope(payload, *, event_store) -> tuple[dict[str, str], dict[str, Any] | None]:
     """P5-5: optional business_id binds the role to ONE active Organization of the tenant (canonical list).
     Admin stays tenant-wide; flag off -> business-scoped grants are rejected (pre-P5 contract)."""
-    from application.organization.registry import active_businesses
 
     business = str(payload.get("business_id") or "").strip()
     if not business:
@@ -40,7 +40,7 @@ def _role_business_scope(payload, *, event_store) -> tuple[dict[str, str], dict[
         return reject("business_role_bindings_disabled")
     if str(payload.get("role") or "").strip().lower() == "admin":
         return reject("admin_role_is_tenant_wide")
-    if event_store is None or business not in dict(active_businesses(event_store, tenant_id=required_str(payload, "tenant_id"))):
+    if event_store is None or business not in dict(organization_registry.active_businesses(event_store, tenant_id=required_str(payload, "tenant_id"))):
         return reject("business_not_active_organization")
     return {"business_id": business}, None
 
@@ -232,10 +232,9 @@ def render_admin_analytics(*, event_store, tenant_id: str, route: str, now_ms: i
 def member_businesses(event_store, *, tenant_id: str, actor: str) -> dict[str, str]:
     """Active Organizations of the tenant this actor may work in (P5-5 role bindings over admin_role_set;
     tenant owners keep all). The one access list for every business-scoped gate (sales, bookings)."""
-    from application.organization.registry import active_businesses
 
     return rr.allowed_businesses(event_store, tenant_id=tenant_id, user_id=actor, is_platform_admin=rr.platform_admin(actor),
-                              active=dict(active_businesses(event_store, tenant_id=tenant_id)))
+                              active=dict(organization_registry.active_businesses(event_store, tenant_id=tenant_id)))
 
 
 def _viewer_id(body) -> int:
@@ -416,7 +415,6 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
 
     from application.business_flows.sales_ai import authorization_serialization
     from application.decisioning.authenticated_command import durable_experiment_owner
-    from application.organization.registry import business_timezone
     from contracts.action_budget import crm_owner_work_coordinates
 
     signed = getattr(env.decision, "policy_id", "") == "authenticated-api-command@v1"
@@ -431,7 +429,7 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
                 if op == "crm_note" and owner_note_text(coords["note"]) is None:
                     raise ValueError("crm_note_sensitive_or_invalid")
             members = set(crm_assignable_members(event_store, tenant_id, business_id)) | {actor}
-            lead_id, change = parse_lead_work(op, arg, actor=actor, members=members, tz=business_timezone(event_store, tenant_id=tenant_id, business_id=business_id) if op == "crm_next" else None)
+            lead_id, change = parse_lead_work(op, arg, actor=actor, members=members, tz=organization_registry.business_timezone(event_store, tenant_id=tenant_id, business_id=business_id) if op == "crm_next" else None)
             registry = LeadRegistry(event_store=event_store, idempotency_store=JsonlIdempotencyStore(Path(lead_idempotency_path)))
             lead = registry.record_work(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id, actor_id=actor,
                                         idempotency_key=f"lead-work:{env.decision.decision_id}",
@@ -517,11 +515,9 @@ def _direct_ad_op(body, effects, env, drafts, approvals, op, arg):
 
 def _tz_scope(body, event_store, idempotency_path, env):
     """P5-3: business_timezone() and, when canonical, the ONE timezone writer (Organization)."""
-    from application.organization import registry as orgr
-
     tenant_id, business_id = str(body["tenant_id"]), str(body.get("business_id") or "").strip()
-    tz = orgr.business_timezone(event_store, tenant_id=tenant_id, business_id=business_id)
-    if not orgr.business_timezone_canonical():
+    tz = organization_registry.business_timezone(event_store, tenant_id=tenant_id, business_id=business_id)
+    if not organization_registry.business_timezone_canonical():
         return {"tz": tz}
 
     def write(value):
@@ -530,9 +526,9 @@ def _tz_scope(body, event_store, idempotency_path, env):
 
         from reliability.idempotency_store import JsonlIdempotencyStore
 
-        reg = orgr.OrganizationRegistry(event_store=event_store, idempotency_store=JsonlIdempotencyStore(Path(idempotency_path)))
-        orgr.migrate_business_timezone(reg, event_store, tenant_id=tenant_id, business_id=business_id)  # one-time
-        orgr.set_business_timezone(reg, tenant_id=tenant_id, business_id=business_id, timezone_name=value,
+        reg = organization_registry.OrganizationRegistry(event_store=event_store, idempotency_store=JsonlIdempotencyStore(Path(idempotency_path)))
+        organization_registry.migrate_business_timezone(reg, event_store, tenant_id=tenant_id, business_id=business_id)  # one-time
+        organization_registry.set_business_timezone(reg, tenant_id=tenant_id, business_id=business_id, timezone_name=value,
                                    idempotency_key=f"tg-tz:{env.decision.decision_id}",
                                    event_metadata={"actor_id": str(body.get("user_id") or ""), "decision_id": str(env.decision.decision_id)})
     return {"tz": tz, "tz_write": write}
@@ -600,17 +596,16 @@ def _bookings_business_gate(body, effects, env, *, event_store, op, send):
     selection, checked against member_businesses (P5-5); customer ops: verified ingress only, or the tenant's
     single business. Ambiguous -> ask to pick; never the tenant-wide schedule. Flag off -> None (unchanged)."""
     from application.business_flows.projection import bookings_business_scope_required
-    from application.organization.registry import active_businesses
 
     tenant_id, actor = required_str(body, "tenant_id"), required_str(body, "user_id")
     # Selected owner analytics may expose customer and revenue aggregates.
     # Do not let the staged legacy booking flag widen that read boundary.
     if not bookings_business_scope_required() and not (
-            op in {"journey", "home_owner"} and active_businesses(event_store, tenant_id=tenant_id)):
+            op in {"journey", "home_owner"} and organization_registry.active_businesses(event_store, tenant_id=tenant_id)):
         return None
     business = str(body.get("business_id") or "").strip()
     if op in BOOKING_CUSTOMER_OPS:
-        active = dict(active_businesses(event_store, tenant_id=tenant_id))
+        active = dict(organization_registry.active_businesses(event_store, tenant_id=tenant_id))
         if not business and len(active) == 1:
             business = body["business_id"] = next(iter(active))
         if business in active:
@@ -753,13 +748,12 @@ def customer_program_reply(body, op, arg, env, *, event_store, idempotency_path,
 
     from application.business_flows import catalog, projection
     from application.business_flows.cockpit import markup
-    from application.organization.registry import active_businesses
     from runtime.handler_impl.domains.business_catalog_ops import _program_completion_registry
 
     scope = str(body.get("business_id") or "")
     tenant_id = str(body["tenant_id"])
     if (not projection.bookings_business_scope_required() or not scope
-            or scope not in dict(active_businesses(event_store, tenant_id=tenant_id))
+            or scope not in dict(organization_registry.active_businesses(event_store, tenant_id=tenant_id))
             or current_execution_business_id() not in ("", None, scope)):
         return send(text="Откройте программы в боте нужного бизнеса.", ok=False, reason="business_scope_required")
     if not idempotency_path:

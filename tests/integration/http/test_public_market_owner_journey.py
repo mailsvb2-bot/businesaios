@@ -15,14 +15,33 @@ def test_owner_public_market_observation_through_actual_runtime(tmp_path, monkey
     for name in ("APP_PROFILE", "APP_ENV", "ENV"):
         monkeypatch.setenv(name, "api" if name == "APP_PROFILE" else "dev")
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("BUSINESAIOS_HOME", str(tmp_path / "runtime"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("APP_RUNTIME_DATA_DIR", str(tmp_path / "runtime"))
     monkeypatch.setenv("BUSINESAIOS_DATA_DIR", str(tmp_path / "runtime"))
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("BUSINESAIOS_MARKET_INTELLIGENCE_OPERATOR_STORE_PATH", str(tmp_path / "operator.json"))
+    monkeypatch.setenv("BUSINESAIOS_MARKET_INTELLIGENCE_OBSERVABILITY_STORE_PATH", str(tmp_path / "observability.json"))
     monkeypatch.setenv("BUSINESAIOS_API_KEY_STORE_PATH", str(tmp_path / "api_keys.json"))
     monkeypatch.setenv("BUSINESAIOS_TENANT_REGISTRY_PATH", str(tmp_path / "tenant_registry.json"))
     monkeypatch.setenv("API_CONTROL_PLANE_API_KEY_PEPPER", "public-market-e2e-pepper")
-    calls = []
+    calls, failures = [], []
+    from application.business_discovery.workspace import BusinessDiscoveryWorkspace
+    from runtime.platform.app_paths import runtime_data_dir
+
+    assert runtime_data_dir() == tmp_path / "runtime"
+    read_market = BusinessDiscoveryWorkspace.read_public_market
+
+    def observe_failure(self, **kwargs):
+        try:
+            return read_market(self, **kwargs)
+        except RuntimeError as exc:
+            # Keep the HTTP response fail-closed and capture only the synthetic
+            # test diagnostic; provider payloads and credentials are not logged.
+            failures.append((type(exc).__name__, getattr(exc, "code", None)))
+            raise
+
+    monkeypatch.setattr(BusinessDiscoveryWorkspace, "read_public_market", observe_failure)
 
     def provider(self, source, req):
         if ted:
@@ -67,7 +86,7 @@ def test_owner_public_market_observation_through_actual_runtime(tmp_path, monkey
         assert invalid.status_code == 422
         assert not calls
         result = client.post(path, headers=headers, json=body)
-        assert result.status_code == 200, result.text
+        assert result.status_code == 200, (result.text, failures, len(calls))
         actual = result.json()
         assert actual["status"] == "verified_observation", actual
         assert len(calls) == 1, actual

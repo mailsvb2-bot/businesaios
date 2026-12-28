@@ -34,7 +34,7 @@ from .contracts import (
 from .llm_generator import generate_hypotheses
 from .plan_manifest import load_plan_manifest, persist_plan_manifest
 from .scoring import rank_hypotheses, score_hypothesis
-from .signals import _sales_funnel, build_signals
+from .signals import _sales_funnel, build_signals, mature_funnel_loss
 
 _GROWTH_ID_NAMESPACE = uuid.UUID("470d7825-fc2f-4ce9-bf89-f40954ecf226")
 
@@ -101,7 +101,6 @@ def mature_qualification_hypothesis(report):
 
 
 def current_mature_qualification_hint(store, tenant, business):
-    from advisory.funnel_intelligence.advisory import mature_funnel_loss
     from application.lead.projector import LeadProjector
     scope = dict(tenant_id=tenant,business_id=business)
     return mature_qualification_hypothesis(mature_funnel_loss(LeadProjector(store).commercial_history(**scope), [], now_ms=now_ms(), proof_available=False, scope=scope))
