@@ -568,7 +568,9 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
             ch, prior = ad.record_payment(st, arg)
             if ch is None:
                 return done(f"💳 Платёж {prior.reference} уже записан ({ad.money(prior.amount_minor, prior.currency)})")
-            ch.update(admin_ops.catalog_payment_identity(admin_facts, ch["offering"], scope=scope))
+            from application.business_flows import catalog
+
+            ch.update(catalog.offering_identity(catalog.replay(admin_facts), ch["offering"]) if scope else {})
             text = f"💳 Платёж {ch['reference']}: {ad.money(ch['amount_minor'], ch['currency'])} — {ch['offering']}"
             return done(text, ch)
         if op == "refund":

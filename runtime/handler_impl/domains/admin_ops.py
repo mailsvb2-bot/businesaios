@@ -4,12 +4,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from application.business_flows import ad_proposals, projection
 from application.organization import registry as organization_registry
 from config.env_flags import env_bool
 from contracts.action_budget import ADMIN_ANALYTICS_ROUTES
 from core.admin import read_model
 from core.admin import roles_read_model as rr
 from execution.verification.evidence_types import delivery_evidence as _delivery_evidence
+from reliability.idempotency_store import JsonlIdempotencyStore
 from runtime.execution.context import current_execution_business_id
 from runtime.handler_impl.core.payloads import optional_dict, optional_str, require_mapping, required_str
 from runtime.handlers.delivery_contract import delivery_kwargs
@@ -290,7 +292,6 @@ def advertising_budget_op(body, effects, env, event_store, tenant_id, op, arg, d
         return {"ok": False, "reason": "advertising_owner_required"}
     try:
         if op in AD_FUNDING_READBACK_OPS:
-            from application.business_flows import ad_proposals
             from runtime.ads.connector_wiring import _run, registered_ad_provider_transport
 
             actor, business = body["user_id"], body["business_id"]
@@ -382,12 +383,6 @@ def advertising_budget_op(body, effects, env, event_store, tenant_id, op, arg, d
         return {**({} if web else done(f"Бюджет не изменён: {exc}")), "ok": False, "reason": "advertising_budget_rejected"}
 
 
-def catalog_payment_identity(facts, offering, *, scope):
-    from application.business_flows import catalog
-
-    return catalog.offering_identity(catalog.replay(facts), offering) if scope else {}
-
-
 def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op, arg, send):
     """D1: canonical LeadRegistry work (take/assign/note/stage/next contact) after DecisionCore.
 
@@ -396,7 +391,6 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
     """
 
     from application.lead.registry import LeadRegistry, crm_assignable_members, owner_note_text, parse_lead_work
-    from reliability.idempotency_store import JsonlIdempotencyStore
 
     tenant_id, actor = required_str(body, "tenant_id"), required_str(body, "user_id")
     business_id = str(body.get("business_id") or "").strip()
@@ -444,9 +438,6 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
 
 def _direct_ad_op(body, effects, env, drafts, approvals, op, arg):
     """Route cabinet reads and writes through the existing guarded ads runtime."""
-    from application.business_flows import ad_proposals as ap
-    from application.business_flows.projection import stable_id
-
     business = str(body.get("business_id") or "").strip()
     if not business:
         return "Выберите бизнес: кабинет Директа привязан к конкретному бизнесу.", None
@@ -485,28 +476,28 @@ def _direct_ad_op(body, effects, env, drafts, approvals, op, arg):
         if op == "ad_target":
             parts = [x.strip() for x in arg.split("|")]
             groups = read("list_ad_groups", {"account_id": parts[1], "campaign_id": parts[2]})["ad_groups"] if len(parts) == 4 and parts[2].isdecimal() else []
-            return "🎯 Кампания и группа выбраны и подтверждены кабинетом.", ap.target_fact(drafts, arg, groups)
+            return "🎯 Кампания и группа выбраны и подтверждены кабинетом.", ad_proposals.target_fact(drafts, arg, groups)
         if op == "ad_creative":  # N | sha256 | content_type (staged by the owner's upload)
             ref, sha, ctype = ([x.strip() for x in arg.split("|")] + ["", ""])[:3]
-            d = ap.by_ref(drafts, ref)
+            d = ad_proposals.by_ref(drafts, ref)
             if d.target is None:
                 raise ValueError("сначала выберите кампанию и группу: /ad_target")
             res = read("upload_image", {"account_id": d.target["account_id"], "sha256": sha}, key=f"adimg:{sha}")
-            return "🖼 Изображение загружено в кабинет и подтверждено чтением.", ap.creative_fact(d, res, ctype)
-        d = ap.by_ref(drafts, arg)
-        key = stable_id("adpub", d.draft_id, d.approval_id)
+            return "🖼 Изображение загружено в кабинет и подтверждено чтением.", ad_proposals.creative_fact(d, res, ctype)
+        d = ad_proposals.by_ref(drafts, arg)
+        key = projection.stable_id("adpub", d.draft_id, d.approval_id)
         if op == "ad_publish":
-            text, ch = ap.publish_decision(d, approvals, production_ready=True)  # per-connection readiness: gateway
+            text, ch = ad_proposals.publish_decision(d, approvals, production_ready=True)  # per-connection readiness: gateway
             if not ch or ch.get("step") != "ad_publish_authorized":
                 return text, ch
-            text, pub = ap.publication_outcome(act("publish_ad", ap.publication_params(d, approvals, business_id=business), key))
+            text, pub = ad_proposals.publication_outcome(act("publish_ad", ad_proposals.publication_params(d, approvals, business_id=business), key))
             if pub["status"] in {"verified", "pending"}:  # the ad exists under this reservation
                 return text, {**ch, "publication": pub}
             return text, {"step": "ad_publication_checked", "draft_id": d.draft_id, "publication": pub}
         oid = str((d.publication or {}).get("provider_object_id") or "")
         if not oid:
             return "Объявление ещё не создано в кабинете.", None
-        res = dict(act("ad_status", {**ap.publication_params(d, approvals, business_id=business), "object_id": oid}, key).get("result") or {})
+        res = dict(act("ad_status", {**ad_proposals.publication_params(d, approvals, business_id=business), "object_id": oid}, key).get("result") or {})
         pub = {"status": "verified" if res.get("verified") else str(res.get("status") or res.get("error") or "pending")[:40], "provider_object_id": oid}
         return f"📡 Статус в кабинете: {pub['status']}.", {"step": "ad_publication_checked", "draft_id": d.draft_id, "publication": pub}
     except (ValueError, LookupError, KeyError) as exc:
@@ -524,7 +515,6 @@ def _tz_scope(body, event_store, idempotency_path, env):
         if not business_id or not idempotency_path:
             raise ValueError("выберите бизнес: часовой пояс хранится в карточке организации")
 
-        from reliability.idempotency_store import JsonlIdempotencyStore
 
         reg = organization_registry.OrganizationRegistry(event_store=event_store, idempotency_store=JsonlIdempotencyStore(Path(idempotency_path)))
         organization_registry.migrate_business_timezone(reg, event_store, tenant_id=tenant_id, business_id=business_id)  # one-time
@@ -536,36 +526,35 @@ def _tz_scope(body, event_store, idempotency_path, env):
 
 def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None):
     """Governed ad proposals (moved from business_catalog_ops next to _direct_ad_op, line cap): drafts, exact-cap consent via approvals, publish gated by connector truth."""
-    from application.business_flows import ad_proposals as ap
     from interfaces.ads.registry import CONNECTORS
     from runtime.handler_impl.domains.business_catalog_ops import _creatives_text, _trials
     from runtime.platform.config.env_flags import env_str
     business = str(body.get("business_id") or "")
-    drafts = ap.replay(facts_, business_id=business)
+    drafts = ad_proposals.replay(facts_, business_id=business)
     if business and op in {"ad_consent", "ad_edit", "ad_stats", "ad_target", "ad_creative", "ad_status", "ad_publish"} and arg.partition("|")[0].strip() not in drafts:
         raise ValueError("укажите код черновика из /ads")
     if op == "ad_draft":
-        ch = ap.draft(arg, business_id=business)
+        ch = ad_proposals.draft(arg, business_id=business)
         return done(
             f"📝 Черновик рекламы: {ch['draft_id']}. Дальше: /ad_consent {ch['draft_id']} | 5000 RUB", None if ch["draft_id"] in drafts else ch
         )
     if op == "ad_consent":
         floor = int(env_str("BUSINESAIOS_AD_MIN_WEEKLY_MINOR", "30000") or 30000)
-        ch = ap.consent(drafts, arg, min_weekly_minor=floor)
+        ch = ad_proposals.consent(drafts, arg, min_weekly_minor=floor)
         return done("🧾 Запрошено согласие владельца на кап. Решение: /approvals → /approve N", ch)
     if op == "ad_edit":
-        ch = ap.edit_copy(drafts, arg)
+        ch = ad_proposals.edit_copy(drafts, arg)
         return done("✏️ Текст рекламы обновлён." if ch else "Без изменений.", ch)
     if op in {"ad_stats", "ad_report"}:
         from application.business_flows import ad_analytics as aa
         if op == "ad_stats":
             return done("📈 Статистика записана. /ad_report", aa.record(drafts, arg))
         leads = list(sl_replay().leads.values())
-        return done(aa.report(drafts, aa.replay(ap.business_facts(facts_, business)), leads, scoped=bool(business)))
+        return done(aa.report(drafts, aa.replay(ad_proposals.business_facts(facts_, business)), leads, scoped=bool(business)))
     if op == "ad_creatives":  # advisory only: never changes provider budget/allocation
         return done(_creatives_text(arg))
     if op.startswith("ad_trial"):
-        return done(*_trials(op, arg, ap.business_facts(facts_, business)))
+        return done(*_trials(op, arg, ad_proposals.business_facts(facts_, business)))
     from runtime.ads.connector_wiring import per_connection_readiness_enabled
 
     if (op in {"ad_targets", "ad_target", "ad_creative", "ad_status", "ad_publish"} and per_connection_readiness_enabled()
@@ -574,9 +563,9 @@ def _ads(body, done, st, op, arg, facts_, sl_replay=None, effects=None, env=None
     if op == "ad_publish":
         truth = CONNECTORS["yandex_direct"]
         ready = bool(truth["production_ready"]) and bool(truth["requires_human_approval"])
-        text, ch = ap.publish_decision(ap.by_ref(drafts, arg), st.approvals, production_ready=ready)
+        text, ch = ad_proposals.publish_decision(ad_proposals.by_ref(drafts, arg), st.approvals, production_ready=ready)
         return done(text, ch)
-    return done(ap.list_text(drafts, st.approvals, scoped=bool(business)))
+    return done(ad_proposals.list_text(drafts, st.approvals, scoped=bool(business)))
 
 
 # --- P5-7: bookings@v1 in one trusted business (same stored selection key as main's sales gate). ---
@@ -595,12 +584,10 @@ def _bookings_business_gate(body, effects, env, *, event_store, op, send):
     """P5-7: bookings@v1 runs in one trusted business. Owner ops: verified ingress or the executor-stored
     selection, checked against member_businesses (P5-5); customer ops: verified ingress only, or the tenant's
     single business. Ambiguous -> ask to pick; never the tenant-wide schedule. Flag off -> None (unchanged)."""
-    from application.business_flows.projection import bookings_business_scope_required
-
     tenant_id, actor = required_str(body, "tenant_id"), required_str(body, "user_id")
     # Selected owner analytics may expose customer and revenue aggregates.
     # Do not let the staged legacy booking flag widen that read boundary.
-    if not bookings_business_scope_required() and not (
+    if not projection.bookings_business_scope_required() and not (
             op in {"journey", "home_owner"} and organization_registry.active_businesses(event_store, tenant_id=tenant_id)):
         return None
     business = str(body.get("business_id") or "").strip()
@@ -625,9 +612,7 @@ def _bookings_business_gate(body, effects, env, *, event_store, op, send):
 
 def _bookings_quarantine_note(raw, unscoped: bool, *, tenant_id, actor, event_store) -> str:
     """P5-7: legacy bookings without a business are hidden from every business; only tenant owners see the count."""
-    from application.business_flows.projection import bookings_quarantine
-
-    legacy = [] if unscoped else bookings_quarantine(raw)
+    legacy = [] if unscoped else projection.bookings_quarantine(raw)
     return f"\n🗄 Старых слотов без бизнеса в карантине: {len(legacy)}" if legacy and rr.tenant_owner(event_store, tenant_id=tenant_id, user_id=actor) else ""
 
 
@@ -746,7 +731,7 @@ def customer_program_reply(body, op, arg, env, *, event_store, idempotency_path,
     """Apply the existing business scope gate before customer program access."""
     import time
 
-    from application.business_flows import catalog, projection
+    from application.business_flows import catalog
     from application.business_flows.cockpit import markup
     from runtime.handler_impl.domains.business_catalog_ops import _program_completion_registry
 
