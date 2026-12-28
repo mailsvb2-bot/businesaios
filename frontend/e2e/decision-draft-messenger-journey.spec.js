@@ -1,6 +1,17 @@
 import { expect, test } from "@playwright/test";
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
+
+// Keep the isolated writer quiet without forwarding even zero-byte child
+// output into Playwright reporters. Any actual output or subprocess failure
+// remains a hard fixture failure, without exposing its contents.
+function requireQuietFixture(result) {
+  if (result.error || result.signal !== null || result.status !== 0 ||
+    !Buffer.isBuffer(result.stdout) || result.stdout.length !== 0 ||
+    !Buffer.isBuffer(result.stderr) || result.stderr.length !== 0) {
+    throw new Error("isolated ledger fixture must succeed without process output");
+  }
+}
 
 // Real owner session and persisted canonical ledger readback. Only upstream
 // decision generation/provider connection capabilities are synthetic; no send.
@@ -16,7 +27,7 @@ test("owner reviews exact messenger draft without silently substituting another 
   const catalogGate = new Promise(resolve => { releaseCatalog = resolve; });
   const catalogHeld = new Promise(resolve => { markCatalogHeld = resolve; });
   const target = {line:{channel:"line",to:"U-exact-fixture"},unknown:{channel:"wechat",recipient:"not-a-telegram-id"},whatsapp:{channel:"whatsapp",to:"79990000001"}};
-  const persist = (runId, business, payload) => execFileSync(python,["-c",`import json,sys; from pathlib import Path; from execution.headless_ledger import FileHeadlessLedger, LedgerRecord; root,run,tenant,business,payload=sys.argv[1:]; FileHeadlessLedger(Path(root)/'headless_ledger').write(LedgerRecord(run,run,business,tenant,'fixture',False,'blocked_by_policy',1,{}, {}, {'step_artifacts':[{'decision_id':'decision-1','action_id':'action-1','action_type':'send_message@v1','status':'blocked_by_policy','operator_required':True,'executed':False,'verified':False,'payload':json.loads(payload)}]}))`,ledgerRoot,runId,owner.tenant_id,business,JSON.stringify({...payload,text:"Черновик для проверки"})],{cwd:path.resolve(".."),timeout:15000});
+  const persist = (runId, business, payload) => requireQuietFixture(spawnSync(python,["-c",`import json,sys; from pathlib import Path; from execution.headless_ledger import FileHeadlessLedger, LedgerRecord; root,run,tenant,business,payload=sys.argv[1:]; FileHeadlessLedger(Path(root)/'headless_ledger').write(LedgerRecord(run,run,business,tenant,'fixture',False,'blocked_by_policy',1,{}, {}, {'step_artifacts':[{'decision_id':'decision-1','action_id':'action-1','action_type':'send_message@v1','status':'blocked_by_policy','operator_required':True,'executed':False,'verified':False,'payload':json.loads(payload)}]}))`,ledgerRoot,runId,owner.tenant_id,business,JSON.stringify({...payload,text:"Черновик для проверки"})],{cwd:path.resolve(".."),timeout:15000,stdio:["ignore","pipe","pipe"]}));
   await page.route("**/api/business-workspace/providers", async route => {
     const initial = ++catalogRequests === 1;
     const response = await route.fetch(); const data = await response.json();

@@ -65,7 +65,7 @@ EVENT_PROMOTION_SPEC = "event-promotion-journey.spec.js"
 EVENT_PROMOTION_SOURCE_SHA = "5eef3823c5937ba05e5b3b0678aaf44c677c6f1be194a76a4a76c21c73a483a7"
 DRAFT_MESSENGER_TITLE = "owner reviews exact messenger draft without silently substituting another recipient"
 DRAFT_MESSENGER_SPEC = "decision-draft-messenger-journey.spec.js"
-DRAFT_MESSENGER_SOURCE_SHA = "ff71f5f2a1850a1602f14c9eb544fcca137caf813f8513fd3c15b79e12bcf882"
+DRAFT_MESSENGER_SOURCE_SHA = "55f35b7039e3e8709ef5ebad6921152216c33aa1f795c669a0c085bef2c11871"
 BROWSER_SCENARIOS = (
     (TITLE, SPEC), (NO_PROVIDER_TITLE, SPEC), (EVENT_TITLE, EVENT_SPEC), (SUPPORT_TITLE, SUPPORT_SPEC),
     (PROGRAM_TITLE, PROGRAM_SPEC), *((case[1], COMMERCIAL_SPEC) for case in COMMERCIAL_CASES), (DIRECTORY_TITLE, DIRECTORY_SPEC),
@@ -479,6 +479,17 @@ def test_evidence_requires_exact_projects_canonical_identity_and_three_real_arti
     _outputs(browser)
     (browser / "junit.xml").write_text("<root><testcase name='forged'/></root>", encoding="utf-8")
     assert browser_evidence.browser_artifact_snapshot(browser) is None
+
+
+def test_browser_rejects_stderr_reporter_chunks_even_when_buffer_is_empty(tmp_path) -> None:
+    browser = tmp_path / "browser"
+    for chunk in ({"text": "unexpected"}, {"buffer": "eA=="}, {"buffer": ""}):
+        _outputs(browser)
+        payload = json.loads((browser / "playwright.json").read_text(encoding="utf-8"))
+        result = payload["suites"][0]["specs"][0]["tests"][0]["results"][0]
+        result["stderr"] = [chunk]
+        (browser / "playwright.json").write_text(json.dumps(payload), encoding="utf-8")
+        assert browser_evidence.browser_artifact_snapshot(browser) is None
 
 
 def test_browser_rejection_reports_static_invariant_without_report_content(tmp_path) -> None:
