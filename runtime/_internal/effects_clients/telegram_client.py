@@ -728,7 +728,7 @@ class TelegramClient:
         url = f"{telegram_api_base()}/bot{token}/sendPhoto"
         try:
             source = Path(str(photo_url))
-            if source.is_file():
+            if not str(photo_url).lower().startswith(("http://", "https://")) and source.is_file():
                 fields = {k: str(v) for k, v in payload.items() if k in {"chat_id", "caption", "parse_mode"}}
                 out = http_multipart_file(url, path=str(source), field_name="photo", fields=fields, timeout_s=int(timeout_s or 60), transport=self.transport)
             else:
