@@ -12,6 +12,7 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   // The actual API response is not altered; the existing market fixture still
   // controls only its own synthetic transport outcomes.
   let releaseAnalytics = () => {}, analyticsFetched = Promise.resolve();
+  let releaseDiscovery = () => {}, discoveryFetched = Promise.resolve();
   if (process.env.BAIOS_MARKET_REAL_GROWTH !== "1" && process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") {
     let fetchedAnalytics;
     const analyticsGate = new Promise(resolve => { releaseAnalytics = resolve; });
@@ -23,7 +24,19 @@ test("owner reads scoped public market evidence without inventing buyer demand",
       await analyticsGate;
       await route.fulfill({response});
     });
-    page.on('close', releaseAnalytics);
+    // Independently hold a real earlier-panel read to expose stale pre-down
+    // coordinates without replacing its response or touching provider data.
+    let fetchedDiscovery;
+    const discoveryGate = new Promise(resolve => { releaseDiscovery = resolve; });
+    discoveryFetched = new Promise(resolve => { fetchedDiscovery = resolve; });
+    await page.route("**/api/business-workspace/discovery", async route => {
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      fetchedDiscovery();
+      await discoveryGate;
+      await route.fulfill({response});
+    });
+    page.on('close', () => { releaseAnalytics(); releaseDiscovery(); });
   }
   await page.goto("/");
   await page.getByLabel("Название бизнеса").fill("Market observation " + slug);
@@ -192,52 +205,60 @@ test("owner reads scoped public market evidence without inventing buyer demand",
     ];
     for (const [start,end,extent,dpr,expected] of geometryCases)
       expect(axisFullyVisible(start,end,extent,dpr),JSON.stringify({start,end,extent,dpr})).toBe(expected);
-    const readViewport = () => page.evaluate(() => ({width:innerWidth,height:innerHeight,dpr:devicePixelRatio}));
+    const readGeometry = (mousePoint = null) => button.evaluate((node, mousePoint) => {
+      const rect = node.getBoundingClientRect();
+      const box = {x:rect.x,y:rect.y,width:rect.width,height:rect.height};
+      const viewport = {width:innerWidth,height:innerHeight,dpr:devicePixelRatio};
+      const point = mousePoint || {x:box.x+box.width/2,y:box.y+box.height/2};
+      const actual = document.elementFromPoint(point.x,point.y)?.closest("button");
+      return {box,viewport,point,hit:actual === node};
+    }, mousePoint);
     const fits = (box,v) => axisFullyVisible(box.x,box.x+box.width,v.width,v.dpr)
       && axisFullyVisible(box.y,box.y+box.height,v.height,v.dpr);
-    // Each independent physical gesture must first acquire its own actionable,
-    // stable hit. Coordinates measured before an earlier drag are not valid.
-    const acquirePointer = async () => {
-      // Merely being visible is not enough for this physical gesture. Near the
-      // viewport edge, an out-of-button drag can leave the viewport and start
-      // WebKit's autoscroll, invalidating even the next trial-click geometry.
-      // Acquire a real visible button for each gesture. If the document ends
-      // near the button, centering cannot manufacture space below it; choose
-      // the opposite off-button direction instead. Never scroll after down.
-      await button.scrollIntoViewIfNeeded();
-      await button.click({trial:true, timeout:10000}); // actionability only, no click
-      let box = await button.boundingBox();
-      let viewport = await readViewport();
-      expect(box).toBeTruthy();
-      expect(Number.isFinite(viewport.dpr)&&viewport.dpr>0).toBe(true);
-      if (!fits(box,viewport)) {
-        // Genuine pixel clipping: reposition BEFORE pointerdown and acquire
-        // new actionable geometry. The exact visibility rule still applies.
-        await button.evaluate(node => node.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"}));
-        await button.click({trial:true, timeout:10000});
-        box = await button.boundingBox();
-        viewport = await readViewport();
-        expect(box).toBeTruthy();
+    // Actionability, viewport, box and hit may change between async commands.
+    // Only reacquire before down, under the same ten-second actionability
+    // budget. The drag/down/up and single-submit assertions are never retried.
+    const acquirePointer = async (afterSample = null) => {
+      const deadline = Date.now()+10000;
+      const remaining = () => Math.max(1,deadline-Date.now());
+      let last = null;
+      do {
+        await button.scrollIntoViewIfNeeded({timeout:remaining()});
+        await button.click({trial:true,timeout:remaining()}); // no click yet
+        const initial = await readGeometry();
+        last = initial;
+        expect(Number.isFinite(initial.viewport.dpr)&&initial.viewport.dpr>0).toBe(true);
+        if (!fits(initial.box,initial.viewport)) {
+          await button.evaluate(node => node.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"}));
+          continue; // reacquire actual geometry before any mouse action
+        }
+        if (!initial.hit) continue;
+        if (afterSample) { const release = afterSample; afterSample = null; await release(initial); }
+        await page.mouse.move(initial.point.x,initial.point.y);
+        // Read live geometry AND hit in a single browser task, after the move.
+        // Hover/scroll/unrelated owner reads may invalidate the old box.
+        const live = await readGeometry(initial.point);
+        last = {initial,live};
+        const {box,viewport,point} = live;
+        if (!live.hit || !fits(box,viewport)) continue;
         expect(Number.isFinite(viewport.dpr)&&viewport.dpr>0).toBe(true);
-      }
-      expect(fits(box,viewport),JSON.stringify({box,viewport})).toBe(true);
-      const point = {x:box.x + box.width / 2, y:box.y + box.height / 2};
-      const distance = box.height + 16;
-      const dragEnd = {x:point.x, y:point.y + distance < viewport.height
-        ? point.y + distance : point.y - distance};
-      expect(box.height).toBeGreaterThanOrEqual(44);
-      expect(box.width).toBeGreaterThanOrEqual(44);
-      expect(point.x).toBeGreaterThanOrEqual(0);
-      expect(point.y).toBeGreaterThanOrEqual(0);
-      expect(point.x).toBeLessThan(viewport.width);
-      expect(point.y).toBeLessThan(viewport.height);
-      expect(dragEnd.x).toBeLessThan(viewport.width);
-      expect(dragEnd.y).toBeGreaterThanOrEqual(0);
-      expect(dragEnd.y).toBeLessThan(viewport.height);
-      expect(dragEnd.y < box.y || dragEnd.y > box.y + box.height).toBe(true);
-      await page.mouse.move(point.x, point.y);
-      expect(await hitAt(point), JSON.stringify({box,point,viewport,dragEnd})).toBe(pointerTarget);
-      return {box, ...point, dragEnd};
+        expect(fits(box,viewport),JSON.stringify(last)).toBe(true);
+        const distance = box.height+16;
+        const dragEnd = {x:point.x,y:point.y+distance<viewport.height?point.y+distance:point.y-distance};
+        expect(box.height).toBeGreaterThanOrEqual(44);
+        expect(box.width).toBeGreaterThanOrEqual(44);
+        expect(point.x).toBeGreaterThanOrEqual(0);
+        expect(point.y).toBeGreaterThanOrEqual(0);
+        expect(point.x).toBeLessThan(viewport.width);
+        expect(point.y).toBeLessThan(viewport.height);
+        expect(dragEnd.x).toBeLessThan(viewport.width);
+        expect(dragEnd.y).toBeGreaterThanOrEqual(0);
+        expect(dragEnd.y).toBeLessThan(viewport.height);
+        expect(dragEnd.y<box.y||dragEnd.y>box.y+box.height).toBe(true);
+        expect(live.hit,JSON.stringify(last)).toBe(true);
+        return {box,...point,dragEnd};
+      } while (Date.now()<deadline);
+      throw new Error("could not acquire a fully visible physical pointer target: "+JSON.stringify(last));
     };
     const expectPointerDown = async (geometry) => {
       const trace = await page.evaluate(() => window.__marketInputTrace);
@@ -261,18 +282,29 @@ test("owner reads scoped public market evidence without inventing buyer demand",
       // independent gestures. Record the old hit, but reacquire regardless.
       const previousHit = await hitAt(drag);
       await page.evaluate(() => { window.__marketInputTrace = []; });
-      const {box:before,x,y} = await acquirePointer();
-      await page.mouse.down();
-      await expectPointerDown({drag,afterDrag,previousHit,replay:{box:before,x,y}});
-      expect(requests).toBe(1); // pointerdown alone never executes a request
-      // Native anchoring keeps the viewport stable while unrelated owner reads
-      // finish. Disable it only for the deliberately held, post-down layout shift.
+      await discoveryFetched;
+      // For both deliberately released reads, disable native anchoring so the
+      // test can observe the real layout change instead of a fixed screenshot.
       previousOverflowAnchor = await page.evaluate(() => {
         const style = document.documentElement.style;
         const previous = {value:style.getPropertyValue("overflow-anchor"), priority:style.getPropertyPriority("overflow-anchor")};
         style.setProperty("overflow-anchor", "none");
         return previous;
       });
+      const {box:before,x,y} = await acquirePointer(async ({box,point}) => {
+        const discovery = page.locator(".discovery-panel");
+        const visible = await discovery.isVisible();
+        releaseDiscovery();
+        await expect(discovery.getByText("Загружаем факты…")).toHaveCount(0);
+        if (visible) {
+          const moved = await button.boundingBox();
+          expect(Math.abs(moved.y-box.y),JSON.stringify({box,moved})).toBeGreaterThan(box.height);
+          expect(await hitAt(point)).not.toBe(pointerTarget);
+        }
+      });
+      await page.mouse.down();
+      await expectPointerDown({drag,afterDrag,previousHit,replay:{box:before,x,y}});
+      expect(requests).toBe(1); // pointerdown alone never executes a request
       releaseAnalytics();
       await expect(loading).toHaveCount(0);
       const after = await button.boundingBox();
@@ -289,7 +321,7 @@ test("owner reads scoped public market evidence without inventing buyer demand",
       expect(events.filter(event => event.type === "click" && event.target === "Получить рыночные наблюдения")).toHaveLength(1);
       expect(events.filter(event => event.type === "submit" && event.target === "FORM")).toHaveLength(1);
     } finally {
-      releaseAnalytics();
+      releaseAnalytics(); releaseDiscovery();
       if (previousOverflowAnchor !== null && !page.isClosed()) {
         await page.evaluate(previous => {
           const style = document.documentElement.style;
@@ -300,6 +332,7 @@ test("owner reads scoped public market evidence without inventing buyer demand",
       // The deliberately held analytics read belongs only to the replay
       // gesture. Later independent reload must use the ordinary API route.
       await page.unroute("**/api/analytics/dashboard/**");
+      await page.unroute("**/api/business-workspace/discovery");
     }
   }
   await expect(card.getByText("Подтверждённое наблюдение · GitHub")).toBeVisible();
