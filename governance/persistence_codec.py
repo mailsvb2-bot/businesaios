@@ -7,11 +7,13 @@ It must never contain decision logic.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import fields, is_dataclass
 from datetime import datetime
 from enum import Enum
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, TypeVar, get_args, get_origin, get_type_hints
+from typing import Any, TypeVar, get_args, get_origin, get_type_hints
 
 from shared.file_lock import process_file_lock
 
@@ -50,7 +52,7 @@ def read_json_or_default(path: Path, *, default: object) -> object:
 
 def to_jsonable(value: Any) -> Any:
     if is_dataclass(value):
-        return {name: to_jsonable(getattr(value, name)) for name in value.__dataclass_fields__.keys()}
+        return {name: to_jsonable(getattr(value, name)) for name in value.__dataclass_fields__}
     if isinstance(value, Enum):
         return value.value
     if isinstance(value, datetime):
@@ -59,19 +61,21 @@ def to_jsonable(value: Any) -> Any:
         return str(value)
     if isinstance(value, dict):
         return {str(k): to_jsonable(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple, set, frozenset)):
+    if isinstance(value, list | tuple | set | frozenset):
         return [to_jsonable(v) for v in value]
     return value
 
 
+# Cache only immutable runtime schema reflection, never decoded records or values.
+@lru_cache(maxsize=256)
+def _dataclass_type_hints(cls: type) -> dict[str, Any]:
+    return get_type_hints(cls)
+
+
 def from_dataclass(cls: type[T], payload: dict[str, Any]) -> T:
-    kwargs: dict[str, Any] = {}
-    hints = get_type_hints(cls)
-    for field in fields(cls):
-        if field.name not in payload:
-            continue
-        kwargs[field.name] = _coerce_value(hints.get(field.name, field.type), payload[field.name])
-    return cls(**kwargs)
+    hints = _dataclass_type_hints(cls)
+    return cls(**{field.name: _coerce_value(hints.get(field.name, field.type), payload[field.name])
+                  for field in fields(cls) if field.name in payload})
 
 
 def _coerce_value(tp: Any, value: Any) -> Any:
@@ -92,14 +96,7 @@ def _coerce_value(tp: Any, value: Any) -> Any:
     if origin in (list, tuple, set, frozenset):
         item_types = get_args(tp)
         item_type = item_types[0] if item_types else Any
-        items = [_coerce_value(item_type, item) for item in value]
-        if origin is list:
-            return list(items)
-        if origin is tuple:
-            return tuple(items)
-        if origin is set:
-            return set(items)
-        return frozenset(items)
+        return origin(_coerce_value(item_type, item) for item in value)
 
     if origin is dict:
         key_type, value_type = get_args(tp) if get_args(tp) else (Any, Any)
