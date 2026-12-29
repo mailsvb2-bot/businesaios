@@ -157,7 +157,7 @@
       "title": "owner reads scoped public market evidence without inventing buyer demand",
       "file": "public-market-observation.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "d284e46d1a84e1dd9424b10e09696617690de8f2d8298b1e212f5cf337402344"
+      "source_sha256": "917c45b004e020919946bfd20e3ae967204b72315ca5d6ef282eb9c27f523d10"
     },
     {
       "id": "confirmed_ad_spend_refresh_owner",
