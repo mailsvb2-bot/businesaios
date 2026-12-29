@@ -129,8 +129,8 @@ def _sales_funnel(event_store: Any, *, tenant_id: str, business_id: str, now_ms:
                 disposition = "lost" if next_rank < 0 else (next_disposition or disposition)
                 rank = rank if next_rank < 0 else max(rank, next_rank)
             states[subject] = (rank, disposition, source if prior_source == "unknown" else prior_source, 0, (1 << (rank + 1)) - 1)
-    except Exception as exc:
-        log_exception_throttled(log, "growth_sales_funnel_projection_failed", exc)
+    except Exception:
+        log_exception_throttled(log, key="growth_sales_funnel_projection_failed", msg="Growth sales funnel projection unavailable")
         return empty
     if pipeline:  # Never add legacy telemetry to canonical lead identities.
         states = pipeline_states(pipeline, cohort_start=start_ms)
@@ -172,8 +172,8 @@ def _latest_any_events(event_store: Any, *, tenant_id: str, limit: int, policy: 
             if res:
                 yield from res
                 return
-        except Exception as exc:
-            log_exception_throttled(log, "growth_signals_latest_events_failed", exc)
+        except Exception:
+            log_exception_throttled(log, key="growth_signals_latest_events_failed", msg="Growth latest events unavailable; using scoped fallback")
     for event_type in policy.common_event_types:
         yield from _latest_events(
             event_store,
