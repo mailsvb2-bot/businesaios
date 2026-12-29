@@ -178,14 +178,33 @@ test("owner reads scoped public market evidence without inventing buyer demand",
     // Each independent physical gesture must first acquire its own actionable,
     // stable hit. Coordinates measured before an earlier drag are not valid.
     const acquirePointer = async () => {
+      // Merely being visible is not enough for this physical gesture. Near the
+      // viewport edge, an out-of-button drag can leave the viewport and start
+      // WebKit's autoscroll, invalidating even the next trial-click geometry.
+      // Acquire a real visible button for each gesture. If the document ends
+      // near the button, centering cannot manufacture space below it; choose
+      // the opposite off-button direction instead. Never scroll after down.
       await button.scrollIntoViewIfNeeded();
       await button.click({trial:true, timeout:10000}); // actionability only, no click
       const box = await button.boundingBox();
       expect(box).toBeTruthy();
       const point = {x:box.x + box.width / 2, y:box.y + box.height / 2};
+      const viewport = await page.evaluate(() => ({width:innerWidth, height:innerHeight}));
+      const distance = box.height + 16;
+      const dragEnd = {x:point.x, y:point.y + distance < viewport.height
+        ? point.y + distance : point.y - distance};
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+      expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+      expect(dragEnd.x).toBeLessThan(viewport.width);
+      expect(dragEnd.y).toBeGreaterThanOrEqual(0);
+      expect(dragEnd.y).toBeLessThan(viewport.height);
+      expect(dragEnd.y < box.y || dragEnd.y > box.y + box.height).toBe(true);
       await page.mouse.move(point.x, point.y);
-      expect(await hitAt(point), JSON.stringify({box,point})).toBe(pointerTarget);
-      return {box, ...point};
+      expect(await hitAt(point), JSON.stringify({box,point,viewport,dragEnd})).toBe(pointerTarget);
+      return {box, ...point, dragEnd};
     };
     const expectPointerDown = async (geometry) => {
       const trace = await page.evaluate(() => window.__marketInputTrace);
@@ -197,7 +216,7 @@ test("owner reads scoped public market evidence without inventing buyer demand",
       const drag = await acquirePointer();
       await page.mouse.down();
       await expectPointerDown({drag});
-      await page.mouse.move(drag.x, drag.y + drag.box.height + 16);
+      await page.mouse.move(drag.dragEnd.x, drag.dragEnd.y);
       await page.mouse.up();
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       expect(requests).toBe(1);
