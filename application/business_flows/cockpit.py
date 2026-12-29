@@ -134,15 +134,12 @@ MAX_METRICS = 10
 
 def business_window(timezone_name: str, now_ms: int) -> tuple[str, int, int]:
     """Business-local calendar day as UTC ms bounds (donor cockpit_home._business_window)."""
-    from datetime import UTC, datetime, time, timedelta
-    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    from datetime import UTC, datetime
 
-    try:
-        zone = ZoneInfo(timezone_name)
-    except (ZoneInfoNotFoundError, ValueError) as exc:
-        raise ValueError("business timezone is invalid") from exc
-    day = datetime.fromtimestamp(now_ms / 1000, tz=UTC).astimezone(zone).date()
-    start, end = (datetime.combine(d, time.min, tzinfo=zone) for d in (day, day + timedelta(days=1)))
+    from application.business_flows.growth_cockpit import business_zone, today_window
+
+    zone = business_zone(timezone_name)
+    start, end = today_window(zone=zone, now=datetime.fromtimestamp(now_ms / 1000, UTC))
     return zone.key, int(start.timestamp() * 1000), int(end.timestamp() * 1000)
 
 

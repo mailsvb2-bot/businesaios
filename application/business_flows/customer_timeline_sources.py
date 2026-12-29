@@ -178,8 +178,7 @@ def can_view_outcomes(role: str) -> bool:
     return str(role or "") in _LEDGER_ROLES
 
 
-def can_view_attribution(role: str) -> bool:
-    return str(role or "") in _LEDGER_ROLES
+can_view_attribution = can_view_outcomes
 
 
 _PORT_STAGE = {"discovered": "new", "engaged": "contacted", "qualified": "qualified", "checkout": "checkout",

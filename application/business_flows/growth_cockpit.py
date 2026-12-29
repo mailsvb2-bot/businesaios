@@ -189,6 +189,12 @@ def today_window(*, zone: ZoneInfo, now: datetime) -> tuple[datetime, datetime]:
     return _day_bounds(zone, d, d)
 
 
+def report_calendar_dates(days: int, now: datetime | date | None, zone: ZoneInfo) -> tuple[str, str]:
+    end = (now.astimezone(zone).date() if now.utcoffset() is not None else now.date()) if isinstance(now, datetime) else now
+    last = end if isinstance(end, date) else datetime.now(zone).date()
+    return (last - timedelta(days=days - 1)).isoformat(), last.isoformat()
+
+
 def metrics(e: Any) -> tuple[Metric, ...]:
     """Period metrics from a unit-economics snapshot (leads/qualified/bookings/paid)."""
     return (

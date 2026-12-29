@@ -43,9 +43,17 @@ def market_funnel_hypothesis(event_store, record, *, tenant_id, business_id, sel
     """Pure business-wide advisory: observed explicit CRM losses, not buyer or profit estimates."""
     from datetime import UTC, datetime, timedelta
 
-    if (record is None or (record.tenant_id, record.business_id, record.source) != (tenant_id, business_id, "github_open_products")
-            or record.source_type != "market_intelligence_derived" or record.verification_status != "recorded" or record.labels.get("derived_kind") != "public_repository_observation" or not record.refs):
+    from contracts.platforms.market_intelligence_provider_catalog import public_market_profile
+
+    if record is None or (record.tenant_id, record.business_id) != (tenant_id, business_id):
         return None
+    provider = record.source
+    profile = public_market_profile(provider)
+    if (provider not in {"github_open_products", "ted_public_procurement"} or not profile
+            or record.source_type != "market_intelligence_derived" or record.verification_status != "recorded"
+            or record.labels.get("derived_kind") != profile["derived_kind"] or not record.refs):
+        return None
+    ted = provider == "ted_public_procurement"
     from application.opportunity import OpportunityProjector
     from contracts.opportunity import OpportunityNotFound
 
@@ -56,18 +64,24 @@ def market_funnel_hypothesis(event_store, record, *, tenant_id, business_id, sel
         opportunity, source, review = candidate["opportunity"], candidate["source"], candidate["review"] or {}
         payload = record.payload["payload"]
         summary = payload["summary"]
+        rows = payload["notices" if ted else "repositories"]
+        matched = [row for row in rows if (row["url"], row["title"]) == (source["url"], source["title"])]
         at = datetime.fromisoformat(summary["observed_at"].replace("Z", "+00:00"))
         if (at.tzinfo is None or opportunity["lifecycle_status"] != "active" or opportunity["stage_key"] != "research_prioritized"
+                or opportunity["source_kind"] != profile["evidence_kind"] or summary["evidence_kind"] != profile["evidence_kind"]
+                or source.get("provider", "github_open_products") != provider
+                or len(matched) != 1 or matched[0]["evidence"]["not_customer_count"] is not True
+                or (ted and any(source.get(field) != matched[0]["evidence"][field] for field in ("publication_date", "notice_type")))
                 or candidate["revision"] != selection["market_review_revision"] or review.get("review_decision") != "prioritize"
                 or source.get("research_focus") not in {"customer_need", "integration_feasibility", "competitive_features"}
                 or source.get("evidence_id") != record.evidence_id or not payload.get("observation_id")
                 or source.get("observation_id") != payload["observation_id"] or review.get("observation_id") != payload["observation_id"]
-                or source.get("query") != payload["query"] or source.get("observed_at") != summary["observed_at"]
-                or sum((row["url"], row["title"]) == (source["url"], source["title"]) for row in payload["repositories"]) != 1):
+                or source.get("query") != payload["query"] or source.get("observed_at") != summary["observed_at"]):
             return None
-    except (OpportunityNotFound, KeyError, TypeError, ValueError):
+    except (OpportunityNotFound, AttributeError, KeyError, TypeError, ValueError):
         return None
-    if not datetime.now(UTC) - timedelta(days=14) <= at <= datetime.now(UTC) or not payload["repositories"]:
+    now = datetime.now(UTC)
+    if not now - timedelta(days=14) <= at <= now:
         return None
     funnel = _sales_funnel(event_store, tenant_id=tenant_id, business_id=business_id, now_ms=now_ms(), policy=DEFAULT_GROWTH_SIGNALS_POLICY)
     ranked = sorted(funnel["loss_stages"].items(), key=lambda item: (-item[1], item[0]))
@@ -77,7 +91,8 @@ def market_funnel_hypothesis(event_store, record, *, tenant_id, business_id, sel
     stage, count = ranked[0]
     return GrowthHypothesisV1(stage="activation", channel="organic", title=f"Проверить причины потерь на этапе {stage}",
         mechanism=f"В наблюдаемой CRM-воронке {count} явных отказов на этапе {stage} из {total['discovered']} лидов. "
-                  "Открытые репозитории дают тему исследования, а не доказательство причины отказов.",
+                  + ("Публичное извещение TED (в том числе давнее) даёт тему исследования, а не доказательство спроса, права участия или причины отказов."
+                     if ted else "Открытые репозитории дают тему исследования, а не доказательство причины отказов."),
         expected_impact="Гипотеза: сравнить долю явных отказов на этапе в следующей сопоставимой выборке; эффект пока неизвестен.",
         effort="low", risk="low", metric="explicit_lost_stage_share", horizon_days=14, baseline=count / total["discovered"],
         action_hints={"advisory_only": True, "market_evidence_id": record.evidence_id, **selection, "market_source_url": source["url"], "research_focus": source["research_focus"], "scope": "BUSINESS",

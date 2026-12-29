@@ -112,7 +112,7 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
             from application.opportunity import OpportunityProjector
             from core.growth.strategy.service import market_funnel_hypothesis
             if durable_experiment_owner(event_store, tenant, business, actor):
-                indexed = {row["evidence_id"] for row in observations[:30] if row["summary"]["evidence_kind"] == "public_repository_activity"}
+                indexed = {row["evidence_id"] for row in observations[:30] if row["summary"]["evidence_kind"] in {"public_repository_activity", "public_procurement_notice"}}
                 candidates = [row for row in OpportunityProjector(event_store).public_market_candidates(tenant_id=tenant, business_id=business)
                     if row["source"].get("evidence_id") in indexed and row["opportunity"]["stage_key"] == "research_prioritized" and row["opportunity"]["lifecycle_status"] == "active"]
                 for candidate in candidates[:30]:
@@ -177,7 +177,8 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
             from core.llm.budget import has_durable_budget_store
             if has_durable_budget_store(event_store):
                 view.update(funding_view(event_store,CommercialScope(tenant_id,business_id,"BUSINESS"),str(principal.actor_id or principal.subject or ""),versions))
-        if not owner_current(principal,tenant_id,business_id): raise HTTPException(403,"business_owner_revoked")
+        if not owner_current(principal,tenant_id,business_id):
+            raise HTTPException(403,"business_owner_revoked")
         view['account_currencies'] = {row['account_id']: view['account_currencies'].get(row['account_id']) for row in connections if row['connected']}
         return {'tenant_id': tenant_id, 'business_id': business_id, 'connections': connections, 'funding_capabilities': funding_capabilities('yandex_direct'),
                 'global_production_ready': bool(CONNECTORS['yandex_direct']['production_ready']),

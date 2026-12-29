@@ -13,6 +13,8 @@ def main():
     root = Path(sys.argv[1]).resolve()
     assert root.name.startswith("businessaios-browser-e2e-") and root.is_dir()
     tenant, business, owner = sys.argv[2:5]
+    provider_kind = sys.argv[5] if len(sys.argv) == 6 else "github"
+    assert provider_kind in {"github", "ted"}
     assert all((tenant, business, owner))
     # Do not let a user-specific explicit database path, paid provider token
     # or live mode leak into the synthetic fixture.
@@ -26,7 +28,7 @@ def main():
 
     store, stack = build_canonical_ontology_event_store(None)
     try:
-        _, selection, _, provider = seed_market_journey(root/"data", store, tenant, business, owner)
+        _, selection, _, provider = seed_market_journey(root/"data", store, tenant, business, owner, provider_kind)
         assert len(provider.calls) == 2
         print(json.dumps(selection))
     finally:

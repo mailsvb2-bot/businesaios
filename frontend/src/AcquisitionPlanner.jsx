@@ -263,7 +263,7 @@ function MarketObservations({ enabled, load, tenantId, businessId, onExecute }) 
     hints?.buyer_demand_verified === false && hints?.scope === "BUSINESS" && typeof hints?.review_key === "string" &&
     Number.isSafeInteger(hints?.loss_count) && Number.isSafeInteger(hints?.lead_count) && hints.loss_count <= hints.lead_count &&
     typeof hints.market_review_revision === "string" && hints.market_opportunity_id === selected &&
-    snapshot?.observations?.some(row => row.evidence_id === hints.market_evidence_id && row.repositories?.some(repo => repo.url === hints.market_source_url)) && Array.isArray(opportunity?.saved_hypothesis_ids);
+    snapshot?.observations?.some(row => row.evidence_id === hints.market_evidence_id && (row.summary.evidence_kind === "public_procurement_notice" ? row.notices : row.repositories)?.some(item => item.url === hints.market_source_url)) && Array.isArray(opportunity?.saved_hypothesis_ids);
   const save = async () => {
     if (!safe || saving || !opportunity.actor_id || !onExecute || opportunity.saved_hypothesis_ids.length) return;
     setSaving(true); setError("");
@@ -289,7 +289,7 @@ function MarketObservations({ enabled, load, tenantId, businessId, onExecute }) 
   };
   return <section aria-label="Наблюдения открытого рынка" className="panel planner-panel">
     <h3>Наблюдения открытых продуктов</h3>
-    <p>Открытые репозитории и активность разработчиков помогают выбирать темы для исследования, но не подтверждают спрос, продажи или число покупателей. Реклама не запускается.</p>
+    <p>Открытые репозитории и опубликованные извещения TED помогают выбирать темы для исследования, но не подтверждают спрос, продажи или число покупателей. Реклама не запускается.</p>
     <button className="ghost" type="button" disabled={!enabled || !load || busy || saving} onClick={refresh}>{busy ? "Читаем…" : "Показать наблюдения"}</button>
     {error ? <p role="alert">{error}</p> : null}
     {snapshot ? <>

@@ -33,24 +33,42 @@ class NoExternal:
         pytest.fail("No paid model or external effect authorized")
 
 
-def seed_market_journey(tmp_path, store, tenant, business, owner):
+def seed_market_journey(tmp_path, store, tenant, business, owner, provider_kind="github"):
     evidence_store = build_canonical_evidence_store()
-    provider = FreshProviderFixture(raw(repository()), raw(repository(identity=456, full_name="example/newer", html_url="https://github.com/example/newer")))
+    if provider_kind == "ted":
+        from test_public_ted_observation import Fixture, notice
+        from test_public_ted_observation import build_client as ted_client
+        from test_public_ted_observation import loop_for as ted_loop
+        from test_public_ted_observation import raw as ted_raw
+
+        class FreshTEDFixture(Fixture):
+            def execute(self, provider, request):
+                return replace(super().execute(provider, request), requested_at=datetime.now(UTC).isoformat())
+
+        provider = FreshTEDFixture(ted_raw(notice()), ted_raw(notice(**{"publication-number": "30946-2017"})))
+        def factory():
+            return ted_loop(ted_client(tmp_path, provider), evidence_store)
+        provider_name, queries = "ted_public_procurement", ("CPV 30000000", "CPV 31000000")
+    else:
+        provider = FreshProviderFixture(raw(repository()), raw(repository(identity=456, full_name="example/newer", html_url="https://github.com/example/newer")))
+        def factory():
+            return loop_for(build_client(tmp_path, provider), evidence_store)
+        provider_name, queries = "github_open_products", ("appointment scheduling", "calendar booking")
     scope = dict(tenant_id=tenant, business_id=business)
     registry = OpportunityRegistry(event_store=store, idempotency_store=InMemoryIdempotencyStore())
     workspace = BusinessDiscoveryWorkspace(ingress=None, state_engine=SimpleNamespace(snapshot_store=object()),
-        public_market_loop_factory=lambda: loop_for(build_client(tmp_path, provider), evidence_store),
+        public_market_loop_factory=factory,
         public_market_idempotency_store=InMemoryIdempotencyStore(), opportunity_registry=registry)
     def observe(key, query):
-        receipt = workspace.read_public_market(**scope, query=query, idempotency_key=key)
+        receipt = workspace.read_public_market(**scope, query=query, idempotency_key=key, provider=provider_name)
         candidate = workspace.qualify_public_market(**scope, actor_id=owner, query=query, observation_key=key,
-            observation_id=receipt["observation_id"], source_url=receipt["records"][0]["url"], research_focus="customer_need")
+            observation_id=receipt["observation_id"], source_url=receipt["records"][0]["url"], research_focus="customer_need", provider=provider_name)
         assert candidate["source"]["evidence_id"] == receipt["evidence_id"]
         approved = workspace.review_public_market_candidate(**scope, actor_id=owner, opportunity_id=candidate["opportunity"]["opportunity_id"],
             expected_revision=candidate["revision"], review_decision="prioritize")
         return receipt, approved
-    first, selected = observe("fresh-first", "appointment scheduling")
-    newer, other = observe("fresh-second", "calendar booking")
+    first, selected = observe("fresh-first", queries[0])
+    newer, other = observe("fresh-second", queries[1])
     assert first["evidence_id"] != newer["evidence_id"]
     selection = {"market_evidence_id": first["evidence_id"], "market_opportunity_id": selected["opportunity"]["opportunity_id"], "market_review_revision": selected["revision"]}
     from application.organization.registry import active_businesses
@@ -71,10 +89,10 @@ def seed_market_journey(tmp_path, store, tenant, business, owner):
     return evidence_store, selection, fact, provider
 
 
-def setup(tmp_path, monkeypatch, store):
+def setup(tmp_path, monkeypatch, store, provider_kind="github"):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     tenant, business, owner = "market-test-a", "business-a", "owner-a"
-    evidence_store, selection, fact, provider = seed_market_journey(tmp_path, store, tenant, business, owner)
+    evidence_store, selection, fact, provider = seed_market_journey(tmp_path, store, tenant, business, owner, provider_kind)
     keys = PersistentApiKeyStore(path=tmp_path / "keys.json", pepper="fixture")
     policy = ApiKeyPolicy(store=keys)
     auth = AuthDependencyBundle(auth_policy=CompositeAuthPolicy(api_key_policy=policy),
@@ -90,10 +108,11 @@ def app_for(store, evidence_store, auth):
     return app
 
 
-def test_signed_preview_durable_executor_receipt_and_replay(tmp_path, monkeypatch):
+@pytest.mark.parametrize("provider_kind", ["github", "ted"])
+def test_signed_preview_durable_executor_receipt_and_replay(tmp_path, monkeypatch, provider_kind):
     path = str(tmp_path / "events.sqlite")
     with SqliteEventStore(path) as store:
-        evidence_store, auth, headers, selection, fact, provider = setup(tmp_path, monkeypatch, store)
+        evidence_store, auth, headers, selection, fact, provider = setup(tmp_path, monkeypatch, store, provider_kind)
         with TestClient(app_for(store, evidence_store, auth), base_url="https://testserver") as client:
             url = "/business-workspace/acquisition/market-observations"
             response = client.get(url, headers=headers)
@@ -101,7 +120,9 @@ def test_signed_preview_durable_executor_receipt_and_replay(tmp_path, monkeypatc
             opportunities = response.json()["opportunities"]
             assert len(opportunities) == 2
             opportunity = next(row for row in opportunities if row["action_hints"]["market_opportunity_id"] == selection["market_opportunity_id"])
-            assert opportunity["action_hints"]["market_source_url"] == "https://github.com/example/appointments"
+            assert opportunity["action_hints"]["market_source_url"] == ("https://ted.europa.eu/en/notice/30945-2017/html" if provider_kind == "ted" else "https://github.com/example/appointments")
+            if provider_kind == "ted":
+                assert "давнее" in opportunity["mechanism"] and "права участия" in opportunity["mechanism"]
             hints = opportunity["action_hints"]
             assert hints["loss_stage"] == "qualified" and hints["loss_count"] == 12 and hints["lead_count"] == 40
             assert hints["buyer_demand_verified"] is False and hints["budget_minor"] == 0
@@ -139,17 +160,22 @@ def test_signed_preview_durable_executor_receipt_and_replay(tmp_path, monkeypatc
             handle_growth_strategy_generate({**body, "business_id": "foreign"}, NoExternal(), env, event_store=store, llm=NoExternal())
 
 
-def test_insufficient_and_stale_market_evidence_block(tmp_path, monkeypatch):
+@pytest.mark.parametrize("provider_kind", ["github", "ted"])
+def test_insufficient_and_stale_market_evidence_block(tmp_path, monkeypatch, provider_kind):
 
     from core.growth.strategy.service import market_funnel_hypothesis
     with SqliteEventStore(str(tmp_path / "events.sqlite")) as store:
-        evidence, _, _, selection, fact, _ = setup(tmp_path, monkeypatch, store)
+        evidence, _, _, selection, fact, _ = setup(tmp_path, monkeypatch, store, provider_kind)
         row = evidence.get(tenant_id="market-test-a", evidence_id=selection["market_evidence_id"])
         scope = {"tenant_id": "market-test-a", "business_id": "business-a", "selection": {k:v for k,v in selection.items() if k != "market_evidence_id"}}
         payload = row.payload["payload"]
         stale = {**payload, "summary": {**payload["summary"], "observed_at": (datetime.now(UTC)-timedelta(days=31)).isoformat()}}
         assert market_funnel_hypothesis(store, replace(row, payload={**row.payload,"payload":stale}), **scope) is None
         assert market_funnel_hypothesis(store, row, **{**scope, "business_id":"foreign"}) is None
+        if provider_kind == "ted":
+            corrupted = {**payload, "notices": [{**payload["notices"][0], "evidence": {**payload["notices"][0]["evidence"], "publication_date": "2026-01-01"}}]}
+            assert market_funnel_hypothesis(store, replace(row, payload={**row.payload,"payload":corrupted}), **scope) is None
+            assert market_funnel_hypothesis(store, replace(row, source="github_open_products"), **scope) is None
         with SqliteEventStore(str(tmp_path / "empty.sqlite")) as empty:
             assert market_funnel_hypothesis(empty, row, **scope) is None
 
@@ -241,7 +267,8 @@ def signed_executor_app(tmp_path, store, evidence_store, auth, ledger, snapshots
     return app
 
 
-def test_actual_signed_http_runtime_executor_and_restricted_time_scale(tmp_path, monkeypatch):
+@pytest.mark.parametrize("provider_kind", ["github", "ted"])
+def test_actual_signed_http_runtime_executor_and_restricted_time_scale(tmp_path, monkeypatch, provider_kind):
     from governance.time_scale import TimeScale, assert_action_allowed
     from observability.platform.decision_archive.sqlite_decision_archive import SqliteDecisionArchive
     from observability.platform.snapshot_store.sqlite_snapshot_store import SqliteSnapshotStore
@@ -267,7 +294,7 @@ def test_actual_signed_http_runtime_executor_and_restricted_time_scale(tmp_path,
     snapshots = DiskOwner(SqliteSnapshotStore, tmp_path / "snapshots.sqlite")
     archive = DiskOwner(SqliteDecisionArchive, tmp_path / "archive.sqlite")
     with SqliteEventStore(str(tmp_path / "events.sqlite")) as store, SqliteLedger(str(tmp_path / "ledger.sqlite")) as ledger:
-        evidence, auth, headers, selection, _, provider = setup(tmp_path, monkeypatch, store)
+        evidence, auth, headers, selection, _, provider = setup(tmp_path, monkeypatch, store, provider_kind)
         with TestClient(signed_executor_app(tmp_path, store, evidence, auth, ledger, snapshots, archive), base_url="https://testserver") as client:
             url = "/business-workspace/acquisition/market-observations"
             hint = next(row["action_hints"] for row in client.get(url, headers=headers).json()["opportunities"] if row["action_hints"]["market_opportunity_id"] == selection["market_opportunity_id"])
@@ -292,7 +319,8 @@ def test_actual_signed_http_runtime_executor_and_restricted_time_scale(tmp_path,
                      "command_source":"authenticated_api","actor_id":"owner-a"})
 
 
-def test_full_boot_selected_market_worker(tmp_path):
+@pytest.mark.parametrize("provider_kind", ["github", "ted"])
+def test_full_boot_selected_market_worker(tmp_path, provider_kind):
     import subprocess
     import sys
     from pathlib import Path
@@ -304,7 +332,7 @@ def test_full_boot_selected_market_worker(tmp_path):
            "TENANT_ID":"parent-tenant", "ENV":"dev", "RUN_MODE":"demo", "BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH":str(tmp_path/"master.key"),
            "API_CONTROL_PLANE_API_KEY_PEPPER":"fixture", "BUSINESAIOS_API_IDEMPOTENCY_PATH":str(tmp_path/"api-idem.db"),
            "BUSINESAIOS_API_KEY_STORE_PATH":str(tmp_path/"keys.json"), "BUSINESAIOS_TENANT_REGISTRY_PATH":str(tmp_path/"tenants.json"),
-           "PYTHONPATH":str(Path(__file__).resolve().parents[2])}
+           "PYTHONPATH":str(Path(__file__).resolve().parents[2]), "BAIOS_TEST_MARKET_PROVIDER":provider_kind}
     result = subprocess.run([sys.executable, __file__], env=env, capture_output=True, text=True, timeout=100)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "FULL_SELECTED_MARKET_WORKER_VERIFIED" in result.stdout
@@ -320,7 +348,7 @@ def _full_boot():
     surface = build_platform_boot_surface()
     store = surface.dependency_container.canonical_business_event_store()
     with pytest.MonkeyPatch.context() as monkeypatch:
-        _, _, headers, selection, fact, provider = setup(Path(os.environ["DATA_DIR"]), monkeypatch, store)
+        _, _, headers, selection, fact, provider = setup(Path(os.environ["DATA_DIR"]), monkeypatch, store, os.environ.get("BAIOS_TEST_MARKET_PROVIDER", "github"))
         with TestClient(surface.http_app, base_url="https://testserver") as client:
             url = "/business-workspace/acquisition/market-observations"
             views = client.get(url, headers=headers).json()["opportunities"]
