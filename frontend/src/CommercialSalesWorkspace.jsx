@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { reconcilePresentation } from "./commercialReconciliation.js";
+import { readGrowthCompletion } from "./matureGrowthReview.js";
 
 // P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
 const PUBLIC_BRAND = "ClientPlatform";
@@ -598,7 +600,9 @@ export function CommercialSalesWorkspace({
   const endpoint = apiBase.replace(/\/$/, "") + commercialPath;
   const auth = useMemo(() => headersFor(apiKey), [apiKey]);
   const [orders, setOrders] = useState([]);
-  const [reconciliation, setReconciliation] = useState(null);
+  const [reconciliationSnapshot, setReconciliation] = useState(null);
+  const reconciliation = reconciliationSnapshot?.auth === auth && reconciliationSnapshot.tenantId === tenantId && reconciliationSnapshot.businessId === businessId ? reconciliationSnapshot.value : null;
+  const reconciliationGeneration = useRef(0);
   const [report, setReport] = useState(null);
   const [reportFilter, setReportFilter] = useState("");
   const reportGeneration = useRef(0);
@@ -650,6 +654,8 @@ export function CommercialSalesWorkspace({
     const generation = ++refreshGeneration.current;
     ++reviewGeneration.current;
     ++contextGeneration.current;
+    ++reconciliationGeneration.current;
+    setReconciliation(null);
     setLeadContext(null);
     setGrowthReview(null);
     const isCurrent = () => !signal?.aborted && generation === refreshGeneration.current;
@@ -697,6 +703,8 @@ export function CommercialSalesWorkspace({
   useEffect(() => {
     const controller = new AbortController();
     reportGeneration.current++;
+    ++reconciliationGeneration.current;
+    setReconciliation(null);
     setReport(null);
     setReportFilter("");
     setOrders([]);
@@ -717,6 +725,7 @@ export function CommercialSalesWorkspace({
     if (apiKey) void refresh(controller.signal, true);
     return () => {
       reportGeneration.current++;
+      ++reconciliationGeneration.current;
       controller.abort();
       ++refreshGeneration.current;
       ++reviewGeneration.current;
@@ -960,6 +969,7 @@ export function CommercialSalesWorkspace({
             (result.verified_promotion_funnel != null && !validPromotionFunnel(result.verified_promotion_funnel,result.observed_at_ms,result.lead_count)) ||
             (result.mature_qualification_advisory != null && !validMatureAdvisory(result.mature_qualification_advisory,result.mature_funnel_loss)) ||
             (result.mature_growth_work != null && !validGrowthWork(result.mature_growth_work,result.observed_at_ms)) ||
+            (result.mature_growth_work?.review_completion != null && !readGrowthCompletion(result.mature_qualification_advisory,result.mature_growth_work)) ||
             result.net_revenue_not_computed !== true || !qualificationValid(result.buyer_qualification) || !calibrationValid(result.buyer_qualification,result.observed_at_ms) ||
             !qualificationProposalsValid(result.buyer_qualification, result.tenant_id, result.business_id)) throw Error("Сервер не подтвердил показатели");
         setGrowthReview({ orderId, metrics: result });
@@ -1309,11 +1319,15 @@ export function CommercialSalesWorkspace({
             </details>)}
             {growthReview.metrics.mature_qualification_advisory && (()=>{
               const a=growthReview.metrics.mature_qualification_advisory;
+              const completion=readGrowthCompletion(a,growthReview.metrics.mature_growth_work);
               return <article aria-label="Гипотеза квалификации по зрелым обращениям"><h4>{a.hypothesis.title}</h4>
                 <p>{a.hypothesis.mechanism}</p><p>{a.hypothesis.expected_impact}</p>
                 <small>Только гипотеза в существующем плане роста. Бюджет 0, рассылка и эксперимент не запущены.</small>
                 {a.saved_hypothesis_ids.length ? <><p>Сохранено в плане роста.</p>
-                  {a.hypothesis.action_hints.review_lead_ids.filter(id=>!growthReview.metrics.mature_growth_work?.rows.some(r=>r.lead_id===id && r.growth_review===a.goal.mature_qualification_fingerprint)).map(id=>
+                  {!completion&&<p role="status">Полное подтверждение ранее записанных действий недоступно. Обновите показатели перед новым разбором.</p>}
+                  {completion?.completed.length>0&&<p>По этой гипотезе уже подтверждено действий: {completion.completed.length}.</p>}
+                  {completion?.blocked.length>0&&<p>Ранее записано без текущего подтверждения: {completion.blocked.length}. Повторный разбор не предлагается.</p>}
+                  {completion?.available.map(id=>
                     <button type="button" className="ghost" key={id} disabled={!leads.some(l=>l.lead_id===id && l.lifecycle_status==="active" && ["new","contacted"].includes(l.sales_stage))} onClick={()=>void showLeadContext(id,a.goal.mature_qualification_fingerprint)}>Разобрать по гипотезе № {id.slice(-8)}</button>)}</> : matureConfirm===a.action_id ?
                   <button type="button" disabled={busy} onClick={()=>void saveMature(a)}>Подтвердить сохранение гипотезы</button> :
                   <button type="button" disabled={busy} onClick={()=>setMatureConfirm(a.action_id)}>Подготовить сохранение гипотезы</button>}
@@ -1516,16 +1530,20 @@ export function CommercialSalesWorkspace({
         <>
           {COMMERCIAL_RECONCILIATION ? <div className="commercial-reconciliation">
             <button type="button" className="ghost" disabled={busy} onClick={async () => {
+              const generation = ++reconciliationGeneration.current;
+              setReconciliation(null);
               try {
                 const report = await getJson(endpoint + "/reconciliation", auth);
-                setReconciliation(Array.isArray(report?.drifts) ? report : null);
+                if (generation !== reconciliationGeneration.current) return;
+                const validated = reconcilePresentation(report, tenantId, businessId, orders);
+                setReconciliation({ auth, tenantId, businessId, value: validated || { error: "Ответ не совпадает с текущими счетами. Обновите список заказов." } });
               } catch (reason) {
-                setReconciliation({ error: reason.message || "ошибка сети", drifts: [] });
+                if (generation === reconciliationGeneration.current) setReconciliation({ auth, tenantId, businessId, value: { error: reason.message || "ошибка сети" } });
               }
             }}>Сверить счета с платёжной системой</button>
             {reconciliation ? (reconciliation.error ? <p role="alert">Сверка не выполнена: {reconciliation.error}</p>
-              : reconciliation.clean ? <p role="status">Расхождений нет. Проверено счетов: {reconciliation.invoices_checked}.</p>
-              : <ul role="status">{reconciliation.incomplete_order_ids?.length>0 ? <li>Незавершённых исходных счетов: {reconciliation.incomplete_order_ids.length}. Восстановите их в сохранённых заказах.</li> : null}{reconciliation.drifts.map((d, i) => <li key={d.drift_key + (d.invoice_id || i)}>{DRIFT_LABELS[d.drift_key] || d.drift_key}: {money(Math.abs(d.delta_minor), orders[0]?.currency || "RUB")}</li>)}</ul>) : null}
+              : reconciliation.clean ? <p role="status">Расхождений нет. Проверено счетов: {reconciliation.invoicesChecked}.</p>
+              : <ul role="status">{reconciliation.incompleteOrderIds.map(id => <li key={"incomplete-"+id}>Незавершённый исходный счёт: <button type="button" className="ghost" onClick={()=>{++reviewGeneration.current;setGrowthReview(null);setSelectedId(id);}}>Открыть заказ {id}</button>.</li>)}{reconciliation.drifts.map(d => <li key={d.key}>{DRIFT_LABELS[d.kind]}{d.orderId ? <> · <button type="button" className="ghost" onClick={()=>{++reviewGeneration.current;setGrowthReview(null);setSelectedId(d.orderId);}}>Открыть заказ {d.orderId}</button></> : null}{d.currencies.length ? ": "+d.currencies.join(", ") : null}{d.deltaMinor!==null ? `: ${Math.abs(d.deltaMinor)} мин. ед. ${d.currency}` : ": сумма не установлена"}. Это расхождение учёта, не убыток или прибыль.</li>)}</ul>) : null}
           </div> : null}
           <h3>Сохранённые заказы</h3>
           <p className="muted-text">Заказов: {orders.length}. Это не количество оплаченных продаж.</p>

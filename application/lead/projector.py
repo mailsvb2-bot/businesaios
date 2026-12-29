@@ -112,7 +112,7 @@ class LeadProjector:
         return (history, {rows[0]["fact_id"] for rows in grouped.values() if rows[0].get("explicit_times") is True}) if include_known_creation else history
 
 
-    def growth_review_history(self, *, tenant_id, business_id, actor, commercial_history, orders, now_ms):
+    def growth_review_history(self, *, tenant_id, business_id, actor, commercial_history, orders, now_ms, review_scope=None):
         """Owner-confirmed CRM review tasks with later chronological facts, never causal attribution."""
         from collections import Counter
 
@@ -145,7 +145,26 @@ class LeadProjector:
                 "qualification_fact_id":qualified[0] if qualified else None,"qualification_at_ms":qualified[1] if qualified else None,
                 "captured_orders":len(captures),"currently_eligible_orders":sum(o["current_payment_eligible"] is True for o in captures)})
         result.sort(key=lambda row:(row["work_at_ms"],row["work_fact_id"]),reverse=True)
-        return {"tenant_id":tenant_id,"business_id":business_id,"causality_proven":False,"outreach_sent":False,"rows":result[:50],"limited":len(result)>50}
+        review_completion = None
+        if review_scope is not None:
+            fingerprint, requested = review_scope
+            # This is the exact current advisory's small candidate set, not
+            # another history endpoint. The write owner rejects any prior
+            # fact bound to this review, even when its confirmation is unknown.
+            if (not isinstance(fingerprint, str) or len(fingerprint)!=64
+                    or any(ch not in "0123456789abcdef" for ch in fingerprint)
+                    or not isinstance(requested, tuple | list) or len(requested)>20
+                    or any(not isinstance(value,str) or not value for value in requested)
+                    or len(set(requested))!=len(requested)):
+                raise LeadHistoryInvariantViolation("invalid growth completion scope")
+            confirmed = {lid for fp,lid in seen if fp==fingerprint}
+            recorded = {row["entity_id"] for row in rows
+                        if row["provenance"].get("growth_review")==fingerprint}
+            review_completion = {"growth_review":fingerprint,
+                                 "completed_lead_ids":[lid for lid in requested if lid in confirmed],
+                                 "blocked_lead_ids":[lid for lid in requested if lid in recorded and lid not in confirmed]}
+        return {"tenant_id":tenant_id,"business_id":business_id,"causality_proven":False,"outreach_sent":False,"rows":result[:50],"limited":len(result)>50,
+                "review_completion":review_completion}
 
 
 __all__ = ["CANON_LEAD_PROJECTOR", "LeadHistoryInvariantViolation", "LeadProjector"]

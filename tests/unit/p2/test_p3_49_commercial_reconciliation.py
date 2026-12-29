@@ -1,6 +1,9 @@
 """P3-49: business invoices reconciled against PSP-confirmed facts by the canonical billing reconciler."""
 from __future__ import annotations
 
+import shutil
+import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -69,3 +72,32 @@ def test_end_to_end_with_canonical_settlement_reconciler():
     assert report().is_clean  # issued, unpaid: nothing claimed, nothing verified
     env["reconciler"].reconcile(**scope, order_id=order.order_id)
     assert report().is_clean  # paid through verified PSP evidence: claimed == verified
+
+
+def test_opposite_currency_discrepancies_do_not_cancel():
+    claimed_rub = _inv("rub", InvoiceLifecycleStatus.PAID, 10_000)
+    observed_stars = replace(_inv("stars", InvoiceLifecycleStatus.ISSUED, 0), currency="XTR")
+    report = BillingReconciliationService().reconcile_commercial(
+        tenant_id="t1", business_id="b1", invoices=[claimed_rub, observed_stars],
+        psp_verified_invoice_ids=["stars"],
+    )
+    assert not report.is_clean
+    marker = next(d for d in report.drifts if d.drift_key == "commercial_mixed_currency")
+    assert marker.details["currencies"] == ["RUB", "XTR"]
+    assert marker.expected_minor == marker.observed_minor == marker.delta_minor == 0
+    totals = {d.details["currency"]: d.delta_minor for d in report.drifts
+              if d.drift_key == "commercial_paid_vs_psp_verified"}
+    assert totals == {"RUB": -10_000, "XTR": 10_000}
+    invoice_rows = {d.details["invoice_id"]: d.details["currency"] for d in report.drifts
+                    if "invoice_id" in d.details}
+    assert invoice_rows == {"rub": "RUB", "stars": "XTR"}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_frontend_reconciliation_scope_currency_and_legacy_contract():
+    subprocess.run(["node", str(ROOT / "frontend/scripts/check-commercial-reconciliation.mjs")], check=True, timeout=30)
+    ui = (ROOT / "frontend/src/CommercialSalesWorkspace.jsx").read_text(encoding="utf-8")
+    assert "reconcilePresentation(report, tenantId, businessId, orders)" in ui
+    assert "generation !== reconciliationGeneration.current" in ui
+    assert "reconciliationSnapshot?.auth === auth" in ui
+    assert 'orders[0]?.currency || "RUB"' not in ui

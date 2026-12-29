@@ -12,7 +12,7 @@ import os
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from application.business_flows.ad_publication_jobs import DirectError, Ledger, Session
@@ -116,14 +116,9 @@ def report_zone(env: Mapping[str, str] | None = None) -> ZoneInfo:
 def current_period(days: int, now: datetime | date | None = None, env: Mapping[str, str] | None = None) -> tuple[str, str]:
     if int(days) not in ALLOWED_PERIOD_DAYS:
         raise ValueError("Yandex analytics period must be 7 or 30 days")
-    zone = report_zone(env)
-    if isinstance(now, datetime):
-        end = now.astimezone(zone).date() if now.utcoffset() is not None else now.date()
-    elif isinstance(now, date):
-        end = now
-    else:
-        end = datetime.now(zone).date()
-    return (end - timedelta(days=int(days) - 1)).isoformat(), end.isoformat()
+    from application.business_flows.growth_cockpit import report_calendar_dates
+
+    return report_calendar_dates(int(days), now, report_zone(env))
 
 
 def ad_id_batches(ad_ids: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:

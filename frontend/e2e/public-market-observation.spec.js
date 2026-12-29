@@ -48,8 +48,10 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   };
   if (process.env.BAIOS_MARKET_REAL_GROWTH === "1") {
     const root = process.env.BAIOS_E2E_RUNTIME_DIR;
+    const providerKind = process.env.BAIOS_MARKET_REAL_PROVIDER || "github";
+    expect(["github", "ted"]).toContain(providerKind);
     const selection = JSON.parse(execFileSync(process.env.BAIOS_E2E_PYTHON || "python",
-      [path.resolve("../tests/market_intelligence/seed_browser_market_journey.py"), root, owner.tenant_id, owner.business_id, owner.user_id],
+      [path.resolve("../tests/market_intelligence/seed_browser_market_journey.py"), root, owner.tenant_id, owner.business_id, owner.user_id, providerKind],
       {env:{...process.env,PYTHONPATH:path.resolve("..")},encoding:"utf8"}).trim().split("\n").at(-1));
     await openSection("Реклама");
     const market = page.getByRole("region", {name:"Наблюдения открытого рынка"});
@@ -58,7 +60,8 @@ test("owner reads scoped public market evidence without inventing buyer demand",
     await expect(choose.locator("option")).toHaveCount(3);
     await expect(market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"})).toHaveCount(0);
     await choose.selectOption(selection.market_opportunity_id);
-    await expect(market.getByText("Выбранный источник: https://github.com/example/appointments")).toBeVisible();
+    const selectedSource = providerKind === "ted" ? "https://ted.europa.eu/en/notice/30945-2017/html" : "https://github.com/example/appointments";
+    await expect(market.getByText("Выбранный источник: " + selectedSource)).toBeVisible();
     const completed = page.waitForResponse(r => r.url().endsWith("/api/actions/execute") && r.request().postDataJSON().action_type === "growth_strategy_generate@v1");
     await market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"}).click();
     const receipt = await completed;
@@ -71,7 +74,7 @@ test("owner reads scoped public market evidence without inventing buyer demand",
     await market.getByRole("button",{name:"Показать наблюдения"}).click();
     await choose.selectOption(selection.market_opportunity_id);
     await expect(market.getByRole("status")).toContainText("Гипотеза сохранена");
-    await choose.selectOption({label:"https://github.com/example/newer — customer_need"});
+    await choose.selectOption({label:(providerKind === "ted" ? "https://ted.europa.eu/en/notice/30946-2017/html" : "https://github.com/example/newer") + " — customer_need"});
     await expect(market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"})).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
     return;
@@ -274,31 +277,38 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   await expect(card.getByText("Подтверждённое решение: В приоритет исследования")).toBeVisible();
   await expect(prioritize).toHaveCount(0);
   if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") {
-    let saved = false, growthRequests = 0;
+    const saved = new Set(); let growthRequests = 0;
     const candidates = [
       {market_opportunity_id:"newer-research", market_review_revision:revision(3), market_evidence_id:"newer-evidence", market_source_url:"https://github.com/example/newer"},
-      {market_opportunity_id:storedCandidate.opportunity.opportunity_id, market_review_revision:storedCandidate.revision, market_evidence_id:"older-evidence", market_source_url:storedCandidate.source.url}
+      {market_opportunity_id:storedCandidate.opportunity.opportunity_id, market_review_revision:storedCandidate.revision, market_evidence_id:"older-evidence", market_source_url:storedCandidate.source.url},
+      {market_opportunity_id:"ted-research", market_review_revision:revision(4), market_evidence_id:"ted-evidence", market_source_url:"https://ted.europa.eu/en/notice/30945-2017/html"}
     ];
     await page.route("**/api/business-workspace/acquisition/market-observations", route => route.fulfill({json:{
       tenant_id:owner.tenant_id,business_id:owner.business_id,buyer_demand_verified:false,write_actions_enabled:false,
-      observations:candidates.map(row => ({evidence_id:row.market_evidence_id,query:row.market_opportunity_id,
+      observations:candidates.map(row => row.market_evidence_id === "ted-evidence" ? ({
+        evidence_id:row.market_evidence_id,query:"CPV 30000000",
+        summary:{evidence_kind:"public_procurement_notice",observed_at:"2026-12-23T21:00:00Z",matching_public_notices:1},
+        notices:[{external_id:"30945-2017",title:"TED №30945-2017",url:row.market_source_url,
+          evidence:{not_customer_count:true,publication_date:"2017-01-26+01:00"}}]}) : ({
+        evidence_id:row.market_evidence_id,query:row.market_opportunity_id,
         summary:{evidence_kind:"public_repository_activity",observed_at:"2026-12-23T21:00:00Z",matching_public_repositories:1},
         repositories:[{external_id:row.market_evidence_id,title:row.market_source_url.slice(19),url:row.market_source_url,
           evidence:{not_customer_count:true,stars:12,forks:3,open_issues:1}}]})),
       opportunities:candidates.map(row => ({actor_id:owner.user_id,title:"Проверить причины потерь",mechanism:"12 из 40 лидов",expected_impact:"Эффект неизвестен",
-        saved_hypothesis_ids:saved && row.market_evidence_id==="older-evidence" ? ["canonical-hypothesis"] : [],
+        saved_hypothesis_ids:saved.has(row.market_evidence_id) ? ["canonical-hypothesis"] : [],
         action_hints:{...row,advisory_only:true,budget_minor:0,external_writes:false,buyer_demand_verified:false,scope:"BUSINESS",loss_count:12,lead_count:40,minimum_sample:30,
           research_focus:"customer_need",review_key:"market:"+row.market_evidence_id}}))
     }}));
     await page.route("**/api/actions/execute", async route => {
       const body=route.request().postDataJSON();
       expect(body.action_type).toBe("growth_strategy_generate@v1");
-      expect(body.payload.goal).toEqual({market_evidence_id:"older-evidence",market_opportunity_id:storedCandidate.opportunity.opportunity_id,
-        market_review_revision:storedCandidate.revision,constraints:["market:older-evidence"]});
+      const expected = growthRequests === 0 ? candidates[1] : candidates[2];
+      expect(body.payload.goal).toEqual({market_evidence_id:expected.market_evidence_id,market_opportunity_id:expected.market_opportunity_id,
+        market_review_revision:expected.market_review_revision,constraints:["market:"+expected.market_evidence_id]});
       expect(route.request().headers()["x-action-id"]).toBe(route.request().headers()["x-idempotency-key"]);
       expect(route.request().headers()["x-idempotency-key"]).toMatch(/^market-funnel-[a-f0-9]{64}$/);
       growthRequests++;
-      saved=true;
+      saved.add(expected.market_evidence_id);
       return route.abort("connectionreset"); // worker committed; only durable readback can confirm
     });
     await openSection("Реклама");
@@ -310,6 +320,12 @@ test("owner reads scoped public market evidence without inventing buyer demand",
     await market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"}).click();
     await expect(market.getByRole("status")).toContainText("Гипотеза сохранена");
     expect(growthRequests).toBe(1);
+    await market.getByLabel("Выберите приоритетную тему исследования").selectOption("ted-research");
+    await expect(market.getByText("Выбранный источник: https://ted.europa.eu/en/notice/30945-2017/html")).toBeVisible();
+    await expect(market.getByText(/TED · опубликованных извещений/)).toBeVisible();
+    await market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"}).click();
+    await expect(market.getByRole("status")).toContainText("Гипотеза сохранена");
+    expect(growthRequests).toBe(2);
     await openSection("ИИ");
   }
   await card.getByRole("button", {name: "В архив исследования", exact: true}).click();

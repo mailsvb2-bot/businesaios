@@ -34,6 +34,8 @@ BROWSER_SCENARIOS = (
     ("owner reconciles rejected CRM follow-up before preparing a distinct request", "commercial-sale-journey.spec.js"),
     ("owner reconciles provider-confirmed CRM follow-up without claiming recipient delivery", "commercial-sale-journey.spec.js"),
     ("owner quotes, creates and recovers a canonical sale through PSP and refund without inventing revenue", "commercial-sale-journey.spec.js"),
+    ("owner reconciles separately scoped currency evidence without stale profit claims", "commercial-sale-journey.spec.js"),
+    ("owner does not repeat growth review actions omitted from bounded history", "commercial-sale-journey.spec.js"),
     ("platform directory search is scoped, audited and cleared on revocation", "platform-directory-journey.spec.js"),
     ("owner recovers an existing lesson approval without browser-local IDs or a duplicate send", "program-lesson-recovery.spec.js"),
     ("owner publication calendar distinguishes unprovisioned accounts and manual status", "publication-calendar-journey.spec.js"),
@@ -229,6 +231,8 @@ def test_release_verdict_requires_exact_sha_complete_plan_and_scenario_evidence(
     assert verdict["browser_e2e"]["status"] == "PASS"
     assert verdict["browser_e2e"]["runtime_mode"] == "production"
     assert verdict["browser_e2e"]["storage_backend"] == "postgres"
+    assert verdict["browser_e2e"]["stats"]["expected"] == 105
+    assert all(item["tests"] == 21 for item in verdict["browser_e2e"]["projects"])
     assert [item["name"] for item in verdict["browser_e2e"]["projects"]] == list(browser_project_names())
     assert [item["id"] for item in verdict["canonical_user_scenarios"]["scenarios"]] == [
         scenario_id for scenario_id, _ in USER_SCENARIOS
@@ -276,6 +280,22 @@ def test_release_verdict_rejects_missing_canonical_browser_journey(monkeypatch, 
     monkeypatch.setenv("BAIOS_CI_TARGET_SHA", "c" * 40)
     _write_scenario_evidence(monkeypatch, tmp_path, "c" * 40)
     monkeypatch.setitem(globals(), "BROWSER_SCENARIOS", tuple(row for row in BROWSER_SCENARIOS if row[1] != missing_spec))
+    _write_browser_evidence(tmp_path, "c" * 40)
+    verdict = release_verdict(_report_for("release"))
+    assert verdict["status"] == "FAIL"
+    assert verdict["browser_e2e"]["status"] == "FAIL"
+
+
+@pytest.mark.parametrize("missing_title", [
+    "owner reconciles separately scoped currency evidence without stale profit claims",
+    "owner does not repeat growth review actions omitted from bounded history",
+])
+def test_release_verdict_rejects_omitted_new_commercial_journey(monkeypatch, tmp_path, missing_title) -> None:
+    monkeypatch.setenv("BAIOS_CI_TARGET_SHA", "c" * 40)
+    _write_scenario_evidence(monkeypatch, tmp_path, "c" * 40)
+    remaining = tuple(row for row in BROWSER_SCENARIOS if row[0] != missing_title)
+    assert len(remaining) == 20
+    monkeypatch.setitem(globals(), "BROWSER_SCENARIOS", remaining)
     _write_browser_evidence(tmp_path, "c" * 40)
     verdict = release_verdict(_report_for("release"))
     assert verdict["status"] == "FAIL"

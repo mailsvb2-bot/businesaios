@@ -32,14 +32,9 @@ def period(days: int, now: datetime | date | None = None, *, zone: ZoneInfo | No
     span = int(days)
     if span < 1 or span > 90:
         raise ValueError("creative growth analytics period must be between 1 and 90 days")
-    z = zone or analytics_zone()
-    if isinstance(now, datetime):
-        end = now.astimezone(z).date() if now.tzinfo else now.date()
-    elif isinstance(now, date):
-        end = now
-    else:
-        end = datetime.now(z).date()
-    return (end - timedelta(days=span - 1)).isoformat(), end.isoformat()
+    from application.business_flows.growth_cockpit import report_calendar_dates
+
+    return report_calendar_dates(span, now, zone or analytics_zone())
 
 
 def attribution(payloads: Iterable[Mapping[str, Any]], *, date_from: str, date_to: str, zone: ZoneInfo) -> dict:

@@ -58,6 +58,8 @@ class Snapshot:
     sales: Any = None  # sales.State
     sales_rows: list[Any] = field(default_factory=list)  # [(timestamp_ms, sales_pipeline payload)]
     booking_rows: list[Any] = field(default_factory=list)  # accepted lifecycle is replayed by bookings
+    admin_rows: list[Any] | None = None  # timed, owner-recorded evidence; None means unavailable
+    tenant_id: str = ""
     catalog: Any = None  # catalog.Catalog (offerings)
     timezone_name: str = "Europe/Moscow"  # P5-3: business_timezone() of this business (set by the handler)
     external_product_facts: list[dict[str, Any]] = field(default_factory=list)
@@ -132,15 +134,12 @@ MAX_METRICS = 10
 
 def business_window(timezone_name: str, now_ms: int) -> tuple[str, int, int]:
     """Business-local calendar day as UTC ms bounds (donor cockpit_home._business_window)."""
-    from datetime import UTC, datetime, time, timedelta
-    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    from datetime import UTC, datetime
 
-    try:
-        zone = ZoneInfo(timezone_name)
-    except (ZoneInfoNotFoundError, ValueError) as exc:
-        raise ValueError("business timezone is invalid") from exc
-    day = datetime.fromtimestamp(now_ms / 1000, tz=UTC).astimezone(zone).date()
-    start, end = (datetime.combine(d, time.min, tzinfo=zone) for d in (day, day + timedelta(days=1)))
+    from application.business_flows.growth_cockpit import business_zone, today_window
+
+    zone = business_zone(timezone_name)
+    start, end = today_window(zone=zone, now=datetime.fromtimestamp(now_ms / 1000, UTC))
     return zone.key, int(start.timestamp() * 1000), int(end.timestamp() * 1000)
 
 
@@ -461,9 +460,17 @@ def _extra_screen(a: str, parsed: Parsed, s: Snapshot) -> tuple[str, list[list[t
             ],
             key=lambda e: (e.at_ms, e.kind),
         )
-        if not entries:
+        if not entries or len(parsed.args) not in (1, 2):
             raise ValueError("unknown customer")
-        return f"🕓 История клиента {cid[-6:]}\n\n" + "\n".join(ct.format_lines(entries)), []
+        lines, newer, older = ct.history_page(
+            entries, business_id=s.business_id, customer_id=cid,
+            cursor=parsed.args[1] if len(parsed.args) == 2 else None,
+        )
+        navigation = [button for button in (newer, older) if button is not None]
+        rows = [navigation] if navigation else []
+        rows += _rows(("Карточка клиента", f"cpm:customer:{ct.customer_ref(cid)}"),
+                      ("Обновить историю", f"cpm:cust-time:{ct.customer_ref(cid)}"))
+        return f"🕓 История клиента {cid[-6:]}\n\n" + "\n".join(lines), rows
     if a == "events":
         days = ", ".join(map(str, getattr(ser, "warmup_days", ()))) or "выключен"
         opted = sum(1 for v in getattr(ser, "consent", {}).values() if v)

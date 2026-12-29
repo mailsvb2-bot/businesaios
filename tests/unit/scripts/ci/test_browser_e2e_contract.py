@@ -36,9 +36,11 @@ COMMERCIAL_CASES = (
     ("commercial_crm_followup_rejected", "owner reconciles rejected CRM follow-up before preparing a distinct request", "rejected", "followup"),
     ("commercial_crm_followup_delivered", "owner reconciles provider-confirmed CRM follow-up without claiming recipient delivery", "delivered", "followup"),
     ("commercial_order_psp_recovery", "owner quotes, creates and recovers a canonical sale through PSP and refund without inventing revenue", "rejected", "payment"),
+    ("commercial_currency_reconciliation", "owner reconciles separately scoped currency evidence without stale profit claims", "rejected", "reconciliation"),
+    ("mature_growth_review_completion", "owner does not repeat growth review actions omitted from bounded history", "rejected", "growth-completion"),
 )
 COMMERCIAL_SPEC = "commercial-sale-journey.spec.js"
-COMMERCIAL_SOURCE_SHA = "d2a5743abe2fb0bc4cdaf3b4eab14b78c1fb8c7160f47835f8078ca1e2b69ead"
+COMMERCIAL_SOURCE_SHA = "c5d9ce8580a67784a4e7db2af714f63b3e8e4bd52085a2ca430a8277c6aad91c"
 DIRECTORY_TITLE = "platform directory search is scoped, audited and cleared on revocation"
 DIRECTORY_SPEC = "platform-directory-journey.spec.js"
 DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
@@ -56,7 +58,7 @@ CUSTOMER_HISTORY_SPEC = "customer-imported-history.spec.js"
 CUSTOMER_HISTORY_SOURCE_SHA = "44ba92b370ebf0fc6f9511677c1963e058fb4627fa0fc694898bd6aeb8080ac3"
 PUBLIC_MARKET_TITLE = "owner reads scoped public market evidence without inventing buyer demand"
 PUBLIC_MARKET_SPEC = "public-market-observation.spec.js"
-PUBLIC_MARKET_SOURCE_SHA = "52b02677dc8824411048d205759348c14126632e11ceda03391557f5b25e7b34"
+PUBLIC_MARKET_SOURCE_SHA = "51727c905ca4cd639b70c4cbe8241e81a5e75d62b5f4e757a5badde22d4a5034"
 SPEND_TITLE = "owner sees partial cabinet spend, rereads without spending and recovers"
 SPEND_SPEC = "confirmed-ad-spend-journey.spec.js"
 SPEND_SOURCE_SHA = "b5e0f4319c2ecf4ef9e3d0abf1d6f6664b94d3b95bc96e6a6125990c82cb43e9"

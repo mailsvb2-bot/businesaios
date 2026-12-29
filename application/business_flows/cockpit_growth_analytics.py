@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from application.business_flows.customer_timeline_sources import can_view_attribution, can_view_outcomes
-from application.business_flows.growth_cockpit import money_text
+from application.business_flows.growth_cockpit import business_zone, money_text, window_for_days
 
 CANON_COCKPIT_GROWTH_ANALYTICS = True
 SCHEMA_VERSION = "2026-09-07.v1"
@@ -69,6 +69,7 @@ class Analytics:
     limitations: tuple[str, ...]
     can_manage_promotions: bool
     business_results_available: bool
+    owner_recorded_money: tuple[GMoney, ...] = ()
 
 
 def gmoney(amount_minor: int, currency: str) -> GMoney:
@@ -120,6 +121,10 @@ def restricted(*, role: str, business_id: str, business_name: str, period_days: 
                      can_manage_promotions(role), False)
 
 
+def _known_count(value: Any) -> int | None:
+    return None if value is None else int(value)
+
+
 def build(*, role: str, business_id: str, business_name: str, period_days: int = 7,
           load_snapshot: Callable[[int], Any], load_advertising: Callable[[int], Any]) -> Analytics:
     role = require_viewer(role)
@@ -128,7 +133,7 @@ def build(*, role: str, business_id: str, business_name: str, period_days: int =
                           period_days=period_days, load_advertising=load_advertising)
     s = load_snapshot(period_days)
     j = s.journey
-    completed = -1 if "booking_completion_unavailable" in tuple(j.limitations) else int(j.completed_bookings)
+    completed = None if j.completed_bookings is None else (-1 if "booking_completion_unavailable" in tuple(j.limitations) else int(j.completed_bookings))
     return Analytics(
         SCHEMA_VERSION, business_id, str(business_name), int(s.period_days),
         s.period_from.isoformat(), s.period_to.isoformat(),
@@ -138,48 +143,72 @@ def build(*, role: str, business_id: str, business_name: str, period_days: int =
         tuple(str(a) for a in s.attention),
         tuple((a.title, a.reason, a.action_key) for a in s.actions),
         advertising_summary(s.advertising),
-        Journey(int(j.leads), int(j.bookings), completed, int(j.paid_customers), int(j.reactivated_customers),
+        Journey(_known_count(j.leads), _known_count(j.bookings), completed, _known_count(j.paid_customers), _known_count(j.reactivated_customers),
                 money_rows(j.verified_revenue_by_currency), money_rows(j.attributed_revenue_by_currency),
                 money_rows(j.unattributed_revenue_by_currency)),
         tuple(dict.fromkeys(str(x) for x in s.limitations)),
-        can_manage_promotions(role), True,
+        can_manage_promotions(role), True, money_rows(getattr(s, "owner_recorded_money", ())),
     )
 
 
-_DAY_MS = 86_400_000
 _LIMIT_TEXT = {
     "leads_period_unfiltered": "обращения — за всё время",
-    "paid_customers_unavailable": "оплаты не привязаны к клиентам",
-    "attribution_unavailable": "источники выручки не отслеживаются",
+    "paid_customers_unavailable": "подтверждённое число оплативших недоступно",
+    "attribution_unavailable": "источники выручки не отслеживаются в этом отчёте",
     "advertising_unavailable": "рекламных кабинетов нет",
     "business_results_restricted_for_role": "результаты бизнеса недоступны для роли",
+    "verified_revenue_unavailable": "банковски подтверждённая выручка в этом отчёте недоступна",
+    "manual_payment_evidence_only": "суммы записаны владельцем, не являются подтверждением банка или прибылью",
+    "manual_payment_history_unavailable": "история записанных платежей недоступна",
+    "bookings_current_schedule": "записи считаются по текущему времени встречи, не по моменту создания",
 }
 
 
 def snapshot_from_cockpit(s: Any, *, period_days: int = 7) -> Any:
-    """Donor-shaped snapshot from the port's own facts (sales, bookings, attendance, payments). No ad data."""
-    from datetime import UTC, datetime
+    """Read the actual business-local period, retaining manual evidence as manual."""
+    from datetime import UTC, datetime, timedelta
     from types import SimpleNamespace as NS
 
-    from application.business_flows import admin as ad
+    from application.business_flows import promotions
 
-    lo = s.now_ms - period_days * _DAY_MS
-    booked = [x for x in s.all_slots if x.status == "booked" and lo <= x.starts_at_ms <= s.now_ms]
+    zone = business_zone(s.timezone_name)
+    now = datetime.fromtimestamp(s.now_ms / 1000, UTC)
+    start, end = window_for_days(zone=zone, days=period_days, now=now)
+    lo, hi = int(start.timestamp() * 1000), min(int(end.timestamp() * 1000), s.now_ms + 1)
+    booked = [x for x in s.all_slots if x.status == "booked" and lo <= x.starts_at_ms < hi]
     att = getattr(s.series, "attendance", {}) or {}
     came = sum(1 for x in booked if att.get((x.slot_id, x.customer_id)) == "attended")
-    leads = len(getattr(s.sales, "leads", {}) or {}) if s.sales is not None else 0
-    pay = ad.payment_summary(s.admin) if s.admin is not None else {}
-    money = [NS(amount_minor=r["net_minor"], currency=c) for c, r in sorted(pay.items())]
-    lim = ("leads_period_unfiltered", "paid_customers_unavailable", "attribution_unavailable", "advertising_unavailable")
-    day = lambda ms: datetime.fromtimestamp(ms / 1000, UTC).date()  # noqa: E731
+    # New lead records, not all-time active CRM leads. Duplicate or later reply
+    # receipts must not move the initial intake into a fresh reporting window.
+    first: dict[str, int] = {}
+    for at, row in s.sales_rows:
+        if row.get("step") in {"lead_added", "lead_inbound"} and row.get("lead_id") and not row.get("ai_capture_context"):
+            first.setdefault(str(row["lead_id"]), at)
+    leads = sum(lo <= at < hi for at in first.values())
+    lim = ["paid_customers_unavailable", "attribution_unavailable", "advertising_unavailable",
+           "verified_revenue_unavailable", "bookings_current_schedule"]
+    recorded: dict[str, int] = {}
+    if s.admin_rows is None:
+        lim.append("manual_payment_history_unavailable")
+    else:
+        lim.append("manual_payment_evidence_only")
+        # Existing commercial outcome owner resolves historic refund parents
+        # before applying the selected business-local period.
+        recorded = promotions.recorded_money_by_currency(
+            s.admin_rows, occurred_from=lo, occurred_to=hi, tenant_id=s.tenant_id, business_id=s.business_id,
+        )
+    recorded_money = [NS(amount_minor=amount, currency=currency) for currency, amount in sorted(recorded.items())]
     return NS(
-        period_days=period_days, period_from=day(lo), period_to=day(s.now_ms),
-        period_metrics=[NS(key="bookings", value=len(booked), meaning="Записи за период"),
-                        NS(key="attended", value=came, meaning="Пришли")],
-        revenue=money, what_worked=[], attention=[], actions=[], advertising=None, limitations=lim,
-        journey=NS(leads=leads, bookings=len(booked), completed_bookings=came, paid_customers=0,
-                   reactivated_customers=0, verified_revenue_by_currency=money,
-                   attributed_revenue_by_currency=[], unattributed_revenue_by_currency=money, limitations=lim),
+        period_days=period_days, period_from=start.astimezone(zone).date(),
+        period_to=(end.astimezone(zone) - timedelta(days=1)).date(),
+        period_metrics=[NS(key="bookings", value=len(booked), meaning="Записи по времени встречи"),
+                        NS(key="attended", value=came, meaning="Пришли"),
+                        NS(key="leads", value=leads, meaning="Новые записи обращений")],
+        revenue=[], owner_recorded_money=recorded_money, what_worked=[], attention=[], actions=[],
+        advertising=None, limitations=tuple(lim),
+        journey=NS(leads=leads, bookings=len(booked), completed_bookings=came, paid_customers=None,
+                   reactivated_customers=None, verified_revenue_by_currency=[],
+                   attributed_revenue_by_currency=[], unattributed_revenue_by_currency=[], limitations=lim),
     )
 
 
@@ -188,7 +217,12 @@ def render_text(a: Analytics) -> str:
     if a.business_results_available:
         j = a.journey
         lines.append(f"Обращения: {j.leads} · Записи: {j.bookings} · Пришли: {j.completed_bookings}")
-        lines += [f"Выручка {m.currency}: {m.display}" for m in j.verified_revenue] or ["Выручка: платежей нет"]
+        if "verified_revenue_unavailable" in a.limitations:
+            lines.append("Подтверждённая выручка: нет данных")
+        else:
+            lines += [f"Подтверждённая выручка {m.currency}: {m.display}" for m in j.verified_revenue] or ["Подтверждённая выручка: платежей нет"]
+        if "manual_payment_evidence_only" in a.limitations:
+            lines += [f"Записано владельцем, за вычетом возвратов {m.currency}: {m.display}" for m in a.owner_recorded_money] or ["Записанных платежей за период нет"]
     notes = [_LIMIT_TEXT.get(x, x) for x in a.limitations]
     return "\n".join(lines + ([""] + ["Ограничения: " + "; ".join(notes)] if notes else []))
 
