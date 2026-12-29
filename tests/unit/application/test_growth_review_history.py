@@ -35,3 +35,30 @@ def test_growth_review_outcome_requires_strict_order_time_and_bound_capture(monk
     assert rows["valid"]["qualification_fact_id"]=="valid-q" and rows["valid"]["captured_orders"]==2 and rows["valid"]["currently_eligible_orders"]==1
     assert result["causality_proven"] is False and result["outreach_sent"] is False
     assert projector.growth_review_history(**scope,actor="foreign",commercial_history=projector.commercial_history(**scope),orders=orders,now_ms=100+40*day)["rows"]==[]
+
+
+def test_current_review_completion_is_not_truncated_with_history(monkeypatch):
+    fp="a"*64
+    scope=dict(tenant_id="tenant",business_id="business")
+    binding={"growth_review":fp,"hypothesis_id":"hypothesis","generation_event_id":"generation","plan_created_ms":50}
+    monkeypatch.setattr("application.decisioning.authenticated_command.mature_work_binding",lambda *args:binding)
+    store=MemoryEventStore()
+    def fact(lid,tag,kind,payload,when,actor="owner",work=False,verified=True):
+        meta={"recorded_at_ms":when,"actor_id":actor}
+        if work:
+            meta.update(decision_id="api-command:tenant:work-"+lid,provenance=binding,evidence_ids=["generation"] if verified else ["wrong-evidence"])
+        store.append_event(EventFactLifecycleWriter.plan_event(**scope,entity_id=lid,fact_id=lid+tag,fact_type=kind,
+            source="lead_registry",payload=payload,occurred_at_ms=when,event_metadata=meta))
+    for n in range(54):
+        lid=f"lead-{n:02d}"
+        fact(lid,"-birth",LEAD_CREATED,{"source":"telegram","status":"new","customer_id":lid,"conversation_id":"conv-"+lid,"channel":"telegram"},10)
+        if n!=53:
+            fact(lid,"-work",LEAD_UPDATED,{"next_contact_action":"clarify_need","next_contact_at_ms":1000},100+n,
+                 actor="previous-owner" if n==51 else "owner",work=True,verified=n!=52)
+    projector=LeadProjector(store)
+    selected=["lead-00","lead-51","lead-52","lead-53"]
+    result=projector.growth_review_history(**scope,actor="owner",commercial_history=projector.commercial_history(**scope),orders=[],now_ms=1000,review_scope=(fp,selected))
+    assert result["limited"] and len(result["rows"])==50
+    assert "lead-00" not in {row["lead_id"] for row in result["rows"]}
+    assert result["review_completion"]=={"growth_review":fp,"completed_lead_ids":["lead-00"],"blocked_lead_ids":["lead-51","lead-52"]}
+    assert result["causality_proven"] is False and result["outreach_sent"] is False

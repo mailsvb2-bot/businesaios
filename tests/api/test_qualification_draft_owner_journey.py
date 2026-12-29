@@ -17,8 +17,10 @@ def _run_isolated(tmp_path, mature=False, dsn=None, growth_work=False):
            "API_CONTROL_PLANE_API_KEY_PEPPER":"isolated-proof-pepper", "BUSINESAIOS_API_IDEMPOTENCY_PATH":str(tmp_path/"api-idem.db"),
            "BUSINESAIOS_API_KEY_STORE_PATH":str(tmp_path/"keys.json"), "BUSINESAIOS_TENANT_REGISTRY_PATH":str(tmp_path/"tenants.json"),
            "PYTHONPATH":str(Path(__file__).resolve().parents[2])}
-    if mature: env["STAGE35_MATURE_ADVISORY_PROOF"]="1"
-    if growth_work: env["STAGE36_GROWTH_WORK_PROOF"]="1"
+    if mature:
+        env["STAGE35_MATURE_ADVISORY_PROOF"]="1"
+    if growth_work:
+        env["STAGE36_GROWTH_WORK_PROOF"]="1"
     if dsn:
         from urllib.parse import urlparse
         parsed=urlparse(dsn)
@@ -206,7 +208,9 @@ def _run():
                 assert verify_crm_next(store,scope["tenant_id"],scope["business_id"],actor,archived.payload,details)
                 assert not verify_crm_next(store,scope["tenant_id"],scope["business_id"],actor,archived.payload,{**details,"decision_id":"api-command:tenant-a:other"})
                 assert crm("crm_next",args,"growth-work").json()==action.json()
-                [work]=client.get(base+"/funnel-metrics",headers=headers).json()["mature_growth_work"]["rows"]
+                progress=client.get(base+"/funnel-metrics",headers=headers).json()["mature_growth_work"]
+                [work]=progress["rows"]
+                assert progress["review_completion"]=={"growth_review":fp,"completed_lead_ids":[selected.lead_id],"blocked_lead_ids":[]}
                 assert work["hypothesis_id"]==hid and work["lead_id"]==selected.lead_id and work["qualification_fact_id"] is None and work["captured_orders"]==0
                 assert client.get(base+"/funnel-metrics",headers=foreign).json()["mature_growth_work"]["rows"]==[]
                 rev=action.json()["details"]["lead"]["updated_at_ms"]

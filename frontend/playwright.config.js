@@ -140,7 +140,7 @@ export default defineConfig({
       timeout: 60_000,
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env, VITE_API_BASE: "/api", VITE_BAI_OWNER_START_DASHBOARD: "true", VITE_BAI_CONFIRMED_AD_SPEND: "true", BAIOS_E2E_API_TARGET: apiTarget }
+      env: { ...process.env, VITE_API_BASE: "/api", VITE_BAI_OWNER_START_DASHBOARD: "true", VITE_BAI_CONFIRMED_AD_SPEND: "true", VITE_BAI_COMMERCIAL_RECONCILIATION: "true", BAIOS_E2E_API_TARGET: apiTarget }
     }
   ]
 });

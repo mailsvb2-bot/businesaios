@@ -4,6 +4,7 @@ from functools import partial
 
 import pytest
 
+from application.business_flows import cockpit as cp
 from application.business_flows import customer_timeline as ct
 from runtime.handler_impl.domains.business_flow_ops import handle_bookings, handle_business_ops_summary
 
@@ -98,3 +99,23 @@ def test_stale_cancellation_does_not_invent_history_for_new_participant():
     entries = ct.lifecycle_entries([(NOW+i, fact) for i, fact in enumerate(facts)])
     assert [entry.kind for entry in entries["first"]] == ["booking:booking_cancelled"]
     assert "second" not in entries
+
+
+def test_customer_history_pages_preserve_exact_snapshot_and_scope():
+    entries = [ct.Entry(NOW + n, "note", f"Событие {n:02d}") for n in range(19)]
+    customer = "customer-identity-with-a-long-stable-reference"
+    first, newer, older = ct.history_page(entries, business_id="one", customer_id=customer)
+    assert newer is None and older is not None and len(older[1].encode()) <= 64
+    assert "Событие 18" in "\n".join(first) and "Событие 10" not in "\n".join(first)
+    parsed = cp.parse(older[1])
+    assert ct.resolve_customer_ref(parsed.args[0], [customer]) == customer
+    second, newer, older = ct.history_page(entries, business_id="one", customer_id=customer, cursor=parsed.args[1])
+    assert newer and older and "Событие 10" in "\n".join(second) and "Событие 18" not in "\n".join(second)
+    third, newer, older = ct.history_page(entries, business_id="one", customer_id=customer, cursor=cp.parse(older[1]).args[1])
+    assert newer and older is None and "Событие 00" in "\n".join(third) and "Событие 03" not in "\n".join(third)
+    with pytest.raises(ValueError):
+        ct.history_page(entries + [ct.Entry(NOW + 100, "note", "Новая запись")], business_id="one", customer_id=customer, cursor=parsed.args[1])
+    with pytest.raises(ValueError):
+        ct.history_page(entries, business_id="two", customer_id=customer, cursor=parsed.args[1])
+    with pytest.raises(ValueError):
+        ct.history_page(entries, business_id="one", customer_id="other", cursor=parsed.args[1])

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
@@ -117,7 +118,7 @@ def _stop_followup(lead: Lead, **changes: Any) -> Lead:
     return replace(lead, followup_id="", followup_due_ms=0, followup_text="", followup_attempts=0, followup_route_block="", **changes)
 
 
-def replay(payloads: list[dict[str, Any]]) -> State:
+def replay(payloads: list[dict[str, Any]], *, observe_accepted: Callable[[int, Lead], None] | None = None) -> State:
     st = State()
     seen_inbound: set[tuple[str, ...]] = set()
     inbound_businesses: dict[str, str] = {}
@@ -135,7 +136,7 @@ def replay(payloads: list[dict[str, Any]]) -> State:
     def aliases(lid):
         return native_routes.get(lead_routes.get(lid), set()) - {lid}
 
-    for p in payloads:
+    for index, p in enumerate(payloads):
         step, lid = p.get("step"), str(p.get("lead_id") or "")
         lead = st.leads.get(lid)
         if step == "lead_added":
@@ -232,6 +233,10 @@ def replay(payloads: list[dict[str, Any]]) -> State:
                 st.leads[lid] = replace(lead, imported_history=str(p.get("text") or "")[:300])
         elif step == "lead_note" and not p.get("ai_review_token"):
             st.leads[lid] = replace(lead, notes=(*lead.notes, p["text"])[-20:])
+        # Existing reducer remains the only judge of accepted state changes.
+        # The timeline read-model can observe their exact contemporaneous identity.
+        if observe_accepted is not None and (accepted := st.leads.get(lid)) is not None and accepted is not lead:
+            observe_accepted(index, accepted)
     for lid, lead in st.leads.items():
         if _followup_route(lead, inbound_businesses.get(lid, "")) in opted_out_routes:
             st.leads[lid] = _stop_followup(lead, followup_suppressed=True)

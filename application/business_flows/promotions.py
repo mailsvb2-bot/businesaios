@@ -489,6 +489,19 @@ def first_party_sales_report(admin_rows, booking_rows, **scope):
             "external_conversion_sent": False, "profit_minor": None, "roas": None}
 
 
+def recorded_money_by_currency(admin_rows: list[Row], *, occurred_from: int, occurred_to: int, **scope) -> dict[str, int]:
+    """Net owner-recorded movements by currency in a half-open reporting window.
+
+    Refunds resolve against the entire earlier history before period filtering.
+    No attribution, PSP verification, or financial action is implied.
+    """
+    totals: dict[str, int] = {}
+    for row in _all_outcomes(admin_rows, [], occurred_from=occurred_from, occurred_to=occurred_to, **scope):
+        currency = row["currency"]
+        totals[currency] = totals.get(currency, 0) + row["amount_minor"]
+    return dict(sorted(totals.items()))
+
+
 def unit_economics(admin_rows: list[Row], booking_rows: list[Row], *, occurred_from: int, occurred_to: int,
                    verified_spend: tuple[int, str] | None = None, **scope) -> dict[str, Any]:
     """Manual owner-recorded economics; never label it verified provider ROAS/CAC."""

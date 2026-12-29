@@ -196,10 +196,18 @@ def sales_fact_rows(timed: list[tuple[int, Mapping[str, Any]]], lead_ids: set[st
         step = p.get("step")
         if step in ("lead_inbound", "lead_added"):
             row = {"event_type": "stage_changed", "payload": {"to_stage": "new"}}
-            if p.get("note"):
+            if p.get("note") and not p.get("ai_capture_context"):
                 out.append({"event_type": "note_added", "payload": {"note": p["note"]}, "occurred_at": at})
         elif step == "lead_event":
             row = {"event_type": "stage_changed", "payload": {"to_stage": _PORT_STAGE.get(str(p.get("stage")), "")}}
+        elif step == "lead_note" and not p.get("ai_review_token") and isinstance(p.get("text"), str):
+            row = {"event_type": "note_added", "payload": {"note": p["text"]}}
+        elif step == "lead_next" and isinstance(p.get("text"), str):
+            row = {"event_type": "next_action_changed", "payload": {"next_action": p["text"]}}
+        elif step == "lead_next_cleared":
+            row = {"event_type": "next_action_changed", "payload": {"next_action": "Следующий шаг снят"}}
+        elif step == "lead_reopened":
+            row = {"event_type": "stage_changed", "payload": {"to_stage": "contacted"}}
         elif step == "followup_planned":
             due = datetime.fromtimestamp(int(p["due_ms"]) / 1000, UTC).strftime("%d.%m.%Y %H:%M UTC")
             row = {"event_type": "followup_scheduled", "payload": {"scheduled_at": due}}
@@ -217,7 +225,21 @@ def customer_sales_entries(customer_id: str, timed: list[tuple[int, Mapping[str,
     ids = {lid for lid, lead in leads.items() if lead_customer_key(lead) == customer_id}
     if not ids:
         return []
-    return [e for e in map(sales_event_entry, sales_fact_rows(timed, ids)) if e is not None]
+    from application.business_flows.sales import replay
+
+    accepted_rows: list[tuple[int, Mapping[str, Any]]] = []
+
+    def coordinate(lead: Any) -> tuple[str, str, str, str]:
+        return (lead.source.casefold(), lead.customer_id, lead.provider_account_id, lead.conversation_ref)
+
+    def accepted(index: int, lead: Any) -> None:
+        final = leads.get(lead.lead_id)
+        if (lead.lead_id in ids and final is not None and lead_customer_key(lead) == customer_id
+                and coordinate(lead) == coordinate(final)):
+            accepted_rows.append(timed[index])
+
+    replay([dict(row) for _, row in timed], observe_accepted=accepted)
+    return [e for e in map(sales_event_entry, sales_fact_rows(accepted_rows, ids)) if e is not None]
 
 
 __all__ = [

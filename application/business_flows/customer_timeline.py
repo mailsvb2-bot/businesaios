@@ -7,6 +7,8 @@ No synthetic effects, no alternate booking owner.
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -62,13 +64,17 @@ def customer_ref(customer_id: str) -> str:
     """Keep old safe callbacks; opaque native/long IDs must not become delimiters."""
     if len(customer_id) <= 40 and ":" not in customer_id and not customer_id.startswith("~"):
         return customer_id
+    return opaque_customer_ref(customer_id)
+
+
+def opaque_customer_ref(customer_id: str) -> str:
     return "~" + hashlib.sha256(customer_id.encode()).hexdigest()[:24]
 
 
 def resolve_customer_ref(ref: str, known_ids: list[str]) -> str:
     if not ref.startswith("~"):
         return ref
-    matches = {cid for cid in known_ids if customer_ref(cid) == ref}
+    matches = {cid for cid in known_ids if opaque_customer_ref(cid) == ref}
     if len(matches) != 1:
         raise ValueError("unknown customer")
     return matches.pop()
@@ -118,4 +124,41 @@ def format_lines(entries: list[Entry], *, max_entries: int = 8) -> tuple[str, ..
     return tuple(lines)
 
 
-__all__ = ["CANON_CUSTOMER_TIMELINE", "Entry", "build", "format_lines", "lifecycle_entries", "customer_ref", "resolve_customer_ref", "lead_customer_key"]
+_HISTORY_PAGE_SIZE = 8
+_HISTORY_CURSOR = re.compile(r"(0|[1-9][0-9]{0,4})-([0-9a-f]{12})")
+
+
+def history_page(
+    entries: list[Entry], *, business_id: str, customer_id: str, cursor: str | None = None
+) -> tuple[tuple[str, ...], tuple[str, str] | None, tuple[str, str] | None]:
+    """Page the existing chronological projection without storing or trusting callback snapshots.
+
+    A changing source invalidates an old continuation instead of skipping or duplicating events.
+    Callback digest is a stale-read fence, not an authorization or identity credential.
+    """
+    if not entries:
+        raise ValueError("unknown timeline")
+    snapshot = json.dumps(
+        [business_id, customer_id, [[e.at_ms, e.kind, e.title, e.detail] for e in entries]],
+        ensure_ascii=False, separators=(",", ":"), allow_nan=False,
+    )
+    fingerprint = hashlib.sha256(snapshot.encode()).hexdigest()[:12]
+    page = 0
+    if cursor is not None:
+        match = _HISTORY_CURSOR.fullmatch(cursor)
+        if not match or match[2] != fingerprint:
+            raise ValueError("changed timeline")
+        page = int(match[1])
+    pages = (len(entries) + _HISTORY_PAGE_SIZE - 1) // _HISTORY_PAGE_SIZE
+    if page >= pages:
+        raise ValueError("invalid timeline page")
+    end = len(entries) - page * _HISTORY_PAGE_SIZE
+    begin = max(0, end - _HISTORY_PAGE_SIZE)
+    lines = format_lines(entries) if page == 0 else format_lines(entries[begin:end])
+    ref = opaque_customer_ref(customer_id)
+    newer = ("◀️ Новее", f"cpm:cust-time:{ref}:{page - 1}-{fingerprint}") if page else None
+    older = ("Ранее ➡️", f"cpm:cust-time:{ref}:{page + 1}-{fingerprint}") if page + 1 < pages else None
+    return (*lines, f"Страница {page + 1}/{pages} · события {begin + 1}–{end} из {len(entries)}"), newer, older
+
+
+__all__ = ["CANON_CUSTOMER_TIMELINE", "Entry", "build", "format_lines", "lifecycle_entries", "customer_ref", "resolve_customer_ref", "lead_customer_key", "history_page"]

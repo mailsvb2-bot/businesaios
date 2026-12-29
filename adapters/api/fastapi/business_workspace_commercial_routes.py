@@ -495,12 +495,16 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
             if durable_experiment_owner(event_store, tenant, business, principal.actor_id):
                 from application.lead.projector import LeadProjector
-                growth_work = LeadProjector(event_store).growth_review_history(tenant_id=tenant,business_id=business,actor=principal.actor_id,commercial_history=history,orders=orders,now_ms=now_ms)
-                if hint := mature_qualification_hypothesis(diagnosis):
+                hint = mature_qualification_hypothesis(diagnosis)
+                current_review = None
+                if hint:
                     goal = {"mature_qualification_fingerprint":diagnosis["qualification_fingerprint"], "constraints":[hint.action_hints["review_key"]]}
                     saved = saved_growth_advisory(event_store, tenant, business, goal, hint)
                     advisory = {"actor_id":principal.actor_id, "goal":goal, "action_id":mature_growth_review_key(goal), "hypothesis":asdict(hint),
                                 "saved_hypothesis_ids":[h.hypothesis_id for h in saved[0][0].top_hypotheses] if saved else []}
+                    current_review=(goal["mature_qualification_fingerprint"],hint.action_hints["review_lead_ids"])
+                growth_work = LeadProjector(event_store).growth_review_history(tenant_id=tenant,business_id=business,actor=principal.actor_id,commercial_history=history,orders=orders,now_ms=now_ms,review_scope=current_review)
+                require_current_owner(principal, tenant, business)
         return {
             "first_party_attribution": first_party,
             "verified_partner_referral_captures": partner_captures, "verified_promotion_funnel": promotion_funnel,
@@ -683,7 +687,8 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         return {"tenant_id": tenant, "business_id": business, "clean": report.is_clean and not incomplete, "incomplete_order_ids": incomplete, "invoices_checked": len(invoices),
                 "psp_verified": len(verified), "ledger_source": "billing.invoice_registry",
                 "drifts": [{"drift_key": d.drift_key, "expected_minor": d.expected_minor, "observed_minor": d.observed_minor,
-                            "delta_minor": d.delta_minor, "severity": d.severity, "invoice_id": d.details.get("invoice_id")}
+                            "delta_minor": d.delta_minor, "severity": d.severity, "invoice_id": d.details.get("invoice_id"),
+                            "currency": d.details.get("currency"), "currencies": d.details.get("currencies", [])}
                            for d in report.drifts]}
 
     @router.post("/business-workspace/commercial/orders/{order_id}/recover-invoice", tags=["business-workspace"])
@@ -724,7 +729,8 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 payload=projection["payload"]
                 payload["owner_cost_statement"]={**ExpenseProjector(event_store).cost_view(**coords,anchor=anchor,eligible=payload["current_payment_eligible"] is True and payload["verified"] is True),
                     "action":{"tenant_id":tenant,"business_id":business,"actor_id":actor}}
-                if not durable_experiment_owner(event_store,tenant,business,actor): raise HTTPException(403,"commercial_cost_owner_required")
+                if not durable_experiment_owner(event_store,tenant,business,actor):
+                    raise HTTPException(403,"commercial_cost_owner_required")
         scope(request, current_owner=True, order_bound=True)
         return projection
 

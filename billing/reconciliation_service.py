@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Iterable, Mapping
 
 from billing.commercial_cycle_contract import ReconciliationDrift
 from billing.invoice_lifecycle import CommercialInvoiceEnvelope
@@ -177,8 +177,7 @@ class BillingReconciliationService:
         tid = require_tenant_id(tenant_id)
         verified = {str(item) for item in psp_verified_invoice_ids}
         drifts: list[ReconciliationDrift] = []
-        claimed_total = verified_total = 0
-        currencies: set[str] = set()
+        totals: dict[str, tuple[int, int]] = {}
 
         def drift(key: str, expected: int, observed: int, **details: object) -> None:
             item = ReconciliationDrift(tenant_id=tid, drift_key=key, expected_minor=int(expected), observed_minor=int(observed),
@@ -194,20 +193,21 @@ class BillingReconciliationService:
                 continue
             paid = invoice.status.value in {'paid', 'credited'} and invoice.paid_minor == invoice.total_minor
             is_verified = invoice.invoice_id in verified
+            currency = str(invoice.currency).strip().upper()
             if paid or is_verified:
-                currencies.add(str(invoice.currency).strip().upper())
-            if paid:
-                claimed_total += int(invoice.paid_minor)
-            if is_verified:
-                verified_total += int(invoice.total_minor)
+                claimed, proven = totals.get(currency, (0, 0))
+                totals[currency] = (claimed + (int(invoice.paid_minor) if paid else 0),
+                                    proven + (int(invoice.total_minor) if is_verified else 0))
             if paid and not is_verified:
-                drift('commercial_paid_without_psp_proof', int(invoice.paid_minor), 0, invoice_id=invoice.invoice_id)
+                drift('commercial_paid_without_psp_proof', int(invoice.paid_minor), 0, invoice_id=invoice.invoice_id, currency=currency)
             elif is_verified and not (paid and invoice.paid_minor == invoice.total_minor):
-                drift('commercial_psp_proof_without_full_payment', int(invoice.paid_minor), int(invoice.total_minor), invoice_id=invoice.invoice_id)
-        if len(currencies) > 1:
-            drift('commercial_mixed_currency', claimed_total, verified_total, currencies=sorted(currencies))
-        if claimed_total != verified_total:
-            drift('commercial_paid_vs_psp_verified', claimed_total, verified_total)
+                drift('commercial_psp_proof_without_full_payment', int(invoice.paid_minor), int(invoice.total_minor), invoice_id=invoice.invoice_id, currency=currency)
+        if len(totals) > 1:
+            # This is a scope diagnostic, not a financial amount. Never add unlike currencies.
+            drift('commercial_mixed_currency', 0, 0, currencies=sorted(totals))
+        for currency, (claimed, proven) in sorted(totals.items()):
+            if claimed != proven:
+                drift('commercial_paid_vs_psp_verified', claimed, proven, currency=currency)
         report = ReconciliationReport(tenant_id=tid, drifts=tuple(drifts))
         if self._metrics is not None:
             self._metrics.set_gauge(tenant_id=tid, metric_name='commercial_reconciliation_drift_count', value=float(len(report.drifts)))

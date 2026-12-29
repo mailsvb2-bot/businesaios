@@ -92,6 +92,34 @@ async function exerciseSale(page, info, finalApproval, phase) {
     amount_minor: 89000, currency: "RUB", fingerprint: "trusted-catalog-fingerprint"
   };
   const created = [];
+  let completionMode="exact";
+  const reviewFingerprint="a".repeat(64), reviewCandidates=["old-completed","other-owner",lead.lead_id,...Array.from({length:7},(_,i)=>"candidate-"+i)];
+  function completionFixture(owner){
+    const scope={tenant_id:owner.tenant_id,business_id:owner.business_id};
+    const keys=["impression_to_click","click_to_bot_start","bot_start_to_lead","lead_to_qualification","qualification_to_order","order_to_payment","payment_to_repeat"];
+    const stageRows=keys.map((stage_id,i)=>({stage_id,review_only:true,
+      previous_stage_count:i===3?30:i===4||i===5?20:null,
+      current_stage_count:i>=3&&i<=5?20:null,unknown_count:i>=3&&i<=5?0:null,
+      observed_loss_rate:i===3?0.3333:i===4||i===5?0:null,
+      evidence_ref_count:i>=3&&i<=5?1:0,evidence_refs:i>=3&&i<=5?["lead_fact:fixture"]:[],
+      review_lead_ids:i===3?reviewCandidates:[],potential_causes:i===3?["qualification_not_recorded"]:i>=3&&i<=5?[]:["exact_stage_binding_unavailable"]}));
+    const day=86400000;
+    return {
+      mature_funnel_loss:{scope:{...scope,scope_type:"BUSINESS",direction_id:null,offering_id:null,offering_ids:[]},basis:"canonical_mature_lead_30d",horizon_days:30,observed_at_ms:1000,cohort_start_ms:1000-90*day,cohort_end_ms:1000-30*day,causality_proven:false,outreach_authorized:false,diagnostic_counts:{},stages:stageRows,primary_review_stage:"lead_to_qualification",qualification_fingerprint:reviewFingerprint},
+      mature_qualification_advisory:{actor_id:"fixture-owner",action_id:"mature-qualification-"+reviewFingerprint,goal:{mature_qualification_fingerprint:reviewFingerprint,constraints:["mature-qualification:"+reviewFingerprint]},saved_hypothesis_ids:["saved-hypothesis"],hypothesis:{title:"Разбор квалификации",mechanism:"Уточнить потребность",expected_impact:"Проверить факты",metric:"canonical_mature_lead_qualification_30d",horizon_days:30,action_hints:{mature_qualification_fingerprint:reviewFingerprint,review_key:"mature-qualification:"+reviewFingerprint,scope:"BUSINESS",advisory_only:true,external_writes:false,causality_proven:false,budget_minor:0,minimum_sample:30,lead_count:30,qualified_count:20,evidence_ref_count:1,evidence_refs:["lead_fact:fixture"],review_lead_ids:reviewCandidates}}},
+      mature_growth_work:{...scope,causality_proven:false,outreach_sent:false,limited:true,rows:Array.from({length:50},(_,i)=>({growth_review:"b".repeat(64),hypothesis_id:"old-hypothesis",generation_event_id:"generation-"+i,lead_id:"former-"+i,work_fact_id:"work-"+i,plan_created_ms:1,work_at_ms:100+i,window_end_ms:100+i+30*day,qualification_fact_id:null,qualification_at_ms:null,captured_orders:0,currently_eligible_orders:0})),
+        review_completion:completionMode==="missing"?null:{growth_review:completionMode==="foreign"?"c".repeat(64):reviewFingerprint,completed_lead_ids:["old-completed"],blocked_lead_ids:["other-owner"]}}
+    };
+  }
+  if (phase === "reconciliation") {
+    const base = {customer_id:lead.customer_id,lead_id:lead.lead_id,program_id:program.id,offer_id:offer.offer_id,
+      currency:"RUB",amount_minor:89000,paid_minor:0,invoice_status:"issued",status:"active",provider_verified:false};
+    created.push({...base,order_id:"order-fixture",invoice_id:"invoice-fixture"},
+      {...base,order_id:"offering-order-fixture",invoice_id:"offering-invoice-fixture",program_id:null,offering_id:"fixture-offering",
+       offering_title:"Универсальное предложение",amount_minor:150000,offer_id:"fixture-offering"},
+      {...base,order_id:"xtr-order-fixture",invoice_id:"xtr-invoice-fixture",currency:"XTR",
+       amount_minor:100,paid_minor:100,invoice_status:"paid"});
+  }
   const seenKeys = [];
   let failedOrderAttempt = true;
   let unsafeCheckout = true;
@@ -101,6 +129,7 @@ async function exerciseSale(page, info, finalApproval, phase) {
   let providerCredited = false;
   let providerRefundVerified = false;
   let reconcileAttempts = 0;
+  let reconciliationScope = "foreign", holdReconciliation = null;
   let capturedAuthorization = 0;
   const followupKeys = [];
   let approvalStatus = "requested";
@@ -219,6 +248,7 @@ async function exerciseSale(page, info, finalApproval, phase) {
         draftRows.map(row => ({...row, hypothesis: "Другая гипотеза при том же ID"})) : draftRows});
     if (path.endsWith("/funnel-metrics") && req.method() === "GET")
       return json(route, { tenant_id: owner.tenant_id, business_id: metricsForeign ? "foreign" : owner.business_id,
+        ...(phase==="growth-completion"?completionFixture(owner):{}),
         lead_count: 1, order_count: created.length, externally_verified_order_count: providerSettled && created[0]?.strict_capture_verified !== false ? 1 : 0,
         legacy_payment_provenance_unknown_order_count: providerSettled && created[0]?.strict_capture_verified === false ? 1 : 0,
         legacy_payment_provenance_unknown_minor_by_currency: providerSettled && created[0]?.strict_capture_verified === false ? {RUB: offer.amount_minor} : {},
@@ -275,6 +305,19 @@ async function exerciseSale(page, info, finalApproval, phase) {
       return json(route, { program_id: program.id, offers: [offer] });
     if (path.endsWith("/orders") && req.method() === "GET")
       return json(route, { orders: created });
+    if (path.endsWith("/reconciliation") && req.method() === "GET") {
+      if (holdReconciliation) await holdReconciliation;
+      expect(req.headers()["x-api-key"]).toBe(owner.owner_session.api_key);
+      const drift=(drift_key,expected_minor,observed_minor,currency,invoice_id=null,currencies=[])=>({drift_key,expected_minor,observed_minor,delta_minor:observed_minor-expected_minor,currency,invoice_id,currencies,severity:"high"});
+      return json(route, {tenant_id:owner.tenant_id,business_id:reconciliationScope==="foreign"?"foreign":owner.business_id,
+        ledger_source:"billing.invoice_registry",clean:false,invoices_checked:3,psp_verified:2,incomplete_order_ids:[],drifts:[
+          drift("commercial_psp_proof_without_full_payment",150000,0,"RUB","offering-invoice-fixture"),
+          drift("commercial_paid_without_psp_proof",0,100,"XTR","xtr-invoice-fixture"),
+          drift("commercial_paid_vs_psp_verified",150000,0,"RUB"),
+          drift("commercial_paid_vs_psp_verified",0,100,"XTR"),
+          drift("commercial_mixed_currency",0,0,null,null,["RUB","XTR"])
+        ]});
+    }
     if (path.endsWith("/orders") && req.method() === "POST") {
       const body = req.postDataJSON();
       seenKeys.push(body.idempotency_key);
@@ -417,6 +460,66 @@ async function exerciseSale(page, info, finalApproval, phase) {
   await expect(panel.getByLabel("Обращение клиента").locator("option", { hasText: lead.customer_id })).toHaveCount(1);
   await panel.getByRole("button", { name: "Обновить" }).click();
   const metrics = panel.getByLabel("Подтверждённые коммерческие показатели");
+  if (phase === "growth-completion") {
+    metricsForeign=reviewMalformed=qualificationMalformed=proposalMalformed=lossMalformed=false;
+    const read=metrics.getByRole("button",{name:"Проверить показатели"});
+    await read.click();
+    const hypothesis=metrics.getByLabel("Гипотеза квалификации по зрелым обращениям");
+    await expect(hypothesis.getByText("По этой гипотезе уже подтверждено действий: 1.")).toBeVisible();
+    await expect(hypothesis.getByText(/Ранее записано без текущего подтверждения: 1/)).toBeVisible();
+    await expect(hypothesis.getByRole("button",{name:"Разобрать по гипотезе № "+lead.lead_id.slice(-8)})).toBeEnabled();
+    await expect(hypothesis.getByRole("button",{name:"Разобрать по гипотезе № "+"old-completed".slice(-8)})).toHaveCount(0);
+    await expect(hypothesis.getByRole("button",{name:"Разобрать по гипотезе № "+"other-owner".slice(-8)})).toHaveCount(0);
+    completionMode="missing";
+    await read.click();
+    await expect(hypothesis.getByText(/Полное подтверждение ранее записанных действий недоступно/)).toBeVisible();
+    await expect(hypothesis.getByRole("button",{name:/Разобрать по гипотезе/})).toHaveCount(0);
+    completionMode="foreign";
+    await read.click();
+    await expect(metrics.getByText(/Данные не подтверждены/)).toBeVisible();
+    await expect(hypothesis.getByRole("button",{name:/Разобрать по гипотезе/})).toHaveCount(0);
+    return;
+  }
+  if (phase === "reconciliation") {
+    // The isolated preview enables the default-off read-only diagnostic. A
+    // historical native-channel XTR order and a RUB order must never be added
+    // together or converted into a claimed profit/loss. Provider evidence here
+    // is a controlled browser contract fixture, not a financial operation.
+    await expect(panel.getByText("Заказов: 3.",{exact:false})).toBeVisible();
+    const reconciliation=panel.locator(".commercial-reconciliation");
+    const checkAccounts=reconciliation.getByRole("button",{name:"Сверить счета с платёжной системой"});
+    await checkAccounts.click();
+    await expect(reconciliation.getByRole("alert")).toContainText("Ответ не совпадает с текущими счетами");
+    expect(await reconciliation.getByText(/мин. ед./).count()).toBe(0);
+    reconciliationScope="current";
+    await checkAccounts.click();
+    await expect(reconciliation.getByText(/Итог:.*150000 мин. ед. RUB/)).toBeVisible();
+    await expect(reconciliation.getByText(/Итог:.*100 мин. ед. XTR/)).toBeVisible();
+    await expect(reconciliation.getByText(/Разные валюты в сверке/)).toContainText("сумма не установлена");
+    await expect(reconciliation.getByText(/Разные валюты в сверке/)).not.toContainText("мин. ед.");
+    await expect(reconciliation.getByRole("status")).toContainText("не убыток или прибыль");
+    await reconciliation.getByRole("button",{name:"Открыть заказ xtr-order-fixture"}).click();
+    await expect(panel.getByText("Заказ: xtr-order-fixture",{exact:true})).toBeVisible();
+    // A refresh invalidates the ongoing result even if the old response arrives
+    // after the new current order list. No stale accounting amount is shown.
+    let releaseReconciliation;holdReconciliation=new Promise(resolve=>{releaseReconciliation=resolve;});
+    const sent=page.waitForRequest(r=>new URL(r.url()).pathname.endsWith("/commercial/reconciliation")&&r.method()==="GET");
+    const reply=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith("/commercial/reconciliation"));
+    await checkAccounts.click();await sent;
+    try {await panel.getByRole("button",{name:"Обновить"}).click();await expect(panel.getByText("Заказов: 3.",{exact:false})).toBeVisible();}
+    finally {releaseReconciliation();}
+    await (await reply).finished();
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    await expect(reconciliation.getByRole("status")).toHaveCount(0);
+    expect(seenKeys).toEqual([]);
+    expect(followupKeys).toEqual([]);
+    expect(draftKeys).toEqual([]);
+    expect(checkoutAttempts).toBe(0);
+    expect(reconcileAttempts).toBe(0);
+    expect(await page.evaluate(() => [...Object.entries(localStorage), ...Object.entries(sessionStorage)]
+      .some(([key,value]) => (key + value).includes("ak_")))).toBe(false);
+    return;
+  }
   if (phase === "experiment") {
     if (finalApproval === "rejected") {
       // The independent full onboarding case retains every malformed and
@@ -713,4 +816,11 @@ test("owner reconciles provider-confirmed CRM follow-up without claiming recipie
 });
 test("owner quotes, creates and recovers a canonical sale through PSP and refund without inventing revenue", async ({ page }, info) => {
   await exerciseSale(page, info, "rejected", "payment");
+});
+test("owner reconciles separately scoped currency evidence without stale profit claims", async ({ page }, info) => {
+  await exerciseSale(page, info, "rejected", "reconciliation");
+});
+
+test("owner does not repeat growth review actions omitted from bounded history", async ({ page }, info) => {
+  await exerciseSale(page, info, "rejected", "growth-completion");
 });

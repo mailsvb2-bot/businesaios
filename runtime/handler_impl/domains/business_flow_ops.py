@@ -280,6 +280,7 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
         money_text=ad.render_summary,
         sales=sl.replay(sales_facts),
         sales_rows=timed("sales_pipeline@v1") if timed else [], booking_rows=timed("bookings@v1") if timed else [],
+        admin_rows=timed("business_admin@v1") if timed else None, tenant_id=required_str(body, "tenant_id"),
         external_product_facts=admin_facts,
         business_id=str(body.get("business_id") or ""),
         team=team or {},
