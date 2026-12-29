@@ -24,13 +24,28 @@ test("owner requests and two account holders independently confirm access withou
     proposed_role_expansion: [], blockers: ["ownership_not_verified", "platform_account_merge_authority_missing"],
     preview_fingerprint: fingerprint, read_only: true, can_apply: false };
   let reviewId, active = true, teamReads = 0;
+  let releaseTeam, releaseCatalog, releaseFinalTeam;
+  const firstTeamPending = new Promise(resolve => { releaseTeam = resolve; });
+  const catalogPending = new Promise(resolve => { releaseCatalog = resolve; });
+  const finalTeamPending = new Promise(resolve => { releaseFinalTeam = resolve; });
+  // Hold a real owner catalogue response until the disclosure's first
+  // request is in flight: its parent will then render while the control
+  // is mounted, with the original owner key and without a second GET.
+  await context.route("**/api/business-workspace/providers", async route => {
+    const response = await route.fetch();
+    await catalogPending;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const catalogRead = page.waitForResponse(response => new URL(response.url()).pathname === "/api/business-workspace/providers" &&
+    response.request().method() === "GET");
   const confirmed = new Set();
   const withdrawn = new Set();
   await context.route("**/api/business-workspace/team", async route => {
     const owner = await ownerReady;
     expect(route.request().method()).toBe("GET");
     expect(route.request().headers()["x-api-key"]).toBe(owner.owner_session.api_key);
-    teamReads++;
+    const request = ++teamReads;
+    await (request === 1 ? firstTeamPending : request === 2 ? finalTeamPending : Promise.resolve());
     return route.fulfill({ json: {tenant_id: owner.tenant_id, business_id: owner.business_id, actor_id: owner.user_id,
       staff: [], grantable_roles: ["operator"], permissions: [], change_endpoint: "/actions/execute",
       change_actions: {role:"admin_set_role@v1"}} });
@@ -80,14 +95,36 @@ test("owner requests and two account holders independently confirm access withou
   const admin = page.getByRole("region", {name: "Управление и диагностика кабинета"});
   await expect(admin).toBeVisible();
   expect(teamReads).toBe(0);
+  const disclosure = admin.getByRole("button", {name: "Открыть команду и роли", exact: true});
+  const team = admin.getByRole("region", {name: "Команда и роли"});
+  await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+  await expect(team).toHaveCount(0);
   const teamRead = page.waitForResponse(response => new URL(response.url()).pathname === "/api/business-workspace/team" &&
     response.request().method() === "GET");
-  await admin.getByText("Открыть команду и роли", {exact: true}).click();
+  try {
+    await disclosure.click();
+    await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    await expect.poll(() => teamReads).toBe(1);
+    releaseCatalog();
+    expect((await catalogRead).status()).toBe(200);
+    await disclosure.press("Space");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await expect(team).toHaveCount(0);
+    await disclosure.press("Enter");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    expect(teamReads).toBe(1);
+  } finally { releaseCatalog(); releaseTeam(); }
   expect((await teamRead).status()).toBe(200);
   expect(teamReads).toBe(1);
-  await expect(admin.getByRole("region", {name: "Команда и роли"}).getByLabel("Исходный ID")).toBeVisible();
+  await expect(team.getByLabel("Исходный ID")).toBeVisible();
   await page.getByLabel("Исходный ID").fill("42");
   await page.getByLabel("Целевой ID").fill("43");
+  await disclosure.click();
+  await expect(team).toHaveCount(0);
+  await disclosure.press("Enter");
+  await expect(team.getByLabel("Исходный ID")).toHaveValue("42");
+  await expect(team.getByLabel("Целевой ID")).toHaveValue("43");
+  expect(teamReads).toBe(1);
   await page.getByRole("button", { name: "Проверить последствия" }).click();
   await page.getByRole("button", {name:"Запросить подтверждения двух аккаунтов"}).click();
   await expect(page.getByText("Подтверждено: 0 из 2")).toBeVisible();
@@ -123,4 +160,18 @@ test("owner requests and two account holders independently confirm access withou
   await page.getByRole("button",{name:"Обновить подтверждения"}).click();
   await expect(page.getByText("Участник отозвал подтверждение. Нужна новая проверка.")).toBeVisible();
   await participant.close();
+  // Leave the owner while a fresh protected GET is pending. Releasing the
+  // old response must not bring back its previous private screen or draft.
+  const finalTeamRead = page.waitForResponse(response => new URL(response.url()).pathname === "/api/business-workspace/team" &&
+    response.request().method() === "GET");
+  try {
+    await team.getByRole("button", {name: "Обновить", exact: true}).click();
+    await expect.poll(() => teamReads).toBe(2);
+    await page.getByRole("button", {name: "Добавить бизнес"}).click();
+    await expect(admin).toHaveCount(0);
+  } finally { releaseFinalTeam(); }
+  expect((await finalTeamRead).status()).toBe(200);
+  await expect(page.getByLabel("Название бизнеса")).toBeVisible();
+  await expect(admin).toHaveCount(0);
+  expect(teamReads).toBe(2);
 });

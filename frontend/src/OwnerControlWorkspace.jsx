@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { responseMatchesOwnerScope } from "./initialOwnerReads.js";
+import { DeferredOwnerDisclosure } from "./DeferredWorkspacePanel.jsx";
 
 const OwnerControlScope = createContext(null);
 
@@ -348,17 +349,6 @@ function LearningReviewSection({ baseApi, headers, getJson }) {
   </section>;
 }
 
-// Do not mount an unopened control: the initial GET belongs to that user's
-// explicit selection, not to onboarding. Keep it mounted after first open so
-// closing a disclosure cannot discard pending mutation/recovery context.
-function DeferredOwnerControl({ label, children }) {
-  const [opened, setOpened] = useState(false);
-  return <details onToggle={(event) => { if (event.currentTarget.open) setOpened(true); }}>
-    <summary>{label}</summary>
-    {opened ? children : null}
-  </details>;
-}
-
 export function OwnerControlWorkspace({ baseApi, headers, getJson, initialGetJson = getJson, postJson, tenantId, businessId, active = true }) {
   const ownerKey = headers["X-API-Key"];
   if (!ownerKey || !tenantId || !businessId) return null;
@@ -366,24 +356,24 @@ export function OwnerControlWorkspace({ baseApi, headers, getJson, initialGetJso
     <section key={JSON.stringify([baseApi, tenantId, businessId, ownerKey])} className="panel" aria-labelledby="owner-controls-title">
       <h2 id="owner-controls-title">Управление и диагностика кабинета</h2>
       <p className="muted-text">Откройте нужный раздел. Данные и права доступа проверяются сервером.</p>
-      <DeferredOwnerControl label="Открыть решения владельца">
+      <DeferredOwnerDisclosure label="Открыть решения владельца">
         <DecisionInboxSection baseApi={baseApi} headers={headers} getJson={getJson} postJson={postJson} businessId={businessId} />
-      </DeferredOwnerControl>
-      <DeferredOwnerControl label="Открыть команду и роли">
+      </DeferredOwnerDisclosure>
+      <DeferredOwnerDisclosure label="Открыть команду и роли">
         <TeamSection baseApi={baseApi} headers={headers} getJson={getJson} postJson={postJson} />
-      </DeferredOwnerControl>
-      <DeferredOwnerControl label="Открыть историю тарифов">
+      </DeferredOwnerDisclosure>
+      <DeferredOwnerDisclosure label="Открыть историю тарифов">
         <TariffHistorySection baseApi={baseApi} headers={headers} getJson={getJson} />
-      </DeferredOwnerControl>
-      <DeferredOwnerControl label="Открыть расходы и лимиты ИИ">
+      </DeferredOwnerDisclosure>
+      <DeferredOwnerDisclosure label="Открыть расходы и лимиты ИИ">
         <AiBudgetSection baseApi={baseApi} headers={headers} getJson={getJson} initialGetJson={initialGetJson} />
-      </DeferredOwnerControl>
-      <DeferredOwnerControl label="Открыть восстановление действий">
+      </DeferredOwnerDisclosure>
+      <DeferredOwnerDisclosure label="Открыть восстановление действий">
         <RecoverySection baseApi={baseApi} headers={headers} getJson={getJson} />
-      </DeferredOwnerControl>
-      <DeferredOwnerControl label="Открыть обучение на результатах экспериментов">
+      </DeferredOwnerDisclosure>
+      <DeferredOwnerDisclosure label="Открыть обучение на результатах экспериментов">
         <LearningReviewSection baseApi={baseApi} headers={headers} getJson={getJson} />
-      </DeferredOwnerControl>
+      </DeferredOwnerDisclosure>
     </section>
   </OwnerControlScope.Provider>;
 }
