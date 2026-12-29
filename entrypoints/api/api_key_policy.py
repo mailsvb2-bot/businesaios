@@ -108,10 +108,13 @@ class InMemoryApiKeyStore:
 
     def verify_secret(self, *, key_id: str, raw_secret: str) -> bool:
         record = self.get(key_id)
-        if record is None:
-            return False
-        presented_hash = _derive_secret_hash(secret=raw_secret, pepper=self._pepper)
-        return hmac.compare_digest(record.secret_hash, presented_hash)
+        return record is not None and self.verify_record_secret(record=record, raw_secret=raw_secret)
+
+    def verify_record_secret(self, *, record: ApiKeyRecord, raw_secret: str) -> bool:
+        # Verify the exact freshly loaded record whose activity and scope are checked.
+        # A second lookup could mix different revisions of the same key.
+        return bool(str(raw_secret or '').strip()) and hmac.compare_digest(
+            record.secret_hash, _derive_secret_hash(secret=raw_secret, pepper=self._pepper))
 
     def revoke(self, key_id: str, *, at: datetime | None = None) -> ApiKeyRecord:
         record = self._records[str(key_id)]
@@ -280,7 +283,7 @@ class ApiKeyPolicy:
             return _deny('inactive_api_key')
         if request.tenant_id and str(request.tenant_id) != record.tenant_id:
             return _deny('tenant_mismatch')
-        if not self._store.verify_secret(key_id=key_id, raw_secret=raw_secret):
+        if not self._store.verify_record_secret(record=record, raw_secret=raw_secret):
             return _deny('bad_api_key_secret')
         principal = AuthPrincipal(subject=record.subject, tenant_id=record.tenant_id, actor_id=record.actor_id or record.subject, roles=tuple(record.roles), scopes=tuple(record.scopes), metadata={'auth_type': 'api_key', 'principal_kind': 'service', 'key_id': record.key_id, 'display_name': record.display_name, 'created_at': record.created_at.isoformat(), 'issued_at': record.created_at.isoformat(), 'expires_at': record.expires_at.isoformat() if record.expires_at is not None else None, 'session_created_at': record.created_at.isoformat(), **dict(record.metadata)})
         verdict = AuthVerdict(allowed=True, reason='authenticated', mechanism=AuthMechanism.API_KEY, principal=principal, labels={'key_id': record.key_id})
