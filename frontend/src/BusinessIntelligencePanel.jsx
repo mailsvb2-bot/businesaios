@@ -317,20 +317,32 @@ export function BusinessIntelligencePanel({ enabled, initialGoal, onLoad, onRunG
   };
 
 
+  const readGeneration = useRef(0);
   const refresh = useCallback(async (initial = false) => {
     if (!enabled || !onLoad) return;
+    const generation = ++readGeneration.current;
     setLoading(true);
     setLoadError("");
     try {
       const next = await onLoad(initial === true);
+      if (generation !== readGeneration.current) return;
       setSnapshot({ analytics: next?.analytics || null, memory: next?.memory || null, recentRuns: Array.isArray(next?.recentRuns) ? next.recentRuns : [], errors: Array.isArray(next?.errors) ? next.errors : [] });
     } catch {
-      setLoadError("Не удалось обновить анализ. Остальные функции кабинета продолжают работать.");
+      if (generation === readGeneration.current) setLoadError("Не удалось обновить анализ. Остальные функции кабинета продолжают работать.");
     } finally {
-      setLoading(false);
+      if (generation === readGeneration.current) setLoading(false);
     }
   }, [enabled, onLoad]);
 
+  // A changed scope/session invalidates all pending reads before the next
+  // paint. An earlier request is never allowed to overwrite the new view.
+  useLayoutEffect(() => {
+    ++readGeneration.current;
+    setSnapshot({ analytics: null, memory: null, recentRuns: [], errors: [] });
+    setLoadError("");
+    setLoading(Boolean(enabled));
+    return () => { ++readGeneration.current; };
+  }, [enabled, onLoad]);
   useEffect(() => { void refresh(true); }, [refresh]);
 
   const dashboard = snapshot.analytics?.dashboard || {};

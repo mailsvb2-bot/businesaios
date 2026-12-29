@@ -218,6 +218,9 @@ class OpportunityRegistry:
     def public_market_candidates(self, *, tenant_id: str, business_id: str) -> list[dict[str, Any]]:
         return self._projector.public_market_candidates(tenant_id=tenant_id, business_id=business_id)
 
+    def public_market_candidate(self, *, tenant_id: str, business_id: str, opportunity_id: str) -> dict[str, Any]:
+        return self._projector.public_market_candidate(tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
+
     def review_public_market_candidate(self, *, tenant_id, business_id, opportunity_id, actor_id, expected_revision, review_decision):
         scope = dict(tenant_id=tenant_id, business_id=business_id, opportunity_id=opportunity_id)
         rows = self._projector._facts(**scope)

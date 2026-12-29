@@ -142,8 +142,14 @@ def test_owner_public_market_observation_through_actual_runtime(tmp_path, monkey
         assert client.post(candidates, headers=headers, json={**qualification, "query": "CPV 31000000" if ted else "other topic"}).status_code == 404
         assert client.post(candidates, headers=headers, json={**qualification, "research_focus": "verified_demand"}).status_code == 422
         assert client.get(candidates, headers=headers).json()["candidates"] == []
-        saved = client.post(candidates, headers=headers, json=qualification)
-        assert saved.status_code == 200, saved.text
+        from application.opportunity import OpportunityRegistry
+        with monkeypatch.context() as narrow:
+            def forbid_full_projection(*args, **kwargs):
+                pytest.fail("one verified qualification must not project the full candidate catalog")
+            narrow.setattr(OpportunityRegistry, "public_market_candidates", forbid_full_projection)
+            saved = client.post(candidates, headers=headers, json=qualification)
+            assert saved.status_code == 200, saved.text
+            assert client.post(candidates, headers=headers, json=qualification).json() == saved.json()
         row = saved.json()
         assert row["opportunity"]["stage_key"] == "research_candidate"
         assert row["opportunity"]["source_kind"] == ("public_procurement_notice" if ted else "public_repository_activity")

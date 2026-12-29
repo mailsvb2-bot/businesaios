@@ -49,16 +49,21 @@ jobs:
         env:
           BAIOS_CI_CARGO_TARGET_ROOT: /dev/shm/businesaios-ci
           BAIOS_BOOT_SMOKE_ROOT: ${{ runner.temp }}/businesaios-boot-smoke/${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-3.12
-        run: python -m scripts.ci.cli --gate full
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d "${RUNNER_TEMP}/businesaios-full-gate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}.XXXXXXXX")"
+          trap 'rm -rf -- "$scratch"' EXIT
+          export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
+          python -m scripts.ci.cli --gate full
       - name: Reset mutable tool caches before literal pytest
         shell: bash
         run: |
           find . -type d \
             \( -name ".ruff_cache" -o -name ".pytest_cache" -o -name ".mypy_cache" \) \
             -prune -exec rm -rf {} +
-          if [ -d "/tmp/pytest-of-$(id -un)" ]; then
-            find "/tmp/pytest-of-$(id -un)" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-          fi
+          # Other self-hosted jobs may own the shared system pytest directory.
+          # Both full-gate and literal pytest use private scratch instead.
       - name: Run documented complete pytest tree
         env:
           BUSINESAIOS_DEEP_TEST_CLEANUP: "1"

@@ -276,10 +276,10 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
         enforce_public_security(route_path='/business-memory/get', request_context=request_context, body=request.model_dump(), http_request=http_request)
         return business_memory_handlers.get_memory(request)
 
-    @router.post('/business-memory/summary', response_model=BusinessMemorySummaryResponse)
+    @router.post('/business-memory/summary', response_model=BusinessMemorySummaryResponse, response_model_exclude_unset=True)
     def get_business_memory_summary(http_request: Request, request: BusinessMemorySummaryRequest) -> BusinessMemorySummaryResponse:
         request_context = RequestContext.from_http_request(http_request, metadata={'route': '/business-memory/summary'})
-        enforce_public_security(route_path='/business-memory/summary', request_context=request_context, body=request.model_dump(), http_request=http_request)
+        enforce_public_security(route_path='/business-memory/summary', request_context=request_context, body=request.model_dump(exclude_none=True), http_request=http_request)
         return business_memory_handlers.get_summary(request)
 
     @router.post('/business-memory/recent-runs', response_model=BusinessMemoryRecentRunsResponse)

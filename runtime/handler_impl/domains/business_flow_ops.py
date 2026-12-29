@@ -253,9 +253,14 @@ def handle_offer_ladder(payload, effects, env, *, event_store):
 
 def _record_owner_fact(body, effects, env, event_type, change, readback):
     fact = {**change, "tenant_id": required_str(body, "tenant_id"), "business_id": str(body.get("business_id") or "")}
+    if event_type == "bookings@v1":
+        fact["user_id"] = required_str(body, "user_id")
     result = effects.track_event(decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
                                  user_id=required_str(body, "user_id"), event_type=event_type, payload=fact)
-    return bool((result or {}).get("ok") and any(all(p.get(k) == v for k, v in fact.items()) for p in readback()))
+    rows = readback() if (result or {}).get("ok") else []
+    if event_type == "bookings@v1":
+        rows = [p for p in rows if p.get("step") == "slot_opened" and p.get("slot_id") == fact["slot_id"]][:1]
+    return any(all(p.get(k) == v for k, v in fact.items()) for p in rows)
 
 
 def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=None, *, tz):
@@ -311,7 +316,7 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
             screen, prefix = cp.Parsed("payments", ("0",)), note + "\n\n"
             event_type = "business_admin@v1" if change else None
         elif parsed.action in cb.MUTATIONS:
-            change = cb.mutation(parsed.args, snap.admin, now_ms=now, tz=tz)
+            change = cb.mutation(parsed.args, snap)
             if change["slot_id"] in bk.replay(facts("bookings@v1")):
                 return send_tracked( body, effects, env, text="Это время уже добавлено.", event_type=None, event_payload=None )
             screen = cp.Parsed("bookings", ("0",))
@@ -321,7 +326,7 @@ def _cockpit(body, effects, env, future, steps, facts, now, team=None, timed=Non
     text, rows = cp.render(screen, after, is_owner=True)
     if parsed.action in cb.MUTATIONS:
         text = cb.result_text(change, tz) + "\n\nДобавить ещё: кнопка ниже."
-    if event_type == "business_admin@v1" and change:
+    if event_type in {"business_admin@v1", "bookings@v1"} and change:
         if not _record_owner_fact(body, effects, env, event_type, change, lambda: facts(event_type)):
             return send_tracked(body, effects, env, text="Запись не подтверждена. Проверьте историю и повторите.", event_type=None, event_payload=None, ok=False, reason="business_change_not_recorded")
         event_type, change = None, None

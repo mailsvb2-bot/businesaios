@@ -35,7 +35,7 @@ def test_inbound_customer_has_a_card_with_deals_owner_next_step_and_result(flow)
     assert "Ответственный: u1" in text and "cpm:customer:cust7" in cbs
     _screen(flow, f"cpm:sales-ev:{lead_id}:paid")
     text, _ = _screen(flow, "cpm:customer:cust7")
-    assert "Подтверждённый результат: оплата получена" in text
+    assert "Отмечено в CRM: сделка выиграна; платёж не проверен" in text
 
 
 def test_web_customer_sales_is_identity_bound_and_flagged(flow, monkeypatch):
@@ -68,7 +68,10 @@ def test_web_customer_sales_is_identity_bound_and_flagged(flow, monkeypatch):
     monkeypatch.setenv("BAI_CUSTOMER_CARD_SALES_ENABLED", "1")
     out = handlers.get_business_customers(tenant_id="t1", business_id="b1", customer_id="c-1")
     assert out["sales"] == {"available": True, "leads": [], "source": "sales_pipeline@v1"}  # no identities -> nothing
-    view = handlers._customer_sales(tenant_id="t1", business_id="b1", customer={"identities": [
+    from crm.customer_registry import CustomerRegistry
+
+    monkeypatch.setattr(CustomerRegistry, "active_identity_owner", lambda store, **kw: "c-1" if (kw["tenant_id"],kw["business_id"],kw["channel"],kw["external_subject"]) == ("t1","b1","telegram","cust7") else None)
+    view = handlers._customer_sales(tenant_id="t1", business_id="b1", customer={"customer_id":"c-1","identities": [
         {"channel": "telegram", "external_subject": "cust7"}]})
     (lead,) = view["leads"]
     assert lead["stage_label"] == "на связи" and lead["owner"] == "" and lead["confirmed_result"] is None
@@ -81,7 +84,7 @@ def test_web_customer_sales_is_identity_bound_and_flagged(flow, monkeypatch):
 def test_app_renders_the_sales_block_only_when_the_api_provides_it():
     app = (Path(__file__).resolve().parents[3] / "frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
     assert "payload.sales?.available" in app and "Обращения и сделки" in app
-    assert "Подтверждённый результат: оплата получена" in app
+    assert "Отмечено в CRM: сделка выиграна; платёж не проверен" in app
 
 
 def test_scoped_owner_cockpit_never_exposes_other_business_sales(flow):
@@ -106,3 +109,11 @@ def test_scoped_owner_cockpit_never_exposes_other_business_sales(flow):
                          arg="cpm:customers", business_id="b2")
     assert "cust-a" in text_a and "cust-b" not in text_a
     assert "cust-b" in text_b and "cust-a" not in text_b
+
+
+def test_web_manual_win_has_no_confirmed_payment():
+    from application.business_flows import cockpit_sales, sales
+    state = sales.replay([{"step":"lead_added","lead_id":"a","name":"Fixture","source":"telegram","customer_id":"77"},
+                          {"step":"lead_event","lead_id":"a","event":"paid","stage":"won"}])
+    (row,) = cockpit_sales.customer_sales_view(state,[{"channel":"telegram","external_subject":"77"}],now_ms=NOW)
+    assert row["closed"] and row["stage"] == row["recorded_result"] == "won" and row["confirmed_result"] is None

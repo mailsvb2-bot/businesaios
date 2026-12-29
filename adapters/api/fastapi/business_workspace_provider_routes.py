@@ -78,9 +78,10 @@ def register_business_workspace_provider_routes(*, router: APIRouter, auth_bundl
         except KeyError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='customer_not_found') from exc
     @router.get('/business-workspace/sales-sources', tags=['business-workspace'])
-    async def sales_sources(request: Request, source: str = '') -> dict[str, Any]:
+    async def sales_sources(request: Request, response: Response, source: str = '') -> dict[str, Any]:
         from config.env_flags import env_bool
         _, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
+        response.headers['Cache-Control'] = 'no-store'
         if not env_bool('BAI_SALES_CENTER_SOURCES_ENABLED', False):  # default OFF
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='sales_sources_disabled')
         return handlers.get_sales_sources(tenant_id=tenant_id, business_id=business_id, requested=str(source or '')[:64])

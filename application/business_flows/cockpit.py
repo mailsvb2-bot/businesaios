@@ -97,11 +97,11 @@ def _rows(*buttons: tuple[str, str]) -> list[list[tuple[str, str]]]:
     return [[(label[:40], cmd)] for label, cmd in buttons]
 
 
-def _paged(items: list[Any], page: int, screen: str, label) -> tuple[list[str], list[list[tuple[str, str]]], str]:
-    count = max(1, -(-len(items) // PAGE_SIZE))
+def _paged(items: list[Any], page: int, screen: str, label, *, page_size: int = PAGE_SIZE) -> tuple[list[str], list[list[tuple[str, str]]], str]:
+    count = max(1, -(-len(items) // page_size))
     if page >= count:
         raise ValueError("page outside result set")
-    lines = [f"• {label(x)}" for x in items[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]]
+    lines = [f"• {label(x)}" for x in items[page * page_size : (page + 1) * page_size]]
     nav = []
     if page > 0:
         nav.append(("◀️ Назад", f"cpm:{screen}:{page - 1}"))
@@ -217,7 +217,7 @@ def _screen(parsed: Parsed, s: Snapshot) -> tuple[str, list[list[tuple[str, str]
                              if f"cpm:sales-lead:{lead.lead_id}" not in shown]
         return text, rows
     if a in _cb.PARENTS:
-        return _cb.screen(a, parsed.args, s.admin, now_ms=s.now_ms, tz=s.timezone_name)
+        return _cb.screen(a, parsed.args, s)
     if a == "growth-now":
         from application.business_flows import growth_cockpit as gc
 
@@ -415,6 +415,9 @@ def _extra_screen(a: str, parsed: Parsed, s: Snapshot) -> tuple[str, list[list[t
         cid = ct.resolve_customer_ref(parsed.args[0], [key for key, _ in customers(s.all_slots, sales=s.sales, historical=histories)])
         mine = [x for x in s.all_slots if x.customer_id == cid]
         deals = _cs.customer_leads(s.sales, cid)
+        page = page_number(parsed.args[1:])
+        _, lead_nav, lead_foot = _paged(deals, page, "customer:"+ct.opaque_customer_ref(cid), lambda x: x.name, page_size=4)
+        visible_deals = deals[page*4:(page+1)*4]
         historical = histories.get(cid, [])
         if not mine and not deals and not historical:
             raise ValueError("unknown customer")
@@ -431,11 +434,11 @@ def _extra_screen(a: str, parsed: Parsed, s: Snapshot) -> tuple[str, list[list[t
         contact = safe_contact("telegram" if cid.isdigit() else "internal")
         head = f"👤 Клиент {cid[-6:]}\n\n" + (f"Контакт: {contact}\n" if contact else "")
         nxt = f"\n\n▶️ Сейчас: {act.title} — {act.reason}" if act else ""
-        buttons = [("🕓 История", f"cpm:cust-time:{ct.customer_ref(cid)}")] + ([(f"▶️ {act.title}"[:60], act.cmd)] if act else [])
-        buttons += [(f"💬 {x.name}"[:40], f"cpm:sales-lead:{x.lead_id}") for x in deals[:4]]
-        sales_block = _cs.customer_sales_lines(deals, now_ms=s.now_ms)
+        buttons = [("🕓 История", f"cpm:cust-time:{ct.customer_ref(cid)}")] + ([(f"▶️ {act.title}"[:60], act.cmd)] if act and act.cmd not in {f"cpm:sales-lead:{x.lead_id}" for x in visible_deals} else [])
+        buttons += [(f"💬 {x.name}"[:40], f"cpm:sales-lead:{x.lead_id}") for x in visible_deals]
+        sales_block = _cs.customer_sales_lines(visible_deals, now_ms=s.now_ms) + (lead_foot if deals else "")
         return (head + f"Согласие на предложения: {flag}\n" + "\n".join(rows or ["Нет действующих записей. История сохранена." if historical else "Записей нет."]) + sales_block + nxt,
-                _rows(*buttons))
+                _rows(*buttons) + lead_nav)
     if a == "cust-time":
         histories = ct.lifecycle_entries(s.booking_rows)
         cid = ct.resolve_customer_ref(parsed.args[0] if parsed.args else "",

@@ -61,17 +61,27 @@ def _primary(lead: sl.Lead) -> tuple[str, str] | None:
 
 def screen(action: str, args: tuple[str, ...], st: Any, *, now_ms: int) -> tuple[str, list[list[tuple[str, str]]]]:
     leads = sl.ordered(st) if st is not None else []
-    if action == "sales":
-        open_leads = [x for x in leads if x.stage not in CLOSED][:6]
-        rows: list[list[tuple[str, str]]] = []
-        if any(x.handoff_open for x in leads):
-            rows.append([("🙋 Нужно подключиться", "cpm:sales-handoffs")])
-        lines = [f"• {x.name} · {sl.LABELS[x.stage]}" for x in open_leads] or ["Открытых обращений сейчас нет."]
-        rows += [[(x.name[:32], f"cpm:sales-lead:{x.lead_id}")] for x in open_leads]
-        due = len(sl.due_actions(st, now_ms=now_ms)) if st is not None else 0
-        rows.append([("🗂 Недавно закрытые", "cpm:sales-recent")])
-        tail = f"\n\nПросрочено шагов: {due} (/leads_due)" if due else ""
-        return "💬 Обращения и продажи\n\n" + "\n".join(lines) + tail + "\n\nНовый лид: /lead_add Имя | источник", rows
+    if action in ("sales", "sales-recent", "sales-handoffs"):
+        from application.business_flows.cockpit import _paged, page_number
+
+        if len(args) > 1:
+            raise ValueError("invalid sales page")
+        page, size = page_number(args), {"sales": 6, "sales-recent": 7, "sales-handoffs": 4}[action]
+        open_leads = [x for x in leads if x.stage not in CLOSED]
+        handoffs = [x for x in open_leads if x.handoff_open]
+        closed_rank = {lid: i for i, lid in enumerate(getattr(st, "closed_order", ()))} if action == "sales-recent" else {}
+        closed = sorted((x for x in leads if x.stage in CLOSED), key=lambda x: closed_rank.get(x.lead_id, -1), reverse=True) if action == "sales-recent" else []
+        items, heading, empty = {"sales": (open_leads, "💬 Обращения и продажи", "Открытых обращений сейчас нет."),
+            "sales-recent": (closed, "🗂 Закрытые обращения", "Закрытых обращений нет."),
+            "sales-handoffs": (handoffs, "🙋 Нужно подключиться лично", "Сейчас нет обращений, где требуется личное участие.")}[action]
+        lines, nav, foot = _paged(list(enumerate(items, 1)), page, action, lambda kv: f"{kv[0]}. {kv[1].name} · ожидает" if action=="sales-handoffs" else f"{kv[1].name} · {sl.LABELS[kv[1].stage]}", page_size=size)
+        rows = [[(x.name[:32], f"cpm:sales-lead:{x.lead_id}")] + ([(f"✅ Готово {i}", f"cpm:sales-ev:{x.lead_id}:resume")] if action=="sales-handoffs" else []) for i,x in enumerate(items[page*size:(page+1)*size], page*size+1)]
+        tail = ""
+        if action == "sales":
+            due = len(sl.due_actions(st, now_ms=now_ms)) if st is not None else 0
+            rows = ([[("🙋 Нужно подключиться", "cpm:sales-handoffs")]] if handoffs else []) + rows + [[("🗂 Закрытые обращения", "cpm:sales-recent")]]
+            tail = (f"\n\nПросрочено шагов: {due} (/leads_due)" if due else "") + "\n\nНовый лид: /lead_add Имя | источник"
+        return heading + "\n\n" + "\n".join(lines or [empty]) + (foot if items else "") + tail, rows + nav
     if action == "sales-lead":
         lead = _lead(st, args[0] if args else "")
         nxt = lead.next_action or "не задан (/lead_next)"
@@ -110,19 +120,6 @@ def screen(action: str, args: tuple[str, ...], st: Any, *, now_ms: int) -> tuple
         evs += ["paid", "declined", "resume" if lead.handoff_open else "handoff"]
         rows = [[(EVENT_LABELS[e], f"cpm:sales-ev:{lead.lead_id}:{e}")] for e in evs]
         return f"⋯ Действия: {lead.name}\n\nЗаметка: /lead_note · Следующий шаг: /lead_next", rows
-    if action == "sales-recent":
-        closed = [x for x in leads if x.stage in CLOSED][:7]
-        lines = [f"• {x.name} · {sl.LABELS[x.stage]}" for x in closed] or ["Недавно закрытых обращений нет."]
-        return "🗂 Недавно закрытые\n\n" + "\n".join(lines), [
-            [(x.name[:32], f"cpm:sales-lead:{x.lead_id}")] for x in closed
-        ]
-    if action == "sales-handoffs":
-        items = [x for x in leads if x.handoff_open][:4]
-        lines = [f"{i}. {x.name} · ожидает" for i, x in enumerate(items, 1)] or [
-            "Сейчас нет обращений, где требуется личное участие."
-        ]
-        rows = [[(f"✅ Готово {i}", f"cpm:sales-ev:{x.lead_id}:resume")] for i, x in enumerate(items, 1)]
-        return "🙋 Нужно подключиться лично\n\n" + "\n".join(lines), rows
     raise ValueError(action)
 
 
@@ -136,11 +133,11 @@ def customer_sales_lines(leads: list[sl.Lead], *, now_ms: int) -> str:
     if not leads:
         return ""
     lines = []
-    for x in leads[:4]:
+    for x in leads:
         who = f" · ведёт {x.assignee}" if x.assignee else " · ответственный не назначен"
         lines.append(f"• {x.name} ({x.source or 'канал не указан'}): {sl.LABELS[x.stage]}" + ("" if x.stage in CLOSED else who))
         if x.stage == S.WON:
-            lines.append("  ✅ Подтверждённый результат: оплата получена")
+            lines.append("  ✅ Отмечено в CRM: сделка выиграна; платёж не проверен")
         elif x.stage not in CLOSED:
             late = " — просрочен" if x.due_ms and x.due_ms <= now_ms else ""
             lines.append(f"  ▶️ Следующий шаг: {x.next_action}{late}" if x.next_action else "  ▶️ Следующий шаг не задан")
@@ -167,7 +164,7 @@ def customer_sales_view(st: Any, identities: list[Any], *, now_ms: int) -> list[
             "handoff_open": x.handoff_open, "notes": list(x.notes[-5:]),
             "imported_history": x.imported_history,
             "followup_planned_ms": x.followup_due_ms or None,
-            "confirmed_result": "paid" if x.stage == S.WON else ("lost" if x.stage == S.LOST else None),
+            "confirmed_result": None, "recorded_result": x.stage.value if x.stage in CLOSED else None,
         })
     return out
 
@@ -292,12 +289,12 @@ def normalize_stage(provider_key: str, stage_key: object) -> str | None:
     return STAGE_MAPS.get(provider_key, {}).get(str(stage_key or "").strip().lower())
 
 
-def _funnel(reached: dict[str, int], *, won: int, lost: int, stale: int, open_: int, unmapped: int, basis: str) -> dict[str, Any]:
+def _funnel(reached: dict[str, int], *, won: int, lost: int, stale: int, open_: int, unmapped: int, basis: str, adjacent: dict[str, int] | None = None) -> dict[str, Any]:
     conv = []
     for prev, cur in zip(STAGES, STAGES[1:], strict=False):
         base = reached.get(prev, 0)
-        conv.append({"from": prev, "to": cur, "reached": reached.get(cur, 0), "base": base,
-                     "rate": round(reached.get(cur, 0) / base, 4) if base else None})
+        observed = reached.get(cur, 0) if adjacent is None else adjacent[cur]
+        conv.append({"from": prev, "to": cur, "reached": observed, "base": base, "rate": round(observed / base, 4) if base else None})
     closed = won + lost
     return {"won": won, "lost": lost, "stale": stale, "open": open_, "unmapped": unmapped,
             "win_rate": round(won / closed, 4) if closed else None, "stage_conversion": conv,
@@ -306,15 +303,17 @@ def _funnel(reached: dict[str, int], *, won: int, lost: int, stale: int, open_: 
 
 
 def pipeline_funnel(rows: list[tuple[int, Mapping[str, Any]]], *, now_ms: int) -> dict[str, Any] | None:
-    """Channel pipeline funnel from sales_pipeline@v1 facts: the highest stage each lead really reached."""
+    """Channel pipeline counts recorded stages; a direct win does not backfill intermediate stages."""
     states = pipeline_states(rows)
     if not states:
         return None
-    reached = {s: sum(rank >= i for rank, *_ in states.values()) for i, s in enumerate(STAGES)}
-    finals = [final for _, final, _, _ in states.values()]
+    masks = [mask for *_, mask in states.values()]
+    reached = {s: sum(bool(mask & 1 << i) for mask in masks) for i, s in enumerate(STAGES)}
+    adjacent = {s: sum(mask & (3 << (i - 1)) == 3 << (i - 1) for mask in masks) for i, s in enumerate(STAGES) if i}
+    finals = [final for _, final, *_ in states.values()]
     return {**_funnel(reached, won=finals.count("won"), lost=finals.count("lost"),
-                   stale=sum(final == "open" and now_ms - last > STALE_AFTER_MS for _, final, _, last in states.values()),
-                   open_=finals.count("open"), unmapped=0, basis="highest_stage_reached"), "loss_stages": loss_stages(states.values())}
+                   stale=sum(final == "open" and now_ms - last > STALE_AFTER_MS for _, final, _, last, _ in states.values()),
+                   open_=finals.count("open"), unmapped=0, basis="observed_stages", adjacent=adjacent), "loss_stages": loss_stages(states.values())}
 
 
 def deal_funnel(deals: list[Any], *, provider_key: str, now_ms: int) -> dict[str, Any] | None:

@@ -116,11 +116,12 @@ class ProviderAdminRouteHandlers:
         from application.business_flows.projection import flow_rows
         keys = sales_source_provider_keys()
         catalog = list(self.list_provider_catalog(tenant_id=tenant_id, business_id=business_id).get('providers') or [])
-        rows = [] if self.customer_event_store is None else flow_rows(self.customer_event_store, tenant_id=tenant_id, business_id=business_id, event_type='sales_pipeline@v1')
+        import time
+
+        now = int(time.time() * 1000)
+        rows = [] if self.customer_event_store is None else [(ts,p) for ts,p in flow_rows(self.customer_event_store, tenant_id=tenant_id, business_id=business_id, event_type='sales_pipeline@v1', strict=True) if ts <= now]
         st = sales.replay([payload for _, payload in rows])
         connected = [str(p.get('provider_key')) for p in catalog if p.get('connected') and p.get('provider_key') in keys['channels']]
-        import time
-        now = int(time.time() * 1000)
         sources = [{**sales_center.channel_source(leads=st.leads, last_fact_ms=rows[-1][0] if rows else None, connected_channels=connected),
                     'funnel': sales_center.pipeline_funnel(rows, now_ms=now)}]
         for provider in (p for p in catalog if p.get('provider_key') in keys['crm']):
@@ -148,7 +149,7 @@ class ProviderAdminRouteHandlers:
             st = sales.replay(facts)
         except Exception:
             return {'available': False, 'leads': []}
-        leads = cockpit_sales.customer_sales_view(st, list(customer.get('identities') or []), now_ms=int(time.time() * 1000))
+        leads = [row for row in cockpit_sales.customer_sales_view(st, list(customer.get('identities') or []), now_ms=int(time.time() * 1000)) if sales_ai.customer_bound(self.customer_event_store, tenant_id, business_id, customer.get('customer_id'), st.leads[row['lead_id']])]
         from application.decisioning.authenticated_command import durable_experiment_owner
         provider = sales_ai.provider_key()
         owner = durable_experiment_owner(self.customer_event_store, tenant_id, business_id, actor_id)

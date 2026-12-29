@@ -21,9 +21,17 @@ class BusinessMemoryQueryService:
         memory = self.store.load(tenant_id=tenant_id, business_id=business_id)
         return dict(project_business_memory_contract_bundle(memory.to_dict()).get("evidence") or {})
 
-    def get_summary(self, *, tenant_id: str, business_id: str) -> dict[str, Any]:
+    def get_summary(
+        self, *, tenant_id: str, business_id: str, recent_runs_limit: int | None = None
+    ) -> dict[str, Any]:
         memory = self.store.load(tenant_id=tenant_id, business_id=business_id)
-        return dict(project_business_memory_contract_bundle(memory.to_dict()).get("governance_summary") or {})
+        bundle = project_business_memory_contract_bundle(
+            memory.to_dict(), recent_runs_limit=0 if recent_runs_limit is None else recent_runs_limit,
+        )
+        summary = dict(bundle.get("governance_summary") or {})
+        if recent_runs_limit is not None:
+            summary["recent_runs"] = list(bundle.get("recent_runs") or [])
+        return summary
 
     def get_recent_runs(self, *, tenant_id: str, business_id: str, limit: int = 10) -> list[dict[str, Any]]:
         memory = self.store.load(tenant_id=tenant_id, business_id=business_id)

@@ -3,6 +3,8 @@ from __future__ import annotations
 import time
 import uuid
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from functools import cache
 from typing import Any
 
 from config.strategic_growth_policy import (
@@ -40,9 +42,21 @@ _GROWTH_ID_NAMESPACE = uuid.UUID("470d7825-fc2f-4ce9-bf89-f40954ecf226")
 
 
 def market_funnel_hypothesis(event_store, record, *, tenant_id, business_id, selection=None):
-    """Pure business-wide advisory: observed explicit CRM losses, not buyer or profit estimates."""
-    from datetime import UTC, datetime, timedelta
+    return next(market_funnel_hypotheses(event_store, ((record, selection),), tenant_id=tenant_id, business_id=business_id))
 
+
+def market_funnel_hypotheses(event_store, selections, *, tenant_id, business_id):
+    """One lazy, request-local CRM snapshot; every opportunity still requires exact independent proof."""
+    now = datetime.now(UTC)
+    @cache
+    def funnel_read():
+        return _sales_funnel(event_store, tenant_id=tenant_id, business_id=business_id,
+                             now_ms=int(now.timestamp()*1000), policy=DEFAULT_GROWTH_SIGNALS_POLICY)
+    for record, selection in selections:
+        yield _market_funnel_hypothesis(event_store, record, tenant_id, business_id, selection, now, funnel_read)
+
+
+def _market_funnel_hypothesis(event_store, record, tenant_id, business_id, selection, now, funnel_read):
     from contracts.platforms.market_intelligence_provider_catalog import public_market_profile
 
     if record is None or (record.tenant_id, record.business_id) != (tenant_id, business_id):
@@ -80,10 +94,9 @@ def market_funnel_hypothesis(event_store, record, *, tenant_id, business_id, sel
             return None
     except (OpportunityNotFound, AttributeError, KeyError, TypeError, ValueError):
         return None
-    now = datetime.now(UTC)
     if not now - timedelta(days=14) <= at <= now:
         return None
-    funnel = _sales_funnel(event_store, tenant_id=tenant_id, business_id=business_id, now_ms=now_ms(), policy=DEFAULT_GROWTH_SIGNALS_POLICY)
+    funnel = funnel_read()
     ranked = sorted(funnel["loss_stages"].items(), key=lambda item: (-item[1], item[0]))
     total = funnel["total"]
     if funnel["basis"] != "sales_pipeline" or total["discovered"] < 30 or not ranked or ranked[0][1] < 10 or (len(ranked) > 1 and ranked[0][1] == ranked[1][1]):

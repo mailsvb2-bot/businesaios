@@ -89,6 +89,7 @@ def test_real_api_onboarding_issues_owner_session_and_opens_workspace(tmp_path) 
             "API_PORT": str(port),
             "APP_RUNTIME_DATA_DIR": str(runtime_dir),
             "BUSINESAIOS_DATA_DIR": str(runtime_dir),
+            "BUSINESAIOS_HEADLESS_ROOT": str(runtime_dir / "headless-fixture"),
             "DATA_DIR": str(tmp_path / "data"),
             "BUSINESAIOS_API_KEY_STORE_PATH": str(tmp_path / "api_keys.json"),
             "BUSINESAIOS_TENANT_REGISTRY_PATH": str(tmp_path / "tenant_registry.json"),
@@ -366,6 +367,29 @@ def test_real_api_onboarding_issues_owner_session_and_opens_workspace(tmp_path) 
             status, memory = _request(port, "/business-memory/summary", method="POST", headers=owner_headers, payload=memory_scope)
             assert status == 200, memory
             assert memory["business_id"] == cta["business_id"]
+            assert "recent_runs" not in memory
+            status, bundled = _request(port, "/business-memory/summary", method="POST", headers=owner_headers, payload={**memory_scope, "recent_runs_limit": 5})
+            assert status == 200 and bundled["tenant_id"] == cta["tenant_id"] and bundled["business_id"] == cta["business_id"], bundled
+            assert bundled["recent_runs"] == [] and bundled["total_runs"] == memory["total_runs"]
+            from application.memory.business_operating_memory import FileBusinessOperatingMemoryStore
+
+            memory_store = FileBusinessOperatingMemoryStore(root_dir=runtime_dir / "headless-fixture" / "business_operating_memory")
+            memory_store.remember_execution(
+                tenant_id=cta["tenant_id"], business_id="foreign-business", run_id="foreign-private-memory",
+                goal="Synthetic private foreign business record", completed=True, stop_reason="goal_reached",
+                final_feedback={}, step_count=1, profile={}, constraints={}, signals=[], meta={},
+                channel="headless", region="eu", product_name="BusinesAIOS",
+            )
+            for other_scope in ({**memory_scope, "tenant_id": "foreign-tenant"}, {**memory_scope, "business_id": "foreign-business"}):
+                status, denied = _request(port, "/business-memory/summary", method="POST", headers=owner_headers, payload={**other_scope, "recent_runs_limit": 5})
+                assert status == 403 and "recent_runs" not in denied, denied
+            for route in ("/business-memory/get", "/business-memory/recent-runs", "/business-memory/failures",
+                          "/business-memory/wins", "/governance/business-memory-summary"):
+                status, denied = _request(port, route, method="POST", headers=owner_headers, payload={**memory_scope, "business_id": "foreign-business"})
+                assert status == 403 and denied["detail"] == "api_business_memory_scope_violation", denied
+            for invalid_limit in (0, 101):
+                status, denied = _request(port, "/business-memory/summary", method="POST", headers=owner_headers, payload={**memory_scope, "recent_runs_limit": invalid_limit})
+                assert status == 422 and "recent_runs" not in denied, denied
             status, recent = _request(port, "/business-memory/recent-runs", method="POST", headers=owner_headers, payload={**memory_scope, "limit": 5})
             assert status == 200, recent
             assert isinstance(recent["runs"], list)
@@ -383,6 +407,11 @@ def test_real_api_onboarding_issues_owner_session_and_opens_workspace(tmp_path) 
             status, memory_after_goal = _request(port, "/business-memory/summary", method="POST", headers=owner_headers, payload=memory_scope)
             assert status == 200, memory_after_goal
             assert memory_after_goal["total_runs"] >= memory["total_runs"] + 1
+            status, after_with_runs = _request(port, "/business-memory/summary", method="POST", headers=owner_headers, payload={**memory_scope, "recent_runs_limit": 1})
+            assert status == 200 and after_with_runs["total_runs"] == memory_after_goal["total_runs"], after_with_runs
+            status, old_recent = _request(port, "/business-memory/recent-runs", method="POST", headers=owner_headers, payload={**memory_scope, "limit": 1})
+            assert status == 200 and after_with_runs["recent_runs"] == old_recent["runs"], old_recent
+            assert len(after_with_runs["recent_runs"]) == 1 and after_with_runs["recent_runs"][0]["goal"] == goal_payload["goal"]
         finally:
             if process.poll() is None:
                 process.terminate()

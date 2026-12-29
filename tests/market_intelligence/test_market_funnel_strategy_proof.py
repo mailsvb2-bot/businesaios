@@ -115,10 +115,22 @@ def test_signed_preview_durable_executor_receipt_and_replay(tmp_path, monkeypatc
         evidence_store, auth, headers, selection, fact, provider = setup(tmp_path, monkeypatch, store, provider_kind)
         with TestClient(app_for(store, evidence_store, auth), base_url="https://testserver") as client:
             url = "/business-workspace/acquisition/market-observations"
-            response = client.get(url, headers=headers)
+            from core.growth.strategy import service as strategy
+            original_funnel = strategy._sales_funnel
+            reads = []
+            def counted(*args, **kwargs):
+                reads.append(kwargs)
+                return original_funnel(*args, **kwargs)
+            with monkeypatch.context() as one_snapshot:
+                one_snapshot.setattr(strategy, "_sales_funnel", counted)
+                response = client.get(url, headers=headers)
             assert response.status_code == 200
             opportunities = response.json()["opportunities"]
             assert len(opportunities) == 2
+            assert len(reads) == 1
+            assert reads[0]["tenant_id"] == "market-test-a" and reads[0]["business_id"] == "business-a"
+            assert {item["action_hints"]["window_end_ms"] for item in opportunities} == {reads[0]["now_ms"]}
+
             opportunity = next(row for row in opportunities if row["action_hints"]["market_opportunity_id"] == selection["market_opportunity_id"])
             assert opportunity["action_hints"]["market_source_url"] == ("https://ted.europa.eu/en/notice/30945-2017/html" if provider_kind == "ted" else "https://github.com/example/appointments")
             if provider_kind == "ted":
@@ -172,6 +184,20 @@ def test_insufficient_and_stale_market_evidence_block(tmp_path, monkeypatch, pro
         stale = {**payload, "summary": {**payload["summary"], "observed_at": (datetime.now(UTC)-timedelta(days=31)).isoformat()}}
         assert market_funnel_hypothesis(store, replace(row, payload={**row.payload,"payload":stale}), **scope) is None
         assert market_funnel_hypothesis(store, row, **{**scope, "business_id":"foreign"}) is None
+        from core.growth.strategy import service as strategy
+        with monkeypatch.context() as no_funnel:
+            no_funnel.setattr(strategy, "_sales_funnel", lambda *args, **kwargs: pytest.fail("unverified selection read CRM"))
+            assert list(strategy.market_funnel_hypotheses(store, (
+                (replace(row, business_id="foreign"),scope["selection"]),
+                (row, {**scope["selection"],"market_review_revision":"stale"}),
+            ),tenant_id=scope["tenant_id"],business_id=scope["business_id"])) == [None,None]
+        fresh = list(strategy.market_funnel_hypotheses(store, (
+            (row,{**scope["selection"],"market_review_revision":"stale"}),
+            (row,scope["selection"]),
+            (replace(row,business_id="foreign"),scope["selection"]),
+        ),tenant_id=scope["tenant_id"],business_id=scope["business_id"]))
+        assert fresh[0] is None and fresh[1] is not None and fresh[2] is None
+
         if provider_kind == "ted":
             corrupted = {**payload, "notices": [{**payload["notices"][0], "evidence": {**payload["notices"][0]["evidence"], "publication_date": "2026-01-01"}}]}
             assert market_funnel_hypothesis(store, replace(row, payload={**row.payload,"payload":corrupted}), **scope) is None

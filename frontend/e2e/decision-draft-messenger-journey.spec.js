@@ -60,6 +60,32 @@ test("owner reviews exact messenger draft without silently substituting another 
   const headings = page.getByRole("button",{name:"Перейти к анализу и памяти"});
   const goal = page.getByRole("button",{name:"Разобрать цель",exact:true});
   const actionCenter = page.getByRole("region",{name:"Центр действий"});
+  // Seed the existing memory owner in this isolated run, then use an actual
+  // signed API read and the actual rendered page (not a mocked memory result).
+  const memoryGoal = "Synthetic verified memory " + slug;
+  requireQuietFixture(spawnSync(python,["-c",`import sys; from pathlib import Path; from application.memory.business_operating_memory import FileBusinessOperatingMemoryStore; root,tenant,business,goal=sys.argv[1:]; store=FileBusinessOperatingMemoryStore(root_dir=Path(root)/'business_operating_memory'); store.remember_execution(tenant_id=tenant,business_id=business,run_id='synthetic-memory-fixture',goal=goal,completed=True,stop_reason='goal_reached',final_feedback={},step_count=1,profile={},constraints={},signals=[],meta={},channel='headless',region='eu',product_name='BusinesAIOS')`,ledgerRoot,owner.tenant_id,owner.business_id,memoryGoal],{cwd:path.resolve(".."),timeout:15000,stdio:["ignore","pipe","pipe"]}));
+  if (!(await goal.isVisible())) {
+    const nav = page.getByRole("link",{name:"ИИ",exact:true});
+    if (await nav.isVisible()) await nav.click(); else await headings.click();
+  }
+  const memoryReads=[];
+  const onMemoryRequest=r=>{
+    if(r.method()==="POST"&&/\/business-memory\/(summary|recent-runs)$/.test(r.url()))memoryReads.push(r);
+  };
+  page.on("request",onMemoryRequest);
+  const refresh = page.getByRole("button",{name:"Обновить факты"});
+  await expect(refresh).toBeEnabled();
+  const memoryResponse=page.waitForResponse(r=>r.url().endsWith("/business-memory/summary")&&r.request().method()==="POST");
+  await refresh.click();
+  const memoryResult=await memoryResponse;expect(memoryResult.status()).toBe(200);
+  const memoryBody=await memoryResult.json();expect(memoryBody).toMatchObject({tenant_id:owner.tenant_id,business_id:owner.business_id,total_runs:1});
+  await expect(page.getByText("Последние решения · 1",{exact:true})).toBeVisible();
+  await page.getByText("Последние решения · 1",{exact:true}).click();
+  await expect(page.getByText(memoryGoal,{exact:true})).toBeVisible();
+  await expect(refresh).toBeEnabled();
+  page.off("request",onMemoryRequest);
+  expect(memoryReads.map(r=>new URL(r.url()).pathname)).toEqual(["/api/business-memory/summary"]);
+  expect(memoryReads[0].postDataJSON()).toEqual({tenant_id:owner.tenant_id,business_id:owner.business_id,recent_runs_limit:5});
   const handoff = async mode=>{
     draftMode=mode;
     if (!(await goal.isVisible())) {

@@ -110,17 +110,16 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
         if event_store is not None and observations:
             from application.decisioning.authenticated_command import durable_experiment_owner, saved_growth_advisory
             from application.opportunity import OpportunityProjector
-            from core.growth.strategy.service import market_funnel_hypothesis
+            from core.growth.strategy.service import market_funnel_hypotheses
             if durable_experiment_owner(event_store, tenant, business, actor):
                 indexed = {row["evidence_id"] for row in observations[:30] if row["summary"]["evidence_kind"] in {"public_repository_activity", "public_procurement_notice"}}
                 candidates = [row for row in OpportunityProjector(event_store).public_market_candidates(tenant_id=tenant, business_id=business)
                     if row["source"].get("evidence_id") in indexed and row["opportunity"]["stage_key"] == "research_prioritized" and row["opportunity"]["lifecycle_status"] == "active"]
-                for candidate in candidates[:30]:
-                    eid = candidate["source"].get("evidence_id")
-                    selection = {"market_opportunity_id": candidate["opportunity"]["opportunity_id"], "market_review_revision": candidate["revision"]}
-                    hint = market_funnel_hypothesis(event_store, evidence_store.get(tenant_id=tenant, evidence_id=eid), tenant_id=tenant, business_id=business, selection=selection)
+                selections = ((evidence_store.get(tenant_id=tenant, evidence_id=c["source"]["evidence_id"]),
+                    {"market_opportunity_id": c["opportunity"]["opportunity_id"], "market_review_revision": c["revision"]}) for c in candidates[:30])
+                for hint in market_funnel_hypotheses(event_store, selections, tenant_id=tenant, business_id=business):
                     if hint is not None:
-                        plan = saved_growth_advisory(event_store,tenant,business,{**selection,"market_evidence_id":eid,"constraints":[hint.action_hints["review_key"]]},hint)
+                        plan = saved_growth_advisory(event_store,tenant,business,{k:hint.action_hints[k] for k in ("market_evidence_id","market_opportunity_id","market_review_revision")} | {"constraints":[hint.action_hints["review_key"]]},hint)
                         saved = [plan[0][0].top_hypotheses[0].hypothesis_id] if plan else []
                         opportunities.append({**asdict(hint), "saved_hypothesis_ids": saved, "actor_id": actor})
         return {'tenant_id': tenant, 'business_id': business, 'observations': observations[:30],

@@ -18,7 +18,9 @@ def test_literal_pytest_uses_bounded_disk_scratch_not_tmpfs() -> None:
 def test_literal_pytest_releases_successful_tmp_path_directories_during_the_run() -> None:
     text = _workflow_text()
     assert "-o tmp_path_retention_policy=failed" in text
-    assert 'find "/tmp/pytest-of-$(id -un)" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +' in text
+    assert "/tmp/pytest-of-" not in text
+    assert 'export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"' in text
+    assert "businesaios-full-gate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}.XXXXXXXX" in text
 
 
 def test_literal_pytest_scratch_is_guarded_and_cleaned() -> None:

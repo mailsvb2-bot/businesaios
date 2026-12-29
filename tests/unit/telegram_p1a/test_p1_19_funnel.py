@@ -16,7 +16,7 @@ def _rows(*items):
     return [(ts, p) for ts, p in items]
 
 
-def test_pipeline_funnel_counts_highest_stage_reached_won_lost_and_stale():
+def test_pipeline_funnel_counts_observed_stage_won_lost_and_stale():
     rows = _rows(
         (NOW - 30 * DAY, {"step": "lead_added", "lead_id": "a"}),
         (NOW - 29 * DAY, {"step": "lead_event", "lead_id": "a", "event": "contact", "stage": "engaged"}),
@@ -29,10 +29,12 @@ def test_pipeline_funnel_counts_highest_stage_reached_won_lost_and_stale():
     )
     f = sales_center.pipeline_funnel(rows, now_ms=NOW)
     assert (f["won"], f["lost"], f["open"], f["stale"]) == (1, 1, 1, 1)
-    assert f["reached"]["engaged"] == 2 and f["reached"]["need_known"] == 2 and f["reached"]["won"] == 1
+    assert f["reached"]["engaged"] == 2 and f["reached"]["need_known"] == 1 and f["reached"]["won"] == 1
     first = f["stage_conversion"][0]
     assert first == {"from": "discovered", "to": "engaged", "reached": 2, "base": 3, "rate": round(2 / 3, 4)}
     assert f["win_rate"] == 0.5
+    assert f["basis"] == "observed_stages" and f["reached"]["qualified"] == f["reached"]["checkout"] == 0
+    assert f["stage_conversion"][-1] == {"from": "checkout", "to": "won", "reached": 0, "base": 0, "rate": None}
     assert f["loss_stages"]["need_known"] == 1 and sum(f["loss_stages"].values()) == 1
     assert sales_center.pipeline_funnel([], now_ms=NOW) is None
 
@@ -104,3 +106,29 @@ def test_owner_sales_api_and_strategy_share_actual_flow_evidence(flow, monkeypat
     strategy = build_signals(flow.store, tenant_id="t1", business_id="b1").sales_funnel
     assert funnel["loss_stages"] == strategy["loss_stages"]
     assert funnel["loss_stages"]["engaged"] == 3
+
+
+def test_recorded_win_and_reopened_loss_do_not_create_unobserved_funnel_transitions():
+    from core.growth.strategy.signals import _sales_counts, pipeline_states
+
+    def row(lid, step, stage=None, at=NOW):
+        return at, {"lead_id":lid, "step":step, "stage":stage}
+    rows = [row("direct", "lead_added"), row("direct", "lead_event", "won"),
+            row("normal", "lead_inbound"), row("normal", "lead_event", "need_known"),
+            row("normal", "lead_event", "qualified"), row("normal", "lead_event", "offer_presented"),
+            row("normal", "lead_event", "checkout"), row("normal", "lead_event", "won"),
+            row("reopened", "lead_inbound"), row("reopened", "lead_event", "need_known"),
+            row("reopened", "lead_event", "qualified"), row("reopened", "lead_event", "lost"),
+            row("reopened", "lead_reopened"), row("reopened", "lead_event", "lost"),
+            row("late", "lead_inbound"), row("late", "lead_event", "lost"), row("late", "lead_event", "won"),
+            row("old", "lead_inbound"), row("old", "lead_event", "won"),
+            row("old", "lead_added", at=NOW-DAY)]
+    funnel = sales_center.pipeline_funnel(rows[:-3], now_ms=NOW)
+    counts = _sales_counts(pipeline_states(rows, cohort_start=NOW))
+    assert funnel["won"] == counts["won"] == 3 and funnel["lost"] == counts["lost"] == 1
+    assert funnel["reached"]["checkout"] == counts["checkout"] == 1
+    assert funnel["reached"]["qualified"] == counts["qualified"] == 2
+    assert funnel["stage_conversion"][-1] == {"from":"checkout", "to":"won", "reached":1, "base":1, "rate":1.0}
+    assert funnel["loss_stages"]["engaged"] == 1 and funnel["loss_stages"]["qualified"] == 0
+    assert counts["discovered"] == 4 and counts["engaged"] == 3
+    assert _sales_counts({})["qualification_percent"] is None

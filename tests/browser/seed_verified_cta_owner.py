@@ -20,7 +20,7 @@ from tests.support.owner_access import owner_access
 
 def main() -> None:
     runtime_path, intake, tenant, business, user, *extra = sys.argv[1:]
-    if extra not in ([], ["crm-next", "telegram"], ["crm-next", "line"], ["mature-loss", "telegram"], ["mature-loss", "line"], ["mature-growth", "telegram"], ["mature-growth", "line"]):
+    if extra not in ([], ["crm-next", "telegram"], ["crm-next", "line"], ["mature-loss", "telegram"], ["mature-loss", "line"], ["mature-growth", "telegram"], ["mature-growth", "line"], ["observed-funnel", "telegram"], ["observed-funnel", "line"]):
         raise RuntimeError("unsupported_synthetic_seed")
     root = Path(runtime_path).resolve()
     if not root.is_dir() or not root.name.startswith("businessaios-browser-e2e-"):
@@ -76,6 +76,16 @@ def main() -> None:
                     message_id=reference), **parties)
                 return CommercialIngressCoordinator(customers=customers, conversations=conversations, messages=messages,
                     leads=leads).ensure_verified_ingress(**scope, channel=channel, message_id=message.message_id, **parties)
+
+            if extra[0] == "observed-funnel":
+                import json
+
+                from tests.api.test_recorded_sales_funnel_owner_journey import seed_recorded_sales
+
+                identities = seed_recorded_sales(store, customers, tenant=tenant, business=business, actor=user, channel=channel,
+                    subject_prefix=subject, tag=intake)
+                print("RECORDED_SALES_FUNNEL_SEED_OK", json.dumps(identities))
+                return
 
             if extra[0] in {"mature-loss", "mature-growth"}:
                 import json

@@ -149,7 +149,7 @@ async function exerciseSale(page, info, finalApproval, phase) {
     const view = (key, title, loss_stages) => ({
       key, title, kind: "channels", providers: [key], connected: true, read_confirmed: true,
       contacts: 10, deals: 10, funnel: { won: 0, lost: 3, open: 7, stale: 2, win_rate: 0,
-        stale_after_days: 14, basis: "highest_stage_reached", stage_conversion: [], loss_stages }
+        stale_after_days: 14, basis: "observed_stages", stage_conversion: [{from:"checkout",to:"won",reached:0,base:0,rate:null}], loss_stages }
     });
     expect(route.request().headers()["x-api-key"]).toBe(owner.owner_session.api_key);
     return json(route, { tenant_id: owner.tenant_id, business_id: owner.business_id,
@@ -422,6 +422,8 @@ async function exerciseSale(page, info, finalApproval, phase) {
     const funnel = page.getByLabel("Воронка продаж");
     await expect(funnel.getByText(/Приоритет проверки:.*3 закрытых отказов/)).toBeVisible();
     await expect(funnel.getByText(/не доказанная причина потери/)).toBeVisible();
+    await expect(funnel.getByText(/Выигранная сделка не подтверждает оплату/)).toBeVisible();
+    await expect(funnel.getByText("нет данных", {exact:true})).toBeVisible();
     const sourceButton = page.getByRole("button", { name: "Показать этот источник" });
     if (discoveryReady) {
       try {

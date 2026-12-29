@@ -78,3 +78,30 @@ def test_business_memory_query_service_clamps_non_positive_limit(tmp_path) -> No
     )
     query = BusinessMemoryQueryService(store=store)
     assert query.get_recent_runs(tenant_id="tenant-1", business_id="biz-1", limit=0) == []
+
+
+def test_summary_and_recent_runs_use_one_scoped_canonical_read(tmp_path, monkeypatch):
+    store = FileBusinessOperatingMemoryStore(root_dir=tmp_path / "memory")
+    for tenant, business, run in [("tenant-1", "biz-1", "expected"), ("tenant-2", "biz-1", "foreign"), ("tenant-1", "biz-2", "other")]:
+        store.remember_execution(
+            tenant_id=tenant, business_id=business, run_id=run,
+            goal="increase revenue", completed=True, stop_reason="goal_reached",
+            final_feedback={"goal_score": 0.8}, step_count=1, profile={},
+            constraints={}, signals=[], meta={}, channel="headless", region="eu", product_name="BusinesAIOS",
+        )
+    calls = []
+    original = FileBusinessOperatingMemoryStore.load
+
+    def counted(self, *, tenant_id, business_id):
+        calls.append((tenant_id, business_id))
+        return original(self, tenant_id=tenant_id, business_id=business_id)
+
+    monkeypatch.setattr(FileBusinessOperatingMemoryStore, "load", counted)
+    query = BusinessMemoryQueryService(store=store)
+    summary = query.get_summary(tenant_id="tenant-1", business_id="biz-1", recent_runs_limit=1)
+    assert calls == [("tenant-1", "biz-1")]
+    assert summary["total_runs"] == 1
+    assert [row["run_id"] for row in summary["recent_runs"]] == ["expected"]
+    legacy = query.get_summary(tenant_id="tenant-1", business_id="biz-1")
+    assert "recent_runs" not in legacy
+    assert query.get_recent_runs(tenant_id="tenant-1", business_id="biz-1", limit=1) == summary["recent_runs"]

@@ -12,9 +12,9 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from application.business_flows import bookings as bk
+from application.business_flows import catalog as cg
 
 CANON_COCKPIT_BOOKING = True
-DEFAULT_TZ = "Europe/Moscow"  # P5-3: callers pass business_timezone(); default only for pure tests
 MAX_MONTHS = 6  # donor MAX_CALENDAR_MONTHS
 MONTH_PAGE = 4
 TIME_PAGE = 8
@@ -33,16 +33,17 @@ MUTATIONS = frozenset({"bk-new"})
 Rows = list[list[tuple[str, str]]]
 
 
-def offerings(admin: Any) -> list[str]:
-    """Donor _active_booking_offerings: priced services, else one generic format."""
-    return sorted((getattr(admin, "prices", None) or {}).keys()) or ["Встреча"]
+def offerings(s: Any) -> dict[str, tuple[str, str | None]]:
+    items = ([(o.title, o.offering_id) for o in cg.booking_offerings(s.catalog)] if s.catalog and s.catalog.offerings
+             else [(title, None) for title in sorted(getattr(s.admin, "prices", None) or {"Встреча": 0})])
+    return {bk.stable_id("bo", (s.tenant_id, s.business_id, s.timezone_name, oid, title)): (title, oid) for title, oid in items}
 
 
-def _offering(admin: Any, raw: str) -> tuple[int, str]:
-    items = offerings(admin)
-    if not raw.isdigit() or int(raw) >= len(items):
+def _offering(s: Any, raw: str) -> tuple[str, str | None]:
+    selected = offerings(s).get(raw)
+    if selected is None:
         raise ValueError("unknown offering")
-    return int(raw), items[int(raw)]
+    return selected
 
 
 def _today(now_ms: int, tz: str) -> date:
@@ -76,27 +77,22 @@ def _stamp(raw: str, now_ms: int, tz: str) -> tuple[date, str]:
     return _date(raw[:8], now_ms, tz), f"{raw[8:10]}:{raw[10:]}"
 
 
-def _page(args: tuple[str, ...], i: int) -> int:
-    raw = args[i] if len(args) > i else "0"
-    if not raw.isdigit():
-        raise ValueError("bad page")
-    return int(raw)
-
-
 def _nav(prev: str | None, nxt: str | None) -> Rows:
     row = ([("⬅️ Раньше", prev)] if prev else []) + ([("Позже ➡️", nxt)] if nxt else [])
     return [row] if row else []
 
 
-def screen(action: str, args: tuple[str, ...], admin: Any, *, now_ms: int, tz: str = DEFAULT_TZ) -> tuple[str, Rows]:
+def screen(action: str, args: tuple[str, ...], s: Any) -> tuple[str, Rows]:
+    from application.business_flows.cockpit import _paged, page_number
+    now_ms, tz = s.now_ms, s.timezone_name
     if action == "bk-open":
-        items = offerings(admin)[:8]
-        return "🕒 Добавить свободное время\n\nВыберите услугу.", [
-            [(f"🕒 {t[:30]}", f"cpm:bk-months:{i}")] for i, t in enumerate(items)
-        ]
-    oi, title = _offering(admin, args[0] if args else "")
+        items, page = list(offerings(s).items()), page_number(args)
+        lines, nav, foot = _paged(items, page, action, lambda x: f'{x[1][0]} ({x[1][1] or "без каталога"})', page_size=8)
+        return "🕒 Добавить свободное время\n\n" + ("Выберите услугу.\n" + "\n".join(lines) + foot if items else "Нет активных предложений."), [[(f"🕒 {t[:30]}", f"cpm:bk-months:{ref}")] for ref, (t, _) in items[page*8:(page+1)*8]] + nav
+    oi, raw = args[0] if args else "", args[1] if len(args) > 1 else ""
+    title, _ = _offering(s, oi)
     if action == "bk-months":
-        months, page = _months(now_ms, tz), _page(args, 1)
+        months, page = _months(now_ms, tz), page_number(args[1:])
         start = page * MONTH_PAGE
         if start >= len(months):
             raise ValueError("month page")
@@ -110,7 +106,6 @@ def screen(action: str, args: tuple[str, ...], admin: Any, *, now_ms: int, tz: s
         )
         return f"📅 {title}\n\nВыберите месяц.", rows
     if action == "bk-dates":
-        raw = args[1] if len(args) > 1 else ""
         if len(raw) != 6 or not raw.isdigit() or (int(raw[:4]), int(raw[4:])) not in _months(now_ms, tz):
             raise ValueError("bad month")
         y, m = int(raw[:4]), int(raw[4:])
@@ -125,7 +120,6 @@ def screen(action: str, args: tuple[str, ...], admin: Any, *, now_ms: int, tz: s
         ]
         return f"📅 {title} · {MONTHS_RU[m - 1]} {y}\n\nВыберите дату.", rows
     if action == "bk-times":
-        raw = args[1] if len(args) > 1 else ""
         d = _date(raw[:8], now_ms, tz)
         page = int(raw[9:]) if raw[8:9] == "p" and raw[9:].isdigit() else 0
         start = page * TIME_PAGE
@@ -141,7 +135,6 @@ def screen(action: str, args: tuple[str, ...], admin: Any, *, now_ms: int, tz: s
         )
         return f"🕒 {title} · {d:%d.%m.%Y}\n\nВыберите время начала ({bk.zone_label(tz)}).", [r for r in rows if r]
     if action == "bk-dur":
-        raw = args[1] if len(args) > 1 else ""
         d, t = _stamp(raw, now_ms, tz)
         return f"⏱ {d:%d.%m.%Y} {t} · {title}\n\nВыберите длительность.", [
             [(label, f"cpm:bk-new:{oi}-{raw}:{minutes}")] for minutes, label in DURATIONS.items()
@@ -149,20 +142,18 @@ def screen(action: str, args: tuple[str, ...], admin: Any, *, now_ms: int, tz: s
     raise ValueError(action)
 
 
-def mutation(args: tuple[str, ...], admin: Any, *, now_ms: int, tz: str = DEFAULT_TZ) -> dict[str, Any]:
-    """Donor _booking_create_from_selection -> the /add_slot fact via bookings.parse_slot."""
+def mutation(args: tuple[str, ...], s: Any) -> dict[str, Any]:
     if len(args) != 2 or "-" not in args[0] or not args[1].isdigit() or int(args[1]) not in DURATIONS:
         raise ValueError("booking selection")
     raw_oi, raw = args[0].split("-", 1)
-    _, title = _offering(admin, raw_oi)
-    d, t = _stamp(raw, now_ms, tz)
-    return bk.parse_slot(f"{d:%Y-%m-%d} {t} {args[1]} {title}", now_ms=now_ms, tz=tz)
+    title, oid = _offering(s, raw_oi)
+    d, t = _stamp(raw, s.now_ms, s.timezone_name)
+    change = bk.parse_slot(f"{d:%Y-%m-%d} {t} {args[1]} {title}", now_ms=s.now_ms, tz=s.timezone_name)
+    return {**change, "title": title, "offering_id": oid, "slot_id": bk.stable_id("slot", change["starts_at_ms"], title)} if oid else change
 
 
-def result_text(change: dict[str, Any], tz: str = DEFAULT_TZ) -> str:
-    """Donor _booking_open_create_message confirmation."""
-    slot = bk.Slot(change["slot_id"], change["title"], change["starts_at_ms"], change["duration_min"])
-    return f"✅ Свободное время добавлено: {bk.fmt(slot, tz)}"
+def result_text(change: dict[str, Any], tz: str = "Europe/Moscow") -> str:
+    return f"✅ Свободное время добавлено: {bk.fmt(bk.replay([change])[change['slot_id']], tz)}"
 
 
 __all__ = ["CANON_COCKPIT_BOOKING", "MUTATIONS", "PARENTS", "mutation", "offerings", "result_text", "screen"]

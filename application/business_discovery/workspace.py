@@ -19,6 +19,7 @@ from application.business_discovery.ingress import (
 from application.business_goal import BusinessGoalRegistry
 from application.opportunity import OpportunityRegistry
 from contracts.event_store import EventStore, supports_event_store
+from contracts.opportunity import OpportunityNotFound
 from contracts.platforms.market_intelligence_provider_catalog import public_market_profile
 from runtime.state import StateSynthesisEngine
 from runtime.state.state_contract import StateFieldRecord, StateSynthesizedSnapshot
@@ -38,14 +39,7 @@ class BusinessDiscoveryProgress:
     next_field_key: str | None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "total_fields": self.total_fields,
-            "covered_fields": self.covered_fields,
-            "owner_asserted_fields": self.owner_asserted_fields,
-            "remaining_fields": self.remaining_fields,
-            "complete": self.complete,
-            "next_field_key": self.next_field_key,
-        }
+        return asdict(self)
 
 
 class BusinessDiscoveryWorkspace:
@@ -130,18 +124,22 @@ class BusinessDiscoveryWorkspace:
                 source.update(provider=provider, publication_date=rows[0]["publication_date"], notice_type=rows[0]["notice_type"])
             if observed.get("evidence_id"):
                 source["evidence_id"] = observed["evidence_id"]
-            existing = next((row for row in self.list_public_market_candidates(tenant_id=tenant_id, business_id=business_id)
-                             if row["opportunity"]["opportunity_id"] == identity), None)
-            if existing is not None:
-                if existing["source"] != source:
-                    raise PublicMarketReadConflict("market_candidate_provenance_conflict")
-                return existing
-            self._opportunities.create(tenant_id=tenant_id, business_id=business_id,
-                opportunity_id=identity, idempotency_key=identity,
-                source_kind=public_market_profile(provider)["evidence_kind"], stage_key="research_candidate",
-                event_metadata={"actor_id": _required(actor_id, "actor_id"), "provenance": source})
-            return next(row for row in self.list_public_market_candidates(tenant_id=tenant_id, business_id=business_id)
-                        if row["opportunity"]["opportunity_id"] == identity)
+            scope = dict(tenant_id=tenant_id, business_id=business_id, opportunity_id=identity)
+            # Selecting one verified source must not project every historical
+            # opportunity in a growing business. The existing opportunity
+            # owner checks and projects only the requested entity.
+            try:
+                existing = self._opportunities.public_market_candidate(**scope)
+            except OpportunityNotFound:
+                existing = None
+            if existing is None:
+                self._opportunities.create(**scope, idempotency_key=identity,
+                    source_kind=public_market_profile(provider)["evidence_kind"], stage_key="research_candidate",
+                    event_metadata={"actor_id": _required(actor_id, "actor_id"), "provenance": source})
+                existing = self._opportunities.public_market_candidate(**scope)
+            if existing["source"] != source:
+                raise PublicMarketReadConflict("market_candidate_provenance_conflict")
+            return existing
 
     def review_public_market_candidate(self, *, tenant_id, business_id, actor_id, **review):
         if self._opportunities is None:
@@ -225,13 +223,7 @@ class BusinessDiscoveryWorkspace:
     def list_goals(self, *, tenant_id: str, business_id: str) -> list[dict[str, Any]]:
         if self._goals is None:
             raise RuntimeError("canonical BusinessGoalRegistry is not configured")
-        return [
-            _jsonable_dataclass(item)
-            for item in self._goals.list_for_business(
-                tenant_id=_required(tenant_id, "tenant_id"),
-                business_id=_required(business_id, "business_id"),
-            )
-        ]
+        return _list_registry(self._goals, tenant_id, business_id)
 
     def create_goal(
         self,
@@ -283,13 +275,7 @@ class BusinessDiscoveryWorkspace:
     ) -> list[dict[str, Any]]:
         if self._constraints is None:
             raise RuntimeError("canonical BusinessConstraintRegistry is not configured")
-        return [
-            _jsonable_dataclass(item)
-            for item in self._constraints.list_for_business(
-                tenant_id=_required(tenant_id, "tenant_id"),
-                business_id=_required(business_id, "business_id"),
-            )
-        ]
+        return _list_registry(self._constraints, tenant_id, business_id)
 
     def create_constraint(
         self,
@@ -360,7 +346,7 @@ class BusinessDiscoveryWorkspace:
         snapshot: StateSynthesizedSnapshot | None,
     ) -> dict[str, Any]:
         record = None if snapshot is None else snapshot.fields.get(spec.field_path)
-        owner_asserted = _is_owner_asserted(record=record, spec=spec)
+        owner_asserted = _field_role(record, spec, "epistemic_status", "OWNER_ASSERTED")
         covered = _is_covered(record)
         status = _status(record)
         return {
@@ -373,7 +359,7 @@ class BusinessDiscoveryWorkspace:
             "status": status,
             "covered": covered,
             "owner_asserted": owner_asserted,
-            "provider_observed": _is_provider_observed(record=record, spec=spec),
+            "provider_observed": _field_role(record, spec, "observation_role", "PROVIDER_OBSERVED"),
             "epistemic_status": None if record is None else record.meta.get("epistemic_status"),
             "provider_key": None if record is None else record.meta.get("provider_key"),
             "value": None if record is None else record.value,
@@ -396,42 +382,18 @@ def _owner_creation_scope(tenant_id, business_id, actor_id, idempotency_key):
                 event_metadata={"actor_id": actor, "provenance": {"ingress": "business_discovery", "owner_confirmed": True}}), actor
 
 
+def _list_registry(registry, tenant_id, business_id):
+    return [_jsonable_dataclass(item) for item in registry.list_for_business(
+        tenant_id=_required(tenant_id, "tenant_id"), business_id=_required(business_id, "business_id"))]
+
+
 def _jsonable_dataclass(value: object) -> dict[str, Any]:
-    payload = asdict(value)
-    return {
-        key: (
-            item.value
-            if hasattr(item, "value") and isinstance(item.value, str)
-            else item
-        )
-        for key, item in payload.items()
-    }
+    return {key: item.value if hasattr(item, "value") and isinstance(item.value, str) else item
+            for key, item in asdict(value).items()}
 
 
-def _is_owner_asserted(
-    *,
-    record: StateFieldRecord | None,
-    spec: DiscoveryFieldSpec,
-) -> bool:
-    if record is None:
-        return False
-    return (
-        str(record.meta.get("business_discovery_field_key") or "") == spec.key
-        and str(record.meta.get("epistemic_status") or "") == "OWNER_ASSERTED"
-    )
-
-
-def _is_provider_observed(
-    *,
-    record: StateFieldRecord | None,
-    spec: DiscoveryFieldSpec,
-) -> bool:
-    if record is None:
-        return False
-    return (
-        str(record.meta.get("business_discovery_field_key") or "") == spec.key
-        and str(record.meta.get("observation_role") or "") == "PROVIDER_OBSERVED"
-    )
+def _field_role(record: StateFieldRecord | None, spec: DiscoveryFieldSpec, key: str, role: str) -> bool:
+    return record is not None and str(record.meta.get("business_discovery_field_key") or "") == spec.key and str(record.meta.get(key) or "") == role
 
 
 def _is_covered(record: StateFieldRecord | None) -> bool:

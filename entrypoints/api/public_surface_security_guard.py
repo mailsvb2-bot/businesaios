@@ -51,6 +51,12 @@ class PublicSurfaceSecurityGuard:
             if not role_ids:
                 raise PermissionError('api_principal_roles_required')
             auth_metadata = dict(principal.metadata)
+            # A business-bound identity may not read another business's
+            # memory through any of the existing memory projections.
+            # Tenant-wide principals retain their existing RBAC contract.
+            bound_business = str(auth_metadata.get("business_id") or "").strip()
+            if spec.resource_type == "business_memory" and bound_business and payload.get("business_id") != bound_business:
+                raise PermissionError("api_business_memory_scope_violation")
             auth_type = str(auth_metadata.get('auth_type') or request_context.metadata.get('auth_level') or 'authenticated')
             subject = principal.subject
             audience = principal.audience or 'public-api'

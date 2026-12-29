@@ -40,7 +40,7 @@ COMMERCIAL_CASES = (
     ("mature_growth_review_completion", "owner does not repeat growth review actions omitted from bounded history", "rejected", "growth-completion"),
 )
 COMMERCIAL_SPEC = "commercial-sale-journey.spec.js"
-COMMERCIAL_SOURCE_SHA = "c5d9ce8580a67784a4e7db2af714f63b3e8e4bd52085a2ca430a8277c6aad91c"
+COMMERCIAL_SOURCE_SHA = "0e4dbee5e7c8e765f3e9a67309606d02b95037702d411e36a4cc3a9bf96d9673"
 DIRECTORY_TITLE = "platform directory search is scoped, audited and cleared on revocation"
 DIRECTORY_SPEC = "platform-directory-journey.spec.js"
 DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
@@ -55,7 +55,7 @@ ACCOUNT_REVIEW_SPEC = "account-review-journey.spec.js"
 ACCOUNT_REVIEW_SOURCE_SHA = "49c5a6dd0df788236ff58e69e28d4a2801764a847df8d23010f3a06b47174be5"
 CUSTOMER_HISTORY_TITLE = "owner sees imported history only for the selected customer without overwriting current work"
 CUSTOMER_HISTORY_SPEC = "customer-imported-history.spec.js"
-CUSTOMER_HISTORY_SOURCE_SHA = "44ba92b370ebf0fc6f9511677c1963e058fb4627fa0fc694898bd6aeb8080ac3"
+CUSTOMER_HISTORY_SOURCE_SHA = "89c21627c22bd0c6a9c0e6c5b11bb1ce71053b88d4cd596d67c8144421f9ea96"
 PUBLIC_MARKET_TITLE = "owner reads scoped public market evidence without inventing buyer demand"
 PUBLIC_MARKET_SPEC = "public-market-observation.spec.js"
 PUBLIC_MARKET_SOURCE_SHA = "b2a93759e6229c47f2c87cb4f4d4e02c7cf81ecf09ade9fec474e36ede33ec19"
@@ -67,7 +67,7 @@ EVENT_PROMOTION_SPEC = "event-promotion-journey.spec.js"
 EVENT_PROMOTION_SOURCE_SHA = "ac966e23c00e36f379fa7ac1b179613fecdc593e493d3133d5e10d64e9d8d627"
 DRAFT_MESSENGER_TITLE = "owner reviews exact messenger draft without silently substituting another recipient"
 DRAFT_MESSENGER_SPEC = "decision-draft-messenger-journey.spec.js"
-DRAFT_MESSENGER_SOURCE_SHA = "55f35b7039e3e8709ef5ebad6921152216c33aa1f795c669a0c085bef2c11871"
+DRAFT_MESSENGER_SOURCE_SHA = "f1ca01651588c3f1c9285d42515011a7ce746121718270fb8d2c4b99bdc80ba2"
 BROWSER_SCENARIOS = (
     (TITLE, SPEC), (NO_PROVIDER_TITLE, SPEC), (EVENT_TITLE, EVENT_SPEC), (SUPPORT_TITLE, SUPPORT_SPEC),
     (PROGRAM_TITLE, PROGRAM_SPEC), *((case[1], COMMERCIAL_SPEC) for case in COMMERCIAL_CASES), (DIRECTORY_TITLE, DIRECTORY_SPEC),

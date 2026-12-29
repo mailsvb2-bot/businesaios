@@ -159,6 +159,9 @@ def test_public_market_review_preserves_provenance_receipts_priority_and_archive
                         source_kind="public_repository_activity", stage_key="research_candidate", occurred_at_ms=100,
                         event_metadata={"actor_id": "owner", "provenance": source})
     a, z = registry.public_market_candidates(**scope)
+    assert registry.public_market_candidate(**scope, opportunity_id="z") == z
+    with pytest.raises(LookupError):
+        registry.public_market_candidate(tenant_id="t", business_id="foreign", opportunity_id="z")
     review = {**scope, "opportunity_id": "z", "actor_id": "owner", "expected_revision": z["revision"], "review_decision": "prioritize"}
     priority = registry.review_public_market_candidate(**review)
     assert registry.public_market_candidates(**scope) == [priority, a]

@@ -61,32 +61,30 @@ def _compute_retention(events: Iterable[dict[str, Any]], *, window_days: int | N
 SALES_STAGES = ("discovered", "engaged", "need_known", "qualified", "offer_presented", "checkout", "won")
 
 
-def pipeline_states(rows: Iterable[tuple[int, Mapping[str, Any]]], *, cohort_start: int = 0) -> dict[str, tuple[int, str, str, int]]:
-    """One historical-stage projection of the canonical sales facts, keyed by lead, not message/customer."""
-    states, older = {}, set()
+def pipeline_states(rows: Iterable[tuple[int, Mapping[str, Any]]], *, cohort_start: int = 0) -> dict[str, tuple[int, str, str, int, int]]:
+    """One canonical lead projection: latest stage, disposition, source, time, observed-stage bitmask."""
+    rows = list(rows)
+    states, older = {}, {str(p.get("lead_id") or "") for ts, p in rows if ts < cohort_start and p.get("step") in ("lead_added", "lead_inbound")}
     for ts, p in rows:
         lid, step = str(p.get("lead_id") or ""), p.get("step")
-        if not lid:
+        if not lid or ts < cohort_start or lid in older:
             continue
-        if ts < cohort_start:
-            older.add(lid)
-            continue
-        if step in ("lead_added", "lead_inbound") and lid not in older:
-            states.setdefault(lid, (0, "open", str(p.get("source") or "unknown"), ts))
+        if step in ("lead_added", "lead_inbound"):
+            states.setdefault(lid, (0, "open", str(p.get("source") or "unknown"), ts, 1))
         if lid not in states:
             continue
-        rank, final, source, last = states[lid]
-        if step == "lead_inbound":
-            rank = max(rank, 1)
-        elif step == "lead_event":
+        rank, final, source, last, mask = states[lid]
+        if step == "lead_inbound" and final == "open" and rank == 0:
+            rank = 1
+        elif step == "lead_event" and final != "won":
             stage = p.get("stage")
             if stage == "lost":
                 final = "lost"
-            elif stage in SALES_STAGES:
-                rank, final = max(rank, SALES_STAGES.index(stage)), "won" if stage == "won" else "open"
-        elif step == "lead_reopened":
-            rank, final = max(rank, 1), "open"
-        states[lid] = (rank, final, str(p.get("source") or source) if source == "unknown" else source, max(last, ts))
+            elif stage in SALES_STAGES and (final == "open" or stage == "won"):
+                rank, final = SALES_STAGES.index(stage), "won" if stage == "won" else "open"
+        elif step == "lead_reopened" and final == "lost":
+            rank, final = 1, "open"
+        states[lid] = (rank, final, str(p.get("source") or source) if source == "unknown" else source, max(last, ts), mask | 1 << rank)
     return states
 
 
@@ -94,16 +92,17 @@ def loss_stages(states: Collection[tuple]) -> dict[str, int]:
     return {stage: sum(rank == index and final == "lost" for rank, final, *_ in states) for index, stage in enumerate(SALES_STAGES[:-1])}
 
 
-def _sales_counts(states: dict[str, tuple[int, str, str]]) -> dict[str, int | float]:
-    ranks = [rank for rank, _disposition, _source in states.values()]
-    discovered, engaged = len(states), sum(rank >= 1 for rank in ranks)
-    qualified, checkout = sum(rank >= 3 for rank in ranks), sum(rank >= 5 for rank in ranks)
-    won, lost = sum(d == "won" for _r, d, _s in states.values()), sum(d == "lost" for _r, d, _s in states.values())
+def _sales_counts(states: dict[str, tuple]) -> dict[str, int | float | None]:
+    masks = [mask for *_, mask in states.values()]
+    engaged_bit, qualified_bit, checkout_bit = (1 << SALES_STAGES.index(s) for s in ("engaged", "qualified", "checkout"))
+    discovered, engaged = len(states), sum(bool(mask & engaged_bit) for mask in masks)
+    qualified, checkout = sum(bool(mask & qualified_bit) for mask in masks), sum(bool(mask & checkout_bit) for mask in masks)
+    won, lost = sum(d == "won" for _, d, *_ in states.values()), sum(d == "lost" for _, d, *_ in states.values())
     return {"discovered": discovered, "engaged": engaged, "qualified": qualified, "checkout": checkout, "won": won, "lost": lost,
-            "engagement_percent": 0.0 if not discovered else round(engaged / discovered * 100.0, 1),
-            "qualification_percent": 0.0 if not engaged else round(qualified / engaged * 100.0, 1),
-            "checkout_percent": 0.0 if not qualified else round(checkout / qualified * 100.0, 1),
-            "win_percent": 0.0 if not discovered else round(won / discovered * 100.0, 1)}
+            "engagement_percent": None if not discovered else round(engaged / discovered * 100.0, 1),
+            "qualification_percent": None if not engaged else round(sum(mask & (engaged_bit | qualified_bit) == (engaged_bit | qualified_bit) for mask in masks) / engaged * 100.0, 1),
+            "checkout_percent": None if not qualified else round(sum(mask & (qualified_bit | checkout_bit) == (qualified_bit | checkout_bit) for mask in masks) / qualified * 100.0, 1),
+            "win_percent": None if not discovered else round(won / discovered * 100.0, 1)}
 
 
 def _sales_funnel(event_store: Any, *, tenant_id: str, business_id: str, now_ms: int, policy: GrowthSignalsPolicy) -> dict[str, Any]:
@@ -111,34 +110,31 @@ def _sales_funnel(event_store: Any, *, tenant_id: str, business_id: str, now_ms:
     empty = {"schema_version": 1, "tenant_id": tenant_id, "start_ms": start_ms, "end_ms": now_ms, "total": _sales_counts({}), "by_source": [], "basis": "unavailable", "loss_stages": {}}
     if not callable(getattr(event_store, "iter_events", None)):
         return empty
-    states: dict[str, tuple[int, str, str]] = {}
+    states: dict[str, tuple] = {}
     try:
-        pipeline = [(int(e["timestamp_ms"]), e["payload"]) for e in iter_events_strict(event_store, tenant_id=tenant_id, start_ms=0, end_ms=now_ms, event_type="sales_pipeline@v1")
-                    if e.get("event_type") == "sales_pipeline@v1" and isinstance(e.get("payload"), dict) and e["payload"].get("business_id") == business_id]
+        from application.business_flows.projection import flow_rows
+        pipeline = [(ts, p) for ts, p in flow_rows(event_store, tenant_id=tenant_id, business_id=business_id, event_type="sales_pipeline@v1", strict=True) if ts <= now_ms]
         for event in (() if pipeline else iter_events_strict(event_store, tenant_id=tenant_id, start_ms=start_ms, end_ms=now_ms)):
             row, event_type = dict(event or {}), str((event or {}).get("event_type") or "").strip()
             payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
-            if _event_business_id(row) != business_id:
-                continue
-            transition = _SALES_EVENTS.get(event_type)
-            if transition is None:
+            if _event_business_id(row) != business_id or (transition := _SALES_EVENTS.get(event_type)) is None:
                 continue
             subject = str(payload.get("subject_id") or payload.get("customer_id") or payload.get("lead_id") or row.get("user_id") or "").strip()
             if not subject:
                 continue
             source = str(payload.get("source") or payload.get("utm_source") or row.get("source") or "unknown").strip()[:100] or "unknown"
-            rank, disposition, prior_source = states.get(subject, (0, "open", source))
+            rank, disposition, prior_source, _, _ = states.get(subject, (0, "open", source, 0, 1))
             next_rank, next_disposition = transition
             if disposition != "won":
                 disposition = "lost" if next_rank < 0 else (next_disposition or disposition)
                 rank = rank if next_rank < 0 else max(rank, next_rank)
-            states[subject] = (rank, disposition, source if prior_source == "unknown" else prior_source)
+            states[subject] = (rank, disposition, source if prior_source == "unknown" else prior_source, 0, (1 << (rank + 1)) - 1)
     except Exception as exc:
         log_exception_throttled(log, "growth_sales_funnel_projection_failed", exc)
         return empty
     if pipeline:  # Never add legacy telemetry to canonical lead identities.
-        states = {lid: data[:3] for lid, data in pipeline_states(sorted(pipeline, key=lambda row: row[0]), cohort_start=start_ms).items()}
-    grouped: dict[str, dict[str, tuple[int, str, str]]] = defaultdict(dict)
+        states = pipeline_states(pipeline, cohort_start=start_ms)
+    grouped: dict[str, dict[str, tuple]] = defaultdict(dict)
     for subject, state in states.items():
         grouped[state[2]][subject] = state
     return {**empty, "basis": "sales_pipeline" if pipeline else "legacy_telemetry", "loss_stages": loss_stages(states.values()) if pipeline else {}, "total": _sales_counts(states), "by_source": [{"source": source, "counts": _sales_counts(rows)} for source, rows in sorted(grouped.items())]}
@@ -240,7 +236,7 @@ def mature_funnel_loss(history, orders, *, now_ms, proof_available, scope):
         if (lead.tenant_id, lead.business_id) != (scope["tenant_id"], scope["business_id"]) or not all((lead.customer_id, lead.conversation_id, lead.channel)):
             continue
         at, lid = lead.created_at_ms, lead.lead_id
-        if not (0 < at and start <= at <= end):
+        if not (at > 0 and start <= at <= end):
             continue
         if not birth or not at <= birth[1] <= at + horizon:
             diagnostics["creation_evidence_unavailable"] += 1

@@ -48,10 +48,14 @@ class BusinessMemoryRouteHandlers:
         return BusinessMemoryResponse(payload=payload)
 
     def get_summary(self, request: BusinessMemorySummaryRequest) -> BusinessMemorySummaryResponse:
-        payload = self.runtime_provider.business_memory_query().get_summary(
-            tenant_id=request.tenant_id,
-            business_id=request.business_id,
-        )
+        query = self.runtime_provider.business_memory_query()
+        scope = {"tenant_id": request.tenant_id, "business_id": request.business_id}
+        if request.recent_runs_limit is None:
+            payload = query.get_summary(**scope)
+        else:
+            payload = query.get_summary(**scope, recent_runs_limit=request.recent_runs_limit)
+        if payload.get("tenant_id", request.tenant_id) != request.tenant_id or payload.get("business_id", request.business_id) != request.business_id:
+            raise PermissionError("business_memory_scope_mismatch")
         return BusinessMemorySummaryResponse(
             tenant_id=str(payload.get("tenant_id") or request.tenant_id),
             business_id=str(payload.get("business_id") or request.business_id),
@@ -65,6 +69,7 @@ class BusinessMemoryRouteHandlers:
             recurring_wins=list(payload.get("recurring_wins") or []),
             anti_patterns=list(payload.get("anti_patterns") or []),
             trends=dict(payload.get("trends") or {}),
+            **({"recent_runs": payload["recent_runs"]} if request.recent_runs_limit is not None else {}),
         )
 
     def get_recent_runs(self, request: BusinessMemoryRecentRunsRequest) -> BusinessMemoryRecentRunsResponse:
