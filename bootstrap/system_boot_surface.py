@@ -83,7 +83,7 @@ def build_system_boot_surface(
                 owned_event_store_stack
             )
 
-    execution_scope = None
+    execution_scope, worker_owned_action_dispatch = None, False
     if any(value is not None for value in (runtime_executor, command_binding, command_authority)):
         from runtime.service_names import RuntimeServiceName
         if (runtime_executor is None or command_binding is None or not callable(command_authority)
@@ -98,7 +98,7 @@ def build_system_boot_surface(
         from runtime.service_names import RuntimeServiceName
 
         dispatch = AuthenticatedTenantRuntimeDispatch(event_store=resolved_shared["canonical_business_event_store"])
-        execution_scope = app_boot_surface.result.runtime.registry.get(RuntimeServiceName.ACTION_EXECUTOR).bind_tenant_dispatch(dispatch)
+        execution_scope, worker_owned_action_dispatch = app_boot_surface.result.runtime.registry.get(RuntimeServiceName.ACTION_EXECUTOR).bind_tenant_dispatch(dispatch), True
         resolved_shared["authenticated_decision_command_binding"] = dispatch
     if execution_scope is not None:
         # The sovereign registry is process-wide; each HTTP app owns its own
@@ -125,7 +125,7 @@ def build_system_boot_surface(
         dependency_container = FastAPIDependencyContainer(
             boot_result=app_boot_surface.result,
             config_surface=resolved_config_surface,
-            shared_observability=resolved_shared,
+            shared_observability=resolved_shared, worker_owned_action_dispatch=worker_owned_action_dispatch,
         )
         http_app = create_fastapi_app(
             application_service=app_boot_surface.result.decision_application,

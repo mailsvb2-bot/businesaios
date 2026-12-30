@@ -176,7 +176,7 @@ def register_public_api_routes(
         governance_advanced_handlers=governance_advanced_handlers,
         enforce_public_security=enforce_public_security,
         owner_action_draft_projector=owner_action_draft_projector, auth_bundle=auth_bundle,
-        owner_event_store=canonical_store, direct_resolver=direct_resolver,
+        owner_event_store=canonical_store, direct_resolver=direct_resolver, worker_owned_action_dispatch=getattr(dependency_container,"worker_owned_action_dispatch",False) is True,
         crm_replay_guard=getattr(getattr(dependency_container,"authenticated_decision_command_binding",None),"verify_crm_readback",None),
         qualification_draft_guard=lambda tenant, business, payload: bool(qualification_guard and qualification_guard(tenant, business, payload)),
     )

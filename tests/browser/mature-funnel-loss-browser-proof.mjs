@@ -45,7 +45,7 @@ try {
     assert.deepEqual([stages.lead_to_qualification.previous_stage_count,stages.lead_to_qualification.current_stage_count,stages.lead_to_qualification.observed_loss_rate],[2,1,.5]);
     assert.deepEqual(stages.lead_to_qualification.review_lead_ids,[leadIds.new]);assert.deepEqual(stages.qualification_to_order.review_lead_ids,[leadIds.qualified]);
     assert.deepEqual([stages.qualification_to_order.previous_stage_count,stages.qualification_to_order.current_stage_count,stages.qualification_to_order.observed_loss_rate],[1,0,1]);
-    assert.equal(stages.order_to_payment.observed_loss_rate,null);assert.equal(stages.payment_to_repeat.previous_stage_count,null);assert.equal(stages.impression_to_click.previous_stage_count,null);
+    assert.equal(stages.order_to_payment.observed_loss_rate,null);assert.deepEqual([stages.payment_to_repeat.previous_stage_count,stages.payment_to_repeat.current_stage_count,stages.payment_to_repeat.observed_loss_rate],[0,0,null]);assert.equal(stages.impression_to_click.previous_stage_count,null);
     assert.equal(report.primary_review_stage,"lead_to_qualification");assert.equal(report.causality_proven,false);assert.equal(report.outreach_authorized,false);
     return report;
    };

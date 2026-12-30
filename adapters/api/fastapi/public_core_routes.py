@@ -50,7 +50,7 @@ from entrypoints.api.request_context import RequestContext
 
 FRONTEND_RELEASE_MANIFEST = Path(__file__).resolve().parents[3] / 'frontend' / 'dist' / 'release-manifest.json'
 
-def register_public_core_routes(*, router, health_handler, handlers, headless_handlers, governance_handlers, business_memory_handlers, governance_advanced_handlers, enforce_public_security, owner_action_draft_projector=None, auth_bundle=None, owner_event_store=None, qualification_draft_guard=None, direct_resolver=None, crm_replay_guard=None) -> None:
+def register_public_core_routes(*, router, health_handler, handlers, headless_handlers, governance_handlers, business_memory_handlers, governance_advanced_handlers, enforce_public_security, owner_action_draft_projector=None, auth_bundle=None, owner_event_store=None, qualification_draft_guard=None, direct_resolver=None, crm_replay_guard=None, worker_owned_action_dispatch=False) -> None:
     @router.get('/release-manifest.json', tags=['system'])
     def release_manifest() -> Response:
         if not FRONTEND_RELEASE_MANIFEST.is_file():
@@ -74,16 +74,14 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
     def execution_readiness() -> HealthResponse:
         return health_handler.execution()
 
-    # Keep one canonical owner action/verification/readback slot per API
-    # instance without occupying the ASGI event loop or abandoning its worker.
+    # Only a worker-owned execution adapter opts in; borrowed runtime stacks retain their owning ASGI thread.
     action_execution_slot = CapacityLimiter(1)
 
     @router.post('/actions/execute', response_model=ExecuteActionResponse)
     async def execute_action(http_request: Request, request: ExecuteActionRequest) -> ExecuteActionResponse:
-        return await to_thread.run_sync(
-            execute_action_sync, http_request, request,
-            abandon_on_cancel=False, limiter=action_execution_slot,
-        )
+        if worker_owned_action_dispatch:
+            return await to_thread.run_sync(execute_action_sync, http_request, request, abandon_on_cancel=False, limiter=action_execution_slot)
+        return execute_action_sync(http_request, request)
 
     def execute_action_sync(http_request: Request, request: ExecuteActionRequest) -> ExecuteActionResponse:
         request_context = enforce_public_security(

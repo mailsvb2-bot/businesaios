@@ -91,6 +91,7 @@ class FastAPIDependencyContainer:
     api_idempotency_owner_id: str = 'fastapi-dependency-container'
     api_auth_bundle: AuthDependencyBundle | None = None
     authenticated_decision_command_binding: object | None = None
+    worker_owned_action_dispatch: bool = False  # Declared by the full execution owner, not its signer.
     _fallback_metrics: InMemoryMetrics = field(default_factory=InMemoryMetrics, init=False, repr=False, compare=False)
     _api_security_owner_bundle: ApiSecurityOwnerBundle | None = field(default=None, init=False, repr=False, compare=False)
 

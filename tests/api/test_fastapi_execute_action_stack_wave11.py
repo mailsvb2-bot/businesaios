@@ -5,11 +5,11 @@ from dataclasses import dataclass, field
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from interfaces.api.fastapi_dependencies import FastAPIDependencyContainer
 from adapters.api.fastapi.auth_dependencies import AuthDependencyBundle, CompositeAuthPolicy
 from entrypoints.api.api_key_policy import ApiKeyPolicy, InMemoryApiKeyStore
 from entrypoints.api.security_owner_bundle import ApiSecurityOwnerBundle
 from governance.rbac_contract import RoleId
+from interfaces.api.fastapi_dependencies import FastAPIDependencyContainer
 from interfaces.api.fastapi_router_adapter import create_api_router
 from observability.action_audit_log import ActionAuditLog
 from observability.decision_audit_log import DecisionAuditLog
@@ -283,6 +283,7 @@ def test_action_worker_does_not_block_health_and_keeps_single_execution_slot(tmp
         tenant_quota_guard=TenantQuotaGuard(policy_store=InMemoryTenantPolicyStore()),
         api_auth_bundle=auth_bundle,
         authenticated_decision_command_binding=build_authenticated_command_binding(),
+        worker_owned_action_dispatch=True,  # This synthetic memory-only effect owner explicitly supports worker dispatch.
     )
     app_router = create_api_router(application_service=service, dependency_container=container)
     with TestClient(app_router, base_url='https://testserver') as client, ThreadPoolExecutor(max_workers=4) as pool:

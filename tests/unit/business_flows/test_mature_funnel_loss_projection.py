@@ -19,6 +19,7 @@ def order(lid, *, age=50, captured=45, strict=True, paid=100, customer=None, oid
     return {"lead_id": lid, "customer_id": customer or "customer-"+lid, "order_id": oid or "order-"+lid,
             "invoice_id": invoice or "invoice-"+lid, "order_created_at_ms": NOW-age*DAY,
             "payment_proof_observed_at_ms": NOW-captured*DAY if captured is not None else None,
+            "payment_proof_known_at_ms": NOW-captured*DAY if captured is not None else None,
             "strict_capture_verified": strict, "paid_minor": paid, "payment_readiness_reason": reason}
 
 
@@ -28,7 +29,7 @@ def project(rows, orders, *, proof=True):
     assert report["causality_proven"] is report["outreach_authorized"] is False
     assert report["cohort_start_ms"] == NOW-90*DAY and report["cohort_end_ms"] == NOW-30*DAY
     assert tuple(row["stage_id"] for row in report["stages"]) == FUNNEL_STAGES
-    for row in (*report["stages"][:3], report["stages"][6]):
+    for row in report["stages"][:3]:
         assert row["previous_stage_count"] is row["current_stage_count"] is row["observed_loss_rate"] is None
         assert row["evidence_refs"] == [] and row["potential_causes"] == ["exact_stage_binding_unavailable"]
     return report, report["stages"][3:6]
@@ -74,3 +75,40 @@ def test_qualification_requires_strict_prior_recorded_time_and_bounded_review_re
     assert o["evidence_ref_count"] == 50 and len(o["evidence_refs"]) == 40 and len(o["review_lead_ids"]) == 20
     assert result["diagnostic_counts"] == {"order_without_prior_qualification":50}
     assert p["observed_loss_rate"] is None
+
+
+def test_repeat_is_distinct_later_canonical_capture_in_original_window():
+    rows=[history(lid) for lid in ("repeat","simultaneous","late","uncertain","no-repeat")]
+    orders=[order(lid) for lid in ("repeat","simultaneous","late","uncertain","no-repeat")]
+    orders += [order("repeat", age=40, captured=35, oid="later",invoice="later"),
+               order("repeat", age=39, captured=34,oid="third",invoice="third"),
+               order("simultaneous", age=45, captured=40,oid="parallel",invoice="parallel"),
+               order("late", age=40,captured=20,oid="late",invoice="late"),
+               order("uncertain",age=40,strict=False,oid="manual",invoice="manual"),
+               order("no-repeat",age=40,captured=35,customer="foreign",oid="foreign",invoice="foreign")]
+    report,_=project(rows,orders)
+    repeat=report["stages"][6]
+    assert (repeat["previous_stage_count"],repeat["current_stage_count"],repeat["unknown_count"],repeat["observed_loss_rate"]) == (5,1,1,None)
+    assert repeat["review_lead_ids"]==["late","no-repeat","simultaneous","uncertain"]
+    assert repeat["potential_causes"]==["capture_proof_unavailable"]
+    assert "invoice:later" in repeat["evidence_refs"] and "invoice:third" in repeat["evidence_refs"]
+    assert "invoice:foreign" not in repeat["evidence_refs"]
+    confirmed,_=project(rows,[o for o in orders if o["order_id"]!="manual"])
+    assert confirmed["stages"][6]["observed_loss_rate"] == .8
+    assert confirmed["stages"][6]["potential_causes"] == ["repeat_capture_not_recorded_in_window"]
+    assert confirmed["primary_review_stage"] == "payment_to_repeat"
+
+
+def test_repeat_admission_requires_durable_payment_known_time_not_backdated_observation():
+    first=order("a")
+    later=order("a",age=40,captured=35,oid="later",invoice="later")
+    later["payment_proof_known_at_ms"]=NOW-25*DAY
+    report,_=project([history("a")],[first,later])
+    repeat=report["stages"][6]
+    assert (repeat["previous_stage_count"],repeat["current_stage_count"],repeat["unknown_count"],repeat["observed_loss_rate"])==(1,0,1,None)
+    later["payment_proof_known_at_ms"]=None
+    assert project([history("a")],[first,later])[0]["stages"][6]==repeat
+    later["payment_proof_known_at_ms"]=NOW-35*DAY
+    first["payment_proof_known_at_ms"]=NOW-39*DAY
+    repeat=project([history("a")],[first,later])[0]["stages"][6]
+    assert (repeat["current_stage_count"],repeat["unknown_count"],repeat["observed_loss_rate"])==(0,0,1)

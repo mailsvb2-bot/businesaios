@@ -208,14 +208,10 @@ def _top_channels(events: Iterable[dict[str, Any]], *, top_n: int) -> Iterable[s
 
 
 def _notes(events: Iterable[dict[str, Any]]) -> Iterable[str]:
-    if _count(events, ACTION_ADS_APPLY_EXECUTE_V1) > 0:
-        yield "ads_apply_used"
-    if _count(events, "purchase_completed@v1") == 0:
-        yield "no_purchases_recent"
-    if _count(events, "lead_created@v1") == 0:
-        yield "no_leads_recent"
-    if _count(events, "telegram_message_in@v1") > 0:
-        yield "telegram_active"
+    for event_type, desired, note in ((ACTION_ADS_APPLY_EXECUTE_V1, True, "ads_apply_used"), ("purchase_completed@v1", False, "no_purchases_recent"),
+                                      ("lead_created@v1", False, "no_leads_recent"), ("telegram_message_in@v1", True, "telegram_active")):
+        if bool(_count(events, event_type)) is desired:
+            yield note
 
 
 def _count(events: Iterable[dict[str, Any]], event_type: str) -> int:
@@ -264,32 +260,36 @@ def mature_funnel_loss(history, orders, *, now_ms, proof_available, scope):
         ordered.setdefault(lid, set()).add("order:" + o["order_id"])
         observed = o.get("payment_proof_observed_at_ms")
         if proof_available and o["strict_capture_verified"] is True and type(observed) is int and at <= observed <= lead.created_at_ms+horizon:
-            captured.setdefault(lid, set()).add("invoice:" + o["invoice_id"])
+            known = o.get("payment_proof_known_at_ms")
+            captured.setdefault(lid, {})["invoice:" + o["invoice_id"]] = (at, known if type(known) is int and observed <= known <= lead.created_at_ms+horizon else None, o["order_id"])
         elif (not proof_available or o.get("payment_readiness_reason") in {"offering_payment_and_fulfilment_authority_unconfigured", "payment_authority_unconfigured"}
               or (o["strict_capture_verified"] is True and (type(observed) is not int or not at <= observed <= now_ms))
               or (o["paid_minor"] > 0 and not o["strict_capture_verified"])):
             unknown.add(lid)
+    repeat = {}
+    for lid, receipts in captured.items():
+        first = min((value for value in receipts.values() if value[1] is not None), key=lambda value: value[1], default=None)
+        if first and (refs := {ref for ref, (at, known, oid) in receipts.items() if known is not None and at > first[1] and oid != first[2]}):
+            repeat[lid] = refs
+    repeat_unknown = (unknown | unknown_order | {lid for lid, receipts in captured.items() if any(value[1] is None for value in receipts.values())}) & (captured.keys() - repeat.keys())
     unknown -= captured.keys()
     unknown_order -= ordered.keys()
-    sources = ({lid: {"lead_fact:"+birth[0]} for lid, (_,birth) in cohort.items()},
-               {lid: {"lead_fact:"+fact} for lid,(fact,_) in qualified.items()}, ordered, captured)
-    def row(stage, prev, cur, *, missing=0, reasons=()):
-        gap = prev.keys() - cur.keys()
-        refs = sorted({ref for values in (*prev.values(), *cur.values()) for ref in values})
-        return {"stage_id": stage, "previous_stage_count": len(prev), "current_stage_count": len(cur),
+    sources = (None, None, None, {lid: {"lead_fact:"+birth[0]} for lid, (_,birth) in cohort.items()},
+               {lid: {"lead_fact:"+fact} for lid,(fact,_) in qualified.items()}, ordered, captured, repeat)
+    def row(stage, prev, cur, missing, reason):
+        gap = prev.keys() - cur.keys() if prev is not None else set()
+        refs = sorted({ref for values in (*prev.values(), *cur.values()) for ref in values}) if prev is not None else []
+        return {"stage_id": stage, "previous_stage_count": None if prev is None else len(prev), "current_stage_count": None if prev is None else len(cur),
                 "unknown_count": missing, "observed_loss_rate": round(len(gap)/len(prev),4) if prev and not missing else None,
-                "potential_causes": list(reasons) if gap else [], "evidence_refs": refs[:40], "evidence_ref_count": len(refs),
+                "potential_causes": [reason] if gap or prev is None else [], "evidence_refs": refs[:40], "evidence_ref_count": len(refs),
                 "review_lead_ids": sorted(gap)[:20], "review_only": True}
-    rows = {stage: {"stage_id":stage, "previous_stage_count":None,"current_stage_count":None,"unknown_count":None,
-             "observed_loss_rate":None,"potential_causes":["exact_stage_binding_unavailable"],"evidence_refs":[],
-             "evidence_ref_count":0,"review_lead_ids":[],"review_only":True} for stage in FUNNEL_STAGES}
-    rows[FUNNEL_STAGES[3]] = row(FUNNEL_STAGES[3], *sources[:2], reasons=("qualification_not_recorded",))
-    rows[FUNNEL_STAGES[4]] = row(FUNNEL_STAGES[4], *sources[1:3], missing=len(unknown_order), reasons=("ambiguous_invoice_binding",) if unknown_order else ("prior_qualified_order_not_recorded",))
-    rows[FUNNEL_STAGES[5]] = row(FUNNEL_STAGES[5], *sources[2:], missing=len(unknown), reasons=("capture_proof_unavailable",) if unknown else ("capture_not_recorded_in_window",))
-    measurable = [r for r in rows.values() if r["observed_loss_rate"] is not None and r["previous_stage_count"] > r["current_stage_count"]]
+    reasons = ("exact_stage_binding_unavailable",)*3 + ("qualification_not_recorded", "ambiguous_invoice_binding" if unknown_order else "prior_qualified_order_not_recorded",
+               "capture_proof_unavailable" if unknown else "capture_not_recorded_in_window", "capture_proof_unavailable" if repeat_unknown else "repeat_capture_not_recorded_in_window")
+    rows = [row(*args) for args in zip(FUNNEL_STAGES, sources[:-1], sources[1:], (None, None, None, 0, len(unknown_order), len(unknown), len(repeat_unknown)), reasons, strict=True)]
+    measurable = [r for r in rows if r["observed_loss_rate"] is not None and r["previous_stage_count"] > r["current_stage_count"]]
     priority = max(measurable, key=lambda r: r["previous_stage_count"]-r["current_stage_count"])["stage_id"] if measurable else None
     fingerprint = payload_hash({**scope, "horizon_days":30, "leads": sorted((lid, lead.created_at_ms, lead.customer_id, lead.conversation_id, lead.channel, birth) for lid,(lead,birth) in cohort.items()),
         "qualified":sorted(qualified.items()), "excluded_creations":diagnostics.get("creation_evidence_unavailable",0)})
     return {"scope": asdict(CommercialScope(scope["tenant_id"], scope["business_id"], "BUSINESS")), "basis":"canonical_mature_lead_30d", "horizon_days":30, "qualification_fingerprint":fingerprint,
             "cohort_start_ms":start, "cohort_end_ms":end, "observed_at_ms":now_ms, "causality_proven":False,
-            "outreach_authorized":False, "diagnostic_counts":dict(diagnostics), "primary_review_stage":priority, "stages":list(rows.values())}
+            "outreach_authorized":False, "diagnostic_counts":dict(diagnostics), "primary_review_stage":priority, "stages":rows}

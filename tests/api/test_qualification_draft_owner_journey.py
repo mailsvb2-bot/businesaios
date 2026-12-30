@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 
-def _run_isolated(tmp_path, mature=False, dsn=None, growth_work=False, late_proof=False):
+def _run_isolated(tmp_path, mature=False, dsn=None, growth_work=False, late_proof=False, repeat_proof=False):
     from tests.api.test_authenticated_runtime_effect_journey import _clean_test_environment
 
     env = {**_clean_test_environment(), "APP_ENV":"dev", "BAI_LEAD_WORK_ENABLED":"1", "STORAGE_BACKEND":"sqlite", "DATA_DIR":str(tmp_path),
@@ -19,6 +19,10 @@ def _run_isolated(tmp_path, mature=False, dsn=None, growth_work=False, late_proo
            "PYTHONPATH":str(Path(__file__).resolve().parents[2])}
     if late_proof:
         env["STAGE1105_LATE_QUALIFICATION_PROOF"]="1"
+    if repeat_proof:
+        env["STAGE_REPEAT_CAPTURE_PROOF"]="1"
+        if os.getenv("BAI_REPEAT_BROWSER_ROOT"):
+            env.update({k:os.environ[k] for k in ("BAI_REPEAT_BROWSER_ROOT","PW_MODULE","PROOF_CHROMIUM","PROOF_TLS_PIN")})
     if mature:
         env["STAGE35_MATURE_ADVISORY_PROOF"]="1"
     if growth_work:
@@ -28,12 +32,26 @@ def _run_isolated(tmp_path, mature=False, dsn=None, growth_work=False, late_proo
         parsed=urlparse(dsn)
         assert parsed.hostname=="127.0.0.1" and (parsed.username,parsed.path) in {("bai_stage35","/bai_stage35_proof"),("bai_stage35","/bai_stage35_proof_final"),("bai_stage36","/bai_stage36_proof")}
         env.update(STORAGE_BACKEND="postgres",POSTGRES_DSN=dsn,BUSINESAIOS_ENABLE_POSTGRES_EVENT_STORE="1")
-    result = subprocess.run([sys.executable, __file__], env=env, capture_output=True, text=True, timeout=100)
+    result = subprocess.run([sys.executable, __file__], env=env, capture_output=True, text=True, timeout=150 if env.get("BAI_REPEAT_BROWSER_ROOT") else 100)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert ("LATE_QUALIFICATION_PROOF_BLOCKED" if late_proof else "MATURE_GROWTH_WORK_VERIFIED" if growth_work else "MATURE_GROWTH_ADVISORY_VERIFIED" if mature else "QUALIFICATION_DRAFT_JOURNEY_VERIFIED") in result.stdout
+    if env.get("BAI_REPEAT_BROWSER_ROOT"):
+        print(result.stdout)
+    assert ("REPEAT_CAPTURE_OWNER_JOURNEY_VERIFIED" if repeat_proof else "LATE_QUALIFICATION_PROOF_BLOCKED" if late_proof else "MATURE_GROWTH_WORK_VERIFIED" if growth_work else "MATURE_GROWTH_ADVISORY_VERIFIED" if mature else "QUALIFICATION_DRAFT_JOURNEY_VERIFIED") in result.stdout
 
 def test_qualification_draft_owner_journey(tmp_path):
     _run_isolated(tmp_path)
+
+def test_repeat_capture_owner_journey(tmp_path):
+    _run_isolated(tmp_path,repeat_proof=True)
+
+
+def test_repeat_capture_owner_journey_postgres(tmp_path):
+    import pytest
+    dsn=os.getenv("BAI_TEST_STAGE35_POSTGRES_DSN")
+    if not dsn:
+        pytest.skip("isolated stage35 PostgreSQL DSN not supplied")
+    _run_isolated(tmp_path,repeat_proof=True,dsn=dsn)
+
 
 def test_late_qualification_proof_blocks_stale_draft(tmp_path):
     _run_isolated(tmp_path,late_proof=True)
@@ -174,9 +192,32 @@ def _run():
         assert funnel["primary_review_stage"] == "lead_to_qualification"
         assert rows["qualification_to_order"]["review_lead_ids"] == sorted([old[1].lead_id,recent[1].lead_id])
         assert "invoice:"+old_order.invoice_id in rows["order_to_payment"]["evidence_refs"]
-        assert all(rows[k]["observed_loss_rate"] is None for k in ("impression_to_click","click_to_bot_start","bot_start_to_lead","payment_to_repeat"))
+        assert all(rows[k]["observed_loss_rate"] is None for k in ("impression_to_click","click_to_bot_start","bot_start_to_lead"))
+        assert (rows["payment_to_repeat"]["previous_stage_count"],rows["payment_to_repeat"]["current_stage_count"],rows["payment_to_repeat"]["unknown_count"],rows["payment_to_repeat"]["observed_loss_rate"]) == (2,0,0,1.0)
         foreign_funnel=client.get(base+"/funnel-metrics",headers=foreign).json()["mature_funnel_loss"]
         assert all(row["previous_stage_count"] in {None,0} and not row["evidence_refs"] for row in foreign_funnel["stages"])
+        if os.environ.get("STAGE_REPEAT_CAPTURE_PROOF") == "1":
+            repeat = purchase(old[0],"repeat-verified",55)
+            before = list(provider_calls)
+            result = client.get(base+"/funnel-metrics",headers=headers)
+            assert result.status_code==200
+            row = result.json()["mature_funnel_loss"]["stages"][6]
+            assert (row["previous_stage_count"],row["current_stage_count"],row["unknown_count"],row["observed_loss_rate"])==(2,1,0,.5)
+            assert row["review_lead_ids"]==[recent[0].lead_id]
+            assert "invoice:"+repeat.invoice_id in row["evidence_refs"] and "invoice:"+old_order.invoice_id in row["evidence_refs"]
+            assert before==provider_calls
+            purchase(recent[0],"repeat-unverified",20,False)
+            before=list(provider_calls)
+            row=client.get(base+"/funnel-metrics",headers=headers).json()["mature_funnel_loss"]["stages"][6]
+            assert (row["previous_stage_count"],row["current_stage_count"],row["unknown_count"],row["observed_loss_rate"])==(2,1,1,None)
+            assert before==provider_calls
+            foreign_row=client.get(base+"/funnel-metrics",headers=foreign).json()["mature_funnel_loss"]["stages"][6]
+            assert foreign_row["previous_stage_count"]==0 and foreign_row["evidence_refs"]==[]
+            if os.getenv("BAI_REPEAT_BROWSER_ROOT"):
+                _repeat_browser(surface.http_app,{"owner":{"key":headers["x-api-key"],**scope},"foreign":{"key":foreign["x-api-key"],"tenant_id":scope["tenant_id"],"business_id":"foreign"}})
+                assert before==provider_calls
+            print("REPEAT_CAPTURE_OWNER_JOURNEY_VERIFIED")
+            return
         if os.environ.get("STAGE1105_LATE_QUALIFICATION_PROOF") == "1":
             [proposal] = metrics.json()["buyer_qualification"]["experiment_proposals"]
             payload = {**proposal["payload"],"draft_only":True}
@@ -437,6 +478,46 @@ def _run():
         assert client.get(base+"/funnel-metrics",headers=headers).status_code==403
         assert client.get(base+"/leads/"+due_lead.lead_id+"/context",headers=headers).status_code==403
     print("QUALIFICATION_DRAFT_JOURNEY_VERIFIED")
+
+
+
+def _repeat_browser(app, config):
+    """Optional real TLS loopback/browser proof against the exact signed boot app."""
+    import socket
+    import threading
+
+    import uvicorn
+    from fastapi.responses import FileResponse, HTMLResponse
+
+    root=Path(os.environ["BAI_REPEAT_BROWSER_ROOT"]).resolve()
+    assert root.name.startswith("businessaios-repeat-capture-proof-") and root.is_dir()
+    assert (root/"bundle.js").is_file() and (root/"cert.pem").is_file() and (root/"key.pem").is_file()
+    @app.get("/__fixture__/scope")
+    def fixture_scope(): return config
+    @app.get("/__fixture__/repeat")
+    def fixture_page(): return HTMLResponse('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/styles.css"><div id="root"></div><script type="module" src="/bundle.js"></script>')
+    @app.get("/bundle.js")
+    def fixture_bundle(): return FileResponse(root/"bundle.js",media_type="application/javascript")
+    @app.get("/styles.css")
+    def fixture_styles(): return FileResponse(root/"styles.css",media_type="text/css")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1",0))
+        port=sock.getsockname()[1]
+        server=uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=port,log_level="warning",lifespan="off",ssl_certfile=str(root/"cert.pem"),ssl_keyfile=str(root/"key.pem")))
+    thread=threading.Thread(target=server.run,daemon=True)
+    thread.start()
+    try:
+        deadline=time.monotonic()+15
+        while not server.started and time.monotonic()<deadline and thread.is_alive():
+            time.sleep(.1)
+        assert server.started
+        result=subprocess.run(["node",str(Path(__file__).resolve().parents[1]/"browser"/"repeat-capture-owner-proof.mjs")],env={**os.environ,"PROOF_UI":f"https://127.0.0.1:{port}"},capture_output=True,text=True,timeout=60)
+        assert result.returncode==0,result.stdout+result.stderr
+        assert result.stdout.count("REPEAT_CAPTURE_SIGNED_BROWSER_OK")==2
+        print(result.stdout)
+    finally:
+        server.should_exit=True
+        thread.join(timeout=10)
 
 
 if __name__=="__main__":

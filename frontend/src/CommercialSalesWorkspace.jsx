@@ -61,7 +61,7 @@ const ORDER_REVIEW_TITLE = {
 const STAGE_TITLE = { new: "новый", discovered: "новый", engaged: "контакт подтверждён", need_known: "потребность зафиксирована", checkout: "переход к оплате", contacted: "связались", qualified: "квалифицирован", offer_presented: "предложение отправлено",
   won: "сделка", lost: "отказ", do_not_contact: "не беспокоить" };
 const MATURE_FUNNEL_STAGES = {impression_to_click:"Показы → переходы", click_to_bot_start:"Переходы → запуск бота", bot_start_to_lead:"Запуск бота → обращение", lead_to_qualification:"Обращение → квалификация", qualification_to_order:"Квалификация → заказ", order_to_payment:"Заказ → подтверждённая оплата", payment_to_repeat:"Оплата → повторная продажа"};
-const MATURE_FUNNEL_REASONS = {exact_stage_binding_unavailable:"Нет точной связи событий", qualification_not_recorded:"Квалификация не зафиксирована", prior_qualified_order_not_recorded:"Нет заказа после подтверждённой квалификации", ambiguous_invoice_binding:"Неоднозначная связь со счётом", capture_proof_unavailable:"Не хватает доказательств оплаты", capture_not_recorded_in_window:"Подтверждённая оплата не зафиксирована в окне"};
+const MATURE_FUNNEL_REASONS = {exact_stage_binding_unavailable:"Нет точной связи событий", qualification_not_recorded:"Квалификация не зафиксирована", prior_qualified_order_not_recorded:"Нет заказа после подтверждённой квалификации", ambiguous_invoice_binding:"Неоднозначная связь со счётом", capture_proof_unavailable:"Не хватает доказательств оплаты", capture_not_recorded_in_window:"Подтверждённая оплата не зафиксирована в окне", repeat_capture_not_recorded_in_window:"Новая подтверждённая оплата по тому же обращению не зафиксирована после первой оплаты в окне"};
 const MATURE_FUNNEL_DIAGNOSTICS = {creation_evidence_unavailable:"Обращения без пригодного доказательства создания (исключены)", order_without_prior_qualification:"Заказы без подтверждённой квалификации до создания", ambiguous_invoice_binding:"Заказы с неоднозначной связью счёта"};
 const NEXT_ACTION_TITLE = {review: "Разобрать обращение", clarify_need: "Уточнить потребность", prepare_offer: "Подготовить предложение", review_order: "Проверить заказ", manual_contact: "Ручной контакт"};
 const TERMINAL_LEAD = new Set(["won", "lost", "do_not_contact", "closed"]);
@@ -905,7 +905,7 @@ export function CommercialSalesWorkspace({
             v.evidence_ref_count < 0 || v.evidence_refs.length !== Math.min(v.evidence_ref_count,40) ||
             new Set(v.evidence_refs).size!==v.evidence_refs.length || !v.evidence_refs.every(x=>typeof x==="string" && /^(lead_fact|order|invoice):.+/.test(x)) ||
             !v.review_lead_ids.every(x=>typeof x==="string" && x) || new Set(v.review_lead_ids).size!==v.review_lead_ids.length) return false;
-        if (i<3 || i===6) return v.previous_stage_count===null && v.current_stage_count===null && v.unknown_count===null && v.observed_loss_rate===null &&
+        if (i<3 || (i===6 && v.previous_stage_count===null)) return v.previous_stage_count===null && v.current_stage_count===null && v.unknown_count===null && v.observed_loss_rate===null &&
           v.evidence_ref_count===0 && v.review_lead_ids.length===0 && v.potential_causes.length===1 && v.potential_causes[0]==="exact_stage_binding_unavailable";
         const a=v.previous_stage_count,b=v.current_stage_count,u=v.unknown_count;
         return [a,b,u].every(x=>Number.isSafeInteger(x)&&x>=0) && b<=a && u<=a-b && (i===3 || a===stages[i-1].current_stage_count) &&
@@ -1334,7 +1334,7 @@ export function CommercialSalesWorkspace({
             return <section aria-label="Первые обращения по промоссылкам">
               <h4>Первые обращения по промоссылкам</h4>
               <p>Подтверждённые первые обращения VK/MAX за 90 дней: {report.verified_first_inquiries}. Открытия зарегистрированных ссылок без подтверждённой связи с первым обращением: {report.unallocated_opens}.</p>
-              <small>Это последующие результаты CRM-групп по всему бизнесу, включая другие продукты, а не рекламные показы, клики, причина продажи или атрибуция выручки кампании. Переходы считаются для зрелых обращений за первые 30 дней. Рассылка не разрешена.</small>
+              <small>Это последующие результаты CRM-групп по всему бизнесу, включая другие продукты, а не рекламные показы, клики, причина продажи или атрибуция выручки кампании. Переходы считаются для зрелых обращений за первые 30 дней. Повтор — новая подтверждённая оплата по тому же обращению после первой подтверждённой оплаты в этом окне. Рассылка не разрешена.</small>
               {report.limited && <p>Показаны 30 крупнейших групп из {report.group_count}.</p>}
               {report.rows.map(group=><article key={JSON.stringify([group.campaign_id,group.channel])} className="timeline-row">
                 <strong>Кампания {group.campaign_id} · {group.channel}</strong>
@@ -1352,7 +1352,7 @@ export function CommercialSalesWorkspace({
           })()}
           {growthReview.metrics.mature_funnel_loss && <section aria-label="Диагностика переходов зрелых обращений">
             <h4>Диагностика переходов зрелых обращений</h4>
-            <small>Только обращения, созданные 30–90 дней назад. Для каждого проверяем подтверждённые переходы за первые 30 дней; это не количество потерянных клиентов, не доказанная причина отказа и не разрешение на рассылку. Повторные заказы не удваивают обращения.</small>
+            <small>Только обращения, созданные 30–90 дней назад. Для каждого проверяем подтверждённые переходы за первые 30 дней; это не количество потерянных клиентов, не доказанная причина отказа и не разрешение на рассылку. Повтор: новая подтверждённая оплата по тому же обращению, заказ создан строго после первой подтверждённой оплаты, внутри исходного 30-дневного окна. Повторные заказы не удваивают обращения; это не метрика удержания всех клиентов.</small>
             {growthReview.metrics.mature_funnel_loss.primary_review_stage && <p>Приоритет разбора по числу неподтверждённых переходов: {MATURE_FUNNEL_STAGES[growthReview.metrics.mature_funnel_loss.primary_review_stage]}.</p>}
             {Object.entries(growthReview.metrics.mature_funnel_loss.diagnostic_counts).map(([k,v])=><p key={k}>{MATURE_FUNNEL_DIAGNOSTICS[k]}: {v}.</p>)}
             {growthReview.metrics.mature_funnel_loss.stages.map(row=><details key={row.stage_id}>
