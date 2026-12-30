@@ -17,7 +17,7 @@ def register_business_workspace_decision_routes(*, router: APIRouter, auth_bundl
         if event_store is None:
             raise HTTPException(status_code=503, detail='learning_evidence_unavailable')
         service = build_experiments_service(event_store=event_store, tenant_id=tenant_id, business_id=business_id)
-        return {"experiments": service.learning_catalog()}
+        return {"tenant_id": tenant_id, "business_id": business_id, "experiments": service.learning_catalog()}
 
     @router.get('/business-workspace/learning-review', tags=['business-workspace'])
     def learning_review(request: Request, policy_id: str, subject_id: str, experiment_id: str, metric_key: str, expected_evidence: str = "") -> dict:
@@ -35,7 +35,7 @@ def register_business_workspace_decision_routes(*, router: APIRouter, auth_bundl
         service = DefaultLearningLoopService(build_experiments_service(
             event_store=store, tenant_id=tenant_id, business_id=business_id,
         ))
-        return service.run(policy_id=policy_id, subject_id=subject_id, experiment_id=experiment_id, metric_key=metric_key, expected_evidence=expected_evidence)
+        return {"tenant_id": tenant_id, "business_id": business_id, "experiment_id": experiment_id, "metric_key": metric_key, **service.run(policy_id=policy_id, subject_id=subject_id, experiment_id=experiment_id, metric_key=metric_key, expected_evidence=expected_evidence)}
 
     @router.post('/business-workspace/decision-draft', tags=['business-workspace'])
     async def decision_draft(request: Request) -> dict:

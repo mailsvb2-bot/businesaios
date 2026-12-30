@@ -154,6 +154,7 @@ jobs:
           node ./scripts/check-commercial-engagement-review.mjs
           node ./scripts/check-order-cost-recovery.mjs
           node ./scripts/check-partner-opportunity-review.mjs
+          node ./scripts/check-learning-review-evidence.mjs
           node ./scripts/check-owner-workspace-deferred.mjs
       - name: Run canonical browser gate
         run: python -m scripts.ci.cli --gate browser
