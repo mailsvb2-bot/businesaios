@@ -70,7 +70,7 @@ const leadLocalStart = (ms, timeZone) => {
   } catch { return ""; }
 };
 const qualificationCounts = (row) => [row.older_leads, row.older_captures, row.recent_leads, row.recent_captures, row.unverified_money_leads]
-  .every(v => Number.isSafeInteger(v) && v >= 0) && row.older_captures <= row.older_leads && row.recent_captures <= row.recent_leads;
+  .every(v => Number.isSafeInteger(v) && v >= 0) && row.older_captures <= row.older_leads && row.recent_captures <= row.recent_leads && row.unverified_money_leads <= row.older_leads + row.recent_leads;
 const qualificationProposalsValid = (q, tenant, business) => Array.isArray(q.experiment_proposals) &&
   q.experiment_proposals.length === q.channels.filter(row => row.historical_capture_rate !== null).length &&
   new Set(q.experiment_proposals.map(p => p?.channel)).size === q.experiment_proposals.length &&
@@ -1381,7 +1381,7 @@ export function CommercialSalesWorkspace({
               <strong>{row.channel}</strong>
               <span>Ранний период: {row.older_captures} из {row.older_leads}; контрольный: {row.recent_captures} из {row.recent_leads}.</span>
               <span>{row.historical_capture_rate === null ? "Данных недостаточно или история неустойчива; оценки нет." : `Контрольный исторический ориентир: ${Math.round(row.historical_capture_rate * 100)}%.`}</span>
-              {row.unverified_money_leads > 0 ? <small>Не подтверждено платёжной системой: {row.unverified_money_leads} обращений. Не считаем отказами.</small> : null}
+              {row.unverified_money_leads > 0 ? <small>Недостаточно однозначных доказательств создания обращения или оплаты в срок: {row.unverified_money_leads}. Не считаем отказами.</small> : null}
             </article>)}
             <QualificationCalibration proof={growthReview.metrics.buyer_qualification.calibration_readiness} />
             <QualificationDrafts apiBase={apiBase} apiKey={apiKey} tenantId={tenantId} businessId={businessId}

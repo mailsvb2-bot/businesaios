@@ -117,16 +117,22 @@ def test_qualification_requires_two_mature_cohorts_and_exact_verified_payment_pr
                     status="won", created_at_ms=now-age*day, updated_at_ms=now)
     def capture(item, age, **override):
         return {"lead_id": item.lead_id, "customer_id": item.customer_id, "provider_verified": True,
-                "paid_minor": 100, "payment_proof_observed_at_ms": now-age*day, **override}
+                "invoice_id": f"invoice-{item.lead_id}-{age}", "order_created_at_ms": item.created_at_ms+day,
+                "paid_minor": 100, "payment_proof_observed_at_ms": now-age*day, "payment_proof_known_at_ms": now-age*day+1, **override}
     older = [lead(i, 75) for i in range(20)]
     recent = [lead(i, 45) for i in range(20, 30)]
     fresh, other, old = lead(31, 5), lead(32, 45, "telegram"), lead(33, 100)
     leads = older + recent + [fresh, other, old]
     orders = [capture(older[0], 65), capture(older[0], 60), capture(recent[0], 25),
-              capture(older[1], 40),  # proof after the 30-day observation horizon
-              capture(recent[1], 25, customer_id="foreign"), capture(fresh, 3), capture(old, 80)]
+              capture(older[1], 40, order_created_at_ms=now-41*day),  # later order outside the cohort horizon
+              capture(fresh, 3), capture(old, 80)]
+    history = [(item, None, (("birth-"+item.lead_id, item.created_at_ms), ())) for item in leads]
+    known = {birth[0] for _, _, (birth, _) in history}
+    def report(extra=(), proof=True):
+        return buyer_qualification_history(leads, orders + list(extra), now_ms=now, proof_available=proof,
+            scope={"tenant_id":"t","business_id":"b"}, calibration_history=(history,known))
     def row(extra=(), proof=True):
-        return next(x for x in buyer_qualification_history(leads, orders + list(extra), now_ms=now, proof_available=proof)["channels"] if x["channel"] == "vk")
+        return next(x for x in report(extra,proof)["channels"] if x["channel"] == "vk")
     assert row() == {"channel": "vk", "older_leads": 20, "older_captures": 1,
                      "recent_leads": 10, "recent_captures": 1, "unverified_money_leads": 0,
                      "historical_capture_rate": 0.1}
@@ -134,7 +140,8 @@ def test_qualification_requires_two_mature_cohorts_and_exact_verified_payment_pr
     manual = capture(recent[2], 25, provider_verified=False)
     assert row([manual])["unverified_money_leads"] == 1
     assert row([manual])["historical_capture_rate"] is None
+    assert row([capture(recent[1], 25, customer_id="foreign")])["historical_capture_rate"] is None
     assert row([capture(recent[2], -1)])["historical_capture_rate"] is None  # future evidence
     assert row([capture(recent[2], 60)])["historical_capture_rate"] is None  # before lead creation
     assert row([capture(item, 25) for item in recent[2:]])["historical_capture_rate"] is None  # unstable later cohort
-    assert next(x for x in buyer_qualification_history(leads, orders, now_ms=now, proof_available=True)["channels"] if x["channel"] == "telegram")["historical_capture_rate"] is None
+    assert next(x for x in report()["channels"] if x["channel"] == "telegram")["historical_capture_rate"] is None

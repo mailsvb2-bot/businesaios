@@ -57,18 +57,20 @@ def qualification_history(purchases, checkout, paid_access, tenant, business, *,
     """Same canonical, read-only qualification evidence used by preview and draft admission."""
     from advisory.funnel_intelligence.advisory import buyer_qualification_history
 
+    if calibration_history is None:
+        calibration_history = purchases.leads.commercial_history(tenant_id=tenant, business_id=business, include_known_creation=True)
     if leads is None:
-        leads = purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
+        leads = [lead for lead, _, _ in calibration_history[0]]
     if orders is None:
         orders = _commercial_order_rows(purchases, tenant, business, checkout=checkout, paid_access=paid_access)
     return buyer_qualification_history(leads, [{**o, "provider_verified": o["strict_capture_verified"]} for o in orders], now_ms=now_ms if now_ms is not None else time.time_ns() // 1_000_000,
         proof_available=checkout is not None, scope={"tenant_id": tenant, "business_id": business}, calibration_history=calibration_history)
 
 
-def qualification_draft_current(purchases, checkout, tenant, business, payload):
+def qualification_draft_current(purchases, checkout, paid_access, tenant, business, payload):
     """Fail closed on any changed cohort, plan parameter, scope, or unavailable proof."""
     return isinstance(payload, dict) and any(payload == {**proposal["payload"], "draft_only": True}
-        for proposal in qualification_history(purchases, checkout, None, tenant, business)["experiment_proposals"])
+        for proposal in qualification_history(purchases, checkout, paid_access, tenant, business)["experiment_proposals"])
 
 
 def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, scene_agent=None, event_store=None, paid_access=None, visual_asset_reader=None):
@@ -560,7 +562,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                  if p.subject_key == "lead" and p.metadata.get("historical_cohort_fingerprint")
                  and p.metrics and p.metrics[0].metric_key == "canonical_lead_verified_capture_30d"]
         assignments, results = EventStoreAssignmentRepository(event_store, **scope_args), EventStoreResultRepository(event_store, **scope_args)
-        current = {p["payload"]["experiment_id"] for p in qualification_history(purchases, checkout, None, tenant, business)["experiment_proposals"]} if plans else set()
+        current = {p["payload"]["experiment_id"] for p in qualification_history(purchases, checkout, paid_access, tenant, business)["experiment_proposals"]} if plans else set()
         items = [{**asdict(ExperimentStatusProjection().project(plan, assignments.list_by_experiment(plan.experiment_id), results.list_by_experiment(plan.experiment_id))),
                   "name": plan.name, "hypothesis": plan.hypothesis, "subject_key": plan.subject_key,
                   "audience_key": plan.audience_key, "historical_cohort_fingerprint": plan.metadata["historical_cohort_fingerprint"],

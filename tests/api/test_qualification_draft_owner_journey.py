@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 
-def _run_isolated(tmp_path, mature=False, dsn=None, growth_work=False):
+def _run_isolated(tmp_path, mature=False, dsn=None, growth_work=False, late_proof=False):
     from tests.api.test_authenticated_runtime_effect_journey import _clean_test_environment
 
     env = {**_clean_test_environment(), "APP_ENV":"dev", "BAI_LEAD_WORK_ENABLED":"1", "STORAGE_BACKEND":"sqlite", "DATA_DIR":str(tmp_path),
@@ -17,6 +17,8 @@ def _run_isolated(tmp_path, mature=False, dsn=None, growth_work=False):
            "API_CONTROL_PLANE_API_KEY_PEPPER":"isolated-proof-pepper", "BUSINESAIOS_API_IDEMPOTENCY_PATH":str(tmp_path/"api-idem.db"),
            "BUSINESAIOS_API_KEY_STORE_PATH":str(tmp_path/"keys.json"), "BUSINESAIOS_TENANT_REGISTRY_PATH":str(tmp_path/"tenants.json"),
            "PYTHONPATH":str(Path(__file__).resolve().parents[2])}
+    if late_proof:
+        env["STAGE1105_LATE_QUALIFICATION_PROOF"]="1"
     if mature:
         env["STAGE35_MATURE_ADVISORY_PROOF"]="1"
     if growth_work:
@@ -28,10 +30,20 @@ def _run_isolated(tmp_path, mature=False, dsn=None, growth_work=False):
         env.update(STORAGE_BACKEND="postgres",POSTGRES_DSN=dsn,BUSINESAIOS_ENABLE_POSTGRES_EVENT_STORE="1")
     result = subprocess.run([sys.executable, __file__], env=env, capture_output=True, text=True, timeout=100)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert ("MATURE_GROWTH_WORK_VERIFIED" if growth_work else "MATURE_GROWTH_ADVISORY_VERIFIED" if mature else "QUALIFICATION_DRAFT_JOURNEY_VERIFIED") in result.stdout
+    assert ("LATE_QUALIFICATION_PROOF_BLOCKED" if late_proof else "MATURE_GROWTH_WORK_VERIFIED" if growth_work else "MATURE_GROWTH_ADVISORY_VERIFIED" if mature else "QUALIFICATION_DRAFT_JOURNEY_VERIFIED") in result.stdout
 
 def test_qualification_draft_owner_journey(tmp_path):
     _run_isolated(tmp_path)
+
+def test_late_qualification_proof_blocks_stale_draft(tmp_path):
+    _run_isolated(tmp_path,late_proof=True)
+
+def test_late_qualification_proof_blocks_stale_draft_postgres(tmp_path):
+    import pytest
+    dsn=os.getenv("BAI_TEST_STAGE35_POSTGRES_DSN")
+    if not dsn:
+        pytest.skip("isolated stage35 PostgreSQL DSN not supplied")
+    _run_isolated(tmp_path,late_proof=True,dsn=dsn)
 
 def test_mature_growth_owner_journey(tmp_path):
     _run_isolated(tmp_path, mature=True)
@@ -165,6 +177,33 @@ def _run():
         assert all(rows[k]["observed_loss_rate"] is None for k in ("impression_to_click","click_to_bot_start","bot_start_to_lead","payment_to_repeat"))
         foreign_funnel=client.get(base+"/funnel-metrics",headers=foreign).json()["mature_funnel_loss"]
         assert all(row["previous_stage_count"] in {None,0} and not row["evidence_refs"] for row in foreign_funnel["stages"])
+        if os.environ.get("STAGE1105_LATE_QUALIFICATION_PROOF") == "1":
+            [proposal] = metrics.json()["buyer_qualification"]["experiment_proposals"]
+            payload = {**proposal["payload"],"draft_only":True}
+            # The order existed inside its 30-day observation horizon, but the
+            # authoritative PSP receipt only became known today. No backfill label.
+            with patch("time.time",return_value=(now-25*day)/1000):
+                lead=recent[1]
+                late_order=ctx["purchase"].prepare_purchase(**scope,lead_id=lead.lead_id,customer_id=lead.customer_id,
+                    program_id=ctx["published"]["id"],offer_id="verified",idempotency_key="late-capture")
+                opened=checkout.open_checkout(**scope,order_id=late_order.order_id)
+            proofs[opened.external_reference]=ProviderSettlementEvidence(provider_name="sandbox",merchant_id="merchant",external_reference=opened.external_reference,
+                order_id=late_order.order_id,invoice_id=late_order.invoice_id,**scope,currency=late_order.currency,amount_minor=late_order.amount_minor,status="succeeded",evidence_id="late-capture")
+            assert settlement.reconcile(**scope,order_id=late_order.order_id).provider_verified
+            status=client.get(base+"/orders/"+late_order.order_id,headers=headers).json()
+            assert status["strict_capture_verified"] and status["payment_proof_known_at_ms"] > lead.created_at_ms+30*day
+            before=list(provider_calls)
+            blocked=client.get(base+"/funnel-metrics",headers=headers).json()["buyer_qualification"]
+            assert not blocked["experiment_proposals"] and blocked["channels"][0]["unverified_money_leads"]==1
+            assert blocked["channels"][0]["historical_capture_rate"] is None
+            auth={**headers,"x-action-id":"qualification-stale-after-late-proof","x-idempotency-key":"qualification-stale-after-late-proof"}
+            assert client.post("/actions/execute",json={"action_type":"create_experiment@v1","payload":payload},headers=auth).status_code==409
+            assert client.get(base+"/qualification-experiments",headers=headers).json()["experiments"]==[]
+            assert not list(store.iter_events(tenant_id="tenant-a",event_type="experiment.state_changed@v1"))
+            assert not list(store.iter_events(tenant_id="tenant-a",event_type="experiment.assignment_recorded@v1"))
+            assert provider_calls==before
+            print("LATE_QUALIFICATION_PROOF_BLOCKED")
+            return
         if os.environ.get("STAGE35_MATURE_ADVISORY_PROOF") == "1":
             advice=metrics.json()["mature_qualification_advisory"]
             assert advice["saved_hypothesis_ids"]==[] and advice["actor_id"]==actor

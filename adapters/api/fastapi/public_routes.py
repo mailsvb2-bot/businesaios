@@ -299,7 +299,7 @@ def register_public_api_routes(
             from application.partner.registry import PartnerRegistry
 
             def qualification_guard(tenant, business, payload):
-                return qualification_draft_current(commercial_purchases, commercial_checkout, tenant, business, payload)
+                return qualification_draft_current(commercial_purchases, commercial_checkout, commercial_paid_access, tenant, business, payload)
 
             register_business_workspace_commercial_routes(
                 router=router, auth_bundle=auth_bundle,
