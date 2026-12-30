@@ -295,7 +295,7 @@ class CommercialProgramPurchaseService:
             order, link = None, None
         if order is not None:
             if (any(link.get(key) != val for key, val in requested.items())
-                    or link.get("currency") != currency or (offering and link.get("offer_fingerprint") != offer_fingerprint)):
+                    or link.get("currency") != currency or (offer_fingerprint is not None and link.get("offer_fingerprint") != offer_fingerprint)):
                 raise ValueError("commercial_idempotency_conflict")
         else:
             self._parties(**scope, **{product_key: product})
@@ -304,12 +304,12 @@ class CommercialProgramPurchaseService:
 
                 quote = priced_business_offering([p for _, p in flow_rows(self.events, tenant_id=tenant_id, business_id=business_id, event_type="business_admin@v1", strict=True)],
                     tenant_id=tenant_id, business_id=business_id, offering_id=product)
-                if quote["fingerprint"] != offer_fingerprint:
-                    raise ValueError("commercial_offering_quote_changed")
             else:
                 from dataclasses import asdict
 
                 quote = asdict(self.priced_offer(tenant_id=tenant_id, business_id=business_id, program_id=product, offer_id=requested["offer_id"], currency=currency))
+            if offer_fingerprint is not None and quote["fingerprint"] != offer_fingerprint:
+                raise ValueError("commercial_offering_quote_changed" if offering else "commercial_program_quote_changed")
             link = {"format": _REVISION_FORMAT if offering else _FORMAT, **requested, "invoice_id": invoice_id,
                     "catalog_id": quote["catalog_id"], "offer_fingerprint": quote["fingerprint"], "currency": quote["currency"], "amount_minor": quote["amount_minor"],
                     **({"offering_title": quote["title"], "direction_id": quote["direction_id"], "quote_revision": quote["quote_revision"]} if offering else {})}

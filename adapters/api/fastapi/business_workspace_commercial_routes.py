@@ -656,15 +656,15 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         body = await json_body(request)
         offering = "offering_id" in body
         required = {"lead_id", "customer_id", "idempotency_key", *( ("offering_id", "offer_fingerprint") if offering else ("program_id", "offer_id") )}
-        if (not required <= set(body) or set(body) - required - {"currency"}
+        if (not required <= set(body) or set(body) - required - {"currency", "offer_fingerprint"}
                 or not all(isinstance(x, str) for x in body.values())
                 or body.get("currency", "RUB") not in {"RUB", "XTR"}):
             raise HTTPException(status_code=422, detail="commercial_order_fields_invalid")
-        scope(request, current_owner=offering, order_bound=True)
-        if offering and event_store is None:
+        scope(request, current_owner="offer_fingerprint" in body, order_bound=True)
+        if "offer_fingerprint" in body and event_store is None:
             require_current_owner(principal, tenant, business)
         with _commercial_scope_errors("commercial_order_party_not_found", conflict=True):
-            guard = {"scope_check":lambda: scope(request, current_owner=True, order_bound=True)} if offering else {}
+            guard = {"scope_check":lambda: scope(request, current_owner=True, order_bound=True)} if "offer_fingerprint" in body else {}
             return asdict(purchases.prepare_purchase(tenant_id=tenant, business_id=business, **body, **guard))
 
     @router.get("/business-workspace/commercial/orders", tags=["business-workspace"])
@@ -802,10 +802,10 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_
     return {
         **story,
         "order_id": order_id, "status": order.lifecycle_status.value, "order_created_at_ms": order.created_at_ms,
-        **summary, "offer_id": link["offer_id"],
+        **summary, "offer_id": link["offer_id"], "offer_fingerprint": link["offer_fingerprint"],
         "lead_id": link["lead_id"], "customer_id": link["customer_id"],
         "program_id": link.get("program_id"),
-        **({"offering_id": link["offering_id"], "offering_title": link["offering_title"], "offer_fingerprint": link["offer_fingerprint"], "checkout_supported": False, "fulfilment_supported": False}
+        **({"offering_id": link["offering_id"], "offering_title": link["offering_title"], "checkout_supported": False, "fulfilment_supported": False}
            if order.order_kind == OFFERING_ORDER_KIND else {}),
         "provider_verified": verified, "strict_capture_verified": strict_capture, "payment_proof_observed_at_ms": observed_at_ms,
         "payment_proof_known_at_ms": strict_proof[2] if strict_proof and len(strict_proof) == 3 else None,

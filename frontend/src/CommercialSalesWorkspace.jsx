@@ -29,6 +29,8 @@ const STORY_STATES = {
   legacy_provenance_unknown: "Историческая оплата, режим кабинета не установлен"
 };
 const headersFor = (key) => ({ "X-API-Key": key });
+// An offer identifier can have several independent canonical currency quotes.
+const quoteChoiceKey=(offer,list)=>new Set(list.map(item=>item.offer_id)).size===list.length?offer.offer_id:JSON.stringify([offer.offer_id,offer.currency,offer.fingerprint]);
 const receiptIsOrder = (order) => Boolean(
   order && typeof order.order_id === "string" && order.order_id &&
   typeof order.invoice_id === "string" && order.invoice_id &&
@@ -825,9 +827,10 @@ export function CommercialSalesWorkspace({
       .then((result) => {
         if (!active) return;
         if (result?.program_id !== selectedProgram || !Array.isArray(result.offers) ||
-            result.offers.some((offer) => !offer.offer_id ||
+            result.offers.some((offer) => !offer.offer_id || offer.program_id!==selectedProgram ||
               !Number.isSafeInteger(offer.amount_minor) || offer.amount_minor <= 0 ||
-              !offer.currency || !offer.fingerprint)) {
+              !["RUB","XTR"].includes(offer.currency) || !/^[a-f0-9]{64}$/.test(offer.fingerprint)) ||
+            new Set(result.offers.map(offer=>JSON.stringify([offer.offer_id,offer.currency]))).size!==result.offers.length) {
           throw new Error("Каталог не подтвердил стоимость предложений");
         }
         setOffers(result.offers);
@@ -842,7 +845,7 @@ export function CommercialSalesWorkspace({
 
   const liveLead = leads.find((lead) =>
     lead.lead_id === selectedLead && lead.lifecycle_status === "active");
-  const quote = offers.find((item) => item.offer_id === selectedOffer);
+  const quote = offers.find((item) => quoteChoiceKey(item,offers) === selectedOffer);
   const existingOpenSale = Boolean(liveLead && quote && orders.some((order) =>
     order.lead_id === liveLead.lead_id &&
     order.customer_id === liveLead.customer_id &&
@@ -1185,8 +1188,8 @@ export function CommercialSalesWorkspace({
     event.preventDefault();
     if (!loaded || busy || !apiKey || !liveLead || !quote ||
         !selectedProgram || existingOpenSale) return;
-    const combination = [tenantId, businessId, liveLead.lead_id,
-      liveLead.customer_id, selectedProgram, quote.offer_id].join(":");
+    const combination = JSON.stringify([tenantId, businessId, liveLead.lead_id,
+      liveLead.customer_id, selectedProgram, quote.offer_id,quote.currency,quote.fingerprint]);
     if (pendingRequest.current?.combination !== combination) {
       pendingRequest.current = { combination, key: crypto.randomUUID() };
     }
@@ -1196,11 +1199,11 @@ export function CommercialSalesWorkspace({
     try {
       const response = await postJson(endpoint + "/orders", {
         lead_id: liveLead.lead_id, customer_id: liveLead.customer_id,
-        ...(quote.offering_id ? {offering_id: quote.offering_id, offer_fingerprint: quote.fingerprint} : {program_id: selectedProgram, offer_id: quote.offer_id}),
+        ...(quote.offering_id ? {offering_id: quote.offering_id, offer_fingerprint: quote.fingerprint} : {program_id: selectedProgram, offer_id: quote.offer_id, currency: quote.currency, offer_fingerprint: quote.fingerprint}),
         idempotency_key: pendingRequest.current.key,
       }, auth);
       if (!receiptIsOrder(response) || response.amount_minor !== quote.amount_minor ||
-          response.currency !== quote.currency || (quote.offering_id ? response.offering_id !== quote.offering_id || response.offer_fingerprint !== quote.fingerprint || response.program_id !== null || response.paid_minor !== 0 : response.program_id !== selectedProgram) ||
+          response.currency !== quote.currency || response.offer_fingerprint!==quote.fingerprint || (quote.offering_id ? response.offering_id !== quote.offering_id || response.offer_fingerprint !== quote.fingerprint || response.program_id !== null || response.paid_minor !== 0 : response.program_id !== selectedProgram) ||
           response.lead_id !== liveLead.lead_id ||
           response.customer_id !== liveLead.customer_id ||
           response.offer_id !== quote.offer_id) {
@@ -1210,7 +1213,7 @@ export function CommercialSalesWorkspace({
         encodeURIComponent(response.order_id), auth);
       if (!receiptIsOrder(persisted) || persisted.invoice_id !== response.invoice_id ||
           persisted.amount_minor !== response.amount_minor ||
-          persisted.currency !== response.currency || (quote.offering_id && (persisted.offering_id !== quote.offering_id || persisted.offer_fingerprint !== quote.fingerprint || persisted.program_id !== null || persisted.checkout_supported !== false || persisted.fulfilment_supported !== false))) {
+          persisted.currency !== response.currency || persisted.offer_fingerprint!==quote.fingerprint || persisted.lead_id!==liveLead.lead_id || persisted.customer_id!==liveLead.customer_id || persisted.offer_id!==quote.offer_id || (!quote.offering_id && persisted.program_id!==selectedProgram) || (quote.offering_id && (persisted.offering_id !== quote.offering_id || persisted.offer_fingerprint !== quote.fingerprint || persisted.program_id !== null || persisted.checkout_supported !== false || persisted.fulfilment_supported !== false))) {
         throw new Error("Запись счёта не подтверждена повторным чтением");
       }
       pendingRequest.current = null;
@@ -1567,7 +1570,7 @@ export function CommercialSalesWorkspace({
               }}>
               <option value="">{quoteBusy ? "Получаем цены…" : "Выберите предложение"}</option>
               {offers.map((offer) => (
-                <option key={offer.offer_id} value={offer.offer_id}>
+                <option key={quoteChoiceKey(offer,offers)} value={quoteChoiceKey(offer,offers)}>
                   {offer.offer_id} · {money(offer.amount_minor, offer.currency)}
                 </option>
               ))}

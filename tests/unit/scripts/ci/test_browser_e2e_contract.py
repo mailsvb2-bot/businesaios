@@ -40,7 +40,7 @@ COMMERCIAL_CASES = (
     ("mature_growth_review_completion", "owner does not repeat growth review actions omitted from bounded history", "rejected", "growth-completion"),
 )
 COMMERCIAL_SPEC = "commercial-sale-journey.spec.js"
-COMMERCIAL_SOURCE_SHA = "93541d9ef8ea9753fae618affb2f0fd690a46fc2fd747045aa805c6e3563001e"
+COMMERCIAL_SOURCE_SHA = "371d8ecaf53391d3e15b35d0922dc30ca4e5901cba36bc5fb995566271c7b791"
 DIRECTORY_TITLE = "platform directory search is scoped, audited and cleared on revocation"
 DIRECTORY_SPEC = "platform-directory-journey.spec.js"
 DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"

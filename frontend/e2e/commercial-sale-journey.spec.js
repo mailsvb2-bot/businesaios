@@ -89,7 +89,7 @@ async function exerciseSale(page, info, finalApproval, phase) {
   };
   const offer = {
     offer_id: "basic", catalog_id: "catalog-fixture", program_id: program.id,
-    amount_minor: 89000, currency: "RUB", fingerprint: "trusted-catalog-fingerprint"
+    amount_minor: 89000, currency: "RUB", fingerprint: "b".repeat(64)
   };
   const created = [];
   let completionMode="exact";
@@ -349,15 +349,17 @@ async function exerciseSale(page, info, finalApproval, phase) {
         return json(route, created[1]);
       }
       expect(Object.keys(body).sort()).toEqual(
-        ["customer_id", "idempotency_key", "lead_id", "offer_id", "program_id"].sort());
+        ["customer_id", "idempotency_key", "lead_id", "offer_id", "program_id", "currency", "offer_fingerprint"].sort());
       expect(body.lead_id).toBe(lead.lead_id);
       expect(body.customer_id).toBe(lead.customer_id);
       expect(body.program_id).toBe(program.id);
       expect(body.offer_id).toBe(offer.offer_id);
+      expect(body.currency).toBe(offer.currency);
+      expect(body.offer_fingerprint).toBe(offer.fingerprint);
       const order = {
         order_id: "order-fixture", invoice_id: "invoice-fixture",
         customer_id: lead.customer_id, lead_id: lead.lead_id,
-        program_id: program.id, offer_id: offer.offer_id,
+        program_id: program.id, offer_id: offer.offer_id, offer_fingerprint: offer.fingerprint,
         currency: offer.currency, amount_minor: offer.amount_minor,
         paid_minor: 0, invoice_status: "issued",
         status: "active", provider_verified: false
