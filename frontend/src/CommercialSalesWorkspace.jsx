@@ -680,9 +680,9 @@ export function CommercialSalesWorkspace({
       const serviceReady = serviceResponse?.tenant_id === tenantId && serviceResponse?.business_id === businessId && Array.isArray(serviceResponse.offerings);
       if (!Array.isArray(programResponse?.programs) && !serviceReady) throw new Error("Каталог предложений недоступен");
       setOfferingsUnavailable(!serviceReady);
-      setOfferings(serviceReady ? serviceResponse.offerings.filter(o => o?.id && o.quote?.offering_id === o.id &&
-        o.quote.offer_id === o.id && Number.isSafeInteger(o.quote.amount_minor) && o.quote.amount_minor > 0 &&
-        o.quote.currency === "RUB" && /^[a-f0-9]{64}$/.test(o.quote.fingerprint)) : []);
+      setOfferings(serviceReady ? serviceResponse.offerings.filter(o => typeof o?.id === "string" && o.id && typeof o.title === "string").map(o => ({...o,
+        quote: o.quote?.offering_id === o.id && o.quote.offer_id === o.id && Number.isSafeInteger(o.quote.amount_minor) && o.quote.amount_minor > 0 &&
+          o.quote.currency === "RUB" && /^[a-f0-9]{64}$/.test(o.quote.fingerprint) ? o.quote : null})) : []);
       setOrders(data.orders);
       setLeads(leadResponse.leads);
       setLeadWork(leadResponse.work && Array.isArray(leadResponse.work.stages) ? leadResponse.work : null);
@@ -741,7 +741,7 @@ export function CommercialSalesWorkspace({
     if (selectedProgram.startsWith("offering:")) {
       const owned = offerings.find(item => "offering:" + item.id === selectedProgram);
       setQuoteBusy(false);
-      if (owned) setOffers([owned.quote]);
+      if (owned?.quote) setOffers([owned.quote]);
       return () => { active = false; };
     }
     setQuoteBusy(true);
@@ -1070,7 +1070,7 @@ export function CommercialSalesWorkspace({
         idempotency_key: pendingRequest.current.key,
       }, auth);
       if (!receiptIsOrder(response) || response.amount_minor !== quote.amount_minor ||
-          response.currency !== quote.currency || (quote.offering_id ? response.offering_id !== quote.offering_id || response.program_id !== null || response.paid_minor !== 0 : response.program_id !== selectedProgram) ||
+          response.currency !== quote.currency || (quote.offering_id ? response.offering_id !== quote.offering_id || response.offer_fingerprint !== quote.fingerprint || response.program_id !== null || response.paid_minor !== 0 : response.program_id !== selectedProgram) ||
           response.lead_id !== liveLead.lead_id ||
           response.customer_id !== liveLead.customer_id ||
           response.offer_id !== quote.offer_id) {
@@ -1080,7 +1080,7 @@ export function CommercialSalesWorkspace({
         encodeURIComponent(response.order_id), auth);
       if (!receiptIsOrder(persisted) || persisted.invoice_id !== response.invoice_id ||
           persisted.amount_minor !== response.amount_minor ||
-          persisted.currency !== response.currency || (quote.offering_id && (persisted.offering_id !== quote.offering_id || persisted.program_id !== null || persisted.checkout_supported !== false || persisted.fulfilment_supported !== false))) {
+          persisted.currency !== response.currency || (quote.offering_id && (persisted.offering_id !== quote.offering_id || persisted.offer_fingerprint !== quote.fingerprint || persisted.program_id !== null || persisted.checkout_supported !== false || persisted.fulfilment_supported !== false))) {
         throw new Error("Запись счёта не подтверждена повторным чтением");
       }
       pendingRequest.current = null;
@@ -1413,7 +1413,7 @@ export function CommercialSalesWorkspace({
               pendingRequest.current = null;
             }}>
               <option value="">Выберите предложение</option>
-              {offerings.map(item => <option key={"offering:" + item.id} value={"offering:" + item.id}>{item.title}</option>)}
+              {offerings.map(item => <option key={"offering:" + item.id} value={"offering:" + item.id} disabled={!item.quote}>{item.title}{!item.quote ? (item.quote_unavailable_reason === "commercial_scope_offering_unavailable" ? " · направление недоступно" : " · цена не подтверждена") : ""}</option>)}
               {programs.map((program) => (
                 <option key={program.id} value={program.id}>{program.title}</option>
               ))}
@@ -1436,7 +1436,7 @@ export function CommercialSalesWorkspace({
           {quote ? <p>Цена в каталоге: <strong>{money(quote.amount_minor, quote.currency)}</strong></p> : null}
           {!leads.some((lead) => lead.lifecycle_status === "active") ?
             <p className="muted-text">Нет действующих обращений: сначала нужен настоящий входящий диалог.</p> : null}
-          {!programs.length && !offerings.length ?
+          {!programs.length && !offerings.some(o => o.quote) ?
             <p className="muted-text">Нет предложений с подтверждённой стоимостью.</p> : null}
           {offeringsUnavailable ? <p className="muted-text">Каталог товаров и услуг не подтверждён; подготовка таких заказов недоступна.</p> : null}
           {selectedProgram && !quoteBusy && !offers.length ?

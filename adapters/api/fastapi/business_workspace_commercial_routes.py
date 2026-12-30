@@ -805,7 +805,7 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_
         **summary, "offer_id": link["offer_id"],
         "lead_id": link["lead_id"], "customer_id": link["customer_id"],
         "program_id": link.get("program_id"),
-        **({"offering_id": link["offering_id"], "offering_title": link["offering_title"], "checkout_supported": False, "fulfilment_supported": False}
+        **({"offering_id": link["offering_id"], "offering_title": link["offering_title"], "offer_fingerprint": link["offer_fingerprint"], "checkout_supported": False, "fulfilment_supported": False}
            if order.order_kind == OFFERING_ORDER_KIND else {}),
         "provider_verified": verified, "strict_capture_verified": strict_capture, "payment_proof_observed_at_ms": observed_at_ms,
         "payment_proof_known_at_ms": strict_proof[2] if strict_proof and len(strict_proof) == 3 else None,

@@ -1,6 +1,7 @@
 """One business catalog/CRM/order/invoice path for any product or service, no payments."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -30,7 +31,7 @@ from application.lead.registry import LeadRegistry
 from application.organization.registry import OrganizationRegistry
 from billing.invoice_registry import InvoiceRegistry
 from billing.phase18_commercial_settlement import CommercialSettlementReconciler
-from contracts.order import OrderLifecycleStatus
+from contracts.order import Order, OrderLifecycleStatus
 from core.policies.telegram.router import handle
 from crm.customer_registry import CustomerRegistry
 from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
@@ -187,6 +188,27 @@ def test_signed_owner_offering_quote_order_invoice_and_customer_readback(tmp_pat
             assert client.post(base+"/orders",json=body,headers=owners["b"]).status_code==404
             assert client.post(base+"/orders",json={**body,"customer_id":other["customer_id"]},headers=owners["a"]).status_code==409
             assert client.post(base+"/orders",json={**body,"offer_fingerprint":qb["fingerprint"]},headers=owners["a"]).status_code==409
+            # The offer's direction is authoritative, not just its title and price.
+            assert native(store,"/direction_add Направление 1",business="a",actor="100")["ok"]
+            assert native(store, f"/offering_direction {qa['offering_id']} | 1",business="a",actor="100")["ok"]
+            rebound,_ = quote("a")
+            assert rebound["fingerprint"] != qa["fingerprint"], "scope change invalidates an old quote even with the same price"
+            assert client.post(base+"/orders",json=body,headers=owners["a"]).status_code==409
+            body["offer_fingerprint"]=rebound["fingerprint"]
+            assert native(store,"/direction_archive 1",business="a",actor="100")["ok"]
+            archived, rows = quote("a")
+            assert archived is None and next(x for x in rows if x["title"]=="Предложение A")["quote_unavailable_reason"]=="commercial_scope_offering_unavailable"
+            assert client.post(base+"/orders",json=body,headers=owners["a"]).status_code==409
+            assert native(store,"/direction_restore 1",business="a",actor="100")["ok"]
+            restored,_ = quote("a")
+            assert restored["amount_minor"]==qa["amount_minor"] and restored["fingerprint"] not in {qa["fingerprint"], rebound["fingerprint"]}
+            assert client.post(base+"/orders",json=body,headers=owners["a"]).status_code==409
+            body["offer_fingerprint"]=restored["fingerprint"]
+            # Price ABA is not a new approval of a previously rendered quote.
+            assert native(store,"/price Предложение A | 1600 RUB",business="a",actor="100")["ok"]
+            assert native(store,"/price Предложение A | 1500 RUB",business="a",actor="100")["ok"]
+            assert quote("a")[0]["fingerprint"] != restored["fingerprint"]
+            assert client.post(base+"/orders",json=body,headers=owners["a"]).status_code==409
             assert native(store,"/price Предложение A | 1700 RUB",business="a",actor="100")["ok"]
             assert client.post(base+"/orders",json=body,headers=owners["a"]).status_code==409
             assert not purchases.orders.list_for_business(tenant_id=tenant,business_id="a")
@@ -316,7 +338,7 @@ def test_signed_owner_offering_quote_order_invoice_and_customer_readback(tmp_pat
         for saved in interrupted.values():
             coords=dict(tenant_id=tenant,business_id="a",order_id=saved["order_id"])
             owned, link=read_commercial_order(purchases.orders,**coords)
-            for changed in ({**link,"amount_minor":1},{**link,"invoice_id":"other-invoice"}):
+            for changed in ({**link,"amount_minor":1},{**link,"invoice_id":"other-invoice"},{**link,"direction_id":"different"},{**link,"quote_revision":"f"*64}):
                 corrupt=SimpleNamespace(get_canonical_order=lambda *a,**kw:owned,get_order_specialization=lambda **kw:changed)
                 with pytest.raises(RuntimeError,match="commercial_offering_original_quote_invalid"):
                     read_commercial_order(corrupt,**coords)
@@ -326,7 +348,23 @@ def test_signed_owner_offering_quote_order_invoice_and_customer_readback(tmp_pat
             rec=client.get(base+"/reconciliation",headers=owners["a"]).json()
             assert rec["clean"] and rec["incomplete_order_ids"]==[]
             assert client.get(base+"/funnel-metrics",headers=owners["a"]).json()["externally_verified_order_count"]==0
+            # A committed v1 invoice/order is historical evidence, not a new
+            # quote. Preserve its immutable amount and idempotent retry.
+            legacy_id, legacy_invoice = purchases._ids(tenant,"a","legacy-offering-order")
+            original_order, old_link = read_commercial_order(purchases.orders,tenant_id=tenant,business_id="a",order_id=order["order_id"])
+            legacy_link = {k:v for k,v in old_link.items() if k not in {"quote_revision","direction_id"}}
+            legacy_link.update(format="commercial_offering_v1", invoice_id=legacy_invoice)
+            old_quote = {**{k:legacy_link[k] for k in ("offering_id","offer_id","catalog_id","amount_minor","currency")},
+                         "title":legacy_link["offering_title"],"tenant_id":tenant,"business_id":"a"}
+            legacy_link["offer_fingerprint"] = hashlib.sha256(json.dumps(old_quote,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+            legacy_order = purchases.orders.create_order(Order(order_id=legacy_id,tenant_id=tenant,business_id="a",order_kind=OFFERING_ORDER_KIND,
+                state_key="awaiting_payment",created_at_ms=original_order.created_at_ms,updated_at_ms=original_order.updated_at_ms),specialization=legacy_link)
+            purchases._ensure_invoice(legacy_order,legacy_link)
+            legacy_body = {**body,"idempotency_key":"legacy-offering-order","offer_fingerprint":legacy_link["offer_fingerprint"]}
+            assert client.post(base+"/orders",json=legacy_body,headers=owners["a"]).json()["order_id"]==legacy_id
+            assert client.get(base+"/orders/"+legacy_id,headers=owners["a"]).json()["amount_minor"]==170000
+            assert client.post(base+"/orders",json={**legacy_body,"idempotency_key":"uncommitted-old-quote"},headers=owners["a"]).status_code==409
 
             purchases.leads.archive(tenant_id=tenant,business_id="a",lead_id=other["lead_id"],idempotency_key="stale-recovery-lead")
             assert client.post(base+"/orders/"+interrupted["create"]["order_id"]+"/recover-invoice",json={},headers=owners["a"]).status_code==409
-            assert len(purchases.invoices.list_for_business(tenant_id=tenant,business_id="a"))==3
+            assert len(purchases.invoices.list_for_business(tenant_id=tenant,business_id="a"))==4
