@@ -84,12 +84,11 @@ class ProviderAdminRouteHandlers:
         )
         selected = str(customer_id or '').strip()
         rows = [] if registry is None else [
-            {**asdict(customer), 'status': customer.status.value, 'identities': [
+            {**asdict(record.customer), 'status': record.customer.status.value, 'identities': [
                 {**asdict(identity), 'status': identity.status.value}
-                for identity in registry.get_customer(tenant_id=tenant_id, business_id=business_id, customer_id=customer.customer_id).identities
-                if identity.status.value == 'active'
+                for identity in record.identities if identity.status.value == 'active'
             ]}
-            for customer in registry.list_customers(tenant_id=tenant_id, business_id=business_id)
+            for record in registry.list_customer_records(tenant_id=tenant_id, business_id=business_id)
         ]
         rows.sort(key=lambda row: (-int(row.get('updated_at_ms') or 0), str(row.get('customer_id') or '')))
         result = {'tenant_id': tenant_id, 'business_id': business_id, 'customers': rows, 'count': len(rows)}

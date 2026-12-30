@@ -232,8 +232,8 @@ class CustomerRegistry:
             assert_match(existing)
         self._claims.mark_completed(key=key, owner_id=owner_id, result_ref=fact_id)
 
-    def _project(self, *, tenant_id: str, business_id: str, customer_id: str) -> CustomerRecord:
-        facts = [row for row in self._facts(tenant_id=tenant_id, business_id=business_id) if row["entity_id"] == customer_id]
+    def _project(self, *, tenant_id: str, business_id: str, customer_id: str, facts: list[dict[str, Any]] | None = None) -> CustomerRecord:
+        facts = [row for row in (self._facts(tenant_id=tenant_id, business_id=business_id) if facts is None else facts) if row["entity_id"] == customer_id]
         created = next((row for row in facts if row["fact_type"] == _CUSTOMER_CREATED), None)
         if created is None:
             raise CustomerNotFound("customer was not found in the active business")
@@ -341,19 +341,16 @@ class CustomerRegistry:
             tenant_id=str(tenant_id).strip(), business_id=str(business_id).strip(), customer_id=str(customer_id).strip(),
         )
 
+    def list_customer_records(self, *, tenant_id: str, business_id: str, include_archived: bool = False) -> tuple[CustomerRecord, ...]:
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for row in self._facts(tenant_id=tenant_id, business_id=business_id):
+            groups.setdefault(row["entity_id"], []).append(row)
+        records = (self._project(tenant_id=tenant_id, business_id=business_id, customer_id=cid, facts=rows)
+                   for cid, rows in sorted(groups.items()) if any(row["fact_type"] == _CUSTOMER_CREATED for row in rows))
+        return tuple(record for record in records if include_archived or record.customer.status is CustomerStatus.ACTIVE)
+
     def list_customers(self, *, tenant_id: str, business_id: str, include_archived: bool = False) -> tuple[Customer, ...]:
-        ids = sorted({
-            row["entity_id"] for row in self._facts(tenant_id=tenant_id, business_id=business_id)
-            if row["fact_type"] == _CUSTOMER_CREATED
-        })
-        records = tuple(
-            self._project(tenant_id=tenant_id, business_id=business_id, customer_id=customer_id)
-            for customer_id in ids
-        )
-        return tuple(
-            record.customer for record in records
-            if include_archived or record.customer.status is CustomerStatus.ACTIVE
-        )
+        return tuple(record.customer for record in self.list_customer_records(tenant_id=tenant_id, business_id=business_id, include_archived=include_archived))
 
     def find_by_identity(self, *, tenant_id: str, business_id: str, channel: str, external_subject: str) -> CustomerRecord:
         tenant_id, business_id = str(tenant_id).strip(), str(business_id).strip()

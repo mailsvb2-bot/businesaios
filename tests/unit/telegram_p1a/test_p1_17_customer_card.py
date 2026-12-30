@@ -46,11 +46,8 @@ def test_web_customer_sales_is_identity_bound_and_flagged(flow, monkeypatch):
     run(op="inbound", arg="Добрый день", reply="ok", user_id="stranger", business_id="b2")
 
     class Registry:
-        def list_customers(self, *, tenant_id, business_id):
-            return [SimpleNamespace(customer_id="c-1", status=SimpleNamespace(value="active"))]
-
-        def get_customer(self, *, tenant_id, business_id, customer_id):
-            return SimpleNamespace(identities=[])
+        def list_customer_records(self, *, tenant_id, business_id):
+            return [SimpleNamespace(customer=SimpleNamespace(customer_id="c-1", status=SimpleNamespace(value="active")), identities=[])]
 
     class Projector:
         def __init__(self, store):
