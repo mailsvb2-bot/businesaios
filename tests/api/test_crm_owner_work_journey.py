@@ -5,12 +5,26 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
 
-@pytest.mark.parametrize("scenario", ["assignment", "owner_note", "next_action"])
+@pytest.mark.parametrize("scenario", ["assignment", "owner_note", "next_action", "note_history"])
 def test_crm_owner_work_journey(tmp_path, scenario):
+    _run_proof_subprocess(tmp_path, scenario)
+
+
+def test_crm_note_history_postgres(tmp_path):
+    dsn=os.getenv("BAI_TEST_STAGE37_POSTGRES_DSN")
+    if not dsn:
+        pytest.skip("isolated stage37 PostgreSQL DSN not supplied")
+    scope=urlparse(dsn)
+    assert (scope.hostname,scope.username,scope.path)==("127.0.0.1","bai_stage37","/bai_stage37_proof")
+    _run_proof_subprocess(tmp_path,"note_history",dsn)
+
+
+def _run_proof_subprocess(tmp_path, scenario, dsn=None):
     from tests.api.test_authenticated_runtime_effect_journey import _clean_test_environment
     env = {**_clean_test_environment(), "APP_ENV":"dev","ENV":"dev","RUN_MODE":"demo","STORAGE_BACKEND":"sqlite",
         "DATA_DIR":str(tmp_path),"BUSINESAIOS_DATA_DIR":str(tmp_path),"BUSINESAIOS_HOME":str(tmp_path/"home"),
@@ -19,13 +33,15 @@ def test_crm_owner_work_journey(tmp_path, scenario):
         "BUSINESAIOS_API_IDEMPOTENCY_PATH":str(tmp_path/"api-idem.db"),"BUSINESAIOS_API_KEY_STORE_PATH":str(tmp_path/"keys.json"),
         "BUSINESAIOS_TENANT_REGISTRY_PATH":str(tmp_path/"tenants.json"),"BAI_LEAD_WORK_ENABLED":"1","BAI_BUSINESS_ROLE_BINDINGS_ENABLED":"1","BAI_BUSINESS_TIMEZONE_CANONICAL_ENABLED":"1",
         "PYTHONPATH":str(Path(__file__).resolve().parents[2])}
+    if dsn:
+        env.update(STORAGE_BACKEND="postgres",POSTGRES_DSN=dsn,BUSINESAIOS_ENABLE_POSTGRES_EVENT_STORE="1")
     result = subprocess.run([sys.executable,__file__,scenario],env=env,capture_output=True,text=True,timeout=240)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"CRM_OWNER_WORK_VERIFIED:{scenario}" in result.stdout
 
 
-def _run(scenario="assignment"):
-    from fastapi.testclient import TestClient
+def build_crm_fixture():
+    from types import SimpleNamespace
 
     from application.lead.registry import LeadRegistry
     from application.organization.registry import OrganizationRegistry
@@ -75,6 +91,24 @@ def _run(scenario="assignment"):
             "payload":{"business_id":bid,"target_user_id":uid,"role":"operator","enabled":True}})
     store.append_event({"tenant_id":tenant,"event_type":"admin_role_set","user_id":"admin","timestamp_ms":int(time.time()*1000),
         "payload":{"business_id":business,"target_user_id":"revoked-staff","role":"operator","enabled":False}})
+    return SimpleNamespace(**locals())
+
+
+def seed_note_history(f):
+    for i in range(25):
+        f.leads.record_work(**f.scope,lead_id=f.lead.lead_id,actor_id=f.actor,idempotency_key="history-"+str(i),note=f"Owner observation {i:02d}")
+    f.leads.record_work(**f.scope,lead_id=f.lead.lead_id,actor_id=f.actor,idempotency_key="historical-private",note="fixture@example.invalid")
+    f.leads.record_work(tenant_id=f.tenant,business_id="foreign",lead_id="lead-other",actor_id=f.actor,idempotency_key="foreign-note",note="Foreign fixture observation")
+    f.leads.record_work(**f.scope,lead_id="lead-unknown",actor_id=f.actor,idempotency_key="archived-note",note="Archived historical observation")
+    f.leads.archive(**f.scope,lead_id="lead-unknown",idempotency_key="fixture-archive")
+
+
+def _run(scenario="assignment"):
+    from fastapi.testclient import TestClient
+    f = build_crm_fixture()
+    surface,store,scope,actor,lead,leads,org,business,tenant,owner,foreign,other_actor,other_owner,service,role=(f.surface,f.store,f.scope,f.actor,f.lead,f.leads,f.org,f.business,f.tenant,f.owner,f.foreign,f.other_actor,f.other_owner,f.service,f.role)
+    if scenario == "note_history":
+        seed_note_history(f)
     with TestClient(surface.http_app,base_url="https://testserver") as client:
         url="/business-workspace/commercial/leads"
         def report(headers=owner):
@@ -94,6 +128,40 @@ def _run(scenario="assignment"):
             assert r.status_code==200 and r.json()["status"]=="verified",r.text
             assert client.post("/actions/execute",json=body,headers=auth).json()==r.json()
             return r.json()
+        if scenario == "note_history":
+            revision = lead_row()["updated_at_ms"]
+            assert len(lead_row()["notes"]) == 5
+            assert all(n["text"] != "Owner observation 00" for n in lead_row()["notes"])
+
+            def query(page, rev=revision, lid=lead.lead_id):
+                return {"notes_for": lid, "notes_page": page, "notes_revision": rev}
+
+            def page(n, **params):
+                return client.get(url, params=query(n, **params), headers=owner)
+
+            p0 = page(0)
+            assert p0.status_code == 200, p0.text
+            first = p0.json()
+            assert first["lead_id"] == lead.lead_id and first["note_revision"] == revision and first["more"] is True and len(first["notes"]) == 20
+            assert first["notes"][0]["text"] == "<redacted>" and "fixture@example.invalid" not in p0.text
+            p1 = page(1)
+            assert p1.status_code == 200, p1.text
+            second = p1.json()
+            assert second["more"] is False and len(second["notes"]) == 6 and second["notes"][-1]["text"] == "Owner observation 00"
+            assert client.get(url, params=query(1), headers=foreign).status_code == 404
+            assert client.get(url, params=query(0), headers=service).status_code == 403
+            archived = f.leads.get(**scope, lead_id="lead-unknown")
+            ar = page(0, rev=archived.updated_at_ms, lid="lead-unknown")
+            assert ar.status_code == 200, ar.text
+            assert ar.json()["notes"][0]["text"] == "Archived historical observation"
+            f.leads.record_work(**scope, lead_id=f.lead.lead_id, actor_id=f.actor, idempotency_key="concurrent-note", note="New current observation")
+            assert page(1).status_code == 409
+            fresh = page(0, rev=lead_row()["updated_at_ms"])
+            assert fresh.json()["notes"][0]["text"] == "New current observation"
+            role(business, False)
+            assert page(0).status_code == 403
+            print("CRM_OWNER_WORK_VERIFIED:note_history")
+            return
         if scenario=="next_action":
             # Current user-local action: canonical business timezone, no external operation, stale and service-key denial.
             from datetime import UTC, datetime

@@ -89,12 +89,20 @@ class LeadProjector:
                 )
         return lead, loss if lead.status == "lost" else None, (creation, tuple(qualified))
 
-    def notes(self, *, tenant_id: str, business_id: str, lead_id: str, limit: int = 20) -> list[dict[str, object]]:
-        """D1: owner/staff notes recorded on lead.updated facts (newest first)."""
+    def notes(self, *, tenant_id: str, business_id: str, lead_id: str, limit: int = 20, offset: int = 0, expected_updated_at_ms: int | None = None) -> list[dict[str, object]]:
+        """Owner/staff notes newest first; optional revision is validated against the same fact snapshot.
+        Legacy preview callers may omit the revision."""
+        facts = self._facts(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
+        if expected_updated_at_ms is not None:
+            lead = self._project(facts, tenant_id, business_id, lead_id)[0]
+            if not (lead.customer_id and lead.conversation_id and lead.channel):
+                raise LeadNotFound("commercial_lead_not_found")
+            if lead.updated_at_ms != expected_updated_at_ms:
+                raise ValueError("commercial_lead_notes_revision_changed")
         rows = [{"text": str(row["payload"]["note"]), "at_ms": int(row["event_time_ms"]), "by": row["payload"].get("note_by")}
-                for row in self._facts(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
+                for row in facts
                 if row["fact_type"] == LEAD_UPDATED and row["payload"].get("note")]
-        return rows[::-1][: max(1, int(limit))]
+        return rows[::-1][max(0, offset):max(0, offset) + max(1, int(limit))]
 
     def list_for_business(self, *, tenant_id: str, business_id: str) -> tuple[Lead, ...]:
         return tuple(lead for lead, _ in self.list_with_loss_stage(tenant_id=tenant_id, business_id=business_id))

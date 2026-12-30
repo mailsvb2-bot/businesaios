@@ -522,11 +522,41 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, onUncer
         <button type="button" className="ghost" disabled={!lead.next_contact_at_ms || !work.business_timezone || readbackBlocked} onClick={()=>void run("crm_next",{local_start:null,timezone:work.business_timezone,next_contact_action:null})}>Снять план</button>
         <small>Это локальный план владельца. Сообщение не отправляется автоматически.</small>
       </form>}
-      {(lead.notes || []).length ? <ul>{lead.notes.map((n, i) => <li key={i}><small>{new Date(n.at_ms).toLocaleString("ru-RU")} · {n.by || "—"}:</small> {n.text}</li>)}</ul> : null}
       </> : null}
       {status ? <p role="status">{status}</p> : null}
     </div>
   );
+}
+
+function LeadNotesHistory({lead, work, endpoint, auth, getJson, disabled, onRefresh}) {
+  const [view,setView]=useState(null), [error,setError]=useState(""), [busy,setBusy]=useState(false);
+  const mounted=useRef(true), inflight=useRef(false);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+  const read=async(page)=>{
+    if(disabled||inflight.current)return;
+    inflight.current=true;setBusy(true);setError("");
+    try{
+      const query=new URLSearchParams({notes_for:lead.lead_id,notes_page:String(page),notes_revision:String(lead.updated_at_ms)});
+      const row=await getJson(endpoint+"/leads?"+query,auth);
+      if(!mounted.current)return;
+      if(row?.tenant_id!==work.tenant_id||row.business_id!==work.business_id||row.lead_id!==lead.lead_id||row.note_revision!==lead.updated_at_ms||row.page!==page||
+        typeof row.more!=="boolean"||!Array.isArray(row.notes)||row.notes.length>20||(row.more&&row.notes.length!==20)||
+        row.notes.some(n=>typeof n?.text!=="string"||!Number.isSafeInteger(n.at_ms)||n.at_ms<0||!(n.by===null||typeof n.by==="string")))throw Error("Сервер не подтвердил страницу истории");
+      setView(row);
+    }catch(reason){if(mounted.current){setView(null);setError("История не подтверждена. Обновите карточку перед чтением: "+(reason?.message||"ошибка сервера"));}}
+    finally{inflight.current=false;if(mounted.current)setBusy(false);}
+  };
+  const rows=error?[]:view?.notes||lead.notes||[];
+  return <section className="recovery-box" aria-label="История заметок обращения">
+    <h4>История заметок обращения</h4>
+    {!view&&!error&&<p>Последние пять записей. Полная история доступна отдельно, в том числе у закрытых обращений.</p>}
+    {rows.length>0?<ul>{rows.map((n,i)=><li key={i}><small>{new Date(n.at_ms).toLocaleString("ru-RU")} · {n.by||"—"}:</small> {n.text}</li>)}</ul>:!error?<p>Нет заметок на этой странице.</p>:null}
+    {error?<><p role="alert">{error}</p><button type="button" className="ghost" disabled={disabled||busy} onClick={onRefresh}>Обновить карточку</button></>:view?<>
+      <p>Страница {view.page+1}{view.more?" · есть более ранние записи":" · конец истории"}.</p>
+      <button type="button" className="ghost" disabled={disabled||busy||view.page===0} onClick={()=>void read(view.page-1)}>Назад</button>
+      <button type="button" className="ghost" disabled={disabled||busy||!view.more} onClick={()=>void read(view.page+1)}>Далее</button>
+    </>:<button type="button" className="ghost" disabled={disabled||busy} onClick={()=>void read(0)}>Показать всю историю</button>}
+  </section>;
 }
 
 const ORDER_COST_LABELS = {acquisition:"Привлечение клиента",fulfilment:"Исполнение заказа",psp_fee:"Комиссия оплаты",tax:"Налоги по заказу",overhead:"Распределённые общие расходы",other:"Другие расходы"};
@@ -1613,6 +1643,7 @@ export function CommercialSalesWorkspace({
                   onUncertain={() => { setNotice("Результат команды не подтверждён. Сверяем текущую карточку с сервером; повторно команду не отправляли. После чтения откройте обращение снова."); setGrowthSelection(null); setFocusedLead(""); setLeadContextError(""); void refresh(); }}
                   findFollowupApproval={findFollowupApproval} />
               ) : null}
+              {focusedLead===lead.lead_id && leadWork?.tenant_id===tenantId && leadWork.business_id===businessId && leadWork.ops?.includes("crm_take") && <LeadNotesHistory key={[tenantId,businessId,leadWork.actor_id,lead.lead_id,lead.updated_at_ms].join(":")} lead={lead} work={leadWork} endpoint={endpoint} auth={auth} getJson={getJson} disabled={!loaded||busy} onRefresh={()=>void refresh()}/>}
               {focusedLead === lead.lead_id && leadContextError ? (
                 <div className="error-box inline-error" role="alert">{leadContextError}</div>
               ) : null}

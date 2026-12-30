@@ -277,32 +277,33 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                                 "actor_id": str(getattr(principal, "actor_id", "") or getattr(principal, "subject", "") or "")}}
 
     @router.get("/business-workspace/commercial/leads", tags=["business-workspace"])
-    async def list_commercial_leads(request: Request):
-
+    async def list_commercial_leads(request: Request, notes_for: str | None = Query(None, min_length=1, max_length=200), notes_page: int = Query(0, ge=0, le=10000), notes_revision: int | None = Query(None, ge=0)):
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
-        leads = purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
         work = env_bool("BAI_LEAD_WORK_ENABLED", False) and principal.actor_id == principal.subject and principal.metadata.get("principal_kind") == "user"  # D1, default OFF
         if work:
             require_current_owner(principal, tenant, business)
         notes = getattr(purchases.leads, "notes", None) if work else None
         from security.payload_redaction import PayloadRedactor
         redactor = PayloadRedactor()
-        def safe_notes(lead):
-            return [{**note,"text":redactor.redact(note["text"])} for note in notes(tenant_id=tenant, business_id=business, lead_id=lead.lead_id, limit=5)] if callable(notes) else []
+        def safe_notes(lead_id, **kwargs):
+            return [{**note,"text":redactor.redact(note["text"])} for note in notes(tenant_id=tenant, business_id=business, lead_id=lead_id, **kwargs)] if callable(notes) else []
+        if notes_for is not None:
+            if not work or not callable(notes):
+                raise HTTPException(403, "commercial_lead_notes_owner_required")
+            if notes_revision is None:
+                raise HTTPException(422, "commercial_lead_notes_revision_required")
+            with _commercial_scope_errors("commercial_lead_not_found", conflict=True):
+                rows = safe_notes(notes_for, limit=21, offset=notes_page*20, expected_updated_at_ms=notes_revision)
+                require_current_owner(principal, tenant, business)
+                return {"tenant_id":tenant,"business_id":business,"lead_id":notes_for,"note_revision":notes_revision,"page":notes_page,"notes":rows[:20],"more":len(rows)>20}
         payload = {"leads": [
             {
-                "lead_id": lead.lead_id,
-                "customer_id": lead.customer_id,
-                "conversation_id": lead.conversation_id,
-                "channel": lead.channel,
-                "source": lead.source,
-                "sales_stage": lead.status,
-                "lifecycle_status": lead.lifecycle_status.value,
-                "updated_at_ms": lead.updated_at_ms,
+                **{field: getattr(lead, field) for field in ("lead_id", "customer_id", "conversation_id", "channel", "source", "updated_at_ms")},
+                "sales_stage": lead.status, "lifecycle_status": lead.lifecycle_status.value,
                 **({"assignee": lead.assignee, "next_contact_at_ms": lead.next_contact_at_ms, "next_contact_action": lead.next_contact_action,
-                    "notes": safe_notes(lead)} if work else {}),
+                    "notes": safe_notes(lead.lead_id, limit=5)} if work else {}),
             }
-            for lead in leads
+            for lead in purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
             if lead.customer_id and lead.conversation_id and lead.channel
         ]}
         can_followup = provider_handlers is not None and "provider_control_plane" in tuple(getattr(principal, "scopes", ()) or ())
@@ -575,10 +576,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     @router.post("/business-workspace/commercial/leads/{lead_id}/engagement-review", tags=["business-workspace"])
     async def review_sales_engagement(lead_id: str, request: Request):
-        """Owner sees safe follow-up eligibility or canonical handoff signal.
-
-        The read-only review does not send to a customer or persist approvals.
-        """
+        """Read-only safe follow-up/handoff review; never send or persist approvals."""
         tenant, business = scope(request, current_owner=True)
         if context_reader is None:
             raise HTTPException(status_code=503, detail="commercial_context_owner_not_configured")
