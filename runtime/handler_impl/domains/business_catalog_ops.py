@@ -237,16 +237,13 @@ def _retention(done, st, op, arg, now, *, tenant_id, event_store, business_id=No
     )
 
 
-def _slot_with_offering(bk, arg, now, *, tenant_id, event_store, tz, business_id=None):
+def _slot_with_offering(bk, arg, now, *, tenant_id, event_store, tz, facts, business_id=None):
     """/add_slot in the business timezone (business_timezone()); ``#N`` binds the slot to catalog offering N."""
 
     c = cg.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=business_id))
     change = bk.parse_slot(arg, now_ms=now, tz=tz)
     title, offering_id = cg.resolve_slot_title(c, change["title"])
-    if offering_id:
-        change = {**change, "title": title, "offering_id": offering_id}
-        change["slot_id"] = bk.stable_id("slot", change["starts_at_ms"], title)
-    return change
+    return bk.bind_catalog_slot(change, title, offering_id, facts) if offering_id else change
 
 def _sales_inbound(done, body, env, *, tenant_id, event_store, effects):
     """Customer free text -> one lead_inbound fact (sales_intelligence); reply is the policy's text."""

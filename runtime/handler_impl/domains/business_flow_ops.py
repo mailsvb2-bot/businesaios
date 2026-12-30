@@ -173,8 +173,9 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     markup = menu if op in {"book", "cancel", "home", "home_owner"} else None
     try:
         if op == "add_slot":
-            change = catalog_ops._slot_with_offering(bk, arg, now, tenant_id=tenant_id, event_store=event_store, tz=tz,
-                                                     business_id=str(body.get("business_id") or "") or None)
+            change = catalog_ops._slot_with_offering(bk, arg, now, tenant_id=tenant_id, event_store=event_store, tz=tz, facts=facts, business_id=body.get("business_id") or None)
+            if change.get("offering_id") and change["slot_id"] in slots:
+                return done("Это время уже добавлено.")
             text = f"📅 Слот открыт: {bk.fmt(bk.replay([change])[change['slot_id']], tz)}"
         elif op == "book":
             change = bk.book(slots, chosen, customer_id=customer_id, now_ms=now)

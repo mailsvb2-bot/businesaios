@@ -12,7 +12,7 @@ from application.business_flows import bookings, catalog, owner_booking_journey
 from application.business_flows.projection import flow_rows
 from application.organization.registry import OrganizationRegistry
 from reliability.idempotency_store import InMemoryIdempotencyStore
-from runtime.handler_impl.domains.business_flow_ops import handle_business_ops_summary
+from runtime.handler_impl.domains.business_flow_ops import handle_bookings, handle_business_ops_summary
 from runtime.messaging import CHANNEL_SPECS
 from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
 
@@ -65,11 +65,11 @@ def test_owner_booking_catalog_selection_and_confirmed_slot(backend, tmp_path, m
                 track(event_type=kw["track_event_type"], payload=kw["track_payload"], user_id=kw["user_id"])
             return {"ok": True, "router_evidence": {"source": kw.get("channel", "telegram"), "message_id": len(sent)}}
         effects = SimpleNamespace(send_message=send, track_event=track)
-        def screen(callback, channel="telegram", bid="own"):
+        def screen(callback, channel="telegram", bid="own", *, op="cockpit", handler=handle_business_ops_summary):
             env = SimpleNamespace(decision=SimpleNamespace(decision_id=uuid4().hex, correlation_id=uuid4().hex))
-            result = handle_business_ops_summary({"tenant_id": tenant, "business_id": bid, "user_id": actor,
+            result = handler({"tenant_id": tenant, "business_id": bid, "user_id": actor,
                 "channel": channel, "provider_account_id": "isolated-" + channel, "conversation_ref": actor,
-                "op": "cockpit", "arg": callback}, effects, env, event_store=store, now_ms=NOW)
+                "op": op, "arg": callback}, effects, env, event_store=store, now_ms=NOW)
             msg = sent[-1]
             return result, msg["text"], [b for row in (msg.get("reply_markup") or {}).get("inline_keyboard", []) for b in row]
         def callbacks(buttons):
@@ -120,3 +120,45 @@ def test_owner_booking_catalog_selection_and_confirmed_slot(backend, tmp_path, m
         assert "неактуальна" in screen(old)[1]
         assert "Не получилось" in screen(f"cpm:bk-new:{ref}-202701221030:60")[1]
         assert len(facts("own", "bookings@v1")) == 16
+        # Same title/time is not identity: different product formats must remain selectable.
+        first = catalog.create_offering(catalog.replay(facts("own", "business_admin@v1")), "individual | Same service")
+        append("own", first)
+        second = catalog.create_offering(catalog.replay(facts("own", "business_admin@v1")), "group | Same service")
+        append("own", second)
+        old_slot = bookings.parse_slot("2027-01-23 10:30 60 Same service", now_ms=NOW)
+        append("own", {**old_slot, "offering_id": first["offering_id"], "user_id": actor}, "bookings@v1")
+        # Existing title-derived IDs remain stable, including old recorded bookings.
+        for item, expected_text in ((first, "уже добавлено"), (second, "Свободное время добавлено")):
+            ref = bookings.stable_id("bo", (tenant, "own", "Europe/Moscow", item["offering_id"], "Same service"))
+            action = f"cpm:bk-new:{ref}-202701231030:60"
+            assert expected_text in screen(action)[1]
+            assert "уже добавлено" in screen(action)[1]
+        rows = facts("own", "bookings@v1")
+        views = [owner_booking_journey.booking_slot_view(slot, rows) for slot in bookings.replay(rows).values() if slot.title == "Same service"]
+        assert len(views) == 2 and {v["offering_id"] for v in views} == {first["offering_id"], second["offering_id"]}
+        assert next(v["id"] for v in views if v["offering_id"] == first["offering_id"]) == old_slot["slot_id"]
+        # Owner controls show distinguishable selections, including exact identity.
+        _, _, buttons = screen("cpm:bk-open")
+        same = [b for b in buttons if "Same service" in b["text"]]
+        assert len(same) == 2 and len({b["text"] for b in same}) == 2
+        for item in (first, second):
+            assert any(item["offering_id"] in b["text"] for b in same)
+        # Text owner route and cockpit share the same identity and don't append on retry.
+        for item in (first, second):
+            command = f"2027-01-24 10:30 60 #{item['offering_id']}"
+            assert "Слот открыт" in screen(command, op="add_slot", handler=handle_bookings)[1]
+            count = len(facts("own", "bookings@v1"))
+            assert "уже добавлено" in screen(command, op="add_slot", handler=handle_bookings)[1]
+            ref = bookings.stable_id("bo", (tenant, "own", "Europe/Moscow", item["offering_id"], "Same service"))
+            assert "уже добавлено" in screen(f"cpm:bk-new:{ref}-202701241030:60")[1]
+            assert len(facts("own", "bookings@v1")) == count
+        append("own", catalog.rename_offering(catalog.replay(facts("own", "business_admin@v1")), f"{first['offering_id']} | Same renamed"))
+        count = len(facts("own", "bookings@v1"))
+        renamed = bookings.stable_id("bo", (tenant, "own", "Europe/Moscow", first["offering_id"], "Same renamed"))
+        assert "уже добавлено" in screen(f"cpm:bk-new:{renamed}-202701231030:60")[1]
+        assert len(facts("own", "bookings@v1")) == count
+        # A conflicting historical record is not silently selected or overwritten.
+        append("own", {**old_slot, "slot_id": "slot_historical_duplicate", "offering_id": first["offering_id"], "user_id": actor}, "bookings@v1")
+        count += 1
+        assert "несколько исторических записей" in screen(f"cpm:bk-new:{renamed}-202701231030:60")[1]
+        assert len(facts("own", "bookings@v1")) == count

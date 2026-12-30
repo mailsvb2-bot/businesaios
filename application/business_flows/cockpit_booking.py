@@ -87,8 +87,8 @@ def screen(action: str, args: tuple[str, ...], s: Any) -> tuple[str, Rows]:
     now_ms, tz = s.now_ms, s.timezone_name
     if action == "bk-open":
         items, page = list(offerings(s).items()), page_number(args)
-        lines, nav, foot = _paged(items, page, action, lambda x: f'{x[1][0]} ({x[1][1] or "без каталога"})', page_size=8)
-        return "🕒 Добавить свободное время\n\n" + ("Выберите услугу.\n" + "\n".join(lines) + foot if items else "Нет активных предложений."), [[(f"🕒 {t[:30]}", f"cpm:bk-months:{ref}")] for ref, (t, _) in items[page*8:(page+1)*8]] + nav
+        lines, nav, foot = _paged(items, page, action, lambda x: f'{x[1][0]} ({cg.FORMATS[s.catalog.offerings[x[1][1]].fmt]} · {x[1][1]})' if x[1][1] else f'{x[1][0]} (без каталога)', page_size=8)
+        return "🕒 Добавить свободное время\n\n" + ("Выберите услугу.\n" + "\n".join(lines) + foot if items else "Нет активных предложений."), [[(f"🕒 {t[:13]} · {oid}" if oid and sum(title == t for _, (title, _) in items) > 1 else f"🕒 {t[:30]}", f"cpm:bk-months:{ref}")] for ref, (t, oid) in items[page*8:(page+1)*8]] + nav
     oi, raw = args[0] if args else "", args[1] if len(args) > 1 else ""
     title, _ = _offering(s, oi)
     if action == "bk-months":
@@ -149,7 +149,7 @@ def mutation(args: tuple[str, ...], s: Any) -> dict[str, Any]:
     title, oid = _offering(s, raw_oi)
     d, t = _stamp(raw, s.now_ms, s.timezone_name)
     change = bk.parse_slot(f"{d:%Y-%m-%d} {t} {args[1]} {title}", now_ms=s.now_ms, tz=s.timezone_name)
-    return {**change, "title": title, "offering_id": oid, "slot_id": bk.stable_id("slot", change["starts_at_ms"], title)} if oid else change
+    return bk.bind_catalog_slot(change, title, oid, [p for _, p in s.booking_rows]) if oid else change
 
 
 def result_text(change: dict[str, Any], tz: str = "Europe/Moscow") -> str:

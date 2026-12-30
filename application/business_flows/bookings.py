@@ -239,6 +239,14 @@ def parse_slot(arg: str, *, now_ms: int, tz: str = "Europe/Moscow") -> dict[str,
                 starts_at_ms=starts_at_ms, duration_min=duration)
 
 
+def bind_catalog_slot(change, title, offering_id, facts):
+    """Preserve first-write historical slot IDs; new catalog slots use exact offering identity."""
+    opened = {p["slot_id"]: p for p in reversed(facts) if p.get("step") == "slot_opened" and p.get("slot_id")}
+    ids = [sid for sid, p in opened.items() if p.get("offering_id") == offering_id and p.get("starts_at_ms") == change["starts_at_ms"]]
+    if len(ids) > 1:
+        raise ValueError("несколько исторических записей услуги на это время")
+    return {**change, "title": title, "offering_id": offering_id, "slot_id": ids[0] if ids else stable_id("slot", change["starts_at_ms"], "offering", offering_id)}
+
 def parse_sessions(arg: str, *, now_ms: int, tz: str = "Europe/Moscow") -> list[dict[str, Any]]:
     """``YYYY-MM-DD HH:MM minutes N title``: N daily sessions of one event (donor EventSession model)."""
     parts = str(arg or "").split()
