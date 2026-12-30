@@ -13,7 +13,7 @@ import { SupportCasesWorkspace } from "./SupportCasesWorkspace.jsx";
 import { ProgramPublicationWorkspace, PROVIDER_FOR_CHANNEL } from "./ProgramPublicationWorkspace.jsx";
 import { CommercialSalesWorkspace } from "./CommercialSalesWorkspace.jsx";
 import { DeferredWorkspacePanel, useDeferredWorkspaceGeneration } from "./DeferredWorkspacePanel.jsx";
-import { createInitialOwnerRead, settleOwnerBootstrapReads, createOwnerReadGeneration, responseMatchesOwnerScope } from "./initialOwnerReads.js";
+import { createInitialOwnerRead, settleOwnerBootstrapReads, createOwnerReadGeneration, responseMatchesOwnerScope, shouldReadOptionalOwnerView } from "./initialOwnerReads.js";
 import { DiscoverBuildMeasurePanel } from "./DiscoverBuildMeasurePanel.jsx";
 import { openNextStepWorkflow } from "./intelligenceNextSteps.js";
 import { rememberDirectOAuthIntake, readDirectOAuthIntake, forgetDirectOAuthIntake } from "./directOAuthNavigation.js";
@@ -534,6 +534,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       const payload = await getJson(workspaceUrl, authHeaders);
       if (!current()) { if (active) return []; throw Error("owner_read_superseded"); }
       verifyOwnerRead(payload);
+      read.availability = payload.optional_reads;
       const rows = Array.isArray(payload.providers) ? payload.providers : [];
       setCatalog(rows);
       setWebChatDelivery(payload.web_chat_delivery && typeof payload.web_chat_delivery === "object" ? payload.web_chat_delivery : null);
@@ -609,6 +610,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const refreshSalesSources = async (source = "", active = null) => {
     if (!apiKey) { setSalesSources(null); return null; }
     const current = beginOwnerRead("sales-sources", active || undefined);
+    if (!shouldReadOptionalOwnerView(catalogReadRef.current, customerScope, "sales_sources", !!active)) { if (current()) setSalesSources(null); return null; }
     try {
       const payload = await getJson(`${salesSourcesUrl}${source ? `?source=${encodeURIComponent(source)}` : ""}`, authHeaders);
       if (!current()) return null;
@@ -625,6 +627,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const refreshCommunications = async (active = null) => {
     if (!apiKey) { setCommunications(null); return null; }
     const current = beginOwnerRead("communications", active || undefined);
+    if (!shouldReadOptionalOwnerView(catalogReadRef.current, customerScope, "communications", !!active)) { if (current()) setCommunications(null); return null; }
     try {
       const payload = await getJson(communicationsUrl, authHeaders);
       if (!current()) return null;

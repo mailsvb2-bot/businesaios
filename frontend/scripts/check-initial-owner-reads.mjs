@@ -53,3 +53,14 @@ assert.equal(responseMatchesOwnerScope({tenant_id:null,business_id:'b'}, 't', 'b
 assert.equal(responseMatchesOwnerScope({tenant_id:'t',business_id:''}, 't', 'b'), false);
 assert.equal(responseMatchesOwnerScope({records:[]}, 't', 'b', false), true);
 assert.equal(responseMatchesOwnerScope({tenant_id:null,records:[]}, 't', 'b', false), false);
+
+const {shouldReadOptionalOwnerView}=await import('../src/initialOwnerReads.js');
+const availability = {scope:'owner-a', availability:{sales_sources:false, communications:true}};
+assert.equal(shouldReadOptionalOwnerView(availability,'owner-a','sales_sources',true),false);
+assert.equal(shouldReadOptionalOwnerView(availability,'owner-a','communications',true),true);
+assert.equal(shouldReadOptionalOwnerView(availability,'owner-a','sales_sources',false),true);
+assert.equal(shouldReadOptionalOwnerView(availability,'owner-b','sales_sources',true),true);
+for (const read of [null,{scope:'owner-a'},{scope:'owner-a',availability:{sales_sources:'false'}}]) {
+  assert.equal(shouldReadOptionalOwnerView(read,'owner-a','sales_sources',true),true);
+}
+console.log('PASS optional bootstrap uses only current scoped explicit false; legacy, malformed, explicit refresh read');

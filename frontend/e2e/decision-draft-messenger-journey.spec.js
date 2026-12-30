@@ -22,7 +22,9 @@ test("owner reviews exact messenger draft without silently substituting another 
   const ledgerRoot = path.resolve(runtimeRoot,"runtime");
   if (process.env.BUSINESAIOS_HEADLESS_ROOT && path.resolve(process.env.BUSINESAIOS_HEADLESS_ROOT) !== ledgerRoot) throw Error("headless fixture must remain in isolated runtime");
   const python = process.env.BAIOS_E2E_PYTHON || "python";
-  let owner, draftMode = "line", sequence = 0, writes = 0, catalogRequests = 0;
+  let owner, draftMode = "line", sequence = 0, writes = 0, catalogRequests = 0, optionalReads;
+  const optionalRequests=[];
+  page.on("request",r=>{if(r.method()==="GET"&&/\/business-workspace\/(sales-sources|communications)$/.test(r.url()))optionalRequests.push(new URL(r.url()).pathname.split("/").at(-1));});
   let releaseCatalog, markCatalogHeld;
   const catalogGate = new Promise(resolve => { releaseCatalog = resolve; });
   const catalogHeld = new Promise(resolve => { markCatalogHeld = resolve; });
@@ -31,6 +33,7 @@ test("owner reviews exact messenger draft without silently substituting another 
   await page.route("**/api/business-workspace/providers", async route => {
     const initial = ++catalogRequests === 1;
     const response = await route.fetch(); const data = await response.json();
+    if(initial){optionalReads=data.optional_reads;expect(typeof optionalReads?.sales_sources).toBe("boolean");expect(typeof optionalReads?.communications).toBe("boolean");}
     data.providers = data.providers.map(row=>["telegram_bot","line_messaging","whatsapp_cloud"].includes(row.provider_key)
       ? {...row,connected:true,write_supported:true,approval_required:true,bound_secret_fields:row.transport_binding?.live_required_secrets||[]} : row);
     // Guarantee the signed handoff starts before its initial catalog is ready.
@@ -100,7 +103,14 @@ test("owner reviews exact messenger draft without silently substituting another 
     if (mode === "line") { expect(catalogRequests).toBe(1); releaseCatalog(); }
     await expect(actionCenter).toBeVisible(); return data;
   };
+  const customerRead=page.waitForResponse(r=>r.request().method()==="GET"&&r.url().endsWith("/business-workspace/customers"));
   const line=await handoff("line").finally(releaseCatalog);
+  expect((await customerRead).status()).toBe(200);
+  await expect(page.getByText("Восстанавливаем кабинет и проверяем подключения…",{exact:true})).toHaveCount(0);
+  // The actual authenticated catalog is authoritative for optional initial
+  // reads, not failed HTTP status suppression. Both enabled and disabled
+  // configurations preserve the remaining owner workspace requests.
+  expect(optionalRequests.sort()).toEqual([...(optionalReads.sales_sources?["sales-sources"]:[]),...(optionalReads.communications?["communications"]:[])].sort());
   expect(line).toMatchObject({suggested_provider_key:"line_messaging",recipient:"U-exact-fixture"});
   await expect(actionCenter.getByLabel("Канал для действия")).toHaveValue("line_messaging");
   await expect(actionCenter.getByLabel("ID получателя",{exact:true})).toHaveValue("U-exact-fixture");

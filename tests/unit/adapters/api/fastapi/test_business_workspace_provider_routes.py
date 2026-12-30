@@ -102,6 +102,34 @@ def test_workspace_exposes_canonical_capabilities_with_business_connection_state
     assert result['capabilities_source'] == 'application.business_autonomy.integration_capability_catalog'
 
 
+
+@pytest.mark.parametrize("sales,communications", [(False, False), (True, False), (False, True), (True, True)])
+def test_catalog_optional_reads_match_current_route_gate(monkeypatch, sales, communications) -> None:
+    from fastapi import Response
+    handlers, router = _Handlers(), APIRouter()
+    handlers.get_sales_sources = lambda **scope: scope
+    handlers.get_communications = lambda **scope: scope
+    workspace.register_business_workspace_provider_routes(router=router, auth_bundle=object(), provider_admin_handlers=handlers)
+    _authenticate_as(monkeypatch, _principal())
+    monkeypatch.setenv('BAI_SALES_CENTER_SOURCES_ENABLED', '1' if sales else '0')
+    monkeypatch.setenv('BAI_COMMUNICATIONS_CENTER_ENABLED', '1' if communications else '0')
+    payload = asyncio.run(_route(router, 'GET')(object()))
+    assert payload['optional_reads'] == {'sales_sources': sales, 'communications': communications}
+    for name, enabled in [('sales-sources', sales), ('communications', communications)]:
+        endpoint = next(r.endpoint for r in router.routes if r.path == '/business-workspace/' + name)
+        args = (object(), Response()) if name == 'sales-sources' else (object(),)
+        if enabled:
+            assert asyncio.run(endpoint(*args))['business_id'] == 'business-session'
+        else:
+            with pytest.raises(HTTPException) as exc:
+                asyncio.run(endpoint(*args))
+            assert exc.value.status_code == 404
+        _authenticate_as(monkeypatch, _principal(roles=()))
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(endpoint(*args))
+        assert exc.value.status_code == 403
+        _authenticate_as(monkeypatch, _principal())
+
 def test_activation_ignores_browser_workspace_identity_and_ownership(monkeypatch) -> None:
     handlers = _Handlers()
     router = APIRouter()

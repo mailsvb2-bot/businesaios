@@ -42,3 +42,9 @@ export function responseMatchesOwnerScope(payload, tenantId, businessId, require
   const matches = (key, expected) => Object.hasOwn(payload, key) ? payload[key] === expected : !requireDeclared;
   return matches("tenant_id", tenantId) && matches("business_id", businessId);
 }
+
+// Negative availability is useful only for the authenticated catalog's own
+// bootstrap. Older/malformed responses and explicit refreshes keep the read.
+export function shouldReadOptionalOwnerView(catalogRead, ownerScope, feature, initial) {
+  return !initial || catalogRead?.scope !== ownerScope || catalogRead.availability?.[feature] !== false;
+}
