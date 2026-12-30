@@ -171,6 +171,50 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   await input.fill("appointment scheduling");
   await expect(button).toBeDisabled();
   await confirm.check();
+  // Local confirmation is still a real user gesture, not a provider action.
+  // An unrelated panel may reflow after pointerdown. Exercise the original
+  // target on the live form, without retrying its click or changing consent.
+  if (!info.project.use.hasTouch) {
+    await confirm.uncheck();
+    await expect(button).toBeDisabled();
+    // Keyboard activation stays explicit; a drag outside must not confirm.
+    await confirm.focus();
+    await confirm.press("Space");
+    await expect(confirm).toBeChecked();
+    await confirm.press("Space");
+    await expect(confirm).not.toBeChecked();
+    await confirm.scrollIntoViewIfNeeded();
+    const drag = await confirm.boundingBox();
+    expect(drag).toBeTruthy();
+    const viewport = page.viewportSize();
+    const from = {x:drag.x + drag.width/2,y:drag.y + drag.height/2};
+    const outsideY = drag.y > 10 ? drag.y - 8 : Math.min(viewport.height - 1,drag.y + drag.height + 8);
+    expect(outsideY < drag.y || outsideY > drag.y + drag.height).toBe(true);
+    await page.mouse.move(from.x,from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x,outsideY);
+    await page.mouse.up();
+    await expect(confirm).not.toBeChecked();
+    await expect(button).toBeDisabled();
+    expect(requests).toBe(0);
+    await confirm.scrollIntoViewIfNeeded();
+    await confirm.click({trial:true});
+    const initial = await confirm.boundingBox();
+    expect(initial).toBeTruthy();
+    const x = initial.x + initial.width / 2, y = initial.y + initial.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    try {
+      await card.evaluate(node => { node.style.transform = "translateY(96px)"; });
+      const shifted = await confirm.boundingBox();
+      expect(Math.abs(shifted.y - initial.y)).toBeGreaterThan(80);
+      await page.mouse.up();
+      await expect(confirm).toBeChecked();
+      await expect(button).toBeEnabled();
+    } finally {
+      await card.evaluate(node => { node.style.transform = ""; });
+    }
+  }
   await button.click();
   if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") {
     await expect(card.getByRole("alert")).toContainText("Повтор проверит тот же запрос");

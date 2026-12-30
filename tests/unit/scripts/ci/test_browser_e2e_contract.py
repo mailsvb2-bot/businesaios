@@ -40,7 +40,7 @@ COMMERCIAL_CASES = (
     ("mature_growth_review_completion", "owner does not repeat growth review actions omitted from bounded history", "rejected", "growth-completion"),
 )
 COMMERCIAL_SPEC = "commercial-sale-journey.spec.js"
-COMMERCIAL_SOURCE_SHA = "0e4dbee5e7c8e765f3e9a67309606d02b95037702d411e36a4cc3a9bf96d9673"
+COMMERCIAL_SOURCE_SHA = "e26f490aca71d75e270b06550d5570a1ecea4684f7428b7a1bf78f101377d19b"
 DIRECTORY_TITLE = "platform directory search is scoped, audited and cleared on revocation"
 DIRECTORY_SPEC = "platform-directory-journey.spec.js"
 DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
@@ -58,7 +58,7 @@ CUSTOMER_HISTORY_SPEC = "customer-imported-history.spec.js"
 CUSTOMER_HISTORY_SOURCE_SHA = "89c21627c22bd0c6a9c0e6c5b11bb1ce71053b88d4cd596d67c8144421f9ea96"
 PUBLIC_MARKET_TITLE = "owner reads scoped public market evidence without inventing buyer demand"
 PUBLIC_MARKET_SPEC = "public-market-observation.spec.js"
-PUBLIC_MARKET_SOURCE_SHA = "b2a93759e6229c47f2c87cb4f4d4e02c7cf81ecf09ade9fec474e36ede33ec19"
+PUBLIC_MARKET_SOURCE_SHA = "2c3ff8ab12bf356d43002e4f1d310b9f9cdf62f440cd662ddd3bc816051e2b3a"
 SPEND_TITLE = "owner sees partial cabinet spend, rereads without spending and recovers"
 SPEND_SPEC = "confirmed-ad-spend-journey.spec.js"
 SPEND_SOURCE_SHA = "b5e0f4319c2ecf4ef9e3d0abf1d6f6664b94d3b95bc96e6a6125990c82cb43e9"

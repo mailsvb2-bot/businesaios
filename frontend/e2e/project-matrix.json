@@ -73,49 +73,49 @@
       "title": "owner validates commercial evidence and creates, cancels and replaces a confirmed experiment draft",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "0e4dbee5e7c8e765f3e9a67309606d02b95037702d411e36a4cc3a9bf96d9673"
+      "source_sha256": "e26f490aca71d75e270b06550d5570a1ecea4684f7428b7a1bf78f101377d19b"
     },
     {
       "id": "commercial_qualification_draft_ambiguous",
       "title": "owner recovers ambiguous experiment save and cancellation without duplicate execution",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "0e4dbee5e7c8e765f3e9a67309606d02b95037702d411e36a4cc3a9bf96d9673"
+      "source_sha256": "e26f490aca71d75e270b06550d5570a1ecea4684f7428b7a1bf78f101377d19b"
     },
     {
       "id": "commercial_crm_followup_rejected",
       "title": "owner reconciles rejected CRM follow-up before preparing a distinct request",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "0e4dbee5e7c8e765f3e9a67309606d02b95037702d411e36a4cc3a9bf96d9673"
+      "source_sha256": "e26f490aca71d75e270b06550d5570a1ecea4684f7428b7a1bf78f101377d19b"
     },
     {
       "id": "commercial_crm_followup_delivered",
       "title": "owner reconciles provider-confirmed CRM follow-up without claiming recipient delivery",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "0e4dbee5e7c8e765f3e9a67309606d02b95037702d411e36a4cc3a9bf96d9673"
+      "source_sha256": "e26f490aca71d75e270b06550d5570a1ecea4684f7428b7a1bf78f101377d19b"
     },
     {
       "id": "commercial_order_psp_recovery",
       "title": "owner quotes, creates and recovers a canonical sale through PSP and refund without inventing revenue",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "0e4dbee5e7c8e765f3e9a67309606d02b95037702d411e36a4cc3a9bf96d9673"
+      "source_sha256": "e26f490aca71d75e270b06550d5570a1ecea4684f7428b7a1bf78f101377d19b"
     },
     {
       "id": "commercial_currency_reconciliation",
       "title": "owner reconciles separately scoped currency evidence without stale profit claims",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "0e4dbee5e7c8e765f3e9a67309606d02b95037702d411e36a4cc3a9bf96d9673"
+      "source_sha256": "e26f490aca71d75e270b06550d5570a1ecea4684f7428b7a1bf78f101377d19b"
     },
     {
       "id": "mature_growth_review_completion",
       "title": "owner does not repeat growth review actions omitted from bounded history",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "0e4dbee5e7c8e765f3e9a67309606d02b95037702d411e36a4cc3a9bf96d9673"
+      "source_sha256": "e26f490aca71d75e270b06550d5570a1ecea4684f7428b7a1bf78f101377d19b"
     },
     {
       "id": "platform_directory_access_review",
@@ -157,7 +157,7 @@
       "title": "owner reads scoped public market evidence without inventing buyer demand",
       "file": "public-market-observation.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "b2a93759e6229c47f2c87cb4f4d4e02c7cf81ecf09ade9fec474e36ede33ec19"
+      "source_sha256": "2c3ff8ab12bf356d43002e4f1d310b9f9cdf62f440cd662ddd3bc816051e2b3a"
     },
     {
       "id": "confirmed_ad_spend_refresh_owner",

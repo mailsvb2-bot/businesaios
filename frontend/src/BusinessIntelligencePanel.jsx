@@ -238,7 +238,11 @@ export function PublicMarketObservationPanel({ enabled, tenantId, businessId, se
     <form className="public-market-form" onSubmit={submit}>
       <label>Источник наблюдений<select value={source} disabled={!enabled || busy || candidateBusy} onChange={(event) => { setSource(event.target.value); changeQuery({target: {value: ""}}); }}><option value="github_open_products">GitHub — открытые продукты</option><option value="ted_public_procurement">TED — публичные закупки ЕС</option></select></label>
       <label>{ted ? "Код категории CPV" : "Публичная тема поиска"}<input value={query} onChange={changeQuery} maxLength={120} placeholder={ted ? "CPV 30000000" : "Например, appointment scheduling"} disabled={!enabled || busy || candidateBusy} /></label>
-      <label className="public-market-confirm"><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} disabled={!enabled || busy} /> В теме нет персональных данных или конфиденциальной информации бизнеса.</label>
+      <button type="button" role="checkbox" aria-checked={confirmed} className="public-market-confirm" disabled={!enabled || busy}
+        onPointerDown={readSelection?.begin} onPointerMove={readSelection?.move} onPointerCancel={readSelection?.cancel}
+        onClick={event => { if (!readSelection || readSelection.finish(event)) setConfirmed(value => !value); }}>
+        <span className="public-market-check" aria-hidden="true">{confirmed ? "✓" : ""}</span><span>В теме нет персональных данных или конфиденциальной информации бизнеса.</span>
+      </button>
       <button className="primary small" type="submit" disabled={!enabled || !confirmed || busy || candidateBusy || !queryValid}
         onPointerDown={readSelection?.begin} onPointerMove={readSelection?.move} onPointerCancel={readSelection?.cancel}
         onClick={event => { if (readSelection && !readSelection.finish(event)) event.preventDefault(); }}>{busy ? "Читаем источник…" : "Получить рыночные наблюдения"}</button>

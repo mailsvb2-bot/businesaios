@@ -143,6 +143,21 @@ async function exerciseSale(page, info, finalApproval, phase) {
     status, contentType: "application/json", body: JSON.stringify(body)
   });
 
+  // This scenario substitutes only the synthetic sales-source transport.
+  // Its scoped catalog must advertise that same fixture capability; keep
+  // the real signed catalog response and every other capability unchanged.
+  if (phase === "experiment") await page.route("**/api/business-workspace/providers", async (route) => {
+    const owner = await ownerReady;
+    expect(route.request().headers()["x-api-key"]).toBe(owner.owner_session.api_key);
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    const catalog = await response.json();
+    expect(catalog).toMatchObject({tenant_id:owner.tenant_id,business_id:owner.business_id,
+      scope_source:"authenticated_owner_session"});
+    expect(typeof catalog.optional_reads?.sales_sources).toBe("boolean");
+    expect(typeof catalog.optional_reads?.communications).toBe("boolean");
+    return route.fulfill({response,json:{...catalog,optional_reads:{...catalog.optional_reads,sales_sources:true}}});
+  });
   await page.route("**/api/business-workspace/sales-sources*", async (route) => {
     const owner = await ownerReady;
     const source = new URL(route.request().url()).searchParams.get("source") || "channels";
