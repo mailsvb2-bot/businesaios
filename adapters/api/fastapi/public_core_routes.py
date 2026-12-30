@@ -74,10 +74,8 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
     def execution_readiness() -> HealthResponse:
         return health_handler.execution()
 
-    # The canonical action path uses synchronous verification and an isolated
-    # authenticated worker process. Keep a single execution slot per API
-    # instance, as before, but do not occupy the ASGI event loop while waiting.
-    # The full owner decision and final readback execute in the same slot.
+    # Keep one canonical owner action/verification/readback slot per API
+    # instance without occupying the ASGI event loop or abandoning its worker.
     action_execution_slot = CapacityLimiter(1)
 
     @router.post('/actions/execute', response_model=ExecuteActionResponse)
@@ -104,8 +102,9 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=getattr(exc, 'status_code', 409), detail=str(getattr(exc, 'code', exc))) from exc
+        from adapters.api.fastapi.router_support import business_owner_scope
+        from application.decisioning.authenticated_command import durable_experiment_owner
         if request.action_type == "sales_pipeline@v1" and request.payload.get("op") == "crm_followup":
-            from adapters.api.fastapi.router_support import business_owner_scope
 
             _, _, business = business_owner_scope(request=http_request, auth_bundle=auth_bundle, required_scope="provider_control_plane")
             if request.payload.get("channel") != "web" or request.payload.get("business_id") != business:
@@ -114,8 +113,6 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
         crm=request.action_type=="sales_pipeline@v1" and request.payload.get("op") in ("crm_next","crm_ai_draft",*CRM_OWNER_WORK_FIELDS)
         cost_statement=request.action_type=="business_admin@v1" and request.payload.get("op")=="order_cost_statement"
         if crm or cost_statement:
-            from adapters.api.fastapi.router_support import business_owner_scope
-            from application.decisioning.authenticated_command import durable_experiment_owner
             _, crm_tenant, crm_business = business_owner_scope(request=http_request, auth_bundle=auth_bundle)
             if (not durable_experiment_owner(owner_event_store,crm_tenant,crm_business,request_context.actor_id)
                     or request.payload.get("user_id")!=request_context.actor_id or request.payload.get("business_id")!=crm_business or request.payload.get("tenant_id")!=crm_tenant
@@ -156,31 +153,23 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
         )
         funding = request.action_type == "business_admin@v1" and isinstance(request.payload.get("op"), str) and request.payload["op"] in AD_BUDGET_WRITE_OPS | AD_FUNDING_READBACK_OPS
         if funding:
-            from adapters.api.fastapi.router_support import business_owner_scope
-            from application.decisioning.authenticated_command import durable_experiment_owner
             _, funding_tenant, funding_business = business_owner_scope(request=http_request, auth_bundle=auth_bundle)
             if (not durable_experiment_owner(owner_event_store, funding_tenant, funding_business, request_context.actor_id)
                     or request.payload.get("channel") != "web" or request.payload.get("user_id") != request_context.actor_id or request.payload.get("business_id") != funding_business):
                 raise HTTPException(403, "advertising_owner_required")
         booking=request.action_type=="bookings@v1"
         if booking:
-            from adapters.api.fastapi.router_support import business_owner_scope
-            from application.decisioning.authenticated_command import durable_experiment_owner
             _,booking_tenant,booking_business=business_owner_scope(request=http_request,auth_bundle=auth_bundle)
             if (not durable_experiment_owner(owner_event_store,booking_tenant,booking_business,request_context.actor_id)
                     or request.payload.get("user_id")!=request_context.actor_id or request.payload.get("business_id")!=booking_business or owner_booking_coordinates(request.action_type,request.payload) is None):
                 raise HTTPException(403,"booking_owner_required")
         publication=request.action_type=="business_admin@v1" and isinstance(request.payload.get("op"),str) and request.payload["op"] in OWNER_PUBLICATION_OPS
         if publication:
-            from adapters.api.fastapi.router_support import business_owner_scope
-            from application.decisioning.authenticated_command import durable_experiment_owner
             _,publication_tenant,publication_business=business_owner_scope(request=http_request,auth_bundle=auth_bundle)
             if request_context.metadata.get("authenticated_principal_kind")!="user" or not durable_experiment_owner(owner_event_store,publication_tenant,publication_business,request_context.actor_id) or request.payload.get("user_id")!=request_context.actor_id or request.payload.get("business_id")!=publication_business or owner_publication_coordinates(request.action_type,request.payload) is None: raise HTTPException(403,"publication_owner_required")
         program_completion = request.action_type == "business_admin@v1" and request.payload.get("op") == "program_lesson_complete"
         if program_completion or request.action_type in EXPERIMENT_DRAFT_ACTIONS:
-            from adapters.api.fastapi.router_support import business_owner_scope
             from application.decisioning.authenticated_command import (
-                durable_experiment_owner,
                 verify_experiment_draft,
                 verify_program_completion,
             )
@@ -202,10 +191,8 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
         market_goal = request.payload.get("goal")
         market_growth = request.action_type == "growth_strategy_generate@v1" and isinstance(market_goal, dict) and bool({"market_evidence_id","mature_qualification_fingerprint"} & set(market_goal))
         if market_growth:
-            from adapters.api.fastapi.router_support import business_owner_scope
             from application.decisioning.authenticated_command import (
                 current_growth_advisory_hint,
-                durable_experiment_owner,
                 verify_growth_advisory,
             )
             from contracts.action_budget import owner_growth_review_key
