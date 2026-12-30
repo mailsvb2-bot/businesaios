@@ -412,6 +412,19 @@ def _full_boot():
             assert other.status_code == 200 and other.json()["reason"] == "idempotency_authenticated_request_mismatch", other.text
             unrelated = send({"action_type":"pricing.publish_offer","payload":{}}, auth=headers)
             assert unrelated.status_code == 200 and unrelated.json()["reason"] == "idempotency_authenticated_request_mismatch", unrelated.text
+
+            # A response may be lost after the canonical worker committed.
+            # An updated denominator invalidates the original review identity,
+            # even if the opportunity and review revision have not changed.
+            fact("sales_pipeline@v1", now, step="lead_inbound", lead_id="fresh-crm-denominator")
+            changed_views = client.get(url, headers=headers).json()["opportunities"]
+            changed_hint = next(row["action_hints"] for row in changed_views
+                if row["action_hints"]["market_opportunity_id"] == selection["market_opportunity_id"])
+            assert changed_hint["market_review_revision"] == hint["market_review_revision"]
+            assert changed_hint["lead_count"] == hint["lead_count"] + 1
+            assert changed_hint["review_key"] != hint["review_key"]
+            assert send(request).status_code == 409
+            assert len(list(store.iter_events(tenant_id="market-test-a", event_type=GROWTH_STRATEGY_GENERATED))) == 1
             fact("admin_role_set",now+1,target_user_id="owner-a",role="owner",enabled=False)
             assert client.get(url,headers=headers).json()["opportunities"] == []
             blocked = send(request)

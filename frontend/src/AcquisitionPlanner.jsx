@@ -9,6 +9,7 @@ import {
   formatMetric as fmt,
   isAcquisitionFormValid
 } from "./acquisitionPlannerModel.js";
+import { exactMarketSelection, marketAttempt, marketAttemptReadback, marketObservationIdentity } from "./marketObservationIntent.mjs";
 import "./AcquisitionPlanner.css";
 
 // P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
@@ -232,11 +233,21 @@ function MarketObservations({ enabled, load, tenantId, businessId, onExecute }) 
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [pending, setPending] = useState(null);
+  const active = useRef(true);
+  const busyRef = useRef(false);
+  const savingRef = useRef(false);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const refresh = async () => {
-    if (!enabled || !load || busy) return;
+    if (!enabled || !load || busyRef.current || !active.current) return;
+    busyRef.current = true;
     setBusy(true); setSnapshot(null); setError("");
     try {
       const result = await load();
+      if (!active.current) return;
       if (result.tenant_id !== tenantId || result.business_id !== businessId || result.buyer_demand_verified !== false ||
           result.write_actions_enabled !== false || !Array.isArray(result.observations) || !Array.isArray(result.opportunities) ||
           new Set(result.opportunities.map(row => row.action_hints?.market_opportunity_id)).size !== result.opportunities.length ||
@@ -252,40 +263,63 @@ function MarketObservations({ enabled, load, tenantId, businessId, onExecute }) 
         throw new Error("Сервер не подтвердил происхождение данных.");
       }
       setSnapshot(result);
+      setSelected(previous => exactMarketSelection(previous, result.opportunities));
       return result;
     } catch (reason) {
-      setError("Не удалось прочитать подтверждённые наблюдения: " + (reason.message || "ошибка сети"));
-    } finally { setBusy(false); }
+      if (active.current) {
+        setSelected("");
+        setError("Не удалось прочитать подтверждённые наблюдения: " + (reason.message || "ошибка сети"));
+      }
+    } finally { busyRef.current = false; if (active.current) setBusy(false); }
   };
-  const opportunity = snapshot?.opportunities?.find(row => row.action_hints?.market_opportunity_id === selected);
+  const opportunity = snapshot?.opportunities?.find(row => marketObservationIdentity(row) === selected);
   const hints = opportunity?.action_hints;
-  const safe = Boolean(selected) && enabled && hints?.advisory_only === true && hints?.budget_minor === 0 && hints?.external_writes === false &&
-    hints?.buyer_demand_verified === false && hints?.scope === "BUSINESS" && typeof hints?.review_key === "string" &&
-    Number.isSafeInteger(hints?.loss_count) && Number.isSafeInteger(hints?.lead_count) && hints.loss_count <= hints.lead_count &&
-    typeof hints.market_review_revision === "string" && hints.market_opportunity_id === selected &&
-    snapshot?.observations?.some(row => row.evidence_id === hints.market_evidence_id && (row.summary.evidence_kind === "public_procurement_notice" ? row.notices : row.repositories)?.some(item => item.url === hints.market_source_url)) && Array.isArray(opportunity?.saved_hypothesis_ids);
+  const safe = Boolean(selected) && enabled && exactMarketSelection(selected, snapshot?.opportunities) === selected &&
+    snapshot?.observations?.some(row => row.evidence_id === hints?.market_evidence_id && (row.summary.evidence_kind === "public_procurement_notice" ? row.notices : row.repositories)?.some(item => item.url === hints.market_source_url));
+  const selectOpportunity = next => {
+    if (busyRef.current || savingRef.current) return;
+    setSelected(next);
+    if (next && pending && next !== pending.identity) {
+      setPending(null);
+      setError("Выбраны новые данные. Новая гипотеза будет сохранена только по вашему явному запросу.");
+    } else if (!pending) setError("");
+  };
   const save = async () => {
-    if (!safe || saving || !opportunity.actor_id || !onExecute || opportunity.saved_hypothesis_ids.length) return;
+    if (!safe || savingRef.current || busyRef.current || !onExecute || opportunity.saved_hypothesis_ids.length) return;
+    savingRef.current = true;
     setSaving(true); setError("");
     let failure = "";
+    let attempt = pending;
     try {
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(hints.review_key));
-      const key = "market-funnel-" + Array.from(new Uint8Array(digest), v=>v.toString(16).padStart(2,"0")).join("");
-      const outcome = await onExecute({action_type:"growth_strategy_generate@v1", payload:{tenant_id:tenantId, business_id:businessId,
-        user_id:opportunity.actor_id, channel:"web", goal:{market_evidence_id:hints.market_evidence_id, market_opportunity_id:selected, market_review_revision:hints.market_review_revision, constraints:[hints.review_key]}}}, key);
-      if (String(outcome?.status || "").toLowerCase() !== "verified") failure = outcome?.reason || "операция не подтверждена";
-    } catch (reason) {
-      failure = reason.message || "ошибка";
-    }
-    try {
-      // A response or transport loss is not evidence that the worker did not commit.
-      // Re-read the same selected revision; never automatically execute it again.
+      if (!attempt || attempt.identity !== selected) {
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(hints.review_key));
+        if (!active.current) return;
+        const key = "market-funnel-" + Array.from(new Uint8Array(digest), v=>v.toString(16).padStart(2,"0")).join("");
+        attempt = marketAttempt({tenantId, businessId, row:opportunity, key});
+      }
+      if (!active.current || attempt.identity !== selected) return;
+      setPending(attempt);
+      try {
+        const outcome = await onExecute(attempt.request, attempt.key);
+        if (String(outcome?.status || "").toLowerCase() !== "verified") failure = outcome?.reason || "операция не подтверждена";
+      } catch (reason) {
+        failure = reason.message || "ошибка";
+      }
+      if (!active.current) return;
       const fresh = await refresh();
-      const saved = fresh?.opportunities?.find(row => row.action_hints?.market_opportunity_id === selected &&
-        row.action_hints.market_review_revision === hints.market_review_revision &&
-        row.action_hints.market_evidence_id === hints.market_evidence_id && row.action_hints.review_key === hints.review_key);
-      if (!Array.isArray(saved?.saved_hypothesis_ids) || !saved.saved_hypothesis_ids.length) setError("Сохранение не подтверждено. Перечитайте состояние; повтор использует тот же ключ. " + failure);
-    } finally { setSaving(false); }
+      if (!active.current) return;
+      const readback = marketAttemptReadback(attempt, fresh);
+      if (readback === "confirmed") {
+        setPending(null);
+      } else if (readback === "same-unconfirmed") {
+        setError("Сохранение не подтверждено. Повтор использует тот же запрос и ключ. " + failure);
+      } else {
+        setSelected("");
+        setError("Сохранение не подтверждено: данные изменились или недоступны. Выберите актуальные данные явно. " + failure);
+      }
+    } catch (reason) {
+      if (active.current) setError("Сохранение не подтверждено: " + (reason.message || "ошибка"));
+    } finally { savingRef.current = false; if (active.current) setSaving(false); }
   };
   return <section aria-label="Наблюдения открытого рынка" className="panel planner-panel">
     <h3>Наблюдения открытых продуктов</h3>
@@ -294,9 +328,9 @@ function MarketObservations({ enabled, load, tenantId, businessId, onExecute }) 
     {error ? <p role="alert">{error}</p> : null}
     {snapshot ? <>
       {snapshot.opportunities.length ? <label>Выберите приоритетную тему исследования
-        <select value={selected} disabled={saving || busy} onChange={event => setSelected(event.target.value)}>
+        <select value={selected} disabled={saving || busy} onChange={event => selectOpportunity(event.target.value)}>
           <option value="">Не выбрано</option>
-          {snapshot.opportunities.map(row => <option key={row.action_hints?.market_opportunity_id} value={row.action_hints?.market_opportunity_id}>{row.action_hints?.market_source_url} — {row.action_hints?.research_focus}</option>)}
+          {snapshot.opportunities.map(row => <option key={row.action_hints?.market_opportunity_id} value={marketObservationIdentity(row)}>{row.action_hints?.market_source_url} — {row.action_hints?.research_focus}</option>)}
         </select></label> : null}
       {safe ? <article aria-label="Гипотеза коммерческой воронки">
         <h4>{opportunity.title}</h4><p>Выбранный источник: {hints.market_source_url}</p>
@@ -325,6 +359,7 @@ function MarketObservations({ enabled, load, tenantId, businessId, onExecute }) 
     </> : null}
   </section>;
 }
+
 
 const BUDGET_PERIODS = { daily: "День", weekly: "Неделя", monthly: "Месяц", total: "Общий лимит" };
 
