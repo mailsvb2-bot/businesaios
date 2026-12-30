@@ -171,7 +171,7 @@ def register_business_workspace_process_routes(
             return lease.replay_payload
         try:
             result = headless_handlers.execute_goal(goal_request)
-            result_payload = result.model_dump() if hasattr(result, "model_dump") else dict(result)
+            result_payload = {**(result.model_dump() if hasattr(result, "model_dump") else dict(result)), "process_blueprint_id": clean_blueprint_id, "process_baseline_fingerprint": str(advisory["baseline_fingerprint"])}
             workspace.bind_decision_result(
                 tenant_id=tenant_id, business_id=business_id, blueprint_id=clean_blueprint_id, result=result_payload,
             )

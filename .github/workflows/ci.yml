@@ -156,6 +156,7 @@ jobs:
           node ./scripts/check-partner-opportunity-review.mjs
           node ./scripts/check-learning-review-evidence.mjs
           node --test ../tests/browser/discovery-recovery-contract.test.mjs
+          node --test ../tests/browser/dbm-recovery-contract.test.mjs
           node ./scripts/check-owner-workspace-deferred.mjs
       - name: Run canonical browser gate
         run: python -m scripts.ci.cli --gate browser

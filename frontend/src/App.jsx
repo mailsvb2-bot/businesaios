@@ -1521,8 +1521,11 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
 
       <div className="route-group" data-route="ai" style={routeStyle("ai")}>
       <DiscoverBuildMeasurePanel
-        key={`dbm-${data.business_id}`}
+        key={`dbm-${data.tenant_id}:${data.business_id}`}
         enabled={Boolean(apiKey)}
+        tenantId={data.tenant_id}
+        businessId={data.business_id}
+        sessionKey={apiKey}
         onRecordObservation={recordProcessObservation}
         onDiscover={discoverProcessOpportunities}
         onBuild={buildProcessBlueprint}
