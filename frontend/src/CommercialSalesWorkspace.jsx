@@ -3,6 +3,7 @@ import { reconcilePresentation } from "./commercialReconciliation.js";
 import { readGrowthCompletion } from "./matureGrowthReview.js";
 import { CommercialEngagementReview } from "./CommercialEngagementReview.jsx";
 import { classifyCostAttempt } from "./orderCostRecovery.js";
+import { PartnerOpportunityWorkspace } from "./PartnerOpportunityWorkspace.jsx";
 
 // P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
 const PUBLIC_BRAND = "ClientPlatform";
@@ -1292,6 +1293,8 @@ export function CommercialSalesWorkspace({
       {error ? <div className="error-box inline-error" role="alert">{error}</div> : null}
       {notice ? <p role="status">{notice}</p> : null}
       {!loaded && !error ? <p className="muted-text">Подтверждённые данные загружаются.</p> : null}
+      {loaded?<PartnerOpportunityWorkspace key={tenantId+":"+businessId} tenantId={tenantId} businessId={businessId} endpoint={endpoint} auth={auth} postJson={postJson}
+        knownPartnerIds={[...new Set((growthReview?.metrics?.verified_partner_referral_captures?.rows||[]).map(row=>row.partner_id))]}/>:null}
       {loaded ? <div className="recovery-box" aria-label="Подтверждённые коммерческие показатели">
         <h3>Коммерческие показатели по каноническим заказам</h3>
         <button type="button" className="ghost" disabled={busy || growthReview?.pending} onClick={() => void reviewGrowth()}>Проверить показатели</button>
