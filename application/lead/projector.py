@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
 from typing import Any
 
@@ -114,8 +114,6 @@ class LeadProjector:
 
     def growth_review_history(self, *, tenant_id, business_id, actor, commercial_history, orders, now_ms, review_scope=None):
         """Owner-confirmed CRM review tasks with later chronological facts, never causal attribution."""
-        from collections import Counter
-
         from application.decisioning.authenticated_command import mature_work_binding
 
         rows = self._facts(tenant_id=tenant_id,business_id=business_id)
@@ -138,12 +136,15 @@ class LeadProjector:
             lead, qualifiers = leads[lead_id]
             cutoff = min(now_ms,work_at+30*86_400_000)
             qualified = min((q for q in qualifiers if work_at<facts[q[0]]["event_time_ms"]<=q[1]<=cutoff),key=lambda q:q[1],default=None)
-            captures = [o for o in orders if qualified and o["lead_id"]==lead_id and o["customer_id"]==lead.customer_id and invoices[o["invoice_id"]]==1
-                and o["strict_capture_verified"] is True and o["provider_verified"] is True and type(o["payment_proof_observed_at_ms"]) is int
-                and qualified[1]<o["order_created_at_ms"]<=o["payment_proof_observed_at_ms"]<=cutoff]
+            candidates = [o for o in orders if qualified and o["lead_id"]==lead_id and o["customer_id"]==lead.customer_id
+                and type(o["order_created_at_ms"]) is int and qualified[1]<o["order_created_at_ms"]<=cutoff]
+            captures = {o["order_id"]:o for o in candidates if invoices[o["invoice_id"]]==1 and o["strict_capture_verified"] is True and o["provider_verified"] is True
+                and all(type(o.get(k)) is int for k in ("payment_proof_observed_at_ms","payment_proof_known_at_ms")) and o["order_created_at_ms"]<=o["payment_proof_observed_at_ms"]<=o["payment_proof_known_at_ms"]<=cutoff}
+            unconfirmed = sorted({o["order_id"] for o in candidates if o["order_id"] not in captures and (invoices[o["invoice_id"]]!=1 or o["strict_capture_verified"] is True or o["provider_verified"] is True
+                or o.get("paid_minor",0)>0 or o.get("payment_readiness_reason") in {"offering_payment_and_fulfilment_authority_unconfigured","payment_authority_unconfigured"})})
             result.append({**binding,"lead_id":lead_id,"work_fact_id":row["fact_id"],"work_at_ms":work_at,"window_end_ms":work_at+30*86_400_000,
                 "qualification_fact_id":qualified[0] if qualified else None,"qualification_at_ms":qualified[1] if qualified else None,
-                "captured_orders":len(captures),"currently_eligible_orders":sum(o["current_payment_eligible"] is True for o in captures)})
+                "captured_orders":len(captures),"currently_eligible_orders":sum(o["current_payment_eligible"] is True for o in captures.values()),"unconfirmed_capture_orders":len(unconfirmed),"unconfirmed_capture_order_ids":unconfirmed[:20]})
         result.sort(key=lambda row:(row["work_at_ms"],row["work_fact_id"]),reverse=True)
         review_completion = None
         if review_scope is not None:

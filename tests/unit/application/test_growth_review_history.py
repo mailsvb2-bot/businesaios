@@ -23,18 +23,27 @@ def test_growth_review_outcome_requires_strict_order_time_and_bound_capture(monk
     fact("early","-q",LEAD_UPDATED,{"status":"qualified"},90,110)
     fact("late","-q",LEAD_UPDATED,{"status":"qualified"},100+31*day)
     fact("valid","-q",LEAD_UPDATED,{"status":"qualified"},200)
-    def order(name,when=250,observed=300,strict=True,customer="valid",invoice=None,eligible=True):
+    def order(name,when=250,observed=300,known=300,strict=True,customer="valid",invoice=None,eligible=True,paid=100):
         return {"order_id":name,"lead_id":"valid","customer_id":customer,"invoice_id":invoice or name,"order_created_at_ms":when,"payment_proof_observed_at_ms":observed,
-            "strict_capture_verified":strict,"provider_verified":strict,"current_payment_eligible":eligible}
+            "payment_proof_known_at_ms":known,"strict_capture_verified":strict,"provider_verified":strict,"current_payment_eligible":eligible,"paid_minor":paid}
     orders=[order("capture"),order("reversal",eligible=False),order("prequalification",when=150),order("manual",strict=False),order("wrong-customer",customer="foreign"),
-            order("late-payment",observed=100+31*day),order("ambiguous-a",invoice="ambiguous"),order("ambiguous-b",invoice="ambiguous")]
+            order("late-payment",observed=100+31*day,known=100+31*day),order("ambiguous-a",invoice="ambiguous"),order("ambiguous-b",invoice="ambiguous"),
+            order("late-known",known=100+31*day),order("missing-known",known=None),order("invalid-known",known=299),order("pending",strict=False,paid=0)]
     projector=LeadProjector(store)
     result=projector.growth_review_history(**scope,actor="owner",commercial_history=projector.commercial_history(**scope),orders=orders,now_ms=100+40*day)
     rows={r["lead_id"]:r for r in result["rows"]}
     assert rows["early"]["qualification_fact_id"] is None and rows["late"]["qualification_fact_id"] is None
     assert rows["valid"]["qualification_fact_id"]=="valid-q" and rows["valid"]["captured_orders"]==2 and rows["valid"]["currently_eligible_orders"]==1
+    assert rows["valid"]["unconfirmed_capture_orders"]==7
+    assert rows["valid"]["unconfirmed_capture_order_ids"]==["ambiguous-a","ambiguous-b","invalid-known","late-known","late-payment","manual","missing-known"]
+    assert rows["early"]["unconfirmed_capture_orders"]==rows["late"]["unconfirmed_capture_orders"]==0
     assert result["causality_proven"] is False and result["outreach_sent"] is False
     assert projector.growth_review_history(**scope,actor="foreign",commercial_history=projector.commercial_history(**scope),orders=orders,now_ms=100+40*day)["rows"]==[]
+    many=orders+[order(f"z-unconfirmed-{i:02d}",strict=False) for i in range(25)]
+    bounded=projector.growth_review_history(**scope,actor="owner",commercial_history=projector.commercial_history(**scope),orders=many,now_ms=100+40*day)
+    valid=next(r for r in bounded["rows"] if r["lead_id"]=="valid")
+    assert valid["unconfirmed_capture_orders"]==32 and len(valid["unconfirmed_capture_order_ids"])==20
+    assert valid["unconfirmed_capture_order_ids"]==sorted(valid["unconfirmed_capture_order_ids"])
 
 
 def test_current_review_completion_is_not_truncated_with_history(monkeypatch):

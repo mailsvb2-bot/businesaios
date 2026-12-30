@@ -27,6 +27,9 @@ def _run_isolated(tmp_path, mature=False, dsn=None, growth_work=False, late_proo
         env["STAGE35_MATURE_ADVISORY_PROOF"]="1"
     if growth_work:
         env["STAGE36_GROWTH_WORK_PROOF"]="1"
+        if os.getenv("BAI_GROWTH_WORK_BROWSER_ROOT"):
+            env.update({k:os.environ[k] for k in ("PW_MODULE","PROOF_CHROMIUM","PROOF_TLS_PIN")})
+            env["BAI_REPEAT_BROWSER_ROOT"]=os.environ["BAI_GROWTH_WORK_BROWSER_ROOT"]
     if dsn:
         from urllib.parse import urlparse
         parsed=urlparse(dsn)
@@ -291,7 +294,7 @@ def _run():
                 progress=client.get(base+"/funnel-metrics",headers=headers).json()["mature_growth_work"]
                 [work]=progress["rows"]
                 assert progress["review_completion"]=={"growth_review":fp,"completed_lead_ids":[selected.lead_id],"blocked_lead_ids":[]}
-                assert work["hypothesis_id"]==hid and work["lead_id"]==selected.lead_id and work["qualification_fact_id"] is None and work["captured_orders"]==0
+                assert work["hypothesis_id"]==hid and work["lead_id"]==selected.lead_id and work["qualification_fact_id"] is None and work["captured_orders"]==work["unconfirmed_capture_orders"]==0
                 assert client.get(base+"/funnel-metrics",headers=foreign).json()["mature_growth_work"]["rows"]==[]
                 rev=action.json()["details"]["lead"]["updated_at_ms"]
                 duplicate=crm("crm_next",{**args,"expected_updated_at_ms":rev},"growth-work-repeat")
@@ -305,14 +308,36 @@ def _run():
                 real_order=purchase(selected,"growth-work-paid",None)
                 assert provider_calls==before+["checkout","lookup"]
                 [paid]=client.get(base+"/funnel-metrics",headers=headers).json()["mature_growth_work"]["rows"]
-                assert (paid["captured_orders"],paid["currently_eligible_orders"])==(1,1)
+                assert (paid["captured_orders"],paid["currently_eligible_orders"],paid["unconfirmed_capture_orders"])==(1,1,0)
+                # Genuine synthetic settlement through InvoiceRegistry, but the canonical fact was
+                # recorded after the observation horizon despite its earlier PSP observation.
+                original_record=ctx["invoices"].record_payment
+                def late_record(**kw):
+                    return original_record(**{**kw,"event_metadata":{**kw["event_metadata"],"recorded_at_ms":work["window_end_ms"]+1}})
+                with patch.object(ctx["invoices"],"record_payment",side_effect=late_record):
+                    late_order=purchase(selected,"growth-work-late-known",None)
+                late_status=client.get(base+"/orders/"+late_order.order_id,headers=headers).json()
+                assert late_status["strict_capture_verified"] and late_status["payment_proof_observed_at_ms"]<=work["window_end_ms"]<late_status["payment_proof_known_at_ms"]
+                manual_order=purchase(selected,"growth-work-manual",None,False)
+                read_only_calls=list(provider_calls)
+                [partial]=client.get(base+"/funnel-metrics",headers=headers).json()["mature_growth_work"]["rows"]
+                assert (partial["captured_orders"],partial["currently_eligible_orders"],partial["unconfirmed_capture_orders"])==(1,1,2)
+                assert partial["unconfirmed_capture_order_ids"]==sorted([late_order.order_id,manual_order.order_id])
                 reversed_ids.add(real_order.order_id)
                 [reversed_row]=client.get(base+"/funnel-metrics",headers=headers).json()["mature_growth_work"]["rows"]
-                assert (reversed_row["captured_orders"],reversed_row["currently_eligible_orders"])==(1,0)
+                assert (reversed_row["captured_orders"],reversed_row["currently_eligible_orders"],reversed_row["unconfirmed_capture_orders"])==(1,0,2)
+                assert provider_calls==read_only_calls
                 ctx["leads"].record_work(**scope,lead_id=old[2].lead_id,actor_id=actor,idempotency_key="new-mature-q",status="qualified",occurred_at_ms=now-70*day)
                 latest=client.get(base+"/funnel-metrics",headers=headers).json()
                 assert latest["mature_qualification_advisory"]["action_id"]!=key and latest["mature_growth_work"]["rows"]==[reversed_row]
                 assert latest["mature_growth_work"]["causality_proven"] is False and latest["mature_growth_work"]["outreach_sent"] is False
+                # Advance only the report's observation clock, not the signed commands or actual provider.
+                with patch("time.time_ns",return_value=(work["window_end_ms"]+2*day)*1_000_000):
+                    closed=client.get(base+"/funnel-metrics",headers=headers).json()["mature_growth_work"]["rows"]
+                    assert closed==[reversed_row], "late-known historical evidence must not reopen a closed measurement window"
+                    if os.getenv("BAI_REPEAT_BROWSER_ROOT"):
+                        _repeat_browser(surface.http_app,{"owner":{"key":headers["x-api-key"],**scope},"foreign":{"key":foreign["x-api-key"],"tenant_id":scope["tenant_id"],"business_id":"foreign"}},script="growth-work-capture-owner-proof.mjs",marker="GROWTH_WORK_CAPTURE_SIGNED_BROWSER_OK")
+                assert provider_calls==read_only_calls
                 store.append_event({"tenant_id":"tenant-a","event_type":"admin_role_set","user_id":"admin","payload":{"target_user_id":actor,"role":"owner","business_id":"business-a","enabled":False}})
                 assert client.get(base+"/funnel-metrics",headers=headers).status_code==403
                 assert crm("crm_next",args,"growth-work-revoked").status_code==403
@@ -481,7 +506,7 @@ def _run():
 
 
 
-def _repeat_browser(app, config):
+def _repeat_browser(app, config, script="repeat-capture-owner-proof.mjs", marker="REPEAT_CAPTURE_SIGNED_BROWSER_OK"):
     """Optional real TLS loopback/browser proof against the exact signed boot app."""
     import socket
     import threading
@@ -511,9 +536,9 @@ def _repeat_browser(app, config):
         while not server.started and time.monotonic()<deadline and thread.is_alive():
             time.sleep(.1)
         assert server.started
-        result=subprocess.run(["node",str(Path(__file__).resolve().parents[1]/"browser"/"repeat-capture-owner-proof.mjs")],env={**os.environ,"PROOF_UI":f"https://127.0.0.1:{port}"},capture_output=True,text=True,timeout=60)
+        result=subprocess.run(["node",str(Path(__file__).resolve().parents[1]/"browser"/script)],env={**os.environ,"NODE_EXTRA_CA_CERTS":str(root/"cert.pem"),"PROOF_UI":f"https://127.0.0.1:{port}"},capture_output=True,text=True,timeout=60)
         assert result.returncode==0,result.stdout+result.stderr
-        assert result.stdout.count("REPEAT_CAPTURE_SIGNED_BROWSER_OK")==2
+        assert result.stdout.count(marker)==2
         print(result.stdout)
     finally:
         server.should_exit=True

@@ -952,7 +952,11 @@ export function CommercialSalesWorkspace({
       row.rows.every(r=>/^[0-9a-f]{64}$/.test(r.growth_review) && [r.hypothesis_id,r.generation_event_id,r.lead_id,r.work_fact_id].every(id=>typeof id==="string"&&!!id) &&
         [r.plan_created_ms,r.work_at_ms,r.window_end_ms,r.captured_orders,r.currently_eligible_orders].every(v=>Number.isSafeInteger(v)&&v>=0) &&
         r.plan_created_ms<r.work_at_ms && r.work_at_ms<=observed && r.window_end_ms===r.work_at_ms+30*86400000 && r.currently_eligible_orders<=r.captured_orders &&
-        (r.qualification_fact_id===null ? r.qualification_at_ms===null && r.captured_orders===0 : typeof r.qualification_fact_id==="string" && !!r.qualification_fact_id &&
+        (r.unconfirmed_capture_orders===undefined ? r.unconfirmed_capture_order_ids===undefined : Number.isSafeInteger(r.unconfirmed_capture_orders) && r.unconfirmed_capture_orders>=0 &&
+          Array.isArray(r.unconfirmed_capture_order_ids) && r.unconfirmed_capture_order_ids.length===Math.min(r.unconfirmed_capture_orders,20) &&
+          new Set(r.unconfirmed_capture_order_ids).size===r.unconfirmed_capture_order_ids.length && r.unconfirmed_capture_order_ids.every(id=>typeof id==="string" && id &&
+            !orders.some(order=>order.order_id===id && order.lead_id!==r.lead_id))) &&
+        (r.qualification_fact_id===null ? r.qualification_at_ms===null && r.captured_orders===0 && (r.unconfirmed_capture_orders??0)===0 : typeof r.qualification_fact_id==="string" && !!r.qualification_fact_id &&
           Number.isSafeInteger(r.qualification_at_ms) && r.work_at_ms<r.qualification_at_ms && r.qualification_at_ms<=Math.min(observed,r.window_end_ms)));
     const validPartnerCaptures = row => exactScope(row) && row.basis === "canonical_referral_lead_customer_pre_order_30d" &&
       row.gross_only === true && row.profit_minor === null && row.external_conversion_sent === false &&
@@ -1389,7 +1393,15 @@ export function CommercialSalesWorkspace({
             {!growthReview.metrics.mature_growth_work.rows.length && <p>Пока нет записанных действий по сохранённым гипотезам.</p>}
             {growthReview.metrics.mature_growth_work.rows.map(r=><article key={r.work_fact_id} className="timeline-row">
               <strong>Обращение № {r.lead_id.slice(-8)}</strong><p>Разбор запланирован. {r.qualification_fact_id ? "Последующая квалификация подтверждена." : "Последующая квалификация не зафиксирована в окне."}</p>
-              <p>Последующих подтверждённых оплат: {r.captured_orders}; актуально подтверждённых заказов: {r.currently_eligible_orders}.</p>
+              {r.unconfirmed_capture_orders===undefined ? <p role="status">Точная хронология платежей не подтверждена этой версией сервера. Обновите отчёт после выпуска.</p> : <>
+                <p>Последующих подтверждённых оплат: {r.captured_orders}; актуально подтверждённых заказов: {r.currently_eligible_orders}.</p>
+                <p>Заказов без пригодного подтверждения оплаты в окне: {r.unconfirmed_capture_orders}. Это не доказанные потери.</p>
+                {r.unconfirmed_capture_order_ids.map(id=><button type="button" className="ghost" key={id} disabled={!orders.some(order=>order.order_id===id && order.lead_id===r.lead_id)}
+                  onClick={()=>{setSelectedId(id);void reviewGrowth(id);}}>Сверить доказательства заказа № {id.slice(-8)}</button>)}
+                {r.unconfirmed_capture_orders>r.unconfirmed_capture_order_ids.length && <small>Показаны первые 20 заказов.</small>}
+                {r.unconfirmed_capture_order_ids.some(id=>!orders.some(order=>order.order_id===id && order.lead_id===r.lead_id)) && <small>Обновите список заказов перед сверкой.</small>}
+              </>}
+              {growthReview.metrics.observed_at_ms < r.window_end_ms && <small>30-дневное окно наблюдения ещё открыто. Итог преждевременен.</small>}
               <small>Гипотеза: {r.hypothesis_id}. Факт работы: {r.work_fact_id}. {r.qualification_fact_id ? "Факт квалификации: "+r.qualification_fact_id : ""}</small>
               <button type="button" className="ghost" disabled={!leads.some(l=>l.lead_id===r.lead_id)} onClick={()=>void showLeadContext(r.lead_id)}>Открыть обращение из истории</button>
             </article>)}
