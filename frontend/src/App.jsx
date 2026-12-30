@@ -1486,8 +1486,11 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       </section> : null}
 
       <BusinessDiscoveryPanel
-        key={`discovery-${data.business_id}`}
+        key={`discovery-${data.tenant_id}:${data.business_id}`}
         enabled={Boolean(apiKey)}
+        tenantId={data.tenant_id}
+        businessId={data.business_id}
+        sessionKey={apiKey}
         onLoad={loadBusinessDiscovery}
         onAssert={assertBusinessDiscovery}
       />

@@ -244,20 +244,19 @@ class OwnerBusinessAssertionIngress:
             tenant_id=tenant_id,
             business_id=business_id,
         )
-        if replayed and base_snapshot is not None:
+        if base_snapshot is not None:
             projected_field = base_snapshot.fields.get(spec.field_path)
-            projected_fact_id = (
-                str(projected_field.meta.get("business_discovery_fact_id") or "")
-                if projected_field is not None
-                else ""
-            )
-            if projected_fact_id == durable.fact_id:
+            if projected_field is not None and (
+                str(projected_field.meta.get("business_discovery_fact_id") or "") == durable.fact_id
+                or projected_field.observed_at_ms >= durable.observed_at_ms
+                or projected_field.recorded_at_ms >= (durable.recorded_at_ms or durable.observed_at_ms)
+            ):
                 return OwnerAssertionIngressResult(
                     fact_id=durable.fact_id,
                     evidence_id=evidence_id,
                     state_id=base_snapshot.state_id,
                     field_path=spec.field_path,
-                    replayed=True,
+                    replayed=replayed,
                 )
 
         snapshot = self._project_fact(
@@ -324,6 +323,7 @@ class OwnerBusinessAssertionIngress:
                 now_ms=max(
                     int(durable.recorded_at_ms or durable.observed_at_ms),
                     int(durable.observed_at_ms),
+                    0 if base_snapshot is None else base_snapshot.synthesized_at_ms,
                 ),
                 observations=(observation,),
                 base_snapshot=base_snapshot,
