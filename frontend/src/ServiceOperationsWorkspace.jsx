@@ -87,7 +87,8 @@ function ScopedServiceOperationsWorkspace({apiBase, apiKey, tenantId,businessId,
     let active = true;
     setSnapshot(null);setError("");
     if (!apiKey) return () => {active = false;};
-    (revision===0&&!offerPage&&!slotPage?initialGetJson:getJson)(pageUrl(offerPage,slotPage),headers)
+    const initial = revision === 0 && offerPage === 0 && slotPage === 0;
+    (initial ? initialGetJson : getJson)(pageUrl(offerPage,slotPage),headers)
       .then(result=>{
         if(!active)return;
         if(!validBookingView(result,tenantId,businessId,offerPage,slotPage))throw Error("service_scope");
@@ -125,7 +126,8 @@ function ScopedServiceOperationsWorkspace({apiBase, apiKey, tenantId,businessId,
   };
   const changePage=(kind,next)=>{
     if(busy||locked.current)return;
-    setSnapshot(null);
+    // Returning to page zero is still a user read, not bootstrap.
+    setRevision(n=>n+1);setSnapshot(null);
     if(kind==="offer"){setOffer("");setOfferPage(next);}
     else{setSelected("");setNewStart("");setNewDuration("");setSlotPage(next);}
   };

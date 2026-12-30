@@ -16,7 +16,12 @@ try{
  const panel=page.getByRole("region",{name:"Предложения и записи"});
  const offers=panel.getByLabel("Страницы предложений"),slots=panel.getByLabel("Страницы записей");
  const next=which=>which.getByRole("button",{name:"Далее",exact:true});
- await offers.getByText("Страница 1 из 2; всего 53.").waitFor();await next(offers).click();await offers.getByText("Страница 2 из 2; всего 53.").waitFor();
+ const readers=()=>page.evaluate(()=>window.__serviceReaderCounts);
+ await offers.getByText("Страница 1 из 2; всего 53.").waitFor();assert.deepEqual(await readers(),{initial:1,regular:0});
+ await next(offers).click();await offers.getByText("Страница 2 из 2; всего 53.").waitFor();
+ await offers.getByRole("button",{name:"Назад",exact:true}).click();await offers.getByText("Страница 1 из 2; всего 53.").waitFor();
+ assert.deepEqual(await readers(),{initial:1,regular:2},"explicit return to page zero must use the normal reader, not the bootstrap reader");
+ await next(offers).click();await offers.getByText("Страница 2 из 2; всего 53.").waitFor();
  await next(slots).click();await slots.getByText("Страница 2 из 2; всего 53.").waitFor();
  await panel.getByRole("region",{name:"Напоминания по записям"}).getByText(/Service 51/).waitFor();
  const tail=await get("?offer_page=1&slot_page=1");assert.equal(tail.offerings.at(-1).id,"offer-52");assert.equal(tail.reminder_review[0].slot_id,"slot-51");assert.ok(tail.action,"canonical signed owner must have write authority");
@@ -34,7 +39,7 @@ try{
  const retry=panel.getByRole("button",{name:"Повторить исходную команду"});await retry.waitFor();await offers.getByText("Страница 1 из 2; всего 54.").waitFor();
  assert.deepEqual(await counts(),{"business-a":54,foreign:0});await retry.click();await panel.getByText("Изменение свободного времени подтверждено и сверено с расписанием.").waitFor();
  assert.equal(attempts.length,2);assert.deepEqual(attempts[0],attempts[1]);assert.equal(readback,1);assert.deepEqual(await counts(),{"business-a":54,foreign:0});
- await page.getByRole("button",{name:"Другой бизнес",exact:true}).click();await offers.getByText("Страница 1 из 1; всего 0.").waitFor();assert.equal(await retry.count(),0);
+ await page.getByRole("button",{name:"Другой бизнес",exact:true}).click();await offers.getByText("Страница 1 из 1; всего 0.").waitFor();assert.equal(await retry.count(),0);assert.equal((await readers()).initial,2,"new owner may bootstrap once; prior owner never bootstraps again");
  const foreign=await get("?slot_id=slot-51",config.foreign);assert.equal(foreign.slot_readback,null);assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1));
  console.log("SERVICE_OPERATIONS_SIGNED_BROWSER_OK",process.env.PROOF_DESKTOP==="1"?"desktop":"mobile",JSON.stringify(await counts()));
 }finally{await browser.close()}
