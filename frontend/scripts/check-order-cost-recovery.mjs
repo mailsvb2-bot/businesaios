@@ -9,4 +9,8 @@ assert.equal(classify({statement_id:"new",statement_decision_id:"api-command:t:k
 for(const patch of [{statement_id:"new",statement_decision_id:"api-command:t:other"},{statement_decision_id:"api-command:t:k",current:false},{anchor:null},{action:{actor_id:"other"}},{current:false},{available_expenses:[]},{available_expenses:[{...receipt,amount:"11"}]}])assert.equal(classify(patch),"conflict");
 for(const outer of [{tenant_id:"other"},{business_id:"other"},{chain:{conversion:"other"}},{verified:false},{current_payment_eligible:false}])assert.equal(classify({},outer),"conflict");
 assert.equal(classifyCostAttempt(attempt,null),"conflict");
-console.log("ORDER_COST_RECOVERY_CONTRACT_OK cases=15");
+// Exact selected-ID readback is independent of the visible catalog page.
+assert.equal(classify({available_expenses:[],expense_selection:[receipt]}),"retry");
+for(const selection of [[],null,[{...receipt,amount:"11"}],[receipt,receipt],[receipt,{...receipt,expense_id:"extra"}]])assert.equal(classify({expense_selection:selection}),"conflict");
+assert.equal(classify({available_expenses:[],expense_selection:undefined}),"conflict");
+console.log("ORDER_COST_RECOVERY_CONTRACT_OK exact_tail_readback_and_fail_closed");

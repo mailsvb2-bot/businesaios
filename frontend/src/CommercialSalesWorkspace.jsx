@@ -532,40 +532,76 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, onUncer
 const ORDER_COST_LABELS = {acquisition:"Привлечение клиента",fulfilment:"Исполнение заказа",psp_fee:"Комиссия оплаты",tax:"Налоги по заказу",overhead:"Распределённые общие расходы",other:"Другие расходы"};
 const COST_EXPENSE_TYPES = {acquisition:["marketing"],fulfilment:["operations","payroll"],psp_fee:["operations"],tax:["tax"],overhead:["operations","payroll","tools"],other:["other"]};
 const COST_KEYS=Object.keys(ORDER_COST_LABELS);
+const validExpenseOptions=(rows,limit)=>Array.isArray(rows)&&rows.length<=limit&&new Set(rows.map(e=>e?.expense_id)).size===rows.length&&rows.every(e=>typeof e?.expense_id==="string"&&!!e.expense_id&&typeof e.category==="string"&&typeof e.currency==="string"&&typeof e.amount==="string"&&/^\d+(?:\.\d+)?$/.test(e.amount));
 const validOwnerCostStatement = (v,row,order,tenantId,businessId) => {
   if(v===undefined)return true;
   if(!v || v.action?.tenant_id!==tenantId || v.action?.business_id!==businessId || typeof v.action.actor_id!=="string" || !v.action.actor_id || v.independent_profit_verified!==false || typeof v.current!=="boolean" ||
     !(v.anchor===null || /^[a-f0-9]{64}$/.test(v.anchor)) || !(v.statement_id===null&&v.statement_decision_id===null&&v.inputs===null || typeof v.statement_id==="string"&&!!v.statement_id&&typeof v.statement_decision_id==="string"&&v.statement_decision_id.startsWith("api-command:"+tenantId+":")) || !Array.isArray(v.available_expenses)||v.available_expenses.length>100) return false;
-  if(!v.available_expenses.every(e=>typeof e.expense_id==="string"&&!!e.expense_id&&typeof e.category==="string"&&typeof e.currency==="string"&&typeof e.amount==="string"&&/^\d+(?:\.\d+)?$/.test(e.amount)))return false;
+  if(!validExpenseOptions(v.available_expenses,100))return false;
+  if(v.expense_selection!==undefined && (!validExpenseOptions(v.expense_selection,60)||v.expense_selection.some(e=>e.currency!==order.currency)))return false;
+  if(v.expense_catalog!==undefined){const c=v.expense_catalog;
+    if(!c||!COST_KEYS.includes(c.kind)||!Number.isSafeInteger(c.page)||c.page<0||!Number.isSafeInteger(c.total)||c.total<0||!/^[a-f0-9]{64}$/.test(c.revision)||
+       v.available_expenses.length!==Math.min(100,Math.max(0,c.total-c.page*100))||v.available_expenses.some(e=>e.currency!==order.currency||!COST_EXPENSE_TYPES[c.kind].includes(e.category)))return false;
+  }
   if(v.inputs===null)return !v.current&&v.owner_cost_minor===null&&v.owner_attested_contribution_minor===null;
   const ids=new Set();let total=0;
   if(Object.keys(v.inputs).length!==COST_KEYS.length||!COST_KEYS.every(k=>Object.hasOwn(v.inputs,k)&&(v.inputs[k]===null||Array.isArray(v.inputs[k])&&v.inputs[k].length<=10&&v.inputs[k].every(e=>{if(typeof e.expense_id!=="string"||!e.expense_id||ids.has(e.expense_id)||!Number.isSafeInteger(e.amount_minor)||e.amount_minor<=0||!Number.isSafeInteger(e.updated_at_ms))return false;ids.add(e.expense_id);total+=e.amount_minor;return true;}))))return false;
   const costs=v.current&&COST_KEYS.every(k=>v.inputs[k]!==null)?total:null;
   return v.owner_cost_minor===costs&&v.owner_attested_contribution_minor===(row.current_payment_eligible&&row.verified&&costs!==null?order.amount_minor-costs:null);
 };
-function OwnerCostStatementPanel({statement,order,money,busy,onConfirm}){
+function OwnerCostStatementPanel({statement,order,money,busy,onConfirm,onReadPage}){
   const [draft,setDraft]=useState(()=>Object.fromEntries(COST_KEYS.map(k=>[k,statement.inputs?.[k]===null||!statement.inputs?null:statement.inputs[k].map(x=>({expense_id:x.expense_id}))])));
   const [prepared,setPrepared]=useState(false);
+  const [pages,setPages]=useState({}),[pageBusy,setPageBusy]=useState(null),[catalogNotice,setCatalogNotice]=useState("");
+  const known=useRef(new Map(statement.available_expenses.map(e=>[e.expense_id,e]))),pageOperation=useRef(null),mounted=useRef(true);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+  const loadPage=async(kind,page)=>{
+    if(busy||pageOperation.current)return;
+    const token={};pageOperation.current=token;setPageBusy(kind);setPrepared(false);setCatalogNotice("");
+    try{
+      let value=await onReadPage(kind,page);
+      if(!mounted.current||pageOperation.current!==token)return;
+      if(page>0&&pages[kind]&&pages[kind].expense_catalog.revision!==value.expense_catalog.revision){
+        value=await onReadPage(kind,0);
+        if(!mounted.current||pageOperation.current!==token)return;
+        setCatalogNotice("Список расходов изменился. Возвращаемся к первой странице.");
+      }
+      for(const expense of value.available_expenses)known.current.set(expense.expense_id,expense);
+      setPages(current=>({...current,[kind]:value}));
+    }catch(error){if(mounted.current)setCatalogNotice("Каталог расходов не подтверждён: "+(error?.message||"повторите чтение"));}
+    finally{if(pageOperation.current===token){pageOperation.current=null;if(mounted.current)setPageBusy(null);}}
+  };
   const change=(k,value)=>{setPrepared(false);setDraft(x=>({...x,[k]:value}));};
   const rowChange=(k,i,value)=>change(k,draft[k].map((x,j)=>i===j?value:x));
   const minor=(text)=>{if(typeof text!=="string"||!(order.currency==="XTR"?/^\d{1,12}$/:/^\d{1,10}(?:[.,]\d{1,2})?$/).test(text))return null;const [whole,fraction=""]=text.replace(",",".").split(".");const value=order.currency==="XTR"?Number(whole):Number(whole)*100+Number(fraction.padEnd(2,"0"));return value>0&&value<1e12?value:null;};
   const normalize=()=>Object.fromEntries(COST_KEYS.map(k=>[k,draft[k]===null?null:draft[k].map(x=>x.expense_id?{expense_id:x.expense_id}:{receipt_ref:x.receipt_ref,amount_minor:minor(x.amount)})]));
-  const valid=COST_KEYS.every(k=>draft[k]===null||draft[k].every(x=>x.expense_id||typeof x.receipt_ref==="string"&&/^[A-Za-z0-9._:-]{1,200}$/.test(x.receipt_ref)&&minor(x.amount)!==null));
+  const refs=()=>[...new Set(Object.values(draft).flatMap(rows=>(rows||[]).map(x=>x.expense_id).filter(Boolean)))].map(id=>known.current.get(id)).filter(Boolean);
+  const chosen=Object.values(draft).flatMap(rows=>(rows||[]).map(x=>x.expense_id).filter(Boolean));
+  const valid=new Set(chosen).size===chosen.length&&COST_KEYS.every(k=>draft[k]===null||draft[k].every(x=>x.expense_id&&(known.current.has(x.expense_id)||statement.inputs?.[k]?.some(row=>row.expense_id===x.expense_id))||typeof x.receipt_ref==="string"&&/^[A-Za-z0-9._:-]{1,200}$/.test(x.receipt_ref)&&minor(x.amount)!==null));
   return <section className="conversion-readiness" aria-label="Расходы по заказу и оценка маржи">
     <h4>Расходы по заказу и оценка маржи</h4><p>Здесь только классификация фактических расходов владельцем. Деньги не списываются. Независимая прибыль не подтверждена.</p>
     {statement.statement_id&&<p>{statement.current?"Состав расходов сохранён.":"Запись сохранена как история, текущие доказательства изменились."}</p>}
     <p>Подтверждённая владельцем сумма расходов: {statement.owner_cost_minor===null?"не установлена":money(statement.owner_cost_minor,order.currency)}.</p>
     <p>Маржа по подтверждённым владельцем затратам: {statement.owner_attested_contribution_minor===null?"не установлена":money(statement.owner_attested_contribution_minor,order.currency)}. Не независимая прибыль.</p>
     {statement.inputs&&<ul>{COST_KEYS.map(k=><li key={k}>{ORDER_COST_LABELS[k]}: {statement.inputs[k]===null?"неизвестно":statement.inputs[k].length?money(statement.inputs[k].reduce((n,x)=>n+x.amount_minor,0),order.currency):"явно 0"}</li>)}</ul>}
-    {!statement.anchor?<p>Нет точного факта оплаты и исполнения для новой классификации.</p>:<form onSubmit={e=>{e.preventDefault();if(!valid||busy)return;if(!prepared){setPrepared(true);return;}void onConfirm({order_id:order.order_id,anchor:statement.anchor,expected_statement_id:statement.statement_id,costs:normalize(),confirmed:true});}}>
+    {!statement.anchor?<p>Нет точного факта оплаты и исполнения для новой классификации.</p>:<form onSubmit={e=>{e.preventDefault();if(!valid||busy||pageBusy)return;if(!prepared){setPrepared(true);return;}void onConfirm({order_id:order.order_id,anchor:statement.anchor,expected_statement_id:statement.statement_id,costs:normalize(),confirmed:true},refs());}}>
       {COST_KEYS.map(k=><fieldset key={k} disabled={busy}><legend>{ORDER_COST_LABELS[k]}</legend><label>Состояние затрат<select value={draft[k]===null?"unknown":draft[k].length?"evidence":"zero"} onChange={e=>change(k,e.target.value==="unknown"?null:e.target.value==="zero"?[]:[{}])}><option value="unknown">Не знаю</option><option value="zero">Точно 0, подтверждаю</option><option value="evidence">Есть фактические расходы</option></select></label>
-        {draft[k]?.map((entry,i)=>{const available=statement.available_expenses.filter(e=>e.currency===order.currency&&COST_EXPENSE_TYPES[k].includes(e.category));const previous=statement.inputs?.[k]?.find(x=>x.expense_id===entry.expense_id);return <div key={i}><label>Запись расхода<select value={entry.expense_id|| (entry.receipt_ref!==undefined?"new":"")} onChange={e=>rowChange(k,i,e.target.value==="new"?{receipt_ref:"",amount:""}:e.target.value?{expense_id:e.target.value}:{})}><option value="">Выберите запись</option><option value="new">Записать фактический расход</option>{previous&&!available.some(e=>e.expense_id===previous.expense_id)&&<option value={previous.expense_id}>{previous.expense_id} · {money(previous.amount_minor,order.currency)}</option>}{available.map(e=><option key={e.expense_id} value={e.expense_id}>{e.expense_id} · {e.amount} {e.currency}</option>)}</select></label>
+        {!!draft[k]?.length&&<div aria-label={"Каталог расходов: "+ORDER_COST_LABELS[k]}>
+          {!pages[k]?<button type="button" className="ghost" disabled={Boolean(pageBusy)} onClick={()=>void loadPage(k,0)}>Показать все расходы</button>:<>
+            <p>Страница {pages[k].expense_catalog.page+1} из {Math.max(1,Math.ceil(pages[k].expense_catalog.total/100))}; всего {pages[k].expense_catalog.total}.</p>
+            <button type="button" className="ghost" disabled={Boolean(pageBusy)||pages[k].expense_catalog.page===0} onClick={()=>void loadPage(k,pages[k].expense_catalog.page-1)}>Назад</button>
+            <button type="button" className="ghost" disabled={Boolean(pageBusy)||(pages[k].expense_catalog.page+1)*100>=pages[k].expense_catalog.total} onClick={()=>void loadPage(k,pages[k].expense_catalog.page+1)}>Далее</button>
+            <button type="button" className="ghost" disabled={Boolean(pageBusy)} onClick={()=>void loadPage(k,0)}>Обновить список</button>
+          </>}
+        </div>}
+        {draft[k]?.map((entry,i)=>{const available=(pages[k]?.available_expenses||statement.available_expenses).filter(e=>e.currency===order.currency&&COST_EXPENSE_TYPES[k].includes(e.category));const previous=statement.inputs?.[k]?.find(x=>x.expense_id===entry.expense_id);const retained=known.current.get(entry.expense_id);return <div key={i}><label>Запись расхода<select value={entry.expense_id|| (entry.receipt_ref!==undefined?"new":"")} onChange={e=>rowChange(k,i,e.target.value==="new"?{receipt_ref:"",amount:""}:e.target.value?{expense_id:e.target.value}:{})}><option value="">Выберите запись</option><option value="new">Записать фактический расход</option>{(retained||previous)&&!available.some(e=>e.expense_id===entry.expense_id)&&<option value={entry.expense_id}>{entry.expense_id} · {retained?retained.amount+" "+retained.currency:money(previous.amount_minor,order.currency)}</option>}{available.map(e=><option key={e.expense_id} value={e.expense_id}>{e.expense_id} · {e.amount} {e.currency}</option>)}</select></label>
           {entry.receipt_ref!==undefined&&<><label>Идентификатор документа (без персональных данных)<input value={entry.receipt_ref} onChange={e=>rowChange(k,i,{...entry,receipt_ref:e.target.value})} maxLength={200}/></label><label>Сумма {order.currency}<input inputMode="decimal" value={entry.amount} onChange={e=>rowChange(k,i,{...entry,amount:e.target.value})}/></label></>}
           {draft[k].length>1&&<button type="button" className="ghost" onClick={()=>change(k,draft[k].filter((_,j)=>j!==i))}>Убрать запись</button>}</div>;})}
         {!!draft[k]?.length&&draft[k].length<10&&<button type="button" className="ghost" onClick={()=>change(k,[...draft[k],{}])}>Добавить запись</button>}
       </fieldset>)}
+      {catalogNotice&&<p role="status">{catalogNotice}</p>}
       {prepared&&<p>Подтверждение фиксирует только заявленную классификацию. «Не знаю» не считается нулём.</p>}
-      <button type="submit" disabled={busy||!valid}>{prepared?"Подтвердить расходы по заказу":"Подготовить подтверждение расходов"}</button>
+      <button type="submit" disabled={busy||Boolean(pageBusy)||!valid}>{prepared?"Подтвердить расходы по заказу":"Подготовить подтверждение расходов"}</button>
     </form>}
   </section>;
 }
@@ -965,7 +1001,9 @@ export function CommercialSalesWorkspace({
         Number.isSafeInteger(item.captured_orders) && Number.isSafeInteger(item.current_eligible_orders) &&
         validAmounts(item.verified_gross_minor_by_currency) && validAmounts(item.current_eligible_minor_by_currency));
     try {
-      const result = await getJson(endpoint + (orderId ? "/orders/" + encodeURIComponent(orderId) + "/attribution" : "/funnel-metrics"), auth);
+      const selectedRefs=pending?.auth===auth&&pending.tenantId===tenantId&&pending.businessId===businessId&&pending.orderId===orderId?pending.availableRefs:[];
+      const selectionQuery=selectedRefs.length?"?"+new URLSearchParams(selectedRefs.map(e=>["expense_ids",e.expense_id])).toString():"";
+      const result = await getJson(endpoint + (orderId ? "/orders/" + encodeURIComponent(orderId) + "/attribution"+selectionQuery : "/funnel-metrics"), auth);
       if (generation !== reviewGeneration.current) return;
       if (orderId) {
         const row = result?.payload;
@@ -1032,14 +1070,25 @@ export function CommercialSalesWorkspace({
       if(costOperation.current===token){costOperation.current=null;setCostBusy(false);}
     }
   };
-  const saveOrderCosts=async(order,statement,request)=>{
+  const readCostPage=async(order,statement,kind,page)=>{
+    const row=growthReview?.orderId===order.order_id&&growthReview.attribution,generation=reviewGeneration.current;
+    if(busy||row?.owner_cost_statement!==statement)throw Error("Сначала обновите карточку заказа");
+    const result=await getJson(endpoint+"/orders/"+encodeURIComponent(order.order_id)+"/attribution?"+new URLSearchParams({expense_kind:kind,expense_page:String(page)}),auth);
+    const data=result?.payload, next=data?.owner_cost_statement;
+    if(generation!==reviewGeneration.current||result?.kind!=="attribution_result"||data?.tenant_id!==tenantId||data?.business_id!==businessId||data?.chain?.conversion!==order.order_id||
+       data?.verified!==row.verified||data?.current_payment_eligible!==row.current_payment_eligible||!validOwnerCostStatement(next,data,order,tenantId,businessId)||
+       next?.anchor!==statement.anchor||next?.statement_id!==statement.statement_id||next?.statement_decision_id!==statement.statement_decision_id||next?.current!==statement.current||
+       next?.action?.actor_id!==statement.action.actor_id||next?.expense_catalog?.kind!==kind||next.expense_catalog.page!==page)throw Error("Доказательства заказа или страница изменились");
+    return next;
+  };
+  const saveOrderCosts=async(order,statement,request,selectedRefs)=>{
     const row=growthReview?.orderId===order.order_id&&growthReview.attribution;
     if(busy||pendingCost.current||!statement.anchor||request.anchor!==statement.anchor||
       request.expected_statement_id!==statement.statement_id||row?.owner_cost_statement!==statement)return;
     const key="order-cost-"+crypto.randomUUID();
     const attempt={auth,tenantId,businessId,orderId:order.order_id,key,actor:statement.action.actor_id,
       anchor:statement.anchor,expectedStatementId:statement.statement_id,initialCurrent:statement.current,verified:row.verified,eligible:row.current_payment_eligible,
-      availableRefs:statement.available_expenses.filter(e=>Object.values(request.costs).some(entries=>entries?.some(x=>x.expense_id===e.expense_id))),
+      availableRefs:selectedRefs.filter(e=>Object.values(request.costs).some(entries=>entries?.some(x=>x.expense_id===e.expense_id))),
       body:JSON.stringify({action_type:"business_admin@v1",payload:{tenant_id:tenantId,business_id:businessId,user_id:statement.action.actor_id,channel:"web",op:"order_cost_statement",arg:JSON.stringify(request)}}),
       state:"awaiting",readGeneration:null};
     setCostAttempt(attempt);await dispatchCostAttempt(attempt);
@@ -1651,7 +1700,7 @@ export function CommercialSalesWorkspace({
                       {growthReview.attribution.financial_evidence.verified_capture_minor !== null &&
                         growthReview.attribution.financial_evidence.current_eligible_minor === null
                         ? <p>Историческая сумма не подтверждает текущую пригодность оплаты; проверка возврата или статуса обязательна.</p> : null}
-                      {growthReview.attribution.owner_cost_statement ? <OwnerCostStatementPanel key={growthReview.attribution.owner_cost_statement.statement_id||growthReview.attribution.owner_cost_statement.anchor||"unknown"} statement={growthReview.attribution.owner_cost_statement} order={order} money={money} busy={busy||!!costAttempt} onConfirm={request=>saveOrderCosts(order,growthReview.attribution.owner_cost_statement,request)}/> : <p>Расходы по этому обращению не подтверждены. Маржа и прибыль не рассчитаны.</p>}
+                      {growthReview.attribution.owner_cost_statement ? <OwnerCostStatementPanel key={growthReview.attribution.owner_cost_statement.statement_id||growthReview.attribution.owner_cost_statement.anchor||"unknown"} statement={growthReview.attribution.owner_cost_statement} order={order} money={money} busy={busy||!!costAttempt} onConfirm={(request,refs)=>saveOrderCosts(order,growthReview.attribution.owner_cost_statement,request,refs)} onReadPage={(kind,page)=>readCostPage(order,growthReview.attribution.owner_cost_statement,kind,page)}/> : <p>Расходы по этому обращению не подтверждены. Маржа и прибыль не рассчитаны.</p>}
                       {growthReview.attribution.conversion_export.first_party_candidate ? <div className="conversion-readiness" aria-label="Готовность подтверждённой конверсии">
                         <p>{growthReview.attribution.conversion_export.first_party_candidate.status === "verified_first_party"
                           ? "Внутренний результат подтверждён: кандидат на передачу, без разрешения отправки."

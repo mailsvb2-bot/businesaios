@@ -12,7 +12,10 @@ export function classifyCostAttempt(attempt,row){
     return "conflict";
   // A referenced record may disappear while an ACK is missing (voided or
   // allocated elsewhere). Never replay an approval against changed evidence.
-  const refs=new Map(statement.available_expenses.map(e=>[e.expense_id,e]));
+  const records=statement.expense_selection===undefined?statement.available_expenses:statement.expense_selection;
+  if(!Array.isArray(records)||new Set(records.map(e=>e?.expense_id)).size!==records.length||records.some(e=>!e?.expense_id))return "conflict";
+  const refs=new Map(records.map(e=>[e.expense_id,e]));
+  if(statement.expense_selection!==undefined && records.some(e=>!attempt.availableRefs.some(x=>x.expense_id===e.expense_id)))return "conflict";
   for(const entry of attempt.availableRefs){
     const live=refs.get(entry.expense_id);
     if(!live||live.category!==entry.category||live.currency!==entry.currency||live.amount!==entry.amount)return "conflict";

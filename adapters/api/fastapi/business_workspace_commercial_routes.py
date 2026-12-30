@@ -721,7 +721,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             origin_reader=context_reader.inquiry_origin if context_reader is not None else None)
 
     @router.get("/business-workspace/commercial/orders/{order_id}/attribution", tags=["business-workspace"])
-    async def read_order_attribution(order_id: str, request: Request):
+    async def read_order_attribution(order_id: str, request: Request, expense_kind: str | None = Query(None, pattern="^(acquisition|fulfilment|psp_fee|tax|overhead|other)$"), expense_page: int = Query(0, ge=0, le=10000), expense_ids: list[str] | None = Query(None, max_length=60)):
         tenant, business = scope(request, current_owner=True, order_bound=True)
         if paid_access is None or event_store is None:
             raise HTTPException(status_code=503, detail="commercial_attribution_authority_unconfigured")
@@ -736,7 +736,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                 coords=dict(tenant_id=tenant,business_id=business,order_id=order_id)
                 anchor=historical_cost_binding(purchases.orders,purchases.invoices,purchases.programs,event_store,**coords)
                 payload=projection["payload"]
-                payload["owner_cost_statement"]={**ExpenseProjector(event_store).cost_view(**coords,anchor=anchor,eligible=payload["current_payment_eligible"] is True and payload["verified"] is True),
+                payload["owner_cost_statement"]={**ExpenseProjector(event_store).cost_view(**coords,anchor=anchor,eligible=payload["current_payment_eligible"] is True and payload["verified"] is True,expense_kind=expense_kind,expense_page=expense_page,expense_ids=set(expense_ids or ()),now_ms=time.time_ns()//1_000_000),
                     "action":{"tenant_id":tenant,"business_id":business,"actor_id":actor}}
                 if not durable_experiment_owner(event_store,tenant,business,actor):
                     raise HTTPException(403,"commercial_cost_owner_required")
