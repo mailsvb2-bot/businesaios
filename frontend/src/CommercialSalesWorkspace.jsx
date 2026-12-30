@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { reconcilePresentation } from "./commercialReconciliation.js";
 import { readGrowthCompletion } from "./matureGrowthReview.js";
+import { CommercialEngagementReview } from "./CommercialEngagementReview.jsx";
+import { classifyCostAttempt } from "./orderCostRecovery.js";
 
 // P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
 const PUBLIC_BRAND = "ClientPlatform";
@@ -637,7 +639,13 @@ export function CommercialSalesWorkspace({
   const [checkoutLinks, setCheckoutLinks] = useState({});
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [baseBusy, setBusy] = useState(false);
+  const [costBusy,setCostBusy]=useState(false);
+  const busy=baseBusy||costBusy;
+  const [costSnapshot,setCostSnapshot]=useState(null);
+  const pendingCost=useRef(null),costOperation=useRef(null);
+  const costAttempt=costSnapshot?.auth===auth&&costSnapshot.tenantId===tenantId&&costSnapshot.businessId===businessId?costSnapshot:null;
+  const setCostAttempt=value=>{pendingCost.current=value;setCostSnapshot(value);};
   const [loaded, setLoaded] = useState(false);
   const [selectedId, setSelectedId] = useState("");
   const [focusedLead, setFocusedLead] = useState("");
@@ -722,6 +730,7 @@ export function CommercialSalesWorkspace({
     setLeadContextError("");
     setLoaded(false);
     pendingRequest.current = null;
+    pendingCost.current=null;costOperation.current=null;setCostSnapshot(null);setCostBusy(false);
     if (apiKey) void refresh(controller.signal, true);
     return () => {
       reportGeneration.current++;
@@ -820,6 +829,9 @@ export function CommercialSalesWorkspace({
   };
   const reviewGrowth = async (orderId = null) => {
     const generation = ++reviewGeneration.current;
+    const pending=pendingCost.current;
+    if(pending?.auth===auth&&pending.tenantId===tenantId&&pending.businessId===businessId&&pending.orderId===orderId)
+      setCostAttempt({...pending,state:"awaiting",readGeneration:null});
     setMatureConfirm("");
     setGrowthReview({ orderId, pending: true });
     const exactScope = (row) => row?.tenant_id === tenantId && row?.business_id === businessId;
@@ -957,6 +969,12 @@ export function CommercialSalesWorkspace({
             typeof row.learning_eligible !== "boolean" || typeof row.current_payment_eligible !== "boolean" ||
             !exactOriginAndMoney(row, orders.find(order => order.order_id === orderId))) throw Error("Несовпадение доказательств заказа");
         setGrowthReview({ orderId, attribution: row });
+        const attempt=pendingCost.current;
+        if(attempt?.auth===auth&&attempt.tenantId===tenantId&&attempt.businessId===businessId&&attempt.orderId===orderId){
+          const state=classifyCostAttempt(attempt,row);
+          if(state==="confirmed"){setCostAttempt(null);setNotice("Расходы сохранены и подтверждены сервером.");}
+          else setCostAttempt({...attempt,state,readGeneration:generation});
+        }
         return row;
       } else {
         if (!exactScope(result) || !Number.isSafeInteger(result.lead_count) || !Number.isSafeInteger(result.order_count) ||
@@ -993,15 +1011,43 @@ export function CommercialSalesWorkspace({
         "Гипотеза сохранена и подтверждена сервером. Эксперимент не запущен." : "Сохранение не подтверждено или выборка изменилась. Сначала обновите показатели.");
     } finally {setBusy(false);}
   };
-  const saveOrderCosts=async(order,statement,request)=>{
-    if(busy||!statement.anchor||request.anchor!==statement.anchor)return;
-    const generation=reviewGeneration.current,key="order-cost-"+crypto.randomUUID();setBusy(true);setNotice("Сохраняем только классификацию расходов…");
+  const dispatchCostAttempt=async(attempt)=>{
+    if(costOperation.current||pendingCost.current?.key!==attempt.key)return;
+    const token={},generation=reviewGeneration.current;
+    costOperation.current=token;setCostBusy(true);
+    setCostAttempt({...attempt,state:"awaiting",readGeneration:null});
+    setNotice("Сохраняем только классификацию расходов…");
     try{
-      try{await postJson(apiBase.replace(/\/$/,"")+"/actions/execute",{action_type:"business_admin@v1",payload:{tenant_id:tenantId,business_id:businessId,user_id:statement.action.actor_id,channel:"web",op:"order_cost_statement",arg:JSON.stringify(request)}},{...auth,"X-Action-ID":key,"X-Idempotency-Key":key});}catch(_){}
+      try{await postJson(apiBase.replace(/\/$/,"")+"/actions/execute",JSON.parse(attempt.body),{...auth,"X-Action-ID":attempt.key,"X-Idempotency-Key":attempt.key});}catch(_){}
+      if(costOperation.current!==token)return;
+      setNotice("");
       if(generation!==reviewGeneration.current)return;
-      const next=(await reviewGrowth(order.order_id))?.owner_cost_statement;
-      if(reviewGeneration.current===generation+1)setNotice(next?.statement_decision_id==="api-command:"+tenantId+":"+key&&next.current?"Расходы сохранены и подтверждены сервером.":"Сохранение не подтверждено. Обновите атрибуцию перед новым действием.");
-    }finally{if(reviewGeneration.current===generation||reviewGeneration.current===generation+1)setBusy(false);}
+      await reviewGrowth(attempt.orderId);
+    }finally{
+      if(costOperation.current===token){costOperation.current=null;setCostBusy(false);}
+    }
+  };
+  const saveOrderCosts=async(order,statement,request)=>{
+    const row=growthReview?.orderId===order.order_id&&growthReview.attribution;
+    if(busy||pendingCost.current||!statement.anchor||request.anchor!==statement.anchor||
+      request.expected_statement_id!==statement.statement_id||row?.owner_cost_statement!==statement)return;
+    const key="order-cost-"+crypto.randomUUID();
+    const attempt={auth,tenantId,businessId,orderId:order.order_id,key,actor:statement.action.actor_id,
+      anchor:statement.anchor,expectedStatementId:statement.statement_id,initialCurrent:statement.current,verified:row.verified,eligible:row.current_payment_eligible,
+      availableRefs:statement.available_expenses.filter(e=>Object.values(request.costs).some(entries=>entries?.some(x=>x.expense_id===e.expense_id))),
+      body:JSON.stringify({action_type:"business_admin@v1",payload:{tenant_id:tenantId,business_id:businessId,user_id:statement.action.actor_id,channel:"web",op:"order_cost_statement",arg:JSON.stringify(request)}}),
+      state:"awaiting",readGeneration:null};
+    setCostAttempt(attempt);await dispatchCostAttempt(attempt);
+  };
+  const costReadCurrent=!!costAttempt&&costAttempt.readGeneration===reviewGeneration.current&&growthReview?.orderId===costAttempt.orderId&&!!growthReview.attribution;
+  const retryCost=()=>{
+    if(!busy&&costReadCurrent&&costAttempt.state==="retry"&&pendingCost.current===costAttempt)
+      void dispatchCostAttempt(costAttempt);
+  };
+  const closeCost=()=>{
+    if(!busy&&costReadCurrent&&costAttempt.state==="conflict"&&pendingCost.current===costAttempt){
+      setCostAttempt(null);setNotice("Предыдущий запрос закрыт без повторной записи. Используйте актуальные доказательства.");
+    }
   };
   const displayAmounts = (values) => Object.entries(values).map(([currency, minor]) => money(minor, currency)).join("; ") || "нет подтверждённых сумм";
   const paymentText = (o) => {
@@ -1022,11 +1068,11 @@ export function CommercialSalesWorkspace({
     return "Статус счёта: " + (o.invoice_status || "неизвестен");
   };
 
-  const showLeadContext = async (leadId, hypothesis = null) => {
+  const showLeadContext = async (leadId, hypothesis = null, force = false) => {
     if (!loaded || busy) return;
     const generation = ++contextGeneration.current;
     setGrowthSelection(hypothesis ? {leadId,fingerprint:hypothesis} : null);
-    if (leadId === focusedLead && !hypothesis) {
+    if (leadId === focusedLead && !hypothesis && !force) {
       setFocusedLead("");
       setLeadContext(null);
       setLeadContextError("");
@@ -1518,6 +1564,8 @@ export function CommercialSalesWorkspace({
                       leadContext.conversation_open ?
                     "История актуальна для предложения; внешнее действие требует Policy и Execution." :
                     "Клиент, лид или диалог закрыт. Предложение заблокировано."}</p>
+                  <CommercialEngagementReview key={leadContext.context_fingerprint} context={leadContext} endpoint={endpoint} auth={auth} postJson={postJson}
+                    onReread={()=>void showLeadContext(lead.lead_id,growthSelection?.leadId===lead.lead_id?growthSelection.fingerprint:null,true)}/>
                 </div>
               ) : null}
             </li>
@@ -1567,6 +1615,16 @@ export function CommercialSalesWorkspace({
                   <div aria-label="Доказательства коммерческого результата">
                     <button type="button" className="ghost" disabled={busy || growthReview?.pending || (order.offering_id && ["not_created","draft"].includes(order.invoice_status))} onClick={() => void reviewGrowth(order.order_id)}>Проверить атрибуцию</button>
                     {growthReview?.orderId === order.order_id && growthReview.error ? <p role="alert">{growthReview.error}</p> : null}
+                    {costAttempt?.orderId===order.order_id?<section className="conversion-readiness" aria-label="Восстановление подтверждения расходов">
+                      <p role="status">{costReadCurrent&&costAttempt.state==="retry"?"Сервер подтвердил прежнюю запись. Можно повторить только тот же запрос с прежним ключом.":
+                        costReadCurrent&&costAttempt.state==="conflict"?"Доказательства или запись изменились. Прежний запрос не будет повторён.":"Сохранение не подтверждено. Сначала сверьте серверную запись."}</p>
+                      <details><summary>Прежняя подтверждённая классификация</summary><ul>{Object.entries(JSON.parse(JSON.parse(costAttempt.body).payload.arg).costs).map(([k,entries])=>
+                        <li key={k}>{ORDER_COST_LABELS[k]}: {entries===null?"неизвестно":entries.length===0?"явно 0":entries.map(e=>e.expense_id||money(e.amount_minor,order.currency)).join("; ")}</li>)}</ul></details>
+                      <button type="button" disabled={busy||growthReview?.pending} onClick={()=>void reviewGrowth(order.order_id)}>Сверить сохранение расходов</button>
+                      {costReadCurrent&&costAttempt.state==="retry"?<button type="button" disabled={busy} onClick={retryCost}>Повторить подтверждение прежнего запроса</button>:null}
+                      {costReadCurrent&&costAttempt.state==="conflict"?<button type="button" disabled={busy} onClick={closeCost}>Закрыть прежний запрос</button>:null}
+                    </section>:null}
+                    {costAttempt&&costAttempt.orderId!==order.order_id?<p>Сначала сверьте незавершённое подтверждение расходов другого заказа.</p>:null}
                     {growthReview?.orderId === order.order_id && growthReview.attribution ? <>
                       <p>{growthReview.attribution.verified && growthReview.attribution.current_payment_eligible ? "Оплата и исполнение подтверждены" : "Полный актуальный результат не подтверждён"}.</p>
                       <p>{growthReview.attribution.first_party_origin.status === "verified_first_party"
@@ -1578,7 +1636,7 @@ export function CommercialSalesWorkspace({
                       {growthReview.attribution.financial_evidence.verified_capture_minor !== null &&
                         growthReview.attribution.financial_evidence.current_eligible_minor === null
                         ? <p>Историческая сумма не подтверждает текущую пригодность оплаты; проверка возврата или статуса обязательна.</p> : null}
-                      {growthReview.attribution.owner_cost_statement ? <OwnerCostStatementPanel key={growthReview.attribution.owner_cost_statement.statement_id||growthReview.attribution.owner_cost_statement.anchor||"unknown"} statement={growthReview.attribution.owner_cost_statement} order={order} money={money} busy={busy} onConfirm={request=>saveOrderCosts(order,growthReview.attribution.owner_cost_statement,request)}/> : <p>Расходы по этому обращению не подтверждены. Маржа и прибыль не рассчитаны.</p>}
+                      {growthReview.attribution.owner_cost_statement ? <OwnerCostStatementPanel key={growthReview.attribution.owner_cost_statement.statement_id||growthReview.attribution.owner_cost_statement.anchor||"unknown"} statement={growthReview.attribution.owner_cost_statement} order={order} money={money} busy={busy||!!costAttempt} onConfirm={request=>saveOrderCosts(order,growthReview.attribution.owner_cost_statement,request)}/> : <p>Расходы по этому обращению не подтверждены. Маржа и прибыль не рассчитаны.</p>}
                       {growthReview.attribution.conversion_export.first_party_candidate ? <div className="conversion-readiness" aria-label="Готовность подтверждённой конверсии">
                         <p>{growthReview.attribution.conversion_export.first_party_candidate.status === "verified_first_party"
                           ? "Внутренний результат подтверждён: кандидат на передачу, без разрешения отправки."

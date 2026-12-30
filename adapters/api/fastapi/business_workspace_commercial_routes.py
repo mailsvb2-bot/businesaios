@@ -579,7 +579,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
         The read-only review does not send to a customer or persist approvals.
         """
-        tenant, business = scope(request)
+        tenant, business = scope(request, current_owner=True)
         if context_reader is None:
             raise HTTPException(status_code=503, detail="commercial_context_owner_not_configured")
         body = await json_body(request)
@@ -593,10 +593,12 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         } <= set(body):
             raise HTTPException(status_code=422, detail="commercial_engagement_fields_invalid")
         try:
-            return context_reader.evaluate_sales_engagement(
+            result = context_reader.evaluate_sales_engagement(
                 tenant_id=tenant, business_id=business, lead_id=lead_id,
                 **body,
             )
+            scope(request, current_owner=True)
+            return result
         except LookupError as exc:
             raise HTTPException(status_code=404, detail="commercial_lead_not_found") from exc
         except ValueError as exc:
