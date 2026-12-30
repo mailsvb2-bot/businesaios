@@ -524,26 +524,21 @@ def handle_business_admin(payload, effects, env, *, event_store, settings_gatewa
                 return done(f"⚙️ {ch['key']} = {ch['value']}", {**ch, "business_id": scope})
             if key in sa.SALES_AI_SETTINGS or "=" not in arg:
                 scope = _sales_ai_scope(body, event_store, tenant_id)
-                settings = sa.scoped_settings(admin_facts, scope) if scope is not None else {}
                 if key in sa.SALES_AI_SETTINGS and "=" in arg:
                     if scope is None:
                         return done("Выберите доступный бизнес через /sales_business.")
                     return record_consent_setting(done, ad.set_setting(st, arg), event_store=event_store, tenant_id=tenant_id,
                         scope=scope, decision_id=env.decision.decision_id, authorized=lambda: _sales_ai_scope(body, event_store, tenant_id) == scope,
                         record=lambda change, readback: _record_owner_fact(body, effects, env, "business_admin@v1", change, readback))
-            if projection.bookings_business_scope_required() and ("=" not in arg or arg.partition("=")[0].strip().casefold() == "offer_url"):
-                if gate := _booking_gate(body, effects, env, event_store, op):
-                    return gate
-                scope = body["business_id"]
-                st = ad.replay([p for p in admin_facts if p.get("key") != "offer_url" or p.get("business_id") == scope])
+            if projection.bookings_business_scope_required() and key == "offer_url" and "=" in arg and (gate := _booking_gate(body, effects, env, event_store, op)):
+                return gate
             if "=" not in arg:
-                visible = {**{k: v for k, v in st.settings.items() if k not in sa.SALES_AI_SETTINGS}, **settings}
-                if active_businesses(event_store, tenant_id=tenant_id):
-                    budget_scope = _owner_view_scope(body, event_store, tenant_id, "business_manage")
-                    visible = {k: v for k, v in visible.items() if not k.startswith(pt.PARTNER_BUDGET_KEY_PREFIX)}
-                    if budget_scope:
-                        visible.update({k: v for k, v in ad.replay([p for p in admin_facts if p.get("business_id") == budget_scope]).settings.items() if k.startswith(pt.PARTNER_BUDGET_KEY_PREFIX)})
-                return done("\n".join(f"{k} = {v}" for k, v in sorted(visible.items())) or "⚙️ Настроек пока нет.")
+                if scope is None:
+                    return done("Выберите доступный бизнес через /sales_business.")
+                visible, legacy = ad.operational_setting_views(admin_facts, scope)
+                visible.update(sa.scoped_settings(admin_facts, scope))
+                text = "\n".join(f"{k} = {v}" for k, v in sorted(visible.items())) or "⚙️ Настроек пока нет."
+                return done(text + ("\nИсторические настройки организации (без привязки к бизнесу):\n" + "\n".join(f"{k} = {v}" for k, v in sorted(legacy.items())) if legacy else ""))
             ch = ad.set_setting(st, arg)
             if ch["key"] == "offer_url" and body.get("business_id"):
                 ch["business_id"] = body["business_id"]

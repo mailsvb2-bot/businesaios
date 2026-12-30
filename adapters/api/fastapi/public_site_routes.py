@@ -13,14 +13,10 @@ from config.env_flags import env_bool
 from entrypoints.api.request_context import RequestContext
 from tenancy.tenant_registry import ensure_tenant_record
 
-ORGANIZATION_OWNED_FIELDS = ("business_name", "organization_type")
-SETTINGS_OWNED_FIELDS = ("activity_description", "timezone_name")
 NAME_MIGRATION_VERSION = "intake_business_name_v1"
 
 
 def canonical_organization_name_enabled() -> bool:
-    from config.env_flags import env_bool
-
     return env_bool("BAI_UNIFIED_ORGANIZATION_SETTINGS_ENABLED", False) and env_bool(
         "BAI_ORGANIZATION_NAME_CANONICAL_ENABLED", False
     )
@@ -223,14 +219,15 @@ def _owner_settings_extras(event_store, *, tenant_id: str, business_id: str) -> 
     from application.business_flows import admin as ad
     from application.business_flows import sales_ai as sa
     from application.business_flows.projection import flow_rows
-    from core.admin.roles_read_model import team_perms_snapshot, team_roles_snapshot
+    from core.admin.roles_read_model import team_cards
     from runtime.boot.settings.messaging_settings_gateway import build_messaging_settings_gateway
     from runtime.messaging_policy_alert_subscriptions.settings_key import SETTING_KEY
     from runtime.messaging_policy_alert_subscriptions.settings_value_builder import canonical_alert_subscriptions_value
 
     facts = [p for _, p in flow_rows(event_store, tenant_id=tenant_id, event_type='business_admin@v1', strict=True)]
     sales, consent = sa.scoped_settings(facts, business_id), sa.consent_target(facts, business_id)
-    operational = {**{k: v for k, v in ad.replay(facts).settings.items() if k not in sa.SALES_AI_SETTINGS | {"sales_ai_consent_status"}}, **sales}
+    operational, legacy = ad.operational_setting_views(facts, business_id)
+    operational.update(sales)
     if sales.get("sales_ai") == "on":
         operational["sales_ai_consent_status"] = ("облако запрещено" if sales.get("sales_ai_mode") == "no_cloud" else
             "подтверждено" if consent and consent == sa.provider_target(sa.provider_key()) else "требуется повторное подтверждение")
@@ -238,9 +235,8 @@ def _owner_settings_extras(event_store, *, tenant_id: str, business_id: str) -> 
     alerts = [{'recipient_user_id': row['recipient_user_id'], 'channel': row['channel'], 'enabled': bool(row['enabled']), 'min_level': row['min_level']}
               for row in canonical_alert_subscriptions_value(raw, tenant_id=tenant_id)
               if not row['business_id'] or row['business_id'] == business_id]
-    roles, perms = team_roles_snapshot(event_store, tenant_id=tenant_id), team_perms_snapshot(event_store, tenant_id=tenant_id)
-    return {'operational_settings': dict(sorted(operational.items())), 'notifications': alerts,
-            'permissions': {'members': len(set(roles) | set(perms)), 'source': 'admin_role_set/admin_perm_set'},
+    return {'operational_settings': dict(sorted(operational.items())), 'legacy_tenant_operational_settings': dict(sorted(legacy.items())), 'notifications': alerts,
+            'permissions': {'members': len(team_cards(event_store, tenant_id=tenant_id, business_id=business_id)['staff']), 'source': 'admin_role_set/admin_perm_set'},
             'changed_via': {'operational_settings': 'telegram:business_admin@v1', 'notifications': 'telegram:cp:settings:notifications',
                             'permissions': 'web:/business-workspace/team', 'linked_channels': 'web:/business-workspace/providers'}}
 
