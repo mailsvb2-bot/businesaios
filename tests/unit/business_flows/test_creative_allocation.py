@@ -27,3 +27,16 @@ def test_guards():
         yg.creative_allocation([_arm("a", 100, 140, 5000), two[1]], running=True)
     with pytest.raises(ValueError):
         yg.creative_allocation(two, running=True, metric="clicks")
+
+def test_duplicate_publication_job_is_not_an_attributable_winner():
+    arms = [_arm("a", 200, 80, 5000), _arm("b", 200, 2, 5000)]
+    arms[1]["publication_job_id"] = arms[0]["publication_job_id"]
+    result = yg.creative_allocation(arms, running=True)
+    assert result["status"] == "attribution_not_ready"
+    assert not result["winner_variant_id"] and "allocations" not in result
+
+
+def test_invalid_negative_traffic_share_cannot_produce_a_plan():
+    arms = [_arm("a", 200, 2, -1000), _arm("b", 200, 80, 11000)]
+    with pytest.raises(ValueError):
+        yg.creative_allocation(arms, running=True)

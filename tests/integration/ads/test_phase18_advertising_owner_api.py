@@ -316,3 +316,45 @@ def test_creative_download_serializes_current_role_revocation(tmp_path, monkeypa
         assert not durable_experiment_owner(store, tenant, business, actor)
     assert download().status_code == 403
     assert reads == ["fixture-image"]
+
+
+@pytest.mark.parametrize("backend", ["memory", "sqlite", "postgres"])
+def test_owner_creative_library_abstains_when_variants_share_publication_job(tmp_path, monkeypatch, backend):
+    import os
+    from contextlib import nullcontext
+    from uuid import uuid4
+
+    from fastapi import APIRouter
+
+    from application.business_flows import creative_trials as ct
+    from runtime.platform.event_store.postgres_event_store import PostgresEventStore
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    dsn = os.getenv("BAI_TEST_EVENT_SCHEDULE_POSTGRES_DSN")
+    if backend == "postgres" and not dsn:
+        pytest.skip("isolated PostgreSQL DSN not supplied")
+    stores = {"memory": lambda: nullcontext(None), "sqlite": lambda: SqliteEventStore(str(tmp_path / "creative-trial.sqlite")),
+              "postgres": lambda: PostgresEventStore(dsn, enabled=True)}
+    tenant, business = "creative-trial-" + uuid4().hex, "business-one"
+    monkeypatch.setenv("BAI_AD_CREATIVE_LIBRARY_ENABLED", "true")
+    with stores[backend]() as store:
+        auth, events, headers = _signed_creative_owner(tmp_path, tenant=tenant, business=business, events=store)
+        valid = ct.record("2026-10-01|2026-10-14|A:j1:5000:200:80:10;B:j2:5000:200:2:1", now_ms=1000)
+        shared = ct.record("2026-10-01|2026-10-14|A:shared:5000:200:80:10;B:shared:5000:200:2:1", now_ms=2000)
+        foreign = ct.record("2026-10-01|2026-10-14|A:foreign1:5000:200:80:10;B:foreign2:5000:200:2:1", now_ms=3000)
+        for fact, business_id in ((valid, business), (shared, business), (foreign, "other-business")):
+            events.append_event({"tenant_id": tenant, "user_id": "owner-1", "event_type": "business_admin@v1",
+                                 "payload": {**fact, "tenant_id": tenant, "business_id": business_id}})
+        router = APIRouter()
+        module.register_business_workspace_commercial_routes(router=router, auth_bundle=auth, purchases=object(), event_store=events)
+        app = FastAPI()
+        app.include_router(router)
+        api = TestClient(app, base_url="https://testserver")
+        result = api.get("/business-workspace/commercial/advertising/creatives/library", headers=headers)
+        assert result.status_code == 200
+        data = result.json()
+        assert data["spend_authorized"] is False and data["apply_requires_review"] is True
+        trials = {item["trial_id"]: item for item in data["trials"]}
+        assert set(trials) == {valid["trial_id"], shared["trial_id"]}
+        assert trials[valid["trial_id"]]["status"] == "ready" and trials[valid["trial_id"]]["winner_variant_id"] == "A"
+        assert trials[shared["trial_id"]]["status"] == "attribution_not_ready" and trials[shared["trial_id"]]["winner_variant_id"] is None

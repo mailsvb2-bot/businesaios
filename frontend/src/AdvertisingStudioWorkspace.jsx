@@ -108,11 +108,11 @@ export function AdvertisingStudioWorkspace({ apiBase, apiKey, postJson, getJson 
         <h3>Библиотека креативов</h3>
         <button type="button" className="ghost" disabled={!apiKey || busy} onClick={loadLibrary}>Показать библиотеку</button>
         {library ? <>
-          <p className="muted-text">Изображения для скачивания: {(library.owned_images || []).length}. Другие визуалы: {library.visuals.length}. Тесты креативов: {library.trials.length}. Победителя применяет владелец после проверки; бюджеты не меняются.</p>
+          <p className="muted-text">Изображения для скачивания: {(library.owned_images || []).length}. Другие визуалы: {library.visuals.length}. Тесты креативов: {library.trials.length}. Тесты по данным владельца, не подтверждение рекламной площадки. Владелец сохраняет локальный план после проверки; бюджеты не меняются.</p>
           <ul>{library.visuals.map((item) => <li key={item.creative_key}>{item.title_key} · {item.style || "без стиля"} · {item.format || "формат не указан"}</li>)}</ul>
           <ul>{(library.owned_images || []).map(item => <li key={item.receipt_id}>{item.title} <button type="button" disabled={downloading} onClick={() => download(item)}>Скачать файл</button></li>)}</ul>
           <ul>{library.trials.map((trial) => <li key={trial.trial_id}>Тест {trial.trial_id.slice(0, 8)}: {TRIAL_STATUS[trial.status] || trial.status}
-            {trial.winner_variant_id ? ` · лидирует ${trial.winner_variant_id}` : ""}{trial.applied_winner ? ` · применён ${trial.applied_winner}` : ""}</li>)}</ul>
+            {trial.winner_variant_id ? ` · гипотеза: ${trial.winner_variant_id}` : ""}{trial.applied_winner ? ` · локальный план: ${trial.applied_winner}` : ""}</li>)}</ul>
         </> : null}
       </div> : null}
     </section>

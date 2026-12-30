@@ -212,9 +212,14 @@ def creative_allocation(
     out: dict[str, object] = {"metric": metric, "winner_variant_id": "", "evidence": []}
     if not running:
         return {**out, "status": "not_running"}
-    if len(arms) < 2 or any(a.get("scope", "variant") != "variant" or not a.get("publication_job_id") for a in arms) \
-            or len({a["variant_id"] for a in arms}) != len(arms):
+    if len(arms) < 2 or any(a.get("scope", "variant") != "variant" for a in arms) or any(
+        any(not isinstance(v, str) or not v or v != v.strip() for v in (a.get(key) for a in arms))
+        or len({a[key] for a in arms}) != len(arms) for key in ("variant_id", "publication_job_id")
+    ):
         return {**out, "status": "attribution_not_ready"}
+    alloc = {str(a["variant_id"]): int(a["allocation_bps"]) for a in arms}  # type: ignore[call-overload]
+    if sum(alloc.values()) != 10_000 or any(type(a["allocation_bps"]) is not int or not 0 <= alloc[str(a["variant_id"])] <= 10_000 for a in arms):
+        raise ValueError("creative allocation must be nonnegative integer shares summing to 10000 bps")
     if any(int(a["leads"]) < min_leads_per_arm for a in arms):  # type: ignore[call-overload]
         return {**out, "status": "insufficient_data"}
     scored = []
@@ -228,9 +233,7 @@ def creative_allocation(
     winner = scored[0]
     if winner[1] <= max(r[2] for r in scored[1:]):
         return {**out, "status": "no_clear_winner"}
-    alloc = {str(a["variant_id"]): int(a["allocation_bps"]) for a in arms}  # type: ignore[call-overload]
-    if sum(alloc.values()) != 10_000:
-        raise ValueError("creative allocation must sum to 10000 bps")
+
     losers = sorted(scored[1:], key=lambda r: (r[0], r[3]))
     shift = min(max_shift_bps, sum(max(0, alloc[r[3]] - exploration_floor_bps) for r in losers))
     if shift <= 0:

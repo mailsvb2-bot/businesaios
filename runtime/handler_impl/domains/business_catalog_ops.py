@@ -203,7 +203,7 @@ def _creatives_text(arg):
             raise ValueError("формат: вариант:job:bps:лиды:записи:продажи")
         arms.append({k: (x if i < 2 else int(x)) for i, (k, x) in enumerate(zip(keys, v, strict=True))})
     r = yg.creative_allocation(arms, running=True, metric=metric)
-    rows = [f"🎯 Креативы ({metric}): {r['status']}"]
+    rows = [f"🎯 Креативы ({metric}): {r['status']} (данные владельца, не подтверждение рекламной площадки)"]
     if r.get("winner_variant_id"):
         rows.append(f"Лидер: {r['winner_variant_id']}")
     if r.get("evidence"):
@@ -622,9 +622,9 @@ def _trials(op, arg, facts):
             pv = cw.preview(trial)
             rec = pv["recommendation"]
             tail = f"\nПрименить: /ad_trial_apply {ref} {pv['fingerprint']}" if rec["status"] == "ready" else ""
-            return f"🧪 {ref}: {rec['status']} {rec.get('winner_variant_id') or ''}".rstrip() + tail, None
+            return f"🧪 {ref}: {rec['status']} {rec.get('winner_variant_id') or ''}".rstrip() + " (по данным владельца; локальный план, без расходов)" + tail, None
         plan = cw.apply(trial, expected_revision=int(trial["revision"]), expected_fingerprint=fp.strip(), confirmed=True)
-        return f"✅ Победитель {plan['winner_variant_id']} применён (ревизия {plan['revision']}).", ct.applied(plan, trial, now_ms=now)
+        return f"✅ Победитель {plan['winner_variant_id']} применён к локальному плану (ревизия {plan['revision']}; рекламный бюджет не изменён).", ct.applied(plan, trial, now_ms=now)
     except (ValueError, PermissionError, cw.CreativeWinnerApplyError) as exc:
         return f"🧪 Не получилось: {exc}", None
 
