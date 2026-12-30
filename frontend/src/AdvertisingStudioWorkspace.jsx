@@ -112,7 +112,21 @@ export function AdvertisingStudioWorkspace({ apiBase, apiKey, postJson, getJson 
           <ul>{library.visuals.map((item) => <li key={item.creative_key}>{item.title_key} · {item.style || "без стиля"} · {item.format || "формат не указан"}</li>)}</ul>
           <ul>{(library.owned_images || []).map(item => <li key={item.receipt_id}>{item.title} <button type="button" disabled={downloading} onClick={() => download(item)}>Скачать файл</button></li>)}</ul>
           <ul>{library.trials.map((trial) => <li key={trial.trial_id}>Тест {trial.trial_id.slice(0, 8)}: {TRIAL_STATUS[trial.status] || trial.status}
-            {trial.winner_variant_id ? ` · гипотеза: ${trial.winner_variant_id}` : ""}{trial.applied_winner ? ` · локальный план: ${trial.applied_winner}` : ""}</li>)}</ul>
+            {trial.winner_variant_id ? ` · гипотеза: ${trial.winner_variant_id}` : ""}{trial.applied_winner ? ` · локальный план: ${trial.applied_winner}` : ""}
+            {trial.promotion_observation?.basis === "scoped_post_publication_promotion_contacts" &&
+             trial.promotion_observation?.causality_proven === false &&
+             trial.promotion_observation?.paid_conversions_verified === false &&
+             trial.promotion_observation?.recommendation_authorized === false ? <>
+              <p>Наблюдения по связанным промоссылкам (не показы или подтверждённые продажи; возможна органика).</p>
+              <ul>{Array.isArray(trial.promotion_observation.variants) ? trial.promotion_observation.variants.map((v, i) => <li key={i}>
+                {v.variant_id}: {v.status === "observed" && Number.isSafeInteger(v.contacts) && v.contacts >= 0 &&
+                  Number.isSafeInteger(v.bookings) && v.bookings >= 0 && v.bookings <= v.contacts ?
+                  `контакты: ${v.contacts} · записи: ${v.bookings}` : "надёжная связь с публикацией не установлена"}
+              </li>) : null}</ul>
+              {Number.isSafeInteger(trial.promotion_observation.ambiguous_contacts) && trial.promotion_observation.ambiguous_contacts > 0 ?
+                <p>Не распределены из-за нескольких источников: {trial.promotion_observation.ambiguous_contacts}.</p> : null}
+              {trial.promotion_observation.status === "unavailable" ? <p>Подтверждённая связь с промоссылкой пока отсутствует.</p> : null}
+            </> : null}</li>)}</ul>
         </> : null}
       </div> : null}
     </section>

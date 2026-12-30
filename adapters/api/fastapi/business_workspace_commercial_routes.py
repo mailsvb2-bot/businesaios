@@ -209,7 +209,8 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
     @router.get("/business-workspace/commercial/advertising/creatives/library", tags=["business-workspace"])
     async def ad_creative_library(request: Request):
         """P2-46: read-only library of generated visuals and creative trials (default OFF)."""
-        from application.business_flows import creative_winner
+        from application.business_flows import creative_growth_outcomes, creative_trials, creative_winner
+        from shared.env_access import env_str
 
         if not env_bool("BAI_AD_CREATIVE_LIBRARY_ENABLED", False) or event_store is None:
             raise HTTPException(status_code=404, detail="ad_creative_library_disabled")
@@ -218,6 +219,10 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         trials = flow_payloads(event_store, tenant_id=tenant, business_id=business, event_type="business_admin@v1")
         images = creative_winner.owner_image_receipts(visuals, member) if visual_asset_reader is not None else {}
         library = creative_winner.library(visual_facts=visuals, trial_facts=trials)
+        observations = creative_growth_outcomes.read_library_observations(creative_trials.replay(trials), event_store,
+            scope={"tenant_id": tenant, "business_id": business}, base_url=env_str("PUBLIC_BASE_URL", ""), now_ms=time.time_ns() // 1_000_000)
+        for trial in library["trials"]:
+            trial["promotion_observation"] = observations[trial["trial_id"]]
         if creative_owner_scope(request) != (tenant, business, member):
             raise HTTPException(403, "business_workspace_scope_changed")
         return {"tenant_id": tenant, "business_id": business, **library,
