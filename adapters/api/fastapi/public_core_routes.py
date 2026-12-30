@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from anyio import CapacityLimiter, to_thread
 from fastapi import HTTPException, Request, Response
 
 from entrypoints.api.action_models import ExecuteActionRequest, ExecuteActionResponse
@@ -73,8 +74,20 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
     def execution_readiness() -> HealthResponse:
         return health_handler.execution()
 
+    # The canonical action path uses synchronous verification and an isolated
+    # authenticated worker process. Keep a single execution slot per API
+    # instance, as before, but do not occupy the ASGI event loop while waiting.
+    # The full owner decision and final readback execute in the same slot.
+    action_execution_slot = CapacityLimiter(1)
+
     @router.post('/actions/execute', response_model=ExecuteActionResponse)
     async def execute_action(http_request: Request, request: ExecuteActionRequest) -> ExecuteActionResponse:
+        return await to_thread.run_sync(
+            execute_action_sync, http_request, request,
+            abandon_on_cancel=False, limiter=action_execution_slot,
+        )
+
+    def execute_action_sync(http_request: Request, request: ExecuteActionRequest) -> ExecuteActionResponse:
         request_context = enforce_public_security(
             route_path='/actions/execute',
             request_context=RequestContext.from_http_request(http_request, metadata={'route': '/actions/execute'}),
