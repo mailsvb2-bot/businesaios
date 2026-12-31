@@ -44,6 +44,21 @@ def test_growth_review_outcome_requires_strict_order_time_and_bound_capture(monk
     valid=next(r for r in bounded["rows"] if r["lead_id"]=="valid")
     assert valid["unconfirmed_capture_orders"]==32 and len(valid["unconfirmed_capture_order_ids"])==20
     assert valid["unconfirmed_capture_order_ids"]==sorted(valid["unconfirmed_capture_order_ids"])
+    revision=bounded["history_page"]["revision"]
+    detail=projector.growth_review_history(**scope,actor="owner",commercial_history=projector.commercial_history(**scope),orders=many,
+        now_ms=100+40*day,capture_fact="valid-work",capture_page=1)
+    last=next(r for r in detail["rows"] if r["lead_id"]=="valid")
+    assert detail["history_page"]["revision"]==revision
+    assert detail["capture_page"]=={"work_fact_id":"valid-work","page":1,"total":32}
+    assert not set(valid["unconfirmed_capture_order_ids"]) & set(last["unconfirmed_capture_order_ids"])
+    assert last["unconfirmed_capture_order_ids"]==[f"z-unconfirmed-{i:02d}" for i in range(13,25)]
+    hidden_change=many[:-1]+[order("zz-replaced-hidden",strict=False)]
+    changed=projector.growth_review_history(**scope,actor="owner",commercial_history=projector.commercial_history(**scope),orders=hidden_change,now_ms=100+40*day)
+    changed_row=next(r for r in changed["rows"] if r["lead_id"]=="valid")
+    assert changed_row==valid and changed["history_page"]["revision"]!=revision
+    for target,page in [("valid-work",2),("unowned-work",1),("early-work",0)]:
+        invalid=projector.growth_review_history(**scope,actor="owner",commercial_history=projector.commercial_history(**scope),orders=many,now_ms=100+40*day,capture_fact=target,capture_page=page)
+        assert invalid["capture_page"] is None
 
 
 def test_current_review_completion_is_not_truncated_with_history(monkeypatch):

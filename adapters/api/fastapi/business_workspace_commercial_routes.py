@@ -414,14 +414,15 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         }
 
     @router.get("/business-workspace/commercial/funnel-metrics", tags=["business-workspace"])
-    async def commercial_funnel_metrics(request: Request, overdue_page: int = Query(0, ge=0, le=10000), overdue_revision: str | None = Query(None, pattern="^[0-9a-f]{64}$"), growth_history_page: int = Query(0, ge=0, le=10000), growth_history_revision: str | None = Query(None, pattern="^[0-9a-f]{64}$")):
+    async def commercial_funnel_metrics(request: Request, overdue_page: int = Query(0, ge=0, le=10000), overdue_revision: str | None = Query(None, pattern="^[0-9a-f]{64}$"), growth_history_page: int = Query(0, ge=0, le=10000), growth_history_revision: str | None = Query(None, pattern="^[0-9a-f]{64}$"), growth_capture_fact: str | None = Query(None, min_length=1, max_length=256), growth_capture_page: int = Query(0, ge=0, le=10000)):
         """Read-only donor sales metrics from canonical Lead/Order/Invoice truth."""
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         if event_store is not None:
             require_current_owner(principal, tenant, business)
-        if set(request.query_params) - {"overdue_page", "overdue_revision", "growth_history_page", "growth_history_revision"} or any(len(request.query_params.getlist(k)) != 1 for k in request.query_params) or (overdue_page and overdue_revision is None) or (growth_history_page and growth_history_revision is None):
+        if set(request.query_params) - {"overdue_page", "overdue_revision", "growth_history_page", "growth_history_revision", "growth_capture_fact", "growth_capture_page"} or any(len(request.query_params.getlist(k)) != 1 for k in request.query_params) or (overdue_page and overdue_revision is None) or ((growth_history_page or growth_capture_fact) and growth_history_revision is None) or ("growth_capture_page" in request.query_params and not growth_capture_fact):
             raise HTTPException(422, "overdue_review_cursor_invalid")
         from advisory.funnel_intelligence.advisory import mature_funnel_loss
+
         history, known_births = purchases.leads.commercial_history(tenant_id=tenant, business_id=business, include_known_creation=True)
         leads, losses = [lead for lead, _, _ in history], {}
         statuses: dict[str, int] = {}
@@ -498,6 +499,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             from application.decisioning.authenticated_command import durable_experiment_owner, saved_growth_advisory
             from contracts.action_budget import mature_growth_review_key
             from core.growth.strategy.service import mature_qualification_hypothesis
+
             if durable_experiment_owner(event_store, tenant, business, principal.actor_id):
                 from application.lead.projector import LeadProjector
                 hint = mature_qualification_hypothesis(diagnosis)
@@ -508,10 +510,12 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                     advisory = {"actor_id":principal.actor_id, "goal":goal, "action_id":mature_growth_review_key(goal), "hypothesis":asdict(hint),
                                 "saved_hypothesis_ids":[h.hypothesis_id for h in saved[0][0].top_hypotheses] if saved else []}
                     current_review=(goal["mature_qualification_fingerprint"],hint.action_hints["review_lead_ids"])
-                growth_work = LeadProjector(event_store).growth_review_history(tenant_id=tenant,business_id=business,actor=principal.actor_id,commercial_history=history,orders=orders,now_ms=now_ms,review_scope=current_review,history_page=growth_history_page)
+                growth_work = LeadProjector(event_store).growth_review_history(tenant_id=tenant,business_id=business,actor=principal.actor_id,commercial_history=history,orders=orders,now_ms=now_ms,review_scope=current_review,history_page=growth_history_page,capture_fact=growth_capture_fact,capture_page=growth_capture_page)
                 require_current_owner(principal, tenant, business)
         if growth_history_revision is not None and (not growth_work or growth_work["history_page"]["revision"]!=growth_history_revision or (growth_history_page and growth_history_page*50>=growth_work["history_page"]["total"])):
             raise HTTPException(409,"growth_history_changed")
+        if growth_capture_fact and (not growth_work or not growth_work["capture_page"]):
+            raise HTTPException(409,"growth_capture_changed")
         return {
             "first_party_attribution": first_party,
             "verified_partner_referral_captures": partner_captures, "verified_promotion_funnel": promotion_funnel,

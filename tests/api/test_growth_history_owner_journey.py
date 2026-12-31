@@ -11,7 +11,7 @@ import pytest
 from tests.api.test_crm_owner_work_journey import build_crm_fixture
 
 
-def seed_growth_history(f):
+def seed_growth_history(f, *, detail_only=False):
     from application.decisioning.authenticated_command import mature_work_binding
     from core.growth.strategy.contracts import GrowthGoalV1, GrowthHypothesisV1, GrowthSignalV1, StrategyPlanV1
     from core.growth.strategy.plan_manifest import persist_plan_manifest
@@ -38,6 +38,9 @@ def seed_growth_history(f):
                 next_contact_at_ms=int(time.time()*1000)+86400000,next_contact_action="clarify_need",growth_review=fp,
                 event_metadata={"decision_id":"api-command:"+f.tenant+":review-"+lid})
         return fp
+    if detail_only:
+        batch(f.business,["history-detail"],1)
+        return
     for i in range(3):
         batch(f.business,[f"history-{j:03d}" for j in range(i*20,min((i+1)*20,53))],i+1)
     batch("foreign",["foreign-history"],4)
@@ -76,8 +79,83 @@ def verify():
     print("GROWTH_HISTORY_OWNER_VERIFIED")
 
 
+def verify_capture_detail():
+    """Signed readback of synthetic unverified invoice facts, no external provider."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    from runtime import executor_api_support
+    from tests.integration.api.test_phase18_commercial_context_journey import _build
+    from tests.api.test_qualification_draft_owner_journey import _repeat_browser
+
+    composition=[]
+    def forbidden(*args,**kwargs):
+        raise AssertionError("read-only history must not invoke a payment provider")
+    original=executor_api_support.build_canonical_program_commerce
+    def commerce(**kwargs):
+        result=original(**{**kwargs,
+            "commercial_payment_adapter":SimpleNamespace(create_checkout=forbidden),
+            "commercial_payment_verifier":SimpleNamespace(fetch_settlement_evidence=forbidden),
+            "commercial_reversal_reader":lambda **scope: False,"commercial_merchant_id":"fixture"})
+        composition.append(result)
+        return result
+    with patch.object(executor_api_support,"build_canonical_program_commerce",commerce):
+        f=build_crm_fixture()
+    seed_growth_history(f,detail_only=True)
+    with patch("tests.integration.api.test_phase18_commercial_context_journey.InMemorySecretVault",return_value=composition[-1][1].customers._pii):
+        ctx=_build(f.store,verified_ingress=True,scope=f.scope)
+    ctx["purchase"].orders=composition[-1][1].orders
+    f.leads.record_work(**f.scope,lead_id="history-detail",actor_id=f.actor,idempotency_key="qualified-detail",status="qualified")
+    lead=f.leads.get(**f.scope,lead_id="history-detail")
+    # Ensure observed creation is strictly after the canonical qualification.
+    time.sleep(.005)
+    def create_manual(index):
+        buy=ctx["purchase"].prepare_purchase(**f.scope,lead_id=lead.lead_id,customer_id=lead.customer_id,
+            program_id=ctx["published"]["id"],offer_id="verified",idempotency_key=f"detail-order-{index}")
+        ctx["invoices"].record_payment(**f.scope,invoice_id=buy.invoice_id,amount_minor=buy.amount_minor,idempotency_key=f"detail-order-{index}")
+        return buy.order_id
+    ids=[create_manual(i) for i in range(23)]
+    with TestClient(f.surface.http_app,base_url="https://testserver") as client:
+        url="/business-workspace/commercial/funnel-metrics"
+        response=client.get(url,headers=f.owner)
+        assert response.status_code==200,response.text
+        history=response.json()["mature_growth_work"]
+        revision=history["history_page"]["revision"]
+        [item]=history["rows"]
+        assert item["unconfirmed_capture_orders"]==23 and item["captured_orders"]==0,item
+        assert item["unconfirmed_capture_order_ids"]==sorted(ids)[:20]
+        query={"growth_history_revision":revision,"growth_capture_fact":item["work_fact_id"],"growth_capture_page":1}
+        page=client.get(url,headers=f.owner,params=query)
+        assert page.status_code==200,page.text
+        detail=page.json()["mature_growth_work"]
+        assert detail["history_page"]["revision"]==revision
+        assert detail["capture_page"]=={"work_fact_id":item["work_fact_id"],"page":1,"total":23}
+        assert detail["rows"][0]["unconfirmed_capture_order_ids"]==sorted(ids)[20:]
+        assert client.get(url,headers=f.foreign,params=query).status_code==409
+        assert client.get(url,headers=f.other_owner,params=query).status_code==409
+        assert client.get(url,headers=f.owner,params={**query,"growth_capture_fact":"foreign-work"}).status_code==409
+        assert client.get(url,headers=f.owner,params={**query,"growth_capture_page":2}).status_code==409
+        assert client.get(url,headers=f.owner,params={k:v for k,v in query.items() if k!="growth_history_revision"}).status_code==422
+        create_manual(23)
+        assert client.get(url,headers=f.owner,params=query).status_code==409
+        print("GROWTH_CAPTURE_DETAIL_OWNER_VERIFIED")
+        if os.getenv("BAI_REPEAT_BROWSER_ROOT"):
+            _repeat_browser(f.surface.http_app,{"owner":{"key":f.owner["x-api-key"],**f.scope},"foreign":{"key":f.foreign["x-api-key"],"tenant_id":f.tenant,"business_id":"foreign"}},script="growth-capture-detail-owner-proof.mjs",marker="GROWTH_CAPTURE_DETAIL_SIGNED_BROWSER_OK")
+        f.role(f.business,False)
+        assert client.get(url,headers=f.owner,params=query).status_code==403
+
+
 @pytest.mark.parametrize("backend",["sqlite","postgres"])
 def test_growth_history_owner_journey(tmp_path,backend):
+    _run_proof(tmp_path,backend)
+
+
+@pytest.mark.parametrize("backend",["sqlite","postgres"])
+def test_growth_capture_detail_owner_journey(tmp_path,backend):
+    _run_proof(tmp_path,backend,capture_detail=True)
+
+
+def _run_proof(tmp_path,backend,capture_detail=False):
     from tests.api.test_authenticated_runtime_effect_journey import _clean_test_environment
     env={**_clean_test_environment(),"APP_ENV":"dev","ENV":"dev","RUN_MODE":"demo","STORAGE_BACKEND":"sqlite",
         "DATA_DIR":str(tmp_path),"BUSINESAIOS_DATA_DIR":str(tmp_path),"BUSINESAIOS_HOME":str(tmp_path/"home"),
@@ -93,10 +171,17 @@ def test_growth_history_owner_journey(tmp_path,backend):
         u=urlparse(dsn)
         assert (u.hostname,u.username,u.path)==("127.0.0.1","bai_stage37","/bai_stage37_proof")
         env.update(STORAGE_BACKEND="postgres",POSTGRES_DSN=dsn,BUSINESAIOS_ENABLE_POSTGRES_EVENT_STORE="1")
+    if capture_detail:
+        env["BAI_GROWTH_CAPTURE_DETAIL_PROOF"]="1"
+        if os.getenv("BAI_GROWTH_WORK_BROWSER_ROOT"):
+            env.update({k:os.environ[k] for k in ("PW_MODULE","PROOF_CHROMIUM","PROOF_TLS_PIN")})
+            env["BAI_REPEAT_BROWSER_ROOT"]=os.environ["BAI_GROWTH_WORK_BROWSER_ROOT"]
     result=subprocess.run([sys.executable,__file__],env=env,capture_output=True,text=True,timeout=240)
     assert result.returncode==0,result.stdout+result.stderr
-    assert "GROWTH_HISTORY_OWNER_VERIFIED" in result.stdout
+    if os.getenv("BAI_GROWTH_WORK_BROWSER_ROOT"):
+        print(result.stdout)
+    assert ("GROWTH_CAPTURE_DETAIL_OWNER_VERIFIED" if capture_detail else "GROWTH_HISTORY_OWNER_VERIFIED") in result.stdout
 
 
 if __name__=="__main__":
-    verify()
+    (verify_capture_detail if os.getenv("BAI_GROWTH_CAPTURE_DETAIL_PROOF")=="1" else verify)()

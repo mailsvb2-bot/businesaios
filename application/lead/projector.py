@@ -12,8 +12,10 @@ from contracts.lead import CRM_TERMINAL_STAGES, Lead, LeadLifecycleStatus, LeadN
 
 CANON_LEAD_PROJECTOR = True
 
+
 class LeadHistoryInvariantViolation(RuntimeError):
     pass
+
 
 class LeadProjector:
     def __init__(self, event_store: Any) -> None:
@@ -119,7 +121,8 @@ class LeadProjector:
         history = tuple(self._project(grouped[value], tenant_id, business_id, value) for value in sorted(grouped))
         return (history, {rows[0]["fact_id"] for rows in grouped.values() if rows[0].get("explicit_times") is True}) if include_known_creation else history
 
-    def growth_review_history(self, *, tenant_id, business_id, actor, commercial_history, orders, now_ms, review_scope=None, history_page=0):
+
+    def growth_review_history(self, *, tenant_id, business_id, actor, commercial_history, orders, now_ms, review_scope=None, history_page=0, capture_fact=None, capture_page=0):
         """Owner-confirmed CRM review tasks with later chronological facts, never causal attribution."""
         from application.decisioning.authenticated_command import mature_work_binding
 
@@ -151,7 +154,7 @@ class LeadProjector:
                 or o.get("paid_minor",0)>0 or o.get("payment_readiness_reason") in {"offering_payment_and_fulfilment_authority_unconfigured","payment_authority_unconfigured"})})
             result.append({**binding,"lead_id":lead_id,"work_fact_id":row["fact_id"],"work_at_ms":work_at,"window_end_ms":work_at+30*86_400_000,
                 "qualification_fact_id":qualified[0] if qualified else None,"qualification_at_ms":qualified[1] if qualified else None,
-                "captured_orders":len(captures),"currently_eligible_orders":sum(o["current_payment_eligible"] is True for o in captures.values()),"unconfirmed_capture_orders":len(unconfirmed),"unconfirmed_capture_order_ids":unconfirmed[:20]})
+                "captured_orders":len(captures),"currently_eligible_orders":sum(o["current_payment_eligible"] is True for o in captures.values()),"unconfirmed_capture_orders":len(unconfirmed),"unconfirmed_capture_order_ids":unconfirmed})
         result.sort(key=lambda row:(row["work_at_ms"],row["work_fact_id"]),reverse=True)
         review_completion = None
         if review_scope is not None:
@@ -172,8 +175,15 @@ class LeadProjector:
                                  "completed_lead_ids":[lid for lid in requested if lid in confirmed],
                                  "blocked_lead_ids":[lid for lid in requested if lid in recorded and lid not in confirmed]}
         revision=sha256(json.dumps([tenant_id,business_id,actor,result],sort_keys=True,separators=(",",":")).encode()).hexdigest()
-        return {"tenant_id":tenant_id,"business_id":business_id,"causality_proven":False,"outreach_sent":False,"rows":result[history_page*50:(history_page+1)*50],"limited":len(result)>50,
-                "history_page":{"page":history_page,"total":len(result),"revision":revision},"review_completion":review_completion}
+        visible, selected = [], None
+        for row in result[history_page*50:(history_page+1)*50]:
+            page = capture_page if row["work_fact_id"] == capture_fact else 0
+            ids = row["unconfirmed_capture_order_ids"]
+            if row["work_fact_id"] == capture_fact and page*20 < len(ids):
+                selected = {"work_fact_id":capture_fact,"page":page,"total":len(ids)}
+            visible.append({**row,"unconfirmed_capture_order_ids":ids[page*20:(page+1)*20]})
+        return {"tenant_id":tenant_id,"business_id":business_id,"causality_proven":False,"outreach_sent":False,"rows":visible,"limited":len(result)>50,
+                "history_page":{"page":history_page,"total":len(result),"revision":revision},"capture_page":selected,"review_completion":review_completion}
 
 
 __all__ = ["CANON_LEAD_PROJECTOR", "LeadHistoryInvariantViolation", "LeadProjector"]

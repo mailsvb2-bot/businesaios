@@ -897,7 +897,7 @@ export function CommercialSalesWorkspace({
       && Array.isArray(transfer.missing) && ["verified_provider_click_identity", "conversion_export_consent", "configured_conversion_export_destination"]
         .every(reason => transfer.missing.includes(reason)) && validConversionPlan(transfer, row) && validOwnerCostStatement(row.owner_cost_statement,row,order,tenantId,businessId);
   };
-  const reviewGrowth = async (orderId = null, overduePage = 0, overdueRevision = null, historyPage = 0, historyRevision = null) => {
+  const reviewGrowth = async (orderId = null, overduePage = 0, overdueRevision = null, historyPage = 0, historyRevision = null, captureFact = null, capturePage = 0) => {
     const generation = ++reviewGeneration.current;
     const pending=pendingCost.current;
     if(pending?.auth===auth&&pending.tenantId===tenantId&&pending.businessId===businessId&&pending.orderId===orderId)
@@ -1025,11 +1025,13 @@ export function CommercialSalesWorkspace({
       (row.history_page===undefined ? historyPage===0 && historyRevision===null : row.history_page?.page===historyPage && Number.isSafeInteger(row.history_page.total) && row.history_page.total>=0 &&
         /^[0-9a-f]{64}$/.test(row.history_page.revision||"") && (historyRevision===null || row.history_page.revision===historyRevision) &&
         (historyPage===0 || historyPage*50<row.history_page.total) && row.rows.length===Math.min(row.history_page.total-historyPage*50,50) && row.limited===(row.history_page.total>50)) && new Set(row.rows.map(r=>r.work_fact_id)).size===row.rows.length &&
+      (captureFact===null ? row.capture_page==null : row.capture_page?.work_fact_id===captureFact && row.capture_page.page===capturePage &&
+        row.rows.some(r=>r.work_fact_id===captureFact && r.unconfirmed_capture_orders===row.capture_page.total && capturePage*20<row.capture_page.total)) &&
       row.rows.every(r=>/^[0-9a-f]{64}$/.test(r.growth_review) && [r.hypothesis_id,r.generation_event_id,r.lead_id,r.work_fact_id].every(id=>typeof id==="string"&&!!id) &&
         [r.plan_created_ms,r.work_at_ms,r.window_end_ms,r.captured_orders,r.currently_eligible_orders].every(v=>Number.isSafeInteger(v)&&v>=0) &&
         r.plan_created_ms<r.work_at_ms && r.work_at_ms<=observed && r.window_end_ms===r.work_at_ms+30*86400000 && r.currently_eligible_orders<=r.captured_orders &&
         (r.unconfirmed_capture_orders===undefined ? r.unconfirmed_capture_order_ids===undefined : Number.isSafeInteger(r.unconfirmed_capture_orders) && r.unconfirmed_capture_orders>=0 &&
-          Array.isArray(r.unconfirmed_capture_order_ids) && r.unconfirmed_capture_order_ids.length===Math.min(r.unconfirmed_capture_orders,20) &&
+          Array.isArray(r.unconfirmed_capture_order_ids) && r.unconfirmed_capture_order_ids.length===Math.min(r.unconfirmed_capture_orders-(r.work_fact_id===captureFact?capturePage*20:0),20) &&
           new Set(r.unconfirmed_capture_order_ids).size===r.unconfirmed_capture_order_ids.length && r.unconfirmed_capture_order_ids.every(id=>typeof id==="string" && id &&
             !orders.some(order=>order.order_id===id && order.lead_id!==r.lead_id))) &&
         (r.qualification_fact_id===null ? r.qualification_at_ms===null && r.captured_orders===0 && (r.unconfirmed_capture_orders??0)===0 : typeof r.qualification_fact_id==="string" && !!r.qualification_fact_id &&
@@ -1046,6 +1048,7 @@ export function CommercialSalesWorkspace({
       const cursor = new URLSearchParams();
       if(overdueRevision!==null){cursor.set("overdue_page",String(overduePage));cursor.set("overdue_revision",overdueRevision);}
       if(historyRevision!==null){cursor.set("growth_history_page",String(historyPage));cursor.set("growth_history_revision",historyRevision);}
+      if(captureFact!==null){cursor.set("growth_capture_fact",captureFact);cursor.set("growth_capture_page",String(capturePage));}
       const dueQuery = cursor.size ? "?"+cursor.toString() : "";
       const result = await getJson(endpoint + (orderId ? "/orders/" + encodeURIComponent(orderId) + "/attribution"+selectionQuery : "/funnel-metrics"+dueQuery), auth);
       if (generation !== reviewGeneration.current) return;
@@ -1073,6 +1076,7 @@ export function CommercialSalesWorkspace({
             (result.mature_funnel_loss != null && !validMatureFunnel(result.mature_funnel_loss,result.observed_at_ms)) ||
             (result.verified_promotion_funnel != null && !validPromotionFunnel(result.verified_promotion_funnel,result.observed_at_ms,result.lead_count)) ||
             (result.mature_qualification_advisory != null && !validMatureAdvisory(result.mature_qualification_advisory,result.mature_funnel_loss)) ||
+            (captureFact!==null && result.mature_growth_work==null) ||
             (result.mature_growth_work != null && !validGrowthWork(result.mature_growth_work,result.observed_at_ms)) ||
             (result.mature_growth_work?.review_completion != null && !readGrowthCompletion(result.mature_qualification_advisory,result.mature_growth_work)) ||
             result.net_revenue_not_computed !== true || !qualificationValid(result.buyer_qualification) || !calibrationValid(result.buyer_qualification,result.observed_at_ms) ||
@@ -1498,7 +1502,17 @@ export function CommercialSalesWorkspace({
                 <p>Заказов без пригодного подтверждения оплаты в окне: {r.unconfirmed_capture_orders}. Это не доказанные потери.</p>
                 {r.unconfirmed_capture_order_ids.map(id=><button type="button" className="ghost" key={id} disabled={!orders.some(order=>order.order_id===id && order.lead_id===r.lead_id)}
                   onClick={()=>{setSelectedId(id);void reviewGrowth(id);}}>Сверить доказательства заказа № {id.slice(-8)}</button>)}
-                {r.unconfirmed_capture_orders>r.unconfirmed_capture_order_ids.length && <small>Показаны первые 20 заказов.</small>}
+                {r.unconfirmed_capture_orders>20 && (()=> {
+                  const work=growthReview.metrics.mature_growth_work;
+                  if(!work.history_page || work.capture_page===undefined) return <small>Показаны первые 20 заказов. Для продолжения обновите версию сервера.</small>;
+                  const page=work.capture_page?.work_fact_id===r.work_fact_id?work.capture_page.page:0;
+                  const load=p=>void reviewGrowth(null,0,null,work.history_page.page,work.history_page.revision,r.work_fact_id,p);
+                  return <div role="group" aria-label="Страницы неподтверждённых заказов">
+                    <small>Заказы: страница {page+1} из {Math.ceil(r.unconfirmed_capture_orders/20)}.</small>
+                    <button type="button" className="ghost" disabled={busy||page===0} onClick={()=>load(page-1)}>Предыдущие заказы</button>
+                    <button type="button" className="ghost" disabled={busy||(page+1)*20>=r.unconfirmed_capture_orders} onClick={()=>load(page+1)}>Следующие заказы</button>
+                  </div>;
+                })()}
                 {r.unconfirmed_capture_order_ids.some(id=>!orders.some(order=>order.order_id===id && order.lead_id===r.lead_id)) && <small>Обновите список заказов перед сверкой.</small>}
               </>}
               {growthReview.metrics.observed_at_ms < r.window_end_ms && <small>30-дневное окно наблюдения ещё открыто. Итог преждевременен.</small>}
