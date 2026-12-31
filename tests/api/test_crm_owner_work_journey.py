@@ -24,6 +24,17 @@ def test_crm_note_history_postgres(tmp_path):
     _run_proof_subprocess(tmp_path,"note_history",dsn)
 
 
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_crm_overdue_queue_signed_journey(tmp_path, backend):
+    dsn = os.getenv("BAI_TEST_STAGE37_POSTGRES_DSN") if backend == "postgres" else None
+    if backend == "postgres":
+        if not dsn:
+            pytest.skip("isolated stage37 PostgreSQL DSN not supplied")
+        scope = urlparse(dsn)
+        assert (scope.hostname, scope.username, scope.path) == ("127.0.0.1", "bai_stage37", "/bai_stage37_proof")
+    _run_proof_subprocess(tmp_path, "overdue_queue", dsn)
+
+
 def _run_proof_subprocess(tmp_path, scenario, dsn=None):
     from tests.api.test_authenticated_runtime_effect_journey import _clean_test_environment
     env = {**_clean_test_environment(), "APP_ENV":"dev","ENV":"dev","RUN_MODE":"demo","STORAGE_BACKEND":"sqlite",
@@ -103,9 +114,73 @@ def seed_note_history(f):
     f.leads.archive(**f.scope,lead_id="lead-unknown",idempotency_key="fixture-archive")
 
 
+def seed_overdue_queue(f):
+    for i in range(45):
+        lid = f"due-{i:03d}"
+        stage = "qualified" if i < 25 else "contacted"
+        f.create(f.business, lid, stage)
+        f.leads.record_work(**f.scope, lead_id=lid, actor_id=f.actor, idempotency_key="schedule-"+lid,
+            next_contact_at_ms=1000+i, status=stage)
+    f.create("foreign", "foreign-due", "qualified")
+    f.leads.record_work(tenant_id=f.tenant,business_id="foreign",lead_id="foreign-due",actor_id=f.actor,
+        idempotency_key="foreign-due-scheduled",next_contact_at_ms=1,status="qualified")
+
+
+def verify_overdue_queue(f):
+    from fastapi.testclient import TestClient
+
+    seed_overdue_queue(f)
+    base = "/business-workspace/commercial"
+    url = base + "/funnel-metrics"
+    with TestClient(f.surface.http_app, base_url="https://testserver") as client:
+        def view(page=0, revision=None, auth=f.owner):
+            query = {"overdue_page": page}
+            if revision is not None:
+                query["overdue_revision"] = revision
+            r = client.get(url, params=query, headers=auth)
+            assert r.status_code == 200, r.text
+            return r.json()
+        first = view()
+        revision = first.get("overdue_review_page", {}).get("revision", "0"*64)
+        second = view(1, revision)
+        a = [row["lead_id"] for row in first["overdue_lead_review"]]
+        b = [row["lead_id"] for row in second["overdue_lead_review"]]
+        assert not set(a) & set(b), "second overdue page repeats first twenty canonical leads"
+        third = view(2, revision)
+        c = [row["lead_id"] for row in third["overdue_lead_review"]]
+        assert a+b+c == [f"due-{i:03d}" for i in range(45)]
+        assert [x["overdue_review_page"]["page"] for x in (first,second,third)] == [0,1,2]
+        assert all(x["overdue_review_page"]["total"] == 45 and x["overdue_review_page"]["revision"] == revision for x in (first,second,third))
+        assert first["overdue_followup_by_stage"] == {"qualified":25,"contacted":20}
+        assert all(row["review_only"] is True and row["outreach_authorized"] is False for m in (first,second,third) for row in m["overdue_lead_review"])
+        assert [row["lead_id"] for row in view(auth=f.foreign)["overdue_lead_review"]] == ["foreign-due"]
+        assert client.get(url,params={"overdue_page":1,"overdue_revision":revision},headers=f.foreign).status_code == 409
+        assert client.get(url,params={"overdue_page":1},headers=f.owner).status_code == 422
+        assert client.get(url,params={"overdue_page":9,"overdue_revision":revision},headers=f.owner).status_code == 409
+        lid = c[-1]
+        assert client.get(base+"/leads/"+lid+"/context",headers=f.owner).status_code == 200
+        assert client.get(base+"/leads/"+lid+"/context",headers=f.foreign).status_code == 404
+        before = f.leads.get(**f.scope, lead_id=lid)
+        command = {"action_type":"sales_pipeline@v1","payload":{**f.scope,"user_id":f.actor,"channel":"web","op":"crm_next",
+            "arg":json.dumps({"lead_id":lid,"expected_updated_at_ms":before.updated_at_ms,"next_contact_at_ms":int(time.time()*1000)+3600000})}}
+        signed = {**f.owner,"x-action-id":"owner-overdue-reschedule","x-idempotency-key":"owner-overdue-reschedule"}
+        moved = client.post("/actions/execute",headers=signed,json=command)
+        assert moved.status_code == 200 and moved.json()["status"] == "verified", moved.text
+        assert client.post("/actions/execute",headers=signed,json=command).json() == moved.json()
+        assert client.get(url,params={"overdue_page":2,"overdue_revision":revision},headers=f.owner).status_code == 409
+        refreshed = view()
+        assert refreshed["overdue_review_page"]["total"] == 44 and refreshed["overdue_review_page"]["revision"] != revision
+        assert lid not in [row["lead_id"] for row in view(2,refreshed["overdue_review_page"]["revision"])["overdue_lead_review"]]
+        f.role(f.business,False)
+        assert client.get(url,headers=f.owner).status_code == 403
+    print("CRM_OWNER_WORK_VERIFIED:overdue_queue")
+
+
 def _run(scenario="assignment"):
     from fastapi.testclient import TestClient
     f = build_crm_fixture()
+    if scenario == "overdue_queue":
+        return verify_overdue_queue(f)
     surface,store,scope,actor,lead,leads,org,business,tenant,owner,foreign,other_actor,other_owner,service,role=(f.surface,f.store,f.scope,f.actor,f.lead,f.leads,f.org,f.business,f.tenant,f.owner,f.foreign,f.other_actor,f.other_owner,f.service,f.role)
     if scenario == "note_history":
         seed_note_history(f)

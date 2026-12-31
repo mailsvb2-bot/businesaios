@@ -897,7 +897,7 @@ export function CommercialSalesWorkspace({
       && Array.isArray(transfer.missing) && ["verified_provider_click_identity", "conversion_export_consent", "configured_conversion_export_destination"]
         .every(reason => transfer.missing.includes(reason)) && validConversionPlan(transfer, row) && validOwnerCostStatement(row.owner_cost_statement,row,order,tenantId,businessId);
   };
-  const reviewGrowth = async (orderId = null) => {
+  const reviewGrowth = async (orderId = null, overduePage = 0, overdueRevision = null) => {
     const generation = ++reviewGeneration.current;
     const pending=pendingCost.current;
     if(pending?.auth===auth&&pending.tenantId===tenantId&&pending.businessId===businessId&&pending.orderId===orderId)
@@ -947,7 +947,11 @@ export function CommercialSalesWorkspace({
     const validLeadReview = result => {
       const rows = result.overdue_lead_review;
       const total = Object.values(result.overdue_followup_by_stage).reduce((a,b) => a+b, 0);
-      return Array.isArray(rows) && rows.length === Math.min(total,20) &&
+      const page = result.overdue_review_page;
+      const validPage = page === undefined ? overduePage === 0 && overdueRevision === null
+        : page?.page === overduePage && page.total === total && /^[0-9a-f]{64}$/.test(page.revision || "") &&
+          (overdueRevision === null || page.revision === overdueRevision) && (overduePage === 0 || overduePage*20 < total);
+      return validPage && Array.isArray(rows) && rows.length === Math.max(0,Math.min(total-overduePage*20,20)) &&
         result.overdue_lead_review_limited === (total > 20) &&
         new Set(rows.map(row => row.lead_id)).size === rows.length &&
         rows.every(row => typeof row.lead_id === "string" && row.lead_id &&
@@ -1036,7 +1040,8 @@ export function CommercialSalesWorkspace({
     try {
       const selectedRefs=pending?.auth===auth&&pending.tenantId===tenantId&&pending.businessId===businessId&&pending.orderId===orderId?pending.availableRefs:[];
       const selectionQuery=selectedRefs.length?"?"+new URLSearchParams(selectedRefs.map(e=>["expense_ids",e.expense_id])).toString():"";
-      const result = await getJson(endpoint + (orderId ? "/orders/" + encodeURIComponent(orderId) + "/attribution"+selectionQuery : "/funnel-metrics"), auth);
+      const dueQuery = overdueRevision === null ? "" : "?" + new URLSearchParams({overdue_page:String(overduePage),overdue_revision:overdueRevision});
+      const result = await getJson(endpoint + (orderId ? "/orders/" + encodeURIComponent(orderId) + "/attribution"+selectionQuery : "/funnel-metrics"+dueQuery), auth);
       if (generation !== reviewGeneration.current) return;
       if (orderId) {
         const row = result?.payload;
@@ -1070,7 +1075,7 @@ export function CommercialSalesWorkspace({
         return result;
       }
     } catch (reason) {
-      if (generation === reviewGeneration.current) setGrowthReview({ orderId, error: "Данные не подтверждены: " + (reason?.message || "ошибка сервера") });
+      if (generation === reviewGeneration.current) setGrowthReview({ orderId, error: (overdueRevision === null ? "Данные не подтверждены: " : "Страница очереди не подтверждена. Обновите показатели: ") + (reason?.message || "ошибка сервера") });
     }
   };
   const saveMature = async (a) => {
@@ -1406,7 +1411,14 @@ export function CommercialSalesWorkspace({
           <div aria-label="Очередь проверки обращений">
             <h4>Просроченные действия владельца</h4>
             <small>Приоритет по наблюдаемому числу просрочек этапа, затем сроку. Это не прогноз покупки, не доказанная причина потери и не разрешение на сообщение.</small>
-            {growthReview.metrics.overdue_lead_review_limited && <p>Показаны первые 20 обращений.</p>}
+            {growthReview.metrics.overdue_review_page ? (() => {
+              const {page,total,revision}=growthReview.metrics.overdue_review_page;
+              return <><p>Страница {page+1} из {Math.max(1,Math.ceil(total/20))}; всего просрочено {total}.</p>
+                <div role="group" aria-label="Страницы просроченных обращений">
+                  <button type="button" className="ghost" disabled={busy || page===0} onClick={()=>void reviewGrowth(null,page-1,revision)}>Назад</button>
+                  <button type="button" className="ghost" disabled={busy || (page+1)*20>=total} onClick={()=>void reviewGrowth(null,page+1,revision)}>Далее</button>
+                </div></>;
+            })() : growthReview.metrics.overdue_lead_review_limited && <p>Показаны первые 20 обращений. Для продолжения обновите версию сервера.</p>}
             {growthReview.metrics.overdue_lead_review.map(row => <article key={row.lead_id} className="timeline-row">
               <strong>{STAGE_TITLE[row.stage]} · {row.channel}</strong>
               <span>Следующее действие: {NEXT_ACTION_TITLE[row.next_contact_action] || "не указано"}; срок {leadLocalStart(row.due_at_ms, leadWork?.business_timezone).replace("T"," ") || "сверьте карточку"}.</span>

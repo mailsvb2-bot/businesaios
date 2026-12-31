@@ -23,7 +23,6 @@ from config.env_flags import env_bool
 
 CANON_PHASE18_COMMERCIAL_OWNER_API = True
 
-
 @contextmanager
 def _commercial_scope_errors(not_found, *, conflict=False):
     """Preserve each route's explicit error vocabulary, one commercial lookup/conflict boundary."""
@@ -36,12 +35,10 @@ def _commercial_scope_errors(not_found, *, conflict=False):
             raise
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-
 def _commercial_order_rows(purchases, tenant, business, *, checkout, paid_access):
     return [_order_status(purchases, tenant, business, order.order_id, checkout=checkout, paid_access=paid_access)
             for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business)
             if order.order_kind in COMMERCIAL_ORDER_KINDS]
-
 
 def _partner_candidate(business, row):
     from application.partner.growth_advisory import PartnerOpportunity
@@ -51,7 +48,6 @@ def _partner_candidate(business, row):
     if not isinstance(row, dict) or not set(row) <= allowed:
         raise ValueError("partner_candidate_fields_invalid")
     return PartnerOpportunity(business_id=business, **{**row, "topics": tuple(row.get("topics") or ())})
-
 
 def qualification_history(purchases, checkout, paid_access, tenant, business, *, now_ms=None, leads=None, orders=None, calibration_history=None):
     """Same canonical, read-only qualification evidence used by preview and draft admission."""
@@ -66,12 +62,10 @@ def qualification_history(purchases, checkout, paid_access, tenant, business, *,
     return buyer_qualification_history(leads, [{**o, "provider_verified": o["strict_capture_verified"]} for o in orders], now_ms=now_ms if now_ms is not None else time.time_ns() // 1_000_000,
         proof_available=checkout is not None, scope={"tenant_id": tenant, "business_id": business}, calibration_history=calibration_history)
 
-
 def qualification_draft_current(purchases, checkout, paid_access, tenant, business, payload):
     """Fail closed on any changed cohort, plan parameter, scope, or unavailable proof."""
     return isinstance(payload, dict) and any(payload == {**proposal["payload"], "draft_only": True}
         for proposal in qualification_history(purchases, checkout, paid_access, tenant, business)["experiment_proposals"])
-
 
 def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, scene_agent=None, event_store=None, paid_access=None, visual_asset_reader=None):
     def scope(request, *, current_owner=False, order_bound=False):
@@ -420,11 +414,13 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         }
 
     @router.get("/business-workspace/commercial/funnel-metrics", tags=["business-workspace"])
-    async def commercial_funnel_metrics(request: Request):
+    async def commercial_funnel_metrics(request: Request, overdue_page: int = Query(0, ge=0, le=10000), overdue_revision: str | None = Query(None, pattern="^[0-9a-f]{64}$")):
         """Read-only donor sales metrics from canonical Lead/Order/Invoice truth."""
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         if event_store is not None:
             require_current_owner(principal, tenant, business)
+        if set(request.query_params) - {"overdue_page", "overdue_revision"} or any(len(request.query_params.getlist(k)) != 1 for k in request.query_params) or (overdue_page and overdue_revision is None):
+            raise HTTPException(422, "overdue_review_cursor_invalid")
         from advisory.funnel_intelligence.advisory import mature_funnel_loss
 
         history, known_births = purchases.leads.commercial_history(tenant_id=tenant, business_id=business, include_known_creation=True)
@@ -446,8 +442,11 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                     due_leads.append(lead)
         orders = _commercial_order_rows(purchases, tenant, business, checkout=checkout, paid_access=paid_access)
         priority = sorted(due_leads, key=lambda lead: (-due[lead.status or "new"], lead.next_contact_at_ms, lead.lead_id))
+        revision = sha256(json.dumps([tenant, business, [(lead.lead_id, lead.updated_at_ms, lead.status, lead.next_contact_at_ms, lead.next_contact_action) for lead in priority]], separators=(",", ":")).encode()).hexdigest()
+        if (overdue_revision is not None and overdue_revision != revision) or (overdue_page and overdue_page * 20 >= len(priority)):
+            raise HTTPException(409, "overdue_review_changed")
         lead_reviews = []
-        for lead in priority[:20]:
+        for lead in priority[overdue_page*20:(overdue_page+1)*20]:
             origin_reader = getattr(context_reader, "inquiry_origin", None)
             origin = origin_reader(tenant_id=tenant, business_id=business, lead_id=lead.lead_id,
                 customer_id=lead.customer_id, order_created_at_ms=now_ms) if callable(origin_reader) else {}
@@ -526,6 +525,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             "buyer_qualification": qualification_history(purchases, checkout, paid_access, tenant, business, now_ms=now_ms, leads=leads, orders=orders, calibration_history=(history, known_births)),
             "mature_funnel_loss": diagnosis, "mature_qualification_advisory": advisory, "mature_growth_work": growth_work,
             "overdue_lead_review": lead_reviews, "overdue_lead_review_limited": len(priority) > len(lead_reviews),
+            "overdue_review_page": {"page": overdue_page, "total": len(priority), "revision": revision},
             "overdue_followup_by_stage": due, "priority_review_stages": sorted(k for k, v in due.items() if v == max(due.values())),
             "current_eligible_minor_by_currency": eligible, "current_legacy_eligible_minor_by_currency": legacy_eligible,
             "order_review_by_blocker": review,
