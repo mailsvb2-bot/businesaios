@@ -21,7 +21,7 @@ from tests.api.test_crm_owner_work_journey import build_crm_fixture
 @pytest.mark.parametrize("scenario", ["quote", "recovery"])
 def test_exact_program_quote_journey(tmp_path, backend, scenario):
     env = {
-        **_clean_test_environment(),
+        **_clean_test_environment(tmp_path),
         "APP_ENV": "dev",
         "ENV": "dev",
         "RUN_MODE": "demo",

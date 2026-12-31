@@ -373,7 +373,7 @@ def test_full_boot_selected_market_worker(tmp_path, provider_kind, backend):
 
     from tests.api.test_authenticated_runtime_effect_journey import _clean_test_environment
 
-    env = {**_clean_test_environment(), "APP_ENV":"dev", "STORAGE_BACKEND":"sqlite", "DATA_DIR":str(tmp_path),
+    env = {**_clean_test_environment(tmp_path), "APP_ENV":"dev", "STORAGE_BACKEND":"sqlite", "DATA_DIR":str(tmp_path),
            "BUSINESAIOS_DATA_DIR":str(tmp_path), "BUSINESAIOS_HOME":str(tmp_path/"home"), "RUNTIME_DIR":str(tmp_path/"runtime"),
            "TENANT_ID":"parent-tenant", "ENV":"dev", "RUN_MODE":"demo", "BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH":str(tmp_path/"master.key"),
            "API_CONTROL_PLANE_API_KEY_PEPPER":"fixture", "BUSINESAIOS_API_IDEMPOTENCY_PATH":str(tmp_path/"api-idem.db"),

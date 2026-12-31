@@ -344,6 +344,17 @@ def private_booking_active(store,tenant,business,key):
 
 
 
+def resolve_private_booking_customer(store, tenant_id, business, user_id, channel, account, execution_business):
+    """Resolve the current CRM-bound private booking identity before any route mutation."""
+    from crm.customer_registry import CustomerRegistry
+
+    crm = CustomerRegistry.active_identity_owner(store, tenant_id=tenant_id, business_id=business, channel=channel, external_subject=user_id, provider_account_id=account) if account and business else None
+    customer_id = booking_customer_key(user_id, channel, account or "", crm_customer=crm or "")
+    if not private_booking_active(store, tenant_id, business, customer_id) or execution_business() not in ("", None, business):
+        raise ValueError("booking_private_identity_unverified")
+    return customer_id
+
+
 def book(slots: dict[str, Slot], slot: Slot | None, *, customer_id: str, now_ms: int) -> dict[str, Any]:
     if slot is None or slot.status != "open" or slot.starts_at_ms <= now_ms:
         raise ValueError("slot_unavailable")

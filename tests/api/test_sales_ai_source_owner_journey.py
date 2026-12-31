@@ -31,7 +31,7 @@ def synthetic(**kwargs):
     return {"ok": True, "provider": "gigachat", "model": "synthetic", "text": json.dumps({"intent":"booking","reply":"Согласуем дату","need_is_specific":True,"purchase_intent_explicit":True,"explicit_human_request":False,"sensitive_context":False,"negative_sentiment":False,"purchase_readiness":0.9,"confidence":0.95})}
 router.call_marketing_llm = synthetic
 """, encoding="utf-8")
-    env={**_clean_test_environment(),"APP_ENV":"dev","ENV":"dev","RUN_MODE":"demo","STORAGE_BACKEND":"sqlite",
+    env={**_clean_test_environment(tmp_path),"APP_ENV":"dev","ENV":"dev","RUN_MODE":"demo","STORAGE_BACKEND":"sqlite",
          "DATA_DIR":str(tmp_path),"BUSINESAIOS_DATA_DIR":str(tmp_path),"BUSINESAIOS_HOME":str(tmp_path/"home"),
          "RUNTIME_DIR":str(tmp_path/"runtime"),"TENANT_ID":"parent-tenant",
          "BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH":str(tmp_path/"master.key"),"BUSINESAIOS_ALLOW_NETWORK":"0",

@@ -58,7 +58,7 @@ def _referral_canonical_lead(store, tenant, business, channel, chat, crm_id, *, 
     return lead if return_record else lead.lead_id
 
 
-def partner_referral_landing(body, effects, env, store, op, arg, now, *, send, booking_reply):
+def partner_referral_landing(body, effects, env, store, op, arg, now, *, send, booking_reply, private_booking_customer):
     """Verified private referral -> one CRM visitor -> canonical booking."""
     from application.business_autonomy.provider_messaging_binding import PRIVATE_CUSTOMER_REPLY_RECIPIENTS
     from application.business_flows.cockpit import markup
@@ -68,7 +68,6 @@ def partner_referral_landing(body, effects, env, store, op, arg, now, *, send, b
     from core.admin.roles_read_model import platform_admin, role_bindings
     from crm.customer_registry import CustomerRegistry
     from runtime.execution.context import current_execution_business_id
-    from runtime.handler_impl.domains.business_catalog_ops import private_booking_customer
 
     tenant, actor = body["tenant_id"], body["user_id"]
     token, _, ref = arg.partition(":")

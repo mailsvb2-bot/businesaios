@@ -360,25 +360,6 @@ def _event_channels(done, bk, op, arg, now, slots, facts, *, user_id, platform="
 PANEL_OPS = frozenset({"announce", "event_promo", "attention", "ad_channels", "ad_channel", "setup_channel", "journey"})
 
 
-def _owner_journey(bk, slots, *, tenant_id, event_store, business_id="", now):
-    from application.business_flows.retention import confirmed_return_customers
-
-    def rows(t):
-        return pm.scoped_rows(projection.flow_rows(event_store, tenant_id=tenant_id, event_type=t, business_id=business_id or None), tenant_id=tenant_id, business_id=business_id or None)
-
-    sales, series, booking = (rows(t) for t in ("sales_pipeline@v1", "event_series@v1", "bookings@v1"))
-    admin_rows = rows("business_admin@v1")
-    attribution = pm.attribution_by_outcome(admin_rows, booking, tenant_id=tenant_id, business_id=business_id or None)
-    return op_.journey_text(
-        attributed_payments={k: v["channel"] for k, v in attribution.items() if v["campaign_id"]},
-        leads=len(sl.replay([p for _, p in sales]).leads), slots=slots,
-        attendance=es.replay([p for _, p in series]).attendance,
-        payments=list(ad.replay([p for _, p in admin_rows]).payments.values()),
-        camps=pm.replay([p for _, p in booking]),
-        reactivated=len(confirmed_return_customers(sales, booking, series, now_ms=now)),
-    )
-
-
 def _panels(done, *a, **kw):
     """Owner read-only panels (owner_panels.py); never sends to customers, never spends."""
     try:
@@ -401,7 +382,7 @@ def _panel(done, bk, op, arg, now, slots, facts, *, tenant_id, event_store, busi
         due = bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts))
         return done(op_.attention_text(*op_.attention(due, now_ms=now)), None)
     if op == "journey":
-        return done(_owner_journey(bk, slots, tenant_id=tenant_id, event_store=event_store, business_id=business_id, now=now).lstrip(), None)
+        return done(op_.journey_for_scope(slots, tenant_id=tenant_id, event_store=event_store, business_id=business_id, now=now).lstrip(), None)
     live = [s for s in bk.upcoming(slots, now_ms=now) if s.status != "closed"]
     n, _, rest = arg.partition(" ")
     if not (n.isdigit() and 0 < int(n) <= len(live)):
@@ -419,12 +400,7 @@ XP_OPS = frozenset(
 
 
 def private_booking_customer(event_store, body, tenant_id, user_id, channel, execution_business):
-    from crm.customer_registry import CustomerRegistry
-    account, business = body.get("provider_account_id"), body.get("business_id")
-    crm = CustomerRegistry.active_identity_owner(event_store, tenant_id=tenant_id, business_id=business, channel=channel, external_subject=user_id, provider_account_id=account) if account and business else None
-    customer_id = bk.booking_customer_key(user_id, channel, account or "", crm_customer=crm or "")
-    if not bk.private_booking_active(event_store, tenant_id, business, customer_id) or execution_business() not in ("", None, business):
-        raise ValueError("booking_private_identity_unverified")
+    customer_id = bk.resolve_private_booking_customer(event_store, tenant_id, body.get("business_id"), user_id, channel, body.get("provider_account_id"), execution_business)
     body.update(_booking_plain=True, _booking_customer_key=customer_id)
     return customer_id
 
@@ -442,31 +418,6 @@ def booking_choice(op, arg, open_slots, mine, *, ref, menu, done, tz):
         return None, done("Подтвердите отмену: " + bk.fmt(matches[0], tz),
                           markup=markup([[("Да, отменить", "bk:confirm:" + token)], [("Не отменять", "bk:mine:0")]]))
     return (matches[0], None) if mode == "pick" else (None, done("Эта кнопка устарела.", markup=menu))
-
-
-def booking_page(rows, page: int, *, mine: bool, tz: str, ref, plain=False) -> tuple[str, dict]:
-    size = 2 if plain else 6
-    pages = max(1, (len(rows) + size - 1) // size)
-    if not 0 <= page < pages:
-        route = "mine" if mine else "list"
-        return "Эта страница устарела. Откройте актуальный список.", markup([
-            [("Открыть список", f"bk:{route}:0")], [("🏠 Кабинет", "bk:home")]])
-    start = page * size
-    window = rows[start:start+size]
-    verb = "cancel" if mine else "book"
-    title = "🗓 Мои записи" if mine else "📅 Свободные слоты (записаться: /book N)"
-    lines = [f"{i}. {bk.fmt(slot, tz)}" for i, slot in enumerate(window, start + 1)]
-    buttons = [[(f"{i}. {'Отменить' if mine else 'Записаться'} · {slot.title}"[:40],
-                  f"bk:{verb}:{ref(slot, operation=verb)}")] for i, slot in enumerate(window, start + 1)]
-    route = "mine" if mine else "list"
-    nav = [(label, f"bk:{route}:{target}") for label, target in (("⬅️ Назад", page-1), ("Далее ➡️", page+1)) if 0 <= target < pages]
-    cmd = "/my_bookings" if mine else "/slots"
-    fallback = " · ".join(f"{cmd} page:{target}" for target in (page-1, page+1) if 0 <= target < pages)
-    text = title + "\n\n" + ("\n".join(lines) or "Пока пусто.") + f"\nСтраница {page+1}/{pages}"
-    if fallback:
-        text += "\n" + fallback
-    return text, markup(buttons + ([nav] if nav else []) + [[("🏠 Кабинет", "bk:home")]])
-
 
 
 def _owner_web_transition(body,effects,env,store,now,*,domain,event_type,authority,change_builder,read_receipt):

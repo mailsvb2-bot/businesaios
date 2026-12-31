@@ -14,8 +14,8 @@ from application.business_flows import bookings as bk
 from application.business_flows import bot_provisioning as botprov
 from application.business_flows import ladder as ld
 from application.business_flows import native_channels as nc
+from application.business_flows import owner_panels, projection
 from application.business_flows import partners as pt
-from application.business_flows import projection
 from application.business_flows.projection import bookings_facts, flow_payloads, flow_rows, scoped_flow_events
 from application.organization.registry import business_timezone
 
@@ -116,7 +116,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
         return catalog_ops.owner_web_booking(body,effects,env,event_store,now)
     if op in {"referral_open", "referral_book"}:
         return partner_ops.partner_referral_landing(body, effects, env, event_store, op, arg, now,
-            booking_reply=catalog_ops.booking_reply,
+            booking_reply=catalog_ops.booking_reply, private_booking_customer=catalog_ops.private_booking_customer,
             send=partial(_flow_send, "bookings@v1", body, effects, env))
     try:
         from application.business_autonomy.provider_messaging_binding import PRIVATE_CUSTOMER_REPLY_RECIPIENTS
@@ -162,7 +162,8 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
     if op in catalog_ops.PROMO_OPS | catalog_ops.CHANNEL_OPS | catalog_ops.PANEL_OPS | catalog_ops.EVENT_OPS:
         return catalog_ops.dispatch_booking_domain(done, partial(_participant_send, body, effects, env), bk, op, arg, now, slots, deliverable, facts,
             user_id=customer_id, tenant_id=tenant_id, event_store=event_store, tz=tz, channel=channel, body=body)
-    from core.ux.unified_messenger_menu import customer_booking_home, customer_booking_menu
+    from application.business_flows.cockpit import markup as booking_markup
+    from core.ux.unified_messenger_menu import customer_booking_home, customer_booking_menu, customer_booking_page
     menu = customer_booking_menu()
     ref = partial(bk.selection_ref, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""), customer_id=customer_id)
     if body.get("_booking_plain") and op in {"book","cancel"} and not arg.startswith(("pick:","preview:")):
@@ -189,14 +190,14 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
             text = customer_booking_home(next_booking=nxt, open_count=len(open_slots))
             if op == "home_owner":
                 text += admin_ops._bookings_quarantine_note(raw, facts is raw, tenant_id=tenant_id, actor=user_id, event_store=event_store)
-                text += catalog_ops._owner_journey(bk, slots, tenant_id=tenant_id, event_store=event_store, business_id=str(body.get("business_id") or ""), now=now)
+                text += owner_panels.journey_for_scope(slots, tenant_id=tenant_id, event_store=event_store, business_id=str(body.get("business_id") or ""), now=now)
         else:
             change = None
             rows = mine if op == "mine" else open_slots
             raw_page = arg.removeprefix("page:") if arg.startswith("page:") else "0"
             if not raw_page.isascii() or not raw_page.isdigit() or len(raw_page) > 6:
                 return done("Эта страница устарела.", markup=menu)
-            text, markup = catalog_ops.booking_page(rows, int(raw_page), mine=op == "mine", tz=tz, ref=ref, plain=bool(body.get("_booking_plain")))
+            text, markup = customer_booking_page(rows, int(raw_page), mine=op == "mine", format_slot=partial(bk.fmt, tz=tz), ref=ref, markup=booking_markup, plain=bool(body.get("_booking_plain")))
     except ValueError as exc:
         return done(f"📅 Не получилось: {bk.booking_error(exc)}")
     due = [d for d in bk.due_reminders(deliverable, now_ms=now, sent=bk.sent_reminders(facts)) if d[0].customer_id == customer_id]
