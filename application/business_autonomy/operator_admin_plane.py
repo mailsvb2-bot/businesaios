@@ -80,12 +80,10 @@ class UnifiedOperatorAdminPlane:
         failures = _int_metric(metrics.get("cross_business_failures"))
         delayed_health = _call_optional_mapping(self._read_model, 'delayed_outcome_health')
         delayed_rows = tuple(_call_optional_sequence(self._read_model, 'delayed_outcome_quarantine_view', limit=limit))
-        delayed_action_rows = tuple(_call_optional_sequence(self._read_model, 'delayed_outcome_action_view', limit=limit))
-        conflict_rows = tuple(_call_optional_sequence(self._read_model, 'distributed_conflict_view', limit=limit))
-        if not conflict_rows:
-            conflict_rows = tuple(_read_distributed_conflicts_from_data_dir(limit=limit))
-        if not delayed_action_rows:
-            delayed_action_rows = tuple(_read_delayed_outcome_actions_from_data_dir(limit=limit))
+        delayed_action_rows = tuple(_call_optional_sequence(self._read_model, 'delayed_outcome_action_rows', limit=limit))
+        conflict_rows = tuple(_call_optional_sequence(self._read_model, 'distributed_state_conflict_rows', limit=limit))
+        ledger_available = getattr(self._read_model, 'delayed_outcome_action_ledger_available', lambda: False)()
+        conflicts_available = callable(getattr(self._read_model, 'distributed_state_conflict_rows', None))
         delayed_quarantined = int(delayed_health.get('quarantined_total') or delayed_health.get('quarantined') or len(delayed_rows) or 0)
         distributed_conflicts = int(metrics.get('distributed_conflicts') or len(conflict_rows) or 0)
         cards = [
@@ -94,7 +92,8 @@ class UnifiedOperatorAdminPlane:
             FleetHealthCard("pending_approvals", _metric_value(metrics.get("pending_approvals"), empty_mode=self._empty_mode), "warning", "human bottlenecks"),
             FleetHealthCard("cross_business_failures", str(failures) if self._empty_mode else failures, "error" if failures else "ok", "shared incidents"),
             FleetHealthCard("Delayed Outcomes", delayed_quarantined, "warning" if delayed_quarantined else "ok", "delayed outcome quarantine"),
-            FleetHealthCard("Distributed Conflicts", distributed_conflicts, "warning" if distributed_conflicts else "ok", "distributed state conflicts"),
+            FleetHealthCard("Delayed Outcome Actions", len(delayed_action_rows), "ok" if ledger_available else "unavailable", "recent canonical action ledger entries"),
+            FleetHealthCard("Distributed Conflicts", distributed_conflicts, ("warning" if distributed_conflicts else "ok") if conflicts_available else "unavailable", "distributed state conflicts"),
         ]
         return FleetView(
             fleet_cards=tuple(cards),
@@ -140,57 +139,6 @@ def _call_optional_sequence(target: object, method_name: str, *, limit: int) -> 
         value = method()
     return tuple(item for item in (value or ()) if isinstance(item, Mapping))
 
-
-def _runtime_append_dir():
-    import os
-    from pathlib import Path
-
-    root = Path(os.environ.get('DATA_DIR') or os.environ.get('BUSINESAIOS_DATA_DIR') or 'data')
-    return root / 'runtime' / 'distributed' / 'append'
-
-
-def _read_distributed_conflicts_from_data_dir(*, limit: int) -> Sequence[Mapping[str, Any]]:
-    import json
-    from collections.abc import Mapping as TypingMapping
-
-    path = _runtime_append_dir() / 'distributed_state_conflicts_state.json'
-    if not path.exists():
-        return ()
-    try:
-        payload = json.loads(path.read_text(encoding='utf-8'))
-    except json.JSONDecodeError:
-        return ()
-    items = payload.get('items') if isinstance(payload, dict) else None
-    if not isinstance(items, dict):
-        return ()
-    return tuple(dict(item) for item in list(items.values())[:limit] if isinstance(item, TypingMapping))
-
-
-def _read_delayed_outcome_actions_from_data_dir(*, limit: int) -> Sequence[Mapping[str, Any]]:
-    import json
-
-    rows: list[Mapping[str, Any]] = []
-    for candidate in (
-        _runtime_append_dir() / 'delayed_outcome_actions.jsonl',
-        _runtime_append_dir().parent / 'delayed_outcome_actions.jsonl',
-    ):
-        if not candidate.exists():
-            continue
-        for line in candidate.read_text(encoding='utf-8').splitlines():
-            if len(rows) >= limit:
-                break
-            try:
-                payload = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(payload, Mapping):
-                normalized = dict(payload)
-                normalized.setdefault('action_type', str(normalized.get('action') or 'release'))
-                rows.append(normalized)
-        if rows:
-            return tuple(rows)
-    # A released delayed outcome is an operator action even when the legacy action log is absent.
-    return tuple({'action': 'delayed_outcome_release', 'action_type': 'release', **row} for row in _read_distributed_conflicts_from_data_dir(limit=limit))
 
 
 __all__ = [

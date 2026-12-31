@@ -379,6 +379,17 @@ def _read_plain_state(path: Path) -> dict:
     return {'items': {}}
 
 
+def read_distributed_state_conflict_rows(*, limit: int = 100) -> tuple[dict, ...]:
+    """Read the canonical conflict-state document; conflicts are not action receipts."""
+    state = _read_plain_state(_distributed_append_dir() / 'distributed_state_conflicts_state.json')
+    rows = [dict(row) for row in state['items'].values() if isinstance(row, dict)]
+    rows.sort(key=lambda row: (
+        str(row.get('resolved_at_utc') or row.get('acknowledged_at_utc') or row.get('last_recorded_at_utc') or ''),
+        str(row.get('document') or ''), str(row.get('business_id') or ''),
+    ), reverse=True)
+    return tuple(rows[:max(0, int(limit))])
+
+
 def _write_plain_state(path: Path, items: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({'items': items}, ensure_ascii=False, sort_keys=True, indent=2) + '\n', encoding='utf-8')
