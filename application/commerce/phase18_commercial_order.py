@@ -114,7 +114,7 @@ def commercial_invoice_snapshot(invoices, order, link):
     try:
         invoice = bound_order_invoice(invoices, order, link)
     except InvoiceNotFound:
-        if order.order_kind != OFFERING_ORDER_KIND or order.lifecycle_status is not OrderLifecycleStatus.ACTIVE:
+        if order.lifecycle_status is not OrderLifecycleStatus.ACTIVE:
             raise
         invoice = None
     status = invoice.status.value if invoice is not None else "not_created"
@@ -332,22 +332,23 @@ class CommercialProgramPurchaseService:
             invoice_status=invoice.status.value, paid_minor=invoice.paid_minor,
         )
 
-    def recover_offering_invoice(self, *, tenant_id, business_id, order_id, scope_check):
+    def recover_order_invoice(self, *, tenant_id, business_id, order_id, scope_check):
         order, link = self._read(tenant_id=tenant_id, business_id=business_id, order_id=order_id)
-        if order.order_kind != OFFERING_ORDER_KIND or order.lifecycle_status is not OrderLifecycleStatus.ACTIVE:
-            raise ValueError("commercial_offering_recovery_not_active")
+        if (order.lifecycle_status is not OrderLifecycleStatus.ACTIVE or link["invoice_id"] != str(uuid5(NAMESPACE_URL, "businessaios:commercial-invoice:" + order_id))
+                or link["currency"] not in {"RUB", "XTR"} or not re.fullmatch(r"[0-9a-f]{64}", link["offer_fingerprint"])):
+            raise ValueError("commercial_invoice_recovery_invalid")
         def authorize():
             scope_check()
             self._parties(tenant_id=tenant_id, business_id=business_id, lead_id=link["lead_id"],
-                          customer_id=link["customer_id"], offering_id=link["offering_id"])
+                          customer_id=link["customer_id"], offering_id=link.get("offering_id"), program_id=link.get("program_id"))
         invoice = self._ensure_invoice(order, link, scope_check=authorize)
         if invoice.status is not InvoiceLifecycleStatus.ISSUED or invoice.paid_minor:
-            raise ValueError("commercial_offering_recovery_invoice_closed")
+            raise ValueError("commercial_invoice_recovery_invoice_closed")
         authorize()
         return invoice
 
     def _ensure_invoice(self, order, link, scope_check=lambda: None):
-        if order.order_kind != OFFERING_ORDER_KIND:
+        if self.events is None and order.order_kind != OFFERING_ORDER_KIND:
             return self._write_invoice(order, link, scope_check)
         with self.events.serialized_effect("commercial-invoice:" + order.order_id):
             scope_check()
@@ -366,9 +367,7 @@ class CommercialProgramPurchaseService:
             invoice = self.invoices.get(
                 tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
             )
-        except LookupError as exc:
-            if order.order_kind == OFFERING_ORDER_KIND and not isinstance(exc, InvoiceNotFound):
-                raise
+        except InvoiceNotFound:
             scope_check()
             invoice = self.invoices.create(
                 business_id=business_id,

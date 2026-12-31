@@ -704,7 +704,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         if await json_body(request):
             raise HTTPException(422, "commercial_recovery_accepts_no_claimed_fields")
         with _commercial_scope_errors("commercial_order_not_found", conflict=True):
-            purchases.recover_offering_invoice(tenant_id=tenant, business_id=business, order_id=order_id,
+            purchases.recover_order_invoice(tenant_id=tenant, business_id=business, order_id=order_id,
                 scope_check=lambda: scope(request, current_owner=True, order_bound=True))
             return _order_status(purchases, tenant, business, order_id, checkout=checkout, paid_access=paid_access)
 

@@ -59,6 +59,20 @@ def main():
             fixture.offers.stars += 5
         return {"synthetic": True}
 
+    @app.post("/__fixture__/interrupt-next/{operation}")
+    def interrupt_next(operation: str):
+        assert operation in {"create", "issue"} and not getattr(fixture, "interrupted", False)
+        original = getattr(fixture.purchases.invoices, operation)
+
+        def fail_once(**kwargs):
+            setattr(fixture.purchases.invoices, operation, original)
+            fixture.interrupted = False
+            raise RuntimeError("synthetic_invoice_interrupted")
+
+        fixture.interrupted = True
+        setattr(fixture.purchases.invoices, operation, fail_once)
+        return {"synthetic": True}
+
     @app.get("/__fixture__/counts")
     def counts():
         return {

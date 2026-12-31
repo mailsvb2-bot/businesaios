@@ -851,7 +851,7 @@ export function CommercialSalesWorkspace({
     order.customer_id === liveLead.customer_id &&
     (quote.offering_id ? order.offering_id === quote.offering_id : order.program_id === selectedProgram) && order.offer_id === quote.offer_id &&
     order.status === "active" &&
-    (["issued", "partially_paid", "paid"].includes(order.invoice_status) || (order.offering_id && ["not_created","draft"].includes(order.invoice_status)))));
+    ["not_created", "draft", "issued", "partially_paid", "paid"].includes(order.invoice_status)));
   const money = (minor, currency) => !Number.isSafeInteger(minor) ? "Сумма не подтверждена" :
     currency === "XTR" ? minor.toLocaleString("ru-RU") + " XTR" : (minor / 100).toLocaleString("ru-RU", {
       minimumFractionDigits: 2, maximumFractionDigits: 2
@@ -1228,8 +1228,8 @@ export function CommercialSalesWorkspace({
     }
   };
 
-  const recoverOfferingInvoice = async (order) => {
-    if (busy || !order.offering_id || order.status !== "active" || !["not_created","draft"].includes(order.invoice_status)) return;
+  const recoverOrderInvoice = async (order) => {
+    if (busy || !receiptIsOrder(order) || order.status !== "active" || !["not_created","draft"].includes(order.invoice_status)) return;
     if (!window.confirm("Восстановить исходный счёт по сохранённой цене? Новый заказ не создаётся, оплата не проводится.")) return;
     const generation = refreshGeneration.current;
     const url = endpoint + "/orders/" + encodeURIComponent(order.order_id);
@@ -1240,9 +1240,9 @@ export function CommercialSalesWorkspace({
       const saved = await getJson(url, auth);
       if (generation !== refreshGeneration.current) return;
       if (!receiptIsOrder(saved) || saved.order_id!==order.order_id || saved.invoice_id!==order.invoice_id ||
-          saved.offering_id!==order.offering_id || saved.lead_id!==order.lead_id || saved.customer_id!==order.customer_id ||
+          saved.offering_id!==order.offering_id || saved.program_id!==order.program_id || saved.offer_id!==order.offer_id || saved.offer_fingerprint!==order.offer_fingerprint || saved.lead_id!==order.lead_id || saved.customer_id!==order.customer_id ||
           saved.amount_minor!==order.amount_minor || saved.currency!==order.currency || saved.invoice_status!=="issued" || saved.paid_minor!==0 ||
-          saved.provider_verified!==false || saved.current_payment_eligible!==false || saved.checkout_supported!==false || saved.fulfilment_supported!==false)
+          saved.provider_verified!==false || saved.current_payment_eligible!==false || (order.offering_id && (saved.checkout_supported!==false || saved.fulfilment_supported!==false)))
         throw new Error("Сохранение исходного счёта не подтверждено");
       await refresh();
       if (refreshGeneration.current===generation+1) {setReconciliation(null); setNotice("Исходный счёт восстановлен. Оплата не подтверждена.");}
@@ -1709,9 +1709,9 @@ export function CommercialSalesWorkspace({
                   <p><strong>{order.invoice_status==="not_created" ? "Ожидаемый счёт:" : "Счёт:"}</strong> {order.invoice_id}</p>
                   <p><strong>Предложение:</strong> {order.offering_title || order.offer_id}</p>
                   <p><strong>Учтено в Billing:</strong> {money(order.paid_minor, order.currency)}</p>
-                  {order.offering_id && order.status==="active" && ["not_created","draft"].includes(order.invoice_status) ? <button type="button" disabled={busy} onClick={()=>void recoverOfferingInvoice(order)}>Восстановить исходный счёт</button> : null}
+                  {order.status==="active" && ["not_created","draft"].includes(order.invoice_status) ? <button type="button" disabled={busy} onClick={()=>void recoverOrderInvoice(order)}>Восстановить исходный счёт</button> : null}
                   <div aria-label="Доказательства коммерческого результата">
-                    <button type="button" className="ghost" disabled={busy || growthReview?.pending || (order.offering_id && ["not_created","draft"].includes(order.invoice_status))} onClick={() => void reviewGrowth(order.order_id)}>Проверить атрибуцию</button>
+                    <button type="button" className="ghost" disabled={busy || growthReview?.pending || ["not_created","draft"].includes(order.invoice_status)} onClick={() => void reviewGrowth(order.order_id)}>Проверить атрибуцию</button>
                     {growthReview?.orderId === order.order_id && growthReview.error ? <p role="alert">{growthReview.error}</p> : null}
                     {costAttempt?.orderId===order.order_id?<section className="conversion-readiness" aria-label="Восстановление подтверждения расходов">
                       <p role="status">{costReadCurrent&&costAttempt.state==="retry"?"Сервер подтвердил прежнюю запись. Можно повторить только тот же запрос с прежним ключом.":

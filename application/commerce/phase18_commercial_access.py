@@ -64,9 +64,10 @@ def customer_order_page(purchases, checkout, paid_access, *, tenant_id, business
 
 
 def commercial_payment_projection(*, invoices, checkouts, paid_access, order, invoice):
+    if invoice is None or invoice.status.value == "draft":
+        return False, False, False, "invoice_recovery_required", None
     if order.order_kind == OFFERING_ORDER_KIND:
-        reason = "invoice_recovery_required" if invoice is None or invoice.status.value == "draft" else "offering_payment_and_fulfilment_authority_unconfigured"
-        return False, False, False, reason, None
+        return False, False, False, "offering_payment_and_fulfilment_authority_unconfigured", None
     scope = dict(tenant_id=order.tenant_id, business_id=order.business_id, order_id=order.order_id)
     saved = checkouts._saved(**scope) if checkouts is not None else None
     proof = _checkout_payment_proof(invoices, saved, **scope, invoice_id=invoice.invoice_id,
