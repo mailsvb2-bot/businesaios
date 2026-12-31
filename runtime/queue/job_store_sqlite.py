@@ -211,8 +211,9 @@ class SqliteJobStore:
             sql += " AND state IN (?, ?) AND json_extract(payload_json, '$.operation') = ?"
             args.extend((JobState.PENDING.value, JobState.CLAIMED.value, "message_send"))
         elif view == "recovery":
-            sql += " AND (state IN (?, ?, ?, ?) OR attempts > 0)"
-            args.extend(state.value for state in JobState if state.is_terminal)
+            terminal_states = JobState.terminal_states()
+            sql += f" AND (state IN ({', '.join(['?'] * len(terminal_states))}) OR attempts > 0)"
+            args.extend(terminal_states)
             order = "updated_at DESC, job_id ASC"
         else:
             raise ValueError("unsupported provider queue projection")

@@ -87,9 +87,13 @@ class JobState(StrEnum):
     DEAD_LETTER = "dead_letter"
     CANCELLED = "cancelled"
 
+    @classmethod
+    def terminal_states(cls) -> tuple[JobState, ...]:
+        return (cls.SUCCEEDED, cls.FAILED, cls.DEAD_LETTER, cls.CANCELLED)
+
     @property
     def is_terminal(self) -> bool:
-        return self in {self.SUCCEEDED, self.FAILED, self.DEAD_LETTER, self.CANCELLED}
+        return self in self.terminal_states()
 
 
 class JobPriority(int, Enum):

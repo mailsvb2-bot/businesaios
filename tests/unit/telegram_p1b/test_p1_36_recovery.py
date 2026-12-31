@@ -10,7 +10,12 @@ from fastapi import HTTPException
 from adapters.api.fastapi import control_plane_routes
 from entrypoints.api.provider_admin_route_handlers import ProviderAdminRouteHandlers
 from reliability.recovery_orchestrator import RECOVERY_ALLOWED_ACTIONS, classify_provider_recovery
-from tests.unit.adapters.test_control_plane_routes_coverage_wave5 import FakePrincipal, FakeRequest, FakeRequestContext, _build_router
+from tests.unit.adapters.test_control_plane_routes_coverage_wave5 import (
+    FakePrincipal,
+    FakeRequest,
+    FakeRequestContext,
+    _build_router,
+)
 
 
 def test_classifier_is_conservative():
@@ -170,6 +175,7 @@ def test_signed_owner_provider_queue_projection_keeps_scheduled_claimed_and_reco
         assert queue.claim(tenant_id=scope["tenant_id"], job_id="vk-claimed", owner_id="fixture-worker", now=now)
         seed("vk-future", "vk_messaging", attempts=1, future=True)
         seed("vk-cancelled", "vk_messaging", state=JobState.CANCELLED)
+        seed("vk-failed", "vk_messaging", state=JobState.FAILED)
         seed("vk-dl", "vk_messaging", state=JobState.DEAD_LETTER, attempts=3)
         seed("vk-recovered", "vk_messaging", state=JobState.SUCCEEDED, attempts=3)
         ProviderSyncHistory().append({**scope, "provider_key": "vk_messaging", "queue_job_id": "vk-recovered",
@@ -189,7 +195,7 @@ def test_signed_owner_provider_queue_projection_keeps_scheduled_claimed_and_reco
         ids = {key: {row["job_id"] for row in rows} for key, rows in groups.items()}
         assert ids["cancelled"] == {"vk-cancelled"}
         assert ids["recovered"] == {"vk-recovered"}
-        assert ids["uncertain"] == {"vk-dl", "vk-future", "vk-claimed"}
+        assert ids["uncertain"] == {"vk-dl", "vk-future", "vk-claimed", "vk-failed"}
         comms = client.get("/business-workspace/communications", headers=headers)
         assert comms.status_code == 200, comms.text
         rows = comms.json()
