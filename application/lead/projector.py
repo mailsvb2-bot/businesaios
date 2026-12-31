@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 from collections import Counter, defaultdict
 from dataclasses import replace
+from hashlib import sha256
 from typing import Any
 
 from application.lead.facts import LEAD_ARCHIVED, LEAD_CREATED, LEAD_FACT_TYPES, LEAD_UPDATED
@@ -10,10 +12,8 @@ from contracts.lead import CRM_TERMINAL_STAGES, Lead, LeadLifecycleStatus, LeadN
 
 CANON_LEAD_PROJECTOR = True
 
-
 class LeadHistoryInvariantViolation(RuntimeError):
     pass
-
 
 class LeadProjector:
     def __init__(self, event_store: Any) -> None:
@@ -119,8 +119,7 @@ class LeadProjector:
         history = tuple(self._project(grouped[value], tenant_id, business_id, value) for value in sorted(grouped))
         return (history, {rows[0]["fact_id"] for rows in grouped.values() if rows[0].get("explicit_times") is True}) if include_known_creation else history
 
-
-    def growth_review_history(self, *, tenant_id, business_id, actor, commercial_history, orders, now_ms, review_scope=None):
+    def growth_review_history(self, *, tenant_id, business_id, actor, commercial_history, orders, now_ms, review_scope=None, history_page=0):
         """Owner-confirmed CRM review tasks with later chronological facts, never causal attribution."""
         from application.decisioning.authenticated_command import mature_work_binding
 
@@ -172,8 +171,9 @@ class LeadProjector:
             review_completion = {"growth_review":fingerprint,
                                  "completed_lead_ids":[lid for lid in requested if lid in confirmed],
                                  "blocked_lead_ids":[lid for lid in requested if lid in recorded and lid not in confirmed]}
-        return {"tenant_id":tenant_id,"business_id":business_id,"causality_proven":False,"outreach_sent":False,"rows":result[:50],"limited":len(result)>50,
-                "review_completion":review_completion}
+        revision=sha256(json.dumps([tenant_id,business_id,actor,result],sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        return {"tenant_id":tenant_id,"business_id":business_id,"causality_proven":False,"outreach_sent":False,"rows":result[history_page*50:(history_page+1)*50],"limited":len(result)>50,
+                "history_page":{"page":history_page,"total":len(result),"revision":revision},"review_completion":review_completion}
 
 
 __all__ = ["CANON_LEAD_PROJECTOR", "LeadHistoryInvariantViolation", "LeadProjector"]

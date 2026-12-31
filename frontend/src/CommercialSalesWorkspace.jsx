@@ -897,7 +897,7 @@ export function CommercialSalesWorkspace({
       && Array.isArray(transfer.missing) && ["verified_provider_click_identity", "conversion_export_consent", "configured_conversion_export_destination"]
         .every(reason => transfer.missing.includes(reason)) && validConversionPlan(transfer, row) && validOwnerCostStatement(row.owner_cost_statement,row,order,tenantId,businessId);
   };
-  const reviewGrowth = async (orderId = null, overduePage = 0, overdueRevision = null) => {
+  const reviewGrowth = async (orderId = null, overduePage = 0, overdueRevision = null, historyPage = 0, historyRevision = null) => {
     const generation = ++reviewGeneration.current;
     const pending=pendingCost.current;
     if(pending?.auth===auth&&pending.tenantId===tenantId&&pending.businessId===businessId&&pending.orderId===orderId)
@@ -1021,7 +1021,10 @@ export function CommercialSalesWorkspace({
         Array.isArray(a.saved_hypothesis_ids) && a.saved_hypothesis_ids.length<=1 && a.saved_hypothesis_ids.every(x=>typeof x==="string"&&!!x);
     };
     const validGrowthWork = (row, observed) => exactScope(row) && row.causality_proven===false && row.outreach_sent===false &&
-      typeof row.limited==="boolean" && Array.isArray(row.rows) && row.rows.length<=50 && new Set(row.rows.map(r=>r.work_fact_id)).size===row.rows.length &&
+      typeof row.limited==="boolean" && Array.isArray(row.rows) && row.rows.length<=50 &&
+      (row.history_page===undefined ? historyPage===0 && historyRevision===null : row.history_page?.page===historyPage && Number.isSafeInteger(row.history_page.total) && row.history_page.total>=0 &&
+        /^[0-9a-f]{64}$/.test(row.history_page.revision||"") && (historyRevision===null || row.history_page.revision===historyRevision) &&
+        (historyPage===0 || historyPage*50<row.history_page.total) && row.rows.length===Math.min(row.history_page.total-historyPage*50,50) && row.limited===(row.history_page.total>50)) && new Set(row.rows.map(r=>r.work_fact_id)).size===row.rows.length &&
       row.rows.every(r=>/^[0-9a-f]{64}$/.test(r.growth_review) && [r.hypothesis_id,r.generation_event_id,r.lead_id,r.work_fact_id].every(id=>typeof id==="string"&&!!id) &&
         [r.plan_created_ms,r.work_at_ms,r.window_end_ms,r.captured_orders,r.currently_eligible_orders].every(v=>Number.isSafeInteger(v)&&v>=0) &&
         r.plan_created_ms<r.work_at_ms && r.work_at_ms<=observed && r.window_end_ms===r.work_at_ms+30*86400000 && r.currently_eligible_orders<=r.captured_orders &&
@@ -1040,7 +1043,10 @@ export function CommercialSalesWorkspace({
     try {
       const selectedRefs=pending?.auth===auth&&pending.tenantId===tenantId&&pending.businessId===businessId&&pending.orderId===orderId?pending.availableRefs:[];
       const selectionQuery=selectedRefs.length?"?"+new URLSearchParams(selectedRefs.map(e=>["expense_ids",e.expense_id])).toString():"";
-      const dueQuery = overdueRevision === null ? "" : "?" + new URLSearchParams({overdue_page:String(overduePage),overdue_revision:overdueRevision});
+      const cursor = new URLSearchParams();
+      if(overdueRevision!==null){cursor.set("overdue_page",String(overduePage));cursor.set("overdue_revision",overdueRevision);}
+      if(historyRevision!==null){cursor.set("growth_history_page",String(historyPage));cursor.set("growth_history_revision",historyRevision);}
+      const dueQuery = cursor.size ? "?"+cursor.toString() : "";
       const result = await getJson(endpoint + (orderId ? "/orders/" + encodeURIComponent(orderId) + "/attribution"+selectionQuery : "/funnel-metrics"+dueQuery), auth);
       if (generation !== reviewGeneration.current) return;
       if (orderId) {
@@ -1075,7 +1081,7 @@ export function CommercialSalesWorkspace({
         return result;
       }
     } catch (reason) {
-      if (generation === reviewGeneration.current) setGrowthReview({ orderId, error: (overdueRevision === null ? "Данные не подтверждены: " : "Страница очереди не подтверждена. Обновите показатели: ") + (reason?.message || "ошибка сервера") });
+      if (generation === reviewGeneration.current) setGrowthReview({ orderId, error: (historyRevision!==null ? "Страница истории не подтверждена. Обновите показатели: " : overdueRevision === null ? "Данные не подтверждены: " : "Страница очереди не подтверждена. Обновите показатели: ") + (reason?.message || "ошибка сервера") });
     }
   };
   const saveMature = async (a) => {
@@ -1499,7 +1505,14 @@ export function CommercialSalesWorkspace({
               <small>Гипотеза: {r.hypothesis_id}. Факт работы: {r.work_fact_id}. {r.qualification_fact_id ? "Факт квалификации: "+r.qualification_fact_id : ""}</small>
               <button type="button" className="ghost" disabled={!leads.some(l=>l.lead_id===r.lead_id)} onClick={()=>void showLeadContext(r.lead_id)}>Открыть обращение из истории</button>
             </article>)}
-            {growthReview.metrics.mature_growth_work.limited && <small>Показаны последние 50 действий.</small>}
+            {growthReview.metrics.mature_growth_work.history_page ? (()=> {
+              const {page,total,revision}=growthReview.metrics.mature_growth_work.history_page;
+              return <><p>Страница {page+1} из {Math.max(1,Math.ceil(total/50))}; всего действий {total}.</p>
+                <div role="group" aria-label="Страницы истории действий">
+                  <button type="button" className="ghost" disabled={busy || page===0} onClick={()=>void reviewGrowth(null,0,null,page-1,revision)}>Назад</button>
+                  <button type="button" className="ghost" disabled={busy || (page+1)*50>=total} onClick={()=>void reviewGrowth(null,0,null,page+1,revision)}>Далее</button>
+                </div></>;
+            })() : growthReview.metrics.mature_growth_work.limited && <small>Показаны последние 50 действий. Для продолжения обновите версию сервера.</small>}
           </section>}
           <div aria-label="Фактически зафиксированные потери обращений">
             <h4>Последний этап перед потерей</h4>
