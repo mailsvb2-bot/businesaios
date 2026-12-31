@@ -68,6 +68,7 @@ class OpportunityScoreV1:
 
 @dataclass(frozen=True)
 class ExperimentSpecV1:
+    """Read compatibility for historical growth_experiment_created events only."""
     schema_version: int = 1
     experiment_id: str = ""
     tenant_id: str = ""

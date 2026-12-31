@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from threading import RLock
 from typing import Any
 from uuid import uuid4
@@ -62,6 +63,7 @@ class BusinessDiscoveryWorkspace:
         legacy_onboarding_migrator: LegacyOnboardingMigrator | None = None,
         public_market_loop_factory=None,
         public_market_idempotency_store=None,
+        public_market_evidence_store=None,
         opportunity_registry: OpportunityRegistry | None = None,
     ) -> None:
         if state_engine.snapshot_store is None:
@@ -77,6 +79,7 @@ class BusinessDiscoveryWorkspace:
         self._legacy_onboarding_migrator = legacy_onboarding_migrator
         self._public_market_loop_factory = public_market_loop_factory
         self._public_market_idempotency_store = public_market_idempotency_store
+        self._public_market_evidence_store = public_market_evidence_store
         self._opportunities = opportunity_registry
         self._public_market_read_lock = RLock()
 
@@ -94,7 +97,7 @@ class BusinessDiscoveryWorkspace:
         return self._opportunities.public_market_candidates(tenant_id=tenant_id, business_id=business_id)
 
     def qualify_public_market(self, *, tenant_id: str, business_id: str, actor_id: str,
-                              query: str, observation_key: str, observation_id: str, source_url: str, research_focus: str, provider: str = "github_open_products") -> dict[str, Any]:
+                              source_url: str, research_focus: str, query: str = "", observation_key: str = "", observation_id: str = "", provider: str = "github_open_products", evidence_id: str | None = None) -> dict[str, Any]:
         from reliability.idempotency_contract import IdempotencyState
         from reliability.idempotency_scope import hash_scope_seed
 
@@ -102,16 +105,20 @@ class BusinessDiscoveryWorkspace:
             raise RuntimeError("opportunity_registry_unavailable")
         if research_focus not in {"customer_need", "integration_feasibility", "competitive_features"}:
             raise ValueError("market_research_focus_invalid")
-        key, query = _public_market_key(tenant_id, business_id, query, observation_key, provider)
         with self._public_market_read_lock:
-            record = self._public_market_idempotency_store.get(key=key)
-            if (record is None or record.state is not IdempotencyState.COMPLETED
-                    or not record.idempotency_key.same_scope(key)):
-                raise LookupError("verified_observation_not_found")
-            observed = _verified_market_record(record.metadata.get("response_payload"), record.result_ref,
-                                               tenant_id, business_id, query, provider)
-            if observed["observation_id"] != observation_id:
-                raise LookupError("verified_observation_not_found")
+            if evidence_id is not None:
+                observed = self._historical_market_source(tenant_id, business_id, evidence_id)
+                query, provider, observation_id = (observed[k] for k in ("query", "provider", "observation_id"))
+            else:
+                key, query = _public_market_key(tenant_id, business_id, query, observation_key, provider)
+                record = self._public_market_idempotency_store.get(key=key)
+                if (record is None or record.state is not IdempotencyState.COMPLETED
+                        or not record.idempotency_key.same_scope(key)):
+                    raise LookupError("verified_observation_not_found")
+                observed = _verified_market_record(record.metadata.get("response_payload"), record.result_ref,
+                                                   tenant_id, business_id, query, provider)
+                if observed["observation_id"] != observation_id:
+                    raise LookupError("verified_observation_not_found")
             rows = [row for row in observed["records"] if isinstance(row, Mapping) and row.get("url") == source_url]
             url_pattern = r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+" if provider == "github_open_products" else r"https://ted\.europa\.eu/en/notice/[0-9]{1,8}-[0-9]{4}/html"
             if len(rows) != 1 or not re.fullmatch(url_pattern, source_url):
@@ -140,6 +147,24 @@ class BusinessDiscoveryWorkspace:
             if existing["source"] != source:
                 raise PublicMarketReadConflict("market_candidate_provenance_conflict")
             return existing
+
+    def _historical_market_source(self, tenant, business, evidence_id):
+        # The retained canonical provider observation is sufficient for research only.
+        if self._public_market_evidence_store is None:
+            raise RuntimeError("market_observation_evidence_unavailable")
+        record = self._public_market_evidence_store.get(tenant_id=tenant, evidence_id=evidence_id)
+        try:
+            from application.evidence.market_intelligence_evidence import current_public_market_observation
+            payload, rows = current_public_market_observation(record, tenant, business, datetime.now(UTC))
+            if record.evidence_id != evidence_id:
+                raise ValueError("evidence_id_mismatch")
+            provider, summary = record.source, payload["summary"]
+            return {"provider": provider, "evidence_id": evidence_id, "query": payload["query"],
+                    "observation_id": payload["observation_id"], "summary": summary,
+                    "records": [{**row["evidence"], "url": row["url"], "title": row["title"]}
+                                for row in rows if row["evidence"]["not_customer_count"] is True]}
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise LookupError("verified_observation_not_found") from exc
 
     def review_public_market_candidate(self, *, tenant_id, business_id, actor_id, **review):
         if self._opportunities is None:

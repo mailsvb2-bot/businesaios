@@ -283,6 +283,7 @@ def create_api_router(*, application_service: object, dependency_container: Fast
                 state_engine=discovery_state_engine,
                 public_market_loop_factory=public_market_loop,
                 public_market_idempotency_store=dependency_container.api_idempotency_store,
+                public_market_evidence_store=discovery_evidence_store,
                 opportunity_registry=OpportunityRegistry(event_store=canonical_business_event_store,
                     idempotency_store=dependency_container.api_idempotency_store),
                 goal_registry=BusinessGoalRegistry(

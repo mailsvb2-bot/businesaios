@@ -1964,7 +1964,8 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
           readSelection: { begin: beginReadSelection, move: trackReadSelection, cancel: cancelReadSelection, finish: finishReadSelection },
           onObserve: (body, key) => postJson(`${discoveryUrl}/public-market-observations`, body, { ...authHeaders, "X-Idempotency-Key": key }),
           onQualify: body => postJson(`${discoveryUrl}/public-market-candidates`, body, authHeaders),
-          onListCandidates: () => getJson(`${discoveryUrl}/public-market-candidates`, authHeaders) }}
+          onListCandidates: () => getJson(`${discoveryUrl}/public-market-candidates`, authHeaders),
+          onLoadHistorical: () => getJson(`${baseApi}/business-workspace/acquisition/market-observations`,authHeaders) }}
         initialGoal={GOALS.find((goal) => goal.value === profile.goal)?.title || "Улучшить результаты бизнеса"}
         onLoad={loadBusinessIntelligence}
         onRunGoal={runAdvisoryGoal}

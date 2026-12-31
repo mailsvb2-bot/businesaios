@@ -1,6 +1,8 @@
 """Owner onboarding -> authenticated data read -> actual market loop and source evidence."""
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -63,7 +65,7 @@ def test_owner_public_market_observation_through_actual_runtime(tmp_path, monkey
             calls.append(req.body)
             return HttpResponse(200, {}, "", {"totalNoticeCount": 1, "timedOut": False, "iterationNextToken": None, "notices": [
                 {"publication-number": "33945-2017", "publication-date": "2017-01-26+01:00", "notice-type": "qu-sy",
-                 "buyer-contact": "must-not-retain@example.invalid"}]}, requested_at="2026-12-23T21:00:00Z")
+                 "buyer-contact": "must-not-retain@example.invalid"}]}, requested_at=datetime.now(UTC).isoformat())
         assert source == "github_open_products"
         assert req.url == "https://api.github.com/search/repositories"
         assert req.method == "GET" and "Authorization" not in req.headers
@@ -73,7 +75,7 @@ def test_owner_public_market_observation_through_actual_runtime(tmp_path, monkey
              "html_url": "https://github.com/example/appointments", "description": "Public project",
              "stargazers_count": 12, "forks_count": 3, "open_issues_count": 1,
              "updated_at": "2026-12-01T10:00:00Z"},
-        ]}, requested_at="2026-12-23T21:00:00Z")
+        ]}, requested_at=datetime.now(UTC).isoformat())
 
     monkeypatch.setattr(CanonicalHttpTransport, "execute", provider)
     surface = build_http_boot_surface()
@@ -142,14 +144,47 @@ def test_owner_public_market_observation_through_actual_runtime(tmp_path, monkey
         assert client.post(candidates, headers=headers, json={**qualification, "query": "CPV 31000000" if ted else "other topic"}).status_code == 404
         assert client.post(candidates, headers=headers, json={**qualification, "research_focus": "verified_demand"}).status_code == 422
         assert client.get(candidates, headers=headers).json()["candidates"] == []
+        historical = {"evidence_id": actual["evidence_id"], "source_url": qualification["source_url"],
+                      "research_focus": qualification["research_focus"], "confirmed_research_candidate": True}
+        assert client.post(candidates, headers=headers, json=historical).status_code == 403
+        from application.organization.registry import OrganizationRegistry
+        from reliability.idempotency_store import InMemoryIdempotencyStore
+        from tests.support.owner_access import owner_access
+
+        store = surface.dependency_container.canonical_business_event_store()
+        def verify_owner(account):
+            tenant, business, actor = (account[k] for k in ("tenant_id", "business_id", "user_id"))
+            OrganizationRegistry(event_store=store, idempotency_store=InMemoryIdempotencyStore()).create(
+                tenant_id=tenant, business_id=business, organization_id=business, name="Synthetic verified market owner",
+                idempotency_key="test-owner-" + business)
+            owner_access(store, tenant, business, True, actor=actor)
+        verify_owner(owner)
         from application.opportunity import OpportunityRegistry
         with monkeypatch.context() as narrow:
             def forbid_full_projection(*args, **kwargs):
                 pytest.fail("one verified qualification must not project the full candidate catalog")
             narrow.setattr(OpportunityRegistry, "public_market_candidates", forbid_full_projection)
-            saved = client.post(candidates, headers=headers, json=qualification)
+            saved = client.post(candidates, headers=headers, json=historical)
             assert saved.status_code == 200, saved.text
             assert client.post(candidates, headers=headers, json=qualification).json() == saved.json()
+        assert client.post(candidates, headers=headers, json=historical).json() == saved.json()
+        assert client.post(candidates, headers=headers, json={**historical, "evidence_id": "foreign"}).status_code == 404
+        assert client.post(candidates, headers=headers, json={**historical, "source_url": "https://github.com/other/product"}).status_code == 404
+        assert client.post(candidates, headers=headers, json={**historical, "observation_key": "must-not-use"}).status_code == 422
+        from application.business_discovery import workspace as market_workspace
+
+        class StaleClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(UTC) + timedelta(days=15)
+
+        with monkeypatch.context() as stale:
+            stale.setattr(market_workspace, "datetime", StaleClock)
+            assert client.post(candidates, headers=headers, json=historical).status_code == 404
+        owner_access(store, owner["tenant_id"], owner["business_id"], False, actor=owner["user_id"])
+        assert client.post(candidates, headers=headers, json=historical).status_code == 403
+        owner_access(store, owner["tenant_id"], owner["business_id"], True, actor=owner["user_id"])
+        assert len(calls) == 1
         row = saved.json()
         assert row["opportunity"]["stage_key"] == "research_candidate"
         assert row["opportunity"]["source_kind"] == ("public_procurement_notice" if ted else "public_repository_activity")
@@ -170,6 +205,8 @@ def test_owner_public_market_observation_through_actual_runtime(tmp_path, monkey
         other_headers = {"X-API-Key": other["owner_session"]["api_key"]}
         assert client.get(candidates, headers=other_headers).json()["candidates"] == []
         assert client.post(candidates, headers=other_headers, json=qualification).status_code == 404
+        verify_owner(other)
+        assert client.post(candidates, headers=other_headers, json=historical).status_code == 404
         initial = row
         review = {"opportunity_id": row["opportunity"]["opportunity_id"], "expected_revision": row["revision"],
                   "review_decision": "prioritize", "confirmed_review": True}

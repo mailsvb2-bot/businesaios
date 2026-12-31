@@ -77,14 +77,14 @@ function publicRepoUrl(value, kind = "public_repository_activity") {
 
 const RESEARCH_REVIEW = {prioritize: "В приоритет исследования", archive: "В архив исследования"};
 const researchRevision = value => /^opportunity:[a-f0-9]{64}$/.test(value || "");
-const sameResearchSource = (a, b) => ["ingress", "owner_confirmed", "observation_id", "query", "url", "research_focus", "title", "observed_at", "provider", "publication_date", "notice_type"]
+const sameResearchSource = (a, b) => ["ingress", "owner_confirmed", "observation_id", "query", "url", "research_focus", "title", "observed_at", "provider", "publication_date", "notice_type", "evidence_id"]
   .every(key => a?.[key] === b?.[key]);
 const RESEARCH_FOCUS = {
   customer_need: "Проверка потребности клиентов",
   integration_feasibility: "Проверка возможности интеграции",
   competitive_features: "Сравнение функций продукта"
 };
-export function PublicMarketObservationPanel({ enabled, tenantId, businessId, sessionKey, readSelection, onObserve, onQualify, onListCandidates }) {
+export function PublicMarketObservationPanel({ enabled, tenantId, businessId, sessionKey, readSelection, onObserve, onQualify, onListCandidates, onLoadHistorical }) {
   const [query, setQuery] = useState("");
   const [source, setSource] = useState("github_open_products");
   const ted = source === "ted_public_procurement";
@@ -92,6 +92,7 @@ export function PublicMarketObservationPanel({ enabled, tenantId, businessId, se
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
+  const [history, setHistory] = useState([]);
   const [error, setError] = useState("");
   const generation = useRef(0);
   const pending = useRef(null);
@@ -136,11 +137,11 @@ export function PublicMarketObservationPanel({ enabled, tenantId, businessId, se
     const token = ++candidateGeneration.current;
     setCandidateBusy(true); setCandidateError("");
     try {
-      const saved = await onQualify({query: result.query, observation_key: result.qualificationKey,
-        observation_id: result.observation_id, ...(result.provider === "ted_public_procurement" ? {provider: result.provider} : {}), source_url: row.url, research_focus: researchFocus, confirmed_research_candidate: true});
+      const saved = await onQualify({...(result.historical ? {evidence_id: result.evidence_id} : {query: result.query, observation_key: result.qualificationKey,
+        observation_id: result.observation_id, ...(result.provider === "ted_public_procurement" ? {provider: result.provider} : {})}), source_url: row.url, research_focus: researchFocus, confirmed_research_candidate: true});
       if (token !== candidateGeneration.current) return;
       if (!isCandidate(saved)
-          || saved.opportunity.source_kind !== result.summary.evidence_kind || saved.source.observation_id !== result.observation_id || saved.source.url !== row.url || saved.source.research_focus !== researchFocus)
+          || (result.historical && saved.source.evidence_id !== result.evidence_id) || saved.opportunity.source_kind !== result.summary.evidence_kind || saved.source.observation_id !== result.observation_id || saved.source.url !== row.url || saved.source.research_focus !== researchFocus)
         throw new Error("unverified_candidate_save");
       setCandidates(items => [...items.filter(item => item.opportunity.opportunity_id !== saved.opportunity.opportunity_id), saved]);
     } catch {
@@ -186,7 +187,7 @@ export function PublicMarketObservationPanel({ enabled, tenantId, businessId, se
   useLayoutEffect(() => {
     generation.current += 1;
     pending.current = null;
-    setSource("github_open_products"); setQuery(""); setConfirmed(false); setResult(null); setError(""); setBusy(false);
+    setSource("github_open_products"); setQuery(""); setConfirmed(false); setResult(null); setHistory([]); setError(""); setBusy(false);
     return () => { generation.current += 1; };
   }, [tenantId, businessId, sessionKey, enabled]);
 
@@ -194,6 +195,31 @@ export function PublicMarketObservationPanel({ enabled, tenantId, businessId, se
     generation.current += 1;
     pending.current = null;
     setQuery(event.target.value); setResearchFocus(""); setConfirmed(false); setResult(null); setError(""); setBusy(false);
+  };
+  const loadHistorical = async () => {
+    if (!enabled || busy || candidateBusy || !onLoadHistorical) return;
+    const token = ++generation.current;
+    pending.current = null; setBusy(true); setHistory([]); setResult(null); setError(""); setResearchFocus("");
+    try {
+      const data = await onLoadHistorical();
+      if (token !== generation.current) return;
+      if (data?.tenant_id !== tenantId || data.business_id !== businessId || data.buyer_demand_verified !== false || data.write_actions_enabled !== false || !Array.isArray(data.observations)) throw Error("unverified_history");
+      setHistory(data.observations.filter(row => typeof row.evidence_id === "string" && row.evidence_id && typeof row.query === "string" && typeof row.observation_id === "string" &&
+        ["public_repository_activity", "public_procurement_notice"].includes(row.summary?.evidence_kind) && Number.isFinite(Date.parse(row.summary.observed_at)) &&
+        Date.now() >= Date.parse(row.summary.observed_at) && Date.now() - Date.parse(row.summary.observed_at) <= 14*86400000).map(row => {
+          const procurement = row.summary.evidence_kind === "public_procurement_notice";
+          const records = (procurement ? row.notices : row.repositories);
+          if (!Array.isArray(records) || records.length > 10 || records.some(r=>r.evidence?.not_customer_count !== true || !publicRepoUrl(r.url, row.summary.evidence_kind) || typeof r.title !== "string")) throw Error("unverified_history_sources");
+          return {...row, provider:procurement ? "ted_public_procurement" : "github_open_products", historical:true,
+            records:records.map(r=>({...r.evidence, title:r.title, url:r.url}))};
+        }));
+    } catch { if (token === generation.current) setError("Сохранённые наблюдения не подтверждены."); }
+    finally { if (token === generation.current) setBusy(false); }
+  };
+  const selectHistorical = event => {
+    const row = history.find(item=>item.evidence_id===event.target.value);
+    if (!row || busy || candidateBusy) return;
+    ++generation.current; pending.current=null; setSource(row.provider); setQuery(row.query); setResult(row); setResearchFocus(""); setConfirmed(false);
   };
   const submit = async (event) => {
     event.preventDefault();
@@ -247,10 +273,12 @@ export function PublicMarketObservationPanel({ enabled, tenantId, businessId, se
         onPointerDown={readSelection?.begin} onPointerMove={readSelection?.move} onPointerCancel={readSelection?.cancel}
         onClick={event => { if (readSelection && !readSelection.finish(event)) event.preventDefault(); }}>{busy ? "Читаем источник…" : "Получить рыночные наблюдения"}</button>
     </form>
+    {onLoadHistorical && <button className="ghost" type="button" disabled={!enabled || busy || candidateBusy} onClick={loadHistorical}>Показать сохранённые наблюдения</button>}
+    {history.length>0 && <label>Сохранённое наблюдение<select value={result?.historical ? result.evidence_id : ""} disabled={busy || candidateBusy} onChange={selectHistorical}><option value="">Выберите наблюдение</option>{history.map(row=><option key={row.evidence_id} value={row.evidence_id}>{row.query} · {row.summary.observed_at}</option>)}</select></label>}
     {error ? <p className="error-box inline-error" role="alert">{error}</p> : null}
     {result ? <div className="public-market-result" aria-live="polite">
       <strong>Подтверждённое наблюдение · {ted ? "TED" : "GitHub"}</strong>
-      <small>Время источника: {result.summary.observed_at}{result.summary.observation_replayed ? " · сохранённый результат" : ""}</small>
+      <small>Время источника: {result.summary.observed_at}{(result.summary.observation_replayed || result.historical) ? " · сохранённый результат" : ""}</small>
       <span>{ted ? "Найдено опубликованных извещений" : "Найдено публичных репозиториев"}: {metric(ted ? result.summary.matching_public_notices : result.summary.matching_public_repositories)}. Показано: {result.records.length}{result.summary.sample_limited ? " (ограниченная выборка)" : ""}.</span>
       {onQualify && result.records.length ? <label>Цель проверки
         <select value={researchFocus} disabled={!enabled || candidateBusy} onChange={event => setResearchFocus(event.target.value)}>

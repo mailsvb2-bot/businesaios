@@ -227,7 +227,7 @@ def register_public_api_routes(
             register_business_workspace_discovery_routes(
                 router=router,
                 auth_bundle=auth_bundle,
-                workspace=business_discovery_workspace,
+                workspace=business_discovery_workspace, event_store=event_store,
             )
         # The owner CRM view and program enrollment share the exact Customer
         # registry/event spine. No shadow customer, provider or decision owner.

@@ -30,7 +30,7 @@ with socket.socket() as sock:
 PY
 )
 # Do not inherit provider credentials, production DSNs, or server configuration.
-env -i PATH="$PATH" LANG=C.UTF-8 APP_ENV=dev STORAGE_BACKEND=sqlite \
+env -i PATH="$PATH" LANG=C.UTF-8 APP_ENV=dev STORAGE_BACKEND=sqlite BUSINESAIOS_ALLOW_NETWORK=0 \
   DATA_DIR="$R/data" BUSINESAIOS_DATA_DIR="$R/data" BUSINESAIOS_HOME="$R/data/home" \
   RUNTIME_DIR="$R/data/runtime" TENANT_ID=parent-tenant ENV=dev RUN_MODE=demo \
   BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH="$R/data/master.key" API_CONTROL_PLANE_API_KEY_PEPPER=fixture \
@@ -49,8 +49,10 @@ for _ in $(seq 1 100); do
 done
 [[ "$ready" == true ]] || { tail -20 "$R/server.log"; exit 1; }
 PIN=$(openssl x509 -in "$R/cert.pem" -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64)
+PROOF_BROWSER_TEST=market-hypothesis-owner-proof.mjs
+if [[ "${PROOF_HISTORY:-0}" == 1 ]]; then PROOF_BROWSER_TEST=market-history-owner-proof.mjs; fi
 NODE_EXTRA_CA_CERTS="$R/cert.pem" PROOF_UI="https://127.0.0.1:$P" PROOF_TLS_PIN="$PIN" \
   PW_MODULE="$NODE_MODULES/playwright/index.mjs" PROOF_CHROMIUM="$PROOF_CHROMIUM" \
   PROOF_DESKTOP="$DESKTOP" PROOF_PROVIDER="$PROVIDER" \
-  node tests/browser/market-hypothesis-owner-proof.mjs > "$R/browser.log" 2>&1 || { tail -25 "$R/browser.log"; tail -15 "$R/server.log"; exit 1; }
+  node "tests/browser/${PROOF_BROWSER_TEST}" > "$R/browser.log" 2>&1 || { tail -25 "$R/browser.log"; tail -15 "$R/server.log"; exit 1; }
 cat "$R/browser.log"

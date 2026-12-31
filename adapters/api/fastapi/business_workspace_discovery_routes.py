@@ -107,7 +107,7 @@ def register_business_workspace_discovery_routes(
     *,
     router: APIRouter,
     auth_bundle,
-    workspace: BusinessDiscoveryWorkspace,
+    workspace: BusinessDiscoveryWorkspace, event_store=None,
 ) -> None:
     @router.get("/business-workspace/discovery", tags=["business-workspace"])
     async def discovery_workspace(request: Request) -> dict[str, Any]:
@@ -190,7 +190,14 @@ def register_business_workspace_discovery_routes(
         body = await json_body(request)
         review = "confirmed_review" in body
         fields = {"opportunity_id", "expected_revision", "review_decision"} if review else {"query", "observation_key", "observation_id", "source_url", "research_focus"}
-        if not review and "provider" in body:
+        historical = not review and "evidence_id" in body
+        if historical:
+            from application.organization.projector import durable_experiment_owner
+            if (principal.metadata.get("principal_kind") != "user" or _actor_id(principal) != principal.subject
+                    or not durable_experiment_owner(event_store, tenant, business, _actor_id(principal))):
+                raise HTTPException(403, "business_owner_revoked")
+            fields = {"evidence_id", "source_url", "research_focus"}
+        if not review and not historical and "provider" in body:
             fields.add("provider")
         confirmation = "confirmed_review" if review else "confirmed_research_candidate"
         if set(body) != fields | {confirmation} or body[confirmation] is not True or any(
