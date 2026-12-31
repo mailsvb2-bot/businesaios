@@ -88,6 +88,7 @@ from runtime.executor_api_support import (
     execute_core_flow,
     executor_context,
     preflight_and_verify,
+    read_historical_order_cost_binding,
 )
 from runtime.executor_api_support import (
     campaign_or_heartbeat_recovery_leader as executor_api_campaign_or_heartbeat_recovery_leader,
@@ -475,6 +476,7 @@ class RuntimeExecutor:
 
 RuntimeExecutor._attach_effect_delivery_metadata = _executor_effect_delivery.attach_effect_delivery_metadata
 RuntimeExecutor._safe_dict = staticmethod(_executor_effect_delivery.safe_dict)
+RuntimeExecutor._read_historical_order_cost_binding = staticmethod(read_historical_order_cost_binding)
 
 RuntimeExecutor._ensure_tenant_runtime_contracts = executor_api_ensure_tenant_runtime_contracts
 RuntimeExecutor._tenant_runtime_context = executor_api_tenant_runtime_context

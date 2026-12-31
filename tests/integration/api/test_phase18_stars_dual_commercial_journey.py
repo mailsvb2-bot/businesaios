@@ -202,7 +202,7 @@ def test_two_providers_keep_one_invoice_owner_and_strict_provider_scope():
 
 @pytest.mark.parametrize("dual", [False, True])
 def test_sealed_executor_merchant_assembly_keeps_actual_transport_and_single_purchase_owner(monkeypatch, dual):
-    from runtime.executor_api_support import (
+    from runtime.executor import (
         build_sealed_commercial_merchant_bundle,
         build_sealed_dual_commercial_merchant_bundle,
     )
@@ -316,3 +316,50 @@ def test_sealed_executor_merchant_assembly_keeps_actual_transport_and_single_pur
         factory(purchases=purchases, event_store=events, idempotency_store=claims,
                 transport=transport, **kwargs)
     assert transport.calls == prior
+
+
+@pytest.mark.parametrize(
+    ("rub", "stars", "owner"),
+    [(False, False, None), (True, False, "commercial"),
+     (False, True, "stars_commercial"), (True, True, "dual_commercial")],
+)
+def test_canonical_commerce_opt_in_uses_one_sealed_merchant_owner(monkeypatch, rub, stars, owner):
+    from runtime import executor
+    from runtime.executor_api_support import build_canonical_program_commerce
+
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("BUSINESAIOS_ALLOW_NETWORK", "0")
+    monkeypatch.setenv("BUSINESAIOS_COMMERCIAL_PSP_ENABLED", str(int(rub)))
+    monkeypatch.setenv("BUSINESAIOS_COMMERCIAL_STARS_ENABLED", str(int(stars)))
+    _, events, claims, old_purchases, _ = _environment()
+    checkout, settlement = object(), object()
+    access = SimpleNamespace(require_access=lambda **scope: False)
+    bundle = SimpleNamespace(checkout=checkout, settlement=settlement, paid_access=access)
+    calls = []
+
+    def builder(name):
+        def compose(**kwargs):
+            calls.append((name, kwargs))
+            return bundle
+        return compose
+
+    for name in ("commercial", "stars_commercial", "dual_commercial"):
+        monkeypatch.setattr(executor, f"build_sealed_{name}_merchant_bundle", builder(name))
+
+    programs, purchases, actual_checkout, actual_settlement, actual_access = build_canonical_program_commerce(
+        event_store=events, idempotency_store=claims, canonical_customers=old_purchases.customers,
+    )
+    if owner is None:
+        assert calls == []
+        assert actual_checkout is actual_settlement is actual_access is None
+        return
+    [(actual_owner, kwargs)] = calls
+    assert actual_owner == owner
+    assert kwargs["purchases"] is purchases
+    assert kwargs["event_store"] is events
+    assert kwargs["idempotency_store"] is claims
+    assert ("payer_resolver" in kwargs) == stars
+    if stars:
+        assert callable(kwargs["payer_resolver"])
+    assert actual_checkout is checkout and actual_settlement is settlement and actual_access is access
+    assert programs._paid_access_authority is access

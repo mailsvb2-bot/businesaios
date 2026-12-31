@@ -225,7 +225,7 @@ def verify_execution_contract(
 
     if action_budget.allowed_owner_cost_command(env.decision.action,env.decision.payload) and normalized_output.get("ok") is True:
         from application.decisioning.authenticated_command import verify_owner_cost_statement
-        if not verify_owner_cost_statement(getattr(getattr(executor,"_runtime_infra",None),"event_store",None),action.get("tenant_id"),action.get("business_id"),action.get("actor_id"),env.decision.payload,{**normalized_output,"decision_id":str(env.decision.decision_id)}): raise ExecutionContractLockError("cost_statement_readback_mismatch")
+        if not verify_owner_cost_statement(getattr(getattr(executor,"_runtime_infra",None),"event_store",None),action.get("tenant_id"),action.get("business_id"),action.get("actor_id"),env.decision.payload,{**normalized_output,"decision_id":str(env.decision.decision_id)}, binding_reader=getattr(executor,"_read_historical_order_cost_binding",None)): raise ExecutionContractLockError("cost_statement_readback_mismatch")
         action.update(action_category="internal_bookkeeping",external_confirmation_mode="not_required")
     if action_budget.allowed_ad_funding_command(env.decision.action, env.decision.payload) and action.get("op") in action_budget.AD_BUDGET_WRITE_OPS and normalized_output.get("ok") is True:
         from application.business_flows.automation_policy import verify_budget_change

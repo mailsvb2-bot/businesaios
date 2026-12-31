@@ -275,15 +275,14 @@ def verify_crm_next(store, tenant, business, actor, body, details):
     except (LookupError, ValueError, OverflowError, RuntimeError):
         return False
 
-def verify_owner_cost_statement(store,tenant,business,actor,body,details):
+def verify_owner_cost_statement(store,tenant,business,actor,body,details, *, binding_reader):
     from application.expense import ExpenseProjector, cost_digest
-    from runtime.executor_api_support import read_historical_order_cost_binding
     req=owner_cost_coordinates("business_admin@v1",body)
-    if req is None or not durable_experiment_owner(store,tenant,business,actor): return False
+    if req is None or not durable_experiment_owner(store,tenant,business,actor) or not callable(binding_reader): return False
     try:
         scope=dict(tenant_id=tenant,business_id=business,order_id=req["order_id"])
-        binding=read_historical_order_cost_binding(store,**scope)
-        if binding is None or cost_digest(binding)!=req["anchor"]: return False
+        binding=binding_reader(store,**scope)
+        if not isinstance(binding,dict) or any(binding.get(k)!=v for k,v in scope.items()) or cost_digest(binding)!=req["anchor"]: return False
         return ExpenseProjector(store).verify_cost_statement(binding,req,actor,details)
     except (LookupError,ValueError,TypeError,RuntimeError): return False
 
