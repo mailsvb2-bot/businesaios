@@ -221,7 +221,8 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
                 return result.model_copy(update={"status":"unverified","reason":"booking_readback_mismatch","details":{}})
         if funding and result.status == "verified":
             from application.business_flows.ad_proposals import verify_ad_funding_readback
-            if not verify_ad_funding_readback(owner_event_store, funding_tenant, funding_business, request_context.actor_id, request.payload, result.details, direct_resolver=direct_resolver):
+            from runtime.ads.connector_wiring import registered_ad_provider_transport
+            if not verify_ad_funding_readback(owner_event_store, funding_tenant, funding_business, request_context.actor_id, request.payload, result.details, direct_resolver=direct_resolver or registered_ad_provider_transport):
                 return result.model_copy(update={"status": "unverified", "reason": "advertising_readback_mismatch", "details": {}})
         if (request.action_type in EXPERIMENT_DRAFT_ACTIONS and result.status == "verified"
                 and not verify_experiment_draft(owner_event_store, tenant, business, request_context.actor_id, request.payload, result.details, action=request.action_type)):

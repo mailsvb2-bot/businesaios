@@ -7,6 +7,7 @@ from typing import Any
 
 from application.business_flows import admin as ad
 from application.business_flows.projection import stable_id
+from shared.asyncio_bridge import run_awaitable_sync as _run
 
 TITLE_MAX, TEXT_MAX = 56, 81  # Yandex Direct text-ad limits
 
@@ -490,7 +491,6 @@ def record_funding_assessment(event_store, scope, actor, args, report, version, 
 
 
 def inventory_versions(direct, tenant, business):
-    from runtime.ads.connector_wiring import _run
     return {account:_run(direct.credential_version(tenant,business,account)) for account in _run(direct.business_accounts(tenant_id=tenant,business_id=business))}
 
 
@@ -546,7 +546,6 @@ def verify_ad_funding_readback(store, tenant, business, actor, body, details, *,
     from contracts.action_budget import AD_BUDGET_WRITE_OPS
     from core.events.log import EventLog
     from core.utils.canonical import payload_hash
-    from runtime.ads.connector_wiring import _run, registered_ad_provider_transport
 
     def owner():
         return durable_experiment_owner(store, tenant, business, actor)
@@ -559,9 +558,11 @@ def verify_ad_funding_readback(store, tenant, business, actor, body, details, *,
             return False
         if op in AD_BUDGET_WRITE_OPS:
             return bool(details["financial_write_authorized"] is False and policy.verify_budget_change(store, tenant, business, op, arg, details["budget_result"]) and owner())
+        if not callable(direct_resolver):
+            return False
         if op=="ad_targets":
             from contracts.action_budget import direct_target_coordinates
-            direct=(direct_resolver or registered_ad_provider_transport)(tenant)
+            direct=direct_resolver(tenant)
             versions=inventory_versions(direct,tenant,business)
             row=live_direct_inventory(store,tenant,business,versions).get(direct_target_coordinates(arg),{})
             return bool(details["financial_write_authorized"] is False and details["verification"]["external_refs"]==[row["event_id"]]
@@ -569,7 +570,7 @@ def verify_ad_funding_readback(store, tenant, business, actor, body, details, *,
                 and versions==inventory_versions(direct,tenant,business) and owner())
         params = json.loads(arg) if op in {"ad_funding_assess", "ad_funding_handoff"} else {"account_id": arg}
         account, refs = params["account_id"], details["verification"]["external_refs"]
-        direct = (direct_resolver or registered_ad_provider_transport)(tenant)
+        direct = direct_resolver(tenant)
         version = _run(direct.credential_version(tenant, business, account)) if direct else None
         if not version or not isinstance(refs, list) or len(refs) != 1:
             return False
