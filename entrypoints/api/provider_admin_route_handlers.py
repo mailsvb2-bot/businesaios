@@ -203,7 +203,7 @@ class ProviderAdminRouteHandlers:
         connected = [str(row.get('provider_key') or '') for row in self.list_provider_catalog(tenant_id=tenant_id, business_id=business_id).get('providers', ()) if row.get('connected')]
         for provider_key in sorted(filter(None, connected)):
             try:
-                jobs = {str(job.get('job_id') or ''): job for job in self.list_provider_queue_jobs(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key, limit=limit).get('jobs', ())}
+                jobs = {str(job.get('job_id') or ''): job for job in self.list_provider_queue_jobs(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key, limit=limit, view='recovery').get('jobs', ())}
                 history = list(self.list_provider_sync_history(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key, limit=limit).get('history', ()))
             except Exception:  # noqa: BLE001 - one broken provider must not hide the others
                 errors.append(provider_key)
@@ -236,7 +236,7 @@ class ProviderAdminRouteHandlers:
         service = self._service(business_id)
         connected = {str(row.get('provider_key')) for row in self.list_provider_catalog(tenant_id=tenant_id, business_id=business_id).get('providers', ()) if row.get('connected')}
         providers = {key: (service.list_provider_sync_history(tenant_id=tenant_id, business_id=business_id, provider_key=key, limit=communications_center.COMMS_LIMIT),
-                           service.list_provider_queue_jobs(tenant_id=tenant_id, business_id=business_id, provider_key=key, limit=communications_center.COMMS_LIMIT))
+                           service.list_provider_queue_jobs(tenant_id=tenant_id, business_id=business_id, provider_key=key, limit=communications_center.COMMS_LIMIT, view='communications'))
                      for key in sorted(MESSAGING_GUARDED_WRITE_PROVIDER_KEYS & connected)}
         messages = MessageProjector(self.customer_event_store).list_for_business(tenant_id=tenant_id, business_id=business_id) if self.customer_event_store is not None else ()
         from interfaces.web.chat_widget.runner_components import web_chat_delivery_status
@@ -418,9 +418,9 @@ class ProviderAdminRouteHandlers:
         return {approval_id: disposition(provider_key, histories.get(provider_key, {}).get(job_id)) for approval_id, (provider_key, job_id) in identities.items()}
     def tick_provider_sync_queue(self, *, tenant_id: str, worker_id: str = 'provider-runtime-worker') -> dict[str, Any]:
         return self._service('default-business').tick_provider_sync_queue(tenant_id=tenant_id, worker_id=worker_id)
-    def list_provider_queue_jobs(self, *, tenant_id: str, business_id: str | None = None, provider_key: str, limit: int = 50) -> dict[str, Any]:
+    def list_provider_queue_jobs(self, *, tenant_id: str, business_id: str | None = None, provider_key: str, limit: int = 50, view: str = "due") -> dict[str, Any]:
         service_business_id = str(business_id or 'default-business').strip()
-        rows = self._service(service_business_id).list_provider_queue_jobs(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key, limit=limit)
+        rows = self._service(service_business_id).list_provider_queue_jobs(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key, limit=limit, view=view)
         return {'tenant_id': tenant_id, 'business_id': business_id, 'provider_key': provider_key, 'jobs': list(rows)}
     def list_provider_sync_history(self, *, tenant_id: str, business_id: str, provider_key: str, limit: int = 50) -> dict[str, Any]:
         rows = self._service(business_id).list_provider_sync_history(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key, limit=limit)

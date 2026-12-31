@@ -195,6 +195,31 @@ class SqliteJobStore:
             ).fetchall()
             return tuple(row_to_job(row) for row in rows)
 
+    def list_provider_projection(self, *, tenant_id: str, queue_name: str, provider_key: str, business_id: str | None, limit: int, view: str) -> tuple[JobRecord, ...]:
+        """Owner readback, not a scheduler query: scope before bounding results."""
+        self._ensure_open()
+        sql = "SELECT * FROM runtime_queue_jobs WHERE tenant_id = ? AND queue_name = ? AND json_extract(payload_json, '$.provider_key') = ?"
+        args = [require_tenant_id(tenant_id), _require_queue_name(queue_name), provider_key]
+        if business_id is not None:
+            sql += " AND json_extract(payload_json, '$.business_id') = ?"
+            args.append(business_id)
+        order = "priority DESC, run_at ASC, created_at ASC, job_id ASC"
+        if view == "due":
+            sql += " AND state = ? AND run_at <= ?"
+            args.extend((JobState.PENDING.value, iso_datetime(normalize_now(None))))
+        elif view == "communications":
+            sql += " AND state IN (?, ?) AND json_extract(payload_json, '$.operation') = ?"
+            args.extend((JobState.PENDING.value, JobState.CLAIMED.value, "message_send"))
+        elif view == "recovery":
+            sql += " AND (state IN (?, ?, ?, ?) OR attempts > 0)"
+            args.extend(state.value for state in JobState if state.is_terminal)
+            order = "updated_at DESC, job_id ASC"
+        else:
+            raise ValueError("unsupported provider queue projection")
+        with self._lock, self._connect() as db:
+            rows = db.execute(sql + f" ORDER BY {order} LIMIT ?", (*args, DEFAULT_QUEUE_STORE_POLICY.normalize_due_limit(limit))).fetchall()
+            return tuple(row_to_job(row) for row in rows)
+
     def claim(self, *, tenant_id: str, job_id: str, owner_id: str, lease_seconds: int = DEFAULT_QUEUE_STORE_POLICY.default_claim_lease_seconds, now: datetime | None = None) -> JobRecord | None:
         self._ensure_open()
         tid = require_tenant_id(tenant_id)
