@@ -12,7 +12,7 @@ import pytest
 
 from application.business_flows import sales
 from application.business_flows import sales_ai as sa
-from application.decisioning.authenticated_command import durable_experiment_owner
+from application.organization.projector import durable_experiment_owner
 from application.organization.registry import OrganizationRegistry
 from core.events.log import EventLog
 from reliability.idempotency_store import InMemoryIdempotencyStore

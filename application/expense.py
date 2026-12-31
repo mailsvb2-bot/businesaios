@@ -274,7 +274,7 @@ class ExpenseRegistry:
         scope={k:binding[k] for k in ("tenant_id","business_id")}
         order_id=binding["order_id"]
         from application.business_flows.sales_ai import authorization_serialization
-        from application.decisioning.authenticated_command import durable_experiment_owner
+        from application.organization.projector import durable_experiment_owner
         if not valid_order_cost_request(request) or request["anchor"]!=cost_digest(binding) or request["order_id"]!=order_id or not decision_id.startswith("api-command:"+scope["tenant_id"]+":"): raise ValueError("cost_order_evidence_changed")
         with authorization_serialization(self._events,scope["tenant_id"],shared=True), _cost_lock(self._events,**scope):
             if not durable_experiment_owner(self._events,scope["tenant_id"],scope["business_id"],actor): raise ValueError("cost_owner_required")

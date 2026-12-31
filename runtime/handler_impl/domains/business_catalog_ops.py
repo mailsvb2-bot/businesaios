@@ -21,7 +21,8 @@ from application.business_flows import sales as sl
 from application.business_flows import sales_ai as sa
 from application.business_flows import visual_creatives as vc
 from application.business_flows.cockpit import markup
-from application.organization.registry import OrganizationRegistry, active_businesses, business_organization
+from application.organization.projector import active_businesses
+from application.organization.registry import OrganizationRegistry, business_organization
 from reliability.idempotency_store import JsonlIdempotencyStore
 from runtime.handler_impl.domains.business_promotion_ops import PROMO_OPS as PROMO_OPS
 from runtime.handler_impl.domains.business_promotion_ops import _promotions as _promotions
@@ -421,7 +422,7 @@ def booking_choice(op, arg, open_slots, mine, *, ref, menu, done, tz):
 
 
 def _owner_web_transition(body,effects,env,store,now,*,domain,event_type,authority,change_builder,read_receipt):
-    from application.decisioning.authenticated_command import durable_experiment_owner
+    from application.organization.projector import durable_experiment_owner
     tenant,business,actor=body["tenant_id"],body.get("business_id"),body.get("actor_id")
     if not authority(env.decision.action,body) or not durable_experiment_owner(store,tenant,business,actor): return {"ok":False,"reason":domain+"_owner_required"}
     try:

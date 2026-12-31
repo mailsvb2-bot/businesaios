@@ -337,7 +337,7 @@ def _private_booking_identity(key):
 
 
 def private_booking_active(store,tenant,business,key):
-    from application.organization.registry import active_businesses
+    from application.organization.projector import active_businesses
     from crm.customer_registry import CustomerRegistry
     route=_private_booking_identity(key)
     return bool(route and business in dict(active_businesses(store,tenant_id=tenant)) and CustomerRegistry.active_identity_owner(store,tenant_id=tenant,business_id=business,channel=route[0],provider_account_id=route[1],external_subject=route[2])==route[3])

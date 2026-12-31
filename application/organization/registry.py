@@ -6,6 +6,7 @@ from typing import Any
 from application.ontology import EventFactLifecycleWriter, clamp_event_fact_time_ms
 from application.organization.facts import ORGANIZATION_ARCHIVED, ORGANIZATION_CREATED, ORGANIZATION_UPDATED
 from application.organization.projector import OrganizationProjector
+from application.organization.projector import active_businesses as active_businesses
 from contracts.organization import Organization, OrganizationStatus
 from reliability.idempotency_contract import IdempotencyStore
 
@@ -133,19 +134,6 @@ def business_organization(registry: OrganizationRegistry, *, tenant_id: str, bus
         return registry.get_business_organization(tenant_id=tenant_id, business_id=business_id)
     except LookupError:
         return None
-
-
-def active_businesses(event_store: Any, *, tenant_id: str) -> dict[str, str]:
-    """Canonical active Organizations provide the allowed business-picker options."""
-    projector = OrganizationProjector(event_store)
-    found: dict[str, str] = {}
-    for business_id in projector.business_ids(tenant_id=tenant_id):
-        active = [item for item in projector.list_for_business(tenant_id=tenant_id, business_id=business_id)
-                  if item.status is OrganizationStatus.ACTIVE]
-        if active:
-            own = next((item for item in active if item.organization_id == business_id), active[0])
-            found[business_id] = str(own.name or business_id)
-    return found
 
 
 # P5-3: ONE owner of the business timezone = the Organization (canonical EventStore, tenant+business scoped,

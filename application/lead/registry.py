@@ -142,7 +142,8 @@ class LeadRegistry:
         when = max(current.updated_at_ms + 1, self._time(occurred_at_ms))  # always advances the state token
         meta = {"actor_id": str(actor_id), **dict(event_metadata or {})}
         if growth_review is not None:
-            from application.decisioning.authenticated_command import durable_experiment_owner, mature_work_binding
+            from application.organization.projector import durable_experiment_owner
+            from core.growth.strategy.plan_manifest import mature_work_binding
             rows = self._projector._facts(tenant_id=tenant_id,business_id=business_id,lead_id=lead_id)
             binding = mature_work_binding(self._event_store,tenant_id,business_id,actor_id,growth_review,lead_id)
             if (not binding or not durable_experiment_owner(self._event_store,tenant_id,business_id,actor_id)

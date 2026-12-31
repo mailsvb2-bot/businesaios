@@ -244,7 +244,7 @@ def test_creative_download_serializes_current_role_revocation(tmp_path, monkeypa
     from fastapi import APIRouter
 
     from application.business_flows import visual_creatives as vc
-    from application.decisioning.authenticated_command import durable_experiment_owner
+    from application.organization.projector import durable_experiment_owner
     from core.events.log import EventLog
     from runtime._internal.effects_domains.admin_state_support import perform_admin_toggle
     from runtime.platform.event_store.postgres_event_store import PostgresEventStore

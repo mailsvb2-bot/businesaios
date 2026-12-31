@@ -9,7 +9,7 @@ def test_growth_review_outcome_requires_strict_order_time_and_bound_capture(monk
     day = 86_400_000
     scope = dict(tenant_id="tenant",business_id="business")
     binding = {"growth_review":"a"*64,"hypothesis_id":"hypothesis","generation_event_id":"generation","plan_created_ms":50}
-    monkeypatch.setattr("application.decisioning.authenticated_command.mature_work_binding",lambda *args:binding)
+    monkeypatch.setattr("core.growth.strategy.plan_manifest.mature_work_binding",lambda *args:binding)
     store=MemoryEventStore()
     def fact(lid,tag,kind,payload,when,recorded=None,work=False):
         meta={"recorded_at_ms":recorded if recorded is not None else when,"actor_id":"owner"}
@@ -65,7 +65,7 @@ def test_current_review_completion_is_not_truncated_with_history(monkeypatch):
     fp="a"*64
     scope=dict(tenant_id="tenant",business_id="business")
     binding={"growth_review":fp,"hypothesis_id":"hypothesis","generation_event_id":"generation","plan_created_ms":50}
-    monkeypatch.setattr("application.decisioning.authenticated_command.mature_work_binding",lambda *args:binding)
+    monkeypatch.setattr("core.growth.strategy.plan_manifest.mature_work_binding",lambda *args:binding)
     store=MemoryEventStore()
     def fact(lid,tag,kind,payload,when,actor="owner",work=False,verified=True):
         meta={"recorded_at_ms":when,"actor_id":actor}

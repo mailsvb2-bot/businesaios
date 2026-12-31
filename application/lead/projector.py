@@ -124,7 +124,7 @@ class LeadProjector:
 
     def growth_review_history(self, *, tenant_id, business_id, actor, commercial_history, orders, now_ms, review_scope=None, history_page=0, capture_fact=None, capture_page=0):
         """Owner-confirmed CRM review tasks with later chronological facts, never causal attribution."""
-        from application.decisioning.authenticated_command import mature_work_binding
+        from core.growth.strategy.plan_manifest import mature_work_binding
 
         rows = self._facts(tenant_id=tenant_id,business_id=business_id)
         facts = {row["fact_id"]:row for row in rows}

@@ -149,7 +149,7 @@ class ProviderAdminRouteHandlers:
         except Exception:
             return {'available': False, 'leads': []}
         leads = [row for row in cockpit_sales.customer_sales_view(st, list(customer.get('identities') or []), now_ms=int(time.time() * 1000)) if sales_ai.customer_bound(self.customer_event_store, tenant_id, business_id, customer.get('customer_id'), st.leads[row['lead_id']])]
-        from application.decisioning.authenticated_command import durable_experiment_owner
+        from application.organization.projector import durable_experiment_owner
         provider = sales_ai.provider_key()
         owner = durable_experiment_owner(self.customer_event_store, tenant_id, business_id, actor_id)
         for row in leads:

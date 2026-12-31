@@ -87,7 +87,7 @@ def direct_cabinet_view(payloads: list[dict[str, Any]], *, business_id: str) -> 
 
 def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bundle, event_store=None, evidence_store=None, direct_resolver=None, event_landing_registry=None) -> None:
     def owner_current(principal, tenant, business):
-        from application.decisioning.authenticated_command import durable_experiment_owner
+        from application.organization.projector import durable_experiment_owner
         return direct_resolver is None or durable_experiment_owner(event_store, tenant, business, str(principal.actor_id or principal.subject or ""))
 
     def direct_owner(principal, tenant, business):
@@ -108,8 +108,9 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
         observations = dict(list(observations.items())[:30])
         opportunities, actor, candidates = [], str(principal.actor_id or principal.subject or ""), []
         if event_store is not None:
-            from application.decisioning.authenticated_command import durable_experiment_owner, saved_growth_advisory
             from application.opportunity import OpportunityProjector
+            from application.organization.projector import durable_experiment_owner
+            from core.growth.strategy.plan_manifest import saved_growth_advisory
             from core.growth.strategy.service import market_funnel_hypotheses
             if durable_experiment_owner(event_store, tenant, business, actor):
                 candidates = [row for row in OpportunityProjector(event_store).public_market_candidates(tenant_id=tenant, business_id=business)
@@ -129,7 +130,7 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
     async def advertising_budget(request: Request) -> dict[str, Any]:
         principal, tenant_id, business_id = business_owner_scope(request=request, auth_bundle=auth_bundle)
         from application.business_flows.ad_spend_guard import budget_view
-        from application.organization.registry import active_businesses
+        from application.organization.projector import active_businesses
         from core.admin.roles_read_model import platform_admin, roles_for_user
         from core.users.roles import permissions_for
 
@@ -158,7 +159,7 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
         payloads = flow_payloads(event_store, tenant_id=tenant_id, event_type='business_admin@v1') if event_store is not None else []
         view = direct_cabinet_view(payloads, business_id=business_id)
         from application.business_flows.ad_proposals import direct_balance_view, funding_view, live_direct_inventory
-        from application.organization.registry import active_businesses
+        from application.organization.projector import active_businesses
         from contracts.product_contract import CommercialScope
         if not owner_current(principal, tenant_id, business_id):
             raise HTTPException(403, "business_owner_revoked")

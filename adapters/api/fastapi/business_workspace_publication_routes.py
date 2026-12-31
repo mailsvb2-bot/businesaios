@@ -7,8 +7,8 @@ from fastapi import APIRouter, HTTPException, Request
 
 from adapters.api.fastapi.router_support import business_owner_scope
 from application.business_flows import publications as pb
-from application.decisioning.authenticated_command import durable_experiment_owner
-from application.organization.registry import active_businesses, business_timezone
+from application.organization.projector import active_businesses, durable_experiment_owner
+from application.organization.registry import business_timezone
 
 
 def register_publication_calendar(*, router: APIRouter, auth_bundle, event_store) -> None:

@@ -12,11 +12,12 @@ import hashlib
 import json
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from application.decisioning.decision_command import DecisionCommand
+from application.organization.projector import durable_experiment_owner
 from contracts.action_budget import (
     CRM_OWNER_WORK_FIELDS,
     allowed_ad_funding_command,
@@ -35,6 +36,7 @@ from contracts.action_budget import (
     qualification_draft_requested,
     sales_ai_source_coordinates,
 )
+from core.growth.strategy.plan_manifest import mature_work_binding, saved_growth_advisory
 from core.users.read_model import USER_TIMEZONE_SETTING_KEY
 from kernel.decisioning.route_contract import EXPECTED_ISSUER_ID, DecisionRouteViolation
 from kernel.world_state import WorldStateV1
@@ -185,16 +187,6 @@ def authorize_authenticated_self_setting(decision: Any) -> bool:
     return True
 
 
-def durable_experiment_owner(store, tenant, business, actor):
-    from application.organization.registry import active_businesses
-    from core.admin.roles_read_model import role_bindings
-
-    if not (store and tenant and business and actor and business in active_businesses(store, tenant_id=tenant)):
-        return False
-    grants = role_bindings(store, tenant_id=tenant, user_id=actor)
-    return "owner" in grants.get(business, set()) | grants.get("", set())
-
-
 def authorize_authenticated_command(decision, *, event_store=None):
     if authorize_authenticated_self_setting(decision):
         return True
@@ -223,52 +215,6 @@ def current_growth_advisory_hint(store, tenant, business, goal):
     selection = {key: goal[key] for key in ("market_opportunity_id", "market_review_revision")}
     hint = market_funnel_hypothesis(store, record, tenant_id=tenant, business_id=business, selection=selection)
     return hint if hint and goal["constraints"] == [hint.action_hints["review_key"]] else None
-
-
-def sealed_growth_advisory(store, tenant, business, goal):
-    from core.growth.strategy.backlog_store import load_generated_plan_for_decision
-    from core.growth.strategy.plan_manifest import load_plan_manifest
-    key = owner_growth_review_key(goal)
-    if not key:
-        return None
-    scope = dict(tenant_id=tenant, business_id=business, decision_id=f"api-command:{tenant}:{key}")
-    manifest, completed = load_plan_manifest(store, **scope), load_generated_plan_for_decision(store, **scope)
-    if (manifest and completed and len(manifest[0].top_hypotheses) == 1
-            and json.dumps(asdict(manifest[0]), sort_keys=True) == json.dumps(asdict(completed[0]), sort_keys=True)
-            and tuple(goal["constraints"]) == manifest[0].goal.constraints):
-        return manifest, completed
-    return None
-
-
-def saved_growth_advisory(store, tenant, business, goal, hint):
-    saved = sealed_growth_advisory(store, tenant, business, goal) if hint and goal["constraints"] == [hint.action_hints["review_key"]] else None
-    if saved is not None:
-        hints = saved[0][0].top_hypotheses[0].action_hints
-        if {k:v for k,v in hints.items() if k != "window_end_ms"} == {k:v for k,v in hint.action_hints.items() if k != "window_end_ms"}:
-            return saved
-    return None
-
-
-def mature_work_binding(store, tenant, business, actor, fingerprint, lead_id):
-    from core.events.log import EventLog
-    from core.growth.strategy.event_types import GROWTH_STRATEGY_GENERATED, GROWTH_STRATEGY_PLAN_MANIFEST
-    if not isinstance(fingerprint, str):
-        return None
-    goal = {"mature_qualification_fingerprint":fingerprint,"constraints":["mature-qualification:"+fingerprint]}
-    saved = sealed_growth_advisory(store, tenant, business, goal)
-    if saved is None:
-        return None
-    manifest, completed = saved
-    plan, hint = manifest[0], manifest[0].top_hypotheses[0]
-    if (hint.metric != "canonical_mature_lead_qualification_30d" or "mature_qualification_evidence_only" not in plan.notes
-            or hint.action_hints.get("mature_qualification_fingerprint") != fingerprint or lead_id not in hint.action_hints.get("review_lead_ids", [])
-            or hint.action_hints.get("external_writes") is not False or hint.action_hints.get("budget_minor") != 0):
-        return None
-    decision, log = f"api-command:{tenant}:{owner_growth_review_key(goal)}", EventLog(store,tenant=tenant)
-    if not all(any(e.get("event_id")==ref and e.get("user_id")==actor and e.get("source")=="growth_strategy" for e in log.get_events(decision,kind))
-               for kind,ref in ((GROWTH_STRATEGY_PLAN_MANIFEST,manifest[1]),(GROWTH_STRATEGY_GENERATED,completed[1]))):
-        return None
-    return {"growth_review":fingerprint,"hypothesis_id":hint.hypothesis_id,"generation_event_id":completed[1],"plan_created_ms":plan.created_ms}
 
 
 def verify_growth_advisory(store, tenant, business, actor, body, details):

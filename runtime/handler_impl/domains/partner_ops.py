@@ -14,7 +14,7 @@ from application.business_flows import partners as pt
 from application.business_flows import projection
 from application.business_flows import sales_ai as sa
 from application.business_flows.projection import flow_payloads
-from application.organization.registry import active_businesses
+from application.organization.projector import active_businesses
 from runtime.handler_impl.core.payloads import require_mapping, required_str
 from runtime.platform.config.env_flags import env_str
 

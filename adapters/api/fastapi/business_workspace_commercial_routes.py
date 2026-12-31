@@ -79,7 +79,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         return tenant, business
 
     def require_current_owner(principal, tenant, business):
-        from application.organization.registry import active_businesses
+        from application.organization.projector import active_businesses
         from core.admin.roles_read_model import platform_admin, roles_for_user
         from core.users.roles import permissions_for
 
@@ -89,7 +89,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             raise HTTPException(403, "commercial_scope_access_denied")
 
     def creative_owner_scope(request, *, allow_unactivated_preview=False):
-        from application.decisioning.authenticated_command import durable_experiment_owner
+        from application.organization.projector import durable_experiment_owner
 
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle, required_scope="provider_control_plane")
         actor = str(principal.actor_id or "")
@@ -114,7 +114,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         from application.business_flows import bookings, catalog
         from application.business_flows.owner_booking_journey import booking_reminder_review, booking_slot_view
         from application.business_flows.projection import flow_rows
-        from application.decisioning.authenticated_command import durable_experiment_owner
+        from application.organization.projector import durable_experiment_owner
         from application.organization.registry import business_timezone
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         require_current_owner(principal, tenant, business)
@@ -496,8 +496,9 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         diagnosis = mature_funnel_loss(history, orders, now_ms=now_ms, proof_available=checkout is not None, scope={"tenant_id":tenant,"business_id":business})
         advisory, growth_work = None, None
         if event_store is not None and principal.actor_id == principal.subject and principal.metadata.get("principal_kind") == "user":
-            from application.decisioning.authenticated_command import durable_experiment_owner, saved_growth_advisory
+            from application.organization.projector import durable_experiment_owner
             from contracts.action_budget import mature_growth_review_key
+            from core.growth.strategy.plan_manifest import saved_growth_advisory
             from core.growth.strategy.service import mature_qualification_hypothesis
 
             if durable_experiment_owner(event_store, tenant, business, principal.actor_id):
@@ -549,7 +550,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     @router.get("/business-workspace/commercial/qualification-experiments", tags=["business-workspace"])
     async def qualification_experiments(request: Request):
-        from application.decisioning.authenticated_command import durable_experiment_owner
+        from application.organization.projector import durable_experiment_owner
         from core.experiments.projections.experiment_status_projection import ExperimentStatusProjection
         from core.experiments.repositories.event_store_repository import (
             EventStoreAssignmentRepository,
@@ -730,8 +731,8 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         with _commercial_scope_errors("commercial_order_not_found"):
             projection = order_attribution(tenant, business, order_id)
             from application.commerce.phase18_commercial_access import historical_cost_binding
-            from application.decisioning.authenticated_command import durable_experiment_owner
             from application.expense import ExpenseProjector
+            from application.organization.projector import durable_experiment_owner
             principal,_,_=business_owner_scope(request=request,auth_bundle=auth_bundle)
             actor=principal.actor_id
             if principal.metadata.get("principal_kind")=="user" and actor==principal.subject and durable_experiment_owner(event_store,tenant,business,actor):

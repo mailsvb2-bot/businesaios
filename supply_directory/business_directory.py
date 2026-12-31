@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from application.business_service.projector import BusinessServiceProjector
-from application.organization.registry import active_businesses
+from application.organization.projector import active_businesses
 from contracts.business_service import BusinessServiceStatus
 from contracts.supply import BusinessSupplyProfile
 from supply_directory.business_profile_store import BusinessProfileStore

@@ -101,7 +101,7 @@ def register_public_core_routes(*, router, health_handler, handlers, headless_ha
         except ValueError as exc:
             raise HTTPException(status_code=getattr(exc, 'status_code', 409), detail=str(getattr(exc, 'code', exc))) from exc
         from adapters.api.fastapi.router_support import business_owner_scope
-        from application.decisioning.authenticated_command import durable_experiment_owner
+        from application.organization.projector import durable_experiment_owner
         if request.action_type == "sales_pipeline@v1" and request.payload.get("op") == "crm_followup":
 
             _, _, business = business_owner_scope(request=http_request, auth_bundle=auth_bundle, required_scope="provider_control_plane")

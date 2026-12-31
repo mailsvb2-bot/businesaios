@@ -542,7 +542,7 @@ def verify_ad_funding_readback(store, tenant, business, actor, body, details, *,
     import json
 
     from application.business_flows import automation_policy as policy
-    from application.decisioning.authenticated_command import durable_experiment_owner
+    from application.organization.projector import durable_experiment_owner
     from contracts.action_budget import AD_BUDGET_WRITE_OPS
     from core.events.log import EventLog
     from core.utils.canonical import payload_hash

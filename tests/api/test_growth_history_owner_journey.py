@@ -12,9 +12,8 @@ from tests.api.test_crm_owner_work_journey import build_crm_fixture
 
 
 def seed_growth_history(f, *, detail_only=False):
-    from application.decisioning.authenticated_command import mature_work_binding
     from core.growth.strategy.contracts import GrowthGoalV1, GrowthHypothesisV1, GrowthSignalV1, StrategyPlanV1
-    from core.growth.strategy.plan_manifest import persist_plan_manifest
+    from core.growth.strategy.plan_manifest import mature_work_binding, persist_plan_manifest
     from core.growth.strategy.service import GrowthStrategyService
 
     def batch(business, ids, n, actor=f.actor):
@@ -83,10 +82,12 @@ def verify_capture_detail():
     """Signed readback of synthetic unverified invoice facts, no external provider."""
     from types import SimpleNamespace
     from unittest.mock import patch
+
     from fastapi.testclient import TestClient
+
     from runtime import executor_api_support
-    from tests.integration.api.test_phase18_commercial_context_journey import _build
     from tests.api.test_qualification_draft_owner_journey import _repeat_browser
+    from tests.integration.api.test_phase18_commercial_context_journey import _build
 
     composition=[]
     def forbidden(*args,**kwargs):

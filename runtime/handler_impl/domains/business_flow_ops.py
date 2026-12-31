@@ -26,7 +26,7 @@ from application.business_flows import followup_execution
 from application.business_flows import sales as sl
 from application.business_flows import sales_ai as sa
 from application.business_flows.sales_ai_execution import draft_reply, draft_source_web, record_consent_setting
-from application.organization.registry import active_businesses
+from application.organization.projector import active_businesses
 from core.admin import roles_read_model as rr
 from core.telemetry.trace_utils import now_ms as _now_ms
 from runtime.execution.context import current_execution_business_id
