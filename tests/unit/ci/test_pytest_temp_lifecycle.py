@@ -1,0 +1,149 @@
+"""Heretofore leaked per-process temp directories are owned by the test run."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+_CHILD = """
+import json
+import os
+from pathlib import Path
+from hypothesis import settings
+
+data = Path(os.environ["DATA_DIR"])
+hypothesis_db = Path(settings.default.database.path)
+assert data.is_dir() and hypothesis_db.is_dir()
+Path(os.environ["BAI_TEMP_PROOF"]).write_text(json.dumps({
+    "data": str(data), "hypothesis": str(hypothesis_db)
+}))
+if os.environ["BAI_TEMP_MODE"] == "collection_error":
+    raise RuntimeError("intentional collection failure for temp-owner proof")
+def test_child():
+    assert os.environ["BAI_TEMP_MODE"] != "failed"
+"""
+
+
+def _child(tmp_path, *, mode, shared_tmp, runner_temp=None, external_data=None):
+    project = tmp_path / "project"
+    tests = project / "tests"
+    tests.mkdir(parents=True)
+    shutil.copyfile(ROOT / "tests" / "conftest.py", tests / "conftest.py")
+    (tests / "test_child.py").write_text(_CHILD, encoding="utf-8")
+    marker = tmp_path / "child.json"
+    env = os.environ.copy()
+    for key in ("DATA_DIR", "GITHUB_ACTIONS", "RUNNER_TEMP", "PYTEST_ADDOPTS", "PYTEST_PLUGINS"):
+        env.pop(key, None)
+    env.update(TMPDIR=str(shared_tmp), PYTHONPATH=str(ROOT),
+               PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", BAI_TEMP_PROOF=str(marker),
+               BAI_TEMP_MODE=mode, BUSINESAIOS_PYTEST_BIN_DIR=str(tmp_path / "wrappers"))
+    if runner_temp is not None:
+        env.update(GITHUB_ACTIONS="true", RUNNER_TEMP=str(runner_temp))
+        env.pop("BUSINESAIOS_PYTEST_BIN_DIR")
+    if external_data is not None:
+        env["DATA_DIR"] = str(external_data)
+    args = [sys.executable, "-m", "pytest", "-q", "tests/test_child.py"]
+    if mode == "collect":
+        args.append("--collect-only")
+    return args, project, env, marker
+
+
+def _read_finished(proc, marker, expected_exit):
+    assert proc.returncode == expected_exit, proc.stdout + proc.stderr
+    return json.loads(marker.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(("mode", "expected_exit"), [("collect", 0), ("success", 0), ("failed", 1), ("collection_error", 2)])
+def test_process_owned_temp_paths_removed_after_pytest(tmp_path, mode, expected_exit):
+    pytest.importorskip("hypothesis")
+    shared = tmp_path / "tmp"
+    shared.mkdir()
+    args, cwd, env, marker = _child(tmp_path, mode=mode, shared_tmp=shared)
+    result = subprocess.run(args, cwd=cwd, env=env, text=True, capture_output=True, timeout=60)
+    observed = _read_finished(result, marker, expected_exit)
+    for name in ("data", "hypothesis"):
+        assert Path(observed[name]).parent == shared
+        assert not Path(observed[name]).exists(), "process-owned directory leaked"
+    assert not list(shared.glob("bai-test-data-*"))
+    assert not list(shared.glob("bai-hypothesis-*"))
+
+
+def test_caller_supplied_data_is_never_allocated_or_removed(tmp_path):
+    pytest.importorskip("hypothesis")
+    shared = tmp_path / "tmp"
+    shared.mkdir()
+    provided = tmp_path / "provided"
+    provided.mkdir()
+    (provided / "sentinel").write_text("caller-owned", encoding="utf-8")
+    args, cwd, env, marker = _child(tmp_path, mode="collect", shared_tmp=shared, external_data=provided)
+    result = subprocess.run(args, cwd=cwd, env=env, text=True, capture_output=True, timeout=60)
+    observed = _read_finished(result, marker, 0)
+    assert Path(observed["data"]) == provided
+    assert (provided / "sentinel").read_text(encoding="utf-8") == "caller-owned"
+    assert not list(shared.glob("bai-test-data-*")), "setdefault eagerly allocated unused temp data"
+    assert not Path(observed["hypothesis"]).exists()
+
+
+def test_parallel_runner_temp_ownership_is_unique(tmp_path):
+    pytest.importorskip("hypothesis")
+    shared, runner = tmp_path / "tmp", tmp_path / "runner-temp"
+    shared.mkdir()
+    runner.mkdir()
+    actors = [_child(tmp_path / name, mode="collect", shared_tmp=shared, runner_temp=runner)
+              for name in ("first", "second")]
+    jobs = [subprocess.Popen(args, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            for args, cwd, env, _ in actors]
+    try:
+        results = []
+        for proc, (_, _, _, marker) in zip(jobs, actors, strict=True):
+            stdout, stderr = proc.communicate(timeout=60)
+            assert proc.returncode == 0, stdout + stderr
+            results.append(json.loads(marker.read_text(encoding="utf-8")))
+    finally:
+        for proc in jobs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+    observed = [Path(row[name]) for row in results for name in ("data", "hypothesis")]
+    assert len(set(observed)) == 4
+    assert all(path.parent == runner and not path.exists() for path in observed)
+    for directory in (runner, shared):
+        assert not list(directory.glob("bai-test-data-*"))
+        assert not list(directory.glob("bai-hypothesis-*"))
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX fork ownership")
+def test_forked_child_cannot_remove_parent_temp_paths(tmp_path):
+    pytest.importorskip("hypothesis")
+    shared = tmp_path / "tmp"
+    shared.mkdir()
+    _, cwd, env, marker = _child(tmp_path, mode="collect", shared_tmp=shared)
+    script = """
+import json
+import os
+import runpy
+import sys
+from pathlib import Path
+from hypothesis import settings
+
+runpy.run_path("tests/conftest.py")
+data = Path(os.environ["DATA_DIR"])
+hypothesis_db = Path(settings.default.database.path)
+pid = os.fork()
+if pid == 0:
+    sys.exit(0)
+assert os.waitpid(pid, 0)[1] == 0
+assert data.is_dir() and hypothesis_db.is_dir()
+Path(os.environ["BAI_TEMP_PROOF"]).write_text(json.dumps({
+    "data": str(data), "hypothesis": str(hypothesis_db)
+}))
+"""
+    result = subprocess.run([sys.executable, "-c", script], cwd=cwd, env=env, text=True, capture_output=True, timeout=60)
+    observed = _read_finished(result, marker, 0)
+    assert all(not Path(observed[key]).exists() for key in ("data", "hypothesis"))
