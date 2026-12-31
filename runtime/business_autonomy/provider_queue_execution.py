@@ -111,7 +111,7 @@ class ProviderQueueExecutionRuntime:
         execution_identity = approval_fingerprint if guarded_message_send and approval_fingerprint else uuid4().hex
         if reminder := completion.get('booking_reminder') or completion.get('booking_notice'):
             # Independent approval attempts for one reminder must converge on one durable job.
-            from application.business_flows.bookings import booking_message_identity
+            from application.business_flows.event_notifications import booking_message_identity
             execution_identity = booking_message_identity(tenant_id, business_id, provider.provider_key, canonical_payload.get('provider_account_id'), reminder)
         normalized_payload = {'provider_key': provider.provider_key, 'business_id': str(business_id), 'operation': normalized_operation, 'mode': normalized_mode, 'payload': canonical_payload, **completion}
         job_id = f"provider-sync-{provider.provider_key}-{execution_identity[:32]}"

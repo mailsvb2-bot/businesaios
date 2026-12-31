@@ -4,7 +4,8 @@ from __future__ import annotations
 import pytest
 
 from application.business_flows import bookings as bk
-from application.business_flows.owner_booking_journey import booking_reminder_review
+from application.business_flows import event_notifications as booking_delivery
+from application.business_flows.event_notifications import booking_reminder_review
 from tests.unit.p5.test_p5_5_business_role_bindings import _store
 
 NOW = 1_800_000_000_000
@@ -26,7 +27,7 @@ def read_review(facts, slot, reader):
 
 
 def receipt(slot, **updates):
-    provider, job_id, _ = bk.native_reminder_job(slot, 180, TENANT, BUSINESS)
+    provider, job_id, _ = booking_delivery.native_reminder_job(slot, 180, TENANT, BUSINESS)
     return {job_id: {"queue_job_id":job_id, "tenant_id":TENANT, "business_id":BUSINESS, "provider_key":provider,
                     "operation":"message_send", "mode":"live", "status":"live_executed", "accepted":True,
                     "parsed_response":{"resource_id":"synthetic-provider-ack"}, **updates}}
@@ -42,7 +43,7 @@ def test_primary_reminder_scope_and_acceptance_distinct_from_verified_delivery(c
         calls.append(scope)
         assert scope["tenant_id"] == TENANT and scope["business_id"] == BUSINESS
         assert scope["provider_key"] == channel + "_messaging"
-        assert set(scope["queue_job_ids"]) == {bk.native_reminder_job(slot, m, TENANT, BUSINESS)[1] for m in (1440, 180)}
+        assert set(scope["queue_job_ids"]) == {booking_delivery.native_reminder_job(slot, m, TENANT, BUSINESS)[1] for m in (1440, 180)}
         return receipt(slot)
     row = read_review(facts, slot, read)
     assert len(calls) == 1

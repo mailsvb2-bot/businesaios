@@ -494,7 +494,7 @@ def reconcile_native_reminders(body, effects, env, slots, facts, now, customer_i
     grouped = {}
     recovered = []
     for slot, minutes, _ in bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts)):
-        job = bk.native_reminder_job(slot, minutes, tenant, business)
+        job = en.native_reminder_job(slot, minutes, tenant, business)
         if job is None or (customer_id is not None and slot.customer_id != customer_id):
             continue
         provider, job_id, context = job
@@ -504,7 +504,7 @@ def reconcile_native_reminders(body, effects, env, slots, facts, now, customer_i
         rows = history.find_for_queue_jobs(tenant_id=tenant, business_id=business, provider_key=provider, queue_job_ids=tuple(pending))
         for job_id, context in pending.items():
             row = rows.get(job_id, {})
-            ref = bk.accepted_reminder_receipt(row, tenant_id=tenant, business_id=business, provider=provider, job_id=job_id)
+            ref = en.accepted_reminder_receipt(row, tenant_id=tenant, business_id=business, provider=provider, job_id=job_id)
             if ref is None:
                 continue
             fact = {**context, "step": "reminder_sent", "tenant_id": tenant, "business_id": business,
@@ -537,7 +537,7 @@ def channel_booking_copies(effects, env, body, facts, slot, text, context, *, ki
     business_id = str(body.get("business_id") or tenant_id)
     scoped = bool(body.get("business_id") and projection.bookings_business_scope_required())
     results = []
-    for plat, account, subject in bk.linked_delivery_routes(facts, slot, scoped=scoped):
+    for plat, account, subject in en.linked_delivery_routes(facts, slot, scoped=scoped):
         if kind == "notice" and not account:  # no new notice to a legacy account without provider binding
             continue
         native = {"provider_key": f"{plat}_messaging", "business_id": business_id,

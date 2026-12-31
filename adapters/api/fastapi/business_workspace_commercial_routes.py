@@ -111,35 +111,19 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     @router.get("/business-workspace/commercial/services", tags=["business-workspace"])
     def service_operations(request: Request, offer_page: int = Query(0, ge=0, le=10000), slot_page: int = Query(0, ge=0, le=10000), slot_id: str | None = Query(None, min_length=1, max_length=200)):
-        from application.business_flows import bookings, catalog
-        from application.business_flows.owner_booking_journey import booking_reminder_review, booking_slot_view
-        from application.business_flows.projection import flow_rows
+        from application.business_flows.event_notifications import booking_reminder_review
+        from application.business_flows.owner_booking_journey import service_operations_view
         from application.organization.projector import durable_experiment_owner
         from application.organization.registry import business_timezone
+        from runtime.business_autonomy.provider_sync_history import ProviderSyncHistory
+
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         require_current_owner(principal, tenant, business)
-        def facts(kind):
-            return [p for _, p in flow_rows(event_store, tenant_id=tenant, business_id=business, event_type=kind, strict=True)]
-        admin_facts = facts("business_admin@v1")
-        offers = catalog.booking_offerings(catalog.replay(admin_facts))
-        rows = []
-        for o in offers[offer_page*50:(offer_page+1)*50]:
-            row = {"id": o.offering_id, "title": o.title, "format": o.fmt, "quote": None}
-            try:
-                row["quote"] = priced_business_offering(admin_facts, tenant_id=tenant, business_id=business, offering_id=o.offering_id)
-            except ValueError as exc:
-                row["quote_unavailable_reason"] = str(exc)
-            rows.append(row)
-        booking_facts=facts("bookings@v1")
-        now_ms = time.time_ns() // 1_000_000
-        all_slots = bookings.replay(booking_facts); slots = [slot for slot in bookings.upcoming(all_slots, now_ms=now_ms) if slot.status in {"open", "booked"}]
-        from runtime.business_autonomy.provider_sync_history import ProviderSyncHistory
-        reminder_review = booking_reminder_review(event_store, tenant, business, slots[slot_page*50:(slot_page+1)*50], booking_facts, now_ms=now_ms,
-            read_history=lambda **scope: ProviderSyncHistory().find_for_queue_jobs(**scope))
+        view = service_operations_view(event_store, tenant, business, offer_page=offer_page, slot_page=slot_page, slot_id=slot_id,
+            quote_reader=priced_business_offering, review_reminders=booking_reminder_review, read_history=lambda **scope: ProviderSyncHistory().find_for_queue_jobs(**scope))
         require_current_owner(principal, tenant, business)
         return {"tenant_id": tenant, "business_id": business, "booking_time_zone": business_timezone(event_store, tenant_id=tenant, business_id=business),
-                "offer_page": offer_page, "slot_page": slot_page, "view_revision": sha256(json.dumps([[o.offering_id,o.title,o.fmt] for o in offers]+[[s.slot_id,s.starts_at_ms,s.revision,s.status,s.duration_min] for s in slots],separators=(",",":")).encode()).hexdigest(), "slot_readback": booking_slot_view(all_slots[slot_id],booking_facts) if slot_id in all_slots else None, "offers_total": len(offers), "slots_total": len(slots), "booked_total": sum(s.status == "booked" for s in slots),
-                "offerings": rows, "slots": [booking_slot_view(s,booking_facts) for s in slots[slot_page*50:(slot_page+1)*50]], "reminder_review": reminder_review, "action":{"tenant_id":tenant,"business_id":business,"actor_id":str(principal.actor_id or principal.subject or "")} if durable_experiment_owner(event_store,tenant,business,str(principal.actor_id or principal.subject or "")) else None}
+                **view, "action":{"tenant_id":tenant,"business_id":business,"actor_id":str(principal.actor_id or principal.subject or "")} if durable_experiment_owner(event_store,tenant,business,str(principal.actor_id or principal.subject or "")) else None}
 
     @router.post("/business-workspace/commercial/advertising/creatives/prepare", tags=["business-workspace"])
     async def prepare_ad_creatives(request: Request):

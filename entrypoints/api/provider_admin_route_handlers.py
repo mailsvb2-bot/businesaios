@@ -391,7 +391,7 @@ class ProviderAdminRouteHandlers:
             _reject(booking_action and (line_text_message(provider_payload) if provider_key == "line_messaging" else message).startswith(starts) and binding is None, kind+'_approval_context_missing')
             if binding is not None:
                 _reject(not booking_action, kind+'_approval_decision_mismatch')
-                from application.business_flows.bookings import validate_approved_reminder
+                from application.business_flows.event_notifications import validate_approved_reminder
                 validate_approved_reminder(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload, binding, notice=kind=='booking_notice')
         followup = completion.get('sales_followup')
         _reject(getattr(decision, 'action', '') == 'sales_pipeline@v1' and archived_payload.get('op') in {'followup_dispatch', 'crm_followup'} and followup is None, 'sales_followup_approval_context_missing')

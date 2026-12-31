@@ -11,7 +11,8 @@ from collections.abc import Callable, Collection
 from typing import Any
 
 from application.business_flows import bookings as bk
-from application.business_flows.projection import stable_id
+from application.business_flows import catalog
+from application.business_flows.projection import flow_rows, stable_id
 
 CANON_OWNER_BOOKING_JOURNEY = True
 BOOKED_CANCEL = "На это время уже записан клиент. Сначала свяжитесь с ним — занятую запись нельзя удалить молча."
@@ -82,57 +83,6 @@ def booking_slot_view(slot,facts):
             "offering_id":next((p.get("offering_id") for p in facts if p.get("step")=="slot_opened" and p.get("slot_id")==slot.slot_id),None)}
 
 
-def booking_reminder_review(store, tenant_id, business_id, slots, facts, *, now_ms, read_history):
-    """Bounded primary-route status from existing facts/history, never dispatch or infer delivery."""
-    from application.business_autonomy.provider_delivery_truth import provider_approval_completion_truth
-
-    slots = [slot for slot in slots if slot.status == "booked" and slot.starts_at_ms > now_ms]
-    if not slots:
-        return []
-    blocked = bk.inactive_imported_booking_routes(facts, store, tenant_id, business_id, now_ms, slot_ids={s.slot_id for s in slots})
-    recorded = {(p["slot_id"], p["customer_id"], p["revision"], p["minutes"]) for p in facts
-                if p.get("step") == "reminder_sent" and all(isinstance(p.get(k), str) for k in ("slot_id", "customer_id"))
-                and all(type(p.get(k)) is int for k in ("revision", "minutes"))}
-    rows, jobs = [], {}
-    for slot in slots:
-        route = bk.booking_native_route(slot.customer_id)
-        available = bool(slot.customer_id and slot.slot_id not in blocked and (route or not slot.customer_id.startswith(("vk:", "max:", "cp:", "private:"))))
-        offsets = []
-        rows.append({"slot_id": slot.slot_id, "revision": slot.revision, "channel": route[0] if route else "telegram" if available else None,
-                     "route_available": available, "offsets": offsets})
-        for minutes, _ in bk.REMINDER_OFFSETS_MIN:
-            due = slot.starts_at_ms - minutes * 60_000
-            status = "route_unavailable" if not available else "future" if due > now_ms else "local_recorded" if (
-                slot.slot_id, slot.customer_id, slot.revision, minutes) in recorded else "unconfirmed"
-            row = {"minutes": minutes, "due_at_ms": due, "status": status}
-            offsets.append(row)
-            if available and route and due <= now_ms:
-                provider, job_id, _ = bk.native_reminder_job(slot, minutes, tenant_id, business_id)
-                jobs.setdefault(provider, {})[job_id] = row
-    for provider, pending in jobs.items():
-        try:
-            history = read_history(tenant_id=tenant_id, business_id=business_id, provider_key=provider, queue_job_ids=tuple(pending))
-            if not isinstance(history, dict):
-                raise ValueError("reminder_history_invalid")
-        except (RuntimeError, OSError, TypeError, ValueError, AttributeError):
-            for row in pending.values():
-                if row["status"] == "unconfirmed":
-                    row["status"] = "history_unavailable"
-            continue
-        for job_id, row in pending.items():
-            receipt = history.get(job_id)
-            parsed = receipt.get("parsed_response") if isinstance(receipt, dict) else None
-            if (isinstance(parsed, dict) and isinstance(parsed.get("resource_id"), str)
-                    and bk.accepted_reminder_receipt(receipt, tenant_id=tenant_id, business_id=business_id, provider=provider, job_id=job_id)):
-                row["status"] = "provider_accepted"
-                try:
-                    if provider_approval_completion_truth(provider_key=provider, result=receipt)[0]:
-                        row["status"] = "delivery_verified"
-                except (TypeError, ValueError):
-                    pass
-    return rows
-
-
 def _local_time(text,tz):
     from datetime import UTC, datetime
     from zoneinfo import ZoneInfo
@@ -145,8 +95,6 @@ def _local_time(text,tz):
 
 
 def owner_web_booking_change(store,body,now_ms):
-    from application.business_flows import catalog
-    from application.business_flows.projection import flow_rows
     from application.organization.registry import business_timezone
     from contracts.action_budget import owner_booking_coordinates, owner_request_timezone_matches
 
@@ -189,3 +137,31 @@ __all__ = [
     "CANON_OWNER_BOOKING_JOURNEY", "cancel_slot", "connect_storefront_customer", "is_storefront_staff",
     "owner_slot", "replace_slot",
 ]
+
+
+def service_operations_view(event_store, tenant, business, *, offer_page, slot_page, slot_id, quote_reader, review_reminders, read_history):
+    """Bounded read-only booking service view, using the existing catalog and booking projections."""
+    import json
+    import time
+    from hashlib import sha256
+
+
+    def facts(kind):
+        return [p for _, p in flow_rows(event_store, tenant_id=tenant, business_id=business, event_type=kind, strict=True)]
+    admin_facts = facts("business_admin@v1")
+    offers = catalog.booking_offerings(catalog.replay(admin_facts))
+    rows = []
+    for o in offers[offer_page*50:(offer_page+1)*50]:
+        row = {"id": o.offering_id, "title": o.title, "format": o.fmt, "quote": None}
+        try:
+            row["quote"] = quote_reader(admin_facts, tenant_id=tenant, business_id=business, offering_id=o.offering_id)
+        except ValueError as exc:
+            row["quote_unavailable_reason"] = str(exc)
+        rows.append(row)
+    booking_facts=facts("bookings@v1")
+    now_ms = time.time_ns() // 1_000_000
+    all_slots = bk.replay(booking_facts); slots = [slot for slot in bk.upcoming(all_slots, now_ms=now_ms) if slot.status in {"open", "booked"}]
+    reminder_review = review_reminders(event_store, tenant, business, slots[slot_page*50:(slot_page+1)*50], booking_facts, now_ms=now_ms,
+        read_history=read_history)
+    return {"offer_page": offer_page, "slot_page": slot_page, "view_revision": sha256(json.dumps([[o.offering_id,o.title,o.fmt] for o in offers]+[[s.slot_id,s.starts_at_ms,s.revision,s.status,s.duration_min] for s in slots],separators=(",",":")).encode()).hexdigest(), "slot_readback": booking_slot_view(all_slots[slot_id],booking_facts) if slot_id in all_slots else None, "offers_total": len(offers), "slots_total": len(slots), "booked_total": sum(s.status == "booked" for s in slots),
+            "offerings": rows, "slots": [booking_slot_view(s,booking_facts) for s in slots[slot_page*50:(slot_page+1)*50]], "reminder_review": reminder_review}

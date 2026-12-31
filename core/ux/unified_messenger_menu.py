@@ -102,6 +102,12 @@ def customer_booking_page(rows, page: int, *, mine: bool, format_slot, ref, mark
 
 
 
+def private_booking_plain_reply(body, text, markup):
+    if body.get("_booking_plain") and markup:
+        return text + "\n\nОтправьте код действия отдельным сообщением:\n" + "\n".join(f'{button["text"][:40]}: {button["callback_data"]}' for row in markup.get("inline_keyboard", []) for button in row), None
+    return text, markup
+
+
 def plain_channel_menu(*, channel: str, role: str, is_admin: bool = False) -> dict:
     """Provider-neutral UI, safe for VK/MAX without claiming unsupported buttons.
 

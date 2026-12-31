@@ -12,6 +12,7 @@ from typing import Any
 
 from application.business_flows import bookings as bk
 from application.business_flows import bot_provisioning as botprov
+from application.business_flows import event_notifications as booking_delivery
 from application.business_flows import ladder as ld
 from application.business_flows import native_channels as nc
 from application.business_flows import owner_panels, projection
@@ -29,6 +30,7 @@ from application.business_flows.sales_ai_execution import draft_reply, draft_sou
 from application.organization.projector import active_businesses
 from core.admin import roles_read_model as rr
 from core.telemetry.trace_utils import now_ms as _now_ms
+from core.ux import unified_messenger_menu as booking_ui
 from runtime.execution.context import current_execution_business_id
 from runtime.handler_impl.core.payloads import require_mapping, required_str
 from runtime.handler_impl.domains import admin_ops, partner_ops, public_event_ops
@@ -83,7 +85,7 @@ def send_tracked(body, effects, env, *, text: str, event_type: str | None, event
         tracked["_provider_booking_notice"] = body["_booking_notice"]
     if tracked and tracked.get("step") == "reminder_sent" and native_booking:
         tracked["_provider_booking_reminder"] = {key: tracked[key] for key in ("slot_id", "customer_id", "minutes", "revision")}
-    text, reply_markup = bk.private_booking_plain_reply(body, text, reply_markup)
+    text, reply_markup = booking_ui.private_booking_plain_reply(body, text, reply_markup)
     delivery = effects.send_message(
         decision_id=env.decision.decision_id, correlation_id=env.decision.correlation_id,
         tenant_id=tenant_id, user_id=user_id, text=text,
@@ -163,8 +165,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
         return catalog_ops.dispatch_booking_domain(done, partial(_participant_send, body, effects, env), bk, op, arg, now, slots, deliverable, facts,
             user_id=customer_id, tenant_id=tenant_id, event_store=event_store, tz=tz, channel=channel, body=body)
     from application.business_flows.cockpit import markup as booking_markup
-    from core.ux.unified_messenger_menu import customer_booking_home, customer_booking_menu, customer_booking_page
-    menu = customer_booking_menu()
+    menu = booking_ui.customer_booking_menu()
     ref = partial(bk.selection_ref, tenant_id=tenant_id, business_id=str(body.get("business_id") or ""), customer_id=customer_id)
     if body.get("_booking_plain") and op in {"book","cancel"} and not arg.startswith(("pick:","preview:")):
         return done("Откройте актуальный список и отправьте код нужной записи.",markup=menu)
@@ -187,7 +188,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
         elif op in ("home", "home_owner"):
             change = None
             nxt = f"Ближайшая запись: {bk.fmt(mine[0], tz)}" if mine else "Записей пока нет."
-            text = customer_booking_home(next_booking=nxt, open_count=len(open_slots))
+            text = booking_ui.customer_booking_home(next_booking=nxt, open_count=len(open_slots))
             if op == "home_owner":
                 text += admin_ops._bookings_quarantine_note(raw, facts is raw, tenant_id=tenant_id, actor=user_id, event_store=event_store)
                 text += owner_panels.journey_for_scope(slots, tenant_id=tenant_id, event_store=event_store, business_id=str(body.get("business_id") or ""), now=now)
@@ -197,7 +198,7 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
             raw_page = arg.removeprefix("page:") if arg.startswith("page:") else "0"
             if not raw_page.isascii() or not raw_page.isdigit() or len(raw_page) > 6:
                 return done("Эта страница устарела.", markup=menu)
-            text, markup = customer_booking_page(rows, int(raw_page), mine=op == "mine", format_slot=partial(bk.fmt, tz=tz), ref=ref, markup=booking_markup, plain=bool(body.get("_booking_plain")))
+            text, markup = booking_ui.customer_booking_page(rows, int(raw_page), mine=op == "mine", format_slot=partial(bk.fmt, tz=tz), ref=ref, markup=booking_markup, plain=bool(body.get("_booking_plain")))
     except ValueError as exc:
         return done(f"📅 Не получилось: {bk.booking_error(exc)}")
     due = [d for d in bk.due_reminders(deliverable, now_ms=now, sent=bk.sent_reminders(facts)) if d[0].customer_id == customer_id]
@@ -209,14 +210,11 @@ def handle_bookings(payload, effects, env, *, event_store, now_ms: int | None = 
 
 
 def _participant_send(body, effects, env, text, customer_id, *, event_type=None, event_payload=None, notice=None):
-    route = bk.booking_native_route(customer_id)
-    if route and not (projection.bookings_business_scope_required() and body.get("business_id")):
-        return {"ok": False, "reason": "booking_native_scope_required"}
-    if not route and customer_id.startswith(("vk:", "max:", "cp:", "private:")):
-        return {"ok": False, "reason": "booking_recipient_unverified"}
-    body = {**body, "callback_query_id": None, "channel_policy": None, "_booking_notice": notice, "_booking_plain":False,"_booking_customer_key":customer_id,
-        **({"channel": route[0], "provider_account_id": route[1], "_booking_native": True} if route else {})}
-    return send_tracked(body, effects, env, text=text, event_type=event_type, event_payload=event_payload, to_user_id=route[2] if route else customer_id)
+    try:
+        body, recipient = booking_delivery.participant_delivery_target(body, customer_id, notice=notice)
+    except ValueError as exc:
+        return {"ok": False, "reason": str(exc)}
+    return send_tracked(body, effects, env, text=text, event_type=event_type, event_payload=event_payload, to_user_id=recipient)
 
 
 def handle_partners(payload, effects, env, *, event_store):
