@@ -1,10 +1,11 @@
-"""Synthetic signed SQLite full-boot fixture; never run against live data."""
+"""Synthetic signed isolated full-boot fixture; never run against live data."""
 from __future__ import annotations
 
 import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 import uvicorn
@@ -16,7 +17,7 @@ from bootstrap.platform_boot_surface import build_platform_boot_surface
 from core.growth.strategy.event_types import GROWTH_STRATEGY_GENERATED
 from entrypoints.api.api_key_policy import ApiKeyPolicy, PersistentApiKeyStore
 from reliability.idempotency_store import InMemoryIdempotencyStore
-from test_market_funnel_strategy_proof import setup
+from test_market_funnel_strategy_proof import crowd_out_priority_evidence, setup
 
 
 def main():
@@ -24,14 +25,18 @@ def main():
     port = int(sys.argv[2])
     if (not runtime.name.startswith("businessaios-market-intent-proof-")
             or Path(os.environ.get("DATA_DIR", "")).resolve() != runtime / "data"
-            or os.environ.get("STORAGE_BACKEND") != "sqlite" or os.environ.get("RUN_MODE") != "demo"
+            or os.environ.get("STORAGE_BACKEND") not in {"sqlite", "postgres"} or os.environ.get("RUN_MODE") != "demo"
             or not (runtime / "bundle.js").is_file()):
         raise RuntimeError("isolated_loopback_market_fixture_required")
+    if os.environ.get("STORAGE_BACKEND") == "postgres":
+        dsn = urlparse(os.environ["POSTGRES_DSN"])
+        assert (dsn.hostname, dsn.username, dsn.path) == ("127.0.0.1", "bai_stage37", "/bai_stage37_proof")
     surface = build_platform_boot_surface()
     store = surface.dependency_container.canonical_business_event_store()
     app = surface.http_app
     with pytest.MonkeyPatch.context() as monkeypatch:
-        _, _, headers, selection, fact, provider = setup(runtime / "data", monkeypatch, store, sys.argv[3])
+        evidence, _, headers, selection, fact, provider = setup(runtime / "data", monkeypatch, store, sys.argv[3])
+        foreign_evidence_id = crowd_out_priority_evidence(evidence, selection) if os.environ.get("BAI_PROOF_CROWD_PRIORITY") == "1" else None
         tenant, business = "market-test-a", "business-a"
         policy = ApiKeyPolicy(store=PersistentApiKeyStore(path=runtime / "data" / "keys.json", pepper="fixture"))
         now = int(datetime.now(UTC).timestamp()*1000)
@@ -47,7 +52,7 @@ def main():
         config = {"owner": {"tenant_id": tenant, "business_id": business, "key": headers["X-API-Key"]},
             "actor": {"tenant_id": tenant, "business_id": business, "key": actor_key},
             "foreign": {"tenant_id": foreign_tenant, "business_id": foreign_business, "key": foreign_key},
-            "selection": selection}
+            "selection": selection, "foreign_evidence_id": foreign_evidence_id}
         counter = 0
 
         @app.get("/__fixture__/market")

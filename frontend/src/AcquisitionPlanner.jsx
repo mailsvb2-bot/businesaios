@@ -339,7 +339,7 @@ function MarketObservations({ enabled, load, tenantId, businessId, onExecute }) 
         {opportunity.saved_hypothesis_ids.length ? <p role="status">Гипотеза сохранена и обнаружена в каноническом backlog.</p> :
           <button type="button" className="ghost" disabled={saving || busy || !onExecute} onClick={save}>Сохранить гипотезу через DecisionCore</button>}
       </article> : <p>Выберите подтверждённую приоритетную тему исследования. Без неё, актуального наблюдения и однозначных потерь CRM гипотеза не сохраняется.</p>}
-      {snapshot.history_limited ? <p>Отображается ограниченная часть истории.</p> : null}
+      {snapshot.history_limited ? <p>Отображается ограниченная часть истории: последние 30 наблюдений и отдельные проверенные источники не более 30 приоритетных тем.</p> : null}
       {!snapshot.observations.length ? <p>Для этого бизнеса ещё нет подтверждённых наблюдений.</p> : null}
       {snapshot.observations.map(row => <article key={row.evidence_id}>
         <h4>{row.query}</h4>
