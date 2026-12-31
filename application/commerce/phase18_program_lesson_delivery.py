@@ -319,7 +319,7 @@ __all__ = ["CANON_PHASE18_LESSON_DELIVERY_VERIFIER", "reconcile_program_lesson_p
 
 def validate_program_customer_reply(event_store, tenant_id, business_id, provider_key, payload, binding):
     """Do not deliver a saved progress card after the identity/business has been revoked."""
-    from application.organization.registry import active_businesses
+    from application.organization.projector import active_businesses
     from crm.customer_registry import CustomerRegistry
 
     channel = provider_key.removesuffix("_messaging")

@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from application.business_flows import bookings as bk
+from application.business_flows import event_notifications as booking_delivery
 from application.business_flows.projection import flow_payloads
 from application.organization.registry import OrganizationRegistry
 from core.events.log import EventLog
@@ -47,7 +48,7 @@ def main():
             emit(bk.book(slots,slots[sid],customer_id=bk.booking_customer_key(number,channel,"901"),now_ms=now))
         slot=bk.replay(flow_payloads(store,event_type="bookings@v1",**scope))["proof-slot"]
         for minutes in (1440,180):
-            provider,job_id,_=bk.native_reminder_job(slot,minutes,tenant,business)
+            provider,job_id,_=booking_delivery.native_reminder_job(slot,minutes,tenant,business)
             history.append({**scope,"provider_key":provider,"queue_job_id":job_id,"operation":"message_send","mode":"live",
                             "status":"live_executed","accepted":True,"recorded_at_utc":datetime.now(UTC).isoformat(),
                             "parsed_response":{"resource_id":"synthetic-receipt-"+str(minutes),

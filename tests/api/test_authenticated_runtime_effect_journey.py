@@ -71,14 +71,17 @@ class _LocalASGIClient:
         return _LocalASGIResponse(starts[0]["status"], b"".join(message.get("body", b"") for message in bodies))
 
 
-def _clean_test_environment():
+def _clean_test_environment(data_dir):
     # Never inherit production DSNs, explicit store paths, provider tokens or config.
-    return {key: value for key, value in os.environ.items()
-            if key in {"PATH", "LANG", "LC_ALL", "SYSTEMROOT", "TMP", "TEMP", "TMPDIR", "LD_LIBRARY_PATH"}}
+    env = {key: value for key, value in os.environ.items()
+           if key in {"PATH", "LANG", "LC_ALL", "SYSTEMROOT", "TMP", "TEMP", "TMPDIR", "LD_LIBRARY_PATH"}}
+    # Parent and child runtime processes in one proof share this store, not another proof's checkout.
+    env["BUSINESAIOS_SAFETY_DATA_DIR"] = str(Path(data_dir).resolve() / "safety")
+    return env
 
 
 def test_authenticated_runtime_effect_journey(tmp_path):
-    env = {**_clean_test_environment(), "APP_ENV": "dev", "STORAGE_BACKEND": "sqlite", "DATA_DIR": str(tmp_path), "BUSINESAIOS_DATA_DIR": str(tmp_path),
+    env = {**_clean_test_environment(tmp_path), "APP_ENV": "dev", "STORAGE_BACKEND": "sqlite", "DATA_DIR": str(tmp_path), "BUSINESAIOS_DATA_DIR": str(tmp_path),
            "BUSINESAIOS_HOME": str(tmp_path / "home"), "RUNTIME_DIR": str(tmp_path / "runtime"), "TENANT_ID": "tenant-a", "ENV": "dev",
            "RUN_MODE": "demo", "BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH": str(tmp_path / "master.key"),
            "API_CONTROL_PLANE_API_KEY_PEPPER": "isolated-proof-pepper",
@@ -184,7 +187,7 @@ if __name__ == "__main__":
 
 
 def test_full_boot_two_tenant_runtime_effects(tmp_path):
-    env = {**_clean_test_environment(), "APP_ENV": "dev", "STORAGE_BACKEND": "sqlite", "DATA_DIR": str(tmp_path), "BUSINESAIOS_DATA_DIR": str(tmp_path),
+    env = {**_clean_test_environment(tmp_path), "APP_ENV": "dev", "STORAGE_BACKEND": "sqlite", "DATA_DIR": str(tmp_path), "BUSINESAIOS_DATA_DIR": str(tmp_path),
            "BUSINESAIOS_HOME": str(tmp_path / "home"), "RUNTIME_DIR": str(tmp_path / "runtime"), "TENANT_ID": "parent-tenant", "ENV": "dev",
            "RUN_MODE": "demo", "BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH": str(tmp_path / "master.key"),
            "API_CONTROL_PLANE_API_KEY_PEPPER": "isolated-proof-pepper",
@@ -462,7 +465,7 @@ def test_full_boot_two_tenant_postgres_ci(tmp_path):
     # Do not accept ambient production database URLs; only the CI-created database above.
     from runtime.platform.postgres_migration_runner import apply_postgres_migrations
     apply_postgres_migrations(dsn)
-    env = {**_clean_test_environment(), "APP_ENV": "dev", "ENV": "dev", "RUN_MODE": "demo",
+    env = {**_clean_test_environment(tmp_path), "APP_ENV": "dev", "ENV": "dev", "RUN_MODE": "demo",
            "STORAGE_BACKEND": "postgres", "DATABASE_URL": dsn, "POSTGRES_DSN": dsn,
            "POSTGRES_RUNTIME_ENABLED": "1", "BUSINESAIOS_ENABLE_POSTGRES_EVENT_STORE": "1",
            "POSTGRES_EVENT_STORE_ENABLED": "1", "POSTGRES_APPLY_MIGRATIONS": "1", "RUN_MIGRATIONS_BEFORE_START": "1",

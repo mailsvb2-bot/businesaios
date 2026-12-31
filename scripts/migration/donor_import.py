@@ -23,7 +23,7 @@ from typing import Any
 from application.business_autonomy.support_case_registry import SupportCaseRegistry
 from application.business_flows import donor_import as ci
 from application.business_flows.projection import bookings_business_scope_required
-from application.organization.registry import active_businesses
+from application.organization.projector import active_businesses
 from config.env_flags import env_bool
 from contracts.event_store import append_event_strict
 from core.admin import roles_read_model as rr

@@ -63,7 +63,7 @@ class Provisioning:
 
 
 def permitted(event_store, *, tenant_id: str, user_id: str, business_id: str) -> bool:
-    from application.organization.registry import active_businesses
+    from application.organization.projector import active_businesses
     from core.admin.roles_read_model import platform_admin, roles_for_user
     from core.users.roles import permissions_for
 

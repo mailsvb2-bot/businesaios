@@ -5,6 +5,7 @@ import pytest
 
 from application.business_flows import admin as ad
 from application.business_flows import bookings as bk
+from application.business_flows import event_notifications as booking_delivery
 from application.business_flows import partners as pt
 from application.business_flows import publications as pb
 from application.business_flows import sales as sl
@@ -764,11 +765,11 @@ def test_native_clientplatform_cutover_requires_same_verified_bot_and_client(tmp
         assert native["provider_account_id"] == account
         coordinate = "peer_id" if platform == "vk" else "user_id"
         with monkeypatch.context() as patch:
-            patch.setattr(bk.time, "time", lambda: due_at / 1000)
-            bk.validate_approved_reminder(store, "t1", "target-a", platform+"_messaging",
+            patch.setattr(booking_delivery.time, "time", lambda: due_at / 1000)
+            booking_delivery.validate_approved_reminder(store, "t1", "target-a", platform+"_messaging",
                                          {coordinate: "77", "provider_account_id": account}, {**context, "recipient": "77"})
             with pytest.raises(RuntimeError, match="booking_reminder_no_longer_eligible"):
-                bk.validate_approved_reminder(store, "t1", "target-a", platform+"_messaging",
+                booking_delivery.validate_approved_reminder(store, "t1", "target-a", platform+"_messaging",
                                              {coordinate: "77", "provider_account_id": "999"}, {**context, "recipient": "77"})
         assert not any(p.get("step") == "reminder_sent" for p in flow_payloads(store, tenant_id="t1", event_type="bookings@v1", business_id="target-a"))
         for wrong in ({"current_account": "999"}, {"business": "target-b"}, {"user": "78"}):
@@ -785,9 +786,9 @@ def test_native_clientplatform_cutover_requires_same_verified_bot_and_client(tmp
                             dispatcher, ENV, event_store=store, now_ms=due_at)
             assert not any(m.get("channel") == platform and m.get("user_id") == "77" for m in dispatcher.sent)
             with monkeypatch.context() as patch:
-                patch.setattr(bk.time, "time", lambda: due_at / 1000)
+                patch.setattr(booking_delivery.time, "time", lambda: due_at / 1000)
                 with pytest.raises(RuntimeError, match="booking_reminder_no_longer_eligible"):
-                    bk.validate_approved_reminder(store, "t1", "target-a", platform+"_messaging",
+                    booking_delivery.validate_approved_reminder(store, "t1", "target-a", platform+"_messaging",
                                                  {coordinate: "77", "provider_account_id": account}, {**context, "recipient": "77"})
             return
         assert visit("/cancel_booking 1")[0]["ok"]

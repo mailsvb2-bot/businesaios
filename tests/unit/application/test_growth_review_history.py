@@ -9,7 +9,7 @@ def test_growth_review_outcome_requires_strict_order_time_and_bound_capture(monk
     day = 86_400_000
     scope = dict(tenant_id="tenant",business_id="business")
     binding = {"growth_review":"a"*64,"hypothesis_id":"hypothesis","generation_event_id":"generation","plan_created_ms":50}
-    monkeypatch.setattr("application.decisioning.authenticated_command.mature_work_binding",lambda *args:binding)
+    monkeypatch.setattr("core.growth.strategy.plan_manifest.mature_work_binding",lambda *args:binding)
     store=MemoryEventStore()
     def fact(lid,tag,kind,payload,when,recorded=None,work=False):
         meta={"recorded_at_ms":recorded if recorded is not None else when,"actor_id":"owner"}
@@ -44,13 +44,28 @@ def test_growth_review_outcome_requires_strict_order_time_and_bound_capture(monk
     valid=next(r for r in bounded["rows"] if r["lead_id"]=="valid")
     assert valid["unconfirmed_capture_orders"]==32 and len(valid["unconfirmed_capture_order_ids"])==20
     assert valid["unconfirmed_capture_order_ids"]==sorted(valid["unconfirmed_capture_order_ids"])
+    revision=bounded["history_page"]["revision"]
+    detail=projector.growth_review_history(**scope,actor="owner",commercial_history=projector.commercial_history(**scope),orders=many,
+        now_ms=100+40*day,capture_fact="valid-work",capture_page=1)
+    last=next(r for r in detail["rows"] if r["lead_id"]=="valid")
+    assert detail["history_page"]["revision"]==revision
+    assert detail["capture_page"]=={"work_fact_id":"valid-work","page":1,"total":32}
+    assert not set(valid["unconfirmed_capture_order_ids"]) & set(last["unconfirmed_capture_order_ids"])
+    assert last["unconfirmed_capture_order_ids"]==[f"z-unconfirmed-{i:02d}" for i in range(13,25)]
+    hidden_change=many[:-1]+[order("zz-replaced-hidden",strict=False)]
+    changed=projector.growth_review_history(**scope,actor="owner",commercial_history=projector.commercial_history(**scope),orders=hidden_change,now_ms=100+40*day)
+    changed_row=next(r for r in changed["rows"] if r["lead_id"]=="valid")
+    assert changed_row==valid and changed["history_page"]["revision"]!=revision
+    for target,page in [("valid-work",2),("unowned-work",1),("early-work",0)]:
+        invalid=projector.growth_review_history(**scope,actor="owner",commercial_history=projector.commercial_history(**scope),orders=many,now_ms=100+40*day,capture_fact=target,capture_page=page)
+        assert invalid["capture_page"] is None
 
 
 def test_current_review_completion_is_not_truncated_with_history(monkeypatch):
     fp="a"*64
     scope=dict(tenant_id="tenant",business_id="business")
     binding={"growth_review":fp,"hypothesis_id":"hypothesis","generation_event_id":"generation","plan_created_ms":50}
-    monkeypatch.setattr("application.decisioning.authenticated_command.mature_work_binding",lambda *args:binding)
+    monkeypatch.setattr("core.growth.strategy.plan_manifest.mature_work_binding",lambda *args:binding)
     store=MemoryEventStore()
     def fact(lid,tag,kind,payload,when,actor="owner",work=False,verified=True):
         meta={"recorded_at_ms":when,"actor_id":actor}

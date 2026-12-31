@@ -23,7 +23,6 @@ from config.env_flags import env_bool
 
 CANON_PHASE18_COMMERCIAL_OWNER_API = True
 
-
 @contextmanager
 def _commercial_scope_errors(not_found, *, conflict=False):
     """Preserve each route's explicit error vocabulary, one commercial lookup/conflict boundary."""
@@ -36,12 +35,10 @@ def _commercial_scope_errors(not_found, *, conflict=False):
             raise
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-
 def _commercial_order_rows(purchases, tenant, business, *, checkout, paid_access):
     return [_order_status(purchases, tenant, business, order.order_id, checkout=checkout, paid_access=paid_access)
             for order in purchases.orders.list_for_business(tenant_id=tenant, business_id=business)
             if order.order_kind in COMMERCIAL_ORDER_KINDS]
-
 
 def _partner_candidate(business, row):
     from application.partner.growth_advisory import PartnerOpportunity
@@ -51,7 +48,6 @@ def _partner_candidate(business, row):
     if not isinstance(row, dict) or not set(row) <= allowed:
         raise ValueError("partner_candidate_fields_invalid")
     return PartnerOpportunity(business_id=business, **{**row, "topics": tuple(row.get("topics") or ())})
-
 
 def qualification_history(purchases, checkout, paid_access, tenant, business, *, now_ms=None, leads=None, orders=None, calibration_history=None):
     """Same canonical, read-only qualification evidence used by preview and draft admission."""
@@ -66,12 +62,10 @@ def qualification_history(purchases, checkout, paid_access, tenant, business, *,
     return buyer_qualification_history(leads, [{**o, "provider_verified": o["strict_capture_verified"]} for o in orders], now_ms=now_ms if now_ms is not None else time.time_ns() // 1_000_000,
         proof_available=checkout is not None, scope={"tenant_id": tenant, "business_id": business}, calibration_history=calibration_history)
 
-
 def qualification_draft_current(purchases, checkout, paid_access, tenant, business, payload):
     """Fail closed on any changed cohort, plan parameter, scope, or unavailable proof."""
     return isinstance(payload, dict) and any(payload == {**proposal["payload"], "draft_only": True}
         for proposal in qualification_history(purchases, checkout, paid_access, tenant, business)["experiment_proposals"])
-
 
 def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bundle, purchases, checkout=None, context_reader=None, settlement=None, partner_registry=None, provider_handlers=None, scene_agent=None, event_store=None, paid_access=None, visual_asset_reader=None):
     def scope(request, *, current_owner=False, order_bound=False):
@@ -85,7 +79,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         return tenant, business
 
     def require_current_owner(principal, tenant, business):
-        from application.organization.registry import active_businesses
+        from application.organization.projector import active_businesses
         from core.admin.roles_read_model import platform_admin, roles_for_user
         from core.users.roles import permissions_for
 
@@ -95,7 +89,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             raise HTTPException(403, "commercial_scope_access_denied")
 
     def creative_owner_scope(request, *, allow_unactivated_preview=False):
-        from application.decisioning.authenticated_command import durable_experiment_owner
+        from application.organization.projector import durable_experiment_owner
 
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle, required_scope="provider_control_plane")
         actor = str(principal.actor_id or "")
@@ -117,35 +111,19 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     @router.get("/business-workspace/commercial/services", tags=["business-workspace"])
     def service_operations(request: Request, offer_page: int = Query(0, ge=0, le=10000), slot_page: int = Query(0, ge=0, le=10000), slot_id: str | None = Query(None, min_length=1, max_length=200)):
-        from application.business_flows import bookings, catalog
-        from application.business_flows.owner_booking_journey import booking_reminder_review, booking_slot_view
-        from application.business_flows.projection import flow_rows
-        from application.decisioning.authenticated_command import durable_experiment_owner
+        from application.business_flows.event_notifications import booking_reminder_review
+        from application.business_flows.owner_booking_journey import service_operations_view
+        from application.organization.projector import durable_experiment_owner
         from application.organization.registry import business_timezone
+        from runtime.business_autonomy.provider_sync_history import ProviderSyncHistory
+
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         require_current_owner(principal, tenant, business)
-        def facts(kind):
-            return [p for _, p in flow_rows(event_store, tenant_id=tenant, business_id=business, event_type=kind, strict=True)]
-        admin_facts = facts("business_admin@v1")
-        offers = catalog.booking_offerings(catalog.replay(admin_facts))
-        rows = []
-        for o in offers[offer_page*50:(offer_page+1)*50]:
-            row = {"id": o.offering_id, "title": o.title, "format": o.fmt, "quote": None}
-            try:
-                row["quote"] = priced_business_offering(admin_facts, tenant_id=tenant, business_id=business, offering_id=o.offering_id)
-            except ValueError as exc:
-                row["quote_unavailable_reason"] = str(exc)
-            rows.append(row)
-        booking_facts=facts("bookings@v1")
-        now_ms = time.time_ns() // 1_000_000
-        all_slots = bookings.replay(booking_facts); slots = [slot for slot in bookings.upcoming(all_slots, now_ms=now_ms) if slot.status in {"open", "booked"}]
-        from runtime.business_autonomy.provider_sync_history import ProviderSyncHistory
-        reminder_review = booking_reminder_review(event_store, tenant, business, slots[slot_page*50:(slot_page+1)*50], booking_facts, now_ms=now_ms,
-            read_history=lambda **scope: ProviderSyncHistory().find_for_queue_jobs(**scope))
+        view = service_operations_view(event_store, tenant, business, offer_page=offer_page, slot_page=slot_page, slot_id=slot_id,
+            quote_reader=priced_business_offering, review_reminders=booking_reminder_review, read_history=lambda **scope: ProviderSyncHistory().find_for_queue_jobs(**scope))
         require_current_owner(principal, tenant, business)
         return {"tenant_id": tenant, "business_id": business, "booking_time_zone": business_timezone(event_store, tenant_id=tenant, business_id=business),
-                "offer_page": offer_page, "slot_page": slot_page, "view_revision": sha256(json.dumps([[o.offering_id,o.title,o.fmt] for o in offers]+[[s.slot_id,s.starts_at_ms,s.revision,s.status,s.duration_min] for s in slots],separators=(",",":")).encode()).hexdigest(), "slot_readback": booking_slot_view(all_slots[slot_id],booking_facts) if slot_id in all_slots else None, "offers_total": len(offers), "slots_total": len(slots), "booked_total": sum(s.status == "booked" for s in slots),
-                "offerings": rows, "slots": [booking_slot_view(s,booking_facts) for s in slots[slot_page*50:(slot_page+1)*50]], "reminder_review": reminder_review, "action":{"tenant_id":tenant,"business_id":business,"actor_id":str(principal.actor_id or principal.subject or "")} if durable_experiment_owner(event_store,tenant,business,str(principal.actor_id or principal.subject or "")) else None}
+                **view, "action":{"tenant_id":tenant,"business_id":business,"actor_id":str(principal.actor_id or principal.subject or "")} if durable_experiment_owner(event_store,tenant,business,str(principal.actor_id or principal.subject or "")) else None}
 
     @router.post("/business-workspace/commercial/advertising/creatives/prepare", tags=["business-workspace"])
     async def prepare_ad_creatives(request: Request):
@@ -277,32 +255,33 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                                 "actor_id": str(getattr(principal, "actor_id", "") or getattr(principal, "subject", "") or "")}}
 
     @router.get("/business-workspace/commercial/leads", tags=["business-workspace"])
-    async def list_commercial_leads(request: Request):
-
+    async def list_commercial_leads(request: Request, notes_for: str | None = Query(None, min_length=1, max_length=200), notes_page: int = Query(0, ge=0, le=10000), notes_revision: int | None = Query(None, ge=0)):
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
-        leads = purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
         work = env_bool("BAI_LEAD_WORK_ENABLED", False) and principal.actor_id == principal.subject and principal.metadata.get("principal_kind") == "user"  # D1, default OFF
         if work:
             require_current_owner(principal, tenant, business)
         notes = getattr(purchases.leads, "notes", None) if work else None
         from security.payload_redaction import PayloadRedactor
         redactor = PayloadRedactor()
-        def safe_notes(lead):
-            return [{**note,"text":redactor.redact(note["text"])} for note in notes(tenant_id=tenant, business_id=business, lead_id=lead.lead_id, limit=5)] if callable(notes) else []
+        def safe_notes(lead_id, **kwargs):
+            return [{**note,"text":redactor.redact(note["text"])} for note in notes(tenant_id=tenant, business_id=business, lead_id=lead_id, **kwargs)] if callable(notes) else []
+        if notes_for is not None:
+            if not work or not callable(notes):
+                raise HTTPException(403, "commercial_lead_notes_owner_required")
+            if notes_revision is None:
+                raise HTTPException(422, "commercial_lead_notes_revision_required")
+            with _commercial_scope_errors("commercial_lead_not_found", conflict=True):
+                rows = safe_notes(notes_for, limit=21, offset=notes_page*20, expected_updated_at_ms=notes_revision)
+                require_current_owner(principal, tenant, business)
+                return {"tenant_id":tenant,"business_id":business,"lead_id":notes_for,"note_revision":notes_revision,"page":notes_page,"notes":rows[:20],"more":len(rows)>20}
         payload = {"leads": [
             {
-                "lead_id": lead.lead_id,
-                "customer_id": lead.customer_id,
-                "conversation_id": lead.conversation_id,
-                "channel": lead.channel,
-                "source": lead.source,
-                "sales_stage": lead.status,
-                "lifecycle_status": lead.lifecycle_status.value,
-                "updated_at_ms": lead.updated_at_ms,
+                **{field: getattr(lead, field) for field in ("lead_id", "customer_id", "conversation_id", "channel", "source", "updated_at_ms")},
+                "sales_stage": lead.status, "lifecycle_status": lead.lifecycle_status.value,
                 **({"assignee": lead.assignee, "next_contact_at_ms": lead.next_contact_at_ms, "next_contact_action": lead.next_contact_action,
-                    "notes": safe_notes(lead)} if work else {}),
+                    "notes": safe_notes(lead.lead_id, limit=5)} if work else {}),
             }
-            for lead in leads
+            for lead in purchases.leads.list_for_business(tenant_id=tenant, business_id=business)
             if lead.customer_id and lead.conversation_id and lead.channel
         ]}
         can_followup = provider_handlers is not None and "provider_control_plane" in tuple(getattr(principal, "scopes", ()) or ())
@@ -419,11 +398,13 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         }
 
     @router.get("/business-workspace/commercial/funnel-metrics", tags=["business-workspace"])
-    async def commercial_funnel_metrics(request: Request):
+    async def commercial_funnel_metrics(request: Request, overdue_page: int = Query(0, ge=0, le=10000), overdue_revision: str | None = Query(None, pattern="^[0-9a-f]{64}$"), growth_history_page: int = Query(0, ge=0, le=10000), growth_history_revision: str | None = Query(None, pattern="^[0-9a-f]{64}$"), growth_capture_fact: str | None = Query(None, min_length=1, max_length=256), growth_capture_page: int = Query(0, ge=0, le=10000)):
         """Read-only donor sales metrics from canonical Lead/Order/Invoice truth."""
         principal, tenant, business = business_owner_scope(request=request, auth_bundle=auth_bundle)
         if event_store is not None:
             require_current_owner(principal, tenant, business)
+        if set(request.query_params) - {"overdue_page", "overdue_revision", "growth_history_page", "growth_history_revision", "growth_capture_fact", "growth_capture_page"} or any(len(request.query_params.getlist(k)) != 1 for k in request.query_params) or (overdue_page and overdue_revision is None) or ((growth_history_page or growth_capture_fact) and growth_history_revision is None) or ("growth_capture_page" in request.query_params and not growth_capture_fact):
+            raise HTTPException(422, "overdue_review_cursor_invalid")
         from advisory.funnel_intelligence.advisory import mature_funnel_loss
 
         history, known_births = purchases.leads.commercial_history(tenant_id=tenant, business_id=business, include_known_creation=True)
@@ -445,8 +426,11 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                     due_leads.append(lead)
         orders = _commercial_order_rows(purchases, tenant, business, checkout=checkout, paid_access=paid_access)
         priority = sorted(due_leads, key=lambda lead: (-due[lead.status or "new"], lead.next_contact_at_ms, lead.lead_id))
+        revision = sha256(json.dumps([tenant, business, [(lead.lead_id, lead.updated_at_ms, lead.status, lead.next_contact_at_ms, lead.next_contact_action) for lead in priority]], separators=(",", ":")).encode()).hexdigest()
+        if (overdue_revision is not None and overdue_revision != revision) or (overdue_page and overdue_page * 20 >= len(priority)):
+            raise HTTPException(409, "overdue_review_changed")
         lead_reviews = []
-        for lead in priority[:20]:
+        for lead in priority[overdue_page*20:(overdue_page+1)*20]:
             origin_reader = getattr(context_reader, "inquiry_origin", None)
             origin = origin_reader(tenant_id=tenant, business_id=business, lead_id=lead.lead_id,
                 customer_id=lead.customer_id, order_created_at_ms=now_ms) if callable(origin_reader) else {}
@@ -496,8 +480,9 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         diagnosis = mature_funnel_loss(history, orders, now_ms=now_ms, proof_available=checkout is not None, scope={"tenant_id":tenant,"business_id":business})
         advisory, growth_work = None, None
         if event_store is not None and principal.actor_id == principal.subject and principal.metadata.get("principal_kind") == "user":
-            from application.decisioning.authenticated_command import durable_experiment_owner, saved_growth_advisory
+            from application.organization.projector import durable_experiment_owner
             from contracts.action_budget import mature_growth_review_key
+            from core.growth.strategy.plan_manifest import saved_growth_advisory
             from core.growth.strategy.service import mature_qualification_hypothesis
 
             if durable_experiment_owner(event_store, tenant, business, principal.actor_id):
@@ -510,8 +495,12 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
                     advisory = {"actor_id":principal.actor_id, "goal":goal, "action_id":mature_growth_review_key(goal), "hypothesis":asdict(hint),
                                 "saved_hypothesis_ids":[h.hypothesis_id for h in saved[0][0].top_hypotheses] if saved else []}
                     current_review=(goal["mature_qualification_fingerprint"],hint.action_hints["review_lead_ids"])
-                growth_work = LeadProjector(event_store).growth_review_history(tenant_id=tenant,business_id=business,actor=principal.actor_id,commercial_history=history,orders=orders,now_ms=now_ms,review_scope=current_review)
+                growth_work = LeadProjector(event_store).growth_review_history(tenant_id=tenant,business_id=business,actor=principal.actor_id,commercial_history=history,orders=orders,now_ms=now_ms,review_scope=current_review,history_page=growth_history_page,capture_fact=growth_capture_fact,capture_page=growth_capture_page)
                 require_current_owner(principal, tenant, business)
+        if growth_history_revision is not None and (not growth_work or growth_work["history_page"]["revision"]!=growth_history_revision or (growth_history_page and growth_history_page*50>=growth_work["history_page"]["total"])):
+            raise HTTPException(409,"growth_history_changed")
+        if growth_capture_fact and (not growth_work or not growth_work["capture_page"]):
+            raise HTTPException(409,"growth_capture_changed")
         return {
             "first_party_attribution": first_party,
             "verified_partner_referral_captures": partner_captures, "verified_promotion_funnel": promotion_funnel,
@@ -525,6 +514,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
             "buyer_qualification": qualification_history(purchases, checkout, paid_access, tenant, business, now_ms=now_ms, leads=leads, orders=orders, calibration_history=(history, known_births)),
             "mature_funnel_loss": diagnosis, "mature_qualification_advisory": advisory, "mature_growth_work": growth_work,
             "overdue_lead_review": lead_reviews, "overdue_lead_review_limited": len(priority) > len(lead_reviews),
+            "overdue_review_page": {"page": overdue_page, "total": len(priority), "revision": revision},
             "overdue_followup_by_stage": due, "priority_review_stages": sorted(k for k, v in due.items() if v == max(due.values())),
             "current_eligible_minor_by_currency": eligible, "current_legacy_eligible_minor_by_currency": legacy_eligible,
             "order_review_by_blocker": review,
@@ -544,7 +534,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     @router.get("/business-workspace/commercial/qualification-experiments", tags=["business-workspace"])
     async def qualification_experiments(request: Request):
-        from application.decisioning.authenticated_command import durable_experiment_owner
+        from application.organization.projector import durable_experiment_owner
         from core.experiments.projections.experiment_status_projection import ExperimentStatusProjection
         from core.experiments.repositories.event_store_repository import (
             EventStoreAssignmentRepository,
@@ -575,10 +565,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
 
     @router.post("/business-workspace/commercial/leads/{lead_id}/engagement-review", tags=["business-workspace"])
     async def review_sales_engagement(lead_id: str, request: Request):
-        """Owner sees safe follow-up eligibility or canonical handoff signal.
-
-        The read-only review does not send to a customer or persist approvals.
-        """
+        """Read-only safe follow-up/handoff review; never send or persist approvals."""
         tenant, business = scope(request, current_owner=True)
         if context_reader is None:
             raise HTTPException(status_code=503, detail="commercial_context_owner_not_configured")
@@ -658,15 +645,15 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         body = await json_body(request)
         offering = "offering_id" in body
         required = {"lead_id", "customer_id", "idempotency_key", *( ("offering_id", "offer_fingerprint") if offering else ("program_id", "offer_id") )}
-        if (not required <= set(body) or set(body) - required - {"currency"}
+        if (not required <= set(body) or set(body) - required - {"currency", "offer_fingerprint"}
                 or not all(isinstance(x, str) for x in body.values())
                 or body.get("currency", "RUB") not in {"RUB", "XTR"}):
             raise HTTPException(status_code=422, detail="commercial_order_fields_invalid")
-        scope(request, current_owner=offering, order_bound=True)
-        if offering and event_store is None:
+        scope(request, current_owner="offer_fingerprint" in body, order_bound=True)
+        if "offer_fingerprint" in body and event_store is None:
             require_current_owner(principal, tenant, business)
         with _commercial_scope_errors("commercial_order_party_not_found", conflict=True):
-            guard = {"scope_check":lambda: scope(request, current_owner=True, order_bound=True)} if offering else {}
+            guard = {"scope_check":lambda: scope(request, current_owner=True, order_bound=True)} if "offer_fingerprint" in body else {}
             return asdict(purchases.prepare_purchase(tenant_id=tenant, business_id=business, **body, **guard))
 
     @router.get("/business-workspace/commercial/orders", tags=["business-workspace"])
@@ -706,7 +693,7 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         if await json_body(request):
             raise HTTPException(422, "commercial_recovery_accepts_no_claimed_fields")
         with _commercial_scope_errors("commercial_order_not_found", conflict=True):
-            purchases.recover_offering_invoice(tenant_id=tenant, business_id=business, order_id=order_id,
+            purchases.recover_order_invoice(tenant_id=tenant, business_id=business, order_id=order_id,
                 scope_check=lambda: scope(request, current_owner=True, order_bound=True))
             return _order_status(purchases, tenant, business, order_id, checkout=checkout, paid_access=paid_access)
 
@@ -728,8 +715,8 @@ def register_business_workspace_commercial_routes(*, router: APIRouter, auth_bun
         with _commercial_scope_errors("commercial_order_not_found"):
             projection = order_attribution(tenant, business, order_id)
             from application.commerce.phase18_commercial_access import historical_cost_binding
-            from application.decisioning.authenticated_command import durable_experiment_owner
             from application.expense import ExpenseProjector
+            from application.organization.projector import durable_experiment_owner
             principal,_,_=business_owner_scope(request=request,auth_bundle=auth_bundle)
             actor=principal.actor_id
             if principal.metadata.get("principal_kind")=="user" and actor==principal.subject and durable_experiment_owner(event_store,tenant,business,actor):
@@ -804,10 +791,10 @@ def _order_status(purchases, tenant, business, order_id, *, checkout=None, paid_
     return {
         **story,
         "order_id": order_id, "status": order.lifecycle_status.value, "order_created_at_ms": order.created_at_ms,
-        **summary, "offer_id": link["offer_id"],
+        **summary, "offer_id": link["offer_id"], "offer_fingerprint": link["offer_fingerprint"],
         "lead_id": link["lead_id"], "customer_id": link["customer_id"],
         "program_id": link.get("program_id"),
-        **({"offering_id": link["offering_id"], "offering_title": link["offering_title"], "offer_fingerprint": link["offer_fingerprint"], "checkout_supported": False, "fulfilment_supported": False}
+        **({"offering_id": link["offering_id"], "offering_title": link["offering_title"], "checkout_supported": False, "fulfilment_supported": False}
            if order.order_kind == OFFERING_ORDER_KIND else {}),
         "provider_verified": verified, "strict_capture_verified": strict_capture, "payment_proof_observed_at_ms": observed_at_ms,
         "payment_proof_known_at_ms": strict_proof[2] if strict_proof and len(strict_proof) == 3 else None,

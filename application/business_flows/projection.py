@@ -162,7 +162,7 @@ def exact_owner_transition(store,tenant,business,actor,request,decision,correlat
 
 
 def current_owner_transition_receipt(store,tenant,business,actor,body,details,*,event_type,result_key,read_receipt,decision=None,correlation=None):
-    from application.decisioning.authenticated_command import durable_experiment_owner
+    from application.organization.projector import durable_experiment_owner
     from core.events.log import EventLog
     try:
         if decision is None and not any(e.get("user_id")==actor and e.get("source")=="runtime_executor" and e.get("correlation_id")==details["correlation_id"] and e.get("payload",{}).get("action")==event_type for e in EventLog(store,tenant=tenant).get_events(details["decision_id"],"decision_executed")): return False

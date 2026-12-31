@@ -150,7 +150,7 @@ def draft_reply(send, body, effects, st, arg, *, decision, tenant_id, event_stor
 
 
 def draft_source_web(body, effects, decision, *, event_store, idempotency_path):
-    from application.decisioning.authenticated_command import durable_experiment_owner
+    from application.organization.projector import durable_experiment_owner
     from config.env_flags import env_bool
     from contracts.action_budget import sales_ai_source_coordinates
 

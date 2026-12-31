@@ -20,7 +20,7 @@ from application.business_flows import public_events as pe
 from application.business_flows.event_channels import PLATFORMS
 from application.business_flows.event_series import expand
 from application.business_flows.projection import flow_payloads
-from application.organization.registry import active_businesses
+from application.organization.projector import active_businesses
 from contracts.messaging_channels import private_event_recipient
 from core.admin import roles_read_model as rr
 from core.users.roles import permissions_for

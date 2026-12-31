@@ -10,9 +10,9 @@ from uuid import uuid4
 
 import pytest
 
-from application.decisioning.authenticated_command import durable_experiment_owner
 from application.lead.projector import LeadProjector
 from application.lead.registry import LeadRegistry
+from application.organization.projector import durable_experiment_owner
 from application.organization.registry import OrganizationRegistry
 from core.events.log import EventLog
 from reliability.idempotency_store import InMemoryIdempotencyStore

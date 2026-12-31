@@ -189,6 +189,31 @@ def test_customer_native_order_cabinet(channel, schedule_room, tmp_path, monkeyp
             assert "Моя услуга" in card["text"] and "оплата недоступна" in card["text"] and "1700,00" in card["text"]
             assert service.order_id not in card["text"]
             assert order.order_id not in card["text"] and "secret text" not in card["text"]
+
+            # Actual authenticated native webhook remains readable when a
+            # previously prepared paid-program order commits but invoice does not.
+            from tests.api.test_exact_program_quote_journey import SyntheticCatalog
+            purchases.offers = SyntheticCatalog()
+            quote = purchases.priced_offer(**SCOPE, program_id=program["id"], offer_id="dual", currency="XTR")
+            def interrupted(**_):
+                raise RuntimeError("synthetic_invoice_interrupted")
+            key = "native-program-invoice-interruption"
+            with monkeypatch.context() as m:
+                m.setattr(purchases.invoices, "create", interrupted)
+                with pytest.raises(RuntimeError, match="synthetic_invoice_interrupted"):
+                    purchases.prepare_purchase(**SCOPE, lead_id="lead-buyer", customer_id=customer,
+                        program_id=program["id"], offer_id="dual", currency="XTR", offer_fingerprint=quote.fingerprint,
+                        idempotency_key=key)
+            incomplete_id, invoice_id = purchases._ids("t", "b1", key)
+            assert post("/my_orders").status_code == 200
+            assert "25 Stars" in fx.sent[-1]["text"] and "счёт ещё не подготовлен" in fx.sent[-1]["text"]
+            assert incomplete_id not in fx.sent[-1]["text"] and invoice_id not in fx.sent[-1]["text"]
+            restored = purchases.recover_order_invoice(**SCOPE, order_id=incomplete_id, scope_check=lambda: None)
+            assert (restored.invoice_id, restored.total_minor, restored.currency, restored.paid_minor) == (invoice_id, 25, "XTR", 0)
+            assert post("/my_orders").status_code == 200
+            assert "25 Stars" in fx.sent[-1]["text"] and "счёт ещё не подготовлен" not in fx.sent[-1]["text"]
+            assert len(purchases.orders.list_for_business(**SCOPE)) == len(purchases.invoices.list_for_business(**SCOPE)) == 3
+
             for attack in ({"who": "79"}, {"business": "b2"}):
                 assert post("/my_orders", **attack).status_code == 200
                 assert "Моя покупка" not in fx.sent[-1]["text"] and "Моя услуга" not in fx.sent[-1]["text"]

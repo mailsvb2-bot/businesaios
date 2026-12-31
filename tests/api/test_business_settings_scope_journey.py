@@ -21,7 +21,7 @@ from tests.api.test_authenticated_runtime_effect_journey import _clean_test_envi
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
 def test_business_settings_scope_signed(tmp_path, backend):
     env = {
-        **_clean_test_environment(),
+        **_clean_test_environment(tmp_path),
         "APP_ENV": "dev",
         "ENV": "dev",
         "RUN_MODE": "demo",

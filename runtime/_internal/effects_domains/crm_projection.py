@@ -55,7 +55,7 @@ class CrmProjectionEffectsMixin:
     def persist_routed_lead(self, *, decision_id: str, correlation_id: str, tenant_id: str,
                             business_id: str, request_id: str, idempotency_key: str) -> dict[str, Any]:
         assert_called_from_executor()
-        from application.organization.registry import active_businesses
+        from application.organization.projector import active_businesses
         from contracts.lead import LeadLifecycleStatus
 
         store = getattr(self, "event_store", None)

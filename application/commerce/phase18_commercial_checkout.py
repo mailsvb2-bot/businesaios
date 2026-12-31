@@ -10,9 +10,15 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
 
-from application.commerce.phase18_commercial_access import CanonicalPaidProgramAccess
+from application.commerce.phase18_commercial_access import (
+    _CHECKOUT_FACT,
+    _CHECKOUT_SOURCE,
+    CanonicalPaidProgramAccess,
+    CommercialCheckout,
+    _secure_url,
+    read_saved_commercial_checkout,
+)
 from application.commerce.phase18_commercial_order import OFFERING_ORDER_KIND
 from application.ontology import EventFactLifecycleWriter
 from billing.commercial_cycle_contract import InvoiceLifecycleStatus
@@ -22,57 +28,11 @@ from billing.phase18_commercial_settlement import (
     YooKassaCommercialAuthority,
 )
 from billing.refund_orchestrator import read_commercial_refund_records
-from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
 from contracts.order import OrderLifecycleStatus
 
 CANON_PHASE18_COMMERCIAL_CHECKOUT_COORDINATOR = True
-_SOURCE = "phase18_commercial_checkout"
-_FACT = "commercial.checkout_created"
+_SOURCE, _FACT = _CHECKOUT_SOURCE, _CHECKOUT_FACT
 
-
-@dataclass(frozen=True)
-class CommercialCheckout:
-    tenant_id: str
-    business_id: str
-    order_id: str
-    invoice_id: str
-    provider_name: str
-    external_reference: str
-    checkout_url: str
-    amount_minor: int
-    currency: str
-    status: str = "awaiting_payment"
-
-
-def read_saved_commercial_checkout(event_store, *, tenant_id: str, business_id: str, order_id: str) -> CommercialCheckout | None:
-    matches = []
-    for event in event_store.iter_events(
-        tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE,
-    ):
-        if event.get("source") != _SOURCE:
-            continue
-        fact = event.get("payload") or {}
-        if (fact.get("business_id") != business_id
-                or fact.get("entity_id") != order_id):
-            continue
-        if fact.get("fact_type") != _FACT or not isinstance(fact.get("payload"), dict):
-            raise RuntimeError("commercial_checkout_durable_fact_invalid")
-        row = dict(fact["payload"])
-        if (row.get("tenant_id") != tenant_id or row.get("business_id") != business_id
-                or row.get("order_id") != order_id):
-            raise RuntimeError("commercial_checkout_durable_scope_invalid")
-        try:
-            result = CommercialCheckout(**row)
-        except TypeError as exc:
-            raise RuntimeError("commercial_checkout_durable_payload_invalid") from exc
-        if (result.status != "awaiting_payment" or result.amount_minor <= 0
-                or not result.provider_name or not result.external_reference
-                or not _secure_url(result.checkout_url)):
-            raise RuntimeError("commercial_checkout_durable_payload_invalid")
-        matches.append(result)
-    if len(matches) > 1:
-        raise RuntimeError("commercial_checkout_duplicate_durable_fact")
-    return matches[0] if matches else None
 
 class CommercialCheckoutCoordinator:
     def __init__(self, *, purchase_service: Any, payment_adapter: Any,
@@ -173,18 +133,6 @@ class CommercialCheckoutCoordinator:
             "invoice_payment_confirmed": False,
             "fulfilment_confirmed": False,
         }
-
-
-def _secure_url(url: object) -> bool:
-    if not isinstance(url, str) or len(url) > 4096:
-        return False
-    try:
-        parsed = urlsplit(url)
-    except ValueError:
-        return False
-    return (parsed.scheme == "https" and bool(parsed.hostname)
-            and parsed.username is None and parsed.password is None
-            and not parsed.fragment and not any(ord(c) < 32 for c in url))
 
 
 __all__ = ["CANON_PHASE18_COMMERCIAL_CHECKOUT_COORDINATOR",

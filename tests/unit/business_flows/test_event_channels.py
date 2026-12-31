@@ -7,6 +7,7 @@ import pytest
 
 from application.business_flows import bookings as bk
 from application.business_flows import event_channels as ec
+from application.business_flows import event_notifications as booking_delivery
 from runtime.handler_impl.domains.business_flow_ops import handle_bookings
 
 NOW = 1_800_000_000_000
@@ -106,4 +107,4 @@ def test_verified_alternate_route_does_not_duplicate_primary_or_reach_unclaimed_
     for owner in ("vk:900:77", "cp:unclaimed"):
         facts = [slot, {"step": "booked", "slot_id": "s", "customer_id": owner, "revision": 1},
                  {"step": "channel_verified", "slot_id": "s", "customer_id": owner, "platform": "vk", "external_subject": "vk:900:77"}]
-        assert not list(bk.linked_delivery_routes(facts, bk.replay(facts)["s"], scoped=True))
+        assert not list(booking_delivery.linked_delivery_routes(facts, bk.replay(facts)["s"], scoped=True))

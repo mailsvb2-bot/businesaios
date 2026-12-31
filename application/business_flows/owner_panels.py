@@ -146,6 +146,29 @@ def _money(by_cur: dict[str, int], empty: str) -> str:
     return ", ".join(rows) or empty
 
 
+def journey_for_scope(slots, *, tenant_id, event_store, business_id="", now):
+    from application.business_flows import admin as ad
+    from application.business_flows import event_series as es
+    from application.business_flows import projection
+    from application.business_flows import sales as sl
+    from application.business_flows.retention import confirmed_return_customers
+
+    def rows(t):
+        return pr.scoped_rows(projection.flow_rows(event_store, tenant_id=tenant_id, event_type=t, business_id=business_id or None), tenant_id=tenant_id, business_id=business_id or None)
+
+    sales, series, booking = (rows(t) for t in ("sales_pipeline@v1", "event_series@v1", "bookings@v1"))
+    admin_rows = rows("business_admin@v1")
+    attribution = pr.attribution_by_outcome(admin_rows, booking, tenant_id=tenant_id, business_id=business_id or None)
+    return journey_text(
+        attributed_payments={k: v["channel"] for k, v in attribution.items() if v["campaign_id"]},
+        leads=len(sl.replay([p for _, p in sales]).leads), slots=slots,
+        attendance=es.replay([p for _, p in series]).attendance,
+        payments=list(ad.replay([p for _, p in admin_rows]).payments.values()),
+        camps=pr.replay([p for _, p in booking]),
+        reactivated=len(confirmed_return_customers(sales, booking, series, now_ms=now)),
+    )
+
+
 def journey_text(*, leads: int, slots: dict[str, Any], attendance: dict[tuple[str, str], str],
                  payments: list[Any], camps: dict[str, Any], reactivated: int, attributed_payments=None) -> str:
     """Existing owner-recorded manual payments; only canonical scoped payment-to-touch matches."""

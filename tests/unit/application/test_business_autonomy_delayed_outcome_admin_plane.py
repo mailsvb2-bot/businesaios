@@ -90,6 +90,7 @@ def test_operator_admin_plane_surfaces_delayed_outcome_quarantine(tmp_path, monk
 
 
 def test_operator_admin_plane_surfaces_action_ledger_and_conflicts(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH", str(tmp_path / "test-master.key"))
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     bridge = BusinessAutonomyDelayedOutcomeBridge.default()
     bridge._write_state({
@@ -119,7 +120,58 @@ def test_operator_admin_plane_surfaces_action_ledger_and_conflicts(tmp_path, mon
     plane = UnifiedOperatorAdminPlane(read_model=ProviderCatalogFleetReadModel())
     view = plane.get_fleet_view(limit=10)
     assert any(card.title == "Distributed Conflicts" for card in view.fleet_cards)
-    assert len(view.delayed_outcome_action_rows) >= 1
-    assert view.delayed_outcome_action_rows[0]["action_type"] == "release"
+    action, = bridge.list_action_ledger()
+    assert view.delayed_outcome_action_rows == ({
+        "action_id": action.action_id,
+        "action_type": "release",
+        "outcome_id": "out_1",
+        "actor": "operator",
+        "reason": "resume",
+        "run_id": action.run_id,
+        "created_at_utc": action.created_at_utc,
+    },)
+    from runtime.business_autonomy.public_api import build_business_autonomy_operationalization
+    runtime_plane = build_business_autonomy_operationalization()["operator_admin_plane"]
+    runtime_view = runtime_plane.get_fleet_view(limit=10)
+    assert runtime_view.delayed_outcome_action_rows == view.delayed_outcome_action_rows
+    assert runtime_view.distributed_conflict_rows == view.distributed_conflict_rows
+    assert any(card.title == "Delayed Outcome Actions" and card.status == "ok" for card in runtime_view.fleet_cards)
+    # Journal-only evidence remains intact but is never projected as a committed ledger action.
+    ledger_path = bridge.action_ledger_path
+    journal_path = bridge.action_journal_path
+    assert ledger_path and journal_path
+    original_journal = journal_path.read_bytes()
+    ledger_path.unlink()
+    journal_only = runtime_plane.get_fleet_view(limit=10)
+    assert journal_only.delayed_outcome_action_rows == ()
+    assert journal_only.distributed_conflict_rows == view.distributed_conflict_rows
+    assert any(card.title == "Delayed Outcome Actions" and card.status == "unavailable" for card in journal_only.fleet_cards)
+    assert journal_path.read_bytes() == original_journal
+    assert bridge.list_action_runs() == (action,)
     assert len(view.distributed_state_conflict_rows) == 1
     assert view.distributed_state_conflict_rows[0]["status"] == "acknowledged"
+
+
+def test_conflict_only_is_never_delayed_outcome_action(tmp_path, monkeypatch) -> None:
+    from application.business_autonomy.guarded_service import BusinessAutonomyGuardedService
+    from application.business_autonomy.provider_catalog_fleet_read_model import ProviderCatalogFleetReadModel
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    plane = UnifiedOperatorAdminPlane(read_model=ProviderCatalogFleetReadModel())
+    empty = plane.get_fleet_view()
+    assert empty.delayed_outcome_action_rows == ()
+    assert list(tmp_path.iterdir()) == []  # Read-only projection cannot create ledger directories.
+    service = BusinessAutonomyGuardedService(business_id="biz-a")
+    service._record_distributed_state_conflict(tenant_id="tenant-a", business_id="biz-a", document="business_registry")
+    before = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    view = plane.get_fleet_view()
+    assert view.delayed_outcome_action_rows == ()
+    conflict, = view.distributed_conflict_rows
+    assert (conflict["tenant_id"], conflict["business_id"], conflict["document"], conflict["status"]) == ("tenant-a", "biz-a", "business_registry", "open")
+    assert any(card.title == "Delayed Outcome Actions" and card.status == "unavailable" for card in view.fleet_cards)
+    assert before == {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    assert not (tmp_path / "business_autonomy").exists()
+    unconfigured = UnifiedOperatorAdminPlane().get_fleet_view()
+    assert unconfigured.delayed_outcome_action_rows == ()
+    assert unconfigured.distributed_conflict_rows == ()
+    assert any(card.title == "Distributed Conflicts" and card.status == "unavailable" for card in unconfigured.fleet_cards)

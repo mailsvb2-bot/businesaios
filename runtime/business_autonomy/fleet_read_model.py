@@ -7,13 +7,14 @@ from typing import Any
 from application.business_autonomy.distributed_capability_trust_registry import DistributedBusinessRegistry
 from application.business_autonomy.operator_admin_plane import FleetReadModelPort
 from application.business_autonomy.provider_catalog_fleet_read_model import (
+    FleetOperationalEvidenceProjection,
     provider_catalog_business_class_rows,
 )
 from governance.approval_store import build_default_approval_store
 
 
 @dataclass
-class BusinessAutonomyFleetReadModel(FleetReadModelPort):
+class BusinessAutonomyFleetReadModel(FleetOperationalEvidenceProjection, FleetReadModelPort):
     registry: DistributedBusinessRegistry
 
     def fleet_metrics(self) -> Mapping[str, Any]:

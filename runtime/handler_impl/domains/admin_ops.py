@@ -279,7 +279,7 @@ def advertising_budget_op(body, effects, env, event_store, tenant_id, op, arg, d
     import json
 
     from application.business_flows import ad_spend_guard as sg
-    from application.decisioning.authenticated_command import durable_experiment_owner
+    from application.organization.projector import durable_experiment_owner
     from contracts.action_budget import AD_BUDGET_WRITE_OPS, AD_FUNDING_READBACK_OPS, allowed_ad_funding_command
 
     if not body.get("business_id") or not _bind_publication_business(body, event_store, tenant_id, explicit=True, permission="payments"):
@@ -408,7 +408,7 @@ def _crm_lead_work(body, effects, env, *, event_store, lead_idempotency_path, op
     from contextlib import nullcontext
 
     from application.business_flows.sales_ai import authorization_serialization
-    from application.decisioning.authenticated_command import durable_experiment_owner
+    from application.organization.projector import durable_experiment_owner
     from contracts.action_budget import crm_owner_work_coordinates
 
     signed = getattr(env.decision, "policy_id", "") == "authenticated-api-command@v1"

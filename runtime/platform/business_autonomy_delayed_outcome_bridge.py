@@ -115,9 +115,7 @@ _DELAY_BY_HORIZON = {
 
 
 def business_autonomy_delayed_outcome_dir() -> Path:
-    root = Path(os.getenv("DATA_DIR", "runtime/data")) / "business_autonomy"
-    root.mkdir(parents=True, exist_ok=True)
-    return root
+    return Path(os.getenv("DATA_DIR", "runtime/data")) / "business_autonomy"
 
 
 def business_autonomy_delayed_outcome_path() -> Path:

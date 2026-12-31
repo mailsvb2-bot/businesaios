@@ -149,7 +149,7 @@ class ProviderAdminRouteHandlers:
         except Exception:
             return {'available': False, 'leads': []}
         leads = [row for row in cockpit_sales.customer_sales_view(st, list(customer.get('identities') or []), now_ms=int(time.time() * 1000)) if sales_ai.customer_bound(self.customer_event_store, tenant_id, business_id, customer.get('customer_id'), st.leads[row['lead_id']])]
-        from application.decisioning.authenticated_command import durable_experiment_owner
+        from application.organization.projector import durable_experiment_owner
         provider = sales_ai.provider_key()
         owner = durable_experiment_owner(self.customer_event_store, tenant_id, business_id, actor_id)
         for row in leads:
@@ -391,7 +391,7 @@ class ProviderAdminRouteHandlers:
             _reject(booking_action and (line_text_message(provider_payload) if provider_key == "line_messaging" else message).startswith(starts) and binding is None, kind+'_approval_context_missing')
             if binding is not None:
                 _reject(not booking_action, kind+'_approval_decision_mismatch')
-                from application.business_flows.bookings import validate_approved_reminder
+                from application.business_flows.event_notifications import validate_approved_reminder
                 validate_approved_reminder(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload, binding, notice=kind=='booking_notice')
         followup = completion.get('sales_followup')
         _reject(getattr(decision, 'action', '') == 'sales_pipeline@v1' and archived_payload.get('op') in {'followup_dispatch', 'crm_followup'} and followup is None, 'sales_followup_approval_context_missing')

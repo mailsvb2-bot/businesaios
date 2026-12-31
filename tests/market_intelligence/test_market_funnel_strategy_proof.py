@@ -89,6 +89,25 @@ def seed_market_journey(tmp_path, store, tenant, business, owner, provider_kind=
     return evidence_store, selection, fact, provider
 
 
+def crowd_out_priority_evidence(evidence_store, selection):
+    """Synthetic unrelated recent observations displace both approved receipts."""
+    from uuid import uuid4
+
+    selected = evidence_store.get(tenant_id="market-test-a", evidence_id=selection["market_evidence_id"])
+    payload = selected.payload["payload"]
+    now = datetime.now(UTC)
+    for i in range(101):
+        identity = str(uuid4())
+        evidence_store.append(replace(selected, evidence_id=identity, created_at=now+timedelta(microseconds=i),
+            payload={**selected.payload, "payload": {**payload, "observation_id": identity, "query": f"synthetic new topic {i}"}}))
+    recent = evidence_store.list_for_tenant(tenant_id=selected.tenant_id, business_id=selected.business_id,
+        source_type="market_intelligence_derived", limit=100)
+    assert selected.evidence_id not in {record.evidence_id for record in recent}
+    foreign_id = str(uuid4())
+    evidence_store.append(replace(selected, evidence_id=foreign_id, business_id="foreign", created_at=now))
+    return foreign_id
+
+
 def setup(tmp_path, monkeypatch, store, provider_kind="github"):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     tenant, business, owner = "market-test-a", "business-a", "owner-a"
@@ -346,19 +365,29 @@ def test_actual_signed_http_runtime_executor_and_restricted_time_scale(tmp_path,
 
 
 @pytest.mark.parametrize("provider_kind", ["github", "ted"])
-def test_full_boot_selected_market_worker(tmp_path, provider_kind):
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_full_boot_selected_market_worker(tmp_path, provider_kind, backend):
     import subprocess
     import sys
     from pathlib import Path
 
     from tests.api.test_authenticated_runtime_effect_journey import _clean_test_environment
 
-    env = {**_clean_test_environment(), "APP_ENV":"dev", "STORAGE_BACKEND":"sqlite", "DATA_DIR":str(tmp_path),
+    env = {**_clean_test_environment(tmp_path), "APP_ENV":"dev", "STORAGE_BACKEND":"sqlite", "DATA_DIR":str(tmp_path),
            "BUSINESAIOS_DATA_DIR":str(tmp_path), "BUSINESAIOS_HOME":str(tmp_path/"home"), "RUNTIME_DIR":str(tmp_path/"runtime"),
            "TENANT_ID":"parent-tenant", "ENV":"dev", "RUN_MODE":"demo", "BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH":str(tmp_path/"master.key"),
            "API_CONTROL_PLANE_API_KEY_PEPPER":"fixture", "BUSINESAIOS_API_IDEMPOTENCY_PATH":str(tmp_path/"api-idem.db"),
            "BUSINESAIOS_API_KEY_STORE_PATH":str(tmp_path/"keys.json"), "BUSINESAIOS_TENANT_REGISTRY_PATH":str(tmp_path/"tenants.json"),
            "PYTHONPATH":str(Path(__file__).resolve().parents[2]), "BAIOS_TEST_MARKET_PROVIDER":provider_kind}
+    if backend == "postgres":
+        import os
+        from urllib.parse import urlparse
+        dsn = os.getenv("BAI_TEST_STAGE37_POSTGRES_DSN")
+        if not dsn:
+            pytest.skip("isolated stage37 PostgreSQL DSN not supplied")
+        parsed = urlparse(dsn)
+        assert (parsed.hostname, parsed.username, parsed.path) == ("127.0.0.1", "bai_stage37", "/bai_stage37_proof")
+        env.update(STORAGE_BACKEND="postgres", POSTGRES_DSN=dsn, BUSINESAIOS_ENABLE_POSTGRES_EVENT_STORE="1")
     result = subprocess.run([sys.executable, __file__], env=env, capture_output=True, text=True, timeout=100)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "FULL_SELECTED_MARKET_WORKER_VERIFIED" in result.stdout
@@ -374,11 +403,33 @@ def _full_boot():
     surface = build_platform_boot_surface()
     store = surface.dependency_container.canonical_business_event_store()
     with pytest.MonkeyPatch.context() as monkeypatch:
-        _, _, headers, selection, fact, provider = setup(Path(os.environ["DATA_DIR"]), monkeypatch, store, os.environ.get("BAIOS_TEST_MARKET_PROVIDER", "github"))
+        evidence, _, headers, selection, fact, provider = setup(Path(os.environ["DATA_DIR"]), monkeypatch, store, os.environ.get("BAIOS_TEST_MARKET_PROVIDER", "github"))
+        foreign_id = crowd_out_priority_evidence(evidence, selection)
         with TestClient(surface.http_app, base_url="https://testserver") as client:
             url = "/business-workspace/acquisition/market-observations"
-            views = client.get(url, headers=headers).json()["opportunities"]
-            assert len(views) == 2
+            history = client.get(url, headers=headers).json()
+            views = history["opportunities"]
+            assert len(views) == 2, f"approved topics disappeared after thirty recent observations: {len(views)}"
+            observations = {row["evidence_id"] for row in history["observations"]}
+            assert len(observations) == 32 and foreign_id not in observations and history["history_limited"]
+            assert {row["action_hints"]["market_evidence_id"] for row in views} <= observations
+            # A bounded direct read is never allowed to add a foreign or stale receipt.
+            owner_get = type(evidence).get
+            def unavailable_target(self, *, tenant_id, evidence_id):
+                value = owner_get(self, tenant_id=tenant_id, evidence_id=evidence_id)
+                if value is not None and evidence_id == selection["market_evidence_id"]:
+                    payload = value.payload["payload"]
+                    if override == "stale":
+                        return replace(value, payload={**value.payload, "payload": {**payload, "summary": {
+                            **payload["summary"], "observed_at": (datetime.now(UTC)-timedelta(days=31)).isoformat()}}})
+                    return replace(value, business_id="foreign")
+                return value
+            for override in ("stale", "foreign"):
+                with monkeypatch.context() as invalid_evidence:
+                    invalid_evidence.setattr(type(evidence), "get", unavailable_target)
+                    denied = client.get(url, headers=headers).json()
+                assert selection["market_evidence_id"] not in {row["evidence_id"] for row in denied["observations"]}
+                assert len(denied["opportunities"]) == 1
             hint = next(row["action_hints"] for row in views if row["action_hints"]["market_opportunity_id"] == selection["market_opportunity_id"])
             other_hint = next(row["action_hints"] for row in views if row["action_hints"]["market_opportunity_id"] != selection["market_opportunity_id"])
             payload = {"tenant_id":"market-test-a", "business_id":"business-a", "user_id":"owner-a", "channel":"web",

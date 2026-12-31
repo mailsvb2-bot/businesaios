@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 
 from application.business_flows import bookings as bk
+from application.business_flows import event_notifications as booking_delivery
 from application.business_flows import partners as pt
 from application.business_flows.projection import flow_payloads
 from application.organization.registry import OrganizationRegistry
@@ -310,9 +311,9 @@ def test_signed_native_referral_booking_and_receipt(channel, canonical_ingress, 
             _NativeProviderQueueAdapter(channel, service_factory=Service).send(_bind_native_provider_context(out))
             payload = captured["payload"]
             context = captured["approval_completion_context"]["booking_notice"]
-            bk.validate_approved_reminder(store, "t", "a", provider.provider_key, payload, context, notice=True)
+            booking_delivery.validate_approved_reminder(store, "t", "a", provider.provider_key, payload, context, notice=True)
             with pytest.raises(RuntimeError):
-                bk.validate_approved_reminder(store, "t", "b", provider.provider_key, payload, context, notice=True)
+                booking_delivery.validate_approved_reminder(store, "t", "b", provider.provider_key, payload, context, notice=True)
             transport = build_live_http_transports(vault, bind_live_network=False)[provider.provider_key]
             prepared = transport.execute(provider=provider, tenant_id="t", business_id="a", operation="message_send", payload=payload)
             assert prepared["_prepared_only"]
@@ -324,7 +325,7 @@ def test_signed_native_referral_booking_and_receipt(channel, canonical_ingress, 
                 assert "Вы записаны" in prepared["request"]["json_body"]["text"]
             assert post("/cancel_booking 1").status_code == 200
             with pytest.raises(RuntimeError):
-                bk.validate_approved_reminder(store, "t", "a", provider.provider_key, payload, context, notice=True)
+                booking_delivery.validate_approved_reminder(store, "t", "a", provider.provider_key, payload, context, notice=True)
         visit, = [f for f in facts("bookings@v1") if f["step"] == "partner_referral_opened"]
         if canonical_ingress:
             lead, = [lead for lead in leads.list_for_business(tenant_id="t",business_id="a") if lead.customer_id==visit["crm_customer_id"]]
